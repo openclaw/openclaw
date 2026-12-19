@@ -26,7 +26,7 @@ export function resolveAgentSettingsAccess(
     skills: canRead("skills.status"),
     channels: canRead("channels.status"),
     cron: canRead("cron.list") && canRead("cron.status"),
-    memory: canRead("doctor.memory.status") || canRead("doctor.memory.dreamDiary"),
+    memory: canRead("doctor.memory.status"),
   };
   const panel = (available: boolean): AgentSettingsPanelAccess =>
     !snapshot.hello ? "pending" : available ? "available" : "denied";

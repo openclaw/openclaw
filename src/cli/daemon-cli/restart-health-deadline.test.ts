@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import {
   createGatewayRestartDeadline,
   GatewayRestartDeadlineError,
@@ -310,10 +311,7 @@ describe("shared restart observation deadline", () => {
 });
 
 describe("work excluded from the deadline", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it("does not spend the budget on excluded work, then keeps counting", async () => {
     let now = 0;

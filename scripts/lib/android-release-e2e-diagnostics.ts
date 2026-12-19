@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecord } from "./record-shared.mjs";
 
 const distributionUrl = /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu;
 
@@ -203,6 +204,29 @@ export function androidReleaseErrorFacts(error: unknown) {
   };
 }
 
+// Private reader captures include UI and transport data. Only project fixed sentinel facts.
+export function androidReleasePhoneReaderFacts(capture: unknown) {
+  if (!isRecord(capture)) {
+    return undefined;
+  }
+  const { sentinels, assistantSentinels } = capture;
+  if (!isRecord(sentinels)) {
+    return undefined;
+  }
+  const edge = (key: string) => {
+    const count = isRecord(assistantSentinels) ? assistantSentinels[key] : undefined;
+    const nodes = sentinels[key];
+    return {
+      inHistory: typeof count === "number" ? count > 0 : undefined,
+      matched: Array.isArray(nodes) ? nodes.length > 0 : undefined,
+      visible: Array.isArray(nodes)
+        ? nodes.some((node) => isRecord(node) && node.visible === true)
+        : undefined,
+    };
+  };
+  return { head: edge("HEAD SENTINEL"), tail: edge("TRAILING SENTINEL") };
+}
+
 export function androidReleaseNativeFacts(text: string) {
   const classes = [
     "AssertionError",
@@ -211,6 +235,8 @@ export function androidReleaseNativeFacts(text: string) {
     "StaleObjectException",
   ];
   return {
+    unreachablePhoneEdge:
+      /The rendered (head|tail) of the long phone reply was not reachable/u.exec(text)?.[1],
     processCrashed: /INSTRUMENTATION_RESULT: shortMsg=Process crashed(?:\.|\r?\n|$)/u.test(text),
     instrumentationFailed: /INSTRUMENTATION_FAILED/u.test(text),
     OKsingle: /OK \(1 test\)/u.test(text),

@@ -71,6 +71,7 @@ export type ToolSearchCatalogEntry = {
   label?: string;
   description: string;
   directVisible?: boolean;
+  deferredByPin?: true;
   requiresExactId?: boolean;
   onDemand?: true;
   listedMcpInputSchema?: AnyAgentTool["parameters"] | null;
@@ -97,6 +98,7 @@ export type ToolSearchCatalogRef = {
   loadsOnDemandTools?: true;
   promotedToolNames?: ReadonlySet<string>;
   sessionPinnedToolNames?: ReadonlySet<string>;
+  hasSessionToolListing?: boolean;
   loadOnDemandTool?: (name: string) => void;
   directOnlyToolNames?: ReadonlySet<string>;
   baselineDirectOnlyToolNames?: ReadonlySet<string>;

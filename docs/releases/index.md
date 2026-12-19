@@ -14,6 +14,12 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.15" href="/releases/2026.12.15">
+    Steer a coding agent while it works, schedule a retry when your usage limit resets, and download local models from Settings.
+  </Card>
+  <Card title="v2026.12.14" href="/releases/2026.12.14">
+    Fixes for chats that stall, missing attachments, unexpected model switches, and Gateway restarts.
+  </Card>
   <Card title="v2026.12.13" href="/releases/2026.12.13">
     Fixes for interrupted chats, Gateway updates, model settings, and notifications from scheduled tasks.
   </Card>

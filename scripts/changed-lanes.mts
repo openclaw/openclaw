@@ -123,9 +123,9 @@ export const RELEASE_METADATA_PATHS = new Set([
   "apps/ios/CHANGELOG.md",
   "apps/macos/Sources/OpenClaw/Resources/Info.plist",
   ...CONFIG_DOC_BASELINE_PATHS,
+  "docs/cli/update/repair-and-recovery.md",
   "docs/install/updating.md",
   "docs/install/updating/automatic-updates.md",
-  "docs/install/updating/rollback-and-recovery.md",
   "docs/install/updating/update-methods.md",
   "package.json",
 ]);

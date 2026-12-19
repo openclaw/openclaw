@@ -55,7 +55,7 @@ import {
   hasActiveSecretsRuntimeAuthStorePath,
   graftActiveSecretsRuntimeAuthState,
   getPreparedSecretsRuntimeSnapshotRefreshContext,
-  prepareSecretsRuntimeDisplaySnapshot,
+  prepareCredentialNeutralSnapshot,
   prepareSecretsRuntimeSnapshotRestoreState,
   setPreparedSecretsRuntimeSnapshotRefreshContext,
   type PreparedSecretsRuntimeSnapshot,
@@ -148,7 +148,7 @@ async function prepareSnapshot(
 ): Promise<PreparedSecretsRuntimeSnapshot> {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   await prepareSharedAuthStoreOwnership(runtimeEnv);
-  const displaySnapshot =
+  const reusedSnapshot =
     !params.assignmentConfig &&
     params.includeConfigRefs !== false &&
     !params.agentDirs &&
@@ -156,7 +156,7 @@ async function prepareSnapshot(
     !params.loadAuthStore &&
     !params.loadablePluginOrigins &&
     !params.forceColdRefKeys?.size
-      ? prepareSecretsRuntimeDisplaySnapshot({
+      ? prepareCredentialNeutralSnapshot({
           config: params.config,
           env: runtimeEnv,
           includeAuthStoreRefs: params.includeAuthStoreRefs ?? true,
@@ -164,8 +164,8 @@ async function prepareSnapshot(
             params.manifestRegistry ?? params.pluginMetadataSnapshot?.manifestRegistry,
         })
       : null;
-  if (displaySnapshot) {
-    return displaySnapshot;
+  if (reusedSnapshot) {
+    return reusedSnapshot;
   }
   const authStoreCredentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
   const authStoreSnapshotsRevision = getRuntimeAuthProfileStoreSnapshotsRevision();
@@ -429,11 +429,11 @@ async function prepareActiveSecretsRuntimeRefresh(
   providerAuthConfig?: OpenClawConfig,
 ): Promise<PreparedSecretsRuntimeRefresh | null> {
   const expectedRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-  const displaySnapshot = !providerAuthConfig
-    ? prepareSecretsRuntimeDisplaySnapshot({ config: sourceConfig, includeAuthStoreRefs })
+  const reusedSnapshot = !providerAuthConfig
+    ? prepareCredentialNeutralSnapshot({ config: sourceConfig, includeAuthStoreRefs })
     : null;
-  if (displaySnapshot) {
-    return { snapshot: displaySnapshot, expectedRevision };
+  if (reusedSnapshot) {
+    return { snapshot: reusedSnapshot, expectedRevision };
   }
   const activeRefreshContext = getActiveSecretsRuntimeRefreshContext();
   const activeSnapshot = getActiveSecretsRuntimeSnapshotState();

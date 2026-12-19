@@ -2,11 +2,7 @@ import { expect, test } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import type { ToolsEffectiveResult } from "../../packages/gateway-protocol/src/schema/tools-catalog.js";
 import type { UsersSelfResult } from "../../packages/gateway-protocol/src/schema/users.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { registerAgentHarness } from "../agents/harness/registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -30,8 +26,7 @@ installGatewayTestHooks({ scope: "suite" });
 test("authenticated session readers can preview only accessible sessions and lose access before egress", async ({
   signal,
 }) => {
-  const entered = createDeferred();
-  const resume = createDeferred();
+  const enteredGate = createEnteredGate();
   let holdPreview = false;
   const harnessId = "tool-preview-gate";
   const sharedKey = "agent:main:shared-tool-preview";
@@ -44,8 +39,7 @@ test("authenticated session readers can preview only accessible sessions and los
     },
     loadMcpToolCatalog: async ({ sessionKey }) => {
       if (holdPreview && sessionKey === sharedKey) {
-        entered.resolve();
-        await resume.promise;
+        await enteredGate.hold();
       }
       return undefined;
     },
@@ -138,14 +132,7 @@ test("authenticated session readers can preview only accessible sessions and los
     const pending = rpcReq(reader.ws, "tools.effective", { sessionKey: sharedKey });
     const settled = Promise.allSettled([pending]);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          pending,
-          "preview did not enter the catalog hook",
-        ),
-        signal,
-      );
+      await enteredGate.waitForEntry(pending, "preview did not enter the catalog hook", signal);
       const id = "revoke-preview";
       const revoked = onceMessage<Awaited<ReturnType<typeof rpcReq>>>(
         administrator.ws,
@@ -162,7 +149,7 @@ test("authenticated session readers can preview only accessible sessions and los
       const response = await revoked;
       expect(response.ok, JSON.stringify(response.error)).toBe(true);
     } finally {
-      resume.resolve();
+      enteredGate.release();
       await settled;
     }
     const revokedPreview = await pending;

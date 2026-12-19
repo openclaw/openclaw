@@ -1,5 +1,6 @@
 import type {
   UserProfile,
+  UsersSelfProfile,
   UsersSetAvatarResult,
   UsersSetDisplayNameResult,
 } from "../../../../packages/gateway-protocol/src/index.ts";
@@ -59,7 +60,7 @@ export class ProfileState {
     },
   };
   selfUser: AuthenticatedUser | null = null;
-  ownProfile: UserProfile | null = null;
+  ownProfile: UsersSelfProfile | null = null;
   displayName = "";
   gitCoauthorEnabled = true;
   gitCoauthorOrganization: GitCoauthorOrganizationIdentity | undefined;
@@ -153,6 +154,8 @@ export class ProfileState {
       this.gitCoauthorEnabled = true;
       this.gitCoauthorOrganization = undefined;
       this.prAttributionEnabled = false;
+    } else if (connectionChanged && this.ownProfile?.ssoEmail) {
+      this.ownProfile = { ...this.ownProfile, ssoEmail: undefined };
     }
     this.publish();
     if (!identityReady || !snapshot.client) {
@@ -275,13 +278,14 @@ export class ProfileState {
     return Boolean(this.gitCoauthorOrganization || this.ownProfile?.gitCoauthorAvailable !== false);
   }
 
-  private retainCreditAvailability(profile: UserProfile): UserProfile {
+  private retainSelfProfileDetails(profile: UserProfile): UsersSelfProfile {
     return this.ownProfile?.id === profile.id
       ? {
           ...profile,
           gitCoauthorAvailable:
             profile.gitCoauthorAvailable ?? this.ownProfile.gitCoauthorAvailable,
           gitCoauthorIdentity: profile.gitCoauthorIdentity ?? this.ownProfile.gitCoauthorIdentity,
+          ssoEmail: this.ownProfile.ssoEmail,
         }
       : profile;
   }
@@ -316,7 +320,7 @@ export class ProfileState {
           if (!isCurrent()) {
             return;
           }
-          this.ownProfile = this.retainCreditAvailability(result.profile);
+          this.ownProfile = this.retainSelfProfileDetails(result.profile);
           this.displayName = result.profile.displayName ?? "";
           this.context.gateway.updateSelfUser?.({
             name: userProfileDisplayName(
@@ -348,7 +352,7 @@ export class ProfileState {
           if (!isCurrent()) {
             return;
           }
-          this.ownProfile = this.retainCreditAvailability(result.profile);
+          this.ownProfile = this.retainSelfProfileDetails(result.profile);
           this.displayName = hasUnsavedDisplayName
             ? displayNameDraft
             : (result.profile.displayName ?? "");

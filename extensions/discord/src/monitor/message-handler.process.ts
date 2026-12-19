@@ -27,6 +27,7 @@ import { danger, logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
+import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
 import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
@@ -353,7 +354,6 @@ async function processDiscordMessageWithHistory(
       if (abortSignal?.aborted) {
         return false;
       }
-      await reactions.maybeBindToToolReaction(payload);
       await reactions.controller.setTool(payload.name);
       return await draftPreview.pushToolEvent(payload);
     },
@@ -615,7 +615,11 @@ async function processDiscordMessageWithHistory(
       dispatchAborted = true;
       return;
     }
-    const preparedResult = await dispatchChannelInboundTurn({
+    const dispatchTrackedTurn: typeof dispatchChannelInboundTurn = (input) =>
+      withDiscordReactionTracking(reactions.bindTrackedReaction, () =>
+        dispatchChannelInboundTurn(input),
+      );
+    const preparedResult = await dispatchTrackedTurn({
       cfg,
       channel: "discord",
       accountId: route.accountId,

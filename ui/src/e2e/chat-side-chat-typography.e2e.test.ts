@@ -1,7 +1,7 @@
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import { visibleChats } from "./chat-side-fork.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { themeConfigResponse } from "./theme-typography.test-support.ts";
 
@@ -38,37 +38,44 @@ suite.define(() => {
         ],
         methodResponses: {
           "config.get": themeConfigResponse("dash", "dark"),
-          "sessions.companion.state": {
-            exchanges: [{ question, answer, ts: 1_000 }],
-          },
+          "sessions.create": { key: "agent:main:side-type-fork" },
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      const main = page.locator(".chat-thread");
+      const main = page.locator(".chat-thread").first();
       await main.getByText(answerText).waitFor();
-      await openChatSidePanelType(page, "Side chat");
-      const side = page.locator("openclaw-chat-session-rail");
-      await side.getByText(answerText).waitFor();
       await page.evaluate(() => document.fonts.ready);
       const textStyle = (surface: Locator, text: string) =>
         typography(surface.getByText(text, { exact: true }));
-      for (const text of [questionText, answerText]) {
-        const expected = await textStyle(main, text);
+      const expectedStyles = await Promise.all(
+        [questionText, answerText].map((text) => textStyle(main, text)),
+      );
+      const scale = (value: string) =>
+        page.evaluate(
+          (size) => document.documentElement.style.setProperty("--control-ui-text-scale", size),
+          value,
+        );
+      await scale("1.25");
+      const scaled = await textStyle(main, questionText);
+      const mainInput = await typography(
+        page.getByRole("textbox", { name: "Chat composer", exact: true }),
+      );
+      await scale("1");
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => page.url()).toContain("side-type-fork");
+      const pane = visibleChats(page).last();
+      const side = pane.locator(".chat-thread");
+      await side.getByText(answerText).waitFor();
+      for (const [index, text] of [questionText, answerText].entries()) {
+        const expected = expectedStyles[index]!;
         expect(expected.family).toContain("Fraunces");
         expect(await textStyle(side, text)).toEqual(expected);
       }
-      await page.evaluate(() =>
-        document.documentElement.style.setProperty("--control-ui-text-scale", "1.25"),
+      await scale("1.25");
+      expect(await textStyle(side, questionText)).toEqual(scaled);
+      const sideInput = await typography(
+        pane.getByRole("textbox", { name: "Chat composer", exact: true }),
       );
-      expect(await textStyle(side, questionText)).toEqual(await textStyle(main, questionText));
-      const mainInput = await typography(
-        page.getByRole("textbox", {
-          name: "Chat composer",
-          exact: true,
-          includeHidden: true,
-        }),
-      );
-      const sideInput = await typography(side.getByRole("textbox"));
       if (width === 390) {
         expect(mainInput.size).toBe("17.5px");
         expect(sideInput).toMatchObject({
@@ -94,7 +101,7 @@ suite.define(() => {
       expect(await wrap.getAttribute("aria-pressed")).toBe("true");
       const code = assistant.locator(".code-block-viewport code");
       expect(await code.evaluate((node) => getComputedStyle(node).whiteSpace)).toBe("pre-wrap");
-      for (const surface of [main, side]) {
+      for (const surface of width === 390 ? [side] : [main, side]) {
         const user = surface.locator(".chat-group.user");
         expect(
           await user
@@ -104,9 +111,7 @@ suite.define(() => {
         expect(await user.locator(".code-block-wrap").isVisible()).toBe(false);
         expect(await user.locator("pre code").textContent()).toContain("eight");
       }
-      const overflow = await side
-        .locator(".chat-session-rail__thread")
-        .evaluate((node) => node.scrollWidth - node.clientWidth);
+      const overflow = await side.evaluate((node) => node.scrollWidth - node.clientWidth);
       expect(overflow).toBeLessThanOrEqual(1);
     });
   });

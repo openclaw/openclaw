@@ -134,7 +134,7 @@ export function main(root = process.cwd(), argv: string[] = process.argv.slice(2
       increaseTitle: "Wall-clock test timeout races exceed the grandfathered per-file baseline:",
       expansionTitle: "The test timeout race baseline may only shrink:",
       guidance:
-        "New wall-clock test deadlines are not allowed (docs/help/testing/writing-tests.md: Cost budget, Flake triage).\n" +
+        "New wall-clock test deadlines are not allowed (contributing/help/testing/writing-tests.md: Cost budget, Flake triage).\n" +
         "Instead of withTestTimeout/raceWithTimeoutResult or a local copy, wait for the owned completion signal:\n" +
         "awaitGateBeforeSettlement(gate, operation, message) or withinTest(work, signal) from test/helpers/promise.ts,\n" +
         "or vi.useFakeTimers() driven through the owner's injected clock seam.",

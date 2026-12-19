@@ -280,7 +280,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   const renderOpenClawToolWorkflowHints =
     isOpenClawMainPromptSurface(promptSurface) && params.codeModeActive !== true;
 
-  const hasExec = availableTools.has("exec");
+  // Code Mode's visible exec runs JavaScript. Shell guidance requires a
+  // callable catalog binding as well as its visible JavaScript control.
+  const hasExec = params.codeModeActive
+    ? visibleTools.has("exec") && params.capabilityToolNames?.includes("exec") === true
+    : availableTools.has("exec");
   const hasProcess = availableTools.has("process");
   const hasGateway = availableTools.has("gateway");
   const hasOpenClaw = availableTools.has("openclaw");
@@ -633,7 +637,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
           '- YouTube: `[embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Video" /]` (no widget needed).',
         ],
         "## Control UI Side Chat",
-        `The operator has a read-only Side chat for status and explanations, so do not spend main-thread turns${hasSessionsSpawn ? " or subagents (`sessions_spawn` is for delegated deliverables)" : ""} on status summaries or re-explaining recent work.`,
+        "Side chat opens a separate fork with normal session permissions. It does not interrupt the original conversation or automatically send replies back.",
       ],
     messaging: () =>
       buildMessagingSection({

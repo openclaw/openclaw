@@ -1,4 +1,3 @@
-import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
@@ -30,6 +29,7 @@ import type {
   SessionsYieldCallback,
   SessionsYieldRuntimeClaim,
 } from "./tools/sessions-yield-tool.js";
+import type { UserExcerptSource } from "./tools/user-message-excerpt.js";
 
 export type OpenClawSharedToolsOptions = {
   requesterFastMode?: EmbeddedRunFastModeParam;
@@ -42,7 +42,7 @@ export type OpenClawSharedToolsOptions = {
   questionPrompt?: QuestionPromptDelivery;
   toolBindings?: Readonly<Record<string, unknown>>;
   conversationRecall?: ConversationRecallContext;
-  getCurrentUserMessages?: () => readonly AgentMessage[];
+  getCurrentUserMessages?: () => readonly UserExcerptSource[];
   memoryAudience?: MemoryAudience;
   memoryFlush?: Pick<MemoryFlushToolRunContext, "flushId" | "resolveUserMessageExcerpt">;
   nativeChannelId?: string;

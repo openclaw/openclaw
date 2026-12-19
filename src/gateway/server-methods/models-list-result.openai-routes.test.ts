@@ -28,8 +28,8 @@ const IMPLICIT_CODEX_RUNTIME = {
 const IMPLICIT_OPENCLAW_RUNTIME = {
   id: "openclaw",
   cloudPlacementSupported: true,
-  cloudPlacementExecutionMode: "worker-turn",
-  devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+  cloudPlacementExecutionMode: "remote-exec",
+  devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
   devicePlacementSupported: true,
   source: "implicit",
 } as const;

@@ -9,11 +9,12 @@ import type {
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
 import type { SessionCreateParams, SessionCreateRequestOptions } from "./create.ts";
-import type {
-  SessionPatch,
-  SessionPatchOptions,
-  SessionPatchResult,
-  SessionPatchRoute,
+import {
+  changesSessionPlacement,
+  type SessionPatch,
+  type SessionPatchOptions,
+  type SessionPatchResult,
+  type SessionPatchRoute,
 } from "./patch.ts";
 import { mapSessionResultRows } from "./reconcile.ts";
 import { createSessionArchiveState } from "./session-archive-state.ts";
@@ -27,6 +28,7 @@ import {
   createOptimisticRowField,
   createOptimisticPinPatches,
   createOptimisticSettingsPatches,
+  optimisticSessionRowFields,
   resolvePendingConversation,
   resolvePendingRowTarget,
   resolvePredecessorRowTarget,
@@ -169,8 +171,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       patchParams.label !== undefined ||
       patchParams.icon !== undefined ||
       patchParams.color !== undefined ||
-      options.previewSidebarRoot ||
-      patchParams.category !== undefined ||
+      changesSessionPlacement(patchParams) ||
       patchParams.snoozedUntil !== undefined ||
       patchParams.pinned !== undefined ||
       patchParams.unread === false ||
@@ -479,8 +480,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
       applyPendingRow(archiveState.applyRow(row), sourceAgentId),
     observePendingFields(
       row: GatewaySessionRow,
-      names: readonly string[],
-      sourceAgentId?: string | null,
+      sourceAgentId: string | null | undefined,
+      fields?: readonly string[],
     ) {
       if (!hasPendingRowPatches()) {
         return;
@@ -499,6 +500,11 @@ export function createSessionMutations(host: SessionMutationsHost) {
       ) {
         return;
       }
+      const names =
+        fields ??
+        (row.rowMode
+          ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
+          : optimisticSessionRowFields);
       for (const owner of rowPatches) {
         owner.observe(row, names, identity);
       }

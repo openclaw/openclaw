@@ -51,6 +51,29 @@ export type ManagedWorktreeRecord = Omit<
   gcRetry?: WorktreeRemovalDeferral;
 };
 
+export type WorktreeCleanupMutation = <T>(
+  run: () => Promise<T>,
+  options?: { settle?: true },
+) => Promise<T>;
+
+export type WorktreeCleanupOwnerPolicy = {
+  retryDeferred?: boolean;
+  beforeRemoval?: (record: ManagedWorktreeRecord) => Promise<void>;
+  prepareOwners?: (
+    records: readonly ManagedWorktreeRecord[],
+  ) => Promise<Pick<WorktreeCleanupOwnerPolicy, "readOwnerState" | "readOwnerActivityAt">>;
+  readOwnerState?: (
+    ownerKind: ManagedWorktreeOwnerKind,
+    ownerId: string,
+  ) => "active" | "retired" | "idle" | "other";
+  readOwnerActivityAt?: (ownerId: string) => number | undefined;
+  withOwnerCleanup?: <T>(
+    record: ManagedWorktreeRecord,
+    run: (withOwnerMutation: WorktreeCleanupMutation) => Promise<T>,
+    signal?: AbortSignal,
+  ) => Promise<T>;
+};
+
 export type WorktreeRegistryPredicate =
   | { kind: "activity"; id: string; lastActiveAt: number }
   | { kind: "session-owner"; id: string; sessionKey: string }
@@ -167,7 +190,9 @@ export type WorktreeCreationPublication = {
   record?: ManagedWorktreeRecord;
 };
 
-export type RemoveManagedWorktreeResult = Omit<SchemaContract<WorktreesRemoveResult>, "cleanup">;
+export type RemoveManagedWorktreeResult = Omit<SchemaContract<WorktreesRemoveResult>, "cleanup"> & {
+  cleanup?: ManagedWorktreeRunEndCleanup;
+};
 
 export type ManagedWorktreeBranch = WorktreeBranch;
 
@@ -209,10 +234,13 @@ export type ManagedWorktreeGcResult = {
   eligibleCount: number;
   deferredCount: number;
   failedCount: number;
+  failuresByStage?: Partial<Record<ManagedWorktreeGcResult["issues"][number]["stage"], number>>;
   protectedCount: number;
   protectionReasons: Record<string, number>;
   limitsSatisfied: boolean | null;
   evictions?: Partial<Record<"merged" | "squashed" | "idle-age" | "dirty-purged", number>>;
+  idleSkips?: { notIdle: number; ownerKind: number };
+  removalPressure?: { waits: number; waitedMs: number; waitingSince: number | null };
 };
 
 export type ManagedWorktreeGcReceipt = ManagedWorktreeGcResult & {

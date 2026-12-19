@@ -37,6 +37,7 @@ import {
 import { log } from "../logger.js";
 import { normalizeAssistantReplayContent } from "../replay-history.js";
 import {
+  composeSessionPermissionNotice,
   createToolResultPromptProjectionState,
   type ToolResultPromptProjectionState,
 } from "../session-prompt-state.js";
@@ -95,6 +96,8 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   sessionAgentId: string;
   runtimeModel?: string;
   systemPromptText: string;
+  permissionNotice?: string;
+  pinnedSystemPrompt?: string;
   runAbortSignal?: AbortSignal;
   getPluginToolRoutes?: () => ReadonlyMap<string, PluginHookToolRoute> | undefined;
   workspaceMemoryPath?: string;
@@ -329,8 +332,15 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
           model,
         });
   };
-  input.registerSystemPromptTransform?.(compose, { replacesBase: Boolean(legacySystemPrompt) });
-  const composedSystemPrompt = compose(systemPromptText);
+  if (input.pinnedSystemPrompt === undefined) {
+    input.registerSystemPromptTransform?.(compose, { replacesBase: Boolean(legacySystemPrompt) });
+  }
+  const composedSystemPrompt =
+    input.pinnedSystemPrompt ??
+    composeSessionPermissionNotice(
+      compose(systemPromptText),
+      preserveExactPrompt ? undefined : input.permissionNotice,
+    );
   if (composedSystemPrompt !== systemPromptText) {
     setSystemPrompt(composedSystemPrompt);
   }
@@ -386,13 +396,16 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
 
 type PromptContextAttempt = Pick<
   EmbeddedRunAttemptParams,
+  | "bashElevated"
   | "config"
   | "contextTokenBudget"
   | "currentInboundContext"
   | "currentInboundEventKind"
+  | "execOverrides"
   | "internalEvents"
   | "fallbackActive"
   | "runtimeContextFragments"
+  | "sessionForkRequest"
   | "sessionId"
   | "sessionKey"
   | "sessionTarget"
@@ -414,6 +427,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   executionHost?: boolean;
+  sandboxAvailable?: boolean;
   attempt: PromptContextAttempt;
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
@@ -441,7 +455,10 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     input.preparedUserTurnMessage as { timestamp?: unknown } | undefined
   )?.timestamp;
   const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(input.messages);
-  let sessionMessages = normalizeAssistantReplayContent(heartbeatFiltered);
+  let sessionMessages = normalizeAssistantReplayContent(
+    heartbeatFiltered,
+    input.isRawModelRun ? undefined : input.preparedUserTurnMessage,
+  );
   if (sessionMessages !== heartbeatFiltered || sessionMessages.length < input.messages.length) {
     input.replaceSessionMessages(sessionMessages);
   } else {
@@ -468,6 +485,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     promptToolResultAggregateMaxChars,
     createToolResultPromptProjectionState(input.toolResultPromptProjectionState),
+    true,
   );
   const { aggregatePressureEngaged } = promptToolResultTruncation;
   sessionMessages = promptToolResultTruncation.messages;
@@ -529,12 +547,17 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       : undefined;
   const systemPromptForHook = input.systemPromptText;
   const runtimeFacts =
-    input.isRawModelRun || attempt.operation === "settled-tool-finalization"
+    input.isRawModelRun ||
+    attempt.operation === "settled-tool-finalization" ||
+    attempt.sessionForkRequest?.cachedReply
       ? []
       : await buildRuntimeFactsContext({
           capabilityToolNames: input.capabilityToolNames,
           executionHost: input.executionHost,
+          sandboxAvailable: input.sandboxAvailable,
           cfg: attempt.config ?? {},
+          execOverrides: attempt.execOverrides,
+          bashElevated: attempt.bashElevated,
           userMessage: attempt.skipPreparedUserTurnMessage
             ? undefined
             : attempt.userTurnTranscriptRecorder?.message,
@@ -620,8 +643,6 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     ...(runtimeContextMessageForCurrentTurn ? { runtimeContextMessageForCurrentTurn } : {}),
     runtimeContextFragments: contextFragments,
-    runtimeContextForHistory: (history: readonly unknown[]) =>
-      contextFragmentsFor(omitCarriedSnapshots(history)),
     systemPromptForHook,
   };
 }

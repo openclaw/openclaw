@@ -5,6 +5,7 @@ import type { ProviderPluginCatalog } from "../plugins/provider-catalog.types.js
 import { createEmptyPluginSetupRegistry } from "../plugins/setup-registry.test-support.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveUsableAgentCredentialModes } from "./agent-auth-credentials.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
@@ -42,6 +43,7 @@ import {
   token,
   providerConfig,
 } from "./model-catalog-fixtures.test-support.js";
+import { findModelByNativeAlias } from "./model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as openaiRoutes from "./openai-model-routes.js";
 import { createPreparedAccountCatalogAccess } from "./prepared-model-runtime.catalog-auth.js";
@@ -247,10 +249,7 @@ describe("captured model decisions", () => {
     ).rejects.toThrow("changed");
     expect(prepared.snapshot.providerOutcomes).toEqual([]);
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it("offers an authenticated non-CLI harness alongside the configured host runtime", async () => {
     const copilotEntry = model("github-copilot", "fixture-model");
@@ -783,11 +782,17 @@ describe("catalog decisions with prepared CLI auth directories", () => {
 it("projects exact native IDs and effort levels without expanding a restricted menu", () => {
   const native = model("claude-cli", "claude-future", {
     name: "Future",
+    params: { nativeModelAliases: ["future"], claudeCodeFastMode: true },
     reasoning: true,
     thinkingLevelMap: { low: "low", max: "max" },
   });
   const donor = model("anthropic", "claude-future", {
     name: "Hosted metadata",
+    params: {
+      canonicalModelId: "claude-future",
+      nativeModelAliases: ["hosted"],
+      claudeCodeFastMode: false,
+    },
     contextWindow: 456_000,
     thinkingLevelMap: { high: "high" },
   });
@@ -807,12 +812,21 @@ it("projects exact native IDs and effort levels without expanding a restricted m
         provider: "anthropic",
         id: native.id,
         contextWindow: 456_000,
+        params: { ...native.params, canonicalModelId: "claude-future" },
         thinkingLevelMap: native.thinkingLevelMap,
       },
     ],
     staticEntries: [],
   });
-  expect(projectClaudeCliNativeCatalog(snapshot, false).entries).toContain(donor);
+  const mixed = projectClaudeCliNativeCatalog(snapshot, false);
+  expect(mixed.entries).toContain(donor);
+  for (const { routeVariants } of [mixed, projected]) {
+    expect(findModelByNativeAlias(routeVariants, "claude-cli", "future")).toMatchObject({
+      id: native.id,
+      params: { ...native.params, canonicalModelId: "claude-future" },
+    });
+    expect(findModelByNativeAlias(routeVariants, "claude-cli", "hosted")).toBeUndefined();
+  }
   expect(
     projectClaudeCliNativeCatalog({ ...snapshot, providerOutcomes: [] }, true).entries,
   ).toEqual([donor, hostedOnly]);

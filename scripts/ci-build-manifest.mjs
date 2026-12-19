@@ -1496,7 +1496,8 @@ const plannedUiRealGatewayShards =
     ? uiTestPlan.createUiRealGatewayTestShards(
         uiTestGroups.e2e,
         process.env,
-        releaseGate ||
+        mainValidation ||
+          releaseGate ||
           (workflowEventName === "workflow_dispatch" &&
             process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
           ? 3

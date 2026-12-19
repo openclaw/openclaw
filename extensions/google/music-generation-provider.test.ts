@@ -93,12 +93,27 @@ it("keeps music format metadata independent between modes and provider instances
     expect(formats).toEqual({
       "lyria-3-clip-preview": ["mp3"],
       "lyria-3-pro-preview": ["mp3", "wav"],
+      "lyria-4": ["mp3"],
     });
   }
   expect(new Set(formatsByMode).size).toBe(4);
   for (const model of ["lyria-3-clip-preview", "lyria-3-pro-preview"]) {
     expect(new Set(formatsByMode.map((formats) => formats?.[model])).size).toBe(4);
   }
+});
+
+it("generates Lyria 4 audio and rejects cover images before dispatch", async () => {
+  generateContentMock.mockResolvedValue(googleMusicAudioResponse());
+  const result = await generateMusic({ model: "lyria-4", format: "mp3" });
+  expect(result.tracks[0]?.mimeType).toBe("audio/mpeg");
+  expect(generateContentMock).toHaveBeenCalledWith(expect.objectContaining({ model: "lyria-4" }));
+  await expect(
+    generateMusic({
+      model: "lyria-4",
+      inputImages: [{ buffer: Buffer.from("image"), mimeType: "image/png" }],
+    }),
+  ).rejects.toThrow("does not accept reference images");
+  expect(generateContentMock).toHaveBeenCalledTimes(1);
 });
 
 it("names returned audio by its bytes when the provider omits a specific type", async () => {

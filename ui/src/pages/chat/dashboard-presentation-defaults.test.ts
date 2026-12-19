@@ -252,7 +252,6 @@ describe("dashboard default activation and personal layout persistence", () => {
         presentationId: "cross-tab-dashboard",
         presented: true,
         gatewaySnapshot: h.pane.context.gateway.snapshot,
-        setObserverVisibility: vi.fn(),
         updateSidebarLayout: h.state.updateSidebarLayout,
       });
       if (next !== undefined) {

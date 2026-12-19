@@ -29,7 +29,7 @@ export type SessionEntryWorkerRead = SessionStoreWorkerReadScope &
   SessionExactEntriesWorkerSelection & {
     lifecycleSessionKey?: string;
     snapshotFields?: readonly SessionEntrySnapshotField[];
-    projection?: "full" | "sharing" | "list" | "exact" | "worktree";
+    projection?: "full" | "sharing" | "list" | "exact" | "worktree" | "worktree-terminal";
     includeMembers?: boolean;
     includeParticipantRecords?: boolean;
     includeAuthorization?: boolean;
