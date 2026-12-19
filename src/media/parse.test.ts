@@ -67,6 +67,13 @@ describe("splitMediaFromOutput", () => {
     },
   );
 
+  it("keeps a single underscore in a directory inside a double-underscore wrapper", () => {
+    expectAcceptedMediaPathCase(
+      "deliveries/render_/my__clip.mp4",
+      "__MEDIA:deliveries/render_/my__clip.mp4__",
+    );
+  });
+
   it("keeps wrapped MEDIA examples in prose and code, and incomplete spans, as text", () => {
     for (const line of [
       "Use **MEDIA:deliveries/clip.mp4** here.",

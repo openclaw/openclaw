@@ -34,7 +34,7 @@ function mediaDirectiveLine(line: string): string | undefined {
     return undefined;
   }
   const closesEarly = marker.startsWith("_")
-    ? /_(?![_\p{L}\p{N}])/u.test(inner)
+    ? (marker === "__" ? /__(?![_\p{L}\p{N}])/u : /_(?![_\p{L}\p{N}])/u).test(inner)
     : inner.includes(marker);
   return closesEarly ? undefined : inner;
 }
