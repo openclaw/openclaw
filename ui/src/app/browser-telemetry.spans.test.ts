@@ -190,18 +190,20 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
     faro.api.pushError(new Error("fixture ordered error"));
     publish({ hello });
     await vi.advanceTimersByTimeAsync(0);
-    const ordered = batches.slice(beforeKinds).filter(
-      (batch) =>
-        batch.events?.some((event) => event.name === "ordered") || batch.exceptions?.length,
-    );
+    const ordered = batches
+      .slice(beforeKinds)
+      .filter(
+        (batch) =>
+          batch.events?.some((event) => event.name === "ordered") || batch.exceptions?.length,
+      );
     expect(
       ordered.map((batch) =>
         batch.events?.some((event) => event.name === "ordered") ? "event" : "exception",
       ),
     ).toEqual(["event", "exception"]);
-    expect(
-      ordered.every((batch) => !(batch.events?.length && batch.exceptions?.length)),
-    ).toBe(true);
+    expect(ordered.every((batch) => !(batch.events?.length && batch.exceptions?.length))).toBe(
+      true,
+    );
 
     let rejectedAggregates = 0;
     send = async (batch) => {
