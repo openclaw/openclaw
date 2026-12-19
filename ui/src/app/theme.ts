@@ -43,6 +43,7 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
     document.documentElement.classList.contains("openclaw-native-ios");
   if (
     typeof document === "undefined" ||
+    document.getElementById("openclaw-theme-tokens") !== null ||
     (!nativeIOS && (theme === "claw" || !isBuiltinThemeId(theme)))
   ) {
     ready();

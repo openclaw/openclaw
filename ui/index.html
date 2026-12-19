@@ -47,6 +47,8 @@
       globalThis.__zod_globalConfig.jitless = true;
 
       (function () {
+        var bootPresentation;
+        /* control-ui-theme-presentation */
         function activateBootStyles(event) {
           var link = event.target;
           if (link.id !== "openclaw-boot-styles") return;
@@ -120,6 +122,8 @@
         var settingsKey = "openclaw.control.settings.v1:" + bootScope;
         var cacheStyle;
         var cacheRecord;
+        var cacheComputed = false;
+        var cacheAccentOverride;
         function colors(values) {
           var result = {};
           if (!values || typeof values !== "object" || Array.isArray(values)) return result;
@@ -144,6 +148,8 @@
           clear: function () {
             cacheStyle?.remove();
             cacheStyle = undefined;
+            cacheComputed = false;
+            cacheAccentOverride = undefined;
           },
           forget: function (key, theme) {
             this.clear();
@@ -157,7 +163,7 @@
               }
             } catch (e) {}
           },
-          apply: function (key, theme, mode, includeComputed) {
+          apply: function (key, theme, mode, includeComputed, accentPreference) {
             this.clear();
             try {
               var raw = localStorage.getItem(key + ":palette");
@@ -167,6 +173,10 @@
                 saved.theme !== theme ||
                 !Number.isFinite(saved.savedAt) ||
                 saved.savedAt < 0 ||
+                (saved.accentOverride !== undefined &&
+                  saved.accentOverride !== null &&
+                  (typeof saved.accentOverride !== "string" ||
+                    !/^#[0-9a-f]{6}$/.test(saved.accentOverride))) ||
                 (saved.fixedMode !== undefined &&
                   saved.fixedMode !== "light" &&
                   saved.fixedMode !== "dark")
@@ -177,12 +187,24 @@
                 mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
               }
               if (mode !== "light" && mode !== "dark") return;
-              var palette = colors(saved[mode]);
-              if (includeComputed !== false && saved.resolvedMode === mode) {
-                Object.assign(palette, colors(saved.colors));
-              }
-              if (!palette["--bg"] || !palette["--text"]) return;
               cacheRecord = { key: key, theme: theme, raw: raw };
+              cacheAccentOverride = saved.accentOverride;
+              var requestedAccent =
+                accentPreference === "theme"
+                  ? null
+                  : typeof accentPreference === "string" && /^#?[0-9a-f]{6}$/i.test(accentPreference.trim())
+                    ? "#" + accentPreference.trim().replace(/^#/, "").toLowerCase()
+                    : undefined;
+              var palette = colors(saved[mode]);
+              var useComputed =
+                includeComputed !== false &&
+                saved.resolvedMode === mode &&
+                (requestedAccent === undefined ||
+                  saved.accentOverride === undefined ||
+                  requestedAccent === saved.accentOverride);
+              if (useComputed) Object.assign(palette, colors(saved.colors));
+              if (!palette["--bg"] || !palette["--text"]) return;
+              cacheComputed = useComputed;
               cacheStyle = document.createElement("style");
               cacheStyle.id = "openclaw-cached-palette";
               cacheStyle.textContent =
@@ -204,11 +226,14 @@
               return mode;
             } catch (e) {}
           },
-          save: function (key, theme, mode, palette, fixedMode) {
+          save: function (key, theme, mode, palette, fixedMode, accentOverride, expectedRaw) {
             try {
+              if (expectedRaw !== undefined && localStorage.getItem(key + ":palette") !== expectedRaw)
+                return;
               var saved = {
                 theme: theme,
                 fixedMode: fixedMode,
+                accentOverride: accentOverride,
                 resolvedMode: mode,
                 savedAt: Date.now(),
               };
@@ -236,6 +261,7 @@
               if (new Blob([raw]).size <= 65536) {
                 localStorage.setItem(key + ":palette", raw);
                 cacheRecord = { key: key, theme: theme, raw: raw };
+                return raw;
               }
             } catch (e) {}
           },
@@ -314,9 +340,7 @@
           if (s && s.chatSendShortcut === "modifier-enter") {
             document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
-        } catch (e) {
-          if (!nativeIOS) return;
-        }
+        } catch (e) {}
         try {
           var t = nativeIOS ? "claw" : s && s.theme;
           var m = nativeIOS ? "system" : s && s.themeMode;
@@ -328,7 +352,7 @@
           var media = mode === "system" && window.matchMedia("(prefers-color-scheme: light)");
           if (media) mode = media.matches ? "light" : "dark";
           var family = theme === "knot" ? "openknot" : theme;
-          if (theme !== "claw" || nativeIOS) {
+          if (!bootPresentation && (theme !== "claw" || nativeIOS)) {
             var buildId = document.documentElement.getAttribute(
               "data-openclaw-control-ui-build-id",
             );
@@ -344,20 +368,28 @@
             palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
             document.head.appendChild(palette);
           }
-          if (!nativeIOS && s && (THEMES[t] || LEGACY[t])) {
+          if (!nativeIOS && (bootPresentation || (s && (THEMES[t] || LEGACY[t])))) {
             document.documentElement.setAttribute("data-theme-id", theme);
           }
           function applyMode(nextMode) {
+            bootPresentation?.clearControlUiThemeColors();
             var resolved =
               theme === "claw" ? nextMode : family + (nextMode === "light" ? "-light" : "");
             root.setAttribute("data-theme", resolved);
             root.setAttribute("data-theme-mode", nextMode);
             root.setAttribute("data-theme-resolved", nextMode);
             if (!nativeIOS) {
-              window.__OPENCLAW_THEME_CACHE__.apply(settingsKey, t || "claw", nextMode);
+              window.__OPENCLAW_THEME_CACHE__.apply(settingsKey, t || "claw", nextMode, true, s?.accent);
+              if (bootPresentation && !cacheComputed) {
+                bootPresentation.applyControlUiThemeAccent(
+                  s?.accent === "theme" ? undefined : (s?.accent ?? cacheAccentOverride ?? undefined),
+                );
+                bootPresentation.syncControlUiThemeLinks();
+              }
             }
           }
           applyMode(mode);
+          if (bootPresentation) root.style.backgroundColor = "var(--bg)";
           if (reader && media) {
             media.onchange = function () {
               applyMode(media.matches ? "light" : "dark");

@@ -6,7 +6,11 @@ import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
-import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
+import {
+  applyControlUiAccent,
+  controlUiAppliedColors,
+  syncControlUiSystemChrome,
+} from "./control-ui-presentation.ts";
 import { syncCustomThemeStyleTag } from "./custom-theme.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
@@ -34,6 +38,7 @@ declare global {
         theme: string,
         mode: ThemeMode,
         includeComputed?: boolean,
+        accentPreference?: string,
       ): "light" | "dark" | undefined;
       save(
         key: string,
@@ -41,7 +46,9 @@ declare global {
         mode: "light" | "dark",
         palette?: CatalogTheme["palette"],
         fixedMode?: "light" | "dark",
-      ): void;
+        accentOverride?: string | null,
+        expectedRaw?: string,
+      ): string | undefined;
     };
   }
 }
@@ -60,7 +67,7 @@ function applyThemePresentation(
   settings: UiPreferences,
   catalogTheme: CatalogTheme | undefined,
   unavailable: boolean,
-): "light" | "dark" | undefined {
+): { mode: "light" | "dark"; save?: () => void } | undefined {
   if (typeof document === "undefined") {
     return undefined;
   }
@@ -98,7 +105,8 @@ function applyThemePresentation(
   const stylesheet = document.getElementById(`openclaw-theme-palette-${settings.theme}`);
   const livePalette = dynamic
     ? Boolean(catalogTheme)
-    : settings.theme === "claw" ||
+    : document.getElementById("openclaw-theme-tokens") !== null ||
+      settings.theme === "claw" ||
       settings.theme === "custom" ||
       (stylesheet instanceof HTMLLinkElement && Boolean(stylesheet.sheet));
   const cachedMode =
@@ -109,16 +117,26 @@ function applyThemePresentation(
   applyControlUiAccent(settings.accent);
   syncControlUiSystemChrome(true);
 
-  if (!root.classList.contains("openclaw-native-ios") && livePalette) {
-    cache?.save(
-      key,
-      settings.theme,
-      resolvedMode,
-      catalogTheme?.palette ?? (settings.theme === "custom" ? settings.customTheme : undefined),
-      catalogTheme?.mode,
-    );
-  }
-  return cachedMode ?? resolvedMode;
+  let savedRaw: string | undefined;
+  return {
+    mode: cachedMode ?? resolvedMode,
+    save:
+      !root.classList.contains("openclaw-native-ios") && livePalette
+        ? () => {
+            savedRaw =
+              cache?.save(
+                key,
+                settings.theme,
+                resolvedMode,
+                catalogTheme?.palette ??
+                  (settings.theme === "custom" ? settings.customTheme : undefined),
+                catalogTheme?.mode,
+                controlUiAppliedColors.accentOverride,
+                savedRaw,
+              ) ?? savedRaw;
+          }
+        : undefined,
+  };
 }
 
 function livePreferencesKey(settings: UiPreferences): string {
@@ -173,7 +191,10 @@ export function createApplicationTheme(
   let catalogRequested = false;
   let catalogLoadError: ThemeCatalogSnapshot | undefined;
   let disposed = false;
+  let saveAppliedColors: (() => void) | undefined;
+  const stopAppliedColors = controlUiAppliedColors.subscribe(() => saveAppliedColors?.());
   const publish = () => {
+    saveAppliedColors = undefined;
     const generation = ++presentationGeneration;
     let preferencesPublished = false;
     const previousBranding = currentThemeBranding();
@@ -182,10 +203,14 @@ export function createApplicationTheme(
     const branding = themeBranding(presentation, catalogTheme);
     setCurrentThemeBranding(branding);
     syncThemePaletteStylesheet(presentation.theme, () => {
-      if (generation !== presentationGeneration) {
+      if (
+        disposed ||
+        generation !== presentationGeneration ||
+        gateway.connection.gatewayUrl !== presentation.gatewayUrl
+      ) {
         return;
       }
-      const appliedMode = applyThemePresentation(
+      const applied = applyThemePresentation(
         presentation,
         catalogTheme,
         catalog?.isUnavailable(presentation.theme) ?? false,
@@ -195,9 +220,19 @@ export function createApplicationTheme(
         revision: generation,
         theme: presentation.theme,
         resolvedMode:
-          appliedMode ??
+          applied?.mode ??
           (resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark"),
       };
+      saveAppliedColors = () => {
+        if (
+          !disposed &&
+          generation === presentationGeneration &&
+          gateway.connection.gatewayUrl === presentation.gatewayUrl
+        ) {
+          applied?.save?.();
+        }
+      };
+      saveAppliedColors();
       if (preferencesPublished) {
         listeners.publish();
       }
@@ -366,6 +401,8 @@ export function createApplicationTheme(
       disposed = true;
       catalog?.dispose();
       stopPreferences();
+      stopAppliedColors();
+      saveAppliedColors = undefined;
       stopStorage?.();
       stopGateway();
       presentationGeneration += 1;

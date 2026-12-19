@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
+import { buildSync, transformSync } from "esbuild";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import {
   runnerImport,
@@ -49,6 +50,53 @@ const outDir = path.resolve(here, "../dist/control-ui");
 const CONTROL_UI_GIT_READ_TIMEOUT_MS = 2_000;
 const require = createRequire(import.meta.url);
 const json5EsmPath = require.resolve("json5/dist/index.mjs");
+
+function inlineControlUiThemePresentation(html: string, inputs: Set<string>): string {
+  const themeDir = path.join(here, "public/themes");
+  const styles = [
+    ...fs
+      .readdirSync(themeDir)
+      .filter((name) => name.endsWith(".css"))
+      .sort()
+      .map((name) => path.join(themeDir, name)),
+    path.join(here, "src/styles/theme-colors.css"),
+  ];
+  const css = transformSync(
+    styles
+      .map((file) => {
+        inputs.add(file);
+        return fs.readFileSync(file, "utf8");
+      })
+      .join("\n"),
+    { loader: "css", minify: true, legalComments: "none" },
+  ).code;
+  const bundled = buildSync({
+    absWorkingDir: here,
+    entryPoints: ["src/app/control-ui-theme-colors.ts"],
+    bundle: true,
+    write: false,
+    metafile: true,
+    format: "iife",
+    globalName: "bootPresentation",
+    platform: "browser",
+    target: "es2020",
+    minify: true,
+    legalComments: "none",
+  });
+  for (const file of Object.keys(bundled.metafile.inputs)) {
+    inputs.add(path.resolve(here, file));
+  }
+  const source = bundled.outputFiles[0]!.text;
+  const cssLiteral = JSON.stringify(css).replaceAll("<", "\\u003c");
+  return html.replace(
+    "/* control-ui-theme-presentation */",
+    `${source}
+    var themeTokens = document.createElement("style");
+    themeTokens.id = "openclaw-theme-tokens";
+    themeTokens.textContent = ${cssLiteral};
+    document.head.appendChild(themeTokens);`,
+  );
+}
 
 type ControlUiViteAlias = {
   find: string | RegExp;
@@ -958,7 +1006,11 @@ export default function controlUiViteConfig(
       controlUiPrecompressedAssetsPlugin(),
       {
         name: "control-ui-status-sidebar",
-        transformIndexHtml: { order: "pre", handler: inlineControlUiStatusSidebar },
+        transformIndexHtml: {
+          order: "pre",
+          handler: (html) =>
+            inlineControlUiThemePresentation(inlineControlUiStatusSidebar(html), copiedInputs),
+        },
       },
       controlUiBuildOutputPlugin(buildInfo, copiedInputs),
       ...controlUiUpdateCachePlugins(),

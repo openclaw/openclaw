@@ -20,6 +20,7 @@ import {
 import { stubImageDecodeFailure } from "../test-helpers/stub-image-decode.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
 import { initializeControlUiDocumentHead } from "./control-ui-document-head.ts";
+import { applyControlUiOperatorSeamColor } from "./control-ui-presentation.ts";
 import {
   createGatewayEvent,
   createGatewayStoreTestStore,
@@ -775,5 +776,50 @@ it("keeps saved built-in colors when its stylesheet fails", () => {
     gateway.stop();
     document.getElementById("openclaw-theme-palette-rose")?.remove();
     error.mockRestore();
+  }
+});
+
+it("captures effective accent provenance after projection without overwriting a newer record", () => {
+  patchSettings({ theme: "claw", themeMode: "dark", accent: undefined });
+  const root = document.documentElement;
+  root.style.setProperty("--bg", "#101020");
+  root.style.setProperty("--bg-content", "#101020");
+  root.style.setProperty("--text", "#eeeeff");
+  applyControlUiOperatorSeamColor("#123456");
+  const { gateway } = createGatewayStoreTestStore();
+  const applicationTheme = createApplicationTheme(loadSettings(), gateway);
+  const key = settingsKeyForGateway(applicationTheme.settings.gatewayUrl) + ":palette";
+  const read = () => JSON.parse(localStorage.getItem(key) ?? "null");
+  try {
+    expect(read()).toMatchObject({
+      accentOverride: "#123456",
+      colors: { "--accent": "#123456" },
+    });
+    applyControlUiOperatorSeamColor("#00ff00");
+    expect(read()).toMatchObject({
+      accentOverride: "#00ff00",
+      colors: { "--accent": "#00ff00" },
+    });
+    patchSettings({ accent: "#fbbf24" });
+    applyControlUiOperatorSeamColor("#abcdef");
+    expect(read()).toMatchObject({
+      accentOverride: "#fbbf24",
+      colors: { "--accent": "#fbbf24" },
+    });
+    patchSettings({ accent: "theme" });
+    applyControlUiOperatorSeamColor("#654321");
+    expect(read().accentOverride).toBeNull();
+    patchSettings({ accent: undefined });
+    expect(read()).toMatchObject({
+      accentOverride: "#654321",
+      colors: { "--accent": "#654321" },
+    });
+    const newer = JSON.stringify({ ...read(), savedAt: read().savedAt + 1 });
+    localStorage.setItem(key, newer);
+    applyControlUiOperatorSeamColor("#112233");
+    expect(localStorage.getItem(key)).toBe(newer);
+  } finally {
+    applicationTheme.dispose();
+    applyControlUiOperatorSeamColor(undefined);
   }
 });
