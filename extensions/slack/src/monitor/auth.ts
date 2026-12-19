@@ -327,7 +327,7 @@ export async function authorizeSlackSystemEventSender(params: {
   retryNameLookup?: boolean;
   interactiveEvent?: boolean;
   senderAuthentication?: "verified" | "asserted";
-  refreshSender?: boolean;
+  refreshSender?: boolean | "missing-profile-scope";
 }): Promise<SlackSystemEventAuthorization> {
   const senderId = params.senderId?.trim();
   if (!senderId) {
@@ -344,12 +344,16 @@ export async function authorizeSlackSystemEventSender(params: {
   }
 
   const channelId = params.channelId?.trim();
+  const recheckIdOnly = params.refreshSender === "missing-profile-scope";
   let channelType = normalizeSlackChannelType(params.channelType, channelId);
   let channelName: string | undefined;
   if (channelId) {
     const teamId = params.eventScope?.teamId ?? params.ctx.teamId;
     const refreshRoom =
       params.refreshSender && needsCurrentRoomName(params.ctx, channelId, channelType, teamId);
+    if (recheckIdOnly && refreshRoom) {
+      return { allowed: false, reason: "channel-metadata-unavailable", channelType };
+    }
     const info = await (
       refreshRoom
         ? params.ctx.resolveChannelName(channelId, params.eventScope, "fresh")
@@ -392,11 +396,12 @@ export async function authorizeSlackSystemEventSender(params: {
     : params.interactiveEvent && params.senderAuthentication === "verified"
       ? "interaction"
       : undefined;
-  let senderInfo = params.retryNameLookup
-    ? undefined
-    : profileMode
-      ? await params.ctx.resolveUserName(senderId, params.eventScope, profileMode)
-      : await params.ctx.resolveUserName(senderId, params.eventScope);
+  let senderInfo =
+    params.retryNameLookup || recheckIdOnly
+      ? undefined
+      : profileMode
+        ? await params.ctx.resolveUserName(senderId, params.eventScope, profileMode)
+        : await params.ctx.resolveUserName(senderId, params.eventScope);
   if (params.refreshSender && senderInfo?.error && isTransientSlackApiError(senderInfo.error)) {
     senderInfo = await params.ctx.resolveUserName(senderId, params.eventScope, "fresh");
   }
@@ -431,7 +436,7 @@ export async function authorizeSlackSystemEventSender(params: {
       })
     : null;
   const channelUsersAllowlistConfigured = (channelConfig?.users?.length ?? 0) > 0;
-  const decision = await (async (): Promise<ChannelIngressDecision> => {
+  const decision = await (async (): Promise<ChannelIngressDecision | undefined> => {
     const systemInteractiveEvent = params.interactiveEvent === true;
     const systemRetryNameLookup = params.retryNameLookup && params.ctx.allowNameMatching;
     const isDirectMessage = ingressChannelType === "im";
@@ -533,6 +538,22 @@ export async function authorizeSlackSystemEventSender(params: {
           : undefined,
     };
     const result = await resolver.message(input);
+    if (recheckIdOnly) {
+      const { dm, group, commandOwner } = result.state.allowlists;
+      const matchesId = (isDirectMessage ? [dm] : [group, commandOwner]).some((list) =>
+        list.normalizedEntries.some(
+          (entry) =>
+            !entry.wildcard &&
+            list.match.matchedPairs?.some(
+              (pair) =>
+                pair.opaqueEntryId === entry.opaqueEntryId &&
+                (pair.opaqueSubjectId === "senderId" ||
+                  pair.opaqueSubjectId === "workspaceSenderId"),
+            ),
+        ),
+      );
+      return matchesId ? result.ingress : undefined;
+    }
     if (
       result.ingress.decision !== "allow" &&
       systemRetryNameLookup &&
@@ -550,13 +571,13 @@ export async function authorizeSlackSystemEventSender(params: {
     }
     return result.ingress;
   })();
-  if (decision.decision === "allow") {
+  if (decision?.decision === "allow") {
     return {
       allowed: true,
       channelType,
       channelName,
       ...(params.interactiveEvent && senderInfo?.name ? { senderName: senderInfo.name } : {}),
-      ...(senderInfo?.missingProfileScope ? { missingProfileScope: true } : {}),
+      ...(senderInfo?.missingProfileScope || recheckIdOnly ? { missingProfileScope: true } : {}),
       ...(params.refreshSender && senderInfo && "error" in senderInfo
         ? { profileUnavailable: true }
         : {}),

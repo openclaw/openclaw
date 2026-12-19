@@ -93,6 +93,7 @@ it.each([
     }
     const source = {
       context: buildChannelInboundEventContext(ingressMessage(id, target.sessionKey, "U1")),
+      bindingPluginId: "room-owner",
       reauthorize: vi.fn(async () => {
         expect(instance.hasActiveCall).toBe(true);
         return { senderName: "Ada" };
@@ -101,7 +102,11 @@ it.each([
     host.capture.mockResolvedValueOnce({ ...target, sessionId: "original", generation: "process" });
     await instance.run(() => capture(target.agentId, target.sessionKey, source));
     expect(host.capture).toHaveBeenCalledExactlyOnceWith(target.agentId, target.sessionKey, {
-      interaction: { context: source.context, reauthorize: expect.any(Function) },
+      interaction: {
+        context: source.context,
+        bindingPluginId: "room-owner",
+        reauthorize: expect.any(Function),
+      },
       assertCurrent: expect.any(Function),
     });
     const captured = host.capture.mock.calls[0]?.[2];

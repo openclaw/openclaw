@@ -303,7 +303,13 @@ describe("registerSlackInteractionEvents", () => {
       expect(warning).toHaveBeenCalledExactlyOnceWith(
         "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
       );
-      expectNotCalled(resolveSessionKey, captureInteraction, enqueueEvent, respond);
+      expectNotCalled(captureInteraction, enqueueEvent);
+      if (allowedUser === "U123") {
+        expect(respond).toHaveBeenCalledTimes(2);
+        expectPrivateReply("This shortcut didn't reach the agent. Send your request as a message.");
+      } else {
+        expectNotCalled(resolveSessionKey, respond);
+      }
 
       info.mockResolvedValue(profile);
       await getShortcutHandler()({
@@ -317,6 +323,42 @@ describe("registerSlackInteractionEvents", () => {
       });
       expect(info).toHaveBeenCalledTimes(4);
       expect(warning).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["revoked", "retired", "reassigned", "unavailable", "missing URL", "wildcard", "plugin"])(
+    "keeps a blocked shortcut private when access or delivery is uncertain (%s)",
+    async (reason) => {
+      await verifyInteractionSender();
+      const { monitor, info, ctx, resolveSessionKey, getShortcutHandler } = setupProfileLookup(
+        missingScope,
+        reason === "wildcard" ? "*" : "U123",
+      );
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+      let allowed = true;
+      ctx.isChannelAllowed = () => allowed;
+      resolveSessionKey.mockImplementationOnce(async () => {
+        if (reason === "unavailable") {
+          throw new Error("Binding unavailable");
+        }
+        allowed = reason !== "revoked";
+        ctx.isInstallationCurrent = () => reason !== "retired";
+        return {
+          agentId: "ops",
+          sessionKey: reason === "reassigned" ? "agent:ops:main" : "agent:ops:slack:channel:C1",
+          bindingPluginId: reason === "plugin" ? "room-owner" : undefined,
+        };
+      });
+      const body = messageShortcutBody();
+      await getShortcutHandler()({
+        ack,
+        body: reason === "missing URL" ? { ...body, response_url: "" } : body,
+        respond,
+      });
+      expect(ack).toHaveBeenCalledOnce();
+      expect(info).toHaveBeenCalledOnce();
+      expect(warning).toHaveBeenCalledOnce();
+      expectNotCalled(respond, captureInteraction, enqueueEvent);
     },
   );
 
@@ -388,7 +430,7 @@ describe("registerSlackInteractionEvents", () => {
     expect(warning).not.toHaveBeenCalled();
   });
 
-  it("refuses unbound shortcuts and modals until the channel owns capture", async () => {
+  it("binds interaction capture only when the channel registers its handlers", async () => {
     const { getShortcutHandler, submit, runtimeLog } = withActions(
       setupRegisteredInteractions({}, () => {
         Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
@@ -405,6 +447,9 @@ describe("registerSlackInteractionEvents", () => {
       captureChannelInteractionTargetV1: captureInteraction,
     });
     await getShortcutHandler()({ ack, body: shortcutBody() });
+    expectNotCalled(captureInteraction, enqueueEvent);
+    const registered = setupRegisteredInteractions();
+    await registered.getShortcutHandler()({ ack, body: shortcutBody() });
     expect(captureInteraction).toHaveBeenCalledOnce();
     expect(enqueueEvent).toHaveBeenCalledOnce();
   });
@@ -519,7 +564,7 @@ describe("registerSlackInteractionEvents", () => {
 
   it.each([
     "ACP",
-    "older host",
+    "unsupported registration",
     "retired",
     "revoked",
     "inactive",
@@ -537,7 +582,7 @@ describe("registerSlackInteractionEvents", () => {
             reason === "inactive" && mode === "fresh" ? { inactive: true } : { name: "Ada" },
         },
         () => {
-          if (reason === "older host") {
+          if (reason === "unsupported registration") {
             Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
           }
         },
@@ -552,7 +597,7 @@ describe("registerSlackInteractionEvents", () => {
         } else if (reason === "unavailable") {
           throw new Error("Binding unavailable");
         }
-        return reason === "older host"
+        return reason === "unsupported registration"
           ? { agentId: "main", sessionKey: "agent:main:slack:channel:c1" }
           : acp;
       });
@@ -564,7 +609,7 @@ describe("registerSlackInteractionEvents", () => {
       });
       expect(ack).toHaveBeenCalledOnce();
       expectNotCalled(captureInteraction, enqueueEvent);
-      if (reason === "ACP" || reason === "older host") {
+      if (reason === "ACP" || reason === "unsupported registration") {
         expect(respond).toHaveBeenCalledOnce();
         expectPrivateReply("This shortcut didn't reach the agent. Send your request as a message.");
       } else {

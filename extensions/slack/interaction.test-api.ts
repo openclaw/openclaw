@@ -20,6 +20,7 @@ export function createSlackShortcut(params: {
   initialName?: string;
   profileFailure?: "once" | "ongoing" | "nameless" | "deactivated";
   global?: boolean;
+  threadTs?: string;
   modal?: { channelId?: string; sessionKey: string };
 }) {
   const queue = createChannelIngressQueueForTests<Parameters<SlackIngressQueue["enqueue"]>[1]>({
@@ -109,7 +110,7 @@ export function createSlackShortcut(params: {
               : {
                   type: "message_action",
                   channel: { id: "C1" },
-                  message: { ts: "1700000000.000001", user: "U2" },
+                  message: { ts: "1700000000.000001", user: "U2", thread_ts: params.threadTs },
                 }),
             action_ts: params.actionTs,
             callback_id: "inspect",

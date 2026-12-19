@@ -53,6 +53,9 @@ session after OpenClaw rechecks access.
 
 On workspace installations, OpenClaw checks the current thread, room and
 configured bindings when it selects the agent and again before execution.
+If a plugin claims the conversation, OpenClaw stops the agent request.
+The fallback agent can still respond when the plugin has no active claim
+handler.
 If the conversation uses [ACP](/tools/acp-agents/bindings), send your
 request as a Slack message. Structured button, shortcut, and modal events
 can't start an ACP turn.
@@ -66,7 +69,9 @@ stays in that session.
 During a temporary Slack profile outage, rules that match your user ID
 can still apply. If OpenClaw can't confirm your tool permissions,
 including [elevated access](/tools/elevated), it stops the request.
-Try again when Slack can load your profile.
+Try again when Slack can load your profile. If OpenClaw reports missing
+profile access, add `users:read` to the Slack app and reauthorize it in
+your workspace.
 
 A checkmark on a button means OpenClaw accepted the request. If the agent
 can't start it, OpenClaw can use the button's private response to let you
@@ -75,13 +80,12 @@ know. Send your request as a message if the button is gone.
 OpenClaw acknowledges shortcuts and modal submissions to Slack before it
 checks whether it can queue the request. If a message shortcut fails before
 the agent starts, OpenClaw can use Slack's private response to let you know
-while you still have access. Only the registered Slack channel can start an
-agent turn from these interactions.
+while you still have access.
 
-If you installed the Slack plugin separately, update OpenClaw and the
-plugin together. An older host that can't verify the interaction sender
-won't start the agent turn. Plugin controls with their own authorization
-checks can still work.
+To start agent turns from these interactions, check that the bundled
+Slack plugin or a trusted official installation is active and registered
+as the Slack channel. Plugin controls with their own authorization checks
+can still work independently.
 
 ## Huddles
 

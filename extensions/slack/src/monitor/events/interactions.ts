@@ -88,8 +88,21 @@ export function registerSlackInteractionEvents(params: {
       messageText: messageBody?.message.text,
       responseUrl: messageBody?.response_url,
     };
+    const replyPrivately =
+      messageBody?.response_url && respond
+        ? async () => {
+            await respond({
+              text: "This shortcut didn't reach the agent. Send your request as a message.",
+              response_type: "ephemeral",
+              replace_original: false,
+            });
+          }
+        : undefined;
+    if (auth.missingProfileScope && (!replyPrivately || senderAuthentication !== "verified")) {
+      return;
+    }
     const destination = await resolveSlackInteractionDestination(runtimeContext, auth, {
-      interaction: "capture",
+      interaction: auth.missingProfileScope ? "revalidate" : "capture",
       channelId,
       senderId: userId,
       threadTs,
@@ -102,16 +115,7 @@ export function registerSlackInteractionEvents(params: {
       senderAuthentication,
       channelId,
       threadTs,
-      onNotStarted:
-        messageBody?.response_url && respond
-          ? async () => {
-              await respond({
-                text: "This shortcut didn't reach the agent. Send your request as a message.",
-                response_type: "ephemeral",
-                replace_original: false,
-              });
-            }
-          : undefined,
+      onNotStarted: replyPrivately,
     });
     if (!route || !runtimeContext.isRuntimePolicyCurrent()) {
       return;

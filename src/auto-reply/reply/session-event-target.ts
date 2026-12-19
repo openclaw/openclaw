@@ -59,6 +59,7 @@ import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { channelRouteDedupeKey, stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
+import { hasActivePluginClaimOwner } from "../../plugins/hook-runner-global.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -98,14 +99,22 @@ import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 
 type InteractionSender = {
+  bindingPluginId?: string;
   senderName?: string;
   unavailableProfile?: { conversationSenderKeys: string[] };
 };
 
 export type SessionEventInteraction = Readonly<{
   context: BuiltChannelInboundEventContext;
+  bindingPluginId?: string;
   reauthorize: () => Promise<false | InteractionSender>;
 }>;
+
+function assertInteractionRouteAvailable(bindingPluginId: string | undefined) {
+  if (bindingPluginId && hasActivePluginClaimOwner(bindingPluginId)) {
+    throw new Error("A plugin handles this conversation. Send a message instead.");
+  }
+}
 
 type CapturedSessionEventInteraction = SessionEventInteraction & {
   senderName?: string;
@@ -206,6 +215,7 @@ export async function captureSessionEventTargetForHost(
   let interaction: CapturedSessionEventInteraction | undefined;
   if (options.interaction) {
     const { context, reauthorize } = options.interaction;
+    assertInteractionRouteAvailable(options.interaction.bindingPluginId);
     const gateway = readChannelContextGatewayContextResolver(context)?.();
     if (
       !context.SenderId ||
@@ -815,6 +825,7 @@ export async function reauthorizeSessionEventInteraction(
     throw new Error("Channel interaction access ended before execution");
   }
   await assertInteractionSenderAdmission(interaction);
+  assertInteractionRouteAvailable(refreshed.bindingPluginId);
   const changed = interactionSenderPolicyChanged(admitted, refreshed);
   interaction.senderName = refreshed.senderName;
   admitted.SenderName = refreshed.senderName;

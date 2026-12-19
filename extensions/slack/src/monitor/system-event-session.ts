@@ -29,7 +29,7 @@ export function createSlackSystemEventRouteResolver(params: {
     threadTs?: string | null;
     eventScope?: SlackEventScope;
     interaction?: "capture" | "revalidate";
-  }) => {
+  }): Promise<{ agentId: string; sessionKey: string; bindingPluginId?: string }> => {
     const channelId = normalizeOptionalString(event.channelId) ?? "";
     const senderId = normalizeOptionalString(event.senderId) ?? "";
     const channelType = normalizeSlackChannelType(
@@ -94,9 +94,13 @@ export function createSlackSystemEventRouteResolver(params: {
       if (!runtimeRoute.bindingOwnerAvailable) {
         throw new Error("Slack could not confirm the current conversation binding");
       }
-      return runtimeRoute.boundSessionKey || configuredRoute?.boundSessionKey
-        ? route
-        : withThread(route);
+      const destination =
+        runtimeRoute.boundSessionKey || configuredRoute?.boundSessionKey
+          ? route
+          : withThread(route);
+      return runtimeRoute.pluginId
+        ? { ...destination, bindingPluginId: runtimeRoute.pluginId }
+        : destination;
     }
     const route = resolveRoute();
     const threadBindingRoute =

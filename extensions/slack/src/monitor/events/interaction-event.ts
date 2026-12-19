@@ -201,9 +201,12 @@ function interactionInstallation(account: ResolvedSlackAccount) {
 }
 
 export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
+  const runtime = getSlackRuntime();
+  const system: PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> = runtime.system;
+  const capture = system.captureChannelInteractionTargetV1;
   return captureSlackInteractionEventRoute.bind(
     undefined,
-    getSlackRuntime(),
+    capture ? { runtime, capture } : undefined,
     bindSlackInteractionPolicyReader(ctx),
   );
 }
@@ -219,11 +222,11 @@ export async function resolveSlackInteractionDestination(
     return undefined;
   }
   try {
-    const { agentId, sessionKey } = await ctx.resolveSlackSystemEventRoute({
+    const { agentId, sessionKey, bindingPluginId } = await ctx.resolveSlackSystemEventRoute({
       ...event,
       channelType: auth.channelType,
     });
-    return { agentId, sessionKey, auth };
+    return { agentId, sessionKey, bindingPluginId, auth };
   } catch {
     ctx.runtime.log?.("slack:interaction could not confirm the current conversation binding");
     return undefined;
@@ -253,21 +256,13 @@ function bindSlackInteractionPolicyReader(ctx: SlackMonitorContext) {
   };
 }
 
-function assertRegisteredInteractionOwner(
-  system: PluginRuntime["system"],
-): asserts system is PluginRuntime["system"] & ChannelInteractionBindingV1 {
-  if (
-    !("captureChannelInteractionTargetV1" in system) ||
-    typeof system.captureChannelInteractionTargetV1 !== "function"
-  ) {
-    throw new Error(
-      "Only a registered Slack channel can capture interaction follow-ups. Update OpenClaw and the Slack plugin together to enable verified interactions.",
-    );
-  }
-}
-
 async function captureSlackInteractionEventRoute(
-  runtime: PluginRuntime,
+  binding:
+    | {
+        runtime: PluginRuntime;
+        capture: ChannelInteractionBindingV1["captureChannelInteractionTargetV1"];
+      }
+    | undefined,
   readCurrent: ReturnType<typeof bindSlackInteractionPolicyReader>,
   route: Awaited<ReturnType<typeof resolveSlackInteractionDestination>>,
   source: {
@@ -282,11 +277,11 @@ async function captureSlackInteractionEventRoute(
     threadTs?: string;
   },
 ): Promise<SlackInteractionEventRoute | undefined> {
-  if (!route || route.auth.missingProfileScope) {
+  if (!route) {
     return undefined;
   }
   const { ctx, eventScope, senderId, threadTs, channelId } = source;
-  const { senderName, channelType, channelName } = route.auth;
+  const { senderName, channelType, channelName, missingProfileScope } = route.auth;
   const { agentId, sessionKey } = route;
   const resolvedKey = normalizeSessionKeyForComparison(sessionKey);
   const { accountId, installationIdentity } = ctx;
@@ -314,7 +309,7 @@ async function captureSlackInteractionEventRoute(
       channelType,
       expectedSenderId: senderId,
       interactiveEvent: true,
-      refreshSender: true,
+      refreshSender: missingProfileScope ? "missing-profile-scope" : true,
     });
     if (!auth.allowed) {
       profileRefused = auth.reason === "sender-lookup-failed" || auth.reason === "inactive-sender";
@@ -342,8 +337,10 @@ async function captureSlackInteractionEventRoute(
     ) {
       return false;
     }
+    const bindingPluginId = destination.bindingPluginId;
     if (auth.profileUnavailable) {
       return {
+        bindingPluginId,
         unavailableProfile: {
           conversationSenderKeys:
             chatType === "direct"
@@ -359,7 +356,7 @@ async function captureSlackInteractionEventRoute(
         },
       };
     }
-    return { senderName: auth.senderName };
+    return { senderName: auth.senderName, bindingPluginId };
   };
   const notify = source.onNotStarted;
   const reportRefusal = async (requireProfile = false) => {
@@ -368,19 +365,32 @@ async function captureSlackInteractionEventRoute(
     }
     try {
       const current = await reauthorize();
-      if (current && (!requireProfile || !current.unavailableProfile)) {
+      if (current && !current.bindingPluginId && (!requireProfile || !current.unavailableProfile)) {
         await notify();
       }
     } catch {
       ctx.runtime.log?.("slack:interaction could not report follow-up status");
     }
   };
+  if (missingProfileScope) {
+    if (
+      source.senderAuthentication === "verified" &&
+      !route.bindingPluginId &&
+      !source.deferCaptureRefusal
+    ) {
+      await reportRefusal();
+    }
+    return undefined;
+  }
   try {
     if (isAcpSessionKey(sessionKey)) {
       throw new Error("Cannot start an ACP turn. Send a message in the conversation instead.");
     }
-    const system = runtime.system;
-    assertRegisteredInteractionOwner(system);
+    if (!binding) {
+      throw new Error(
+        "Only a registered Slack channel can capture interaction follow-ups. Check that the bundled or trusted official Slack plugin is active.",
+      );
+    }
     const channelIngress = await resolveSlackCommandIngress({
       ctx,
       senderId,
@@ -404,7 +414,7 @@ async function captureSlackInteractionEventRoute(
         inboundEventKind: "user_request",
       },
     });
-    const context = runtime.channel.inbound.buildContext({
+    const context = binding.runtime.channel.inbound.buildContext({
       channelIngress,
       channel: "slack",
       accountId,
@@ -422,8 +432,9 @@ async function captureSlackInteractionEventRoute(
       reply: { to: to ?? "" },
       message: { rawBody: "" },
     });
-    const expectedTarget = await system.captureChannelInteractionTargetV1(agentId, sessionKey, {
+    const expectedTarget = await binding.capture(agentId, sessionKey, {
       context,
+      bindingPluginId: route.bindingPluginId,
       reauthorize,
     });
     return {

@@ -31,6 +31,12 @@ import {
 import { readChannelAllowFromStore } from "../../pairing/pairing-store.read.js";
 import { getSessionBindingService } from "../../plugin-sdk/conversation-binding-runtime.js";
 import {
+  getGlobalPluginRegistry,
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
+import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
 } from "../../plugins/legacy-sdk-resource-host.js";
@@ -219,6 +225,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
     initialName?: string;
     profileFailure?: "once" | "ongoing" | "nameless" | "deactivated";
     global?: boolean;
+    threadTs?: string;
   };
   const { createSlackShortcut } = await loadBundledPluginFacade<{
     createSlackShortcut: (
@@ -725,7 +732,6 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           await form.close();
         }
       }
-      const beforeRecovery = starts.length;
       const expectCompleted = async (
         receipt: ReturnType<typeof system.enqueueSessionEvent>,
         scenario: string,
@@ -739,6 +745,111 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           executionStarted: true,
         });
       };
+      const previousHooks = getGlobalPluginRegistry();
+      const claim = vi.fn();
+      const pluginId = "room-owner";
+      const bindings = getSessionBindingService();
+      try {
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([{ hookName: "inbound_claim", pluginId, handler: claim }]),
+        );
+        for (const stage of ["capture", "thread", "unclaimed", "start", "retry"]) {
+          const threadTs = stage === "thread" ? "1712345678.222222" : undefined;
+          const before = starts.length;
+          const dispatched = attempts.length;
+          const shortcut = instance.run(() =>
+            createSlackShortcut({
+              runtime: api.runtime,
+              cfg: config,
+              stateDir,
+              actionTs: `1700000002.${String(dispatched).padStart(6, "0")}`,
+              senderId: "U5",
+              initialName: "Ada",
+              threadTs,
+            }),
+          );
+          let bindingId: string | undefined;
+          const bind = async (ownerId: string) => {
+            const binding = await bindings.bind({
+              targetKind: "session",
+              targetSessionKey: "agent:main:plugin:room",
+              placement: "current",
+              conversation: {
+                channel,
+                accountId,
+                conversationId: threadTs ?? "C1",
+                parentConversationId: threadTs ? "C1" : undefined,
+              },
+              metadata: { pluginBindingOwner: "plugin", pluginId: ownerId, pluginRoot: stateDir },
+            });
+            bindingId = binding.bindingId;
+          };
+          try {
+            enqueue.mockClear();
+            if (stage === "start" || stage === "retry") {
+              beforeShortcutStart = async () => {
+                if (stage === "retry" && attempts.length === dispatched + 1) {
+                  setRuntimeConfigSnapshot({
+                    ...config,
+                    tools: {
+                      ...config.tools,
+                      toolsBySender: {
+                        ...config.tools?.toolsBySender,
+                        "id:U5": { deny: ["edit"] },
+                      },
+                    },
+                  });
+                  return;
+                }
+                await bind(pluginId);
+              };
+            } else {
+              await bind(stage === "unclaimed" ? "other-plugin" : pluginId);
+            }
+            await instance.run(shortcut.receive);
+            const receipt = enqueue.mock.results[0];
+            if (stage === "capture" || stage === "thread") {
+              expect(enqueue, stage).not.toHaveBeenCalled();
+              expect(attempts, stage).toHaveLength(dispatched);
+            } else {
+              expect(enqueue, stage).toHaveBeenCalledOnce();
+              if (receipt?.type !== "return") {
+                throw new Error("Missing ownership check receipt");
+              }
+              if (stage === "unclaimed") {
+                await expectCompleted(receipt.value, stage);
+              } else {
+                const error = expect.stringContaining("plugin handles this conversation");
+                await expect(receipt.value.accepted, stage).resolves.toMatchObject({
+                  ok: false,
+                  error,
+                });
+                await expect(receipt.value.settled, stage).resolves.toMatchObject({
+                  ...stopped,
+                  error,
+                });
+                expect.soft(attempts.length - dispatched, stage).toBe(stage === "retry" ? 2 : 1);
+              }
+            }
+            expect.soft(starts.length - before, stage).toBe(stage === "unclaimed" ? 1 : 0);
+          } finally {
+            beforeShortcutStart = undefined;
+            if (bindingId) {
+              await bindings.unbind({ bindingId, reason: "test cleanup" });
+            }
+            setRuntimeConfigSnapshot(config);
+            await shortcut.close();
+          }
+        }
+        expect(claim).not.toHaveBeenCalled();
+      } finally {
+        if (previousHooks) {
+          initializeGlobalHookRunner(previousHooks);
+        } else {
+          resetGlobalHookRunner();
+        }
+      }
+      const beforeRecovery = starts.length;
       const retired = { ...stopped, error: expect.stringContaining("interaction access ended") };
       const pairing = { channel, accountId, entry: "U9", env };
       await expect(addChannelAllowFromStoreEntry(pairing)).resolves.toMatchObject({

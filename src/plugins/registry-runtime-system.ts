@@ -83,6 +83,7 @@ export function createPluginSystemRuntime(params: {
           route(() =>
             captureChannelInteractionTargetV1(interactionOwner, agentId, sessionKey, {
               context: source.context,
+              bindingPluginId: source.bindingPluginId,
               reauthorize: interactionOwner.instance.wrap(source.reauthorize),
             }),
           ),

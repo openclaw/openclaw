@@ -395,7 +395,8 @@ describe("Slack interaction lifecycle", () => {
         expect(runtimeLog).toHaveBeenCalledWith(
           expect.stringContaining("registered Slack channel"),
         );
-        expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining("Update OpenClaw"));
+        expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining("trusted official"));
+        expect(runtimeLog).not.toHaveBeenCalledWith(expect.stringContaining("Update OpenClaw"));
       } else {
         expect(inspection).toHaveBeenCalledOnce();
       }
