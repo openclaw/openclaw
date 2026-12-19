@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, type TestFunction } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -19,6 +22,7 @@ import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildOpenAiResponsesTestModel } from "../gateway/test-openai-responses-model.js";
 import { listUsageCountedTranscriptStats } from "../infra/session-cost-usage-collection.test-support.js";
+import { runExec } from "../process/exec.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { withEnv, withEnvAsync } from "../test-utils/env.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
@@ -59,6 +63,7 @@ type MockModelServer = {
 type MockModelBehavior = {
   replyText: string;
   holdFirstResponse?: boolean;
+  invalidEdit?: boolean;
   followupReplyText?: string;
 };
 
@@ -191,6 +196,33 @@ async function startRoutedMockModelServer(
           const requestIndex = modelRequests.length;
           requests.push(request);
           modelRequests.push(request);
+          if (behavior.invalidEdit && requestIndex < 2) {
+            // Hold the retry open until the PTY aborts the failed edit.
+            if (requestIndex === 1) {
+              return;
+            }
+            const item = {
+              type: "function_call",
+              id: "fc_edit",
+              call_id: "call_edit",
+              name: "edit",
+              arguments: "{}",
+              status: "completed",
+            };
+            writeOpenAiResponsesSse(res, [
+              {
+                type: "response.output_item.added",
+                output_index: 0,
+                item: { ...item, status: "in_progress" },
+              },
+              { type: "response.output_item.done", output_index: 0, item },
+              {
+                type: "response.completed",
+                response: { id: "resp_edit", status: "completed", output: [item] },
+              },
+            ]);
+            return;
+          }
           await writeResponsesSse(
             res,
             requestIndex === 0
@@ -311,6 +343,7 @@ async function startLocalModeTui(
   registerCleanup: CleanupRegistrar,
   opts: {
     cliArgs?: string[];
+    invalidEdit?: boolean;
     followupReplyText?: string;
     replyText?: string;
     prepareConfig?: (params: {
@@ -351,7 +384,11 @@ async function startLocalModeTui(
     NO_COLOR: undefined,
   };
   const mockModel = await startRoutedMockModelServer({
-    "gpt-5.5": { replyText, followupReplyText: opts.followupReplyText },
+    "gpt-5.5": {
+      replyText,
+      followupReplyText: opts.followupReplyText,
+      invalidEdit: opts.invalidEdit,
+    },
   });
   let config: OpenClawConfig = buildLocalModeConfig({
     workspaceDir,
@@ -1057,6 +1094,79 @@ describe("TUI PTY real backends", () => {
         trackedPids.forEach(killPidIfAlive);
         await fixture.cleanup();
       }
+    },
+    LOCAL_TEST_TIMEOUT_MS,
+  );
+
+  const codingConfig = ({ config }: { config: OpenClawConfig }): OpenClawConfig => ({
+    ...config,
+    tools: { profile: "coding" },
+  });
+
+  itWithBuiltCli(
+    "recovers local chat after aborting an invalid edit",
+    async ({ onTestFinished }) => {
+      const fixture = await startLocalModeTui(onTestFinished, {
+        prepareConfig: codingConfig,
+        invalidEdit: true,
+      });
+      const { run } = fixture;
+      await run.waitForOutput("local ready", LOCAL_STARTUP_TIMEOUT_MS);
+      await run.write("try an invalid edit\r");
+      await waitForModelRequests(fixture, 2);
+      await run.write("\u001b", { delay: false });
+      await run.waitForOutput("run aborted: edit tool validation failed:", LOCAL_OUTPUT_TIMEOUT_MS);
+      expect(run.visibleOutput()).not.toContain("Received arguments");
+      await run.write("chat after abort\r");
+      await run.waitForOutput("LOCAL_PTY_RESPONSE", LOCAL_OUTPUT_TIMEOUT_MS);
+      expect(JSON.stringify(fixture.mockModel.requests().at(-1)?.body)).toContain(
+        "chat after abort",
+      );
+    },
+    LOCAL_TEST_TIMEOUT_MS,
+  );
+
+  itWithBuiltCli(
+    "repairs isolated config after local state release and resumes chat",
+    async ({ onTestFinished }) => {
+      const { run, env, configPath, mockModel } = await startLocalModeTui(onTestFinished, {
+        prepareConfig: codingConfig,
+      });
+      const cli = path.resolve("openclaw.mjs");
+      const set = [cli, "config", "set", "tools.profile", "minimal"];
+      await run.waitForOutput("local ready", LOCAL_STARTUP_TIMEOUT_MS);
+      await run.write(
+        `!${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} config set tools.profile minimal\r`,
+      );
+      await run.waitForOutput("Allow local shell commands for this session?");
+      await run.write("\u001b[B\r", { delay: false });
+      await run.waitForOutput("local shell: enabled for this session");
+      await run.waitForOutput("The state owner has no Gateway listener");
+      await run.waitForOutput("[local] exit 1");
+      const profile = async () =>
+        (JSON.parse(await readFile(configPath, "utf8")) as OpenClawConfig).tools?.profile;
+      expect(await profile()).toBe("coding");
+      await run.write("/exit\r", { delay: false });
+      expect((await run.waitForExit()).exitCode).toBe(0);
+      const opts = { env, logOutput: false, timeoutMs: LOCAL_OUTPUT_TIMEOUT_MS };
+      await runExec(process.execPath, set, opts);
+      expect(await profile()).toBe("minimal");
+      const { stdout } = await runExec(process.execPath, [cli, "config", "validate", "--json"], {
+        ...opts,
+        env: { ...env, OPENCLAW_TEST_RUNTIME_LOG: "1" },
+      });
+      expect(JSON.parse(stdout)).toMatchObject({ valid: true });
+      const resumed = await startRuntimePty(process.execPath, [cli, "tui", "--local"], {
+        env,
+        cwd: process.cwd(),
+        exitTimeoutMs: LOCAL_EXIT_TIMEOUT_MS,
+        outputTimeoutMs: LOCAL_OUTPUT_TIMEOUT_MS,
+      });
+      onTestFinished(() => resumed.dispose());
+      await resumed.waitForOutput("local ready", LOCAL_STARTUP_TIMEOUT_MS);
+      await resumed.write("chat after repair\r");
+      await resumed.waitForOutput("LOCAL_PTY_RESPONSE", LOCAL_OUTPUT_TIMEOUT_MS);
+      expect(JSON.stringify(mockModel.requests()[0]?.body)).toContain("chat after repair");
     },
     LOCAL_TEST_TIMEOUT_MS,
   );
