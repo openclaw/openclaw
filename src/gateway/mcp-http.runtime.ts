@@ -73,6 +73,8 @@ export type McpLoopbackScopedTools = {
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
   sessionFacts: ReturnType<typeof captureMcpCatalogSessionFacts>;
+  /** Fingerprint of the live paired-computer catalog these tools were built from. */
+  pairedComputerUseAvailabilityKey?: string;
   reusable: boolean;
 };
 
@@ -98,6 +100,8 @@ type McpLoopbackScopeParams = {
   onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
   nodeExecAvailability?: Awaited<ReturnType<typeof loadNodeExecAvailability>>;
   pairedComputerUseAvailability?: PairedComputerUseAvailability;
+  /** Frozen grant tool set to reuse if the live paired-computer catalog still matches. */
+  reuseTools?: McpLoopbackScopedTools;
   signal?: AbortSignal;
 };
 
@@ -236,6 +240,21 @@ async function resolvePairedComputerNodeScope(
     isComputerAllowedByMcpScope(params, mode) && params.context.modelHasVision !== false;
   if (!canReachOrdinaryComputerSurface) {
     return { params };
+  }
+  const reuseTools = params.reuseTools;
+  if (reuseTools?.pairedComputerUseAvailabilityKey !== undefined) {
+    const availability = await loadPairedComputerUseAvailabilityForSurface({
+      computerAllowed: true,
+      modelHasVision: params.context.modelHasVision,
+      signal: params.signal,
+    });
+    params.assertCurrent();
+    if (availability?.cacheKey === reuseTools.pairedComputerUseAvailabilityKey) {
+      return {
+        params: { ...params, pairedComputerUseAvailability: availability },
+        policyResolved: reuseTools,
+      };
+    }
   }
   const policyResolved = await resolveMcpLoopbackTools(params, mode);
   params.assertCurrent();
@@ -434,8 +453,13 @@ async function constructMcpLoopbackTools(
     tools: tools.filter((tool) => presentedNames.has(tool.name)),
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
-    reusable:
-      !sessionFacts && !params.nodeExecAvailability && !params.pairedComputerUseAvailability,
+    ...(params.pairedComputerUseAvailability
+      ? { pairedComputerUseAvailabilityKey: params.pairedComputerUseAvailability.cacheKey }
+      : {}),
+    // Computer tool state (screenshot frames, window observations) lives on the
+    // tool instance. A grant may keep that set while the paired-computer catalog
+    // fingerprint in pairedComputerUseAvailabilityKey stays current.
+    reusable: !sessionFacts && !params.nodeExecAvailability,
   };
 }
 
