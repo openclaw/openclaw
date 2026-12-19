@@ -304,7 +304,8 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   }
 
   function hasSqliteDatabaseSchemaAdmissionForPath(location: string): boolean {
-    return hasSqliteDatabaseSchemaAdmission(pathAdmission(location));
+    // A cold lane probe must not open a second descriptor while first creation is in flight.
+    return hasSqliteDatabaseSchemaAdmission(state.registry.forLocation(location));
   }
 
   /** Admission owns the descriptor's immutable identity; callers do not re-stat its pathname. */

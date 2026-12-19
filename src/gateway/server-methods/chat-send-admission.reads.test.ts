@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import fs, { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -10,6 +10,7 @@ import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execu
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
 import * as acpMetadata from "../../acp/runtime/session-meta-readonly.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { readResolvedSessionStoreTargetsInWorker } from "../../config/sessions/session-accessor.entry-read-runtime.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { assertNoRetainedSessionSharingReads } from "../../config/sessions/session-accessor.sqlite-diagnostics.test-support.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
@@ -23,6 +24,7 @@ import { retainGatewayPluginMetadata } from "../../plugins/plugin-metadata-lifec
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import * as sessionControllerLifecycle from "../../sessions/session-controller.lifecycle.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import * as readAdmission from "../../state/agent-database-admission.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { prepareOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import * as agentWriteAdmission from "../../state/openclaw-agent-write-admission.js";
@@ -141,6 +143,83 @@ async function withServingMetadata(cfg: OpenClawConfig, run: () => Promise<void>
     expect((await metadataOwner.close()).failures).toEqual([]);
   }
 }
+
+it("keeps first chat persistence live when scratch reads its binding during file creation", async ({
+  signal,
+}) =>
+  withAdmissionTest(
+    "chat-first-birth",
+    async (f) =>
+      withServingMetadata(f.cfg, async () => {
+        const sessionKey = "agent:main:main:thread:yield-restart";
+        const path = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+        const prepared = await f.prepare({
+          params: { sessionKey, message: "Start a thread.", idempotencyKey: f.runId },
+        });
+        const admitted = await admitChatSend({ ...prepared, respond: vi.fn() });
+        const created = createDeferred();
+        const release = createDeferred();
+        const queued = createDeferred();
+        const open = fs.open;
+        // The file exists before the host's async creation callback can retain its descriptor.
+        using opening = vi.spyOn(fs, "open");
+        opening.mockImplementation((...args: unknown[]) => {
+          if (args[0] === path && args[1] === "wx") {
+            const callback = args[3];
+            assert(typeof callback === "function");
+            args[3] = (...result: unknown[]) => {
+              created.resolve();
+              void release.promise.then(() => Reflect.apply(callback, undefined, result));
+            };
+          }
+          Reflect.apply(open, fs, args);
+        });
+        const turn = readAdmission.runWithAgentDatabaseReadAdmissionTurn;
+        using admission = vi.spyOn(readAdmission, "runWithAgentDatabaseReadAdmissionTurn");
+        admission.mockImplementation((...args) => {
+          const pending = turn(...args);
+          if (args[0].includes(path)) {
+            queued.resolve();
+          }
+          return pending;
+        });
+        const pending: Promise<unknown>[] = [];
+        try {
+          assert(admitted.ok);
+          expect(existsSync(path)).toBe(false);
+          const scope = { agentId: "main", sessionKey };
+          const sessionId = admitted.value.admittedSessionId ?? "first-thread";
+          const write = sessionAccessor.upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
+          pending.push(write);
+          await withinTest(
+            awaitGateBeforeSettlement(created.promise, write, "First write skipped creation"),
+            signal,
+          );
+          const read = readResolvedSessionStoreTargetsInWorker(
+            { cfg: f.cfg, sessionKeys: [sessionKey] },
+            "list",
+          );
+          pending.push(read);
+          await withinTest(
+            awaitGateBeforeSettlement(queued.promise, read, "Binding read skipped cold admission"),
+            signal,
+          );
+          release.resolve();
+          await Promise.all([write, read]);
+          expect(await readSessionEntryReadOnlyInWorker(scope)).toMatchObject({ sessionId });
+        } finally {
+          release.resolve();
+          await Promise.allSettled(pending);
+          cleanupAdmission(admitted, f.runId);
+        }
+      }),
+    {
+      agents: {
+        ownership: "explicit",
+        entries: { main: { subagents: { allowAgents: ["main", "other"] } }, other: {} },
+      },
+    },
+  ));
 
 it.each(["absent", "admitted", "cold-registration"] as const)(
   "prepares and authorizes a first chat turn without caller-thread SQL with an %s agent store",
