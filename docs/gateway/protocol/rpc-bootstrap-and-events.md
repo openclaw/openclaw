@@ -342,14 +342,10 @@ or protocol-version change.
   agent text separately from cumulative chat text should not advertise it. The
   Gateway-connected TUI renders assistant text from `chat` and advertises this
   capability.
-- `agent.identity.changed`: `{ agentId }`. Published after an accepted write to
-  that agent's identity document, covering `agents.files.set` and a session file
-  update whose target resolves to the identity file. The Gateway reloads its
-  identity cache before broadcasting, so any identity a client already holds is
-  stale as of this notice. Requires `operator.read`. Refetch the effective
-  identity through `agent.identity.get` rather than keeping the old one; that read
-  applies its own precedence, so a configured `identity.name`, `identity.avatar`,
-  or `identity.emoji` still wins over a value the write stored in the file.
+- `agent.identity.changed`: `{ agentId }`. The agent's identity file was
+  written, for example through `agents.files.set`. Requires `operator.read`.
+  Refetch with `agent.identity.get`; configured `identity.*` values still take
+  precedence over the file.
 - `session.message`, `session.operation`, `session.tool`: transcript, in-flight
   session operation, and event-stream updates for a subscribed session.
   `session.tool` carries the tool event's run identity, session address, sequence,
@@ -361,16 +357,10 @@ or protocol-version change.
   mirrors from `details`, keeping the existing bounded display content and
   other details. Stored transcripts and internal tool-result callbacks keep the full
   output; recipient subscription and native delivery rules are unchanged.
-- `sessions.processes.changed`: `{ sessionKey, agentId? }`. Keyed notice that the
-  session's background process list changed. Delivery follows the session's
-  ordinary access checks and requires `operator.sessions.read`. It is a cache
-  invalidation, not a process log: refetch the list instead of appending anything
-  from the payload. `agentId` is present when the registry change carried one and
-  omitted otherwise. Terminal-driven changes coalesce on a short timer, so one
-  notice can stand for several process events, and the notice uses slow-client
-  dropping; reconcile with a full read rather than assuming the list is current.
-  A node that reports `worker.processes.changed` for an active worker placement
-  produces the same notice for the placement's session.
+- `sessions.processes.changed`: `{ sessionKey, agentId? }`. The session's
+  background process list changed, including processes on a worker node.
+  Requires `operator.sessions.read` and access to the session. One notice can
+  cover several changes and slow clients can miss it; refetch the full list.
 - `session.narration`: bounded assistant-text snapshots for subscriptions with
   narration intent, paced and settled as described above.
 - `session.approval`: sanitized pending and terminal approval truth for an
@@ -561,37 +551,27 @@ or protocol-version change.
   from the catalog, retain the older `cron`-event refresh behavior. The notice
   uses the ordinary per-connection sequence and slow-client gap recovery.
 - `worktrees.branches.changed`: `{ repoRoot }`, sent only to the connection that
-  requested the read. When a worktree branch read has to refresh, the Gateway
-  recomputes the result and then invalidates that caller's cached branches, so a
-  client holding a branch list refetches instead of trusting the cached copy.
-  Requires `operator.write`. A request whose connection is gone, whose client
-  authority was dropped, or whose runtime config changed since the read publishes
-  nothing.
-- `projects.checkoutOptions.changed`: `{ projectId, agentId }`, sent only to the
-  requesting connection. Keyed invalidation for the checkout options a session
-  creation preview resolves, echoing the `projectId` and `agentId` of that
-  preview so the client can match it to the read it issued. Requires
-  `operator.sessions.read`. Requests whose caller lost authority, whose runtime
-  config changed, or whose authenticated profile changed before the refresh do
-  not publish it.
+  read the branches. The branch list it received is stale; read it again.
+  Requires `operator.write`.
+- `projects.checkoutOptions.changed`: `{ projectId, agentId? }`, sent only to
+  the connection that requested the session creation preview, echoing that
+  request's IDs. The checkout options it received are stale; read them again.
+  Requires `operator.sessions.read`.
 - `shutdown`: Gateway shutdown notification. A tracked update restart may include
   `updateRunId` for `operator.admin` clients that advertise `shutdown-update-run-id`.
   After reconnecting, query that ID with `update.runs.get`.
 - `node.pair.requested` / `node.pair.resolved`: node pairing lifecycle.
 - `node.invoke.request`: node invoke request broadcast.
 - `node.runnerInventory.changed`: `{ nodeId }`. That node's runner inventory or
-  desktop availability changed, so the commands and worker capacity it advertises
-  must be re-read. Requires `operator.read`. It reports the node, not the new
-  contents. Treat it as a cache invalidation for that node only.
-- `node.invoke.input`: node-addressed, not an operator broadcast. The Gateway
-  sends `{ id, nodeId, seq, payloadJSON }` to the node running an invoke when the
-  caller feeds input into it. Read it through the node connection's own event
-  stream; no operator subscription receives it.
+  desktop availability changed; re-read its commands and worker capacity.
+  Requires `operator.read`.
+- `node.invoke.input`: `{ id, nodeId, seq, payloadJSON }`, sent only to the node
+  running the invoke when the caller sends it input. Operator clients do not
+  receive it.
 - `device.pair.requested` / `device.pair.resolved`: paired-device approval lifecycle.
-- `device.pair.changed`: payload-free notice that a paired device's operator
-  metadata changed, currently a successful `device.pair.rename`. Requires
-  `operator.pairing`. It carries no device ID, so refresh the paired-device list
-  rather than patching one cached entry.
+- `device.pair.changed`: empty payload. A paired device's metadata changed, for
+  example after `device.pair.rename`. Requires `operator.pairing`. Refresh the
+  paired-device list.
 - `device.pair.setup.completed`: exact setup-code handoff completion, scoped to
   `operator.pairing`.
 - `device.pair.setup.deliveryUncertain`: replay-safe setup-code retirement whose
