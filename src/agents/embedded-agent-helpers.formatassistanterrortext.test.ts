@@ -152,9 +152,6 @@ describe("formatAssistantErrorText", () => {
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("4381 min");
     expect(result).toContain("go plan");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
   });
 
   it("returns context overflow for Anthropic 'Request size exceeds model context window'", () => {
@@ -372,9 +369,6 @@ describe("formatAssistantErrorText", () => {
     );
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("30 seconds");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
     expect(formatUserFacingAssistantErrorText(msg)).toContain("30 seconds");
   });
 
