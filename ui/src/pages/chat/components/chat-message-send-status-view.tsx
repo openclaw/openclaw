@@ -137,10 +137,9 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
 
 export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
   const sendNow = () => Boolean(props.onSend && props.input?.sendNow);
-  const label = () => props.input?.newest && !(props.onSend && props.input.deferToSendNow);
   const queued = () => props.input?.queued && t("chat.queue.states.followup");
   return (
-    <Show when={(sendNow() || label()) && props.input?.steerNow}>
+    <Show when={props.input?.steerNow}>
       {(steerNow) => (
         <div class="chat-steer-now chat-message-source chat-send-status__part">
           {sendNow() && queued() ? <span role="status">{queued()}</span> : null}
@@ -153,13 +152,7 @@ export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: str
               {t("chat.pendingInputs.sendNow")}
             </button>
           ) : (
-            <span
-              role="status"
-              title={queued() || describePendingSteerWait(steerNow())}
-              aria-label={queued() || describePendingSteerWait(steerNow())}
-            >
-              {queued() || t("chat.pendingInputs.steering")}
-            </span>
+            <span role="status">{queued() || describePendingSteerWait(steerNow())}</span>
           )}
         </div>
       )}

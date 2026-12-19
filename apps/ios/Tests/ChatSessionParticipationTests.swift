@@ -66,7 +66,26 @@ struct ChatSessionParticipationTests {
         #expect(pills.map(\.kind) == [.suggestion("s-1")])
         let allPassive = pills.allSatisfy(\.isPassive)
         #expect(allPassive)
-        #expect(pills[0].personInitial == "O")
+        #expect(pills[0].person?.id == "obviyus")
+        #expect(pills[0].label == "obviyus’s suggestion")
+    }
+
+    @Test func `your own pending suggestion reads as yours`() {
+        var input = ChatActivityInput()
+        input.suggestions = [OpenClawSessionSuggestion(
+            id: "s-1", sessionKey: "s", agentId: "main",
+            author: OpenClawSessionPerson(id: "you", label: "Victor"),
+            text: "Rerun it", createdAt: 1, state: "pending")]
+        input.viewerID = "you"
+        let pill = ChatActivityRules.pills(input).first
+        #expect(pill?.label == "Your suggestion")
+        #expect(pill?.accessibilityLabel == "Your suggestion, Awaiting approval")
+        #expect(pill?.person?.id == "you")
+        #expect(pill?.isPassive == true)
+        input.viewerID = "someone-else"
+        #expect(ChatActivityRules.pills(input).first?.label == "Victor’s suggestion")
+        input.viewerID = nil
+        #expect(ChatActivityRules.pills(input).first?.label == "Victor’s suggestion")
     }
 
     @Test func `waiting for the creator is a narrow strip line without a button`() {

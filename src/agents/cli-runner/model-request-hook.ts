@@ -109,7 +109,7 @@ function readCliModelRequestPayload(value: unknown, allowImages: boolean): CliMo
   };
 }
 
-export function createCliModelRequestGate(params: {
+function createCliModelRequestGate(params: {
   hookRunner: HookRunner;
   hookContext: PluginHookAgentContext;
   provider: string;

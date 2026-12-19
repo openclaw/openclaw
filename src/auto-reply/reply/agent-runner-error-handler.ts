@@ -10,7 +10,8 @@ import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-f
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
-  CONTEXT_OVERFLOW_REPLY_CAUSE,
+  appendFailoverErrorDetail,
+  renderContextOverflowReplyCopy,
   renderSpecificProviderAccessFailureCopy,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
 } from "../../agents/failover/assistant-request-failure-copy.js";
@@ -26,6 +27,7 @@ import {
   isAgentHarnessThreadBusyRefusal,
 } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
   resolveReplyCompletion,
@@ -48,6 +50,7 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -164,9 +167,20 @@ export async function handleAgentExecutionError(params: {
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    const errorNotice = summaryAsTitle
+      ? payload.text
+      : appendFailoverErrorDetail(payload.text, err);
+    if (!summaryAsTitle) {
+      payload.text = appendAudienceFailureDetail(
+        payload.text,
+        err,
+        turn.sessionCtx,
+        params.runtimeConfig,
+      );
+    }
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
-        errorNotice: payload.text,
+        errorNotice,
         ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
         ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
           ? { providerAuthoredErrorNotice: true }
@@ -393,7 +407,7 @@ export async function handleAgentExecutionError(params: {
     });
     return { kind: "aborted", reason: "restart" };
   }
-  if (findLocalWorkerTaskFailure(err)) {
+  if (err instanceof TranscriptContinuationUnsupportedError || findLocalWorkerTaskFailure(err)) {
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {
@@ -435,9 +449,7 @@ export async function handleAgentExecutionError(params: {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     if (isContextOverflow) {
       return await settleFailure(
-        {
-          text: `⚠️ ${CONTEXT_OVERFLOW_REPLY_CAUSE}`,
-        },
+        { text: renderContextOverflowReplyCopy({ checkWork: params.toolExecutionStarted }) },
         terminalMetadata,
       );
     }

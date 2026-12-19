@@ -5,10 +5,11 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { observeVitestWork } from "./vitest-work-progress.mts";
 import { vitestWorkerDeclarationEntries } from "./vitest-worker-declarations.mts";
+import { getVitestWorkerDescriptor } from "./vitest-worker-descriptor.mts";
 
 export type VitestWorkerManifest = {
   identity: string;
-  inputs: Record<string, string>;
+  inputs: Record<string, string | null>;
   outputs: Record<string, string>;
   durationMs: number;
   cacheSignature?: string;
@@ -76,7 +77,7 @@ export async function verifyVitestWorkerOutputs(
 }
 
 async function verifyArtifactFiles(
-  files: Record<string, string>,
+  files: Record<string, string | null>,
   baseDir: string | undefined,
   changed: string,
   onVerified?: () => void,
@@ -99,7 +100,21 @@ async function verifyArtifactFiles(
           }
           const [name, expected] = entry;
           const filename = baseDir ? path.join(baseDir, name) : name;
-          if (hashVitestWorkerArtifact(await readArtifact(filename)) !== expected) {
+          let matches = false;
+          if (expected === null && baseDir === undefined) {
+            try {
+              await fs.promises.lstat(filename);
+            } catch (error) {
+              if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+                matches = true;
+              } else {
+                throw error;
+              }
+            }
+          } else if (expected !== null) {
+            matches = hashVitestWorkerArtifact(await readArtifact(filename)) === expected;
+          }
+          if (!matches) {
             throw new Error(`${changed}: ${name}`);
           }
           onVerified?.();
@@ -164,6 +179,10 @@ export function requestVitestWorkerArtifacts(
         "type" in message &&
         message.type === VITEST_WORKER_PREPARE_REPLY
       ) {
+        const descriptor = getVitestWorkerDescriptor();
+        if (descriptor && "sourceDependencies" in message && !("error" in message)) {
+          descriptor.sourceDependencies = message.sourceDependencies;
+        }
         finish("error" in message ? new Error(String(message.error)) : undefined);
       }
     };
@@ -175,7 +194,12 @@ export function requestVitestWorkerArtifacts(
       return;
     }
     process.channel?.ref();
-    process.send(VITEST_WORKER_PREPARE_REQUEST, (error) => {
+    const request =
+      process.env.OPENCLAW_VITEST_OBSERVATION_DIR &&
+      process.env.OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY !== "1"
+        ? { type: VITEST_WORKER_PREPARE_REQUEST, sourceDependencies: true }
+        : VITEST_WORKER_PREPARE_REQUEST;
+    process.send(request, (error) => {
       if (error) {
         finish(error);
       }

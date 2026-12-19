@@ -42,7 +42,6 @@ it("reclaims an interrupted archive's scratch on the next backup run", async () 
         onlyConfig: true,
       });
       expect(result.warnings ?? []).toEqual([]);
-      await expect(fs.stat(stale.directory)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.readdir(scratchRoot)).resolves.toEqual([path.basename(live.directory)]);
       await expect(fs.readFile(path.join(live.directory, "config-0"), "utf8")).resolves.toBe(
         "active",

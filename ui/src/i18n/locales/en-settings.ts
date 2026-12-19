@@ -238,6 +238,20 @@ const enSettings = {
       collapsePreview: "Collapse preview",
       editFile: "Edit file",
       closePreview: "Close preview",
+      scriptsTitle: "Optional scripts",
+      scriptsHint:
+        "Scripts can run commands on your device. Read each one before you turn it on. You can leave them all off.",
+      scriptReview: "Review script",
+      scriptEnable: "Turn on script",
+      scriptEnabled: "On",
+      scriptConflict: "A file or folder already has this name. Keep it, or move it and try again.",
+      scriptFolderBlocked:
+        "This script needs a folder at “{path}”, but a file is there. Keep the file, or move it and try again.",
+      retryScripts: "Retry loading optional scripts",
+      scriptListFailed: "Couldn’t load optional scripts.",
+      scriptUnavailable: "This script can’t be displayed, so it stays off.",
+      scriptFailed: "Couldn’t open this script. Select “Review script” to try again.",
+      scriptEnableFailed: "Couldn’t turn on this script. Review it again.",
       coreFilesTitle: "Core files",
       coreFilesSubtitle: "Instructions for this agent’s behavior, identity, and tools.",
       workspace: "Workspace",
@@ -475,6 +489,7 @@ const enSettings = {
       voice: "Voice",
       customCommand: "Custom command…",
       groupCloud: "Cloud",
+      groupLocal: "Local",
       groupConfigured: "Configured",
       program: "Program",
       arguments: "Arguments (one per line)",
@@ -519,7 +534,7 @@ const enSettings = {
       default: "Provider default",
       unsupported: "unsupported",
       unsupportedDefault:
-        "This saved voice is unavailable for the selected route. Provider default will be used.",
+        "The saved voice name doesn’t exactly match an available voice in this list.",
     },
     gptLive: {
       title: "GPT-Live",
@@ -530,14 +545,32 @@ const enSettings = {
       title: "Speech to text",
       unavailableHint: "Connect to the Gateway to check speech-to-text readiness.",
       failedHint: "Couldn’t check whether speech to text is ready.",
-      readyWithoutProvider: "A local transcription model is ready.",
-      localModels: "Local audio models",
+      readyWithoutProvider: "Transcription is ready.",
+      useVoiceNotes: "Use voice note settings",
+      voiceNotesNotReady: "Check the voice notes model.",
+      voiceNotesHint: "Use the same audio model as voice notes.",
+      automaticHint: "Let the Gateway choose a provider.",
+      inheritedNotReady: "{provider} isn’t ready. {guidance}",
+      noneReady: "No provider is ready for automatic selection. Choose a provider to set it up.",
+      untested: "Setup found · Not tested",
+      localSetup: "Check local setup in Plugins.",
+      noKeyOwner: "Choose a system agent before adding a provider key.",
+      checkingSetup: "Checking setup options…",
+      setupFailed: "Couldn’t load setup options.",
+      retrySetup: "Retry dictation setup check",
+      retryVoiceNotes: "Retry voice note setup check",
+      checkAuth: "Check provider authentication.",
+      checkKey: "Check the API key in Models.",
+      checkEnvironment: "Check the API key on the Gateway.",
+      checkSetup: "Check provider setup in Plugins.",
+      unavailableProvider: "Provider not listed. Check Plugins or choose another provider.",
+      openPlugins: "Open Plugins",
       talkVoiceCall: "{provider} live transcription, set in Voice Call settings.",
       talkVoiceModel: "{provider}, set by the voice model in AI Agents settings.",
       talkAutomatic: "{provider} live transcription, picked automatically from your keys.",
       talkNotSetUp: "Not set up yet. Add a live transcription key in Voice Call settings.",
-      talkUsesVoiceNotes: "Uses the voice notes model below.",
-      talkUsesFallback: "Uses {provider}, because the voice notes model below isn’t ready.",
+      talkUsesVoiceNotes: "Uses the voice notes model.",
+      talkUsesFallback: "Uses {provider}, because the voice notes model isn’t ready.",
       talkUses: "Uses {provider}.",
       change: "Change",
       setUp: "Set up",
@@ -550,6 +583,7 @@ const enSettings = {
       providerNotReady: "Not ready",
       providerNotReadyDescription:
         "{provider} can’t transcribe yet. It may need a key, which is added on Settings → Models, or it may not support speech to text.",
+      providerSignIn: "Check your {provider} sign-in in Models.",
       providerKeyOutsideModels:
         "{provider} isn’t ready for voice notes. Choose another model, or set its API key in the Gateway’s environment if it needs one.",
       openModels: "Open Models",
@@ -732,6 +766,14 @@ const enSettings = {
     },
   },
   agentTools: {
+    sshMachines: "SSH machines",
+    sshAccess: "Machine access",
+    sshAll: "All saved machines",
+    sshSelected: "Selected only",
+    sshAllHint: "Includes machines you save later. Command rules still apply.",
+    sshNone: "No machines allowed. New machines stay off until you select them.",
+    sshSelectedHint: "Only machines you turn on are allowed. Command rules still apply.",
+    sshRemoved: "No longer saved. Turn off to remove from this list.",
     pluginSource: "Plugin",
     channelSource: "Channel: {id}",
     channel: "Channel",
@@ -1170,6 +1212,11 @@ const enSettings = {
       saveFailed:
         "OpenClaw couldn’t confirm your cloud device settings were saved. Check what’s saved before trying again.",
       deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
+      poolNotStarted: "Saving the pool limit didn’t start. Try again.",
+      retentionNotStarted: "Saving the snapshot retention policy didn’t start. Try again.",
+      repositoryNotStarted: "Changing this repository’s default profile didn’t start. Try again.",
+      profileSaveNotStarted: "Saving the cloud device profile didn’t start. Try again.",
+      profileDeleteNotStarted: "Deleting {profile} didn’t start. Try again.",
     },
   },
   modelProviders: {
@@ -1264,6 +1311,7 @@ const enSettings = {
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
       denied: "Can’t access the provider’s model list",
       signInExpired: "Sign-in expired",
+      accessUnconfirmed: "Access unconfirmed",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
       configured: "Account added",
@@ -1271,9 +1319,7 @@ const enSettings = {
     },
     expiresIn: "Account access expires in {time}",
     signInAgainBy: "Sign in again by {day}",
-    accessTokenExpiresIn: "Access token expires in {time}",
     accessTokenExpired: "Access token expired",
-    accessTokenExpiryHelp: "Access-token expiry alone does not mean you need to sign in again.",
     models: "{count} models",
     modelOne: "1 model",
     modelsAvailable: "{available} of {count} models available",
@@ -1318,10 +1364,7 @@ const enSettings = {
     },
     profiles: {
       title: "Accounts",
-      kindApiKey: "API key",
-      kindToken: "Access token",
-      kindOauth: "Signed-in account",
-      kindNumbered: "{kind} {number}",
+      ...registerModelProviderAuthEnglish.catalog.modelProviders.profiles,
       accounts: "{count} accounts",
       reorderHint: "Drag to reorder",
       reorder: "Reorder {account}, position {position}",
@@ -1359,12 +1402,15 @@ const enSettings = {
       set: "Set API key",
       replace: "Replace",
       replaceNamed: "Replace API key",
+      replaceFor: "Replace the API key for {account}",
+      configAndAccount: "Provider settings and {account}",
       saved: "API key saved.",
       outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
       outsideOrderHelp: "Learn more about including this key in Account priority",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed: "The provider didn’t accept this key. Enter a different one.",
+      checkFailed:
+        "OpenClaw couldn’t verify access with this key. Check the key and its permissions.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:
@@ -1409,7 +1455,6 @@ const enSettings = {
       title: "Sign out of {account}?",
       confirm:
         "The saved sign-in for {provider} is removed from OpenClaw. You can add this account again later.",
-      loggingOut: "Signing out…",
       done: "Signed out",
       deviceAction: "Sign out on this device",
       deviceActionFor: "Sign out {account} on this device",
@@ -1898,6 +1943,7 @@ const enSettings = {
         "Node.js is for trusted code; its VM is not a security sandbox. QuickJS runs code in an isolated WebAssembly runtime. Calls through OpenClaw tools use the same permissions. Applies to future replies; agent overrides take precedence.",
       executorNode: "Node.js (default)",
       executorQuickjs: "QuickJS (isolated)",
+      executorQuickjsGuests: "Choose QuickJS to let invited guests use Code Mode.",
       toolSearch: "Tool Search",
       toolSearchDescription:
         "Defer tool schemas and discover tools on demand. Enabled by default with structured tool calls. Code Mode takes precedence when engaged; native harness tool surfaces remain independent. Applies to future replies.",
@@ -2467,10 +2513,42 @@ const enSettings = {
   },
   memoryPage: {
     tablistLabel: "Memory sections",
+    upgrade: {
+      title: "Knowledge is available",
+      blocked: "Can’t switch to Knowledge",
+      unsuccessful: "Couldn’t switch to Knowledge",
+      retry: "Try again",
+      check: "Check your memory import",
+      description:
+        "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
+      guide: "How Knowledge works",
+      importDetails:
+        "Each agent uses its own model to import saved memories. Your original notes stay in place.",
+      privateChats: "Past private chats aren’t searched automatically.",
+      pending:
+        "Keep this page open while each agent imports its memories. This can take a few minutes.",
+      restart:
+        "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
+      paths:
+        "Memory Core is still on. This import can’t include extra files or folders and can’t skip notes you’ve excluded from search.",
+      sessions:
+        "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
+      notes:
+        "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
+      deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
+      incomplete: "The import couldn’t finish. Try again when your agents are available.",
+      restored: "Memory Core is back on. {reason} Your originals are safe.",
+      restorePending: "{reason} Your original memories are safe.",
+      switch: "Switch to Knowledge",
+      switching: "Switching to Knowledge…",
+      failed:
+        "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
+      importFailed:
+        "We couldn’t confirm that Memory Core was restored. Check your memory settings. {reason}",
+    },
     tabs: {
       overview: "Overview",
       memories: "Memories",
-      dreams: "Dreams",
       settings: "Settings",
     },
 
@@ -2508,89 +2586,6 @@ const enSettings = {
     },
     import: {
       title: "Import",
-    },
-    dreaming: {
-      title: "Dreaming",
-      intro:
-        "Dreaming uses one automation for all agents. These settings apply to every agent and are managed by the {plugin} plugin.",
-      frequency: {
-        label: "Schedule (cron)",
-        help: "Schedule for the full dreaming sweep (light, REM, then deep). Leave empty for the plugin default.",
-      },
-      timezone: {
-        label: "Timezone",
-        help: "IANA timezone used to interpret the cron cadence.",
-        default: "Gateway local timezone",
-      },
-      model: {
-        label: "Dreaming model",
-        help: "Provider/model override for dream diary narration. Requires subagent model overrides to be allowed.",
-        placeholder: "anthropic/claude-sonnet-4-6",
-        default: "Agent model",
-      },
-      verboseLogging: {
-        label: "Verbose logging",
-        help: "Log each dreaming phase in detail. Useful when tuning thresholds.",
-      },
-      storage: {
-        title: "Storage",
-        description: "Where promoted memories and dreaming reports are written.",
-        modeLabel: "Storage mode",
-        modeHelp: "Inline writes into the memory file; separate keeps a dedicated report file.",
-        modes: {
-          inline: "Inline",
-          separate: "Separate",
-          both: "Both",
-        },
-        separateReportsLabel: "Separate reports",
-        separateReportsHelp: "Keep dreaming reports out of the main memory file.",
-      },
-      phases: {
-        title: "Phases",
-        light: {
-          title: "Light phase",
-          description: "Cheap recent-activity pass that stages replay candidates.",
-        },
-        deep: {
-          title: "Deep phase",
-          description: "Scored promotion pass that graduates short-term entries into memory.",
-        },
-        rem: {
-          title: "REM phase",
-          description: "Pattern pass that looks for recurring themes across the lookback window.",
-        },
-      },
-      phaseFields: {
-        enabled: "Enabled",
-        enabledHelp: "Run this phase during the sweep.",
-        lookbackDays: "Lookback days",
-        lookbackDaysHelp: "How far back this phase reads. Leave empty for the plugin default.",
-        limit: "Limit",
-        limitHelp: "Maximum entries this phase processes per run.",
-        dedupeSimilarity: "Dedupe similarity",
-        dedupeSimilarityHelp: "Similarity above which two candidates are treated as duplicates.",
-        minScore: "Minimum score",
-        minScoreHelp: "Promotion score an entry must reach.",
-        minRecallCount: "Minimum recalls",
-        minRecallCountHelp: "How often an entry must be recalled before it can be promoted.",
-        minUniqueQueries: "Minimum unique queries",
-        minUniqueQueriesHelp: "How many distinct queries must have surfaced the entry.",
-        recencyHalfLifeDays: "Recency half-life (days)",
-        recencyHalfLifeDaysHelp: "How quickly older recall signals lose weight.",
-        maxAgeDays: "Maximum age (days)",
-        maxAgeDaysHelp: "Ignore short-term entries older than this.",
-        maxPromotedSnippetTokens: "Max promoted snippet tokens",
-        maxPromotedSnippetTokensHelp:
-          "Token budget for each promoted snippet. Provenance stays attached.",
-        minPatternStrength: "Minimum pattern strength",
-        minPatternStrengthHelp: "Strength a recurring pattern must reach to be reported.",
-      },
-      unsupported: {
-        title: "Dreaming settings",
-        rowTitle: "Not available for this engine",
-        description:
-          "The {plugin} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.",
-      },
     },
   },
 } satisfies TranslationMap;

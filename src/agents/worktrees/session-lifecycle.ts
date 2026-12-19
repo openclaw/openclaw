@@ -78,6 +78,13 @@ export async function reconcileSessionWorktreeAvailability(
 ): Promise<SessionWorktreeObservation> {
   if (record && record.removedAt === undefined && !(await worktreePathExists(record.path))) {
     assertCurrent();
+    const { hasLocalWorkspaceProjection } =
+      await import("../../gateway/worker-environments/local-workspace-store.js");
+    const protectedByProjection = await hasLocalWorkspaceProjection(record.id, env);
+    assertCurrent();
+    if (protectedByProjection) {
+      return { record, missing: true };
+    }
     return {
       record: (await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent)).record,
       missing: true,

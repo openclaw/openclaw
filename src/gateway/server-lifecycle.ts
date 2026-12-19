@@ -114,6 +114,7 @@ export async function prepareGatewayLifecycle(params: {
   const { nodeWorkerSupervisorTransport, closeHostStats, ...nodeRuntime } =
     createGatewayNodeSessionRuntime({
       broadcast,
+      captureNodeSessionRead: runtime.captureNodeSessionRead,
       sessionEventSubscribers,
       sessionMessageSubscribers,
       listRegisteredNodePluginToolCommands: () => pluginRuntime.registry.nodeHostCommands,
@@ -209,23 +210,26 @@ export async function prepareGatewayLifecycle(params: {
     onError: (message, error) => log.warn(`${message}: ${String(error)}`),
   });
   watchNodeRequestHandler.current = watchNodeHttpRuntime.handleRequest;
-  const { TerminalSessionManager, DEFAULT_TERMINAL_DETACH_SECONDS } =
+  const { createGatewayTerminalSessions, DEFAULT_TERMINAL_DETACH_SECONDS } =
     await import("./terminal/session-manager.js");
   const { TERMINAL_EVENT_DATA } = await import("./terminal/session-types.js");
-  const terminalSessions = new TerminalSessionManager({
-    disableGatewayLocalTerminals: isTruthyEnvValue(
-      process.env.OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS,
-    ),
-    withOpenAdmission: withAgentTerminalOpenAdmission,
-    emit: (connId: string, event: string, payload: unknown) =>
-      broadcastToConnIds(event, payload, new Set([connId]), {
-        dropIfSlow: event === TERMINAL_EVENT_DATA,
-      }),
-    getBufferedAmount,
-    detachGraceMs:
-      (cfgAtStart.gateway?.terminal?.detachedSessionTimeoutSeconds ??
-        DEFAULT_TERMINAL_DETACH_SECONDS) * 1000,
-  });
+  const terminalSessions = createGatewayTerminalSessions(
+    {
+      disableGatewayLocalTerminals: isTruthyEnvValue(
+        process.env.OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS,
+      ),
+      withOpenAdmission: withAgentTerminalOpenAdmission,
+      emit: (connId: string, event: string, payload: unknown) =>
+        broadcastToConnIds(event, payload, new Set([connId]), {
+          dropIfSlow: event === TERMINAL_EVENT_DATA,
+        }),
+      getBufferedAmount,
+      detachGraceMs:
+        (cfgAtStart.gateway?.terminal?.detachedSessionTimeoutSeconds ??
+          DEFAULT_TERMINAL_DETACH_SECONDS) * 1000,
+    },
+    runtime.terminalLaunchPolicy.isEnabled,
+  );
   applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(cfgAtStart), { gatewayStart: true });
 
   runtimeStateRef.current = createGatewayServerLiveState({
@@ -370,9 +374,6 @@ export async function prepareGatewayLifecycle(params: {
     port,
     workspaceDir: defaultWorkspaceDir,
     isClosing: () => lifecycle.closePreludeStarted,
-    getConfig: getRuntimeConfig,
-    getPluginRegistry: () => pluginRuntime.registry,
-    logger: logCron,
     runHook: async (event, ctx) => {
       try {
         const hookRunner = (await import("../plugins/hooks.js")).createHookRunner(

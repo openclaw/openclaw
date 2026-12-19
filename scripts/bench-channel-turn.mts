@@ -42,6 +42,7 @@ const { values } = parseArgs({
   options: {
     entry: { type: "string", default: "dist/entry.js" },
     "mcp-list-delay-ms": { type: "string" },
+    "fresh-chats": { type: "boolean", default: false },
     "mcp-first-ever": { type: "boolean", default: false },
     "state-dir": { type: "string" },
     "workspace-dir": { type: "string" },
@@ -62,7 +63,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-turn.mts [--entry dist/entry.js] [--after-idle] [--tool-args-chars N]\nRuns one cold and ten warmed QA-channel turns with an isolated local mock provider. --after-idle waits 30 seconds after readiness before the first turn. --mcp-list-delay-ms=-1|3000|0 uses a successful seed catalog then ten fresh-session sends against a hung, slow, or healthy MCP fixture. --mcp-first-ever also delays the seed listing.\nWith --tool-args-chars, each turn first streams a Chat Completions write call carrying N content characters.\nOr use --tool-invocations [--tool-argument-bytes 65536] [--tool-progress-events 500] [--tool-calls 200] [--tool-samples 5] [--tool-interval-ms 100] --tool-gc-log <stdout-log> with --expose-gc --trace-gc-nvp, redirecting stdout to that log, for real tool-owner allocation, promotion, GC and latency measurements without a Gateway.",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-turn.mts [--entry dist/entry.js] [--after-idle] [--fresh-chats] [--tool-args-chars N]\nRuns one cold and ten warmed QA-channel turns with an isolated local mock provider. --after-idle waits 30 seconds after readiness before the first turn. --fresh-chats uses a distinct direct conversation for every turn and waits 30 seconds between the first two. --mcp-list-delay-ms=-1|3000|0 uses a successful seed catalog then ten fresh-session sends against a hung, slow, or healthy MCP fixture. --mcp-first-ever also delays the seed listing.\nWith --tool-args-chars, each turn first streams a Chat Completions write call carrying N content characters.\nOr use --tool-invocations [--tool-argument-bytes 65536] [--tool-progress-events 500] [--tool-calls 200] [--tool-samples 5] [--tool-interval-ms 100] --tool-gc-log <stdout-log> with --expose-gc --trace-gc-nvp, redirecting stdout to that log, for real tool-owner allocation, promotion, GC and latency measurements without a Gateway.",
   );
   process.exit(0);
 }
@@ -268,7 +269,6 @@ try {
         fixture: { transport: "streamable-http", url: `http://127.0.0.1:${mcpAddress.port}/mcp` },
       },
     };
-    cfg.session = { dmScope: "per-peer" };
   }
   applyMockOpenAiModelConfig(cfg, {
     mockPort,
@@ -281,6 +281,9 @@ try {
       model.api = "openai-completions";
     }
     cfg.models = { ...cfg.models, providers: { "mock-completions": mockProvider } };
+  }
+  const separateChats = values["fresh-chats"] || toolArgsChars > 0 || mcp;
+  if (separateChats) {
     cfg.session = { dmScope: "per-peer" };
   }
   cfg.agents = {
@@ -296,7 +299,7 @@ try {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
+
       "qa-channel": { enabled: true },
     },
   };
@@ -397,7 +400,7 @@ try {
           }
         : {}),
     });
-    const peer = toolArgsChars > 0 || mcp ? `sqlmeasure-peer-${i}` : "sqlmeasure-peer";
+    const peer = separateChats ? `sqlmeasure-peer-${i}` : "sqlmeasure-peer";
     const start = Date.now();
     const cursor = state.getSnapshot().cursor;
     const firstOutbound = state
@@ -412,7 +415,7 @@ try {
       {
         accountId: "default",
         conversation: { kind: "direct", id: peer },
-        senderId: toolArgsChars > 0 || mcp ? `sqlmeasure-user-${i}` : "sqlmeasure-user",
+        senderId: separateChats ? `sqlmeasure-user-${i}` : "sqlmeasure-user",
         senderName: "SQL measurement",
         text: `Please give a short synthetic status report for measurement turn ${i}.`,
         timestamp: 1800000000000 + i,
@@ -487,7 +490,7 @@ try {
         evidence.resources = { before: warmResources, after: await readGatewayResources(gateway) };
       }
     }
-    await delay(1000);
+    await delay(values["fresh-chats"] && i === 0 ? 30_000 : 1000);
   }
   setPhase("08.shutdown");
   const closed = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {

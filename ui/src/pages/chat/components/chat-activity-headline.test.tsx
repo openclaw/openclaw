@@ -133,7 +133,7 @@ function nestedStep(childName: string, parent: AgentActivityItem, child: AgentAc
 
 it("paints the first live command and its outcome without waiting for detail imports", () => {
   document.body.append(container);
-  const args = { command: "sleep 9 && echo SAMPLE_OK" };
+  const args = { command: "sleep 9 && echo SAMPLE_OK", node: "ssh:Lab" };
   const draw = (phase: "start" | "result") => {
     const activity = projectAgentToolActivity({
       toolCallId: "call",
@@ -148,13 +148,14 @@ it("paints the first live command and its outcome without waiting for detail imp
   advanceTimersByTime(200);
   const summary = query("summary");
   expect(summary?.closest("[hidden]")).toBeNull();
-  expect(label()).toBe("Running sleep 9 && echo SAMPLE_OK");
+  expect(label()).toBe("SSH · Lab · Running sleep 9 && echo SAMPLE_OK");
   draw("result");
   expect(query("summary")).toBe(summary);
-  expect(label()).toBe("Ran sleep 9 && echo SAMPLE_OK");
+  expect(label()).toBe("SSH · Lab · Ran sleep 9 && echo SAMPLE_OK");
 });
 
 it.each([
+  ["node_exec", { node: "ssh:Lab", command: "hostname" }, "start", "SSH · Lab · Running hostname"],
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
   ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],
   ["lookup_record", { query: "release notes" }, "start", "Lookup Record release notes"],
@@ -479,7 +480,7 @@ it.each(["failed", "blocked"] as const)(
     expect(label()).toBe("Write index.html");
     const summary = query("summary")?.textContent;
     if (status === "blocked") {
-      expect(summary).toContain("Blocked");
+      expect(summary).toContain("Has blocked activity");
     } else {
       expect(summary).toContain("failed");
     }
@@ -581,7 +582,7 @@ it("coalesces fast completed calls without replaying a queue or delaying their o
   items.push(prepared("blocked", "blocked"));
   draw();
   expect(label()).toBe("Read blocked.ts");
-  expect(query("summary")?.textContent).toContain("Blocked");
+  expect(query("summary")?.textContent).toContain("Has blocked activity");
 });
 
 it("keeps an expanded execution's disclosure and live label between child commands", () => {

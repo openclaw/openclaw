@@ -1,6 +1,7 @@
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import type { AuthProfileFailureReason, ModelCooldown, ProfileUsageStats } from "./types.js";
 import {
+  hasPermanentSignInFailure,
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
   isModelScopedCooldownReason,
@@ -165,7 +166,7 @@ function computeRateLimitUsageStats(params: {
   };
 }
 
-export function computeNextProfileUsageStats(params: {
+export function computeNextProfileUsageStats(input: {
   existing: ProfileUsageStats;
   now: number;
   reason: AuthProfileFailureReason;
@@ -173,6 +174,10 @@ export function computeNextProfileUsageStats(params: {
   retryAfterMs?: number;
   sharedRateLimit?: boolean;
 }): ProfileUsageStats {
+  const params: typeof input =
+    !input.existing.signInRejected && hasPermanentSignInFailure(input.existing)
+      ? { ...input, existing: { ...input.existing, signInRejected: true } }
+      : input;
   if (params.reason === "rate_limit") {
     return params.existing.blockedReason === "subscription_limit" &&
       isBlockedWindowActiveForModel(params.existing, params.now, params.modelId ?? null)

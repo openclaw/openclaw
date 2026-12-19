@@ -25,6 +25,7 @@ import {
   assertPostgresCatalog,
   expectedPostgresCatalog,
   postgresCatalogQuery,
+  postgresCatalogTables,
   readPostgresCatalog,
 } from "../src/infra/database-engine/postgres-catalog.ts";
 import { withLegacyPostgresIndexOrdering } from "../src/infra/database-engine/postgres-index-ordering.ts";
@@ -292,7 +293,16 @@ export async function generatePostgresSchemas(
               "Additive SQLite partial index on session_nodes(has_optional_references, session_key) WHERE has_optional_references = 1; PostgreSQL adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
             data.tables.find((table) => table.name === item.table)!.indexes--;
           }
+          if (item.table === "session_transcript_cold_cleanup_marks") {
+            item.sql = null;
+            item.category = "same-version SQLite table";
+            item.reason =
+              "First-use SQLite cache of verified cold-archive cleanup scans; PostgreSQL cold cleanup never reads it, and adoption waits for the next agent migration so existing v48 catalog seals remain compatible.";
+          }
         }
+        data.tables = data.tables.filter(
+          (table) => table.name !== "session_transcript_cold_cleanup_marks",
+        );
       }
       translatePostgresTriggers(data);
       const sources = data.tables.find((table) => table.name === "memory_index_sources");
@@ -323,6 +333,7 @@ export async function generatePostgresSchemas(
           item.table !== "sqlite_sequence" &&
           !item.pendingCapability &&
           item.category !== "same-version SQLite index" &&
+          item.category !== "same-version SQLite table" &&
           [
             "table",
             "column",
@@ -451,20 +462,23 @@ export async function generatePostgresSchemas(
       }
       if (!options.reportOnly) {
         files["runtime.ts"] = formatGeneratedModule(
-          generatePostgresRuntimeSource("statePostgresRuntime", {
-            eagerSql: files["state.postgres.sql"],
-            operatorRecoveryV25Sql: files["state-v24-v25.postgres.sql"],
-            preWriteIndexesV27Sql,
-            writeIndexesV27Sql,
-            clientCredentialV29Sql: files["state-v28-v29.postgres.sql"],
-            workspaceCasV35Sql: files["state-v34-v35.postgres.sql"],
-            clientCredentialSource: await generateClientCredentialSource(),
-            fragments: manifest.map(({ file, ...fragment }) => ({
-              ...fragment,
-              sql: files[file],
-            })),
-            expectedCatalog: expectedPostgresCatalog(data),
-          }),
+          generatePostgresRuntimeSource(
+            "statePostgresRuntime",
+            {
+              eagerSql: files["state.postgres.sql"],
+              operatorRecoveryV25Sql: files["state-v24-v25.postgres.sql"],
+              preWriteIndexesV27Sql,
+              writeIndexesV27Sql,
+              clientCredentialV29Sql: files["state-v28-v29.postgres.sql"],
+              workspaceCasV35Sql: files["state-v34-v35.postgres.sql"],
+              clientCredentialSource: await generateClientCredentialSource(),
+              fragments: manifest.map(({ file, ...fragment }) => ({
+                ...fragment,
+                sql: files[file],
+              })),
+            },
+            postgresCatalogTables(data),
+          ),
           { repoRoot: ROOT, outputPath: "runtime.ts", errorLabel: "state runtime" },
         );
       }
@@ -478,10 +492,13 @@ export async function generatePostgresSchemas(
       `${["-- Generated runtime DDL; the owner supplies search_path and the transaction.", ...tableStatements(data)].join("\n\n")}\n`;
     if (name === "agent" && !options.reportOnly) {
       files["agent-runtime.ts"] = formatGeneratedModule(
-        generatePostgresRuntimeSource("agentPostgresRuntime", {
-          sql: files["agent.postgres.sql"],
-          expectedCatalog: expectedPostgresCatalog(data),
-        }),
+        generatePostgresRuntimeSource(
+          "agentPostgresRuntime",
+          {
+            sql: files["agent.postgres.sql"],
+          },
+          postgresCatalogTables(data),
+        ),
         { repoRoot: ROOT, outputPath: "agent-runtime.ts", errorLabel: "agent runtime" },
       );
       files["agent-port.json"] =

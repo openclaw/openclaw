@@ -3,6 +3,10 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 
 export const MODEL_FALLBACK_NOTICE_KIND = "model-fallback" as const;
 
+export function isCompletedModelFallback(data: Record<string, unknown>): boolean {
+  return data.phase === "fallback" && Array.isArray(data.attemptSummaries);
+}
+
 export function readRequestedFastMode(value: unknown): FastMode | undefined {
   return typeof value === "boolean" || value === "auto" || value === "ultrafast"
     ? value

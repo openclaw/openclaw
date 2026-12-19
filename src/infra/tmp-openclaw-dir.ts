@@ -26,6 +26,8 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
   warn?: (message: string) => void;
 };
 
+export class UnsafeTempDirectoryError extends Error {}
+
 type ResolveSecureTempRoot =
   typeof import("@openclaw/fs-safe/secure-temp-root").resolveSecureTempRoot;
 
@@ -95,7 +97,7 @@ function assertSafeTempAncestors(
       const home = process.env.HOME;
       const isHome = home && directory === (home.replace(/\/+$/, "") || "/");
       const quoted = isHome ? '"$HOME"' : `'${directory.replaceAll("'", "'\\''")}'`;
-      throw new Error(
+      throw new UnsafeTempDirectoryError(
         `Directory ${isHome ? "$HOME" : JSON.stringify(directory)} is writable by group or others and has no sticky bit. Have its owner run chmod go-w ${quoted} for a private directory or chmod +t ${quoted} for a shared temp directory.`,
       );
     }
@@ -157,7 +159,8 @@ export function resolvePreferredOpenClawTmpDirWithPolicy(
     if (error instanceof Error && rejected instanceof Error && error.message === rejected.message) {
       throw error;
     }
-    throw new Error(
+    const Failure = rejected instanceof UnsafeTempDirectoryError ? UnsafeTempDirectoryError : Error;
+    throw new Failure(
       `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
       { cause: error },
     );
@@ -167,7 +170,7 @@ export function resolvePreferredOpenClawTmpDirWithPolicy(
 export function resolveExistingPreferredOpenClawTmpDir(
   options: Pick<
     ResolvePreferredOpenClawTmpDirOptions,
-    "preferredDir" | "tmpdir" | "platform" | "warn"
+    "preferredDir" | "stateDir" | "tmpdir" | "platform" | "warn"
   > = {},
 ): string | undefined {
   const fs = process.getBuiltinModule("fs");

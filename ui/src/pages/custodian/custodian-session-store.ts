@@ -1,8 +1,10 @@
 import type { SystemAgentChatParams, SystemAgentChatResult } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { sameRouteLocation } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { CustodianTurnAdmission } from "../../components/custodian-alert-contract.ts";
 import { t } from "../../i18n/index.ts";
+import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
 import { initialWizardValue } from "../model-setup/state.ts";
 import { CustodianAutoSetup } from "./custodian-auto-setup.ts";
 import { CustodianInputDrafts } from "./custodian-input-drafts.ts";
@@ -395,9 +397,28 @@ export class CustodianSessionStore {
     );
   }
 
-  exitSetup(destination: "chat" | "model-setup" | "profile" = "chat"): void {
+  async exitSetup(destination: "chat" | "model-setup" | "profile" = "chat"): Promise<void> {
     this.revokeNavigationAuthority();
-    navigateFromCustodianSetup(this.context, destination, this.configuredInferenceState);
+    const context = this.context;
+    if (
+      context &&
+      destination === "chat" &&
+      this.variant === "onboarding" &&
+      this.configuredInferenceState === "ready"
+    ) {
+      const epoch = this.requestEpoch;
+      const location = context.router.getState().location;
+      const welcome = await firstRunChatTarget(context);
+      if (
+        epoch !== this.requestEpoch ||
+        !sameRouteLocation(context.router.getState().location, location)
+      ) {
+        return;
+      }
+      context.navigate("chat", welcome?.options);
+    } else {
+      navigateFromCustodianSetup(context, destination, this.configuredInferenceState);
+    }
   }
 
   private revokeNavigationAuthority(): void {
@@ -695,19 +716,21 @@ export class CustodianSessionStore {
       const message = createCustodianReplyMessage(this.nextMessageId++, result);
       this.messages = [...this.messages, message];
       if (result.handoff?.kind === "model-accounts") {
-        this.exitSetup("profile");
+        await this.exitSetup("profile");
       } else if (result.action === "open-agent") {
         const handoff = await performCustodianAgentHandoff({
           context,
           ...(result.agentId ? { agentId: result.agentId } : {}),
           hatchDraft: result.agentDraft === "hatch",
+          firstRun: this.variant === "onboarding",
           isCurrent: () => epoch === this.requestEpoch && client === this.activeClient,
         });
         if (handoff === "exit-setup") {
-          this.exitSetup();
+          this.revokeNavigationAuthority();
+          navigateFromCustodianSetup(context, "chat", this.configuredInferenceState);
         }
       } else if (result.action === "exit") {
-        this.exitSetup();
+        await this.exitSetup();
       }
       return "sent";
     } catch (error) {

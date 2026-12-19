@@ -187,6 +187,77 @@ process.exit(result.status ?? 1);
   });
 
   it.each([
+    "complete",
+    "missing-blob",
+    "main-merge",
+    "unverified-merge",
+    "branch-in-use",
+    "rebasing",
+    "concurrent-writer",
+  ] as const)("acquires an exact locally published PR head (%s)", (scenario) => {
+    const f = fixture();
+    const destination = "refs/heads/pr-42";
+    f.git(f.canonical, "update-ref", destination, f.head);
+    f.git(f.worktree, "checkout", "--detach", f.head);
+    writeFileSync(join(f.worktree, "published.txt"), "locally published bytes\n");
+    f.git(f.worktree, "add", "published.txt");
+    const tree = f.git(f.worktree, "write-tree");
+    const head = f.git(
+      f.worktree,
+      "commit-tree",
+      tree,
+      "-p",
+      f.head,
+      ...(scenario.endsWith("merge") ? ["-p", f.main] : []),
+      "-m",
+      "test: publish the prepared commit",
+    );
+    f.git(f.worktree, "checkout", "--detach", head);
+    f.git(f.worktree, "push", "origin", "HEAD:refs/heads/topic");
+    const observation = { ...f.metadata, headRefOid: head };
+    if (scenario === "missing-blob") {
+      const blob = f.git(f.worktree, "rev-parse", "HEAD:published.txt");
+      renameSync(
+        join(f.canonical, ".git", "objects", blob.slice(0, 2), blob.slice(2)),
+        join(f.root, "withheld-published-blob"),
+      );
+    }
+    const inUse = scenario === "branch-in-use" || scenario === "rebasing";
+    if (inUse) {
+      f.git(f.canonical, "checkout", "pr-42");
+      if (scenario === "rebasing") {
+        expect(() => f.git(f.canonical, "rebase", f.movedMain)).toThrow();
+      }
+    }
+    const competingUpdate =
+      scenario === "concurrent-writer"
+        ? `pr_git() {
+  case "$1" in update-ref|branch) command git update-ref ${destination} ${f.movedMain} || return 1 ;; esac
+  command git "$@"
+}
+`
+        : "";
+    f.configure({ metadata: observation, failPrFetch: !inUse });
+    const result = f.shell(
+      `${competingUpdate}cd .worktrees/pr-42\nPR_MAIN_SHA=${scenario === "main-merge" ? f.main : ""}\nfetch_pr_head 42 ${head} ${destination} '${JSON.stringify(observation)}' ${f.head}`,
+    );
+    const needsFetch = scenario === "missing-blob" || scenario === "unverified-merge" || inUse;
+    const concurrentWriter = scenario === "concurrent-writer";
+    expect(result.status, result.stdout + result.stderr).toBe(
+      needsFetch || concurrentWriter ? 1 : 0,
+    );
+    if (inUse) {
+      expect(result.stderr).toContain("refusing to fetch into branch");
+    }
+    expect(f.git(f.canonical, "rev-parse", destination)).toBe(
+      concurrentWriter ? f.movedMain : needsFetch ? f.head : head,
+    );
+    expect(f.events().filter((event) => event.args?.includes("fetch"))).toHaveLength(
+      needsFetch ? 1 : 0,
+    );
+  });
+
+  it.each([
     { dangling: false, fail: false },
     { dangling: false, fail: true },
     { dangling: true, fail: false },

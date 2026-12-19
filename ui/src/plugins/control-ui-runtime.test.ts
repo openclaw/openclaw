@@ -137,7 +137,7 @@ it("completes an unavailable catalog without requests or diagnostics for a limit
   expect(runtime).toMatchObject({ registryStatus: "complete", errors: [], hasPlugins: false });
 });
 
-function startRecoveryRuntime() {
+function startRecoveryRuntime(config = configForRuntime()) {
   const request = vi.fn(async (method: string) =>
     method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
   );
@@ -146,7 +146,7 @@ function startRecoveryRuntime() {
     recoveryScope: "account-a",
     recoveryScopeReady: false,
   };
-  const context = connectedContext(client);
+  const context = connectedContext(client, config);
   let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
   context.gateway.subscribe = (listener) => {
     onConnection = listener;
@@ -154,6 +154,9 @@ function startRecoveryRuntime() {
   };
   initializeWith((host) => {
     host.ui.registerNavigation(navigation());
+    host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+    host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
+    host.ui.selectReplacement("workspace", "custom");
   });
   const runtime = runtimeFor(context);
   runtime.start();
@@ -172,22 +175,163 @@ it("keeps the pending catalog when recovery becomes ready but replaces it on acc
   expect(runtime.registrations("navigation")[0]?.host.recoveryStorage?.version).toBe(1);
 });
 
-it("reactivates plugin views when the first recovery account becomes ready", async () => {
-  const { runtime, client, sync } = startRecoveryRuntime();
-  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
-  const first = runtime.registrations("navigation")[0]!;
-  expect(first.host.recoveryStorage).toBeNull();
+it.each([null, "review/personal"])(
+  "keeps the workspace choice %s when the first recovery account becomes ready",
+  async (choice) => {
+    const { runtime, client, sync } = startRecoveryRuntime();
+    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+    const first = runtime.registrations("navigation")[0]!;
+    expect(first.host.recoveryStorage).toBeNull();
+    expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+    runtime.selectReplacement("workspace", choice);
+    const previous = runtime.selectedReplacement("workspace");
 
+    client.recoveryScopeReady = true;
+    sync();
+    expect(first.signal.aborted).toBe(true);
+    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+    const second = runtime.registrations("navigation")[0]!;
+    expect(second.signal.aborted).toBe(false);
+    expect(second.host.recoveryStorage?.version).toBe(1);
+    expect(runtime.selectedReplacement("workspace")?.key ?? null).toBe(choice);
+    if (previous) {
+      expect(previous.signal.aborted).toBe(true);
+      expect(runtime.selectedReplacement("workspace")?.host).toBe(second.host);
+    }
+    sync();
+    expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
+
+    client.recoveryScope = "account-b";
+    sync();
+    await vi.waitFor(() =>
+      expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom"),
+    );
+  },
+);
+
+it("requires a new choice after the recovery catalog loses access to plugin assets", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  let granted = true;
+  const config = configForRuntime(async () => ({
+    pluginAssetsRequireAuth: true,
+    pluginFrameGrants: granted ? grants() : [],
+  }));
+  const { runtime, client, sync } = startRecoveryRuntime(config);
+  await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+  runtime.selectReplacement("workspace", "review/personal");
+  granted = false;
   client.recoveryScopeReady = true;
   sync();
-  expect(first.signal.aborted).toBe(true);
-  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
-  const second = runtime.registrations("navigation")[0]!;
-  expect(second.signal.aborted).toBe(false);
-  expect(second.host.recoveryStorage?.version).toBe(1);
-  sync();
-  expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
+  await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+  expect(runtime.registrations("replacements")).toEqual([]);
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
+  granted = true;
+  await runtime.refresh();
+  expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
 });
+
+it("retries a confirmed view after a failed first recovery catalog request", async () => {
+  const { runtime, client, request, sync } = startRecoveryRuntime();
+  await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+  runtime.selectReplacement("workspace", "review/personal");
+  request.mockRejectedValueOnce(new Error("Catalog unavailable"));
+  client.recoveryScopeReady = true;
+  sync();
+  await vi.waitFor(() => expect(runtime.registryStatus).toBe("failed"));
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
+  await runtime.refresh();
+  expect(runtime.selectedReplacement("workspace")?.key).toBe("review/personal");
+});
+
+it.each(["bundled first", "reversed catalog", "gateway first", "bundled failed"])(
+  "transfers a choice only within one delivery source during recovery (%s)",
+  async (order) => {
+    const { runtime, client, request, sync } = startRecoveryRuntime();
+    await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+    runtime.selectReplacement("workspace", "review/personal");
+    const gateway = pluginDescriptor("two");
+    const bundled = {
+      ...gateway,
+      bundledDistribution: { packageName: "@openclaw/review", packageVersion: "1.0.0" },
+    };
+    packaged.push({ ...bundled, entry: "/assets/review.js", imports: [] });
+    request.mockResolvedValueOnce(
+      catalog(order === "reversed catalog" ? [bundled, gateway] : [gateway, bundled]),
+    );
+    const pending = createDeferred();
+    onTestFinished(() => pending.resolve());
+    initializeWith(async (host, owner) => {
+      const isBundled = Boolean(owner.descriptor.bundledDistribution);
+      if (isBundled && order === "bundled failed") {
+        throw new Error("Bundled view unavailable");
+      }
+      if (isBundled === (order === "gateway first")) {
+        await pending.promise;
+      }
+      host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+      host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
+      host.ui.selectReplacement("workspace", "custom");
+    });
+    client.recoveryScopeReady = true;
+    sync();
+    if (order === "bundled failed") {
+      await vi.waitFor(() =>
+        expect(runtime.errors).toContainEqual(diagnostic("Bundled view unavailable")),
+      );
+    } else {
+      await vi.waitFor(() => expect(runtime.registrations("replacements")).toHaveLength(2));
+      expect(runtime.selectedReplacement("workspace")?.key).toBe(
+        order === "gateway first" ? "review/personal" : undefined,
+      );
+    }
+    pending.resolve();
+    await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+    expect(runtime.selectedReplacement("workspace")?.key).toBe(
+      order === "gateway first" ? "review/custom" : "review/personal",
+    );
+  },
+);
+
+it.each(["absent", "withdrawn", "failed"])(
+  "allows a fallback when the chosen workspace is %s during recovery",
+  async (outcome) => {
+    const { runtime, client, request, sync } = startRecoveryRuntime();
+    await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+    runtime.selectReplacement("workspace", "review/personal");
+    const peer = { ...pluginDescriptor(), pluginId: "peer" };
+    const slow = { ...pluginDescriptor(), pluginId: "slow" };
+    const pending = createDeferred();
+    onTestFinished(() => pending.resolve());
+    request.mockResolvedValueOnce(
+      catalog(outcome === "absent" ? [peer, slow] : [peer, slow, pluginDescriptor("two")]),
+    );
+    initializeWith(async (host, owner) => {
+      if (owner.descriptor.pluginId === "slow") {
+        await pending.promise;
+        return;
+      }
+      if (owner.descriptor.revision === "two") {
+        if (outcome === "failed") {
+          throw new Error("Activation failed");
+        }
+        return;
+      }
+      host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+      host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
+      host.ui.selectReplacement("workspace", "custom");
+    });
+    client.recoveryScopeReady = true;
+    sync();
+    await vi.waitFor(() =>
+      expect(runtime.selectedReplacement("workspace")?.key).toBe("peer/custom"),
+    );
+    expect(runtime.isLoading("slow")).toBe(true);
+    pending.resolve();
+    await vi.waitFor(() => expect(runtime.registryStatus).toBe("complete"));
+    await runtime.refresh();
+    expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+  },
+);
 
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {
   const first = { pluginId: "review", id: "incident", version: 1, label: "Incident" };
@@ -589,6 +733,166 @@ it.each([
   expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(loads ? 1 : 0);
   expect(runtime.isLoading("review")).toBe(false);
   expect(runtime.registryStatus).toBe("complete");
+});
+
+it("keeps a personal view over activation defaults only while it remains available", async () => {
+  let revision = "initial";
+  const runtime = runtimeForRequest(async (method) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor(revision)]) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("standard"), surface: "composer" });
+    if (revision !== "withdrawn") {
+      host.ui.registerReplacement({ ...view("personal"), surface: "composer" });
+    }
+    host.ui.selectReplacement("composer", revision === "clear" ? null : "standard");
+    if (revision === "broken") {
+      throw new Error("Upgrade failed");
+    }
+  });
+  runtime.start();
+  const selected = () => runtime.selectedReplacement("composer");
+  await vi.waitFor(() => expect(selected()?.key).toBe("review/standard"));
+  runtime.selectReplacement("composer", "review/personal");
+  const original = selected()!;
+  original.host.ui.selectReplacement("composer", "standard");
+  expect(selected()?.key).toBe("review/personal");
+  original.host.ui.selectReplacement("composer", "personal");
+  revision = "broken";
+  await runtime.refresh();
+  expect(selected()?.signal).toBe(original.signal);
+  expect(runtime.errors).toContainEqual(diagnostic("Upgrade failed"));
+  for (const next of ["updated", "clear"]) {
+    revision = next;
+    await runtime.refresh();
+    expect(selected()?.key).toBe("review/personal");
+    expect(original.signal.aborted).toBe(true);
+  }
+  revision = "withdrawn";
+  await runtime.refresh();
+  expect(selected()?.key).toBe("review/standard");
+  revision = "restored";
+  await runtime.refresh();
+  selected()!.host.ui.selectReplacement("composer", "personal");
+  expect(selected()?.key).toBe("review/personal");
+  revision = "reloaded";
+  await runtime.refresh();
+  expect(selected()?.key).toBe("review/standard");
+});
+
+it("reveals the active plugin default when a confirmed view goes away", async () => {
+  const peer = { ...pluginDescriptor(), pluginId: "peer" };
+  const third = { ...pluginDescriptor(), pluginId: "third" };
+  let descriptors = [pluginDescriptor()];
+  const runtime = runtimeForRequest(async (method) =>
+    method === "plugins.controlUi.list" ? catalog(descriptors) : { ok: true },
+  );
+  initializeWith((host, owner) => {
+    host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+    host.ui.selectReplacement("workspace", owner.descriptor.pluginId === "third" ? null : "custom");
+  });
+  runtime.start();
+  const selected = () => runtime.selectedReplacement("workspace")?.key;
+  await vi.waitFor(() => expect(selected()).toBe("review/custom"));
+  runtime.selectReplacement("workspace", "review/custom");
+  descriptors = [pluginDescriptor(), peer];
+  await runtime.refresh();
+  expect(selected()).toBe("review/custom");
+  descriptors = [pluginDescriptor(), peer, third];
+  await runtime.refresh();
+  const other = runtime.registrations("replacements").find((entry) => entry.pluginId === "third")!;
+  other.host.ui.selectReplacement("workspace", null);
+  expect(selected()).toBe("review/custom");
+  descriptors = [peer, third];
+  await runtime.refresh();
+  expect(selected()).toBe("peer/custom");
+  descriptors = [];
+  await runtime.refresh();
+  expect(selected()).toBeUndefined();
+});
+
+it("lets only the selected plugin release a personal view back to Built-in", async () => {
+  const descriptors = [pluginDescriptor(), { ...pluginDescriptor(), pluginId: "peer" }];
+  const runtime = runtimeForRequest(async (method) =>
+    method === "plugins.controlUi.list" ? catalog(descriptors) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+  });
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("replacements")).toHaveLength(2));
+  const views = runtime.registrations("replacements");
+  const peer = views.find((entry) => entry.pluginId === "peer")!.host;
+  runtime.selectReplacement("workspace", "review/custom");
+  peer.ui.selectReplacement("workspace", null);
+  expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+  runtime.selectedReplacement("workspace")!.host.ui.selectReplacement("workspace", null);
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
+  peer.ui.selectReplacement("workspace", "custom");
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
+});
+
+it("clears a plugin view when a Gateway module replaces its bundled owner", async () => {
+  const bundledDistribution = { packageName: "@example/review", packageVersion: "1.0.0" };
+  const bundled = { ...pluginDescriptor(), bundledDistribution };
+  packaged.push({ ...bundled, entry: "/assets/review.js", imports: [] });
+  let descriptor: PluginsControlUiCatalog["plugins"][number] = bundled;
+  const runtime = runtimeForRequest(async (method) =>
+    method === "plugins.controlUi.list" ? catalog([descriptor]) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
+    host.ui.registerReplacement({ ...view("standard"), surface: "workspace" });
+    host.ui.selectReplacement("workspace", "standard");
+  });
+  runtime.start();
+  const selected = () => runtime.selectedReplacement("workspace");
+  await vi.waitFor(() => expect(selected()?.key).toBe("review/standard"));
+  runtime.selectReplacement("workspace", "review/personal");
+  const original = selected()!;
+  expect(original.key).toBe("review/personal");
+  descriptor = pluginDescriptor("two");
+  await runtime.refresh();
+  expect(original.signal.aborted).toBe(true);
+  expect(selected()?.key).toBe("review/standard");
+});
+
+it("keeps an explicit Built-in workspace through reloads until reconnect", async () => {
+  let revision = "one";
+  const context = connectedContext(
+    clientFor(async (method) =>
+      method === "plugins.controlUi.list" ? catalog([pluginDescriptor(revision)]) : { ok: true },
+    ),
+  );
+  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
+  context.gateway.subscribe = (listener) => {
+    onConnection = listener;
+    return () => {};
+  };
+  initializeWith((host) => {
+    host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+    host.ui.selectReplacement("workspace", "custom");
+  });
+  const runtime = runtimeFor(context);
+  const selected = () => runtime.selectedReplacement("workspace");
+  runtime.start();
+  await vi.waitFor(() => expect(selected()?.key).toBe("review/custom"));
+  const active = selected()!.host;
+  runtime.selectReplacement("workspace", null);
+  active.ui.selectReplacement("workspace", null);
+  active.ui.selectReplacement("workspace", "custom");
+  expect(selected()).toBeUndefined();
+  revision = "two";
+  await runtime.refresh();
+  expect(runtime.errors).toEqual([]);
+  expect(selected()).toBeUndefined();
+  Object.assign(context.gateway.snapshot.hello!, { server: { connId: "next" } });
+  onConnection(context.gateway.snapshot);
+  await vi.waitFor(() => expect(selected()?.key).toBe("review/custom"));
+  selected()!.host.ui.selectReplacement("workspace", null);
+  revision = "three";
+  await runtime.refresh();
+  expect(selected()?.key).toBe("review/custom");
 });
 
 it.each(["plugins.changed", "plugins.controlUi.changed"] as const)(

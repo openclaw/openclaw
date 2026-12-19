@@ -5,10 +5,12 @@ import {
   buildDeviceAuthPayload,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
+  LONG_OPERATION_RECEIPTS,
   resolveGatewayConnectScopes,
   resolveModelCatalogConnect,
   selectGatewayConnectAuth,
   MIN_CLIENT_PROTOCOL_VERSION,
+  OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
   PROTOCOL_VERSION,
   type ConnectParams,
   type GatewayClientMode,
@@ -32,7 +34,11 @@ import type {
   NativeGatewayAuthorization,
   NativeGatewayConnectAuth,
 } from "../app/native-gateway-auth-contract.ts";
-import { isNativeMobileHost } from "../app/native-web-chrome.ts";
+import {
+  isNativeEmbedHost,
+  isNativeMobileHost,
+  isNativeWebChromeHost,
+} from "../app/native-web-chrome.ts";
 import { i18n } from "../i18n/index.ts";
 import {
   loadDeviceAuthToken,
@@ -64,7 +70,7 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 
 export type GatewayEventListener = (evt: EventFrame) => void;
 
-export type GatewayBrowserConnectOptions = {
+type GatewayBrowserConnectOptions = {
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;
@@ -252,6 +258,10 @@ export async function buildBrowserGatewayConnectPlan({
       nonce,
     };
   }
+  const mobileHost = isNativeMobileHost();
+  const webClient = !nativeAuth && !mobileHost && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+  const inlineVideo =
+    webClient && typeof window !== "undefined" && !isNativeEmbedHost() && !isNativeWebChromeHost();
   return {
     generation,
     params: {
@@ -272,13 +282,14 @@ export async function buildBrowserGatewayConnectPlan({
         caps: [
           "agent-kind",
           "approvals",
+          "approval-review-evidence",
+          "template-greeting-pending",
+          "template-scripts",
           "terminal-offset-seq",
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
-          ...(!nativeAuth && !isNativeMobileHost() && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI
-            ? ["compact-tool-events"]
-            : []),
+          ...(webClient ? ["compact-tool-events"] : []),
           "chat-only-assistant-text",
           "chat-queue-status",
           "hello-health-on-demand",
@@ -287,6 +298,7 @@ export async function buildBrowserGatewayConnectPlan({
           "secret-store-owner",
           "session-scoped-events",
           "session-editor-attachment-warnings",
+          ...(inlineVideo ? ["session-editor-inline-video"] : []),
           "personal-session-pins",
           "presence-deltas",
           "session-search-match-lines",
@@ -297,9 +309,11 @@ export async function buildBrowserGatewayConnectPlan({
           "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
+          LONG_OPERATION_RECEIPTS,
+          OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
           "question-form-message",
           "question-requester-session",
-          ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
+          ...(!mobileHost ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
           "usage-refreshing",
         ],

@@ -135,6 +135,8 @@ export async function prepareSessionColdBatchInWorker(
   const result: SessionColdBatchPrepared = {
     freePages: 0,
     cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    installCleanupMarks: false,
     needsReconcile: false,
     protectionKeys: [],
     prepared: [],
@@ -149,6 +151,8 @@ export async function prepareSessionColdBatchInWorker(
   result.freePages = selection.value.freePages;
   result.detachCandidates = selection.value.detachCandidates;
   result.cleanupSessionIds = selection.value.cleanupSessionIds;
+  result.cleanupMarkVerdicts = selection.value.cleanupMarkVerdicts;
+  result.installCleanupMarks = selection.value.installCleanupMarks;
   result.cleanupCursor = selection.value.cleanupCursor;
   result.cleanupFingerprint = selection.value.cleanupFingerprint;
   result.cleanupSkipped = selection.value.cleanupSkipped;

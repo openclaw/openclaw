@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { decodeRequesterOrigin } from "../../agents/requester-origin.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import {
@@ -11,6 +13,10 @@ import {
   createTestReplyOperation,
   queueCurrentReplyRunMessage,
 } from "./reply-run-registry.test-helpers.js";
+import {
+  captureInboundRequesterOrigin,
+  resolveInboundConversationToolPolicy,
+} from "./reply-tool-authority-inbound.js";
 import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun, toolAuthorityOverlay } from "./reply-tool-authority.test-support.js";
 
@@ -300,5 +306,29 @@ describe("reply requester authority", () => {
         expect(queueMessage).toHaveBeenCalledOnce();
       },
     );
+  });
+
+  it("passes the thread's parent conversation to the channel group policy", () => {
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({ id: "discord" }),
+      groups: {
+        resolveToolPolicy: ({ groupId, groupParentId }) =>
+          groupId === "777" && groupParentId === "246" ? { deny: ["exec"] } : undefined,
+      },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const ctx = {
+      Provider: "discord",
+      Surface: "discord",
+      ChatType: "channel",
+      From: "discord:channel:777",
+      SessionKey: "agent:main:discord:channel:777",
+      ThreadParentId: "246",
+      SenderId: "222",
+    };
+    expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual({ deny: ["exec"] });
+    const stored = structuredClone(captureInboundRequesterOrigin(ctx));
+    expect(decodeRequesterOrigin(stored)?.groupParentId).toBe("246");
   });
 });

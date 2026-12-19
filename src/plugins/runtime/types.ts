@@ -51,11 +51,13 @@ export type SubagentForkedTurnSource = {
 
 type SubagentForkedTurnOutcome = {
   runId: string;
+  readOnly?: boolean;
   source?: SubagentForkedTurnSource;
 } & ({ ok: true; text?: string } | { ok: false; error: unknown; cancelled: boolean });
 
 export type SubagentForkedTurnParams<T> = {
   sessionKey: string;
+  readOnly?: boolean;
   through?: { sessionId: string; entryId: string };
   prompt: string;
   tools: readonly string[];

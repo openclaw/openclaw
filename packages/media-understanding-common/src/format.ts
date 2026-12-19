@@ -6,18 +6,28 @@ import type {
   MediaUnderstandingOutput,
 } from "./types.js";
 
+export function formatModelDecisionLabel(
+  decision: Pick<MediaUnderstandingModelDecision, "provider" | "model">,
+): string | undefined {
+  const provider = decision.provider?.trim();
+  if (!provider) {
+    return undefined;
+  }
+  const model = decision.model?.trim();
+  if (!model || model === provider) {
+    return provider;
+  }
+  return provider.endsWith("/") || model.startsWith("/")
+    ? `${provider} ${model}`
+    : `${provider}/${model}`;
+}
+
 export function formatDecisionSummary(decision: MediaUnderstandingDecision): string {
   const { attachments } = decision;
   const total = attachments.length;
   const success = attachments.filter((entry) => entry.chosen?.outcome === "success").length;
   const chosen = attachments.find((entry) => entry.chosen)?.chosen;
-  const provider = chosen?.provider?.trim();
-  const model = chosen?.model?.trim();
-  const modelLabel = provider
-    ? model && model !== provider
-      ? `${provider}/${model}`
-      : provider
-    : undefined;
+  const modelLabel = chosen ? formatModelDecisionLabel(chosen) : undefined;
   const backendLabel = chosen?.observedBackend
     ? ` observed=${chosen.observedBackend}`
     : chosen?.requestedBackend

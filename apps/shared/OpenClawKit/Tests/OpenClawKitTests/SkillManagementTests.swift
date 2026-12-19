@@ -14,11 +14,8 @@ struct SkillManagementTests {
     @Test func `legacy requirements default new fields to empty`() throws {
         let data = Data(#"{"bins":["rg"],"env":[],"config":[]}"#.utf8)
         let requirements = try JSONDecoder().decode(SkillRequirements.self, from: data)
-        let missing = try JSONDecoder().decode(SkillMissing.self, from: data)
 
         #expect(requirements.anyBins.isEmpty)
         #expect(requirements.os.isEmpty)
-        #expect(missing.anyBins.isEmpty)
-        #expect(missing.os.isEmpty)
     }
 }

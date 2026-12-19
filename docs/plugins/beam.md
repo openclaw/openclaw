@@ -261,7 +261,7 @@ the next poll. A released source cannot be recreated by uploading. Deleting its 
 Beam publication is not remote control.
 
 - The logical conversation continues in a Gateway-owned session. Beam itself has no filesystem, terminal, tool, or node capability.
-- Transcript items contain normalized text. A v2 publisher can also include one reviewed PNG by sending its bytes in the [screenshot envelope](#share-a-screenshot).
+- Transcript items contain normalized text. A v2 publisher can also include one reviewed PNG and an optional PDF in the [same publication](#share-a-screenshot).
 - The official skill removes raw tool results, reasoning, prompts, local paths, credentials, cookies, and auth material before upload.
 - The receiver treats every transcript as untrusted text. The first message in the Beam composer is the explicit operator action that copies it into a new session.
 - Requests are rate-limited and concurrency-limited before the body is read.
@@ -333,6 +333,19 @@ beam share task.beam.zip --to https://gateway.example
 ```
 
 Open the returned snapshot link. The screenshot appears after the conversation in the chat transcript. Select it to open the full-size image viewer and download the original PNG. The Gateway advertises `publishScreenshot` only to callers with publishing access. Each PNG can contain up to 512 KiB and 16,777,216 pixels. The screenshot is part of the reviewed publication and retains its original metadata. Its visibility and seven-day lifetime follow the snapshot. Sharing the packet alone removes the screenshot. Handing off the same packet keeps the existing preview. Pull and continuation use the original text packet.
+
+### Include a PDF on the same link
+
+Attach the PDF when creating the bundle. OpenClaw shows it as a downloadable file beneath the screenshot.
+
+```sh
+beam bundle create task.beam.json --attach screenshot.png --attach brief.pdf --out task.beam.zip
+beam share task.beam.zip --to https://gateway.example
+```
+
+The Gateway advertises `publishAttachments` and its byte limits to authorized publishers. The PNG and PDF can each be up to 512 KiB, with a combined limit of 704 KiB. The CLI checks the whole selection before publishing. Review the PDF itself before sharing. Every reader with access to the snapshot can download its original bytes, including embedded content and metadata.
+
+The file card requests the PDF through the reader’s current catalog session when clicked. HTTP clients can use their Gateway credentials to list the PDF’s name, byte count and digest at `{apiUrl}/attachments`, then download it at `{apiUrl}/attachments/{digest}`. A screenshot-only or text-only snapshot returns an empty attachment list. Replacing the PDF changes its digest. Removing it, archiving the snapshot, or revoking the reader’s access prevents further downloads through the old link.
 
 ## Troubleshooting
 

@@ -144,14 +144,13 @@ async function seedLargeLaterCompactions(
 async function seedLongOffPathBranch(
   scope: Awaited<ReturnType<typeof createSession>>["scope"],
   stateDir: string,
-  count = 240,
 ) {
   const at = (second: number) =>
     new Date(Date.parse("2026-07-18T00:00:00Z") + second).toISOString();
   const resolved = resolveSqliteScope(scope);
   const events: TranscriptEvent[] = [];
   let parentId: string | null = "assistant-2";
-  for (let index = 0; index < count; index++) {
+  for (let index = 0; index < 240; index++) {
     const id = `filler-${index}`;
     events.push({
       type: "message",

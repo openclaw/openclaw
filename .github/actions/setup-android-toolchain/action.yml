@@ -206,7 +206,7 @@ runs:
             "system-images;android-34;android-wear;${screenshot_abi}"
           )
         fi
-        sdkmanager --sdk_root="${ANDROID_SDK_ROOT}" --install "${packages[@]}"
+        bash "$GITHUB_ACTION_PATH/install-packages.sh" "${packages[@]}"
 
     - name: Install native generation dependencies
       if: inputs.install-native-deps == 'true'

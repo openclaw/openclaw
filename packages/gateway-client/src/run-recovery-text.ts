@@ -9,12 +9,14 @@ export type RecoveryRequest = (
 
 export async function recoverTerminalReply(params: {
   runId: string;
+  userTurnRunId?: string;
+  followSteer?: boolean;
   scope: { sessionKey?: string; agentId?: string; sessionId?: string };
   result: unknown;
   request: RecoveryRequest;
   signal: AbortSignal;
   onMessage?: (message: Record<string, unknown>) => void;
-}): Promise<{ outputText?: string; unavailable?: string }> {
+}): Promise<{ outputText?: string; unavailable?: string; steerTargetRunId?: string }> {
   const { runId, scope, request, signal } = params;
   const result = asRecord(params.result);
   const disposition = asRecord(result.terminalReply).disposition;
@@ -62,7 +64,7 @@ export async function recoverTerminalReply(params: {
     sessionKey: scope.sessionKey,
     ...(scope.agentId ? { agentId: scope.agentId } : {}),
   };
-  const userTurnKey = `${runId}:user`;
+  const userTurnKey = `${params.userTurnRunId ?? runId}:user`;
   let offset: number | undefined;
   let sessionId = expectedSessionId;
   const pages: Record<string, unknown>[][] = [];
@@ -88,6 +90,16 @@ export async function recoverTerminalReply(params: {
         (message) =>
           message.role === "user" && asRecord(message["__openclaw"]).idempotencyKey === userTurnKey,
       );
+      const steerTargetRunId = asRecord(messages[inputIndex]?.["__openclaw"]).steerTargetRunId;
+      if (
+        params.followSteer &&
+        params.userTurnRunId === undefined &&
+        typeof steerTargetRunId === "string" &&
+        steerTargetRunId &&
+        steerTargetRunId !== runId
+      ) {
+        return { steerTargetRunId };
+      }
       pages.unshift(
         messages.filter((message, index) => index > inputIndex && matches(message, true)),
       );

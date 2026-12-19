@@ -176,16 +176,17 @@ export async function transferSkillResources(params: {
     ...location,
     files: [],
   };
+  const emptyPendingBytes = Buffer.byteLength(JSON.stringify(pending));
+  let pendingBytes = emptyPendingBytes;
   const flush = async () => {
     if (pending.files.length) {
       await execute(pending);
       pending.files = [];
+      pendingBytes = emptyPendingBytes;
     }
   };
-  const availableChunkBytes = () =>
-    Math.floor(
-      (NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES - Buffer.byteLength(JSON.stringify(pending))) / 4,
-    ) * 3;
+  const availableChunkBytes = (bytes: number) =>
+    Math.floor((NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES - bytes) / 4) * 3;
   try {
     check();
     const deliveredSourcePaths = new Set(
@@ -226,19 +227,21 @@ export async function transferSkillResources(params: {
             executable: file.executable,
             data: "",
           };
-          pending.files.push(chunk);
-          let chunkBytes = availableChunkBytes();
+          const chunkBaseBytes = Buffer.byteLength(JSON.stringify(chunk));
+          let separatorBytes = pending.files.length > 0 ? 1 : 0;
+          let chunkBytes = availableChunkBytes(pendingBytes + separatorBytes + chunkBaseBytes);
           if (chunkBytes <= 0) {
-            pending.files.pop();
             await flush();
-            pending.files.push(chunk);
-            chunkBytes = availableChunkBytes();
+            separatorBytes = 0;
+            chunkBytes = availableChunkBytes(pendingBytes + chunkBaseBytes);
           }
           if (chunkBytes <= 0) {
             throw new Error("Skill resource metadata exceeds the transfer limit.");
           }
           const bytes = file.bytes.subarray(offset, offset + chunkBytes);
           chunk.data = bytes.toString("base64");
+          pending.files.push(chunk);
+          pendingBytes += separatorBytes + chunkBaseBytes + chunk.data.length;
           offset += bytes.length;
           if (offset < file.bytes.length) {
             await flush();

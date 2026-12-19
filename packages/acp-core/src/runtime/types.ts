@@ -13,6 +13,8 @@ export type AcpSessionUpdateTag =
   | "config_option_update"
   | "session_info_update"
   | "plan"
+  | "compaction_update"
+  | "compaction_summary_chunk"
   | (string & {});
 
 export type AcpRuntimeControl = "session/set_mode" | "session/set_config_option" | "session/status";
@@ -184,6 +186,12 @@ export type AcpRuntimeEvent =
       tag?: AcpSessionUpdateTag;
       used?: number;
       size?: number;
+      compaction?: {
+        compactionId: string;
+        status?: string;
+        summary?: string;
+        error?: string;
+      };
     }
   | {
       type: "tool_call";
@@ -261,6 +269,7 @@ export interface AcpRuntime {
     handle: AcpRuntimeHandle;
     key: string;
     value: string;
+    retainConnection?: boolean;
   }): Promise<AcpRuntimeConfigOptionResult | void>;
 
   doctor?(): Promise<AcpRuntimeDoctorReport>;

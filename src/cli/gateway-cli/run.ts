@@ -22,6 +22,7 @@ import {
   isContainerEnvironment,
   isLoopbackHost,
   resolveGatewayBindHost,
+  resolveGatewayRequiredListenHosts,
 } from "../../gateway/net.js";
 import { installGatewayDatabaseEngine } from "../../gateway/server-database-engine.js";
 import { isChannelStartupSuppressedByEnvironment } from "../../gateway/server-sidecar-startup-mode.js";
@@ -489,7 +490,16 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     }
     try {
       const { forceFreePortAndWait, waitForPortBindable } = await import("../ports.js");
+      const bindProbeHost =
+        bindExplicitRaw === "loopback"
+          ? "127.0.0.1"
+          : bindExplicitRaw === "lan"
+            ? "0.0.0.0"
+            : bindExplicitRaw === "custom"
+              ? toOptionString(cfg.gateway?.customBindHost)
+              : undefined;
       const { killed, waitedMs, escalatedToSigkill } = await forceFreePortAndWait(port, {
+        requiredHosts: bindProbeHost ? resolveGatewayRequiredListenHosts(bindProbeHost) : undefined,
         timeoutMs: 2000,
         intervalMs: 100,
         sigtermTimeoutMs: 700,
@@ -517,14 +527,6 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
           gatewayLog.info(`force: waited ${waitedMs}ms for port ${port} to free`);
         }
       }
-      const bindProbeHost =
-        bindExplicitRaw === "loopback"
-          ? "127.0.0.1"
-          : bindExplicitRaw === "lan"
-            ? "0.0.0.0"
-            : bindExplicitRaw === "custom"
-              ? toOptionString(cfg.gateway?.customBindHost)
-              : undefined;
       const bindWaitMs = await waitForPortBindable(port, {
         timeoutMs: 3000,
         intervalMs: 150,
@@ -764,7 +766,9 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
             ...(opts.updateCanary ? { updateCanary: true } : {}),
             ...(activeBootId ? { bootId: activeBootId } : {}),
             restartResumeWindows: boot?.restartResumeWindows,
-            dangerouslyAllowSessionsAsUser: toOptionString(opts.dangerouslyAllowSessionsAsUser),
+            dangerouslyAllowWorkerMessagesAsUser: toOptionString(
+              opts.dangerouslyAllowWorkerMessagesAsUser,
+            ),
             auth: authOverride,
             tailscale: tailscaleMode ? { mode: tailscaleMode } : undefined,
             ...startupOptions,

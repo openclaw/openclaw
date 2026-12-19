@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
 import type { InternalSessionEntry } from "../../src/config/sessions/types.js";
 import type { SamplingProfile } from "../../src/logging/diagnostic-heap-profile.js";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 
 const { values } = parseArgs({
   options: {
@@ -55,10 +56,7 @@ await mkdir(path.dirname(output), { recursive: true });
 const tmpdir = path.join(path.dirname(output), "tmp");
 await mkdir(tmpdir, { recursive: true });
 process.env.TMPDIR = tmpdir;
-if (values["owner-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["owner-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["owner-dir"]);
 const [{ withOpenClawTestState }, agent, entries, reads, owner, worker, diagnostics] =
   await Promise.all([
     import("../../src/test-utils/openclaw-test-state.ts"),

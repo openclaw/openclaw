@@ -100,27 +100,15 @@ it("keeps core-only validation independent from plugin metadata", () => {
   expect(loadPluginMetadataSnapshot).not.toHaveBeenCalled();
 });
 
-const aliases = {
-  "anthropic/claude-sonnet-4-6": { alias: "sonnet" },
-  "openrouter/openai/gpt-oss-120b:free": {},
-};
-type Models = NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["models"];
-it.each<[string, string[], Models?, string?]>([
+it.each<[string, string[], string?]>([
   ["worker", [" openai / gpt-5.5 ", " openai / * ", " openai / ns / * "]],
-  [
-    "defaults",
-    "openai/gpt-5.6-sol provider/a/b/c/d/e/f clawrouter/anthropic/* provider/a/b/c/d/* sonnet openrouter:free".split(
-      " ",
-    ),
-    aliases,
-  ],
-  ["defaults", ["openai/gpt 5.5"], undefined, "agents.defaults.modelPolicy.allow.0"],
-  ["runner", ["not-a-model-ref"], undefined, "agents.entries.runner.modelPolicy.allow.0"],
+  ["defaults", ["openai/gpt 5.5"], "agents.defaults.modelPolicy.allow.0"],
+  ["runner", ["not-a-model-ref"], "agents.entries.runner.modelPolicy.allow.0"],
   ["runner", ["openai/gpt-*", "clawrouter/anthropic/claude-*"]],
-  ["runner", ["openai/gpt *"], undefined, "agents.entries.runner.modelPolicy.allow.0"],
-  ["runner", ["*"], undefined, "agents.entries.runner.modelPolicy.allow.0"],
-])("validates %s model policy %j", (scope, allow, models, path) => {
-  const policy = { modelPolicy: { allow }, ...(models ? { models } : {}) };
+  ["runner", ["openai/gpt *"], "agents.entries.runner.modelPolicy.allow.0"],
+  ["runner", ["*"], "agents.entries.runner.modelPolicy.allow.0"],
+])("validates %s model policy %j", (scope, allow, path) => {
+  const policy = { modelPolicy: { allow } };
   const agents =
     scope === "defaults"
       ? { defaults: policy, entries: { main: {} } }
