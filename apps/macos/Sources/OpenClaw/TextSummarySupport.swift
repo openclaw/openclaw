@@ -7,9 +7,6 @@ enum TextSummarySupport {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !lines.isEmpty else { return nil }
-        // Node fatal errors end with a bare "Node.js vX.Y.Z" banner. Surfacing
-        // that line hides the actual failure ("Error: Cannot find module …"),
-        // so drop the banner and prefer the last real error line above it.
         var candidates = lines[...]
         while let last = candidates.last, Self.isNodeVersionBanner(last) {
             candidates = candidates.dropLast()
@@ -25,7 +22,6 @@ enum TextSummarySupport {
             }
         }
         var chosen = candidates.last ?? lines[lines.count - 1]
-        // Root CLI recovery hints follow the diagnostic; debug output also adds a stack.
         if hasCliFooter, let reason = candidates.suffix(40).last(where: { $0.hasPrefix("[openclaw] Reason:") }) {
             chosen = reason
         } else if droppedNodeBanner, let errorLine = candidates.suffix(40).last(where: self.isErrorLine) {
@@ -41,7 +37,6 @@ enum TextSummarySupport {
     private static func isCliRecoveryFooter(_ line: String) -> Bool {
         line.hasPrefix("[openclaw] For help, run `") ||
             line.hasPrefix("[openclaw] For details, open Settings → Logs in the OpenClaw app or run `") ||
-            // Older installed CLIs can still emit the previous recovery footer.
             line.hasPrefix("[openclaw] For details, open Settings → Logs in the Control UI or run `") ||
             line.hasPrefix("[openclaw] Try: ") || line.hasPrefix("[openclaw] Help: ")
     }
