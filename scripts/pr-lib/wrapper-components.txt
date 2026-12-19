@@ -2649,6 +2649,7 @@ src/config/sessions/legacy-sqlite-marker.ts
 src/config/sessions/lifecycle-timestamps.ts
 src/config/sessions/session-accessor.sqlite-read-scope.ts
 src/config/sessions/session-accessor.sqlite-scope.ts
+src/config/sessions/session-write-caller.ts
 src/config/sessions/session-accessor.sqlite-transcript-anchor.ts
 src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts
 src/config/sessions/session-cold-storage-chunks.ts
