@@ -30,6 +30,34 @@ In a channel or group, use the account linked to your OpenClaw profile.
 If an explicit tool policy disables automations in that chat, use **Edit** on the
 **Automations** page. If the job is not yours, ask its owner or creator.
 
+### A report runs again after midnight
+
+Suppose a daily report starts at 23:55 and retries at 00:05. The retry prompt
+can show the next day. If the report belongs to the previous day, save its
+reporting date in the job's time zone before publishing and reuse it on retry.
+
+**Identify the report.** The job ID names the recurring job. A `runId` identifies
+one execution. The prompt clock shows when that attempt runs. None provides a
+stable identifier for the original scheduled occurrence across retries and
+Gateway restarts. A retry deadline controls lateness. A manual run leaves the
+regular schedule in place, and a skipped occurrence produces no report to resend.
+
+**Check each destination.** Track the reporting date, job, sending account,
+chat, and thread together. A Feishu direct message and a group post need
+separate records. No caller-supplied key prevents duplicates across scheduler
+announcements, fallback delivery, queue recovery, and explicit sends.
+
+| What happened                            | What to check before sending again                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The scheduler announced the result       | Use the `automations` tool with `action: "runs"` and the job’s own `jobId` to check `deliveryStatus` in [run history](/automation/cron-jobs/managing-jobs#run-history). Since OpenClaw 2026.11.10, confirmed announcements can include `delivery.receipts` with the destination, sending account when recorded, and message ID. Check after the run finishes. |
+| The same direct announcement resumes     | OpenClaw checks for completion by execution and route. The queue keeps up to 2,000 direct announcement completion records for up to 24 hours. A replay can skip sending without returning the original message ID. A new execution gets a new key. If the lookup fails, required delivery stops but best-effort delivery can proceed.                         |
+| The job sent a Feishu message explicitly | Since `@openclaw/feishu` 2026.11.8, retries of one create or reply request reuse its UUID. A separate send gets a new UUID, even for identical text. Keep the returned message ID with your report record.                                                                                                                                                    |
+
+If a send is still in progress, wait for confirmation. Queue acceptance alone
+does not confirm delivery. If the outcome is unknown or you cannot check a
+receipt, inspect the destination before retrying. A missing receipt alone
+does not mean the message failed.
+
 ### Command ladder
 
 ```bash

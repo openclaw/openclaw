@@ -9,7 +9,7 @@ title: "Automation delivery"
 sidebarTitle: "Delivery"
 ---
 
-An automation can finish its work without delivering the result to you. Check where it was supposed to go before running it again.
+An automation can finish without delivering its result. Before rerunning a [date-sensitive report](/automation/cron-jobs/troubleshooting#a-report-runs-again-after-midnight), check each destination.
 
 ## Check a report
 
