@@ -556,6 +556,79 @@ describe("loadSessionDiff", () => {
     }
   });
 
+  it.each([false, true])(
+    "matches a rename across a rewritten base (restored=%s)",
+    async (restored) => {
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      await drainGlobalSingletonLifecycleState("restart");
+      const stateRoot = tempDir("openclaw-review-rename-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+      try {
+        openOpenClawStateDatabase();
+        seedRepo({ "old.txt": "one\n" });
+        repoGit("update-ref", "refs/remotes/origin/main", revision());
+        repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        repoGit("checkout", "-qb", "task");
+        write("old.txt", "two\n");
+        commitFiles("rewrite");
+        const accepted = revision();
+        if (restored) {
+          write("old.txt", "one\n");
+          commitFiles("restore");
+        }
+        write("new.txt", restored ? "one\n" : "two\n");
+        repoGit("add", "new.txt");
+        const copy = await baseline();
+        repoGit("rm", "-q", "old.txt");
+        const moved = await baseline();
+        expect(filePaths(copy)).toEqual(restored ? ["new.txt"] : ["new.txt", "old.txt"]);
+        expect(filePaths(moved)).toEqual(filePaths(copy));
+        expect(copy?.files).not.toEqual(moved?.files);
+        const managed = { id: randomUUID(), repoRoot, branch: "task" };
+        await seedManagedReview(
+          managed,
+          { sessionKey: "agent:main:s1", sessionId: "s1" },
+          stateRoot,
+          accepted,
+        );
+        const rename = { path: "new.txt", status: "renamed", oldPath: "old.txt" };
+        const deletion = { path: "old.txt", status: "deleted" };
+        for (const worktree of [undefined, managed]) {
+          const split = worktree ? restored : !restored;
+          for (const scope of ["all", "uncommitted"] as const) {
+            for (const summaryOnly of [false, true]) {
+              mockSession(repoRoot, { worktree, sessionDiffBaseline: copy });
+              const later = scope === "all" && split ? deletion : rename;
+              expect.soft((await readDiff({ scope, summaryOnly })).files).toMatchObject([later]);
+              mockSession(repoRoot, { worktree, sessionDiffBaseline: moved });
+              expect.soft(await readDiff({ scope, summaryOnly })).toMatchObject({
+                baseRef: worktree ? accepted : "main",
+                files: [],
+                additions: 0,
+                deletions: 0,
+              });
+            }
+          }
+        }
+        append("new.txt", "x");
+        mockSession(repoRoot, { worktree: managed, sessionDiffBaseline: moved });
+        for (const scope of ["all", "uncommitted"] as const) {
+          const edited =
+            scope === "all" && restored
+              ? [{ path: "new.txt", status: "added" }, deletion]
+              : [rename];
+          for (const summaryOnly of [false, true]) {
+            expect.soft((await readDiff({ scope, summaryOnly })).files).toMatchObject(edited);
+          }
+        }
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        await drainGlobalSingletonLifecycleState("restart");
+      }
+    },
+  );
+
   it("distinguishes earlier and later renames of branch-added files in Uncommitted", async () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
