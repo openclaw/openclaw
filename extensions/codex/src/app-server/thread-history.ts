@@ -312,8 +312,8 @@ export class CodexThreadHistory {
     const missing = new Set(ids.filter((id) => id !== undefined));
     const turns: CodexTurn[] = [];
     let reachedStart = false;
-    const pages = this.reader.turnPages({ allowMissingLatest });
-    for (let page = await pages.next(); !page.done; page = await pages.next()) {
+    const turnPages = this.reader.turnPages({ allowMissingLatest });
+    for (let page = await turnPages.next(); !page.done; page = await turnPages.next()) {
       const { data, hasMore } = page.value;
       reachedStart = !hasMore;
       for (const turn of data) {
@@ -328,7 +328,7 @@ export class CodexThreadHistory {
         break;
       }
     }
-    return { turns: turns.toReversed(), reachedStart, older: reachedStart ? undefined : pages };
+    return { turns: turns.toReversed(), reachedStart, older: reachedStart ? undefined : turnPages };
   }
 
   itemPages(turnId: string) {
