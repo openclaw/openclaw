@@ -1172,7 +1172,20 @@ export function selectSwitchView(params: {
     ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
   ];
   let handoffStubs: ReadonlyMap<AgentMessage, AgentMessage> | undefined;
-  if (selection.fullResults.size && !params.messageBytes) {
+  if (
+    selection.fullResults.size &&
+    !params.messageBytes &&
+    !(
+      params.tokenBudget !== undefined &&
+      history.some(
+        (message) =>
+          (message.role === "user" || message.role === "assistant") &&
+          (readPersistedMediaFacts(message)?.length ||
+            (Array.isArray(message.content) &&
+              message.content.some((part) => part.type === "image"))),
+      )
+    )
+  ) {
     const { elided, stubs } = restoreHandoffResults({
       history,
       fullResults: selection.fullResults,

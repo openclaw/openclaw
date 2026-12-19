@@ -467,6 +467,31 @@ it("keeps a lookup hint when the native renderer measures only an excerpt of a l
   ]);
 });
 
+it("reserves room for native attachment rendering instead of expanding tool logs", () => {
+  const correction = Object.assign(userTurn("Only staging. See attached."), {
+    __openclaw: { media: [{ path: "build.txt", contentType: "text/plain" }] },
+  });
+  const history = [
+    userTurn("Check the build."),
+    reply(A, "plan ".repeat(5_000)),
+    correction,
+    reply(A, "Checking", "build"),
+    toolResult("build", "x".repeat(5_000)),
+    reply(A, "Checked."),
+  ];
+  const view = selectNativeSwitchHistory({
+    messages: history,
+    route: B,
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    maxBytes: 12_000,
+  })!;
+  expect(view.messages).toContain(correction);
+  expect(view.messages.find((row) => row.role === "toolResult")?.content).toMatchObject([
+    { text: expect.stringContaining("sessions_history") },
+  ]);
+});
+
 it("never splits a tool call from its result", () => {
   const history = Array.from({ length: 12 }, (_, index) => [
     userTurn(`run ${index}`),
