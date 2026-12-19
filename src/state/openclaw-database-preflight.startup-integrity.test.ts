@@ -242,6 +242,7 @@ for (const method of ["prepare", "exec"]) {
             controller_session_key: null,
             controller_store_path: null,
             created_at: 1,
+            owner_lineage_id: null,
             payload_json: "{}",
             maintenance_protected: 1,
           },

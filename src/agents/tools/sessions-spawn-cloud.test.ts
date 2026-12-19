@@ -599,7 +599,15 @@ describe("visible session placement and authority", () => {
         const spawnTool = createSessionsSpawnTool({
           ...options,
           callGateway: callGateway as never,
-          registerRun: vi.fn(async () => {}),
+          registerRun: vi.fn(async (params: { runId: string; childSessionKey: string }) => ({
+            status: "new-row-committed" as const,
+            attempted: {
+              runId: params.runId,
+              childSessionKey: params.childSessionKey,
+              generation: 1,
+              createdAt: 0,
+            },
+          })),
           countActiveRuns: () => 0,
         });
         return {

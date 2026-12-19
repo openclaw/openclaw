@@ -93,6 +93,7 @@ export function writeSubagentRunValuesInDatabase(
         requester_store_path: row.requester_store_path,
         controller_store_path: row.controller_store_path,
         created_at: row.created_at,
+        owner_lineage_id: row.owner_lineage_id,
         payload_json: row.payload_json,
       };
       if (includeMaintenanceProtected) {

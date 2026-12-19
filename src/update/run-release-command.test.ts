@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { withNodeParent } from "../test-utils/node-process.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
-import { runPluginMaintenance } from "./run.js";
+import { runPluginMaintenance } from "./release-commands.js";
 
 it("starts the release's own update command under the parent's compiler flags (#1546)", async () => {
   await withTempDir("openclaw-release-command-", async (root) => {
