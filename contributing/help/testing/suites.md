@@ -26,10 +26,11 @@ Forward native Vitest listing after the selected project and `--`. For example,
 lists that project's files without running its tests.
 Listings do not update the execution durations used for shard scheduling.
 
-When selecting multiple projects, native lists need distinct explicit JSON report
-files. A shared destination is rejected before execution; ordinary test-run JSON
-aggregation is unchanged. Relative destinations use the CLI `--root` or current
-directory for this check. Use distinct absolute paths or separate runs when
+Plain-text `list --filesOnly` supports multiple projects. For JSON output, run
+one command per project with distinct filenames: the wrapper forwards the same
+`--json` option to every selected config and rejects shared destinations before
+execution. Ordinary test-run JSON aggregation is unchanged. Relative destinations
+use the CLI `--root` or current directory for this check; use absolute paths when
 configs set different roots. JSON stdout, including JSON tag listings, requires
 one project invocation so the output remains one JSON value.
 

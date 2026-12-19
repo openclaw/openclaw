@@ -116,6 +116,13 @@ export function getVitestSubcommand(argv: string[]): string | undefined {
   return command !== undefined && VITEST_SUBCOMMANDS.has(command) ? command : undefined;
 }
 
+export function withoutVitestRunSubcommand(args: string[]): string[] {
+  const first = vitestPositionals(args).next();
+  return !first.done && args[first.value] === "run"
+    ? args.filter((_, index) => index !== first.value)
+    : args;
+}
+
 export function hasNonRunVitestSubcommand(
   argv: string[],
   commands = NON_RUN_VITEST_SUBCOMMANDS,

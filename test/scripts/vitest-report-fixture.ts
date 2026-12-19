@@ -25,6 +25,7 @@ export type ReportFixtureMode =
   | "overlap"
   | "serial"
   | "file-list"
+  | "mixed-list"
   | "bench-filter"
   | "parallel"
   | "automatic"
@@ -131,6 +132,7 @@ export default config;`,
     mode: ReportFixtureMode,
     options: {
       nativeArgs?: string[];
+      implicitRun?: boolean;
       entry?: "projects" | "batch-cli";
       report?: boolean;
       configOutput?: boolean;
@@ -306,6 +308,12 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
         fs.readFileSync(path.join(root, configs[0]!), "utf8"),
       );
     }
+    if (mode === "mixed-list") {
+      write(
+        path.join(root, "test/vitest/vitest.ui-e2e.config.ts"),
+        fs.readFileSync(path.join(root, configs[0]!), "utf8"),
+      );
+    }
     let targets =
       mode === "automatic"
         ? testFiles
@@ -314,6 +322,9 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
           : mode === "single" || mode === "bench-filter"
             ? [configs[0]!]
             : [...configs];
+    if (mode === "mixed-list") {
+      targets.push("test/vitest/vitest.ui-e2e.config.ts");
+    }
     const originalSource =
       mode === "file-list" ? fs.readFileSync(path.join(root, testFiles[0]!)) : undefined;
     if (mode === "grouped" || mode === "grouped-conflict") {
@@ -430,7 +441,12 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
     ) {
       write(output, "old report");
     }
-    let command = [path.join(repoRoot, "scripts/run-vitest.mjs"), "run", ...targets, ...args];
+    let command = [
+      path.join(repoRoot, "scripts/run-vitest.mjs"),
+      ...(options.implicitRun ? [] : ["run"]),
+      ...targets,
+      ...args,
+    ];
     if (options.entry === "projects" || mode === "overlap" || mode === "automatic") {
       if (mode === "overlap") {
         targets = [configs[0]!, `./${configs[0]}`];

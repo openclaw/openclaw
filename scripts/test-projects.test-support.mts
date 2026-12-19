@@ -141,6 +141,7 @@ import {
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
   vitestOptionConsumesNextArg,
+  withoutVitestRunSubcommand,
 } from "./lib/vitest-cli-mode.mts";
 import {
   isCiLikeEnv,
@@ -1346,7 +1347,7 @@ function createBoundedExtensionPlans(
     config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG && plan.includePatterns
       ? expandVitestIncludePatterns(plan.includePatterns, cwd)
       : roots,
-    forwardedArgs,
+    withoutVitestRunSubcommand(forwardedArgs),
     cwd,
   );
   if (chunks.length === 0) {
@@ -4391,7 +4392,7 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
 export function createVitestArgs(
   params: Pick<VitestRunPlan, "config" | "forwardedArgs" | "watchMode"> & {
     env?: NodeJS.ProcessEnv;
-    explicitRun?: boolean;
+    nativeCommand?: string;
   },
 ) {
   return [
@@ -4399,9 +4400,7 @@ export function createVitestArgs(
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode ||
-    params.explicitRun ||
-    getVitestSubcommand(params.forwardedArgs) === "list"
+    ...(params.watchMode || params.nativeCommand === "run" || params.nativeCommand === "list"
       ? []
       : ["run"]),
     "--config",
@@ -4424,15 +4423,17 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
   const targetArgs: string[] = [];
   let watchMode = false;
   let passthrough = false;
+  let nativeCommand = getVitestSubcommand(args);
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === "--") {
-      if (getVitestSubcommand(nonTargetArgs) === "list") {
+      if (nativeCommand === "list") {
         forwardedArgs.push(...args.slice(index));
         nonTargetArgs.push(...args.slice(index));
         break;
       }
+      nativeCommand ??= getVitestSubcommand(args.slice(index + 1));
       passthrough = targetArgs.length > 0;
       continue;
     }
@@ -4444,7 +4445,7 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     if (!passthrough && arg === "--watch" && next !== "true" && next !== "false") {
       continue;
     }
-    if (arg === "--changed" && next === "--") {
+    if (arg === "--changed" && (!next || next.startsWith("-"))) {
       forwardedArgs.push("--changed=HEAD");
       nonTargetArgs.push("--changed=HEAD");
       continue;
@@ -4461,7 +4462,13 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     }
   }
 
-  return { forwardedArgs, nonTargetArgs, targetArgs, watchMode };
+  return {
+    forwardedArgs,
+    nonTargetArgs,
+    targetArgs,
+    watchMode,
+    ...(nativeCommand ? { nativeCommand } : {}),
+  };
 }
 
 export function buildVitestRunPlans(
@@ -4475,6 +4482,7 @@ export function buildVitestRunPlans(
     nonTargetArgs: remainingArgs,
     targetArgs,
     watchMode,
+    nativeCommand,
   } = parseTestProjectsArgs(args, cwd);
   const changedTargetArgs =
     targetArgs.length === 0
@@ -4570,7 +4578,7 @@ export function buildVitestRunPlans(
     (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
       hasPackageFileTarget &&
       collectVitestFileFilters(
-        getVitestSubcommand(args) === "run" || getVitestSubcommand(nonTargetArgs) === "list"
+        nativeCommand === "run" || nativeCommand === "list"
           ? nonTargetArgs
           : ["run", ...nonTargetArgs],
       ).length > 0);
@@ -4892,7 +4900,7 @@ export function buildVitestRunPlans(
 }
 
 export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()): VitestRunPlan[] {
-  const { forwardedArgs, targetArgs, watchMode } = parseTestProjectsArgs(args, cwd);
+  const { forwardedArgs, targetArgs, watchMode, nativeCommand } = parseTestProjectsArgs(args, cwd);
   if (watchMode) {
     return [
       {
@@ -4925,7 +4933,7 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           shard.config === FULL_EXTENSIONS_VITEST_CONFIG));
     const configs = expandShard ? shard.projects : [shard.config];
     return configs.flatMap((config) => {
-      if (expandShard && targetArgs.length === 0 && getVitestSubcommand(forwardedArgs) !== "list") {
+      if (expandShard && targetArgs.length === 0 && nativeCommand !== "list") {
         let chunks: string[][] | null = null;
         if (config === AGENTS_CORE_VITEST_CONFIG) {
           chunks = splitTargetChunks(
@@ -4974,14 +4982,19 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
         } else {
           const roots = EXTENSION_TEST_PROCESS_ROOTS.get(config);
           if (roots) {
-            chunks = createExtensionTestProcessTargetChunks(config, roots, forwardedArgs, cwd);
+            chunks = createExtensionTestProcessTargetChunks(
+              config,
+              roots,
+              withoutVitestRunSubcommand(forwardedArgs),
+              cwd,
+            );
           }
         }
         if (chunks !== null) {
           if (
             config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG &&
             !isCiLikeEnv(process.env) &&
-            shouldSplitExtensionTestProcesses(config, forwardedArgs)
+            shouldSplitExtensionTestProcesses(config, withoutVitestRunSubcommand(forwardedArgs))
           ) {
             chunks = chunks.flatMap((targets) => splitExtensionTestJobTargets(config, targets));
           }
@@ -5186,7 +5199,8 @@ export function createVitestRunSpecs(
 ) {
   const cwd = params.cwd ?? process.cwd();
   const baseEnv = params.baseEnv ?? process.env;
-  const ownedTargets = explicitIncludeTargets(parseTestProjectsArgs(args, cwd).targetArgs, cwd);
+  const { targetArgs, nativeCommand } = parseTestProjectsArgs(args, cwd);
+  const ownedTargets = explicitIncludeTargets(targetArgs, cwd);
   const plans = filterPlansForContractIncludeFile(
     buildVitestRunPlans(args, cwd, listChangedPathsFromGit, {
       env: baseEnv,
@@ -5267,7 +5281,7 @@ export function createVitestRunSpecs(
       pnpmArgs: createVitestArgs({
         ...plan,
         env: baseEnv,
-        explicitRun: getVitestSubcommand(args) === "run",
+        nativeCommand,
       }),
       preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
       watchMode: plan.watchMode,

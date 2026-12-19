@@ -363,6 +363,25 @@ describe("test-projects args", () => {
     expect(plans[0]?.forwardedArgs[0]).toBe("list");
   });
 
+  it("keeps implicit execution after extracting a file target", () => {
+    const [spec] = runSpecs(["src/commands/models.set.e2e.test.ts", "list"]);
+    expect(spec!.pnpmArgs[VITEST_NODE_PREFIX.length]).toBe("run");
+  });
+
+  it("preserves extension process limits with an explicit run", () => {
+    const implicit = planRuns(["extensions/telegram"]);
+    const explicit = planRuns(["run", "extensions/telegram"]);
+    const includes = (plans: typeof implicit) => plans.map((plan) => plan.includePatterns);
+    expect(implicit.length).toBeGreaterThan(1);
+    expect(includes(explicit)).toEqual(includes(implicit));
+  });
+
+  it("binds bare changed before removing wrapper watch flags", () => {
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    changedArgs(["--changed", "--watch", "update-command-lease"], process.cwd(), listChangedPaths);
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
   it("keeps generated list filters out of optional option values", () => {
     const file = "src/commands/models.set.e2e.test.ts";
     const [spec] = runSpecs([file, "--", "list", "--changed", "--json"]);

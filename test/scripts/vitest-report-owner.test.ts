@@ -225,16 +225,33 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
-  reportTest(
-    "keeps explicit execution when a filename filter is list",
-    async ({ expect, reports }) => {
+  reportTest.for([false, true])(
+    "keeps execution when a filename filter is list (implicit=%s)",
+    async (implicitRun, { expect, reports }) => {
       const result = await reports.run("file-list", {
         report: false,
         nativeArgs: ["list"],
+        implicitRun,
         env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
       });
       expect(result.code, result.stderr).toBe(0);
       expect(text(reports.root, "reports/executed.jsonl")).toContain("alpha/one");
+    },
+  );
+
+  reportTest(
+    "checks valid list siblings when another invocation is malformed",
+    async ({ expect, reports }) => {
+      const output = path.join(reports.root, "reports/listing.json");
+      fs.writeFileSync(output, "existing report");
+      const result = await reports.run("mixed-list", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", `--json=${output}`],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("distinct report destinations");
+      expect(text(output)).toBe("existing report");
     },
   );
 

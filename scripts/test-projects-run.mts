@@ -14,7 +14,7 @@ import {
   resolveVitestCliEntry,
 } from "./lib/vitest-build-prerequisites.mts";
 import { createVitestCacheSlots } from "./lib/vitest-cache-slots.mts";
-import { getVitestSubcommand, hasNonRunVitestSubcommand } from "./lib/vitest-cli-mode.mts";
+import { hasNonRunVitestSubcommand } from "./lib/vitest-cli-mode.mts";
 import { parseVitestExecutionArgs } from "./lib/vitest-cli.mts";
 import { resolveVitestHomeSelection } from "./lib/vitest-home-selection.mts";
 import {
@@ -377,7 +377,10 @@ export async function runTestProjects(
     return;
   }
   const baseEnv = resolveVitestProcessEnv(env);
-  const { targetArgs, forwardedArgs, nonTargetArgs } = parseTestProjectsArgs(args, process.cwd());
+  const { targetArgs, forwardedArgs, nonTargetArgs, nativeCommand } = parseTestProjectsArgs(
+    args,
+    process.cwd(),
+  );
   const unmatchedExplicitTargets = findUnmatchedExplicitTestTargets(args, process.cwd());
   if (unmatchedExplicitTargets.length > 0) {
     for (const unmatched of unmatchedExplicitTargets) {
@@ -408,7 +411,7 @@ export async function runTestProjects(
           pnpmArgs: createVitestArgs({
             ...plan,
             env: baseEnv,
-            explicitRun: getVitestSubcommand(args) === "run",
+            nativeCommand,
           }),
           preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
           watchMode: plan.watchMode,
@@ -467,7 +470,7 @@ export async function runTestProjects(
     !hasNonRunVitestSubcommand(forwardedArgs)
   ) {
     const execution = parseVitestExecutionArgs(
-      getVitestSubcommand(args) === "run" ? forwardedArgs : ["run", ...forwardedArgs],
+      nativeCommand === "run" ? forwardedArgs : ["run", ...forwardedArgs],
       parseCLI,
     );
     const filters = changedTargetArgs ?? execution?.filter ?? [];
