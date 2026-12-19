@@ -26,7 +26,7 @@ export class OpenClawDatabaseSchemaPreflightError extends SqliteSchemaVersionErr
   }
 }
 
-function isReadableByThisGateway(database: IncompatibleOpenClawDatabase): boolean {
+function isReadableByThisBuild(database: IncompatibleOpenClawDatabase): boolean {
   return database.readerFloor !== undefined && database.readerFloor <= database.supportedVersion;
 }
 
@@ -35,8 +35,8 @@ function formatIncompatibleDatabase(database: IncompatibleOpenClawDatabase): str
   const writer = isNewerSqliteWriterVersion(database.writerAppVersion)
     ? `It was written by OpenClaw ${database.writerAppVersion}; it is newer than this Gateway (${VERSION}).`
     : `writer build ${database.writerAppVersion ?? "unknown"}.`;
-  const floor = isReadableByThisGateway(database)
-    ? ` Its reader floor is schema ${database.readerFloor}, so this build's Gateway can still use it.`
+  const floor = isReadableByThisBuild(database)
+    ? ` Its reader floor is schema ${database.readerFloor}, which this build can read.`
     : "";
   return `${database.kind} database${agent} ${database.path} uses schema ${database.foundVersion}; this build supports ${database.supportedVersion}; ${writer}${floor}`;
 }
@@ -55,8 +55,8 @@ function formatIncompatibleDatabaseSchemas(
     `${prefix} because ${incompatibleDatabases.length} OpenClaw database schema(s) are newer than this build. ` +
     `${incompatibleDatabases.map(formatIncompatibleDatabase).join(" ")} ` +
     `Refused by ${describeRunningOpenClawBuild()}. ` +
-    (operation === "doctor" && incompatibleDatabases.every(isReadableByThisGateway)
-      ? "Doctor needs a build that supports these schemas, which this build does not. No backup restore is needed for the Gateway: use the newer install, or run openclaw update, to run Doctor. "
+    (operation === "doctor" && incompatibleDatabases.every(isReadableByThisBuild)
+      ? "Doctor maintenance needs a build that supports these schemas. No backup restore is needed: use the newer install, or run openclaw update, then run Doctor again. "
       : incompatibleDatabases.some((database) =>
             isNewerSqliteWriterVersion(database.writerAppVersion),
           )

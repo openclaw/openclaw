@@ -911,7 +911,7 @@ it.for(["compatible", "raised"] as const)(
     const message = (refusal as Error).message;
     if (floor === "compatible") {
       expect(message).toContain(`reader floor is schema ${supportedVersions.agent}`);
-      expect(message).toContain("can still use");
+      expect(message).toContain("which this build can read");
       expect(message).not.toContain("restore your pre-upgrade backup");
       await expect(fixture.ready(config, "gateway-startup")).resolves.toBeUndefined();
     } else {
