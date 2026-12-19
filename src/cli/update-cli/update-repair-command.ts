@@ -28,7 +28,9 @@ import { ManagedHandoffCustodyRetainedError } from "../../infra/update-managed-s
 import { POST_CORE_UPDATE_ENV } from "../../infra/update-post-core-context.js";
 import { inspectUpdateRepairDriverAdmission } from "../../infra/update-repair-driver-admission.js";
 import {
+  formatUpdateRunOwnership,
   inspectNewerRecoveryHistory,
+  isPendingUpdateRunActivation,
   needsPostCoreRepair,
   isFreshUnacknowledgedAbandonedUpdateRun,
   recordedUpdateRunDrivers,
@@ -105,10 +107,12 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     recoverOrphanedSidecars: false,
   });
   let activeRuns = listUpdateRuns({ active: true, limit: 100 }, options);
+  const pendingActivation = activeRuns.find(isPendingUpdateRunActivation);
+  if (pendingActivation) {
+    throw new Error(formatUpdateRunOwnership(pendingActivation));
+  }
   const inheritedRunId = env[UPDATE_RUN_ID_ENV];
-  let admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId, undefined, {
-    preservePendingActivation: true,
-  });
+  let admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
   const reconcileUnderRepairOwnership = async (repairOwnership: UpdateRecoveryFence) => {
     for (const run of activeRuns) {
       const reconciled = await reconcileAbandonedUpdateRunsAsync(
@@ -126,9 +130,7 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       }
     }
     activeRuns = listUpdateRuns({ active: true, limit: 100 }, options);
-    admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId, undefined, {
-      preservePendingActivation: true,
-    });
+    admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
   };
   if (
     admission.kind === "conflict" &&
@@ -378,14 +380,7 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
 
   assertConfigWriteAllowedInCurrentMode({ env });
   const currentRuns = listUpdateRuns({ active: true, limit: 100 }, options);
-  const currentAdmission = inspectUpdateRepairDriverAdmission(
-    currentRuns,
-    inheritedRunId,
-    undefined,
-    {
-      preservePendingActivation: true,
-    },
-  );
+  const currentAdmission = inspectUpdateRepairDriverAdmission(currentRuns, inheritedRunId);
   if (currentAdmission.kind === "conflict") {
     throw new Error(currentAdmission.message);
   }
