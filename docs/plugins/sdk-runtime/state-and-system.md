@@ -64,21 +64,17 @@ available for failed-open and process-exit cleanup.
     ```
 
     `enqueueSystemEvent(...)` queues context without starting a turn.
-    `enqueueSessionEvent(...)` requests a turn and returns a receipt.
-    Record your own bookkeeping only when `accepted` confirms admission.
-    Before reporting completion, read `settled` for the outcome
-    (`completed`, `failed`, or `cancelled`) separately from reply delivery.
+    `enqueueSessionEvent(...)` returns a receipt. Record turn admission only
+    when `accepted` resolves with `ok: true`. Check `settled` (`completed`, `failed`,
+    or `cancelled`) separately from reply delivery.
 
-    Call `captureSessionEventTarget(agentId, sessionKey)` before asynchronous
-    work. Pass the original opaque handle as `expectedTarget`. It identifies
-    the agent and chat by key. When the runtime admits the event, it acquires
-    the current chat lease. If the session ID changed after capture, the
-    event can run in the replacement session. The runtime rechecks plugin
-    and Gateway ownership and rejects copied, fabricated, or revoked handles.
+    Before asynchronous work, call `captureSessionEventTarget(agentId, sessionKey)`.
+    Pass the original opaque handle as `expectedTarget`. The runtime rechecks
+    plugin and Gateway ownership at admission and rejects copied, fabricated,
+    or revoked handles. After a reset, events can run in that chat's new session.
 
-    Plugins cannot supply a sender to this API. For [Slack interactions](/channels/slack#interaction-permissions),
-    the host binds the verified sender to the target during channel
-    admission. OpenClaw refuses the follow-up without that binding.
+    Plugins cannot supply a sender. [Slack interactions](/channels/slack#interaction-permissions)
+    require the host to bind the verified sender to that target.
 
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
