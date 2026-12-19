@@ -98,6 +98,16 @@ describe("linux-node commands", () => {
     vi.clearAllMocks();
   });
 
+  it.each([undefined, "{", "null", "[]", '"text"', "false"])(
+    "treats non-object notification parameters as empty: %s",
+    async (paramsJSON) => {
+      await expect(command("system.notify").handle(paramsJSON)).rejects.toThrow(
+        "INVALID_REQUEST: empty notification",
+      );
+      expect(runCommand).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["camera.list", "camera.snap", "camera.clip"])(
     "surfaces failed device enumeration for %s without starting FFmpeg",
     async (name) => {

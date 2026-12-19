@@ -40,7 +40,6 @@ it("reads hydrated tool history without detaching it for background result place
       assert(writable?.type === "message" && writable.message.role === "toolResult");
       expect(writable.message).toEqual(message);
       expect(manager.getEntry(id)).toBe(writable);
-      expect(manager.getEntry(id)).toBe(writable);
       expect(copies()).toHaveLength(1);
       writable.message.content.push({ type: "text", text: "SDK edit" });
       const reopened = await SessionManager.openAsync(scope);

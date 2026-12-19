@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import type {
-  OpenKeyedStoreOptions,
-  PluginStateKeyedStore,
-} from "openclaw/plugin-sdk/plugin-state-runtime";
-import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
-import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { openMemoryCoreStateStore } from "./memory-core-state-store.js";
+
+export {
+  configureMemoryCoreState,
+  type MemoryCoreOpenKeyedStore,
+} from "./memory-core-state-store.js";
 
 const MEMORY_CORE_PLUGIN_ID = "memory-core";
 export const SESSION_EVIDENCE_NAMESPACE = "memory-session-lineage";
@@ -23,10 +24,6 @@ const DREAMING_WORKSPACE_STATE_MAX_ENTRIES = 50_000;
 const WORKSPACE_STATE_YIELD_EVERY = 10;
 export const SHORT_TERM_LOCK_MAX_ENTRIES = 4_096;
 export const SESSION_SEEN_HASHES_PER_CHUNK = 512;
-
-export type MemoryCoreOpenKeyedStore = <T>(
-  options: OpenKeyedStoreOptions,
-) => PluginStateKeyedStore<T>;
 
 type WorkspaceValue<T> = {
   version: 1;
@@ -50,27 +47,6 @@ type WriteMemoryCoreWorkspaceEntriesParams<T> = MemoryCoreWorkspaceParams & {
 type WriteMemoryCoreWorkspaceEntryParams<T> = MemoryCoreWorkspaceParams &
   MemoryCoreWorkspaceEntry<T>;
 
-const memoryState = createPluginRuntimeStore<MemoryCoreOpenKeyedStore>({
-  key: "memory-core:workspace-state",
-  errorMessage: "memory-core SQLite state store is not configured",
-});
-
-export const configureMemoryCoreState = memoryState.setRuntime;
-
-export function openMemoryCoreStateStore<T>(
-  options: OpenKeyedStoreOptions,
-): PluginStateKeyedStore<T> {
-  const store = memoryState.getRuntime()<T>(options);
-  const assertCurrent = captureMemoryMutationAuthority();
-  if (!assertCurrent) {
-    return store;
-  }
-  if (!store.withCurrent) {
-    throw new Error("Memory mutations require a host with action-bound SQLite stores");
-  }
-  return store.withCurrent({ assertCurrent });
-}
-
 export function normalizeMemoryCoreWorkspaceKey(workspaceDir: string): string {
   const resolved = path.resolve(workspaceDir).replace(/\\/g, "/");
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -90,7 +66,7 @@ export function memoryCoreStateReference(namespace: string, workspaceDir: string
   return `plugin-state:${MEMORY_CORE_PLUGIN_ID}/${namespace}/${memoryCoreWorkspaceStateKey(workspaceDir)}`;
 }
 
-export function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<WorkspaceValue<T>> {
+function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<WorkspaceValue<T>> {
   return openMemoryCoreStateStore<WorkspaceValue<T>>({
     namespace,
     maxEntries: DREAMING_WORKSPACE_STATE_MAX_ENTRIES,
@@ -171,12 +147,6 @@ export async function writeMemoryCoreWorkspaceEntry<T>(
       value: params.value,
     },
   );
-}
-
-export async function clearMemoryCoreWorkspaceNamespace(
-  params: MemoryCoreWorkspaceParams,
-): Promise<void> {
-  await writeMemoryCoreWorkspaceEntries({ ...params, entries: [] });
 }
 
 export async function deleteMemoryCoreWorkspaceEntry(params: {

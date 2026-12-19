@@ -107,6 +107,36 @@ async function mountParent() {
   return { harness, sidebar, data, publishChildChanged, expand, retry };
 }
 
+it("switches an expanded parent between shared and placement-specific child reads", async () => {
+  const { harness, sidebar, expand } = await mountParent();
+  const moved = {
+    key: "agent:main:moved",
+    kind: "direct" as const,
+    sidebarParentKey: parentKey,
+    label: "Moved child",
+  };
+  harness.list
+    .mockResolvedValueOnce(result([child]))
+    .mockResolvedValueOnce(result([child, moved]))
+    .mockResolvedValue(result([child]));
+  expand();
+  await waitForFast(() => expect(rowElement(sidebar, childKey)).not.toBeNull());
+  harness.publishList({
+    result: result([{ ...parentRow, sidebarMoves: { added: [moved.key], removed: [] } }]),
+  });
+  await waitForFast(() =>
+    expect(rowElement(sidebar, moved.key)?.textContent).toContain(moved.label),
+  );
+  harness.publishList({ result: result([parentRow]) });
+  await waitForFast(() => expect(harness.list).toHaveBeenCalledTimes(3));
+  await waitForFast(() => expect(rowElement(sidebar, moved.key)).toBeNull());
+  expect(harness.list.mock.calls.map(([options]) => options?.sidebarChildren)).toEqual([
+    undefined,
+    true,
+    undefined,
+  ]);
+});
+
 it("hydrates a connection replacement while an old child page is pending", async () => {
   const children = Array.from({ length: 101 }, (_, index) => ({
     ...child,

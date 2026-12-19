@@ -63,10 +63,12 @@ async function fetchVoyageBatchResource<T>(params: {
 async function readVoyageBatchError(params: {
   client: RemoteEmbeddingClient;
   errorFileId: string;
+  signal?: AbortSignal;
 }): Promise<string | undefined> {
   try {
     return await fetchVoyageBatchResource({
       client: params.client,
+      signal: params.signal,
       path: `files/${params.errorFileId}/content`,
       label: "voyage.batch-error-file-content",
       parse: async (res) => {
@@ -85,6 +87,7 @@ async function readVoyageBatchError(params: {
       },
     });
   } catch (err) {
+    params.signal?.throwIfAborted();
     return formatUnavailableBatchError(err);
   }
 }
@@ -109,6 +112,7 @@ export async function runVoyageEmbeddingBatches(
         client,
         requests: group,
         errorPrefix: "voyage batch file upload failed",
+        signal: params.signal,
       });
       return await postJsonWithRetry<EmbeddingBatchStatus>({
         url: resolveEmbeddingEndpointUrl(client.baseUrl, "batches"),
@@ -129,12 +133,15 @@ export async function runVoyageEmbeddingBatches(
           },
         },
         errorPrefix: "voyage batch create failed",
+        signal: params.signal,
       });
     },
-    readError: (errorFileId) => readVoyageBatchError({ client: params.client, errorFileId }),
+    readError: (errorFileId) =>
+      readVoyageBatchError({ client: params.client, errorFileId, signal: params.signal }),
     readOutput: (fileId, read) =>
       fetchVoyageBatchResource({
         client: params.client,
+        signal: params.signal,
         path: `files/${fileId}/content`,
         label: "voyage.batch-file-content",
         parse: read,
@@ -149,6 +156,7 @@ export async function runVoyageEmbeddingBatches(
         timeoutMs,
       });
       return await waitForEmbeddingBatch({
+        signal: params.signal,
         provider: "voyage",
         batchId,
         wait,
@@ -170,8 +178,13 @@ export async function runVoyageEmbeddingBatches(
         resolveTimeoutMs: () =>
           resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: timeoutMs }),
         waitForPoll: (delayMs) =>
-          waitProviderOperationPollInterval({ deadline, pollIntervalMs: delayMs }),
-        readError: async (errorFileId) => await readVoyageBatchError({ client, errorFileId }),
+          waitProviderOperationPollInterval({
+            deadline,
+            pollIntervalMs: delayMs,
+            signal: params.signal,
+          }),
+        readError: async (errorFileId) =>
+          await readVoyageBatchError({ client, errorFileId, signal: params.signal }),
       });
     },
   });

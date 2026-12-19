@@ -1566,7 +1566,6 @@ function resolveExplicitSourceTestTargets(
       cwd,
       forceFullImportGraph: options.forceFullImportGraph === true,
     }) ?? []),
-    ...(options.watchMode ? [] : resolveKovaSchemaTestTargets(relative)),
   ];
   if (preciseTargets.length > 0) {
     return [...new Set(preciseTargets)].toSorted((left, right) => left.localeCompare(right));
@@ -3517,13 +3516,6 @@ function resolveAppcastTargets(changedPath: string) {
   return /^appcast(?:-(?:arm64|x86_64))?\.xml$/u.test(changedPath) ? APPCAST_TEST_TARGETS : null;
 }
 
-function resolveKovaSchemaTestTargets(changedPath: string) {
-  return changedPath === "src/config/zod-schema.agent-defaults.ts" ||
-    changedPath === "src/config/zod-schema.agent-defaults-base.ts"
-    ? ["test/scripts/openclaw-performance-workflow.test.ts"]
-    : [];
-}
-
 function resolvePreciseChangedTestTargets(
   changedPath: string,
   options: ChangedTestTargetOptions & { skipImportGraph?: boolean },
@@ -3989,10 +3981,7 @@ function resolveBoundedChangedTestTargetPlan(
     mode: "targets",
     ownerTargets: uniqueOrdered(ownerTargets),
     ownerAreas: uniqueOrdered(ownerAreas),
-    targets: uniqueOrdered([
-      ...targets,
-      ...(options.watchMode ? [] : changedPaths.flatMap(resolveKovaSchemaTestTargets)),
-    ]),
+    targets: uniqueOrdered(targets),
   };
 }
 
@@ -4057,10 +4046,7 @@ export function resolveChangedTestTargetPlan(
   }
   const plan: ChangedTestTargetPlan = {
     mode: "targets",
-    targets: uniqueOrdered([
-      ...targets,
-      ...(options.watchMode ? [] : executableChangedPaths.flatMap(resolveKovaSchemaTestTargets)),
-    ]),
+    targets: uniqueOrdered(targets),
   };
   if (skippedBroadFallbackPaths.length > 0) {
     plan.skippedBroadFallbackPaths = [...new Set(skippedBroadFallbackPaths)];

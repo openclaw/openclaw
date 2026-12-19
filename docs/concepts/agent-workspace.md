@@ -88,7 +88,7 @@ Standard files OpenClaw expects inside the workspace:
 
 <AccordionGroup>
   <Accordion title="AGENTS.md - operating instructions">
-    Workspace rules and priorities, loaded at the start of each session. The selected memory plugin provides instructions for saving and recalling information. If you switch plugins, review any memory instructions left in your files. OpenClaw preserves your edits. [Native Codex](/plugins/codex-harness-reference/workspace-bootstrap-files) reads project instructions directly from disk, so an older workspace can still supply its original file-saving directions. Template: [AGENTS.md](/reference/templates/AGENTS).
+    Workspace rules and priorities, loaded at the start of each session. The selected memory plugin provides instructions for saving and recalling information. If you switch plugins, review any memory instructions left in your files. OpenClaw preserves your edits. [Native Codex](/plugins/codex-harness/workspace-bootstrap-files) reads project instructions directly from disk, so an older workspace can still supply its original file-saving directions. Template: [AGENTS.md](/reference/templates/AGENTS).
   </Accordion>
   <Accordion title="SOUL.md - persona and tone">
     Persona, tone, and boundaries. Loaded every session. Guide: [SOUL.md personality guide](/concepts/soul).
@@ -126,7 +126,7 @@ Standard files OpenClaw expects inside the workspace:
 If a required bootstrap file is missing, OpenClaw injects a "missing file" marker into the session and continues. Optional `USER.md` and `MEMORY.md` files are omitted when absent. Large bootstrap files are truncated when injected; adjust general limits with `agents.defaults.bootstrapMaxChars` (default: `20000`) and `agents.defaults.bootstrapTotalMaxChars` (default: `60000`). `USER.md` keeps its separate 4,000-character cap. `openclaw setup` can recreate missing defaults without overwriting existing files.
 </Note>
 
-The workspace document editor and `agents.files.set` accept up to 2 MiB of UTF-8 text per file. Larger saves are rejected before replacing the existing document. This byte limit is separate from prompt truncation settings and the identity form's avatar support.
+The workspace document editor and `agents.files.set` accept up to 2 MiB of UTF-8 text per file, with `IDENTITY.md` keeping its 4 MiB identity-document bound. Larger saves are rejected before replacing the existing document. This byte limit is separate from prompt truncation settings and the identity form's avatar support.
 
 ## What is NOT in the workspace
 

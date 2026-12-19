@@ -84,6 +84,12 @@ const historicalFixtureInputs = [
 export const vitestDeclaredInputs = [
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
+  ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-thinking-progress.jsonl"],
+  ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl"],
+  [
+    "src/agents/cli-output-reasoning.test.ts",
+    "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
+  ],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],

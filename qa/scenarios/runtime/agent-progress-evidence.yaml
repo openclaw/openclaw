@@ -14,7 +14,7 @@ scenario:
     - Exactly one durable completion reply cites the artifact and marker, with none before the write result.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-channel/src/inbound.ts
     - extensions/qa-lab/src/providers/mock-openai/server.ts

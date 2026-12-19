@@ -22,6 +22,7 @@ import {
   getPluginRecordRegistry,
   getPluginRegistryResourceOwner,
   isPluginRecordActive,
+  isPluginRegistryRetired,
 } from "./registry-lifecycle.js";
 import {
   createRegisteredChannelRuntimeResolver,
@@ -99,7 +100,9 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           }
         }
       }
-      return invocationView ?? currentRegistry();
+      return invocationView && !isPluginRegistryRetired(invocationView)
+        ? invocationView
+        : currentRegistry();
     };
     const currentDecisionRegistry = (candidate?: PluginRegistry) => {
       const owner = currentRegistry();

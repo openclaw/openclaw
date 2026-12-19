@@ -1,6 +1,9 @@
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
+import {
+  consumeSelectedSystemEventEntries,
+  waitForSystemEventWakeCapacity,
+} from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
   getSharedGatewayContextResolver,
@@ -31,6 +34,7 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   };
   queueKey: string;
   retired: boolean;
+  individual: boolean;
   releaseAuthority?: () => void;
   settled: Deferred<SessionEventOutcome>;
   accepted: Deferred<Awaited<SessionEventReceipt["accepted"]>>;
@@ -40,26 +44,34 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
 const lanes = new Map<string, HeldOccurrence[]>();
 
 const BATCH_SETTLE_MS = 1_000;
+const BATCH_ADMISSION_WAIT_MS = 10_000;
 
 const BATCH_MAX_CHARS = 8_000;
+
+function laneKey(agentId: string, sessionKey: string) {
+  return JSON.stringify([agentId, sessionKey]);
+}
+
+export function takeSessionEventBatchRetry(agentId: string, sessionKey: string) {
+  if (!lanes.has(laneKey(agentId, sessionKey))) {
+    return undefined;
+  }
+  return waitForSystemEventWakeCapacity(
+    resolveSystemEventQueueKey(sessionKey, agentId),
+    BATCH_ADMISSION_WAIT_MS,
+  );
+}
 
 export function enqueueBatchedSessionEventForHost(
   text: string,
   options: SessionEventOptions,
+  mode: "shared" | "individual" = "shared",
 ): SessionEventReceipt {
   const target = options.expectedTarget;
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
     return enqueueSessionEventForHost(text, options);
   }
-  const key = JSON.stringify([options.agentId, options.sessionKey]);
-  const held = lanes.get(key) ?? [];
-  if (!lanes.has(key)) {
-    lanes.set(key, held);
-    const flushed = new Promise<void>((resolve) => {
-      setTimeout(resolve, BATCH_SETTLE_MS);
-    }).then(() => startGroup(key, held));
-    void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
-  }
+  const key = laneKey(options.agentId, options.sessionKey);
   options.assertCurrent?.();
   target.assertCurrent?.();
   const { agentId, sessionKey, operatorAuthority } = prepareSessionEventInput(text, options);
@@ -78,6 +90,7 @@ export function enqueueBatchedSessionEventForHost(
     options: { ...options, expectedTarget: target },
     queueKey: resolveSystemEventQueueKey(sessionKey, agentId),
     retired: false,
+    individual: mode === "individual",
     settled: createDeferredCore(),
     accepted: createDeferredCore(),
   };
@@ -88,7 +101,15 @@ export function enqueueBatchedSessionEventForHost(
     throw error;
   }
   ref.member = member;
+  const held = lanes.get(key) ?? [];
   held.push(member);
+  if (!lanes.has(key)) {
+    lanes.set(key, held);
+    const flushed = new Promise<void>((resolve) => {
+      setTimeout(resolve, BATCH_SETTLE_MS);
+    }).then(() => startGroup(key, held));
+    void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
+  }
   return {
     id: claim.occurrenceId,
     cancel: () => {
@@ -131,6 +152,9 @@ function track(key: string, held: HeldOccurrence[], receipt: SessionEventReceipt
 }
 
 function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
+  if (first.individual || member.individual) {
+    return false;
+  }
   const owners = new Set(readExecRequestOwners(first.options));
   const memberOwners = readExecRequestOwners(member.options) ?? [];
   return (

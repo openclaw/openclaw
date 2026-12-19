@@ -438,7 +438,8 @@ export async function buildDynamicTools(
       modelId: params.modelId,
       modelApi: params.model.api,
       model: params.model,
-      allowProviderRuntimePluginLoad: input.ignoreRuntimePlan ? false : undefined,
+      allowProviderRuntimePluginLoad:
+        input.ignoreRuntimePlan || params.provider === "codex" ? false : undefined,
       onPreNormalizationSchemaDiagnostics: (diagnostics) =>
         preNormalizationDiagnostics.push(...diagnostics),
     });
@@ -725,6 +726,7 @@ async function addShellDynamicTools(
       executionPolicy.node,
       input.runAbortController.signal,
       input.nodeExecAvailability,
+      { config: input.params.config, agentId: input.policyAgentId },
     );
     if (nodeExec) {
       additions.push(nodeExec);

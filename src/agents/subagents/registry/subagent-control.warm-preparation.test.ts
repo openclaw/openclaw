@@ -2,7 +2,7 @@
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { loadExactSessionEntryReadOnly } from "../../../config/sessions/session-accessor.js";
 import * as preparedFacts from "../../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
@@ -10,6 +10,7 @@ import { prepareLeaseFacts } from "../../../config/sessions/session-delivery-gen
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { OpenClawAgentDatabaseExecution } from "../../../state/openclaw-agent-execution-contract.js";
 import * as executionOwner from "../../../state/openclaw-agent-execution.js";
+import { waitForGate } from "../../entered-gate.test-support.js";
 import {
   prepareSubagentKillSession,
   type SubagentKillSession,
@@ -124,12 +125,10 @@ it.for(["unrelated", "same session"] as const)(
         prepare(() => nativeClaim.assertCurrent()),
       );
       if (writerTarget === "same session") {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            Promise.race([preparationQueued.promise, generationPublicationPending.promise]),
-            preparation,
-            "Preparation bypassed its own pending session publication",
-          ),
+        await waitForGate(
+          Promise.race([preparationQueued.promise, generationPublicationPending.promise]),
+          preparation,
+          "Preparation bypassed its own pending session publication",
           signal,
         );
         release();
@@ -168,12 +167,10 @@ it.for(["unrelated", "same session"] as const)(
           published = true;
         }),
       );
-      await withinTest(
-        awaitGateBeforeSettlement(
-          publicationQueued.promise,
-          publication,
-          "Publication bypassed the writer FIFO",
-        ),
+      await waitForGate(
+        publicationQueued.promise,
+        publication,
+        "Publication bypassed the writer FIFO",
         signal,
       );
       expect(published).toBe(false);

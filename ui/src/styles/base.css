@@ -471,16 +471,16 @@
   }
 
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     .chat-bubble,
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     :is(.chat-bubble--with-images, .chat-bubble--with-images > .chat-message-avatar-anchor)
     > .chat-text,
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
-    :is(.chat-thread, .chat-session-rail__thread)
+    .chat-thread
     .chat-group.user
     :is(.chat-bubble--with-images, .chat-bubble--with-images > .chat-message-avatar-anchor)
     > .chat-message-disclosure {
@@ -1159,16 +1159,6 @@ textarea,
 
 .skeleton-line--long {
   width: 85%;
-}
-
-@keyframes pulse-subtle {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.7;
-  }
 }
 
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {

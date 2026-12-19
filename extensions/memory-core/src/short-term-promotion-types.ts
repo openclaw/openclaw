@@ -23,15 +23,6 @@ export type ShortTermRecallEntry = {
   provenance?: MemoryEntryProvenance;
 };
 
-export type ShortTermPhaseSignalEntry = {
-  key: string;
-  lightHits: number;
-  remHits: number;
-  lastLightAt?: string;
-  lastRemAt?: string;
-  lastRemConsideredAt?: string;
-};
-
 export type ShortTermLockEntry = {
   owner: string;
   acquiredAt: number;

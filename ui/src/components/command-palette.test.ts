@@ -638,7 +638,7 @@ describe("CommandPalette search", () => {
 
     pressKey(input, "Enter");
     await palette.updateComplete;
-    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("appearance");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
     expect(palette.isOpen).toBe(false);
   });
 

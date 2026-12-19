@@ -26,11 +26,13 @@ requests and exports each PostgreSQL store from its own repeatable-read snapshot
 Git capture, including scheduled Git backups, uses the same online per-store snapshots.
 Restore and generic local snapshots that select PostgreSQL still
 require the Gateway stopped through its service owner and never stop it automatically.
-See [Database engines](/reference/database-engines#anchors-and-backups).
+See [PostgreSQL operator guide](/gateway/postgresql#backup-and-restore).
 
-When [cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage)
-is enabled, older transcript payloads also live in immutable compressed files.
-Use an OpenClaw backup command to capture those payloads with the database.
+SQLite [trajectories](/tools/trajectory#capture-storage) live beside each database
+in `<database>.trajectories/`. [Cold transcripts](#cold-transcript-backups) can
+also live in files. SQLite snapshots and Git backups embed trajectories and
+cold transcripts referenced by the captured database. Full archives also keep
+detached cold history. Database-only replicas omit file-backed payloads.
 
 Never copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a backup.
 The databases are written while the Gateway runs, and raw file copies of a
@@ -65,10 +67,11 @@ to that build's loadable extension.
 - One database, compact and verified: `openclaw backup sqlite create`.
 - Versioned and incremental by content: `openclaw backup git create`.
 - Regular protection: provision the Gateway-owned backup automation.
-- Continuous, incremental, seconds of data loss: replicate the databases with
-  Litestream.
-- Periodic incremental pull to another machine, no object storage:
-  `sqlite3_rsync`.
+- Continuous replication of database rows only: Litestream.
+- Incremental pull of database rows only: `sqlite3_rsync`.
+
+Use full archives when you need all file-backed history, including detached
+cold transcripts. Database replication alone is not a complete history backup.
 
 ## Full archives
 
@@ -414,11 +417,10 @@ trigger definitions fail the restore before the target file is published.
 ## Continuous replication with Litestream
 
 [Litestream](https://litestream.io) is an open-source replication daemon for
-SQLite. It runs alongside the Gateway with no OpenClaw changes: it watches
-each database's write-ahead log and streams incremental changes to object
-storage, with periodic snapshots so restores stay fast. Only changed pages
-leave the machine, which makes it the right tool when backups must not
-re-upload whole databases.
+SQLite. It streams changed database pages to object storage, not trajectory
+logs or cold transcript files. Use [Git backups](#versioned-backups-to-a-git-repository)
+for incremental protection of trajectories and referenced cold transcripts.
+Use [full archives](#full-archives) for detached cold history.
 
 Litestream's one hard requirement is WAL mode, which OpenClaw uses on local
 filesystems; on network-backed storage such as NFS or SMB, OpenClaw falls
@@ -447,22 +449,22 @@ litestream restore -o ./restored-openclaw.sqlite s3://openclaw-backups/state
 For an agent with a custom `agentDir`, replace the example's default agent
 database path with its configured `<agentDir>/openclaw-agent.sqlite`.
 
-Litestream replicates database bytes only. Config, credentials files, and
-workspaces still need one of the file-based paths above, and the replicated
-data is as sensitive as the archives, so apply the same bucket access and
-encryption rules.
+Protect replicas like the original state. Config, credential files, and
+workspaces still need [full archives](#full-archives). For a manual capture,
+stop the Gateway and keep each database with its matching trajectory directory
+and referenced cold files. Copying logs after a live replica does not establish
+a matching recovery point.
 
 ## Pull replication with sqlite3_rsync
 
-[`sqlite3_rsync`](https://sqlite.org/rsync.html) is the SQLite project's
-official replication tool, modeled on `rsync`: it compares page hashes
-between an origin and a replica database and ships only changed pages,
-typically over SSH with the same binary installed on both ends. Unlike a raw
-file copy, it takes a read transaction on the origin, so pulling from a live
-database while the Gateway runs produces a consistent replica. WAL mode is
-required on the origin. OpenClaw uses WAL on local filesystems but
-deliberately falls back to rollback journaling on network-backed storage
-such as NFS or SMB, so check the origin before relying on this path:
+[`sqlite3_rsync`](https://sqlite.org/rsync.html) transfers changed SQLite pages
+over SSH with the same binary on both ends. Its read transaction produces a
+consistent database replica, but excludes trajectory logs and cold files.
+[Git backups](#versioned-backups-to-a-git-repository) include trajectories and
+referenced cold transcripts. [Full archives](#full-archives) also keep detached history.
+
+The origin requires WAL mode. OpenClaw uses WAL locally but rollback journaling
+on network-backed storage such as NFS or SMB. Check before relying on this path:
 
 ```bash
 sqlite3 ~/.openclaw/state/openclaw.sqlite "PRAGMA journal_mode;"
@@ -484,17 +486,10 @@ Re-running the command is incremental: an unchanged database exchanges only
 a few kilobytes of hashes, and appended data transfers at roughly its own
 size. Treat the replica as read-only and as sensitive as the origin.
 
-Two caveats. First, deltas are page-based, and OpenClaw's databases run
-incremental auto-vacuum on a periodic maintenance timer; a vacuum pass
-relocates pages, so a sync shortly after one (or after large deletions such
-as transcript-archive eviction) can transfer far more than the actual data
-change. Second, this replicates database bytes only, like Litestream:
-config, credentials files, and workspaces still need a file-based path
-above. For continuous replication with predictable upload size, prefer
-Litestream; use `sqlite3_rsync` for scheduled or ad-hoc pulls between
-machines without object storage. To recover, treat the replica like any
-restored database: copy it into place while the Gateway is stopped, then
-follow [Restore a database](#restore-a-database).
+Deltas are page-based. Auto-vacuum and large deletions can relocate pages,
+making transfers larger than the changed content. Config, credential files,
+and workspaces still need a file-based backup. Follow
+[Restore a database](#restore-a-database) before activating a replica.
 
 ## Restore
 
@@ -591,9 +586,18 @@ For a snapshot, `openclaw backup sqlite restore <snapshot-directory> --target
 <new-database-path>` writes a re-verified database to a fresh target. For Git
 history, `openclaw backup git restore --repository <dir> --ref <commit>
 (--global | --agent <id>) --target <new-database-path>` materializes and
-verifies a fresh database. For Litestream, `litestream restore` writes a fresh
-database file. Move the result into place while the Gateway is stopped, then
-start the Gateway and check `openclaw health` and `openclaw doctor`.
+verifies a fresh database. Both include captured trajectory events and referenced
+cold transcripts. Restore refuses existing database sidecars, including a
+`<target>.trajectories/` directory.
+
+For activation, stop the Gateway and move aside the old database, SQLite
+sidecars, and matching trajectory directory together. Never put a restored
+database beside newer or unrelated logs. Activate the restored snapshot, then
+check `openclaw health` and `openclaw doctor` after restarting.
+
+Litestream and `sqlite3_rsync` replicas omit file-backed history. Restore only
+with matching trajectory logs and referenced cold files from the same stopped
+capture. Without them, use a complete OpenClaw backup instead.
 
 After restoring onto a different OpenClaw version, preflight the database
 first with `openclaw database preflight`; see
