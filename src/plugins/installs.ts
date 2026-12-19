@@ -23,8 +23,22 @@ const UNSET_PLUGIN_INSTALL_TIMESTAMPS = Object.fromEntries(
   PLUGIN_INSTALL_TIMESTAMP_KEYS.map((key) => [key, undefined]),
 );
 
-export const artifactKey = (record: PluginInstallRecord | undefined) =>
-  record && hashStableJson({ ...record, ...UNSET_PLUGIN_INSTALL_TIMESTAMPS });
+export function artifactKey(record: Readonly<Record<string, unknown>> | undefined) {
+  if (!record) {
+    return undefined;
+  }
+  const resolvedSpec =
+    record.source === "npm"
+      ? record.resolvedSpec
+      : record.source === "clawhub" && typeof record.version === "string" && record.version
+        ? record.clawhubPackage
+        : undefined;
+  return hashStableJson({
+    ...record,
+    ...(typeof resolvedSpec === "string" && resolvedSpec ? { spec: resolvedSpec } : {}),
+    ...UNSET_PLUGIN_INSTALL_TIMESTAMPS,
+  });
+}
 
 type NpmInstallPathRecord = Pick<PluginInstallRecord, "source" | "installPath">;
 
