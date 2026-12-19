@@ -430,6 +430,20 @@ it("recovers an exact original report beyond the display history budget", async 
     memoryImportFixture();
   const original = await interrupt();
   const sessionId = receipt.sessionId;
+  const sourceReply = (final: boolean) => ({
+    ...importReport(original.idempotencyKey),
+    api: "openclaw-transcript",
+    provider: "openclaw",
+    model: "delivery-mirror",
+    stopReason: "stop",
+    timestamp: 1,
+    openclawDeliveryMirror: {
+      kind: "message-tool-source-reply",
+      final,
+      toolCallId: "source-reply",
+      sourceTurnId: "original-source-turn",
+    },
+  });
   const cursor = (messageId: string) =>
     `history-page:${Buffer.from(
       JSON.stringify({ sessionId, source: "transcript", messageId, direction: "older" }),
@@ -472,7 +486,7 @@ it("recovers an exact original report beyond the display history budget", async 
       sessionId,
       sessionInfo,
       olderCursor: cursor("original"),
-      messages: [importReport(original.idempotencyKey)],
+      messages: [sourceReply(true)],
     });
   await expect(invoke()).resolves.toBeUndefined();
   expect(history.mock.calls.map(([params]) => params)).toEqual(
@@ -521,6 +535,19 @@ it("recovers an exact original report beyond the display history budget", async 
     status: "ok",
     inputCompletion: "success",
   });
+  history.mockResolvedValueOnce({
+    sessionId,
+    sessionInfo,
+    messages: [sourceReply(false)],
+  });
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+
+  wait.mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "success",
+  });
   history
     .mockResolvedValueOnce(newest)
     .mockResolvedValueOnce(middle)
@@ -544,7 +571,7 @@ it("recovers an exact original report beyond the display history budget", async 
     windowReset: true,
   });
   await expect(invoke()).rejects.not.toMatchObject({ name: "MemoryImportError" });
-  expect(history).toHaveBeenCalledTimes(11);
+  expect(history).toHaveBeenCalledTimes(12);
   expect(create).toHaveBeenCalledTimes(2);
   expect(preflight).toHaveBeenCalledTimes(2);
 });

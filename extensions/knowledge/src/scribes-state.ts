@@ -515,7 +515,10 @@ function selectMemoryReport(
           message.role === "assistant" &&
           !message.openclawAutomation &&
           !message.openclawStreamFallback &&
-          message.phase !== "commentary",
+          message.phase !== "commentary" &&
+          (!isRecord(message.openclawDeliveryMirror) ||
+            message.openclawDeliveryMirror.kind !== "message-tool-source-reply" ||
+            message.openclawDeliveryMirror.final === true),
       )
     : undefined;
   const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
