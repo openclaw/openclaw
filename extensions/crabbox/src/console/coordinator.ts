@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { parse as parseYaml } from "yaml";
 import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator-auth.js";
 import type { Plan } from "./plan.js";
 import { parseData, redact, runCli, type CallResult } from "./process.js";
@@ -23,7 +24,6 @@ const ACTION_BOOLEAN_FLAGS: Record<string, ReadonlySet<string>> = {
 const MAX_ERROR_BYTES = 128 * 1024;
 const COORDINATOR_CONFIG_MAX_BYTES = 256 * 1024;
 const MAX_DURATION_SECONDS = 86400 * 365;
-const YAML_REJECTED_SCALAR_PREFIX = /^[|>*&!]/u;
 const SAFE_SSH_USER_RE = /^[a-z_][a-z0-9._-]{0,31}$/u;
 const CLI_OVERRIDE_ENV_PREFIXES = [
   "CRABBOX_COORDINATOR",
@@ -64,63 +64,12 @@ export type PinnedTransport =
       argv: string[];
     };
 
-function unquoteYaml(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return "";
+function nonEmptyYamlString(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
   }
-  if (trimmed.startsWith('"')) {
-    let escaped = false;
-    for (let i = 1; i < trimmed.length; i++) {
-      const ch = trimmed[i];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (ch === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (ch === '"') {
-        const quoted = trimmed.slice(0, i + 1);
-        const tail = trimmed.slice(i + 1).trim();
-        if (tail && !tail.startsWith("#")) {
-          return "";
-        }
-        try {
-          const parsed: unknown = JSON.parse(quoted);
-          return typeof parsed === "string" ? parsed : "";
-        } catch {
-          return "";
-        }
-      }
-    }
-    return "";
-  }
-  if (trimmed.startsWith("'")) {
-    let out = "";
-    for (let i = 1; i < trimmed.length; i++) {
-      if (trimmed[i] === "'") {
-        if (trimmed[i + 1] === "'") {
-          out += "'";
-          i++;
-          continue;
-        }
-        const tail = trimmed.slice(i + 1).trim();
-        if (tail && !tail.startsWith("#")) {
-          return "";
-        }
-        return out;
-      }
-      out += trimmed[i];
-    }
-    return "";
-  }
-  const stripped = trimmed.replace(/\s+#.*$/u, "").trim();
-  if (!stripped || YAML_REJECTED_SCALAR_PREFIX.test(stripped)) {
-    return "";
-  }
-  return stripped;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 export function parseCrabboxYamlBroker(content: string): {
@@ -130,14 +79,22 @@ export function parseCrabboxYamlBroker(content: string): {
   brokerProvider?: string;
   defaultProvider?: string;
   hasAccess?: boolean;
+  unreadable?: boolean;
 } {
   const normalized = content.startsWith("\uFEFF") ? content.slice(1) : content;
-  let inBroker = false;
-  let brokerIndent = -1;
-  let flatUrl: string | undefined;
-  let flatToken: string | undefined;
-  let brokerUrl: string | undefined;
-  let brokerToken: string | undefined;
+  let doc: unknown;
+  try {
+    doc = parseYaml(normalized, { maxAliasCount: 0, strict: true });
+  } catch {
+    return { unreadable: true };
+  }
+  if (doc === null || doc === undefined) {
+    return {};
+  }
+  if (typeof doc !== "object" || Array.isArray(doc)) {
+    return { unreadable: true };
+  }
+  const root = doc as Record<string, unknown>;
   const out: {
     url?: string;
     token?: string;
@@ -145,63 +102,33 @@ export function parseCrabboxYamlBroker(content: string): {
     brokerProvider?: string;
     defaultProvider?: string;
     hasAccess?: boolean;
+    unreadable?: boolean;
   } = {};
-  for (const rawLine of normalized.split(/\r?\n/u)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) {
-      continue;
+  const defaultProvider = nonEmptyYamlString(root.provider);
+  if (defaultProvider !== undefined) {
+    out.defaultProvider = defaultProvider;
+  }
+  const flatUrl = nonEmptyYamlString(root.coordinator);
+  const flatToken = nonEmptyYamlString(root.coordinatorToken);
+  let brokerUrl: string | undefined;
+  let brokerToken: string | undefined;
+  if (root.broker !== undefined && root.broker !== null) {
+    if (typeof root.broker !== "object" || Array.isArray(root.broker)) {
+      return { unreadable: true };
     }
-    const indent = rawLine.length - rawLine.trimStart().length;
-    if (indent === 0) {
-      inBroker = false;
-      brokerIndent = -1;
-      const top = /^([A-Za-z0-9_-]+)\s*:(.*)$/u.exec(trimmed);
-      if (!top) {
-        continue;
-      }
-      const key = top[1];
-      const value = unquoteYaml(top[2] ?? "");
-      if (key === "broker" && !value) {
-        inBroker = true;
-      } else if (key === "provider" && value) {
-        out.defaultProvider = value;
-      } else if (key === "coordinator" && value) {
-        flatUrl = value;
-      } else if (key === "coordinatorToken" && value) {
-        flatToken = value;
-      }
-      continue;
+    const broker = root.broker as Record<string, unknown>;
+    brokerUrl = nonEmptyYamlString(broker.url);
+    brokerToken = nonEmptyYamlString(broker.token);
+    const mode = nonEmptyYamlString(broker.mode);
+    if (mode !== undefined) {
+      out.mode = mode;
     }
-    if (!inBroker) {
-      continue;
+    const brokerProvider = nonEmptyYamlString(broker.provider);
+    if (brokerProvider !== undefined) {
+      out.brokerProvider = brokerProvider;
     }
-    if (brokerIndent === -1) {
-      brokerIndent = indent;
-    }
-    if (indent !== brokerIndent) {
-      continue;
-    }
-    const entry = /^([A-Za-z0-9_-]+)\s*:(.*)$/u.exec(trimmed);
-    if (!entry) {
-      continue;
-    }
-    const key = entry[1];
-    if (key === "access") {
+    if (broker.access !== undefined && broker.access !== null) {
       out.hasAccess = true;
-      continue;
-    }
-    const value = unquoteYaml(entry[2] ?? "");
-    if (!value) {
-      continue;
-    }
-    if (key === "url") {
-      brokerUrl = value;
-    } else if (key === "token") {
-      brokerToken = value;
-    } else if (key === "mode") {
-      out.mode = value;
-    } else if (key === "provider") {
-      out.brokerProvider = value;
     }
   }
   const url = brokerUrl ?? flatUrl;
@@ -291,15 +218,18 @@ export function resolveCoordinatorAuth(
       continue;
     }
     if (!stat.isFile() || stat.size > COORDINATOR_CONFIG_MAX_BYTES) {
-      continue;
+      return undefined;
     }
     let content: string;
     try {
       content = fs.readFileSync(filePath, "utf8");
     } catch {
-      continue;
+      return undefined;
     }
     const parsed = parseCrabboxYamlBroker(content);
+    if (parsed.unreadable) {
+      return undefined;
+    }
     if (parsed.defaultProvider !== undefined) {
       merged.defaultProvider = parsed.defaultProvider;
     }
@@ -505,7 +435,13 @@ export function planCoordinatorRequest(
     ) {
       return undefined;
     }
-    return { method: "GET", path: `/v1/leases/${leaseSegment}` };
+    return {
+      method: "GET",
+      path:
+        spec.action === "inspect"
+          ? `/v1/leases/${leaseSegment}?providerMetadata=authoritative`
+          : `/v1/leases/${leaseSegment}`,
+    };
   }
   if (spec.action === "usage") {
     if (

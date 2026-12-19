@@ -68,7 +68,16 @@ describe("Crabbox coordinator HTTPS client", () => {
     });
     expect(
       parseCrabboxYamlBroker("broker:\n  url: https://coord.example.com\n  token: *alias\n"),
-    ).toEqual({ url: "https://coord.example.com" });
+    ).toEqual({ unreadable: true });
+    expect(
+      parseCrabboxYamlBroker(
+        "broker: {url: https://flow.example.com, token: flow_tok, mode: registered}\n",
+      ),
+    ).toEqual({
+      url: "https://flow.example.com",
+      token: "flow_tok",
+      mode: "registered",
+    });
   });
 
   it("reuses layered CLI config creds, enforces source-binding and Cloudflare Access fallback, and prefers explicit coordinator config", () => {
@@ -113,6 +122,32 @@ describe("Crabbox coordinator HTTPS client", () => {
     });
     expect(
       planCoordinatorRequest(planCommand({ action: "status", id: "lease-1" }), layered!),
+    ).toBeUndefined();
+
+    fs.writeFileSync(
+      path.join(workspace, ".crabbox.yaml"),
+      "broker: {url: https://flow.example.com, token: flow_tok}\n",
+    );
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace }),
+        { HOME: home },
+        "linux",
+      ),
+    ).toMatchObject({
+      url: "https://flow.example.com",
+      token: "flow_tok",
+      source: "cli-config",
+      mode: "managed",
+    });
+
+    fs.writeFileSync(path.join(workspace, ".crabbox.yaml"), "broker: [\n");
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace }),
+        { HOME: home },
+        "linux",
+      ),
     ).toBeUndefined();
 
     fs.writeFileSync(
@@ -302,6 +337,12 @@ describe("Crabbox coordinator HTTPS client", () => {
       method: "GET",
       path: "/v1/leases/lease-1",
     });
+    expect(planCoordinatorRequest(planCommand({ action: "inspect", id: "lease-1" }), auth)).toEqual(
+      {
+        method: "GET",
+        path: "/v1/leases/lease-1?providerMetadata=authoritative",
+      },
+    );
     expect(
       planCoordinatorRequest(planCommand({ action: "extend", id: "lease-1", by: "30m" }), auth),
     ).toBeUndefined();
