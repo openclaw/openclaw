@@ -37,6 +37,7 @@ import {
 } from "./classification-rules.js";
 import {
   isContextOverflowErrorFromTables,
+  isRequestBodyTooLarge,
   looksLikeProviderContextOverflowCandidate,
 } from "./context-overflow-tables.js";
 import {
@@ -135,7 +136,7 @@ function classifyFailoverClassificationFromMessage(
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
-  if (requestBodyTooLarge && /\b(?:unknown|unsupported) parameter\s*:\s*\S/i.test(raw)) {
+  if (requestBodyTooLarge && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
     return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
@@ -269,8 +270,7 @@ export function classifyFailoverSignalCore(
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const requestBodyTooLarge =
-    signal.message !== undefined &&
-    matchesContextOverflowMessage(signal.message, "request-body-too-large");
+    signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(
         signal.message,

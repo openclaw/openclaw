@@ -531,6 +531,25 @@ describe("request body too large (#194854)", () => {
     },
   );
 
+  it.each([413, 400])("checks a structured %i before omitting tool images", async (status) => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-structured-size", async (input) => {
+      const promptError = Object.assign(
+        new Error("Request exceeds the maximum size of 1048576 bytes"),
+        { status, type: "invalid_request_error" },
+      );
+      const result = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError,
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(result.action).toBe(status === 413 ? "retry" : "none");
+      expect(JSON.stringify(sentToolResults(manager)).includes("HTTP 413")).toBe(status === 413);
+    });
+  });
+
   it("uses image recovery for a thrown 413 with a Content-Length byte limit", async () => {
     const manager = SessionManager.inMemory("/work/fixture");
     await seedViewImage(manager, 2);

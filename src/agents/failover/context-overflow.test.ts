@@ -153,6 +153,10 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     { message: "413 Request entity too large", code: "unknown_parameter" },
     { message: "413 Request entity too large", details: ["Unsupported image input"] },
     {
+      message: "HTTP 413 Request entity too large",
+      details: ["Unsupported parameter 'input[0].content[0].image_url'"],
+    },
+    {
       message: "413 Request entity too large",
       details: ["Unknown parameter: 'input[0].content[0].image_url'"],
     },
@@ -188,6 +192,22 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     });
     expect(
       classifyFailoverSignal(buildAssistantFailoverSignal(assistant), { providerPlugin: null }),
+    ).toMatchObject({ kind: "reason", reason: "format" });
+  });
+
+  it("uses a structured 413 status when the message only names the byte limit", () => {
+    const message = "Request exceeds the maximum size of 1048576 bytes";
+    expect(
+      classifyFailoverSignal(
+        { status: 413, message, errorType: "invalid_request_error" },
+        { providerPlugin: null },
+      ),
+    ).toBeNull();
+    expect(
+      classifyFailoverSignal(
+        { status: 400, message, errorType: "invalid_request_error" },
+        { providerPlugin: null },
+      ),
     ).toMatchObject({ kind: "reason", reason: "format" });
   });
 
