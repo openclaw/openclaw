@@ -92,10 +92,7 @@ export async function sendQueuedChatMessage(
     return false;
   };
   const retryOwnerIsCurrent = () => {
-    if (
-      reviewed &&
-      (!host.connected || !connectionIsCurrent() || (reviewed.sendAttempts && !onRetryRoute()))
-    ) {
+    if (reviewed && (!host.connected || !connectionIsCurrent() || !onRetryRoute())) {
       preparationFailure = "pending";
       return false;
     }

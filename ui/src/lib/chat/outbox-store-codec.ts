@@ -370,6 +370,7 @@ export function normalizeStoredQueueItem(
   if (
     attempted &&
     item.sendState !== "failed" &&
+    !(entry.sendState === "waiting-idle" && item.retryLifecycleRevision === null) &&
     !item.sessionId &&
     !item.localCommandName &&
     !item.intent

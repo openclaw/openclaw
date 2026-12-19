@@ -195,12 +195,12 @@ export async function retryChatDelivery(
     !item.sessionId &&
     !item.intent &&
     (item.sendState === "held" || Boolean(item.attachmentStorageError));
-  const reviewedSessionId =
+  const reviewedSessionId = needsReviewedBinding ? review.sessionId?.trim() : undefined;
+  if (
     needsReviewedBinding &&
-    visibleStoredSessionMatches(host, located.scope.sessionKey, located.scope.agentId)
-      ? review.sessionId?.trim()
-      : undefined;
-  if (needsReviewedBinding && !reviewedSessionId) {
+    (!visibleStoredSessionMatches(host, located.scope.sessionKey, located.scope.agentId) ||
+      (!reviewedSessionId && !reviewed))
+  ) {
     return;
   }
   if (!located.durable) {
