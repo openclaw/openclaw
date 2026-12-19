@@ -100,6 +100,11 @@ for (const [name, exportName, sourcePath] of [
     "../extensions/qwen/model-profiles/token-plan-glm-5.yml",
   ],
   [
+    "meta-embedded-max-capable",
+    "META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE",
+    "../extensions/meta/model-profiles/embedded-max-capable.yml",
+  ],
+  [
     "meta-muse-spark-1-3",
     "META_MUSE_SPARK_1_3_MODEL_PROFILE",
     "../extensions/meta/model-profiles/muse-spark-1.3.yml",

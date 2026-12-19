@@ -16,6 +16,8 @@ const META_REASONING_MODELS = new Map(
 );
 
 const META_EMBEDDED_SPARK_MODELS = new Set([
+  "muse-spark-1.3",
+  "muse-wonder-1.0",
   "muse-spark-1.3-contributor",
   "muse-spark-1.2",
   "muse-spark-1.2-contributor",

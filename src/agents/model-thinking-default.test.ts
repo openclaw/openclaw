@@ -521,7 +521,6 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
       for (const route of [
         { provider, modelId: "muse-spark-1.3-contributor", runtime: agentRuntime },
         { provider, modelId: "muse-spark-1.2", runtime: agentRuntime },
-        { provider, modelId: model, runtime: "openclaw" },
         { provider: "other", modelId: model, runtime: agentRuntime },
       ]) {
         const profile = prepareCandidateModelProfile({ ...route, wireModelId: route.modelId });

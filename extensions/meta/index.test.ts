@@ -306,6 +306,8 @@ it("honors mapped profile defaults only for exact embedded Spark Responses route
     modelProfileDefaultThinkingLevel: "off",
   } as const;
   for (const modelId of [
+    "muse-spark-1.3",
+    "muse-wonder-1.0",
     "muse-spark-1.3-contributor",
     "muse-spark-1.2",
     "muse-spark-1.2-contributor",
@@ -325,7 +327,7 @@ it("honors mapped profile defaults only for exact embedded Spark Responses route
   ).toBe("low");
   for (const overrides of [
     { provider: "other" },
-    { modelId: "muse-spark-1.3" },
+    { modelId: "muse-spark-1.3-preview", reasoning: true },
     { modelId: "account-only", reasoning: true },
     { api: "openai-completions" },
     { agentRuntime: "other" },

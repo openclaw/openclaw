@@ -342,6 +342,17 @@ describe("OpenClaw model profiles", () => {
     },
   );
 
+  it.each(["muse-spark-1.3", "muse-wonder-1.0"])("binds embedded Meta %s", (canonicalModelId) => {
+    const { resolved } = resolveBuiltInModelProfile({
+      ...selectedContext,
+      providerId: "meta",
+      canonicalModelId,
+      wireModelId: canonicalModelId,
+    });
+    expect(resolved.profileId).toBe("openclaw/meta-embedded-max-capable");
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("high");
+  });
+
   it("binds Qwen4 Max high only to its direct embedded canonical identity", () => {
     const profileId = "openclaw/qwen-4-max";
     const context = {
