@@ -578,6 +578,10 @@ function* createMessageToolSteps(
       const hasExactSourceTurn =
         action === "send" &&
         normalizeOptionalString(trustedTurnContext?.toolContext?.currentSourceTurnId) !== undefined;
+      const release =
+        action === "send" && sourceReplyFinal !== false
+          ? await sourceReplyOperation?.acquireSourceReplySendSlot?.(signal)
+          : undefined;
       return await withChannelReadAuthority(
         action === "download-file" || scheduledRead || assertDashboardReadCurrent
           ? assertActionCurrent
@@ -863,7 +867,7 @@ function* createMessageToolSteps(
           );
         },
         signal,
-      );
+      ).finally(() => release?.(sourceReplyOperation?.sourceReplyDelivered === true));
     },
   };
   return bindAgentToolAvailability(tool, {

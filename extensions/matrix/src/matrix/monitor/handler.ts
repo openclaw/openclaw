@@ -316,6 +316,11 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         (hookRunner?.hasHooks("message_sending") ?? false)
       );
       const draftController = await createMatrixDraftController({
+        groupDirectToolProgress:
+          isDirectMessage &&
+          allowProviderPreview &&
+          streaming === "partial" &&
+          previewToolProgressEnabled,
         streaming: allowProviderPreview ? streaming : "off",
         previewToolProgressEnabled: allowProviderPreview && previewToolProgressEnabled,
         replyToMode,
@@ -445,6 +450,8 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
               onSettled: () => draftController.cancelProgressDraft(),
             },
             replyOptions: {
+              groupedToolProgress: Boolean(draftController.toolGroups),
+              acquireSourceReplySendSlot: draftController.toolGroups?.acquireSourceReplySendSlot,
               skillFilter: roomConfig?.skills,
               disableBlockStreaming: !blockStreamingEnabled,
               onPartialReply: draftStream
@@ -459,6 +466,9 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
                 : undefined,
               onQueuedFollowupAdmitted: draftStream
                 ? draftController.resetDraftDeliveryState
+                : undefined,
+              onQueuedFollowupSettled: draftController.toolGroups
+                ? draftController.finishToolGroups
                 : undefined,
               ...draftController.buildPreviewToolProgressReplyOptions(),
               onObservedReplyDelivery: draftStream
@@ -538,6 +548,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       runtime.error?.(`matrix handler failed: ${String(err)}`);
       throw err;
     } finally {
+      draftControllerRef?.finishToolGroups();
       const draftStream = draftControllerRef?.draftStream;
       if (draftStream) {
         await draftStream.stop().catch(() => undefined);

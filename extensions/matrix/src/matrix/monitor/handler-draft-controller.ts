@@ -9,14 +9,21 @@ import type {
 } from "openclaw/plugin-sdk/reply-runtime";
 import type { CoreConfig, MatrixConfig, MatrixStreamingMode, ReplyToMode } from "../../types.js";
 import type { MatrixClient } from "../sdk.js";
+import { onMatrixMessageBoundary } from "../tool-progress-boundary.js";
 import { formatMatrixToolProgressMarkdownCode } from "./handler-helpers.js";
-import { loadMatrixDraftStream, type MatrixDraftStreamHandle } from "./handler-runtime.js";
+import {
+  loadMatrixDraftStream,
+  loadMatrixSendModule,
+  type MatrixDraftStreamHandle,
+} from "./handler-runtime.js";
+import { createMatrixToolGroups } from "./handler-tool-groups.js";
 
 export type MatrixReplyDispatchInfo = ReplyDispatchRuntimeInfo & {
   blockSourceRange?: readonly [start: number, end: number];
 };
 
 export async function createMatrixDraftController(params: {
+  groupDirectToolProgress?: boolean;
   streaming: MatrixStreamingMode;
   previewToolProgressEnabled: boolean;
   replyToMode: ReplyToMode;
@@ -61,6 +68,47 @@ export async function createMatrixDraftController(params: {
         }),
       )
     : undefined;
+  const toolGroups =
+    params.groupDirectToolProgress && draftStream
+      ? createMatrixToolGroups(async (text, eventId) => {
+          const api = await loadMatrixSendModule();
+          const options = {
+            client,
+            cfg,
+            accountId,
+            threadId: threadTarget,
+            msgtype: "m.notice" as const,
+            includeMentions: false,
+            groupedToolProgress: true,
+          };
+          try {
+            if (eventId) {
+              return (await api.editMessageMatrix(roomId, eventId, text, options))
+                ? eventId
+                : undefined;
+            }
+            return (
+              await api.sendSingleTextMessageMatrix(roomId, text, {
+                ...options,
+                replyToId: draftReplyToId,
+              })
+            ).messageId;
+          } catch (err) {
+            logVerboseMessage(`matrix: grouped tool progress delivery failed: ${String(err)}`);
+            return undefined;
+          }
+        })
+      : undefined;
+  const registerGroupBoundary = () =>
+    toolGroups
+      ? onMatrixMessageBoundary(roomId, accountId, threadTarget, () => toolGroups.boundary())
+      : undefined;
+  let removeBoundaryListener = registerGroupBoundary();
+  const finishToolGroups = () => {
+    removeBoundaryListener?.();
+    removeBoundaryListener = undefined;
+    toolGroups?.clear();
+  };
   const shouldSuppressDefaultToolProgressMessages =
     Boolean(draftStream) && (previewToolProgressEnabled || progressDraftStreaming);
   let currentDraftMessageGeneration = 0;
@@ -160,6 +208,8 @@ export async function createMatrixDraftController(params: {
   };
 
   const resetDraftDeliveryState = async () => {
+    finishToolGroups();
+    removeBoundaryListener = registerGroupBoundary();
     await draftStream?.discardPending();
     draftStream?.reset();
     previewLifecycle.reset();
@@ -173,6 +223,8 @@ export async function createMatrixDraftController(params: {
   return {
     draftStream,
     previewLifecycle,
+    toolGroups,
+    finishToolGroups,
     cancelProgressDraft: () => progressDraft.cancel(),
     buildPreviewToolProgressReplyOptions,
     captureDraftBlockBoundary,

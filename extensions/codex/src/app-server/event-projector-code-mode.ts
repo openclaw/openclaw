@@ -119,3 +119,31 @@ export function codeModeCommandFailed(output: string): boolean {
     return false;
   }
 }
+
+const CODE_MODE_RESULT_RE =
+  /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
+const CODE_MODE_PENDING_RE =
+  /^\s*Script running with cell ID [^\r\n]+\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
+
+export function readCodeModeResult(name: string | undefined, output: string) {
+  return name === "exec" || name === "wait" ? CODE_MODE_RESULT_RE.exec(output) : null;
+}
+
+export function codeModeWrapperKind(
+  name: string,
+  output: string,
+  execution: RegExpExecArray | null,
+) {
+  if (name !== "exec" && name !== "wait") {
+    return undefined;
+  }
+  const body =
+    execution?.[1]?.toLowerCase() === "completed"
+      ? execution[2]
+      : CODE_MODE_PENDING_RE.exec(output)?.[1];
+  return body === undefined
+    ? undefined
+    : body.trim()
+      ? ("with-output" as const)
+      : ("empty" as const);
+}

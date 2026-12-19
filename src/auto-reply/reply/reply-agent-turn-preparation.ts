@@ -450,8 +450,15 @@ export async function prepareReplyAgentTurn<TConfigured>(
       });
       finishQueuedRead?.(true);
       finishQueuedRead = undefined;
+      const sourceSendSlot =
+        turn.queued.run.sourceReplyDeliveryMode === "message_tool_only"
+          ? params.defaults.opts?.acquireSourceReplySendSlot
+          : undefined;
       const principal = principalAuthority;
       releaseSourceAdmission = async () => {
+        if (sourceSendSlot && operation.acquireSourceReplySendSlot === sourceSendSlot) {
+          delete operation.acquireSourceReplySendSlot;
+        }
         try {
           await releaseInput?.();
         } finally {
@@ -545,6 +552,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const source = turn.queued.queuedFollowupReplyDisposition;
       if (source?.kind === "deliver" && source.deliver.onYielded) {
         turn.queued.queuedFollowupReplyDisposition = { ...source, sendPolicy: turn.sendPolicy };
+      }
+      if (sourceSendSlot) {
+        operation.acquireSourceReplySendSlot = sourceSendSlot;
       }
       queuedFollowupAdmitted = false;
       releaseSourceAdmission = undefined;

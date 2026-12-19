@@ -53,6 +53,26 @@ function prepare({ opts, queued = createRun(), ...params }: PrepareOptions = {})
   });
 }
 
+it.each([
+  { kind: "visible", mode: "message_tool_only" },
+  { kind: "queued_followup", mode: "message_tool_only" },
+  { kind: "visible", mode: "automatic" },
+] as const)(
+  "binds the source send slot only for an admitted explicit-reply turn ($kind/$mode)",
+  async ({ kind, mode }) => {
+    const queued = createRun();
+    queued.run.sourceReplyDeliveryMode = mode;
+    const acquireSourceReplySendSlot = vi.fn(async () => () => {});
+    const result = await prepare({ kind, queued, opts: { acquireSourceReplySendSlot } });
+    assert(result.kind === "admitted", "Expected turn admission");
+    expect(result.turn.operation.acquireSourceReplySendSlot).toBe(
+      mode === "message_tool_only" ? acquireSourceReplySendSlot : undefined,
+    );
+    await result.turn.releaseSourceAdmission?.();
+    expect(result.turn.operation.acquireSourceReplySendSlot).toBeUndefined();
+  },
+);
+
 it("gives consecutive unbound queued turns distinct execution identities", async () => {
   const opts = { runId: "immediate" };
   const runIds: string[] = [];

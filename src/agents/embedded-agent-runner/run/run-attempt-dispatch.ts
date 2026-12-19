@@ -632,6 +632,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     reasoningLevel: params.reasoningLevel,
     toolResultFormat: resolvedToolResultFormat,
     toolProgressDetail: params.toolProgressDetail,
+    groupedToolProgress: params.groupedToolProgress,
     execSession: params.execSession,
     execOverrides: params.execOverrides,
     bashElevated: params.bashElevated,

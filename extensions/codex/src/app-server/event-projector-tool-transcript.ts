@@ -15,6 +15,8 @@ import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   codeModeCommandFailed,
   readCodeModeNativeCall,
+  readCodeModeResult,
+  codeModeWrapperKind,
   type CodeModeNativeCall,
 } from "./event-projector-code-mode.js";
 import {
@@ -62,8 +64,6 @@ const NATIVE_PATCH_REJECTION_RE =
   /^\s*(?:patch rejected:\s*writing outside of the project;\s*rejected by user approval settings|apply_patch verification failed:\s*\S[\s\S]*)\s*$/iu;
 const NATIVE_COMMAND_WORKSPACE_REJECTION_RE =
   /^\s*command rejected:\s*writing outside of the project;\s*rejected by user approval settings\s*$/iu;
-const CODE_MODE_RESULT_RE =
-  /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
 const MAX_TOOL_APPROVAL_REVIEWS = 16;
 
 type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
@@ -214,22 +214,25 @@ export class CodexToolTranscriptProjection {
     }
     const status = itemStatus(item);
     const approvalTimeoutExplanation = this.progress.approvalTimeoutExplanation(item.id, status);
-    this.recordToolResult({
-      id: item.id,
-      name,
-      text:
-        approvalTimeoutExplanation ??
-        this.rawNativeToolOutputByCallId.get(item.id) ??
-        itemTranscriptResultText(item, this.progress.outputTextByItem),
-      isError: isNonSuccessItemStatus(status),
-      ...(item.type === "commandExecution" &&
-      item.aggregatedOutput == null &&
-      this.progress.isOutputTruncated(item.id)
-        ? { captureTruncated: true }
-        : {}),
-      details,
-      ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
-    });
+    this.recordToolResult(
+      {
+        id: item.id,
+        name,
+        text:
+          approvalTimeoutExplanation ??
+          this.rawNativeToolOutputByCallId.get(item.id) ??
+          itemTranscriptResultText(item, this.progress.outputTextByItem),
+        isError: isNonSuccessItemStatus(status),
+        ...(item.type === "commandExecution" &&
+        item.aggregatedOutput == null &&
+        this.progress.isOutputTruncated(item.id)
+          ? { captureTruncated: true }
+          : {}),
+        details,
+        ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
+      },
+      auditNativeToolTerminalStatus(item) === "unknown",
+    );
     this.progress.approvalTimeoutKinds.delete(item.id);
   }
 
@@ -321,10 +324,7 @@ export class CodexToolTranscriptProjection {
       typeof item.output === "string"
         ? item.output
         : collectDynamicToolContentText(item.output as CodexThreadItem["contentItems"]);
-    const execution =
-      rawCall?.name === "exec" || rawCall?.name === "wait"
-        ? CODE_MODE_RESULT_RE.exec(responseText)
-        : null;
+    const execution = readCodeModeResult(rawCall?.name, responseText);
     const codeModeCall = this.codeModeNativeCallsByCallId.get(callId);
     this.codeModeNativeCallsByCallId.delete(callId);
     if (codeModeCall && !codeModeCall.nativeItemObserved) {
@@ -376,7 +376,12 @@ export class CodexToolTranscriptProjection {
         if (commandWorkspaceRejected) {
           this.progress.recordToolFailure(callId, name);
         }
-        this.recordToolCall({ ...rawCall, name, arguments: args });
+        this.recordToolCall({
+          ...rawCall,
+          name,
+          arguments: args,
+          codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
+        });
         this.recordToolResult({
           id: callId,
           name,
@@ -640,12 +645,14 @@ export class CodexToolTranscriptProjection {
     this.options.checkpointMessage?.({ read: () => message });
   }
 
-  recordToolResult(params: ToolTranscriptResultInput): void {
+  recordToolResult(params: ToolTranscriptResultInput, progressOutcomeUnknown = false): void {
     if (!params.id || !params.name || this.resultIds.has(params.id)) {
       return;
     }
     this.resultIds.add(params.id);
-    this.progress.recordTranscriptResult(params);
+    this.progress.recordTranscriptResult(
+      progressOutcomeUnknown ? { ...params, outcomeUnknown: true } : params,
+    );
     const message = withToolResultContentSource(
       attachCodexMirrorIdentity(
         this.createToolResultMessage(params),
