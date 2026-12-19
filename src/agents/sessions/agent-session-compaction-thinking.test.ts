@@ -26,17 +26,21 @@ function resolver(thinkingLevel?: "low" | "inherit" | "adaptive" | "ultra") {
 }
 
 it.each([
-  [undefined, undefined, "low"],
-  [undefined, "off", "off"],
-  ["low", "off", "low"],
-  ["inherit", undefined, "high"],
-  ["adaptive", undefined, "medium"],
-  ["ultra", undefined, "high"],
+  [undefined, undefined, "low", undefined],
+  [undefined, undefined, "high", { thinkingLevels: ["high"] }],
+  [undefined, "off", "off", undefined],
+  ["low", "off", "low", undefined],
+  ["inherit", undefined, "high", undefined],
+  ["adaptive", undefined, "medium", undefined],
+  ["ultra", undefined, "high", undefined],
 ] as const)(
   "applies compaction thinking %s with provider default %s as %s",
-  async (configured, providerDefault, expected) => {
+  async (configured, providerDefault, expected, compat) => {
     const model = {
       ...testModel,
+      ...(compat
+        ? { compat: { ...testModel.compat, thinkingLevels: [...compat.thinkingLevels] } }
+        : {}),
       reasoning: true,
       contextWindow: 4_096,
       maxTokens: 512,

@@ -7,6 +7,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { ThinkingCatalogEntry } from "../auto-reply/thinking.shared.js";
 import { isModelThinkingFormat } from "../config/types.models.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import type { Model } from "../llm/types.js";
@@ -59,6 +60,35 @@ export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat
     projected.supportedReasoningEfforts = [...record.supportedReasoningEfforts];
   }
   return Object.keys(projected).length > 0 ? projected : undefined;
+}
+
+/** Compaction uses the final model policy; prepared route overlays remain transport-only. */
+export function projectRuntimeThinkingEntry(model: Model): ThinkingCatalogEntry {
+  const { provider, id, api, baseUrl, reasoning, thinkingLevelMap, params } = model;
+  const keys = [
+    "thinkingFormat",
+    "supportedReasoningEfforts",
+    "supportsReasoningEffort",
+    "reasoningEffortMap",
+    "defaultThinkingLevel",
+    "thinkingLevels",
+    "adaptiveThinking",
+    "thinkingRequired",
+    "thinkingLevelLabels",
+  ] as const;
+  // The generic transport union omits optional fields added by the provider runtime.
+  const compat = model.compat as Partial<Record<(typeof keys)[number], unknown>> | undefined;
+  const fields = keys.flatMap((key) => (compat?.[key] === undefined ? [] : [[key, compat[key]]]));
+  return {
+    provider,
+    id,
+    api,
+    baseUrl,
+    reasoning,
+    thinkingLevelMap,
+    params,
+    compat: fields.length ? Object.fromEntries(fields) : undefined,
+  };
 }
 
 /** Freezes thinking capability from the selected prepared catalog row. */

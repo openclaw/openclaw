@@ -144,3 +144,13 @@ describe("resolved model Tool Search policy", () => {
     expect(resolved).toHaveProperty("toolSearchMode", expected);
   });
 });
+
+it.each([true, false])("takes required thinking from the final transport (%s)", (required) => {
+  const resolved = resolve({ reasoning: false }, undefined, {
+    applyProviderResolvedTransportWithPlugin: ({ context }) => ({
+      ...context.model,
+      compat: { ...context.model.compat, thinkingRequired: required },
+    }),
+  });
+  expect(resolved.reasoning).toBe(required);
+});
