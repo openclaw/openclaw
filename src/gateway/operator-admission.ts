@@ -142,6 +142,15 @@ export function refuseSessionPrincipalAccess(
   throw new Error(error.message);
 }
 
+export function admitOperatorSandboxTarget(
+  sandboxRequired: boolean | undefined,
+  sandbox?: "required",
+): void {
+  if (sandboxRequired && sandbox !== "required") {
+    throw new OperatorRefusalError("sandbox-required");
+  }
+}
+
 export function admitOperatorSessionTarget(
   authority: AdmittedRunOperatorAuthority | undefined,
   target: {
@@ -167,9 +176,7 @@ export function admitOperatorSessionTarget(
   const sandboxRequired = authority
     ? policy?.sandboxRequired && !invited
     : target.entry && target.creationSandbox === "required";
-  if (sandboxRequired && target.sandbox !== "required") {
-    throw new OperatorRefusalError("sandbox-required");
-  }
+  admitOperatorSandboxTarget(sandboxRequired, target.sandbox);
 }
 
 export function admitOperatorTurnModel<Model extends { provider: string; model: string }>(

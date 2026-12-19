@@ -5,9 +5,11 @@ import {
 } from "../../agents/admitted-run-context.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { admitOperatorAgent } from "../../gateway/operator-admission.js";
+import {
+  admitOperatorAgent,
+  admitOperatorSandboxTarget,
+} from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import type { GatewaySessionModelSource } from "../../gateway/session-utils-contracts.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
@@ -166,9 +168,7 @@ export function bindLlmOperatorAuthority(
           });
           try {
             prepared.assertPreparationCurrent();
-            if (prepared.authority.sandboxRequired) {
-              throw new OperatorRefusalError("sandbox-required");
-            }
+            admitOperatorSandboxTarget(prepared.authority.sandboxRequired);
             const projection = requireSessionRowProjection(resolved.context);
             const current = projection.sharingTarget({
               agentId: target.agentId,
