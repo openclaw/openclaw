@@ -10,6 +10,7 @@ function withArc<T>(
   count: number,
   reducedMotion: boolean,
   run: (faces: HTMLButtonElement[], hover: (x: number) => void) => T,
+  touch = false,
 ) {
   const root = document.body.appendChild(document.createElement("div"));
   const faces = Array.from({ length: count }, () => {
@@ -22,7 +23,7 @@ function withArc<T>(
     tip: document.createElement("span"),
     picker: () => undefined,
     nameElement: () => undefined,
-    touch: false,
+    touch,
     reducedMotion,
     disabled: () => false,
     name: String,
@@ -98,5 +99,29 @@ it.each([
         expect(Number(next.style.opacity)).toBe(0.58);
       }
     });
+  },
+);
+
+it.each([8, 100])(
+  "keeps the last touch trio visible after a rapid return with %i agents",
+  (count) => {
+    vi.useFakeTimers();
+    withArc(
+      count,
+      false,
+      (faces) => {
+        const middle = count / 2;
+        faces[middle]!.click();
+        vi.advanceTimersByTime(195);
+        faces[0]!.click();
+        vi.runAllTimers();
+        expect(
+          faces.filter(
+            (face) => face.style.visibility !== "hidden" && Number(face.style.opacity) > 0.01,
+          ),
+        ).toEqual([faces[0], faces[1], faces[count - 1]]);
+      },
+      true,
+    );
   },
 );
