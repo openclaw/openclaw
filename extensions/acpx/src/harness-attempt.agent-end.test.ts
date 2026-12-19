@@ -3444,6 +3444,7 @@ describe("ACP after_tool_call", () => {
           ...failure,
           runId: context.runId,
           params: { command: "false" },
+          result: "exit 1",
           error: "exit 1",
           durationMs: expect.any(Number),
         },
@@ -3497,8 +3498,31 @@ describe("ACP after_tool_call", () => {
       { ...read, status: "completed", text: "tool call (completed)" },
     ]);
     expect(afterTool.mock.calls).toMatchObject([
-      [{ toolCallId: shell.toolCallId, error: "exit 2" }, {}],
+      [{ toolCallId: shell.toolCallId, result: { message: "exit 2" }, error: "exit 2" }, {}],
       [{ toolCallId: read.toolCallId, result: content }, {}],
+    ]);
+  });
+
+  it("reports failed ACP payloads with their diagnostic, never the progress label", async () => {
+    const content = [
+      { type: "content", content: { type: "text", text: "ENOENT: note.txt" } },
+      { type: "content", content: { type: "text", text: "more details" } },
+    ] as const;
+    const rawOutput = { stderr: "permission denied" };
+    const failure = {
+      tag: "tool_call_update",
+      status: "failed",
+      text: "Run command (failed): true",
+    } as const;
+    const afterTool = await runStream([
+      { ...read, ...failure, content: [...content] },
+      { ...shell, ...failure, rawOutput },
+      { ...shell, ...failure, toolCallId: "no-output" },
+    ]);
+    expect(afterTool.mock.calls).toMatchObject([
+      [{ toolCallId: read.toolCallId, result: content, error: "ENOENT: note.txt" }, {}],
+      [{ toolCallId: shell.toolCallId, result: rawOutput, error: "permission denied" }, {}],
+      [{ toolCallId: "no-output", error: "Tool failed" }, {}],
     ]);
   });
 

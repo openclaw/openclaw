@@ -92,6 +92,10 @@ type ToolLoopback = NonNullable<
     ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
   >
 >;
+type AcpToolOutput = Pick<
+  Extract<AcpxRuntimeEvent, { type: "tool_call" }>,
+  "rawOutput" | "content"
+>;
 type McpServers = Extract<AcpRuntimeOptions["mcpServers"], unknown[]>;
 type AgentEvent = Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0];
 type ActiveRunInjection = NonNullable<
@@ -480,6 +484,26 @@ function buildReplayMessages(
   return buildSessionContext(replay).messages;
 }
 
+function acpToolError({ rawOutput, content }: AcpToolOutput): string {
+  const output = asOptionalRecord(rawOutput);
+  const diagnostic =
+    readNonBlankString(rawOutput) ??
+    readNonBlankString(output?.message) ??
+    readNonBlankString(output?.stderr);
+  if (diagnostic) {
+    return diagnostic;
+  }
+  for (const block of content ?? []) {
+    if (block.type === "content" && block.content.type === "text") {
+      const text = readNonBlankString(block.content.text);
+      if (text) {
+        return text;
+      }
+    }
+  }
+  return "Tool failed";
+}
+
 export async function runAcpHarnessAttempt(params: {
   input: AgentHarnessAttemptParamsV2;
   runtime: CompleteAcpRuntime;
@@ -598,13 +622,11 @@ export async function runAcpHarnessAttempt(params: {
   let userWaits = 0;
   const runningTools = new Map<
     string,
-    {
+    AcpToolOutput & {
       startedAt: number;
       kind?: string;
       startArgs?: Record<string, unknown>;
       loopbackTitle?: boolean;
-      rawOutput?: unknown;
-      content?: Extract<AcpxRuntimeEvent, { type: "tool_call" }>["content"];
     }
   >();
   const awaitUser = async <T>(wait: () => Promise<T>): Promise<T> => {
@@ -1749,18 +1771,14 @@ export async function runAcpHarnessAttempt(params: {
                   typeof ToolName === "string" &&
                   toolNames.includes(ToolName.trim()));
               if (!isLoopback) {
-                const { rawOutput, content } = call;
-                const error =
-                  failed && readNonBlankString(asOptionalRecord(rawOutput)?.message ?? rawOutput);
                 void runAgentHarnessAfterToolCallHook({
                   ...turnContext,
                   toolCallId,
                   toolName: call.kind || "tool",
                   startArgs: call.startArgs ?? {},
                   startedAt: call.startedAt,
-                  ...(failed
-                    ? { error: error || "Tool failed" }
-                    : { result: rawOutput ?? content }),
+                  result: call.rawOutput ?? call.content,
+                  error: failed ? acpToolError(call) : undefined,
                 }).catch(() => {});
               }
             } else {
