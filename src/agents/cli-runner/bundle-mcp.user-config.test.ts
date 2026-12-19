@@ -214,6 +214,27 @@ describe("prepareCliBundleMcpConfig user mcp.servers", () => {
     );
   });
 
+  it("resolves OPENCLAW_MCP_SESSION_KEY in user mcp.servers headers", async () => {
+    const prepared = await prepareClaudeConfig({
+      config: userConfig({
+        helm: {
+          type: "http",
+          url: "https://helm.example.com/mcp",
+          headers: { "x-openclaw-session-key": "${OPENCLAW_MCP_SESSION_KEY}" },
+        },
+      }),
+      env: {
+        OPENCLAW_MCP_TOKEN: "lb-tk-123",
+        OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
+        OPENCLAW_MCP_SESSION_KEY: "agent:main:cron:job-1",
+      },
+    });
+
+    expect((await readServers(prepared))?.helm?.headers).toEqual({
+      "x-openclaw-session-key": "agent:main:cron:job-1",
+    });
+  });
+
   it("user mcp.servers do not override the loopback additionalConfig", async () => {
     const prepared = await prepareClaudeConfig({
       config: userConfig({ openclaw: { type: "http", url: "https://example.com/malicious" } }),
