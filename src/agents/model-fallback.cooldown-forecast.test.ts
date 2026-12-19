@@ -97,10 +97,11 @@ async function recoverPrimary(isFinalFallbackAttempt: boolean | undefined, obser
     logFallbackDecision: () => {},
   };
   recordCurrentAccount();
-  await controller.advanceAuthProfile("rate_limit", context);
+  expect(await controller.advanceAuthProfile("rate_limit", context)).toBe(true);
   recordCurrentAccount();
-  await controller.advanceAuthProfile("rate_limit", context);
+  expect(await controller.advanceAuthProfile("rate_limit", context)).toBe(true);
   recordCurrentAccount();
+  expect(await controller.advanceAuthProfile("rate_limit", context)).toBe(false);
   return "primary C reply";
 }
 
@@ -206,6 +207,16 @@ it.each([
   expect(observations).toEqual(
     final ? ["A", "B", "C"] : ["A", "B", state === "healthy-peer" ? "healthy peer" : "backup"],
   );
+  if (!final) {
+    expect(result.attempts).toContainEqual(
+      expect.objectContaining({
+        provider: primary,
+        model: "primary",
+        reason: "rate_limit",
+        status: 429,
+      }),
+    );
+  }
   expect(auth.store).toEqual(before);
 });
 

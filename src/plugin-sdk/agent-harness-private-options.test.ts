@@ -64,6 +64,18 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
     trigger?: Harness.AgentHarnessAttemptParamsV2["trigger"];
   }>();
   type HostTools = Options<NonNullable<Attempts[1]["hostCapabilities"]["createToolSurface"]>>;
+  expectTypeOf<
+    KeysIn<
+      [
+        Tools,
+        AsyncTools,
+        HostTools,
+        Options<typeof buildEmbeddedAttemptToolRunContext>,
+        ReturnType<typeof buildEmbeddedAttemptToolRunContext>,
+      ],
+      "modelRoutingProvenance" | "modelFallbackAvailability"
+    >
+  >().toEqualTypeOf<never>();
   type HostTest = Parameters<typeof createAgentHarnessHostCapabilitiesForTest>[0]["attempt"];
   type Inputs = [...Attempts, SurfaceParams, Tools, HostTools, HostTest];
   expectTypeOf<KeysIn<Inputs, PrivateControls>>().toEqualTypeOf<never>();

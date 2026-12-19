@@ -120,6 +120,8 @@ vi.mock("./auth-profiles.runtime.js", async () => {
       .resolveAuthProfileOrderWithMetadata,
     hasRuntimeAvailableProviderAuth: (await import("./model-auth-runtime.js"))
       .hasRuntimeAvailableProviderAuth,
+    hasPendingWhamProfilePreparation: (await import("./auth-profiles/usage.js"))
+      .hasPendingWhamProfilePreparation,
     getSoonestCooldownExpiry: usage.getSoonestCooldownExpiry,
     isProfileInCooldown: usage.isProfileInCooldown,
     resolveProfilesUnavailableReason: usage.resolveProfilesUnavailableReason,

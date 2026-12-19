@@ -198,6 +198,113 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
 });
 
 it.each([
+  {
+    selection: "human pin",
+    selectedProvider: "child",
+    selectedModel: "chosen",
+    expected: "backup/rescue",
+  },
+  {
+    selection: "channel",
+    selectedProvider: "child",
+    selectedModel: "chosen",
+    expected: "origin/default",
+  },
+  {
+    selection: "empty run policy",
+    selectedProvider: "origin",
+    selectedModel: "default",
+    expected: undefined,
+  },
+])(
+  "renders the admitted native host $selection fallback policy",
+  async ({ selection, selectedProvider, selectedModel, expected }) => {
+    const { createAdmittedHostCapabilityTestFixture } =
+      await import("../../agents/harness/host-capability.test-support.js");
+    const { resolveModelFallbackAvailability } =
+      await import("../../agents/model-selection-config.js");
+    const { createOpenClawOnlyToolConstructionPlan } =
+      await import("../../agents/test-helpers/tool-construction-plan.js");
+    const cfg = config();
+    if (selection === "channel") {
+      cfg.agents!.defaults!.model = {
+        primary: "origin/default",
+        fallbacks: ["child/chosen"],
+      };
+    }
+    cfg.plugins = { enabled: false, slots: { memory: "none" } };
+    cfg.tools = { allow: ["session_status"], codeMode: false, toolSearch: false };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:native-status";
+    const target = { agentId: "main", sessionKey, env: state.env };
+    const pinned = selection === "human pin";
+    await upsertSessionEntryCore(target, {
+      sessionId: "native-status",
+      updatedAt: 1,
+      ...(pinned
+        ? {
+            providerOverride: selectedProvider,
+            modelOverride: selectedModel,
+            modelOverrideSource: "user" as const,
+          }
+        : {}),
+    });
+    const before = loadExactSessionEntryReadOnly(target)?.entry;
+    const host = await createAdmittedHostCapabilityTestFixture({
+      runId: "native-status-run",
+      agentId: "main",
+      sessionId: "native-status",
+      sessionKey,
+      config: cfg,
+      cwd: state.workspaceDir,
+      workspaceDir: state.workspaceDir,
+      modelRoutingProvenance: {
+        requestedProvider: selectedProvider,
+        requestedModel: selectedModel,
+        stage: expected ? "fallback" : "initial",
+      },
+      modelFallbackAvailability: resolveModelFallbackAvailability({
+        cfg,
+        agentId: "main",
+        sessionKey,
+        hasSessionModelOverride: pinned,
+        selectedModel: { provider: selectedProvider, model: selectedModel },
+        modelOverrideSource: pinned ? "user" : undefined,
+        selectionContext: pinned ? "chat" : undefined,
+        modelFallbacksOverride: selection === "empty run policy" ? [] : undefined,
+      }),
+    });
+    try {
+      const activeProvider = pinned ? "backup" : "origin";
+      const activeModel = pinned ? "rescue" : "default";
+      const tools = await host.hostCapabilities.createToolSurfaceAsync!({
+        config: cfg,
+        sessionKey,
+        runSessionKey: sessionKey,
+        workspaceDir: state.workspaceDir,
+        modelProvider: activeProvider,
+        modelId: activeModel,
+        runtimeToolAllowlist: ["session_status"],
+        toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+      });
+      const tool = tools.find((entry) => entry.name === "session_status");
+      expect(tool).toBeDefined();
+      const result = await tool!.execute("native-status-backups", {});
+      const text = result.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      expect(text).toContain(`Model: ${activeProvider}/${activeModel}`);
+      expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(expected);
+      expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
+    } finally {
+      host.closeHost();
+      host.closeAdmission();
+    }
+  },
+);
+
+it.each([
   { name: "user CLI", provider: "claude-cli", reset: false, backups: false },
   { name: "default CLI", provider: "claude-cli", reset: true, backups: true },
   { name: "user API", provider: "child", reset: false, backups: true },

@@ -45,11 +45,13 @@ import {
 } from "../agent-scope.js";
 import { readBackgroundProcessActivity } from "../bash-process-observation.js";
 import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/types.js";
-import type { ModelFallbackAvailability } from "../model-fallback.types.js";
+import type {
+  ModelFallbackAttemptProvenance,
+  ModelFallbackAvailability,
+} from "../model-fallback.types.js";
 import { resolveSessionModelFallbackAvailability } from "../model-selection-config.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
-import type { ModelAwareToolContext } from "../openclaw-tools.model-context.js";
 import { loadPublishedPreparedModelCatalog } from "../prepared-model-catalog.js";
 import { resolveSessionModelIdentityRef, resolveSessionModelRef } from "../session-model-ref.js";
 import { readLiveSessionSubagentYieldWait } from "../subagents/registry/subagent-registry-read.js";
@@ -206,7 +208,7 @@ export function createSessionStatusTool(opts?: {
   sandboxed?: boolean;
   activeModelProvider?: string;
   activeModelId?: string;
-  modelRoutingProvenance?: ModelAwareToolContext["modelRoutingProvenance"];
+  modelRoutingProvenance?: ModelFallbackAttemptProvenance;
   modelFallbackAvailability?: ModelFallbackAvailability;
   requesterThinkingLevel?: ThinkLevel;
   requesterFastMode?: EmbeddedRunFastModeParam;

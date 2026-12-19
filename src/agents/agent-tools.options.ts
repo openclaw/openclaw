@@ -97,6 +97,7 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  modelRoutingProvenance?: OpenClawToolsOptions["modelRoutingProvenance"];
   modelFallbackAvailability?: OpenClawToolsOptions["modelFallbackAvailability"];
   exactToolGrant?: import("../shared/tool-grant.js").ExactToolGrant;
   childToolPolicyCapture?: { refresh?: (tools: Array<{ name: string }>) => void };

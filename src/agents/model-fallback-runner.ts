@@ -8,7 +8,6 @@ import {
 } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
-import { hasPendingWhamProfilePreparation } from "./auth-profiles/usage.js";
 import {
   FailoverError,
   coerceToFailoverError,
@@ -241,7 +240,11 @@ async function runWithModelFallbackInternal<T>(
       readinessMode: "read-only",
     });
     if (
-      hasPendingWhamProfilePreparation({ store: authStore, profileIds, forModel: candidate.model })
+      authRuntime.hasPendingWhamProfilePreparation({
+        store: authStore,
+        profileIds,
+        forModel: candidate.model,
+      })
     ) {
       return undefined;
     }
