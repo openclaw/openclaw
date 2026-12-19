@@ -2,12 +2,15 @@ import {
   getPublishedRuntimeToolInputSchema,
   normalizeToolParameterSchema,
   publishRuntimeToolInputSchema,
+  type RuntimeToolInputSchemaProjection,
 } from "@openclaw/ai/internal/tool-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
+import { LruCache } from "../infra/lru-cache.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "../plugins/plugin-metadata-lifecycle.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   bindAgentToolExecutionSchema,
   finalizeAgentToolAvailability,
@@ -24,10 +27,19 @@ type NormalizedParameters = {
   acceptsEmpty?: boolean;
 };
 
+type PublishedSchemaVariant = {
+  json: string;
+  projection: RuntimeToolInputSchemaProjection;
+};
+
 function createSchemaMemo() {
   return {
     normalized: new WeakMap<object, Map<string, NormalizedParameters>>(),
     published: new WeakMap<object, AnyAgentTool["parameters"]>(),
+    projections: new LruCache<PublishedSchemaVariant[]>(128, {
+      maxBytes: 1024 * 1024,
+      sizeOf: (variants) => variants.reduce((bytes, { json }) => bytes + json.length * 2, 0),
+    }),
   };
 }
 
@@ -84,7 +96,8 @@ function bindToolParameterSchema(
 function publishParameters(
   memo: ReturnType<typeof createSchemaMemo>,
   parameters: AnyAgentTool["parameters"],
-  name: string,
+  tool: AnyAgentTool,
+  caller: HookContext,
 ): AnyAgentTool["parameters"] {
   if (getPublishedRuntimeToolInputSchema(parameters)) {
     return parameters;
@@ -93,7 +106,26 @@ function publishParameters(
   if (cached) {
     return cached;
   }
-  const projected = publishRuntimeToolInputSchema(parameters, `${name}.parameters`, name);
+  const scope = JSON.stringify([
+    caller.agentId,
+    caller.workspaceDir,
+    getPluginToolMeta(tool)?.pluginId,
+    tool.name,
+  ]);
+  const variants = memo.projections.get(scope) ?? [];
+  const projected = publishRuntimeToolInputSchema(
+    parameters,
+    `${tool.name}.parameters`,
+    tool.name,
+    {
+      get: (json) => variants.find((variant) => variant.json === json)?.projection,
+      set: (json, projection) => {
+        if (json.length <= 64 * 1024) {
+          memo.projections.set(scope, [{ json, projection }, ...variants.slice(0, 3)]);
+        }
+      },
+    },
+  );
   if (projected.violations.length > 0 || !isRecord(projected.schema)) {
     return parameters;
   }
@@ -151,7 +183,8 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
           modelCompat: options.modelCompat,
           toolName: tool.name,
         }),
-        tool.name,
+        tool,
+        options.hookContext,
       );
       variant = {
         parameters,
@@ -191,9 +224,9 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
   options.recordToolPrepStage?.("deferred-followup-descriptions");
   return finalized.map((tool, index) => {
     const canonicalParameters = options.tools[index]?.parameters ?? tool.parameters;
-    const parameters = publishParameters(memo, tool.parameters, tool.name);
+    const parameters = publishParameters(memo, tool.parameters, tool, options.hookContext);
     const outputSchema = tool.outputSchema
-      ? publishParameters(memo, tool.outputSchema, tool.name)
+      ? publishParameters(memo, tool.outputSchema, tool, options.hookContext)
       : undefined;
     const projected =
       parameters === tool.parameters && outputSchema === tool.outputSchema

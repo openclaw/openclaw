@@ -37,13 +37,16 @@ it("runs pnpm commands through the managed child runner", async () => {
   expect(result).toMatchObject({ name: "lint", status: 0 });
 });
 
-it("passes the selected comparison base through full lint", async () => {
+it("passes the selected comparison base to lifecycle validation, not lint", async () => {
   const run = vi.spyOn(managed, "runManagedCommand").mockResolvedValue(0);
   const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
   const exitCode = process.exitCode;
   try {
     await main(["--base", "fixture-base"]);
-    expect(run).toHaveBeenCalledWith({ args: ["lint", "--base", "fixture-base"], bin: "pnpm" });
+    expect(run).toHaveBeenCalledWith({
+      args: ["check:runtime-process-lifecycle", "--base", "fixture-base"],
+      bin: "pnpm",
+    });
   } finally {
     run.mockRestore();
     stderr.mockRestore();
@@ -52,17 +55,12 @@ it("passes the selected comparison base through full lint", async () => {
 });
 
 it("keeps script policy guards in the aggregate preflight", () => {
-  const exact = (name: string, command: string, usesBase?: true) => ({
-    name,
-    args: [command],
-    ...(usesBase ? { usesBase } : {}),
-  });
+  const exact = (name: string, command: string) => ({ name, args: [command] });
   expect(PREFLIGHT_CHECKS).toEqual(
     expect.arrayContaining([
       exact("blanket lint disables", "check:lint-disables"),
-      expect.objectContaining(exact("assertion SAFETY comment ratchet", "check:assertion-safety")),
-      exact("test timeout race ratchet", "check:test-timeout-race-ratchet", true),
-      exact("first-party mock export ratchet", "check:test-mock-exports", true),
+      exact("database worker checks", "check:database-workers"),
+      exact("SQL portability", "check:sql-portability"),
       exact("script TypeScript erasability", "check:script-erasability"),
     ]),
   );
@@ -96,7 +94,7 @@ it.each([{ flags: [] }, { flags: ["--include-test-types", "--include-architectur
       const types = await trace("typecheck");
       const nonlint = [...guards, ...types];
       const lint = await trace("lint");
-      expect(lint).toEqual([["lint", "--base", "fixture-base"], ["format:check"]]);
+      expect(lint).toEqual([["lint"], ["format:check"]]);
       expect(guards).toEqual(
         full.filter(
           ([command]) =>
@@ -111,8 +109,8 @@ it.each([{ flags: [] }, { flags: ["--include-test-types", "--include-architectur
       expect(nonlint).toContainEqual([
         flags.length ? "check:architecture:after-preflight" : "check:import-cycles",
       ]);
-      for (const command of PREFLIGHT_CHECKS.filter((entry) => entry.usesBase)) {
-        expect(nonlint).toContainEqual([...command.args, "--base", "fixture-base"]);
+      for (const command of PREFLIGHT_CHECKS) {
+        expect(nonlint).toContainEqual(command.args);
       }
     } finally {
       run.mockRestore();

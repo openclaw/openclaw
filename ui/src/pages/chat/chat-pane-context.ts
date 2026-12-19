@@ -53,6 +53,7 @@ import { dismissChatError } from "./chat-pane-state.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { resetChatSending } from "./chat-send-state.ts";
 import { retireChatModelSelectionOwnership } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
@@ -404,8 +405,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         if (snapshot.phase === "connected") {
           markQueuedChatSendsWaitingForReconnect(state);
         }
-        state.chatSending = false;
-        state.chatSendingScopeKey = null;
+        resetChatSending(state);
       }
       this.connectionGeneration += 1;
       if (state.chatInputRecall) {
@@ -437,6 +437,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.chatSessionApprovalQueue = [];
       state.chatSessionApprovalReplay = undefined;
       state.guardianNotices = [];
+      state.chatContextHandoff = null;
       state.providerPolicyNotice = null;
       this.resetSessionPullRequests();
       this.resetOlderMessagesViewport();

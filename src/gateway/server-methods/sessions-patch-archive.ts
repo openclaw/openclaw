@@ -325,6 +325,7 @@ async function prepareSessionPatchArchiveFromSource(
     cfg,
     context: params.context,
     entry: preview.entry,
+    previousEntry: entry,
     key: target.key,
     patch: target.fullPatch,
     sessionKey: canonicalKey,

@@ -294,7 +294,7 @@ With console logging at `debug`, a foreground update can fail with `managed-serv
 - Extended-stable: **2026.9.33**.
 - Prereleases: **2026.10.1-beta.1–2**, **2026.10.5-beta.1–4**, and **2026.10.10-beta.1–2**.
 
-For this update, set `logging.consoleLevel` to `"info"` and remove any `OPENCLAW_LOG_LEVEL=debug` override from the Gateway and update command environment. File logging can stay at `logging.level: "debug"`. Run `openclaw update`, then restore your logging settings. See [logging configuration](/logging#configuring-logging). Version **2026.9.5** and versions containing [#177563](https://github.com/openclaw/openclaw/pull/177563) are not affected.
+For this update, set `logging.consoleLevel` to `"info"` and remove any `OPENCLAW_LOG_LEVEL=debug` override from the Gateway and update command environment. File logging can stay at `logging.level: "debug"`. Run `openclaw update`, then restore your logging settings. See [logging configuration](/gateway/logging#configuration). Version **2026.9.5** and versions containing [#177563](https://github.com/openclaw/openclaw/pull/177563) are not affected.
 
 ### Extended-stable 2026.9.33 to development builds
 
@@ -432,9 +432,9 @@ On Proxmox LXC and other containers that refuse file cloning (`FICLONE`), update
 
 ## Original state captures
 
-At a direct CLI update's first state change, the updater tries to keep the original config, its includes, local databases, and declared plugin migration resources in `<state-directory>.update-captures/<run-id>`. An already-current update copies only when it repairs something, and a refused update copies nothing. Each database copy is a coherent SQLite image even if the Gateway keeps writing.
+At a direct CLI update's first state change, the updater tries to keep the original config, its includes, local databases, their agent trajectory directories, and declared plugin migration resources in `<state-directory>.update-captures/<run-id>`. An already-current update copies only when it repairs something, and a refused update copies nothing. Each database copy is a coherent SQLite image even if the Gateway keeps writing.
 
-Standalone `doctor --fix` keeps a separate pre-repair copy and keeps only its newest sealed capture; older ones are retired and named in the debug log (`openclaw --log-level debug doctor --fix`). It can reuse that capture when every file still matches exactly. `--full-integrity-check` always takes a fresh capture. Take a verified backup when you need a long-term copy, and retire superseded captures with [`openclaw update cleanup`](#update-cleanup).
+Standalone `doctor --fix` keeps a separate pre-repair copy and keeps only its newest sealed capture; older ones are retired and named in the debug log (`openclaw --log-level debug doctor --fix`). It can reuse that capture when every file still matches exactly, including file-backed trajectories. `--full-integrity-check` always takes a fresh capture. Take a verified backup when you need a long-term copy, and retire superseded captures with [`openclaw update cleanup`](#update-cleanup).
 
 Captures are evidence for manual recovery, not a safe rollback point. Capture is best effort: when it fails, the update warns **NO ORIGINAL-STATE SNAPSHOT**, names the step and source paths, keeps the warning in JSON and the run record, and proceeds. If free space is insufficient, the warning says **this update has no original-state snapshot to restore from**, with needed and available bytes. The update does not delete older copies to make room. A failed publication that leaves `manifest.json.partial` marks the capture incomplete; keep both files for inspection.
 
@@ -502,7 +502,7 @@ Run these from a CLI that contains the repair, with the same state and configura
 - After a [manual installation hop](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun) to escape an older updater's launcher checks, run `openclaw doctor --fix` and then `openclaw update repair` from the new CLI before refreshing and starting the Gateway service. Repair closes the old package operation as `superseded-by-manual-install`.
 - `managed handoff lease database identity changed`, or `ENOENT` for a missing handoff lease database (for example after a reboot clears a temporary filesystem): repair takes fresh ownership and closes an untouched preparation as `recovery-lease-identity-changed` or `recovery-lease-missing`. A missing or changed lease never permits discarding an unfinished rollback.
 - `update-executor-settlement-failed` with `Parent executor is suspended for its candidate.`: wait for that updater to exit and run `openclaw update repair --yes --json` from the updated installation, then check the result before restarting a stopped Gateway.
-- For completed `anchor-retired` history, use the [independent helper recovery](/install/updating#recover-a-completed-receipt-with-an-older-updater). For a remounted `publishing` case, use the [independent settlement-only repair](/install/updating#recover-an-unfinished-publication-after-a-remount).
+- For completed `anchor-retired` history, use the [independent helper recovery](#recover-a-completed-receipt-with-an-older-updater). For a remounted `publishing` case, use the [independent settlement-only repair](#recover-an-unfinished-publication-after-a-remount).
 
 An unfinished package or configuration rollback keeps its artifacts. Inspect `openclaw update status --json` and complete the recorded restoration before retrying. Settled control journals are archived under `control/` in the reported recovery-evidence directory.
 
@@ -660,6 +660,208 @@ Review the path, size, and irreversible rollback loss in the preview. Stop the G
 
 Neither update nor cleanup creates an automatic full-state backup; these recovery originals are **not a full pre-upgrade backup**. See [Before updating: create a verified backup](#before-updating-create-a-verified-backup) and [Doctor recovery](/cli/doctor#session-sqlite-migration) for restoring retained originals.
 
+## Package-publication recovery
+
+Package updates journal each publication so an interrupted update can be
+finished or reversed. Supported POSIX npm updates print a recovery command
+before the staged package moves into recovery custody. Keep it: it names one
+operation with required `--anchor` and `--operation` arguments, and runs with
+the selected external Node or Bun. `status` reads the operation, `repair` resumes
+only its recorded publication, and `retire` removes only its recorded obsolete
+objects. These commands do not replace plugin, migration, or service recovery.
+Keep other package managers stopped while recovering.
+
+- If an updater-owned recovery directory, helper, or journal gains group or other
+  permissions, the updater restores owner-only access (and clears the Linux ACL
+  mask) and warns. Foreign ownership, symlinks, unexpected object types, and
+  multiply linked files still need intervention.
+- On FreeBSD, `repair` and `retire` need the recorded installation's
+  `@openclaw/proc-safe` dependency. Helpers written by older updaters can only
+  run `status` there.
+- Bun recovery needs a supported Bun with WAL-reset-safe SQLite and can run
+  without Node.
+- A completed operation stays readable as `packageActivation` in
+  `openclaw update status --json`. The next update archives it.
+- If an external install replaced both recorded package generations and every
+  launcher, the next update retires the stale journal with a warning and keeps
+  the evidence.
+- For older in-directory activation journals, `openclaw update status --json`
+  reports the original helper's `status` command; use that helper to recover
+  before starting another update.
+
+Package recovery does not replay a full-state checkpoint or reverse database
+migrations. If the previous runtime cannot read the current databases, the
+updater keeps the candidate and recovery artifacts and reports why rollback was
+refused. Do not recreate the journal or remove artifacts to bypass recovery.
+
+### Unfinished publication and rollback
+
+`openclaw update` and `openclaw update repair` settle a leftover publication
+before they continue, so a killed publication does not need its printed recovery
+command:
+
+- **Untouched preparation.** Retired after the original package and launchers
+  are verified.
+- **Interrupted before the candidate was installed.** Aborted: the candidate
+  returns to its own name and the recovery directory is removed. The installed
+  package is not touched.
+- **Candidate installed.** A `prepared`, `publishing`, or `publication-complete`
+  operation is settled when the live candidate passes verification.
+- **No package installed.** The recorded candidate is published into the gap and
+  verified. `openclaw` cannot start from that installation, so the printed
+  recovery command is the usual way to finish it.
+
+The run records a `package-publication-recovery` warning. A dry run previews the
+settlement. For plugin recovery and an unconfirmed install left by a killed
+update, see [Interrupted during an update](#interrupted-during-an-update).
+
+The updater refuses, keeps the recovery artifacts, and reports the reason when:
+
+- Another updater or its helper still holds the installation. Wait, or run
+  `openclaw update repair` once it has exited.
+- `openclaw update repair` already holds a reclaimed handoff or cancelled-update
+  claim. Use the publication's recovery command.
+- The update lease store is missing or replaced (for example after a reboot
+  cleared the temporary directory) while files were moving. All commands refuse
+  with `managed handoff lease database identity changed`. Reinstall with the
+  [manual procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun),
+  then run `openclaw update`, which retires the superseded operation. A
+  `prepared` journal with no publication intent can still be retired.
+- The installed package, a launcher, or the recovery directory no longer matches
+  the journal. A manual reinstall supersedes the operation.
+- A rollback is in progress, or candidate verification fails.
+- A different OpenClaw build wrote the journal. Use its recovery command.
+
+### Recover an unfinished publication after a remount
+
+Device numbers can change after a reboot or remount. Updaters from 2026.10.5
+settle that automatically when the journal's inodes still match under a
+consistent mapping; otherwise run `openclaw update repair` from an independent
+terminal. Earlier updaters refuse with `device number changed only`, or (before
+2026.10.5, including the 2026.9 extended-stable line) with
+`Package publication journal does not match its installation`. Install 2026.10.5
+or newer with the [manual npm procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun),
+then run `openclaw update repair --yes` from the new installation.
+
+If the installed updater cannot read the journal, a separately installed newer
+OpenClaw provides a settlement-only path:
+
+```bash
+node /path/to/recovery-openclaw/dist/package-update-activation-recovery.mjs \
+  --anchor '/absolute/path/to/.openclaw.package-activation-<key>' \
+  --operation '<recorded-operation-id>' repair
+```
+
+Use the original anchor and operation ID with a supported external Node or Bun.
+Repair settles a publication that never started as `publication-not-started`, an
+installed candidate as `publication-settled-external-change`, and a candidate
+that a manual install replaced as `superseded-by-manual-install`. It needs
+matching content fingerprints, inventories, and launchers; changed content,
+unsafe journal permissions, active update ownership, and unfinished rollback
+still refuse. On Homebrew Node, `brew cleanup` can delete the launcher copies in
+`<anchor>/launchers`; older helpers then fail with `ENOENT`, and current repair
+accepts the missing copies. If archival fails, fix the reported error and rerun
+the same command.
+
+### Recover a completed receipt with an older updater
+
+An installed 2026.9.8 or 2026.9.9 updater can reject a completed `anchor-retired`
+receipt when saved device numbers change. From a separately installed newer
+OpenClaw, archive it while the Gateway keeps running:
+
+```bash
+node /path/to/recovery-openclaw/dist/package-update-activation-recovery.mjs \
+  --anchor '/absolute/path/to/.openclaw.package-activation-<key>' \
+  --operation '<recorded-operation-id>' status
+node /path/to/recovery-openclaw/dist/package-update-activation-recovery.mjs \
+  --anchor '/absolute/path/to/.openclaw.package-activation-<key>' \
+  --operation '<recorded-operation-id>' retire
+```
+
+`status` must report `complete`. `retire` moves the control directory into the
+printed `.superseded-<id>` archive and keeps the package, launchers, and state.
+Then retry `openclaw update`. An unfinished, foreign, or invalid operation still
+needs its original recovery owner.
+
+### npm plugin rollback
+
+Updaters with plugin-cohort recovery keep the previous npm plugin artifacts,
+install records, and settings until activation is verified, and restore them on
+rollback. After an interrupted update, `openclaw update repair` resumes the
+recorded plugin settlement. Later independent changes are kept and listed in an
+update warning. Recovery still stops for a replaced config path, config that
+fails validation or secret resolution, and a corrupt recovery journal.
+
+## Dev checkouts built between 2026-11-17 and 2026-11-19
+
+Some dev-channel builds of `main` from these dates put the release link under
+`git-install/lib/node_modules/openclaw` and report version 2026.11.5. Their
+Gateway fails at startup when a web search provider is configured, and their
+updater never rebuilds the checkout, so after a database migration the checkout
+cannot open the migrated data.
+
+When the new release would migrate state, it stops that updater and finishes the
+update itself on Linux (systemd user service, `openclaw-update-recovery`) and
+macOS (launchd LaunchAgent, `ai.openclaw.update-recovery`). The updater reports
+that one update as failed and says how to follow it. The recovery restarts the
+Gateway on the built release, rebuilds the checkout while it serves, restarts on
+the rebuilt checkout, removes the old link, and records the outcome for
+`openclaw update status`. Follow it with
+`systemctl --user status openclaw-update-recovery` and
+`journalctl --user -u openclaw-update-recovery` on Linux, or
+`<state dir>/logs/update-recovery.log` on macOS. The previous service definition
+stays beside it with the suffix `.before-update-recovery`.
+
+If something fails after the migration, the Gateway keeps serving the release
+and the outcome names the command to run from the checkout:
+
+```sh
+pnpm install --frozen-lockfile && pnpm build && openclaw gateway install --force
+```
+
+When the recovery cannot run (another platform, no systemd user manager or
+launchd login session, a stopped Gateway service or one running another
+installation, a dirty checkout or one that cannot fast-forward, an `openclaw` on
+`PATH` from another installation, less than 4 GiB free, no `pnpm`, or unreadable
+schema versions), the update changes nothing and prints a one-line rebuild to run
+once from the checkout. With the default state directory it reads:
+
+```sh
+oc_link= && git pull --ff-only && openclaw gateway stop --force && pnpm install --frozen-lockfile && pnpm build && oc_link=$(readlink "$HOME/.openclaw/git-install/lib/node_modules/openclaw" || true) && rm -f "$HOME/.openclaw/git-install/lib/node_modules/openclaw" && openclaw gateway install --force || { [ -z "$oc_link" ] || [ -L "$HOME/.openclaw/git-install/lib/node_modules/openclaw" ] || ln -s "$oc_link" "$HOME/.openclaw/git-install/lib/node_modules/openclaw"; openclaw gateway start; false; }
+```
+
+For a state directory outside `$HOME`, the printed line requires
+`OPENCLAW_STATE_DIR`. On Windows the update prints the steps to run one at a time.
+The Gateway is down while the checkout builds. If a step fails, the line puts
+the link back, starts the previous service, and exits non-zero; fix the error and
+run it again. PostgreSQL-backed stores still need the stopped-writer Doctor
+procedure in [PostgreSQL updates and schema migrations](/gateway/postgresql#updates-and-schema-migrations).
+The unused release stays under `git-install/releases` (about 4.4 GiB); remove
+that directory, then run `git worktree prune` in the checkout. Until you rebuild,
+run schema-neutral updates from a terminal with the checkout's `openclaw`, not
+from the Control UI.
+
+## Inspect FreeBSD service discovery
+
+`scripts/freebsd-service-inspect.mjs` reports which `openclaw` rc.d definitions
+the native configuration selects. It needs a root-owned Node, script, and shared
+discovery helper, but not the Ports service package. From a root shell, install
+it from a trusted OpenClaw package:
+
+```sh
+install -d -o root -g wheel -m 0755 /usr/local/libexec/lib
+install -o root -g wheel -m 0644 /path/to/openclaw/scripts/freebsd-service-inspect.mjs /usr/local/libexec/openclaw-service-inspect.mjs
+install -o root -g wheel -m 0644 /path/to/openclaw/scripts/lib/freebsd-service-discovery.mjs /usr/local/libexec/lib/freebsd-service-discovery.mjs
+(cd / && /usr/bin/env -i HOME=/ PATH=/sbin:/bin:/usr/sbin:/usr/bin LC_ALL=C /usr/local/bin/node /usr/local/libexec/openclaw-service-inspect.mjs)
+```
+
+Clear the environment as shown to exclude Node preload options. The command
+takes no arguments and requests no service operation. Its JSON result reports
+`absent`, `present`, or `unknown`, with definitions in native search order.
+Symlinks, unsafe ownership, incomplete inspection, or unexpected output produce
+`unknown` and exit 1. The result is a diagnostic only; it does not authorize an
+update.
+
 ## Support diagnostics
 
 Collect the following without posting credentials, raw config, or unredacted process output:
@@ -675,7 +877,7 @@ Collect the following without posting credentials, raw config, or unredacted pro
 
 - [Updating](/install/updating)
 - [`openclaw update`](/cli/update)
-- [Update status and history](/cli/update/status-and-history)
+- [Update status and history](/cli/update#update-status)
 - [How updates run](/cli/update/how-updates-run)
 - [Triage](/cli/triage)
 - [Backup](/cli/backup)

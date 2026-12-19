@@ -8,7 +8,7 @@ title: "Codex commands and diagnostics"
 sidebarTitle: "Commands and diagnostics"
 ---
 
-The `/codex` slash-command surface and the diagnostics paths around it. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+The `/codex` slash-command surface and the diagnostics paths around it. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Commands and diagnostics
 
@@ -144,7 +144,7 @@ Fast (`priority`) instead and skips the Ultrafast catalog check. Fast, active Au
 and unspecified controls never automatically upgrade. A native `serviceTier:
 "ultrafast"` also starts from `priority` until the shared selection requests it.
 Standard and inactive Auto remain off.
-See [app-server transport](/plugins/codex-harness-reference/app-server-transport)
+See [app-server transport](/plugins/codex-harness/app-server-transport)
 for catalog checks and fallback behavior.
 
 `/codex fast status` and `/codex binding` report native preference state, not
@@ -197,4 +197,4 @@ user-home scope selects the native user home. Explicit home settings can overrid
 these defaults. See [environment isolation](/plugins/codex-harness/app-server#environment-isolation).
 
 For upload mechanics and runtime-level diagnostics boundaries, see
-[Codex harness runtime](/plugins/codex-harness-runtime#codex-feedback-upload).
+[Codex queue steering and feedback upload](/plugins/codex-harness/queue-and-feedback#codex-feedback-upload).

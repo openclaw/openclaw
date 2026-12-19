@@ -29,7 +29,7 @@ import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
-import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
+import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import {
@@ -286,15 +286,19 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             : "Warning: continuation options are unavailable; running synchronously."
           : undefined;
 
+      const placed = host === "sandbox" && defaults?.sandbox?.placement === true;
       const explicitSecurity = defaults?.security;
-      const configuredSecurity = explicitSecurity ?? (host === "sandbox" ? "deny" : "full");
+      // A placed command is reviewed like host=node on its device, so it takes
+      // host=node's default rather than the local sandbox's.
+      const configuredSecurity =
+        explicitSecurity ?? (host === "sandbox" && !placed ? "deny" : "full");
       const modePolicy = resolveExecModePolicy({
         mode: defaults?.mode,
         security: configuredSecurity,
         ask: defaults?.ask ?? "off",
       });
       const approvalPolicy =
-        host === "sandbox" || defaults?.bypassHostApprovalFloors === true
+        (host === "sandbox" && !placed) || defaults?.bypassHostApprovalFloors === true
           ? undefined
           : resolveExecApprovalsFromFile({
               file: await loadExecApprovalsReadOnlyAsync(),
@@ -331,6 +335,20 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         ask = "off";
       }
       const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
+      if (placed && approvalPolicy?.security === "deny") {
+        throw execDeniedError("exec denied: host=gateway security=deny");
+      }
+      // A device command is reviewed like host=node on that device, which also
+      // applies the device's own approval policy; an SSH worker has no node to
+      // resolve the command against the allowlist.
+      const gatewayReview =
+        placed && !bypassApprovals && (ask !== "off" || security === "allowlist");
+      const placementNodeId = defaults?.sandbox?.placementNodeId;
+      if (gatewayReview && !placementNodeId) {
+        throw execDeniedError(
+          "exec needs command review, which commands on an SSH worker can't request yet. Switch this session to Full access, or run it on the Gateway.",
+        );
+      }
 
       const sandbox = host === "sandbox" ? defaults?.sandbox : undefined;
       if (host === "sandbox" && !sandbox) {
@@ -507,14 +525,17 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           trustedSafeBinDirs,
         });
 
+        // Recorded Full access consent clears the Gateway's strict inline-eval
+        // floor on both device routes; the device's own policy still applies.
+        const nodeStrictInlineEval =
+          defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
+            ? false
+            : defaults?.strictInlineEval;
         if (host === "node") {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
-              strictInlineEval:
-                defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
-                  ? false
-                  : defaults?.strictInlineEval,
+              strictInlineEval: nodeStrictInlineEval,
               pty: params.pty,
               workdir,
               executionContext,
@@ -589,6 +610,62 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           execCommandOverride = gatewayApproval.allowWithoutEnforcedCommand
             ? undefined
             : gatewayApproval.execCommandOverride;
+        }
+
+        if (placed && placementNodeId && sandbox) {
+          const reviewed = await reviewPlacedNodeCommand({
+            ...hostApprovalParams(),
+            strictInlineEval: nodeStrictInlineEval,
+            workdir: containerWorkdir,
+            executionContext,
+            boundNode: placementNodeId,
+            foregroundWarnings: [],
+            processContinuationAvailable: false,
+            notifyOnExit: false,
+            placementDispatch: {
+              deferred: async () => {
+                const deferredRun = await runExecProcess({
+                  command: params.command,
+                  title,
+                  spillOwner: defaults?.spillOwner,
+                  workdir,
+                  env,
+                  shellPathBaseline,
+                  sessionId: defaults?.sessionId,
+                  pathPrepend: defaultPathPrepend,
+                  sandbox,
+                  workerMemoryBoundary: defaults?.workerMemoryBoundary,
+                  containerWorkdir,
+                  usePty: false,
+                  warnings: [],
+                  maxOutput: DEFAULT_MAX_OUTPUT,
+                  pendingMaxOutput: DEFAULT_PENDING_MAX_OUTPUT,
+                  cleanupMs,
+                  notifyOnExit: false,
+                  notifyOnExitEmptySuccess: false,
+                  scopeKey: defaults?.scopeKey,
+                  sessionKey: notifySessionKey,
+                  startedByRunId: defaults?.runId,
+                  agentId,
+                  timeoutSec,
+                  startupSignal: signal,
+                  approvalTransport,
+                });
+                markBackgrounded(deferredRun.session);
+                const outcome = await deferredRun.promise;
+                return {
+                  stdout: outcome.aggregated,
+                  exitCode: outcome.exitCode,
+                  timedOut: outcome.timedOut,
+                  error: outcome.status === "failed" ? outcome.reason : null,
+                };
+              },
+            },
+          });
+          if (reviewed) {
+            return finish(reviewed);
+          }
+          signal?.throwIfAborted();
         }
 
         if (foregroundFallbackWarning) {

@@ -226,7 +226,7 @@ suite.define(() => {
   });
 
   it.each(["chat.startup", "models.list"] as const)(
-    "settles a silent %s read and preserves the draft through recovery",
+    "settles a timed-out %s read and preserves the draft through recovery",
     async (method) => {
       await withPage(async (page) => {
         const submittedMessage = "Send this when the conversation recovers.";
@@ -243,7 +243,7 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           subscriptionInitialHistory: method !== "chat.startup",
           sessionKey: "agent:main:main",
-          heldMethods: [method],
+          deferredMethods: method === "chat.startup" ? [method, method] : [method],
           historyMessages: [{ role: "assistant", content: readyText }],
         });
         await page.goto(
@@ -264,14 +264,13 @@ suite.define(() => {
         }
         await composer.fill(draft);
         await pauseVirtualClock(page);
+        await page.clock.fastForward(30_001);
         if (method === "chat.startup") {
-          await page.clock.fastForward(30_001);
           await page.clock.runFor(501);
           await gateway.waitForRequest(method, { after: 1 });
-          await page.clock.fastForward(30_001);
-        } else {
-          await page.clock.fastForward(60_001);
         }
+        await gateway.resolveDeferred(method);
+        await page.clock.fastForward(30_001);
         await page.clock.runFor(100);
 
         expect(await gateway.getSocketCount()).toBe(1);
@@ -297,7 +296,9 @@ suite.define(() => {
 
         const attemptsBeforeRetry = method === "chat.startup" ? 2 : 1;
         expect(await gateway.getRequests(method)).toHaveLength(attemptsBeforeRetry);
-        await gateway.resolveDeferred(method);
+        if (method === "chat.startup") {
+          await gateway.resolveDeferred(method);
+        }
         await page.clock.runFor(1);
         if (method === "chat.startup") {
           expect(await page.getByText(readyText, { exact: true }).count()).toBe(0);

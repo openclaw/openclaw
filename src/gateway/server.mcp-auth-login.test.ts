@@ -233,7 +233,7 @@ describe("registered mcp.authLogin", () => {
       expect(result).toMatchObject({
         status: "error",
         error:
-          "OpenClaw could not verify the sign-in provider. Close this dialog, review the connection settings, and try again.",
+          "OpenClaw could not verify the sign-in provider. Review the connection settings before signing in again.",
       });
       expect(JSON.stringify(result)).not.toMatch(
         /wrong\.example|private-callback-value|fixture-code/,
@@ -268,20 +268,30 @@ describe("registered mcp.authLogin", () => {
       try {
         const sessionId = await startLogin();
         const result = await terminal(sessionId);
-        expect(result).toMatchObject({
-          status: "error",
-          error: expect.stringContaining(
-            failure === "network"
-              ? "could not reach the sign-in service"
-              : "rejected this connection's settings",
-          ),
-        });
+        const message =
+          failure === "network"
+            ? "OpenClaw could not reach the sign-in service. Check the Gateway's network connection, then try again."
+            : "The service declined OpenClaw's registration (HTTP 400, invalid_client_metadata). There is no sign-in link to open yet. Ask the provider which app registration settings OpenClaw needs.";
+        expect(result).toMatchObject({ status: "error", error: message });
+        const shared = await rpcReq(owner, "mcp.authLogin", { serverName: "docs" });
+        expect(shared).toMatchObject({ ok: false, error: { message } });
+        expect(shared.payload).toBeUndefined();
         expect(JSON.stringify(result)).not.toMatch(
           /private-registration-detail|private\.example|secret/,
         );
-        expect((await store()).tokens).toBeUndefined();
+        const rejected = await store();
+        expect(rejected.tokens).toBeUndefined();
+        expect(rejected.lastAuthorizationUrl).toBeUndefined();
+        expect(rejected.codeVerifier).toBeUndefined();
       } finally {
         effects.endpoint = undefined;
+      }
+      const resumed = await begin();
+      try {
+        expect((await callback(resumed.state)).status).toBe(200);
+        expect(await terminal(resumed.sessionId)).toMatchObject({ status: "done" });
+      } finally {
+        await rpcReq(owner, "wizard.cancel", { sessionId: resumed.sessionId });
       }
     },
   );
@@ -551,7 +561,7 @@ describe("registered mcp.authLogin", () => {
       const result = await terminal(started.sessionId);
       expect(result.status).toBe("error");
       expect(result.error).toBe(
-        "The sign-in service rejected this attempt. Existing credentials were not changed. Close this dialog, review the connection settings, and try again.",
+        "The sign-in service rejected this attempt. Your existing connection was kept. Review its settings before signing in again.",
       );
       expect(JSON.stringify(result)).not.toContain("private exchange detail");
       const after = await store();

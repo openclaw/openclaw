@@ -49,14 +49,14 @@ function collectMemoryCliValues(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
 
-function runMemoryCliCommand(run: () => Promise<void>): Promise<void> {
+function runMemoryCliCommand(run: (signal: AbortSignal) => Promise<void>): Promise<void> {
   return runWithLocalStateOwner({
     method: "memory.cli",
     params: {},
     target: "memory stores",
     databaseEngine: "configured",
     onForeignOwner: "refuse",
-    runLocal: run,
+    runLocal: ({ signal }) => run(signal),
   });
 }
 
@@ -67,9 +67,13 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
   const lazyAction =
     (name: "runMemoryStatus" | "runMemoryIndex" | "runMemoryReset") =>
     async (opts: MemoryCommandOptions) => {
-      await runMemoryCliCommand(async () => {
+      await runMemoryCliCommand(async (signal) => {
         const runtime = await import("./cli.runtime.js");
-        await runtime[name](opts, hostOptions);
+        if (name === "runMemoryIndex" || name === "runMemoryStatus") {
+          await runtime[name](opts, hostOptions, signal);
+          return;
+        }
+        await runtime[name](opts);
       });
     };
   const memory = program

@@ -7,6 +7,7 @@ import {
   type SessionsProcessesListResult,
   type SessionsProcessesStopResult,
 } from "../../../packages/gateway-protocol/src/schema/session-processes.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import {
   readBackgroundProcesses,
   stopBackgroundProcess,
@@ -24,6 +25,7 @@ import { requireSessionRowProjection } from "../session-row-projection-access.js
 import type { MaterializedRow } from "../session-row-projection-record.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { resolveSessionStoreKey } from "../session-store-key.js";
+import { resolveWorkerPlacementSessionRuntimeAsync } from "../worker-environments/placement-session-runtime.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
@@ -111,16 +113,43 @@ async function observeProcesses(
     if (placement?.move) {
       throw new Error("Session execution is moving; retry after the move completes.");
     }
-    if (placement?.pendingResult) {
+    // An active remote-exec turn keeps its workspace result pending while it runs; its
+    // background processes live in the Gateway registry, so list and stop stay available.
+    const gatewayOwnsProcesses = owner?.state === "active" && owner.executionMode === "remote-exec";
+    if (placement?.pendingResult && !gatewayOwnsProcesses) {
       throw new Error(
         "The worker's workspace result is pending. Retry after it is saved or recovered.",
       );
     }
-    const remote = owner && owner.state !== "local" && owner.state !== "reclaimed";
+    const canonicalKey = resolveSessionStoreKey({
+      cfg: context.getRuntimeConfig(),
+      sessionKey: selected.key,
+      storeAgentId: selected.agentId,
+    });
+    const scope = {
+      scopeKeys: [canonicalKey, selected.key, sessionId],
+      agentId: selected.agentId,
+    };
+    if (
+      owner &&
+      owner.state !== "local" &&
+      owner.state !== "reclaimed" &&
+      (owner.state !== "active" ||
+        owner.executionMode !== "remote-exec" ||
+        (readBackgroundProcesses(scope).processes.length === 0 &&
+          (await resolveWorkerPlacementSessionRuntimeAsync({
+            cfg: context.getRuntimeConfig(),
+            entry: selected.entry,
+            agentId: selected.agentId,
+            sessionKey: selected.key,
+            assertCurrent,
+          })) !== OPENCLAW_AGENT_RUNTIME_ID))
+    ) {
+      throw new Error(
+        "This session's remote process owner is unavailable. Reconnect its worker and retry.",
+      );
+    }
     if ("runId" in input) {
-      if (remote) {
-        throw new Error("This command is running on another device. Wait for it to finish.");
-      }
       const { backgroundBashChatCommand } = await import("../../auto-reply/reply/bash-command.js");
       assertCurrent();
       const requested = backgroundBashChatCommand({
@@ -132,48 +161,10 @@ async function observeProcesses(
       respond(true, { requested });
       return;
     }
-    let result: SessionsProcessesListResult | SessionsProcessesStopResult;
-    if (remote) {
-      if (
-        owner.state !== "active" ||
-        owner.executionMode !== "worker-turn" ||
-        !context.workerEnvironmentService?.observeProcesses
-      ) {
-        throw new Error(
-          "This session's remote process owner is unavailable. Reconnect its worker and retry.",
-        );
-      }
-      const observed = await context.workerEnvironmentService.observeProcesses(
-        {
-          environmentId: owner.environmentId,
-          ownerEpoch: owner.activeOwnerEpoch,
-          sessionId,
-          placementGeneration: owner.generation,
-          operation,
-        },
-        assertCurrent,
-        options.signal,
-      );
-      assertCurrent();
-      if ("requesters" in observed) {
-        throw new Error("Unexpected private worker process response");
-      }
-      result = observed;
-    } else {
-      const canonicalKey = resolveSessionStoreKey({
-        cfg: context.getRuntimeConfig(),
-        sessionKey: selected.key,
-        storeAgentId: selected.agentId,
-      });
-      const scope = {
-        scopeKeys: [canonicalKey, selected.key, sessionId],
-        agentId: selected.agentId,
-      };
-      result =
-        operation.action === "list"
-          ? { sessionId, ...readBackgroundProcesses(scope) }
-          : stopBackgroundProcess(scope, operation);
-    }
+    let result: SessionsProcessesListResult | SessionsProcessesStopResult =
+      operation.action === "list"
+        ? { sessionId, ...readBackgroundProcesses(scope) }
+        : stopBackgroundProcess(scope, operation);
     const stopParams = { key: selected.key, agentId: selected.agentId };
     const stopScope = authorizeOperatorScopesForMethod(
       "sessions.processes.stop",

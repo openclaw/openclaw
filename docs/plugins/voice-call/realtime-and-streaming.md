@@ -307,8 +307,12 @@ hangup delay in place.
 ### Tool policy
 
 An agent consult runs as a turn of the call's session on the call agent's own
-runtime, including Claude CLI, with its configured fallbacks. The caller is a
-guest. `responseModel` overrides the agent's model only when set, and
+runtime, including Claude CLI, with its configured fallbacks. The other party
+on an inbound or outbound call is a guest, even with `realtime.toolPolicy: "owner"`.
+The phone number still selects `toolsBySender` rules. A match in
+`commands.ownerAllowFrom` does not grant access to owner-only tools during a
+realtime consult.
+`responseModel` overrides the agent's model only when set, and
 `realtime.consultThinkingLevel` overrides its thinking level only when set.
 
 `realtime.toolPolicy` controls only the consult run. It never disables
@@ -480,15 +484,13 @@ options.
 
 ## Streaming transcription
 
-`streaming` connects Twilio Media Streams to a realtime transcription provider.
-The classic streaming path requires `provider: "twilio"`; configuration with
-Telnyx, Plivo, or mock is rejected. Telnyx live audio uses the separately
-authenticated `realtime.enabled` path instead.
+Streaming transcription requires Twilio Media Streams (`provider: "twilio"`).
+For Telnyx live audio, use the separately authenticated `realtime.enabled` path.
 
 Runtime behavior:
 
-- `streaming.provider` is optional. If unset, Voice Call selects the first configured realtime transcription provider in provider priority order. Providers named in `streaming.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
-- Bundled realtime transcription providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`), registered by their provider plugins.
+- Omit `streaming.provider` to use the first configured provider in priority order. Voice Call discovers all entries in `streaming.providers`, subject to plugin enablement and allow/deny rules.
+- Bundled realtime transcription providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Google (`google`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`), registered by their provider plugins.
 - Provider-owned raw config lives under `streaming.providers.<providerId>`.
 - After Twilio sends an accepted stream `start` message, Voice Call registers the stream immediately, queues inbound media through the transcription provider while the provider connects, and starts the initial greeting only after realtime transcription is ready.
 - Frames with non-string audio payloads, playback-mark names, or start identifiers and tokens are discarded before dispatch. Valid base64 and base64url audio continue normally on the same stream.
@@ -497,6 +499,25 @@ Runtime behavior:
 ### Streaming provider examples
 
 <Tabs>
+  <Tab title="Google">
+    Set `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Google runs last in automatic selection.
+    Streaming requires `gemini-transcribe-live-1` and detects utterance boundaries automatically.
+
+    ```json5
+    {
+      plugins: {
+        entries: {
+          "voice-call": {
+            config: {
+              streaming: { enabled: true, provider: "google", streamPath: "/voice/stream" },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+  </Tab>
   <Tab title="OpenAI">
     Defaults: API key `streaming.providers.openai.apiKey` or
     `OPENAI_API_KEY`; model `gpt-4o-transcribe`; `silenceDurationMs: 800`;

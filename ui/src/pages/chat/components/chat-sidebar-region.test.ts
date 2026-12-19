@@ -616,7 +616,16 @@ describe("chat sidebar region", () => {
 
     expect(divider.orientation).toBe("horizontal");
     resize(divider, 0.5);
-    expect(region.callbacks?.resizePanel).toHaveBeenCalledWith(region.layout.columns[0]!.id, 400);
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledWith(region.layout.columns[0]!.id, 400, {
+      persist: false,
+    });
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledTimes(1);
+    divider.dispatchEvent(new CustomEvent("resize-end", { bubbles: true }));
+    expect(region.callbacks?.resizePanel).toHaveBeenCalledTimes(2);
+    expect(region.callbacks?.resizePanel).toHaveBeenLastCalledWith(
+      region.layout.columns[0]!.id,
+      400,
+    );
     await update(region, { layout: setSidebarDock(region.layout, "left") });
     primary.getBoundingClientRect = () => ({ width: 800 }) as DOMRect;
     panel.getBoundingClientRect = () => ({ width: 400 }) as DOMRect;
@@ -626,6 +635,7 @@ describe("chat sidebar region", () => {
     expect(region.callbacks?.resizePanel).toHaveBeenLastCalledWith(
       region.layout.columns[0]!.id,
       300,
+      { persist: false },
     );
   });
 

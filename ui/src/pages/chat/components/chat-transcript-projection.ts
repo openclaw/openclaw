@@ -132,6 +132,7 @@ export function projectChatTranscript(
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
+    liveContextHandoff: props.contextHandoff,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;
