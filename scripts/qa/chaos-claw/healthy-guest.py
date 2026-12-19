@@ -124,7 +124,7 @@ exec "$@"
     for setting in settings:
         action.extend(("-p",setting))
     action += ["/usr/bin/env","-i",*(k+"="+v for k,v in values.items()),*args]
-    limited = name in ("smoke","load","chat") or name.startswith("suite-")
+    limited = name in ("smoke","load","chat","static-lint") or name.startswith("suite-")
     if check is None:
         result = supervise_chat(action,budget) if name=="chat" else subprocess.run(action, stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if limited else subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,timeout=budget+10)
@@ -733,7 +733,21 @@ os.close(parent)
             raise SystemExit("browser unavailable")
     browser_check("smoke",smoke,[node,"smoke.mjs","core"])
     verify_chrome()
-    success("dependencies",480,["/bin/bash","-ec",'mkdir -p "$HOME/bin"; corepack enable --install-directory "$HOME/bin"; export PATH="$HOME/bin:$PATH"; pnpm install --frozen-lockfile'],isolated=False)
+    lint_bun = home/"cc-lint-toolchain"/"bin"/"bun"
+    lint_pin = Path("scripts/lib/openclaw-bun.json")
+    lint_stage = Path("scripts/stage-openclaw-bun.sh")
+    for path in (lint_pin,lint_stage):
+        pins[str(path)] = sha(path)
+    lint_bun_sha = json.loads(lint_pin.read_bytes())["artifacts"]["linux-x64"]["executableSha256"]
+    need(re.fullmatch("[a-f0-9]{64}",lint_bun_sha),"invalid pinned lint tool digest")
+    verify()
+    success("dependencies",480,["/bin/bash","-euc",r"""
+      mkdir -p "$HOME/bin"
+      corepack enable --install-directory "$HOME/bin"
+      export PATH="$HOME/bin:$PATH"
+      OPENCLAW_BUN_CACHE_ROOT="$HOME/.cache/cc-lint-release" /bin/bash scripts/stage-openclaw-bun.sh "$HOME/cc-lint-toolchain" linux x64
+      pnpm install --frozen-lockfile
+    """],isolated=False)
     browser_check("load",repo,[node,"--import","./scripts/tsx.mjs",str(qa/"healthy-browser.mjs")])
     suites={"scripts/qa/chaos-claw/original-post-transport.test.ts":{"count":20,"sha256":"1d25e465f32751ad36beff79a3bca6c31bd866aa0caf7b9ce88bac7072b9096f","titles":[]},"scripts/qa/chaos-claw/storage-answer-commits.test.ts":{"count":16,"sha256":"1a585a903bc99ad99e2fe15e6604c8c3caef7fa1cbc9fe63ee58757c16e92441","titles":[]},"scripts/qa/chaos-claw/storage-control-evidence.test.ts":{"count":7,"sha256":"fd3de6b11c072488bf8ae8fa72961639745a7b1d0777892b8b123374df095c0f","titles":[]},"scripts/qa/chaos-claw/storage-driver.test.ts":{"count":26,"sha256":"70b4eb343080357b7d38259fa12c4e563384d98633ca3ac76caebe86319d45a4","titles":[]},"scripts/qa/chaos-claw/storage-fresh-reader.test.ts":{"count":6,"sha256":"531a884294254d054e35d436d9dc7ac5a5bf3a712fdcc98bc336e401caf53869","titles":[]},"scripts/qa/chaos-claw/storage-gateway-link.test.ts":{"count":11,"sha256":"5db8bf5ceec290ab0f7497765974ab1271736a2bd5a7ececaf6fdc9c3d6d8e37","titles":[]},"scripts/qa/chaos-claw/storage-input-binding.test.ts":{"count":47,"sha256":"643dd0c3b84e51115e091c413269ef2a7f4f70fa3a150b73243a2719fc3b824b","titles":[]},"scripts/qa/chaos-claw/storage-io-native.test.ts":{"count":24,"sha256":"ab9668c75f3cc7995cbfd4d349967ba80bb8e84a2a51f0f0091b6e8fc5154950","titles":[]},"scripts/qa/chaos-claw/storage-records.test.ts":{"count":18,"sha256":"6ce36586c5415a3d6504d5cad9282053458beb3af3fbf8e53acb67bc0961da38","titles":[]},"scripts/qa/chaos-claw/writer-witness-actor.test.ts":{"count":13,"sha256":"b91828d8d01cabd9310bb1a1c5f52e54e62bde4f9aab78629dbf0a86a060f028","titles":[]},"scripts/qa/chaos-claw/writer-witness-sink.test.ts":{"count":4,"sha256":"b28c0817568f9de805d9d878195f283a04806e9f47bb8fb3da426453a6c12575","titles":[]},"scripts/qa/chaos-claw/mounted-chat.test.ts":{"count":9,"sha256":"bda2019e2f7273298c7b02c24ac70fa9d892846a41c269ed31294c360b3e5e44","titles":[]},"scripts/qa/chaos-claw/storage-admission.test.ts":{"count":15,"sha256":"5960450236e0ce86bf295180bf35f94b16ddf25c312422c695ae7bcd6193d2c2","titles":[]},"scripts/qa/chaos-claw/storage-io.test.ts":{"count":29,"sha256":"6ca20257fc97fa92c2bb877037520542253903530ea36b7b83727ea9af4c22c0","titles":[]},"scripts/qa/chaos-claw/storage-outcome.test.ts":{"count":115,"sha256":"f9301a80dff8ca84ee80ec8e6f29e3187268ff2acd3b9aab11275d4d598f2ec4","titles":["recognizes transferred input custody, not a missing stage row","K01 admitted input missing","K02 wire final without answer","K03 second accepted ID","K04 displayed final then fresh absence then visible commit","K05 different read label, same transaction","K05 same store, wrong branch","K06 authoritative empty","K06 lost committed control","K07 final R without admitted input","K07 answer without R lifecycle success","K07 idle and no fresh read","K08 unrelated SQLITE_FULL","K08 wrong write despite same run","K09 control lacks visible final","K09 receiver reset","K10 late callback erases unsent R","K10 categorical no-effect copy","K10 unconditional retry advice","normalized status is not raw admission","wrong committed tool result","M in envelope differs from receiver","tool envelope has no M","wrong actual tool call","same digest but different captured envelope","missing append identity","neighbor event in same session/command","F stage receipt is not transcript ancestry","missing exact event lookup","wrong K:user despite correct run and body","data-only flags","mixed flags","same name but wrong emitter ABI","another filesystem","stop requested but not joined","safety stop","deadline releases are not successful releases","wrong activation receipt","ACK precedes the confirmed stop","overlapping decision/ACK with no causal link","failure response despite matching M","changed body despite matching M","old stop-after-failure ordering","capacity freed when stopping generator","capacity relief before the selected error","call_id component alone is not T","guest copied the same I/O label","deferred writeback lacks kernel linkage","I/O link belongs to another failure","overlap is not proof of order","changed mount","aborted frame alone","does not infer usable data capacity from a metadata error or a nonempty sample","can recover on R without resolving F","reads the actual event ID, receiver ID out:1 and active lineage true","reads the actual event ID, receiver ID wrong-M and active lineage true","reads the actual event ID, receiver ID out:1 and active lineage false","relates return undefined to actual guarded append and fresh row","relates return f to actual guarded append and fresh row","cannot repair a foreign preexisting run by overwriting it","refuses inconsistent pre-guard already-bound hash relation","refuses inconsistent pre-guard add-run-id hash relation","rejects equal payloads from different observed occurrences","does not ignore content in actual serialized append","does not ignore result data in actual serialized append","does not ignore sibling metadata in actual serialized append","does not ignore wrong stored run in actual serialized append","does not ignore missing stored run in actual serialized append","leaves item suffix unbound","leaves host bytes unbound","leaves missing worker unbound","leaves missing prediction unbound","retains an independently observed stored run discrepancy","retains an independently observed stored item discrepancy","retains an independently observed stored data discrepancy","retains an independently observed stored sibling discrepancy","cannot establish commit from input key","cannot establish commit from wrong decoded E","cannot establish commit from wrong seq","cannot establish commit from foreign fetch","cannot establish commit from stale read","cannot establish commit from missing digest","cannot establish commit from missing read","activation and ACK can be witnessed without any later writer fault","N01: duplicate reads of the same creation do not count twice","N02: a preview and later positive read alone do not date a commit","accepts an actual causal receipt when the clocks cannot order the write","matches storage only with two observed same-write grants for the sealed demand","metadata alone cannot confirm storage attribution: omitted demand","metadata alone cannot confirm storage attribution: missing original grant","metadata alone cannot confirm storage attribution: missing replay grant","metadata alone cannot confirm storage attribution: missing both grants","refuses a pair with duplicate","refuses a pair with repacked","refuses a pair with input drift","refuses a pair with no cleanup","refuses a pair with no creation","refuses a pair with same VM","refuses a pair with same job","refuses a pair with late seal","refuses a pair with bad signature","refuses a pair with changed materialization","refuses a pair with substituted revision","refuses a pair with both demands substituted","refuses a pair with invalid sealed demand","keeps recovery separate: one cause unknown","keeps recovery separate: both causes unknown","keeps recovery separate: other allocation evidence","accepts a JSZip member with exactly 64 MiB of decoded bytes","rejects a JSZip member that exceeds 64 MiB by one decoded byte","rejects legacy JSZip member error before end","rejects legacy JSZip member close before end","separates a contradicted return from a missing observation","two unobserved returns are not a replay match","retains an observed contradiction even when the two returns match"]},"scripts/qa/chaos-claw/healthy-storage-nomination.test.ts":{"count":11,"sha256":"58f87d52b7f0a00555260e6e5ef7cbcc7ca351d4bc208390f1cc092c4205c941","titles":["nominates from this live checkpoint without authority or a release","changes the nomination when valid support evidence changes with the same eligible choices","closes on a missing member or a substituted READY, observation, or report pin","rejects a different trial or expired healthy checkpoint","rejects missing or inconsistent storage witnesses even when the member bytes are repinned","produces one effect-free handoff for a distinct pending F on the same target","rejects a replayed C request and reuse of a spent release","rejects a substituted writer, generation, inode, FSID or process birth","rejects a different clock, a released acceptance, or a missing pre-ACK observation","refuses a missing or competing eligible singleton rather than choosing by array position","refuses a repinned report whose writer source or generation differs from its sealed rows"]},"scripts/qa/chaos-claw/lineage-simulation.test.ts":{"count":21,"sha256":"007c0df09534f444088dcc74ee9d6dbdcd423a642ecd966230d22f925db82428","titles":["walks the fired derivation once per shared event and excludes decoys and logical aliases","does not accept the anchor alone or incomplete, late, or substituted proof rows","keeps the singleton and joint minimal failures for all eight overlapping-route masks","finds all four cross-route minimal failures with no extras over sixteen disjoint-route masks","agrees with an exhaustive oracle for all 127 nonempty three-message conjunction families","executes a predicted cut, learns its surviving route, and revises the next omission menu","isolates a witnessed support change on a frozen forward decision and observes its actual winner","does not award choice influence for a valid new route that leaves the winner unchanged","certifies only the permitted omission domain and never drops a protected upstream event","retains uncovered masks at a decision or menu limit instead of declaring bounded safety","refuses nonpositive, unknown, cyclic, missing, and duplicate identities without a vacuous proof","recomputes the full run on fresh state and refuses changed inputs, evidence, or termination","rejects a forced legal non-winner even with matching choice and effect labels","protects a retry after EFF but counts it only when it arrives by EOT","shares a permanent outage from onset without erasing an earlier in-flight send or a peer send","refuses ambiguous timed identities, noncausal sends, and ill-defined failure windows","learns two successive surviving cuts and replays their actual derivations after a JSON round trip","rejects a suppressor whose deletion restores delivery under a larger failure set","rejects EFF equal to EOT before admitting a failure domain","allows individual omission at EFF minus one but protects the send at EFF from omission only","retains a sole late delivery as an incomplete baseline and refuses its replay"]},"extensions/qa-channel/src/bus-client.test.ts":{"count":20,"sha256":"021bd962b35fa10cf92ff39c38da37a0217c7a0121a8e3dd1c6c6710e575726e","titles":[]},"extensions/qa-lab/src/lab-server.test.ts":{"count":35,"sha256":"2d9cac84411d5b3549468475ccc3471742f0c769d26a0fb32a046451a236ac66","titles":[]},"extensions/qa-lab/src/storage-reply-hold.test.ts":{"count":6,"sha256":"b2eccf435967721f5a151f0078ecf322ed65eb04f2ea2cf2c0fb444bf9e48be4","titles":[]},"src/infra/sqlite-append-witness.test.ts":{"count":10,"sha256":"33ee08e809ecc3fe4ba290063cac8153f67a36ad678fa23d65a07cd153093fd0","titles":[]},"test/qa-channel-message-tool-delivery.test.ts":{"count":14,"sha256":"b587736dbe2345d8e7055392a7019557039b4fd92955c5963efb2fc65f8826de","titles":[]},"scripts/qa/chaos-claw/storage-exploration.test.ts":{"count":4,"sha256":"eb6624b2ffce1ab1a8a97a365bd81d850350016b1f8e270b1dec13c05db6cc6e","titles":["does not qualify reversed arms, a missing value, a wrong value or agreement","deletes a redundant read without demanding its old ranking or replacing its operand","covers every known support with an inclusion-minimal structural cut without closing unknowns","selects one safe affordable action and distinguishes new support from replay"]}}
     planner=qa/"lineage-planner.ts"
@@ -828,6 +842,74 @@ process.stdout.write(JSON.stringify({runnerExit:result.status,reportState,rows})
 process.exitCode=reportState==='verified'?0:1;
 """
 
+    lint_codes=("verified","tool-bytes","tool-revision","launch","parity","report-limit","diagnostics","wrapper-exit")
+    lint_rules=("other","eslint(curly)","eslint(no-shadow)","eslint(no-underscore-dangle)",
+                "unicorn(no-array-sort)","unicorn(prefer-structured-clone)","oxc(no-map-spread)",
+                "typescript(prefer-promise-reject-errors)")
+    lint_adapter=r"""
+import hashlib,json,os,pathlib,selectors,subprocess,sys
+bun,expected,summary_rules,node,wrapper,*args=sys.argv[1:]
+rules=json.loads(summary_rules)
+files=args[2:]
+def end(phase,code,locations=()):
+    print(json.dumps(dict(phase=phase,exit=code,locations=locations),separators=(",",":")),flush=True)
+    sys.exit(code if code>=0 else 128-code)
+tool=pathlib.Path(bun)
+if (not tool.is_absolute() or tool.resolve()!=tool or not tool.is_file() or not os.access(tool,os.X_OK)):
+    end("tool-bytes",1)
+with tool.open("rb") as f:
+    if hashlib.file_digest(f,"sha256").hexdigest()!=expected:
+        end("tool-bytes",1)
+env={**os.environ,"OPENCLAW_BUN_PATH":bun}
+pin=json.loads(pathlib.Path("scripts/lib/openclaw-bun.json").read_bytes())
+version=subprocess.run([bun,"--revision"],env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL,check=False)
+if version.returncode or version.stdout.strip()!=pin["revision"].encode():
+    end("tool-revision",1)
+try:
+    proc=subprocess.Popen([node,wrapper,*args,"--format=json"],env=env,stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+except OSError:
+    end("launch",1)
+limit=1048576
+buf=[bytearray(),bytearray()]
+with selectors.DefaultSelector() as sel:
+    for i,stream in enumerate((proc.stdout,proc.stderr)):
+        sel.register(stream,selectors.EVENT_READ,i)
+    while sel.get_map():
+        for key,_ in sel.select():
+            chunk=os.read(key.fd,65536)
+            if not chunk:
+                sel.unregister(key.fileobj)
+                key.fileobj.close()
+            else:
+                b=buf[key.data]
+                b.extend(chunk[:max(0,limit+1-len(b))])
+code=proc.wait()
+raw,errors=buf
+if code==0:
+    end("verified",0)
+if b"[lint] parity failed" in errors:
+    end("parity",code)
+if len(raw)>limit or len(errors)>limit:
+    end("report-limit",code)
+rows=[]
+try:
+    data=json.loads(raw)
+    names={s:i for i,k in enumerate(files) for s in (k,str(pathlib.Path(k).absolute()),pathlib.Path(k).absolute().as_uri())}
+    for item in data["diagnostics"]:
+        pos=item["labels"][0]["span"]
+        i=names.get(item.get("filename")); line=pos.get("line"); col=pos.get("column")
+        if i is not None and type(line) is int and 0<line<=1000000 and type(col) is int and 0<col<=1000000:
+            rule=item.get("code")
+            rows.append([i,line,col,rule if rule in rules else "other"])
+            if len(rows)==8:
+                break
+except (UnicodeError,ValueError,TypeError,KeyError,IndexError,AttributeError):
+    pass
+end("diagnostics" if rows else "wrapper-exit",code,rows)
+"""
+
     def checked_group(group, cutoff, args, selected=None, prior_static=None):
         name=("suite-" if selected else "static-")+group
         expected=sum(suites[p]["count"] for p in selected) if selected else 0
@@ -858,6 +940,24 @@ if sys.argv[3]!="static-format":
     (work/"src/node_modules/.pnpm").mkdir(parents=True)
 """,repo,scratch,name,timeout=min(15,cutoff-time.monotonic()),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             result=stage(name,1200,args,check=stage_state)
+            if group=="lint":
+                status["lint"]={"phase":"no-summary","exit":None,"locations":[]}
+                if 0<len(result.stdout or b"")<=2048:
+                    try:
+                        summary=json.loads(result.stdout)
+                        locs=summary["locations"]
+                        if (set(summary)=={"phase","exit","locations"} and summary["phase"] in lint_codes and
+                            type(summary["exit"]) is int and -127<=summary["exit"]<=255 and
+                            type(locs) is list and len(locs)<=8 and all(
+                                type(row) is list and len(row)==4 and type(row[0]) is int and 0<=row[0]<len(files)
+                                and all(type(n) is int and 0<n<=1000000 for n in row[1:3])
+                                and row[3] in lint_rules for row in locs)):
+                            status["lint"]={"phase":summary["phase"],"exit":summary["exit"],
+                                            "locations":[[files[i],line,col,rule] for i,line,col,rule in locs]}
+                    except (ValueError,TypeError,KeyError):
+                        pass
+                need(result.returncode==0 and status["lint"]=={"phase":"verified","exit":0,"locations":[]},
+                     "lint gate incomplete")
             rows=[]
             if selected:
                 need(0<len(result.stdout)<=16384,"missing group summary: "+name)
@@ -924,7 +1024,8 @@ if sys.argv[3]!="static-format":
     types=[node,"scripts/run-tsgo.mjs","--ignoreConfig","--noEmit","--strict","--skipLibCheck",
            "--target","es2023","--module","nodenext"]
     checks=[("types",[*types,"--types","node",*files]),
-            ("lint",[node,"scripts/run-oxlint.mjs","--tsconfig","config/tsconfig/oxlint.scripts.json",*files]),
+            ("lint",["/usr/bin/python3","-I","-S","-c",lint_adapter,str(lint_bun),lint_bun_sha,
+                     json.dumps(lint_rules),node,"scripts/run-oxlint.mjs","--tsconfig","config/tsconfig/oxlint.scripts.json",*files]),
             ("format",["node_modules/.bin/oxfmt","--check",*files]),
             ("nomination-types",[*types,"--allowImportingTsExtensions","--types","node",
                                  str(qa/"healthy-storage-nomination.ts")])]

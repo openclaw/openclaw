@@ -603,13 +603,13 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$GITHUB_SHA" == "$REQUESTED" ]]
-          [[ "$PARENT" == c4a1dff8ec4953ab3377b040b370ebcd289a5cf7 ]]
+          [[ "$PARENT" == d7c1c0e86a2f5a289ac3edbf29b5240fe95fef69 ]]
           mkdir -m 0700 "$RUNNER_TEMP/cc-healthy"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$RUNNER_TEMP/cc-healthy/job"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 22
+          fetch-depth: 23
           persist-credentials: false
       - name: Verify exact input scope
         env:
@@ -618,7 +618,8 @@ jobs:
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-healthy"
-          [[ "$(git show -s --format=%P "$PARENT")" == 0d2e0799cdf04a7f37e8c7c50008e801a1926b93 ]]
+          [[ "$(git show -s --format=%P "$PARENT")" == c4a1dff8ec4953ab3377b040b370ebcd289a5cf7 ]]
+          [[ "$(git show -s --format=%P c4a1dff8ec4953ab3377b040b370ebcd289a5cf7)" == 0d2e0799cdf04a7f37e8c7c50008e801a1926b93 ]]
           [[ "$(git show -s --format=%P 0d2e0799cdf04a7f37e8c7c50008e801a1926b93)" == 76a5c18c4aca3c5042a55980828a776db4b3678c ]]
           [[ "$(git show -s --format=%P 76a5c18c4aca3c5042a55980828a776db4b3678c)" == d1dba8ebb6cc2c42454e90a95d1c6b0a6175e7a2 ]]
           [[ "$(git show -s --format=%P d1dba8ebb6cc2c42454e90a95d1c6b0a6175e7a2)" == e7a8addee70e422e3563fba603eab440073e603b ]]
