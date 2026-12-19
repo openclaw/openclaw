@@ -20,7 +20,7 @@ const ASSISTANT_OVERFLOW_PATTERNS = [
   /maximum context length is \d+ tokens/i,
   /exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?/i,
   /input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)/i,
-  /exceeds the limit of \d+/i,
+  /exceeds the limit of (?![\d,]+\s*bytes?\b)\d+/i,
   /(?:exceeds the available context size|context size has been exceeded)/i,
   /decoder prompt \(length [\d,]+\)(?: plus the number of requested output tokens \(at least 1\))? is longer than the maximum model length of [\d,]+/i,
   /engine prompt length [\d,]+ exceeds the max_model_len [\d,]+/i,
@@ -93,7 +93,7 @@ const CONTEXT_OVERFLOW_PATTERN_SCOPES = {
   ],
   "context-window-too-small": [/context window.*(too small|minimum is)/i],
   "request-body-too-large": [
-    new RegExp(String.raw`^(?![\s\S]*${CONTEXT_LIMIT_413_EVIDENCE})\s*413\b[\s\S]*too large`, "i"),
+    new RegExp(String.raw`^\s*413\b(?![\s\S]*${CONTEXT_LIMIT_413_EVIDENCE})[\s\S]*too large`, "i"),
   ],
   "tpm-rate-limit-hint": [/\btpm\b|tokens per minute/i],
   "rate-limit-hint": [

@@ -130,6 +130,7 @@ function classifyFailoverClassificationFromMessage(
   provider?: string,
   errorType?: string,
   status?: number,
+  requestBodyTooLarge = false,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
@@ -167,6 +168,7 @@ function classifyFailoverClassificationFromMessage(
   }
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
+    requestBodyTooLarge,
   );
   if (apiErrorReason) {
     return toReasonClassification(apiErrorReason);
@@ -183,6 +185,7 @@ function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
   status: number | undefined,
+  requestBodyTooLarge: boolean,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
     const classification = classifyFailoverClassificationFromMessage(
@@ -190,6 +193,7 @@ function classifyFailoverDetailCandidates(
       provider,
       undefined,
       status,
+      requestBodyTooLarge,
     );
     if (classification) {
       return classification;
@@ -255,24 +259,32 @@ export function classifyFailoverSignalCore(
   }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
+  const requestBodyTooLarge =
+    signal.message !== undefined &&
+    matchesContextOverflowMessage(signal.message, "request-body-too-large");
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(
         signal.message,
         signal.provider,
         signal.errorType,
         inferredStatus,
+        requestBodyTooLarge,
       )
     : null;
   const detailClassification = classifyFailoverDetailCandidates(
     signal.details,
     signal.provider,
     inferredStatus,
+    requestBodyTooLarge,
   );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
     detailClassification,
   );
-  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(signal.errorType);
+  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
+    signal.errorType,
+    requestBodyTooLarge,
+  );
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
   const responseErrorCode =
     signal.provider &&
@@ -375,14 +387,6 @@ export function classifyFailoverSignalCore(
   const classification =
     statusClassification ??
     (codeReason ? toReasonClassification(codeReason) : effectiveMessageClassification);
-  if (
-    classification?.kind === "reason" &&
-    classification.reason === "format" &&
-    signal.message !== undefined &&
-    matchesContextOverflowMessage(signal.message, "request-body-too-large")
-  ) {
-    return null;
-  }
   if (
     !providerPluginReason &&
     inferredStatus !== undefined &&

@@ -144,6 +144,32 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     ).toBeNull();
   });
 
+  it.each([
+    { message: "413 Unsupported image input: image too large" },
+    { message: "413 Request entity too large", code: "unknown_parameter" },
+    { message: "413 Request entity too large", details: ["Unsupported image input"] },
+  ])("preserves a specific format rejection on a size-related 413: %o", (signal) => {
+    expect(
+      classifyFailoverSignal(
+        { ...signal, status: 413, errorType: "invalid_request_error" },
+        { providerPlugin: null },
+      ),
+    ).toMatchObject({ kind: "reason", reason: "format" });
+  });
+
+  it("ignores a generic invalid request type found only in the body of a size-related 413", () => {
+    expect(
+      classifyFailoverSignal(
+        {
+          status: 413,
+          message: "413 Request entity too large",
+          details: [STRUCTURED_413.slice(4)],
+        },
+        { providerPlugin: null },
+      ),
+    ).toBeNull();
+  });
+
   it("does not read a 413 out of an unrelated number", () => {
     expect(
       matchesContextOverflowMessage("400: image width 4130 is too large", "request-body-too-large"),

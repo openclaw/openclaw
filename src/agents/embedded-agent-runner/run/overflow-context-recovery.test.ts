@@ -363,6 +363,7 @@ describe("request body too large (#194854)", () => {
   it.each([
     ["plain text", "413 request entity too large"],
     ["nginx HTML", NGINX_413],
+    ["byte limit", "413 Request too large: request body exceeds the limit of 1048576 bytes"],
   ])(
     "drops the images for a %s 413 and continues once without flushing or compacting",
     async (_label, errorMessage) => {
@@ -525,6 +526,21 @@ describe("request body too large (#194854)", () => {
       });
     },
   );
+
+  it("keeps the tool images when a 413 explicitly rejects image input", async () => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-413-format", async (input) => {
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError: new Error("413 Unsupported image input: image too large"),
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(outcome).toEqual({ action: "none" });
+      expect(sentToolResults(manager)).toEqual(savedToolResults(manager));
+    });
+  });
 
   it.each([
     ["prompt error", new Error("413 Request too large: daily rate limit reached"), null],
