@@ -41,6 +41,7 @@ import {
 } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { bindCurrentPluginInstanceCallbacks } from "../../plugins/plugin-instance-scope.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
@@ -156,8 +157,8 @@ function resolveAssembledReplyPipeline(
   }
   if (!params.replyPipeline) {
     return {
-      dispatcherOptions: params.dispatcherOptions,
-      replyOptions,
+      dispatcherOptions: bindCurrentPluginInstanceCallbacks(params.dispatcherOptions),
+      replyOptions: bindCurrentPluginInstanceCallbacks(replyOptions),
     };
   }
   const { onModelSelected, ...replyPipeline } = createChannelReplyPipeline({
@@ -168,14 +169,14 @@ function resolveAssembledReplyPipeline(
     ...params.replyPipeline,
   });
   return {
-    dispatcherOptions: {
+    dispatcherOptions: bindCurrentPluginInstanceCallbacks({
       ...replyPipeline,
       ...params.dispatcherOptions,
-    },
-    replyOptions: {
+    }),
+    replyOptions: bindCurrentPluginInstanceCallbacks({
       onModelSelected,
       ...replyOptions,
-    },
+    }),
   };
 }
 
