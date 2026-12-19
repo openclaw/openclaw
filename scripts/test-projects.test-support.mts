@@ -4422,6 +4422,8 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
   const forwardedArgs: string[] = [];
   const nonTargetArgs: string[] = [];
   const targetArgs: string[] = [];
+  const listGroups: { args: string[]; operand: boolean; target: boolean }[] = [];
+  let nativeTail: string[] = [];
   let watchMode = false;
   let passthrough = false;
   let commandIndex = getVitestSubcommandIndex(args);
@@ -4435,8 +4437,9 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     }
     if (arg === "--") {
       if (nativeCommand === "list" || nativeCommand === "run" || wrapperSeparatorSeen) {
-        forwardedArgs.push(...args.slice(index));
-        nonTargetArgs.push(...args.slice(index));
+        nativeTail = args.slice(index);
+        forwardedArgs.push(...nativeTail);
+        nonTargetArgs.push(...nativeTail);
         break;
       }
       wrapperSeparatorSeen = true;
@@ -4459,28 +4462,50 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     if (
       arg === "--changed" &&
       !passthrough &&
-      ((!wrapperSeparatorSeen && !nativeCommand && next === "--") ||
+      ((!wrapperSeparatorSeen &&
+        nativeCommand !== "run" &&
+        nativeCommand !== "list" &&
+        next === "--") ||
         (next === "--watch" && args[index + 2] !== "true" && args[index + 2] !== "false"))
     ) {
       forwardedArgs.push("--changed=HEAD");
       nonTargetArgs.push("--changed=HEAD");
+      listGroups.push({ args: ["--changed=HEAD"], operand: false, target: false });
       continue;
     }
     forwardedArgs.push(arg);
     if (vitestOptionConsumesNextArg(arg, next)) {
       forwardedArgs.push(next!);
       nonTargetArgs.push(arg, next!);
+      listGroups.push({ args: [arg, next!], operand: false, target: false });
       index++;
-    } else if (!passthrough && isPathLikeTargetArg(arg, cwd)) {
-      targetArgs.push(arg);
     } else {
-      nonTargetArgs.push(arg);
+      const target = !passthrough && isPathLikeTargetArg(arg, cwd);
+      if (target) {
+        targetArgs.push(arg);
+      } else {
+        nonTargetArgs.push(arg);
+      }
+      listGroups.push({ args: [arg], operand: !arg.startsWith("-"), target });
     }
   }
 
+  const listOperands = listGroups.filter((group) => group.operand);
+  const listOptions = listGroups.filter((group) => !group.operand).flatMap((group) => group.args);
   return {
-    forwardedArgs: nativeCommand === "list" ? ["list", ...forwardedArgs] : forwardedArgs,
-    nonTargetArgs: nativeCommand === "list" ? ["list", ...nonTargetArgs] : nonTargetArgs,
+    forwardedArgs:
+      nativeCommand === "list"
+        ? ["list", ...listOperands.flatMap((group) => group.args), ...listOptions, ...nativeTail]
+        : forwardedArgs,
+    nonTargetArgs:
+      nativeCommand === "list"
+        ? [
+            "list",
+            ...listOperands.filter((group) => !group.target).flatMap((group) => group.args),
+            ...listOptions,
+            ...nativeTail,
+          ]
+        : nonTargetArgs,
     targetArgs,
     watchMode,
     ...(nativeCommand ? { nativeCommand } : {}),

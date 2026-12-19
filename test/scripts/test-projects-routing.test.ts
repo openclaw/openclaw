@@ -380,6 +380,16 @@ describe("test-projects args", () => {
     expect(args.indexOf("list")).toBeLessThan(args.indexOf("--silent"));
   });
 
+  it("binds changed before consuming a separator after a command-shaped filter", () => {
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    changedArgs(
+      ["bench", "--changed", "--", "update-command-lease"],
+      process.cwd(),
+      listChangedPaths,
+    );
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
   it("binds changed before removing watch in a native list", () => {
     const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
     changedArgs(

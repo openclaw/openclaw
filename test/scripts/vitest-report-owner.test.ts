@@ -302,6 +302,36 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
+  reportTest(
+    "keeps a bare JSON flag before the wrapper separator on stdout",
+    async ({ expect, reports }) => {
+      const file = "src/commands/models.set.e2e.test.ts";
+      const result = await reports.run("file-list", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--json"],
+        nativeArgs: ["list", file, "--filesOnly"],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(reports.root, file))).toEqual(result.originalSource);
+      expect(JSON.parse(result.stdout)).toBeDefined();
+    },
+  );
+
+  reportTest(
+    "keeps native usage status for unknown listing options",
+    async ({ expect, reports }) => {
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json=reports/invalid.json", "--unknown-option"],
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Unknown option");
+      expect(fs.existsSync(path.join(reports.root, "reports/invalid.json"))).toBe(false);
+    },
+  );
+
   reportTest("preserves the direct runner native list separator", async ({ expect, reports }) => {
     const file = "src/commands/models.set.e2e.test.ts";
     const result = await reports.run("file-list", {

@@ -80,9 +80,7 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
     const { parseCLI } = await import("vitest/node");
     const parsedListings = invocations.map(({ args }) => {
       try {
-        return nativeHelpRequested(args, parseCLI)
-          ? null
-          : parseCLI(["vitest", ...args], { allowUnknownOptions: true });
+        return nativeHelpRequested(args, parseCLI) ? null : parseCLI(["vitest", ...args]);
       } catch {
         return null;
       }

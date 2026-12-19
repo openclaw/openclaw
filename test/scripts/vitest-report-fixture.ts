@@ -133,6 +133,7 @@ export default config;`,
     options: {
       nativeArgs?: string[];
       implicitRun?: boolean;
+      wrapperArgs?: string[];
       entry?: "projects" | "batch-cli";
       report?: boolean;
       configOutput?: boolean;
@@ -456,6 +457,7 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
         path.join(repoRoot, "node_modules/tsx/dist/loader.mjs"),
         path.join(repoRoot, "scripts/test-projects.mts"),
         ...targets,
+        ...(options.wrapperArgs ?? []),
         "--",
         ...args,
       ];
