@@ -3263,27 +3263,43 @@ gateway_service_refresh_mode() {
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    { bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true; } | "$status_runtime" -e '
+    local report
+    if ! report="$(bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json)"; then
+        if [[ "$plan" == upgrade || -n "${3:-}" ]]; then
+            echo unknown
+            return 0
+        fi
+    fi
+    "$status_runtime" -e '
 try {
   const { service, gateway, cli, rpc, port: usage } = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const { state, pid, systemd } = service?.runtime ?? {};
   const port = gateway?.port;
   const validPort = Number.isInteger(port) && port > 0 && port <= 65535;
-  const managed = process.platform === "linux" && service?.loaded === true && state === "active" &&
-    systemd?.scope === "user" && systemd.unit && !service.command?.foreignServiceAccount &&
-    Number.isSafeInteger(pid) && pid > 0 && validPort;
-  if (managed && process.argv[1] === "upgrade") {
+  const managed = process.platform === "linux" && service?.loaded === true && service.targetRole === "target" &&
+    systemd?.scope === "user" && typeof systemd.unit === "string" && systemd.unit.length > 0 &&
+    !service.command?.foreignServiceAccount && !service.runtime.inspectionFailure && validPort;
+  const running = state === "active" && service.runtime.status === "running" && Number.isSafeInteger(pid) && pid > 0;
+  const servingVersion = running && rpc?.ok === true && usage?.port === port && usage.status === "busy" &&
+    Array.isArray(usage.listeners) && usage.listeners.length > 0 &&
+    usage.listeners.every(listener => listener?.pid === pid || listener?.ppid === pid) &&
+    typeof rpc.server?.version === "string" && rpc.server.version.trim();
+  if (managed && running && process.argv[1] === "upgrade") {
     console.log("stage-running");
     console.log(gateway.portSource === "service args" ? port : "");
-    console.log(JSON.stringify({ unit: systemd.unit, pid, port }));
-  } else if (managed && process.argv[1] === "final" && process.argv[2]) {
-    // Doctor can succeed without restoring anything. Require a replacement serving this CLI version.
+    console.log(JSON.stringify({ unit: systemd.unit, pid, port, servingVersion }));
+  } else if (process.argv[1] === "final" && process.argv[2]) {
     const before = JSON.parse(process.argv[2]);
-    const restored = before.unit === systemd.unit && before.port === port && before.pid !== pid &&
-      rpc?.ok === true && cli?.version && rpc.server?.version === cli.version &&
-      usage?.port === port && Array.isArray(usage.listeners) && usage.listeners.length > 0 &&
-      usage.listeners.every(listener => listener?.pid === pid || listener?.ppid === pid);
-    console.log(restored ? "restored" : "restart");
+    const stopped = service?.runtime?.status === "stopped" && ["inactive", "failed"].includes(state) && pid == null &&
+      usage?.port === port && usage.status === "free" && Array.isArray(usage.listeners) && usage.listeners.length === 0;
+    if (!managed || before.unit !== systemd.unit || before.port !== port || (!running && !stopped)) {
+      console.log("unknown");
+    } else {
+      // Status has no installed CLI build ID. A PID change alone cannot prove a same-version replacement.
+      const restored = before.pid !== pid && before.servingVersion && servingVersion &&
+        before.servingVersion !== servingVersion && servingVersion === cli?.version;
+      console.log(restored ? "restored" : "restart");
+    }
   } else {
     if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
     else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart");
@@ -3293,7 +3309,7 @@ try {
 } catch {
   console.log("unknown");
 }
-' "$plan" "${3:-}"
+' "$plan" "${3:-}" <<< "$report"
 }
 
 refresh_gateway_service_if_loaded() {
@@ -4044,7 +4060,13 @@ main() {
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
         fi
-        if [[ -n "$claw" && "$(gateway_service_refresh_mode "$claw" final "$upgrade_service")" == restart ]]; then
+        local final_mode=unknown
+        if [[ -n "$claw" ]]; then
+            final_mode="$(gateway_service_refresh_mode "$claw" final "$upgrade_service")"
+        fi
+        if [[ -n "$upgrade_service" && "$final_mode" == unknown ]]; then
+            ui_warn "Could not confirm Gateway restoration; verify the service owner and run openclaw gateway status --deep"
+        elif [[ "$final_mode" == restart ]]; then
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_info "Gateway daemon detected; restarting"

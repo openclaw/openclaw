@@ -1526,11 +1526,77 @@ EOF
   it.runIf(process.platform === "linux").each([
     { outcome: "restored", fallback: false },
     { outcome: "unchanged", fallback: true },
+    { outcome: "same-version", fallback: true },
+    { outcome: "same-build", fallback: true },
+    { outcome: "unknown-version", fallback: true },
+    { outcome: "inactive", fallback: true },
+    { outcome: "inactive-rejected", fallback: true },
+    { outcome: "unit-failed", fallback: true },
+    { outcome: "initially-stopped", fallback: false },
+    { outcome: "changed-unit", fallback: false },
+    { outcome: "inactive-system", fallback: false },
+    { outcome: "inactive-busy", fallback: false },
+    { outcome: "foreign-account", fallback: false },
+    { outcome: "diagnostic-only", fallback: false },
+    { outcome: "unknown-load", fallback: false },
+    { outcome: "probe-failed", fallback: false },
     { outcome: "unhealthy", fallback: true },
     { outcome: "old-version", fallback: true },
     { outcome: "foreign-listener", fallback: true },
     { outcome: "failed", fallback: false },
   ])("finalizes an active Linux upgrade after Doctor: $outcome", ({ outcome, fallback }) => {
+    const status = (initial: boolean) => {
+      const stopped =
+        outcome === "initially-stopped" || (!initial && outcome.startsWith("inactive"));
+      const failed = !initial && outcome === "unit-failed";
+      const pid = stopped || failed ? undefined : initial || outcome === "unchanged" ? 41 : 52;
+      const old = initial && !["same-version", "same-build", "unchanged"].includes(outcome);
+      const version = old || outcome === "old-version" ? "2026.11.33" : "2026.11.34";
+      return JSON.stringify({
+        cli: { version: "2026.11.34" },
+        service: {
+          loaded: !initial && outcome === "unknown-load" ? null : true,
+          targetRole: !initial && outcome === "diagnostic-only" ? "diagnostic-only" : "target",
+          command:
+            !initial && outcome === "foreign-account" ? { foreignServiceAccount: "other" } : {},
+          runtime: {
+            state: stopped ? "inactive" : failed ? "failed" : "active",
+            status: pid ? "running" : "stopped",
+            pid,
+            systemd: {
+              scope: !initial && outcome === "inactive-system" ? "system" : "user",
+              unit:
+                !initial && outcome === "changed-unit"
+                  ? "other.service"
+                  : "openclaw-gateway.service",
+            },
+          },
+        },
+        gateway: { portSource: "service args", port: 28789 },
+        port: {
+          port: 28789,
+          status: pid || outcome === "inactive-busy" ? "busy" : "free",
+          listeners:
+            !initial && outcome === "inactive-busy"
+              ? [{ pid: 99 }]
+              : pid
+                ? [{ pid: !initial && outcome === "foreign-listener" ? 99 : pid }]
+                : [],
+        },
+        rpc:
+          !pid ||
+          (initial && outcome === "unknown-version") ||
+          (!initial && outcome === "unhealthy")
+            ? { ok: false }
+            : {
+                ok: true,
+                server: {
+                  version,
+                  buildId: initial || outcome === "same-build" ? "original" : "replacement",
+                },
+              },
+      });
+    };
     const commandLog = join(tempDirs.make("openclaw-install-order-"), "commands.log");
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
@@ -1544,26 +1610,27 @@ EOF
       install_openclaw() { :; }
       resolve_installed_openclaw_bin() { echo fixture_claw; }
       VERIFY_INSTALL=1
-      echo 41 > "$HOME/pid"
-      start_service() { echo 52 > "$HOME/pid"; echo start >> "$HOME/starts"; }
+      start_service() { echo start >> "$HOME/starts"; }
       bounded_probe_output() {
-        local pid version=2026.11.34 ok=true listener
-        pid=$(cat "$HOME/pid"); listener=$pid
-        if [[ $pid == 41 && ${outcome} != unchanged || ${outcome} == old-version ]]; then version=2026.11.33; fi
-        if [[ $pid == 52 && ${outcome} == unhealthy ]]; then ok=false; fi
-        if [[ $pid == 52 && ${outcome} == foreign-listener ]]; then listener=99; fi
-        echo '{"cli":{"version":"2026.11.34"},"service":{"loaded":true,"runtime":{"state":"active","status":"running","pid":'$pid',"systemd":{"scope":"user","unit":"openclaw-gateway.service"}}},"gateway":{"portSource":"service args","port":28789},"port":{"port":28789,"listeners":[{"pid":'$listener'}]},"rpc":{"ok":'$ok',"server":{"version":"'$version'"}}}'
+        if [[ "$1" != "openclaw daemon status --json" ]]; then return 1; fi
+        if [[ ! -e "$HOME/doctored" ]]; then
+          echo '${status(true)}'
+        else
+          echo '${status(false)}'
+          if [[ ${outcome} == probe-failed ]]; then return 1; fi
+        fi
       }
       fixture_claw() {
         echo "$*" >> "${commandLog}"
         case "$*" in
           'gateway install --force --port 28789') start_service ;;
           'daemon restart')
-            if [[ ${outcome} == foreign-listener ]]; then return 1; fi
+            if [[ ${outcome} == foreign-listener || ${outcome} == inactive-rejected ]]; then return 1; fi
             start_service ;;
           'doctor --fix --non-interactive')
+            : > "$HOME/doctored"
             if [[ ${outcome} == failed ]]; then return 9; fi
-            if [[ ${outcome} != unchanged ]]; then start_service; fi ;;
+            if [[ ${outcome} == restored ]]; then start_service; fi ;;
           'plugins update --all'|'dashboard --help') return 1 ;;
         esac
       }
@@ -1579,6 +1646,18 @@ EOF
     if (outcome === "restored" || outcome === "unchanged") {
       expect(result.stdout.trim().split("\n").at(-1)).toBe("starts=1");
     }
+    const unverified = [
+      "inactive-system",
+      "inactive-busy",
+      "changed-unit",
+      "foreign-account",
+      "diagnostic-only",
+      "unknown-load",
+      "probe-failed",
+    ];
+    expect(result.stdout.includes("Could not confirm Gateway restoration")).toBe(
+      unverified.includes(outcome),
+    );
     const failed = outcome === "failed";
     expect(result.status, result.stderr + result.stdout).toBe(failed ? 9 : 0);
     expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
@@ -1591,12 +1670,17 @@ EOF
             "plugins update --all",
             ...(fallback ? ["daemon restart"] : []),
             "--version",
-            "gateway status --deep",
+            ...(outcome.startsWith("inactive") ||
+            ["initially-stopped", "unknown-load"].includes(outcome)
+              ? []
+              : ["gateway status --deep"]),
           ]),
     ]);
     expect(result.stdout.includes("installed successfully")).toBe(!failed);
     expect(result.stdout.includes("Upgrade complete")).toBe(!failed);
-    expect(result.stdout.includes("Gateway restart failed")).toBe(outcome === "foreign-listener");
+    expect(result.stdout.includes("Gateway restart failed")).toBe(
+      outcome === "foreign-listener" || outcome === "inactive-rejected",
+    );
   });
 
   it.each([
