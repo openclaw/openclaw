@@ -441,6 +441,14 @@ describe("modelsStatusCommand auth overview", () => {
     [{ probeConcurrency: "2.5" }, "--probe-concurrency must be a positive integer."],
     [{ probeTimeout: "abc" }, "--probe-timeout must be a positive number."],
     [{ json: false, plain: true }, "--probe cannot be used with --plain output."],
+    [
+      { probeProvider: " " },
+      "--probe-provider needs a provider name. Omit it to check every provider.",
+    ],
+    [
+      { probeProfile: ["", " , "] },
+      "--probe-profile needs at least one profile id. Omit it to check every profile.",
+    ],
   ])("rejects invalid options %j", async (opts, message) => {
     const localRuntime = createTestRuntime();
     await expect(
