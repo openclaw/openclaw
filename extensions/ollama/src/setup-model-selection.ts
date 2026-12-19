@@ -55,7 +55,7 @@ export function mergeUniqueModelNames(...groups: string[][]): string[] {
   return [...mergedByKey.values()];
 }
 
-export function orderPreferredOllamaModelIds(modelIds: Iterable<string>): string[] {
+function orderPreferredOllamaModelIds(modelIds: Iterable<string>): string[] {
   const remaining = [...modelIds];
   const ordered: string[] = [];
   while (remaining.length > 0) {

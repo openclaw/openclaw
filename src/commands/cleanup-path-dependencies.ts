@@ -172,7 +172,7 @@ async function captureExistingEntry(entry: string, before: BigIntStats): Promise
   };
 }
 
-export async function assertCleanupUnlistedLinkCurrent(
+async function assertCleanupUnlistedLinkCurrent(
   link: UnlistedLinkIdentity & { requested: string },
 ): Promise<void> {
   try {
