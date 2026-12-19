@@ -25,7 +25,7 @@ openclaw completion --shell bash --write-state
 - `-s, --shell <shell>`: shell target, one of `zsh`, `bash`, `powershell`, or `fish`. Detected from `$SHELL`, otherwise PowerShell on Windows and zsh elsewhere.
 - `-i, --install`: install completion by adding a source line for the cached script to your shell profile
 - `--write-state`: write completion script(s) to `$OPENCLAW_STATE_DIR/completions` (default `~/.openclaw/completions`) without printing to stdout. With `--shell` it writes only that shell, otherwise all four.
-- `-y, --yes`: skip install confirmation prompts (non-interactive)
+- `-y, --yes`: accepted but has no effect; `--install` does not prompt for confirmation.
 
 ## Install flow
 
