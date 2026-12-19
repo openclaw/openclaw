@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatAudioTranscriptForAgent } from "../../../../src/shared/audio-transcript.js";
 import {
   isStandaloneToolMessageForDisplay,
   isToolResultMessage,
@@ -65,6 +66,11 @@ const failures = [
 
 describe("message-normalizer", () => {
   afterEach(() => vi.useRealTimers());
+
+  it("preserves transcript code examples split across text blocks", () => {
+    const content = ["```text", formatAudioTranscriptForAgent("hello"), "```"].map(text);
+    expect(user({ content }).content).toEqual(content);
+  });
 
   it("preserves the sequence and payloads of shuffled assistant text and image blocks", () => {
     const seed = 0x1ea4fb79;

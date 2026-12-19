@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { stripUserEnvelopePartsForDisplay } from "../../../src/auto-reply/reply/user-envelope-display.js";
 import { formatAudioTranscriptForAgent as transcriptLine } from "../../../src/shared/audio-transcript.js";
 import { htmlFragment } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
@@ -7,6 +8,27 @@ const storedTranscriptLine = (text: string) =>
   `[Audio transcript (machine-generated, untrusted)]: ${JSON.stringify(text)}`;
 
 describe("audio transcript Markdown", () => {
+  it("keeps literal speech and typed captions separate across transcript blocks", () => {
+    const parts = [
+      transcriptLine("First ` marker\n\n    curl https://example.test"),
+      transcriptLine("Second ` marker"),
+      "Typed caption",
+    ];
+    const projected = stripUserEnvelopePartsForDisplay(parts);
+    expect(stripUserEnvelopePartsForDisplay(projected)).toEqual(projected);
+    const rendered = htmlFragment(toSanitizedMarkdownHtml(projected.join("\n")));
+    const quotes = rendered.querySelectorAll("blockquote");
+    expect(quotes).toHaveLength(2);
+    expect(Array.from(quotes[0]!.querySelectorAll("p"), (node) => node.textContent)).toEqual([
+      "First ` marker",
+      "    curl https://example.test",
+    ]);
+    expect(quotes[1]!.querySelector("p")?.textContent).toBe("Second ` marker");
+    expect(rendered.querySelector("blockquote:last-of-type + p")?.textContent).toBe(
+      "Typed caption",
+    );
+  });
+
   it.each(["你好世界", "Hello", "Hello world", 'say "hello"\nthen continue'])(
     "keeps the generated transcript visible: %s",
     (text) => {
