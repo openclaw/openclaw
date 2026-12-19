@@ -2,6 +2,7 @@ import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coe
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMessageInjectionAuthority } from "../../auto-reply/reply/message-injection-authority.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
+import { CommandTranscriptDestinationChangedError } from "../../config/sessions/command-transcript-destination-error.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import type { QualifiedSessionEntryAccessTarget } from "../../config/sessions/session-accessor.types.js";
 import {
@@ -21,6 +22,7 @@ import {
   hasSessionControllerQueuedWork,
   isCompetingSessionControllerWorkActive,
   captureSessionTarget,
+  isSessionMutationActive,
   type SessionEffectRef,
 } from "../../sessions/session-controller.lifecycle.js";
 import { bindSessionEffectTransition } from "../../sessions/session-controller.owner-context.js";
@@ -271,6 +273,9 @@ export function createChatSendWorkAdmission(params: {
   releaseCallerAuthority?: () => void;
   releaseGatewayRootContinuation?: () => void;
   logGateway: Pick<GatewayRequestContext["logGateway"], "warn">;
+  readCurrentSessionEntry?: () => Promise<
+    Pick<SessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt"> | undefined
+  >;
   terminal?: {
     target: QualifiedSessionEntryAccessTarget;
     storePath: string;
@@ -418,8 +423,38 @@ export function createChatSendWorkAdmission(params: {
         isCommittedDestinationCurrent &&
         (references === 0 || !terminal?.isActive() || !isCommittedDestinationCurrent())
       ) {
-        throw new Error("Committed chat input session changed");
+        throw new CommandTranscriptDestinationChangedError();
       }
+    },
+    async resolveDeferredCommandInputSessionId(this: void): Promise<string | undefined> {
+      if (!terminal || !params.readCurrentSessionEntry) {
+        return undefined;
+      }
+      const admittedRevision = lifecycleRevision;
+      const expectedSessionId = getRpcSourceIdentity(terminal.sourceRef).sessionId?.trim();
+      if (!admittedRevision || !expectedSessionId) {
+        return undefined;
+      }
+      if (
+        !terminal.isActive() &&
+        isSessionMutationActive(
+          terminal.storePath,
+          [terminal.target.canonicalKey, terminal.target.storeKey],
+          ["reset", "delete"],
+        )
+      ) {
+        throw new CommandTranscriptDestinationChangedError();
+      }
+      const current = await params.readCurrentSessionEntry();
+      if (
+        !current ||
+        current.archivedAt !== undefined ||
+        current.lifecycleRevision !== admittedRevision
+      ) {
+        throw new CommandTranscriptDestinationChangedError();
+      }
+      const sessionId = current.sessionId?.trim();
+      return sessionId && sessionId !== expectedSessionId ? sessionId : undefined;
     },
     recordFailureNotice(
       this: void,
@@ -482,6 +517,7 @@ export function createChatSendWorkAdmission(params: {
       this: void,
       run: () => Promise<T>,
       onCommitted?: Parameters<typeof withSessionTranscriptSourcePublication>[1],
+      destinationSessionId?: string,
     ): Promise<T> {
       if (!terminal) {
         throw new Error("Chat input publication requires its original admission target");
@@ -490,7 +526,7 @@ export function createChatSendWorkAdmission(params: {
         withSessionTranscriptSourcePublication(
           {
             agentId: terminal.target.agentId,
-            sessionId: getRpcSourceIdentity(terminal.sourceRef).sessionId,
+            sessionId: destinationSessionId ?? getRpcSourceIdentity(terminal.sourceRef).sessionId,
             sessionKey: terminal.target.storeKey,
             storePath: terminal.target.storePath,
           },

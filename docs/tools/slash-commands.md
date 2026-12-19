@@ -76,7 +76,9 @@ command handling is enabled for the surface.
 Command replies, native command menus, and button selections are recorded in
 session history and later model context. Read-only `/status` replies and
 `/approve` exchanges stay visible in history without entering the agent's
-context. Login codes, pairing codes, login URLs, and sensitive `/config set` or
+context. A directive such as `/think` takes effect immediately. If the
+acknowledgement arrives during a running turn, the exchange is recorded
+after that turn settles. Login codes, pairing codes, login URLs, and sensitive `/config set` or
 `/debug set` values are redacted in the recorded copy. `/new` and `/reset`
 record their command and confirmation in the new session. `/btw` and `/side`
 are not recorded.

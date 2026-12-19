@@ -16,6 +16,7 @@ import {
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import { getConfigValueAtPath, parseConfigPath, setConfigValueAtPath } from "../config-paths.js";
 import { REDACTED_SENTINEL } from "../redact-sentinel.js";
+import { CommandTranscriptDestinationChangedError } from "./command-transcript-destination-error.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { appendAssistantMessageToSessionTranscript } from "./transcript.js";
 
@@ -106,25 +107,22 @@ export function prepareCommandTranscriptReply(rawCommandText: string, replyText:
   return redactCommandTranscriptText(normalizeCommandTranscriptText(rawCommandText), replyText);
 }
 
-type CommandExchangeParams = Pick<
+type CommandExchangeOwnerParams = Pick<
   Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
-  | "agentId"
-  | "sessionKey"
-  | "expectedSessionId"
-  | "expectedLifecycleRevision"
-  | "expectedWriterRunId"
-  | "storePath"
-  | "config"
-  | "assertCurrent"
-  | "beforeMessageWrite"
-  | "contextFreeCommand"
-> & {
-  commandText: string;
-  replyText: string;
-  commandId: string;
-  replyId: string;
-  commandInputCommitted?: boolean;
-};
+  "agentId" | "sessionKey" | "storePath" | "config" | "contextFreeCommand" | "expectedWriterRunId"
+>;
+
+type CommandExchangeParams = CommandExchangeOwnerParams &
+  Pick<
+    Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
+    "expectedSessionId" | "expectedLifecycleRevision" | "assertCurrent" | "beforeMessageWrite"
+  > & {
+    commandText: string;
+    replyText: string;
+    commandId: string;
+    replyId: string;
+    commandInputCommitted?: boolean;
+  };
 
 export function recordCommittedCommandExchange(params: CommandExchangeParams) {
   return recordCommandExchange(params);
@@ -132,7 +130,12 @@ export function recordCommittedCommandExchange(params: CommandExchangeParams) {
 
 const MAX_DEFERRED_COMMAND_EXCHANGE_WAITS = 8;
 
-function resolveExchangeTarget(params: CommandExchangeParams): SessionTarget | undefined {
+type DeferredTranscriptRunParams = CommandExchangeOwnerParams & {
+  persistDeferredInput?: () => Promise<unknown>;
+  onDeferredSettled?: () => void;
+};
+
+function resolveExchangeTarget(params: CommandExchangeOwnerParams): SessionTarget | undefined {
   const sessionKey = params.sessionKey.trim();
   try {
     const agentId =
@@ -150,7 +153,7 @@ function resolveExchangeTarget(params: CommandExchangeParams): SessionTarget | u
 }
 
 function shouldDeferUntilActiveTurnSettles(
-  params: CommandExchangeParams,
+  params: CommandExchangeOwnerParams,
   target: SessionTarget | undefined,
 ): boolean {
   if (params.contextFreeCommand === true || params.expectedWriterRunId) {
@@ -176,29 +179,135 @@ async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) 
   }
 }
 
-async function recordAfterActiveTurnSettles(
-  params: CommandExchangeParams,
+async function commitAcknowledgedCommandInput(
+  params: DeferredTranscriptRunParams,
+): Promise<unknown> {
+  if (!params.persistDeferredInput) {
+    return {};
+  }
+  return (await params.persistDeferredInput()) ?? undefined;
+}
+
+async function runAfterActiveTurnSettles(
+  params: CommandExchangeOwnerParams,
   target: SessionTarget | undefined,
+  run: () => Promise<unknown>,
 ) {
   for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
     await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
     if (!shouldDeferUntilActiveTurnSettles(params, target)) {
-      return await recordDeliveredCommandExchangeNow(params);
+      return await run();
     }
   }
   logVerbose("Command transcript recording skipped: session stayed busy after delivery");
   return { ok: false as const, reason: "session stayed busy" };
 }
 
+export type DeferredCommandExchangeOutcome =
+  | { ok: true }
+  | {
+      ok: false;
+      reason:
+        | "deferred queue full"
+        | "acknowledged input did not persist"
+        | "session stayed busy"
+        | "destination changed"
+        | "transcript recording failed";
+    };
+
+const MAX_DEFERRED_GATEWAY_EXCHANGES_PER_SESSION = 32;
+const deferredGatewayExchangeTail = new Map<string, Promise<unknown>>();
+const deferredGatewayExchangeDepth = new Map<string, number>();
+
+function deferredGatewayExchangeKey(
+  params: CommandExchangeOwnerParams,
+  target: SessionTarget | undefined,
+): string {
+  return target
+    ? `${target.storeScope}\u0000${target.sessionKey}\u0000${target.agentId ?? ""}`
+    : `${params.storePath ?? ""}\u0000${params.sessionKey.trim()}`;
+}
+
+function isDeferredCommandExchangeOutcome(value: unknown): value is DeferredCommandExchangeOutcome {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { ok?: unknown }).ok === "boolean"
+  );
+}
+
+export function deferGatewayTranscriptAppendAfterActiveTurn(
+  params: DeferredTranscriptRunParams,
+  append: (receipt: unknown) => Promise<unknown>,
+): Promise<DeferredCommandExchangeOutcome> {
+  const target = resolveExchangeTarget(params);
+  const queueKey = deferredGatewayExchangeKey(params, target);
+  const pending = deferredGatewayExchangeDepth.get(queueKey) ?? 0;
+  if (pending >= MAX_DEFERRED_GATEWAY_EXCHANGES_PER_SESSION) {
+    logVerbose("Command transcript recording skipped: deferred queue full");
+    params.onDeferredSettled?.();
+    return Promise.resolve({ ok: false, reason: "deferred queue full" });
+  }
+  deferredGatewayExchangeDepth.set(queueKey, pending + 1);
+  const previous = deferredGatewayExchangeTail.get(queueKey) ?? Promise.resolve();
+  const run = previous
+    .catch(() => undefined)
+    .then(async (): Promise<DeferredCommandExchangeOutcome> => {
+      try {
+        const outcome = await runAfterActiveTurnSettles(params, target, async () => {
+          const receipt = await commitAcknowledgedCommandInput(params);
+          if (!receipt) {
+            logVerbose("Command transcript recording skipped: acknowledged input did not persist");
+            return { ok: false as const, reason: "acknowledged input did not persist" as const };
+          }
+          return await append(receipt);
+        });
+        return isDeferredCommandExchangeOutcome(outcome) ? outcome : { ok: true };
+      } catch (error) {
+        if (error instanceof CommandTranscriptDestinationChangedError) {
+          return { ok: false, reason: "destination changed" };
+        }
+        logVerbose("Command transcript recording failed after delivery");
+        return { ok: false, reason: "transcript recording failed" };
+      } finally {
+        params.onDeferredSettled?.();
+      }
+    });
+  deferredGatewayExchangeTail.set(queueKey, run);
+  const forget = () => {
+    const remaining = (deferredGatewayExchangeDepth.get(queueKey) ?? 1) - 1;
+    if (remaining <= 0) {
+      deferredGatewayExchangeDepth.delete(queueKey);
+    } else {
+      deferredGatewayExchangeDepth.set(queueKey, remaining);
+    }
+    if (deferredGatewayExchangeTail.get(queueKey) === run) {
+      deferredGatewayExchangeTail.delete(queueKey);
+    }
+  };
+  void run.then(forget, forget);
+  return run;
+}
+
+export function shouldDeferDeliveredCommandExchange(params: CommandExchangeOwnerParams): boolean {
+  const target = resolveExchangeTarget(params);
+  if (shouldDeferUntilActiveTurnSettles(params, target)) {
+    return true;
+  }
+  return deferredGatewayExchangeTail.has(deferredGatewayExchangeKey(params, target));
+}
+
 export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
   const target = resolveExchangeTarget(params);
   if (shouldDeferUntilActiveTurnSettles(params, target)) {
-    void recordAfterActiveTurnSettles(params, target).catch(() => {
+    void runAfterActiveTurnSettles(params, target, () =>
+      recordDeliveredCommandExchangeNow(params),
+    ).catch(() => {
       logVerbose("Command transcript recording failed after delivery");
     });
     return { ok: false as const, reason: "deferred until the active turn settles" };
   }
-  return await recordDeliveredCommandExchangeNow(params);
+  return recordDeliveredCommandExchangeNow(params);
 }
 
 async function recordCommandExchange(params: CommandExchangeParams) {

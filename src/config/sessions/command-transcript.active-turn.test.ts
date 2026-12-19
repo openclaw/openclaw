@@ -6,7 +6,11 @@ import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/ses
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
-import { recordDeliveredCommandExchange } from "./command-transcript.js";
+import { CommandTranscriptDestinationChangedError } from "./command-transcript-destination-error.js";
+import {
+  deferGatewayTranscriptAppendAfterActiveTurn,
+  recordDeliveredCommandExchange,
+} from "./command-transcript.js";
 
 afterEach(() => controllerTesting.resetSessionControllerForTest());
 
@@ -17,10 +21,10 @@ it("records a mid-turn exchange as context after the active turn settles", async
   const target = { agentId: "main", storePath, sessionKey: "agent:main:telegram:group:g1" };
   const sessionId = "busy-session";
   await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
-  const read = async () =>
-    (await readVisibleSessionTranscriptMessageEntries({ ...target, sessionId })).map(
-      (entry) => entry.message,
-    );
+  const read = async (targetSessionId = sessionId) =>
+    (
+      await readVisibleSessionTranscriptMessageEntries({ ...target, sessionId: targetSessionId })
+    ).map((entry) => entry.message);
   const [started, finish] = [createDeferred(), createDeferred()];
   const turn = withSessionTurn(
     { sessionKey: target.sessionKey, sessionId, storePath, agentId: "main" },
@@ -147,4 +151,97 @@ it("records once its own store's turn settles while another store stays busy", a
     async () => expect(await readVisibleSessionTranscriptMessageEntries(own)).toHaveLength(2),
     { timeout: 15_000 },
   );
+});
+
+it("bounds deferred exchanges per physical session and reports overflow", async () => {
+  const state = await createOpenClawTestState({ label: "command-deferred-bound", applyEnv: false });
+  onTestFinished(() => state.cleanup());
+  const storePath = state.path("sessions.json");
+  const target = { agentId: "main", storePath, sessionKey: "agent:main:telegram:group:g4" };
+  const sessionId = "bounded-session";
+  await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
+  const [started, finish] = [createDeferred(), createDeferred()];
+  const turn = withSessionTurn(
+    { sessionKey: target.sessionKey, sessionId, storePath, agentId: "main" },
+    async (operation) => {
+      markReplyOperationExecutionStarted(operation!);
+      started.resolve();
+      await finish.promise;
+    },
+  );
+  await started.promise;
+  const settled = vi.fn();
+  const pending = Array.from({ length: 33 }, () =>
+    deferGatewayTranscriptAppendAfterActiveTurn(
+      {
+        ...target,
+        config: { session: { store: storePath } },
+        persistDeferredInput: async () => ({ id: "receipt" }),
+        onDeferredSettled: settled,
+      },
+      async () => undefined,
+    ),
+  );
+  await expect(pending[32]).resolves.toEqual({ ok: false, reason: "deferred queue full" });
+  expect(settled).toHaveBeenCalledTimes(1);
+  finish.resolve();
+  await turn;
+  await expect(Promise.all(pending.slice(0, 32))).resolves.toEqual(
+    Array.from({ length: 32 }, () => ({ ok: true })),
+  );
+  expect(settled).toHaveBeenCalledTimes(33);
+});
+
+it("reports the deferred recording outcome apart from the command acknowledgement", async () => {
+  const state = await createOpenClawTestState({
+    label: "command-deferred-outcome",
+    applyEnv: false,
+  });
+  onTestFinished(() => state.cleanup());
+  const storePath = state.path("sessions.json");
+  const target = { agentId: "main", storePath, sessionKey: "agent:main:telegram:group:g5" };
+  await upsertSessionEntry({ ...target, entry: { sessionId: "outcome-session", updatedAt: 1 } });
+  const settled = vi.fn();
+  const attempt = (persistDeferredInput: () => Promise<unknown>, append: () => Promise<unknown>) =>
+    deferGatewayTranscriptAppendAfterActiveTurn(
+      {
+        ...target,
+        config: { session: { store: storePath } },
+        persistDeferredInput,
+        onDeferredSettled: settled,
+      },
+      append,
+    );
+
+  await expect(
+    attempt(
+      async () => undefined,
+      async () => undefined,
+    ),
+  ).resolves.toEqual({ ok: false, reason: "acknowledged input did not persist" });
+  await expect(
+    attempt(
+      async () => ({ id: "receipt" }),
+      async () => {
+        throw new CommandTranscriptDestinationChangedError();
+      },
+    ),
+  ).resolves.toEqual({ ok: false, reason: "destination changed" });
+  await expect(
+    attempt(
+      async () => ({ id: "receipt" }),
+      async () => {
+        throw new Error("storage unavailable");
+      },
+    ),
+  ).resolves.toEqual({ ok: false, reason: "transcript recording failed" });
+  await expect(
+    attempt(
+      async () => ({ id: "receipt" }),
+      async () => undefined,
+    ),
+  ).resolves.toEqual({
+    ok: true,
+  });
+  expect(settled).toHaveBeenCalledTimes(4);
 });
