@@ -3,9 +3,9 @@ import {
   createWebSearchProviderContractFields,
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search-contract";
+import { EXA_SEARCH_TYPES } from "./exa-web-search-types.js";
 
 const EXA_CREDENTIAL_PATH = "plugins.entries.exa.config.webSearch.apiKey";
-const EXA_SEARCH_TYPES = ["auto", "neural", "fast", "deep", "deep-reasoning", "instant"] as const;
 const EXA_FRESHNESS_VALUES = ["day", "week", "month", "year"] as const;
 const EXA_MAX_SEARCH_COUNT = 100;
 
@@ -39,8 +39,7 @@ const ExaSearchSchema = {
     type: {
       type: "string",
       enum: [...EXA_SEARCH_TYPES],
-      description:
-        'Exa search mode: "auto", "neural", "fast", "deep", "deep-reasoning", or "instant".',
+      description: "Exa search mode. Defaults to auto.",
     },
     contents: {
       type: "object",
