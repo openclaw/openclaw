@@ -48,6 +48,8 @@ export async function completeCopilotAttempt(params: {
   timedOutDuringCompaction: boolean;
   yieldDetected: boolean;
   yieldAcknowledgment?: string;
+  yieldMessageWaitRegistered?: boolean;
+  yieldExecWakeArmed?: boolean;
 }): Promise<AgentHarnessAttemptResult> {
   const {
     acceptedSessionSpawns,
@@ -77,6 +79,8 @@ export async function completeCopilotAttempt(params: {
     timedOutDuringCompaction,
     yieldDetected,
     yieldAcknowledgment,
+    yieldMessageWaitRegistered,
+    yieldExecWakeArmed,
   } = params;
   const snap = bridge?.snapshot();
   const assistantTexts = bridge?.finalizeAssistantTexts() ?? [];
@@ -136,6 +140,8 @@ export async function completeCopilotAttempt(params: {
     usage: snap?.usage,
     yieldDetected,
     yieldAcknowledgment,
+    yieldMessageWaitRegistered,
+    yieldExecWakeArmed,
   });
   if (sentTurnStarted && !settledToolFinalization && !transcriptJournal?.hasFailed()) {
     runAgentHarnessLlmOutputHook({

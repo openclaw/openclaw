@@ -1269,3 +1269,17 @@ it.each([
     expect(onMessageToolTargetResolved).toHaveBeenCalledExactlyOnceWith(expected);
   },
 );
+
+it("forwards messageWaitRegistered and execWakeArmed from onYield to onYieldDetected", async () => {
+  const factory = mockTools();
+  const onYieldDetected = vi.fn();
+  await buildTools({ onYieldDetected });
+  const onYield = expectDefined(factory.mock.calls[0]?.[0]?.onYield, "onYield callback");
+  onYield("waiting for background exec", "Working on it", true, { execWakeArmed: true });
+  expect(onYieldDetected).toHaveBeenCalledExactlyOnceWith(
+    "waiting for background exec",
+    "Working on it",
+    true,
+    { execWakeArmed: true },
+  );
+});

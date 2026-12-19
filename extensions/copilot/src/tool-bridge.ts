@@ -80,7 +80,12 @@ interface CopilotToolBridgeInput {
   spawnWorkspaceDir: string | undefined;
   attemptParams: CopilotToolAttemptParams;
   sessionRef?: CopilotSessionHolder;
-  onYieldDetected?: (message?: string, acknowledgment?: string) => void;
+  onYieldDetected?: (
+    message?: string,
+    acknowledgment?: string,
+    messageWaitRegistered?: boolean,
+    options?: { execWakeArmed?: true },
+  ) => void;
   onToolCompleted?: (completion: CopilotToolCompletion) => void | Promise<void>;
 }
 
@@ -351,9 +356,9 @@ async function buildOpenClawCodingToolsOptions(
     computerContextEpoch: input.computerContextEpoch,
     onToolOutcome: a.onToolOutcome,
     isTurnTainted: a.isTurnTainted,
-    onYield: (message, acknowledgment) => {
+    onYield: (message, acknowledgment, messageWaitRegistered, options) => {
       try {
-        input.onYieldDetected?.(message, acknowledgment);
+        input.onYieldDetected?.(message, acknowledgment, messageWaitRegistered, options);
       } catch (error) {
         console.warn("[copilot-tool-bridge] onYieldDetected handler threw; continuing", error);
       }

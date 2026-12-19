@@ -1457,6 +1457,24 @@ describe("runCopilotAttempt", () => {
     ]);
   });
 
+  it("propagates yieldMessageWaitRegistered and yieldExecWakeArmed onto the attempt result", async () => {
+    const { run } = makeAttempt();
+
+    stubToolBridge(async (input) => {
+      input.onYieldDetected?.("waiting for background exec", "Working on it", true, {
+        execWakeArmed: true,
+      });
+      return createStubToolBridge();
+    });
+
+    const result = await run();
+
+    expect(result.yieldDetected).toBe(true);
+    expect(result.yieldAcknowledgment).toBe("Working on it");
+    expect(result.yieldMessageWaitRegistered).toBe(true);
+    expect(result.yieldExecWakeArmed).toBe(true);
+  });
+
   it("tool bridge failures become prompt errors", async () => {
     const agentEnd = vi.fn();
     installHooks({ agent_end: agentEnd });

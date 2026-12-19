@@ -111,7 +111,12 @@ type DynamicToolBuildParams = {
   ignoreDisableMessageTool?: boolean;
   ignoreRuntimePlan?: boolean;
   isHostScopedToolActive?: (toolName: string) => boolean;
-  onYieldDetected: (message: string, acknowledgment?: string) => void;
+  onYieldDetected: (
+    message: string,
+    acknowledgment?: string,
+    messageWaitRegistered?: boolean,
+    options?: { execWakeArmed?: true },
+  ) => void;
   claimYieldCompletion?: OpenClawCodingToolsOptions["claimYieldCompletion"];
   onCodexAppServerEvent?: (event: CodexDynamicToolBuildEvent) => void;
   onPersistentWebSearchPolicyResolved?: (allowed: boolean) => void;
@@ -282,8 +287,8 @@ export async function buildDynamicTools(
         params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
       disableMessageTool: input.ignoreDisableMessageTool ? false : params.disableMessageTool,
       forceMessageTool: shouldForceMessageTool(messagePolicyParams),
-      onYield: (message, acknowledgment) => {
-        input.onYieldDetected(message, acknowledgment);
+      onYield: (message, acknowledgment, messageWaitRegistered, options) => {
+        input.onYieldDetected(message, acknowledgment, messageWaitRegistered, options);
         input.onCodexAppServerEvent?.({
           stream: "codex_app_server.tool",
           data: { name: "sessions_yield", message },

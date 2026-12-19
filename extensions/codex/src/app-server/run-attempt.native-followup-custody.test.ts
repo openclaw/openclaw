@@ -448,3 +448,91 @@ it("reports an earlier turn's unsettled native child to a later turn's sessions_
     }
   }
 });
+
+it("propagates yieldExecWakeArmed on a Codex attempt yielding for a background exec", async () => {
+  const turns: string[] = [];
+  const harness = createStartedThreadHarness(async (method) => {
+    if (method === "thread/resume") {
+      return threadStartResult();
+    }
+    if (method === "turn/start") {
+      turns.push(`turn-${turns.length + 1}`);
+      return turnStartResult(turns.at(-1));
+    }
+    return undefined;
+  });
+  const hosts: Array<Awaited<ReturnType<typeof admitHost>>> = [];
+  const callTool = async (callId: string, tool: string, args: JsonObject) => {
+    const response = (await harness.handleServerRequest({
+      id: callId,
+      method: "item/tool/call",
+      params: {
+        threadId: "thread-1",
+        turnId: turns.at(-1)!,
+        callId,
+        namespace: null,
+        tool,
+        arguments: args,
+      },
+    })) as { success: boolean; contentItems: Array<{ text: string }> };
+    return {
+      success: response.success,
+      text: response.contentItems[0]?.text ?? "",
+    };
+  };
+  let backgroundSessionId: string | undefined;
+
+  try {
+    const execWakeParams = createTestParams();
+    execWakeParams.runId = "run-codex-yield-exec-wake";
+    execWakeParams.toolsAllow = ["exec", "process", "sessions_yield"];
+    execWakeParams.execOverrides = {
+      host: "gateway",
+      security: "full",
+      ask: "off",
+      notifyOnExit: true,
+      notifyOnExitEmptySuccess: true,
+    };
+    const execWakeHost = await admitHost(execWakeParams, "yield-exec-wake-session");
+    hosts.push(execWakeHost);
+    const execWakeRun = runCodexAppServerAttempt(execWakeParams, attemptOptions);
+    await execWakeRun.waitForTurnAccepted();
+    const bgExec = await callTool("exec-bg-1", "exec", {
+      command: "node -e 'setTimeout(() => {}, 30000)'",
+      background: true,
+    });
+    expect(bgExec.success, bgExec.text).toBe(true);
+    backgroundSessionId = bgExec.text.match(/session ([^\s,)]+)/)?.[1];
+    expect(backgroundSessionId, bgExec.text).toBeTruthy();
+    const execYield = await callTool("yield-exec-wake", "sessions_yield", {
+      message: "Waiting for background exec",
+      acknowledgment: "Running in background",
+    });
+    expect(execYield.success, execYield.text).toBe(true);
+    expect(JSON.parse(execYield.text)).toMatchObject({ status: "yielded" });
+    if (backgroundSessionId) {
+      await callTool("process-kill-1", "process", {
+        action: "kill",
+        sessionId: backgroundSessionId,
+      });
+      backgroundSessionId = undefined;
+    }
+    await harness.completeTurn({ threadId: "thread-1", turnId: turns.at(-1)! });
+    const execWakeResult = await execWakeRun;
+    expect(execWakeResult.yieldDetected).toBe(true);
+    expect(execWakeResult.yieldAcknowledgment).toBe("Running in background");
+    expect(execWakeResult.yieldExecWakeArmed).toBe(true);
+    await nativeHookRelayUnregisterQueue.flush();
+  } finally {
+    if (backgroundSessionId && turns.length > 0) {
+      await callTool("process-kill-cleanup", "process", {
+        action: "kill",
+        sessionId: backgroundSessionId,
+      }).catch(() => {});
+    }
+    harness.close();
+    for (const host of hosts) {
+      host.close();
+    }
+  }
+});

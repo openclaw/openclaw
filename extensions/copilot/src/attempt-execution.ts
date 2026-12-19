@@ -121,6 +121,8 @@ export async function runCopilotExecution(context: {
   let resumeFailureRecovered = false;
   let yieldDetected = false;
   let yieldAcknowledgment: string | undefined;
+  let yieldMessageWaitRegistered: boolean | undefined;
+  let yieldExecWakeArmed = false;
   const acceptedSessionSpawns: NonNullable<AgentHarnessAttemptResult["acceptedSessionSpawns"]> = [];
   let lastToolError: AgentHarnessAttemptResult["lastToolError"];
   const hostObserveToolTerminal = input.observeToolTerminal;
@@ -266,9 +268,11 @@ export async function runCopilotExecution(context: {
           attemptParams: observeToolTerminal ? { ...input, observeToolTerminal } : input,
           computerContextEpoch,
           sessionRef,
-          onYieldDetected: (_message, acknowledgment) => {
+          onYieldDetected: (_message, acknowledgment, messageWaitRegistered, options) => {
             yieldDetected = true;
             yieldAcknowledgment = acknowledgment;
+            yieldMessageWaitRegistered = messageWaitRegistered;
+            yieldExecWakeArmed ||= options?.execWakeArmed === true;
           },
           onToolCompleted: async (completion) => {
             bridge?.completeTool(completion);
@@ -705,5 +709,7 @@ export async function runCopilotExecution(context: {
     timedOutDuringCompaction,
     yieldDetected,
     yieldAcknowledgment,
+    yieldMessageWaitRegistered,
+    yieldExecWakeArmed,
   });
 }
