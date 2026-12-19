@@ -20,10 +20,8 @@ const MANIFEST = `${JSON.stringify(
   2,
 )}\n`;
 
-export type VibePluginRoot = { builtinRoot: string; pluginRoot: string };
-
-export async function ensureVibePluginRoot(env: NodeJS.ProcessEnv = process.env) {
-  const builtinRoot = path.join(resolveStateDir(env), "vibe", "plugins");
+export async function ensureVibePluginRoot() {
+  const builtinRoot = path.join(resolveStateDir(), "vibe", "plugins");
   const pluginRoot = path.join(builtinRoot, "openclaw");
   const manifest = path.join(pluginRoot, "plugin.json");
   const current = await readFile(manifest, "utf8").catch(() => undefined);
@@ -31,5 +29,5 @@ export async function ensureVibePluginRoot(env: NodeJS.ProcessEnv = process.env)
     await mkdir(pluginRoot, { recursive: true });
     await writeFile(manifest, MANIFEST);
   }
-  return { builtinRoot, pluginRoot } satisfies VibePluginRoot;
+  return { builtinRoot, pluginRoot };
 }

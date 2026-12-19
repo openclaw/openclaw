@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export const VIBE_PROTOCOL_VERSION = 1;
+const VIBE_PROTOCOL_VERSION = 1;
 
 export class VibeRpcError extends Error {
   constructor(
@@ -15,7 +15,7 @@ export class VibeRpcError extends Error {
   }
 }
 
-export class VibeChannelClosedError extends Error {
+class VibeChannelClosedError extends Error {
   constructor(message = "Vibe channel closed") {
     super(message);
     this.name = "VibeChannelClosedError";
@@ -183,7 +183,7 @@ class Channel implements VibeChannel {
   }
 }
 
-export type VibeServerOptions = {
+type VibeServerOptions = {
   binaryPath: string;
   pluginRoot: string;
   cwd: string;

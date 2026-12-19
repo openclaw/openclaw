@@ -13,7 +13,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type Entry = Record<string, unknown>;
 type PatchOp = { op: string; path: string; value?: unknown };
-export type VibeAssistant = Extract<AgentMessage, { role: "assistant" }>;
+type VibeAssistant = Extract<AgentMessage, { role: "assistant" }>;
 
 const SETTLED_EFFECT = new Set(["completed", "failed", "cancelled", "denied", "error"]);
 export const CLIENT_TOOL_PREFIX = "openclaw.";
@@ -25,7 +25,7 @@ function pointer(path: string) {
     .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
 }
 
-export function applyPatch(entry: Entry, patch: readonly PatchOp[]) {
+function applyPatch(entry: Entry, patch: readonly PatchOp[]) {
   for (const op of patch) {
     const keys = pointer(op.path);
     const last = keys.pop();
@@ -67,7 +67,7 @@ export function applyPatch(entry: Entry, patch: readonly PatchOp[]) {
   }
 }
 
-export function entryText(entry: Entry): string {
+function entryText(entry: Entry): string {
   if (typeof entry.text === "string") {
     return entry.text;
   }
@@ -119,7 +119,7 @@ function assistantMessage(
   };
 }
 
-export type VibeTurnProjection = {
+type VibeTurnProjection = {
   handle: (method: string, params: Record<string, unknown>) => void;
   flush: () => Promise<void>;
   visibleTexts: () => string[];

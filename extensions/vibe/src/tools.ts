@@ -66,8 +66,8 @@ type ToolDelivery = AgentHarnessMessagingDeliveryFacts &
     "didDeliverSourceReplyViaMessageTool" | "sourceReplyDelivered" | "toolTrustedLocalMedia"
   >;
 
-export type VibeToolCall = { callId: string; name: string; input: unknown; toolCallId: string };
-export type VibeToolResult = { output: string } | { error: { message: string } };
+type VibeToolCall = { callId: string; name: string; input: unknown; toolCallId: string };
+type VibeToolResult = { output: string } | { error: { message: string } };
 
 export type VibeToolSurface = {
   definitions: VibeClientTool[];
@@ -77,6 +77,10 @@ export type VibeToolSurface = {
   toolMetas: AgentHarnessAttemptResult["toolMetas"];
   readonly lastToolError: AgentHarnessAttemptResult["lastToolError"];
 };
+
+function stripPrefix(name: string) {
+  return name.startsWith(CLIENT_TOOL_PREFIX) ? name.slice(CLIENT_TOOL_PREFIX.length) : name;
+}
 
 function serializeOutput(content: readonly unknown[], withText = true): string {
   return content
@@ -187,7 +191,6 @@ export async function buildVibeToolSurface(
         { cwd },
       );
   assertCurrent();
-  signal.throwIfAborted();
   const tools = applyEmbeddedAttemptToolsAllow(
     constructed.filter(
       (tool) =>
@@ -263,9 +266,7 @@ export async function buildVibeToolSurface(
   let sequentialBarrier = Promise.resolve();
   const pendingCalls = new Set<Promise<void>>();
   const schedule = (call: VibeToolCall) => {
-    const name = call.name.startsWith(CLIENT_TOOL_PREFIX)
-      ? call.name.slice(CLIENT_TOOL_PREFIX.length)
-      : call.name;
+    const name = stripPrefix(call.name);
     const sequential = toolMap.get(name)?.tool.executionMode === "sequential";
     const ready = sequential ? Promise.all(pendingCalls) : sequentialBarrier;
     const run = ready.then(() => runInAttemptContext(() => execute(call)));
@@ -283,10 +284,7 @@ export async function buildVibeToolSurface(
 
   const execute = async (call: VibeToolCall): Promise<VibeToolResult> => {
     assertCurrent();
-    signal.throwIfAborted();
-    const name = call.name.startsWith(CLIENT_TOOL_PREFIX)
-      ? call.name.slice(CLIENT_TOOL_PREFIX.length)
-      : call.name;
+    const name = stripPrefix(call.name);
     const entry = toolMap.get(name);
     const toolCallId = call.toolCallId || call.callId;
     let startedAt = Date.now();
@@ -414,14 +412,10 @@ export async function buildVibeToolSurface(
         }
         return args;
       },
-      assertCurrent: () => {
-        assertCurrent();
-        signal.throwIfAborted();
-      },
+      assertCurrent,
       beforeExecute: async () => {
         await params.onToolStreamBoundary?.();
         assertCurrent();
-        signal.throwIfAborted();
       },
       validateArguments:
         entry && getPluginToolMeta(entry.tool)?.mcp?.operation !== "tool"
@@ -546,7 +540,6 @@ export async function buildVibeToolSurface(
       onResult: ({ result: presented, observerResult, isError }) => {
         finishPresentation(observerResult, isError);
         assertCurrent();
-        signal.throwIfAborted();
         dispatchAfterHook(presented);
         const text = sliceToolResultTextToBudget(
           serializeOutput(presented.content) || "Tool completed with no text output.",

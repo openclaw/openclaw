@@ -48,7 +48,7 @@ import { initializeChannel, VibeRpcError, VibeServer, type VibeChannel } from ".
 import { buildVibeToolSurface, type VibeToolSurface } from "./src/tools.js";
 
 export type VibeSessionBinding = { sessionId: string; compatibility: string };
-export type VibeHarnessOptions = {
+type VibeHarnessOptions = {
   binaryPath?: string;
   sessionStore: Pick<PluginStateKeyedStore<VibeSessionBinding>, "lookup" | "register" | "delete">;
   logger?: Pick<PluginLogger, "warn">;
@@ -81,6 +81,10 @@ const TERMINAL_TURN = new Set(["completed", "failed", "cancelled", "interrupted"
 
 function vibeRefusal(message: string): AgentHarnessPreflightError {
   return new AgentHarnessPreflightError(message, { scope: "harness", userMessage: message });
+}
+
+function clip(text: string, max: number) {
+  return truncateWithMarker(text, max, { marker: "...", reserve: 3, trimEnd: false });
 }
 
 function stringField(value: unknown): string {
@@ -670,21 +674,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
                   : JSON.stringify(effect.input ?? {});
               const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
               const answer = await params.hostCapabilities.requestApproval({
-                title: truncateWithMarker(`Vibe: ${toolName}`, 80, {
-                  marker: "...",
-                  reserve: 3,
-                  trimEnd: false,
-                }),
-                description: truncateWithMarker(subject, 512, {
-                  marker: "...",
-                  reserve: 3,
-                  trimEnd: false,
-                }),
-                detail: truncateWithMarker(JSON.stringify(effect.input ?? {}), 16_384, {
-                  marker: "...",
-                  reserve: 3,
-                  trimEnd: false,
-                }),
+                title: clip(`Vibe: ${toolName}`, 80),
+                description: clip(subject, 512),
+                detail: clip(JSON.stringify(effect.input ?? {}), 16_384),
                 toolName,
                 toolCallId:
                   typeof callback.relatedEntryId === "string" ? callback.relatedEntryId : undefined,
