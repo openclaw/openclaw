@@ -98,7 +98,7 @@ export function projectUpdateRun(
   const reconciled = isAcknowledgedAbandonedUpdateRun(run);
   const failure =
     !reconciled && (run.status === "failed" || run.status === "rolled-back")
-      ? describeUpdateFailure(run, Boolean(historical))
+      ? describeUpdateFailure(run)
       : null;
   const partial = !reconciled && hasFailedUpdateFollowUp(run);
   const rollback =

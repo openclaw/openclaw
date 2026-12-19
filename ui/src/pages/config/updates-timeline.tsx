@@ -431,7 +431,7 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
     );
   const failure = createMemo(() => {
     getLocale();
-    return failed() ? describeUpdateFailure(run(), true) : null;
+    return failed() ? describeUpdateFailure(run()) : null;
   });
   const from = () => {
     const { before, after, target, status } = run();

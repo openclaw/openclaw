@@ -184,7 +184,7 @@ it("separates restart failure, verified recovery and advisories without losing s
   const { find, update, output } = mount(attempt);
   const report = find('[aria-label="Update report"]')!;
   expect(report.querySelector("h4")?.textContent).toContain("Gateway restart failed");
-  expect(report.textContent).toContain("2026.9.1 is still running after rollback");
+  expect(report.textContent).toContain("2026.9.1 was running after rollback");
   expect(report.textContent).not.toMatch(/Failing check|CVE-|startup trace/);
   const advisories = report.querySelectorAll("aside");
   expect(advisories[0]?.textContent).toContain("Node.js 26.12.1");
@@ -959,7 +959,7 @@ it("retains a verified serving version after maintenance failed on the new relea
     verification: { recovery: { serviceRestartSafe: true, service: "healthy", version: "2.0.0" } },
     steps: [makeStep("verifying", "failed")],
   });
-  expect(view.report.lines.join(" ")).toContain("OpenClaw v2.0.0 is running.");
+  expect(view.report.lines.join(" ")).toContain("OpenClaw v2.0.0 was running after this attempt.");
 });
 
 it("keeps downgrade confirmation on the original target and profile", () => {
@@ -984,7 +984,7 @@ it("does not infer a Git revision from a verified version shared by two builds",
     steps: [makeStep("verifying", "failed")],
   });
   const message = view.report.lines.join(" ");
-  expect(message).toContain("OpenClaw v1.0.0 is running.");
+  expect(message).toContain("OpenClaw v1.0.0 was running after this attempt.");
   expect(message).not.toContain("f2e4336");
 });
 
@@ -1000,4 +1000,58 @@ it.each([
     steps: [],
   });
   expect(view.report.lines.join(" ")).toContain(advice);
+});
+
+it("keeps earlier plugin maintenance out of the restart diagnosis", () => {
+  const message = "Retry plugin maintenance separately.";
+  const view = project({
+    phase: "finished",
+    status: "failed",
+    origin: { cause: "plugin-failed" },
+    steps: [
+      {
+        ...makeStep("plugins", "failed"),
+        failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message }],
+      },
+      makeStep("activating"),
+      makeStep("restarting", "failed"),
+    ],
+  });
+  expect(view.report.lines.join(" ")).not.toMatch(/plugin/i);
+  expect(view.report.advisories.map((item) => item.message)).toContain(message);
+  expect(view.details).toContain("plugin-maintenance-retry");
+});
+
+it("keeps the repair prerequisite when the interrupted managed service is down", () => {
+  const view = project({
+    phase: "finished",
+    status: "failed",
+    reason: "handoff-terminated",
+    verification: { serviceRunning: false },
+    steps: [makeStep("reconcile:abandoned", "failed")],
+  });
+  expect(view.report.lines.join(" ")).toMatch(
+    /Check the Gateway status.*openclaw update repair before retrying/,
+  );
+});
+
+it("dates a saved rollback observation when the live connection is lost", () => {
+  const view = projectUpdateRun(
+    run({
+      phase: "finished",
+      status: "failed",
+      before: { version: "1.0.0" },
+      target: { version: "2.0.0" },
+      verification: {
+        rollbackOutcome: { status: "succeeded", reason: "restored" },
+        runningVersion: "1.0.0",
+        coreReady: true,
+        serviceRunning: true,
+        booted: true,
+      },
+      steps: [makeStep("restarting", "failed")],
+    }),
+    false,
+  );
+  expect(view.report.lines.join(" ")).toContain("OpenClaw v1.0.0 was running after rollback.");
 });

@@ -67,6 +67,11 @@ export function updateAdvisories(steps: UpdateRunStep[]) {
       break;
     }
   }
+  const maintenance = independentMaintenance(steps);
+  const message = maintenance && maintenanceRetry(maintenance)?.message;
+  if (message) {
+    advisories.push({ title: t("updates.run.warning"), message });
+  }
   return advisories;
 }
 
@@ -131,12 +136,30 @@ export function updateCompletionGuidance(run: UpdateRunRecord) {
   return undefined;
 }
 
+function maintenanceRetry(step: UpdateRunStep) {
+  return step.step === "plugins" && step.status === "failed"
+    ? step.failureFacts?.find(
+        (fact) => fact.check === "plugins" && fact.code === "plugin-maintenance-retry",
+      )
+    : undefined;
+}
+
+function independentMaintenance(steps: UpdateRunStep[]) {
+  const maintenance = steps.findIndex((step) => maintenanceRetry(step));
+  return maintenance >= 0 &&
+    steps.some(
+      (step, index) =>
+        index > maintenance &&
+        step.status === "failed" &&
+        ["activating", "restarting", "verifying"].includes(step.step),
+    )
+    ? steps[maintenance]
+    : undefined;
+}
+
 export function pluginRetryMessage(run: UpdateRunRecord) {
-  return run.steps
-    .find((step) => step.step === "plugins" && step.status === "failed")
-    ?.failureFacts?.find(
-      (fact) => fact.check === "plugins" && fact.code === "plugin-maintenance-retry",
-    )?.message;
+  const step = run.steps.find((step) => maintenanceRetry(step));
+  return step && maintenanceRetry(step)?.message;
 }
 
 function isRecoveryCheck(step: UpdateRunStep) {
@@ -163,7 +186,6 @@ export function revision(version?: string | null, sha?: string | null, other?: s
 
 function recoveryMessage(
   run: UpdateRunRecord,
-  historical: boolean,
   { phase, serving }: ReturnType<typeof updateRunFailureObservation>,
 ) {
   const { rollbackOutcome, recovery, serviceRunning, runningVersion } = run.verification;
@@ -194,15 +216,10 @@ function recoveryMessage(
   const version = serving ?? (readyAfterRollback ? runningVersion : undefined);
   if (version && !uncertain && serviceRunning !== false) {
     const unchanged = version === run.before.version && version !== run.target.version;
-    if (unchanged && restored && !historical) {
+    if (unchanged && restored) {
       return t("updates.run.runningAfterRollback", { version });
     }
-    const message = historical
-      ? "updates.run.recordedServing"
-      : unchanged
-        ? "updates.run.serving"
-        : "updates.run.running";
-    return withOutcome(t(message, { version }));
+    return withOutcome(t("updates.run.recordedServing", { version }));
   }
   const mayHaveChanged =
     restored ||
@@ -234,19 +251,24 @@ function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
     return t("updates.run.ocm");
   }
   const { rollbackOutcome, serviceRunning } = run.verification;
-  if (rollbackOutcome?.status === "failed" || serviceRunning === false || recoveryUnverified(run)) {
-    return t("updates.run.checkService");
+  const checkService =
+    rollbackOutcome?.status === "failed" || serviceRunning === false || recoveryUnverified(run)
+      ? t("updates.run.checkService")
+      : undefined;
+  if (run.steps.some((step) => step.step === "reconcile:abandoned" && step.status === "failed")) {
+    const repair = t("updates.run.repairBeforeRetry", {
+      command: recordedCommand(run, "openclaw update repair"),
+    });
+    return [checkService, repair].filter(Boolean).join(" ");
+  }
+  if (checkService) {
+    return checkService;
   }
   if (cause === "disk-full") {
     return t("updates.run.disk");
   }
   if (cause === "node-unsupported") {
     return t("updates.run.node");
-  }
-  if (run.steps.some((step) => step.step === "reconcile:abandoned" && step.status === "failed")) {
-    return t("updates.run.repairBeforeRetry", {
-      command: recordedCommand(run, "openclaw update repair"),
-    });
   }
   if (run.reason === "missing-tool") {
     return t("updates.run.missingTool");
@@ -281,12 +303,16 @@ function primaryFailureCause(
   return primary === "unknown" || primary === "install-failed" ? recorded : "unknown";
 }
 
-export function describeUpdateFailure(run: UpdateRunRecord, historical = false) {
+export function describeUpdateFailure(run: UpdateRunRecord) {
   const observation = updateRunFailureObservation(run);
   const { phase } = observation;
+  const maintenance = independentMaintenance(run.steps);
   const failed = visibleUpdateSteps(run).filter(
     (step) =>
-      step.status === "failed" && !isRecoveryCheck(step) && !step.step.startsWith("warning:"),
+      step !== maintenance &&
+      step.status === "failed" &&
+      !isRecoveryCheck(step) &&
+      !step.step.startsWith("warning:"),
   );
   const facts = failed.flatMap((step) => step.failureFacts ?? []);
   const shared = formatSharedInstallGatewayFailure({ reason: run.reason, steps: failed });
@@ -303,7 +329,7 @@ export function describeUpdateFailure(run: UpdateRunRecord, historical = false) 
       : cause === "unknown" || cause === "none"
         ? ""
         : t(`updates.history.cause.${cause}`));
-  const recovery = recoveryMessage(run, historical, observation);
+  const recovery = recoveryMessage(run, observation);
   const next = shared ? undefined : failureGuidance(run, cause);
   const summary =
     [stopped, explanation, recovery].filter(Boolean).join(" ") ||
