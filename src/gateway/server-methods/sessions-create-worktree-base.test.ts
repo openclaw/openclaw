@@ -708,6 +708,8 @@ test.each([
   { origin: "conflicting registrations", nested: false, allowed: false },
   { origin: "matching", nested: true, allowed: true },
   { origin: "linked only", nested: false, allowed: true },
+  { origin: "registered local", nested: false, allowed: true },
+  { origin: "registered over clone", nested: false, allowed: false },
   { origin: "local", nested: true, allowed: true },
 ] as const)(
   "linked checkout preserves cwd and checks managed origins ($origin)",
@@ -719,10 +721,11 @@ test.each([
     await git(repo, "config", "protocol.https.allow", "never");
     await git(repo, "config", "core.hooksPath", path.join(workspace, "no-hooks"));
     await git(repo, "worktree", "add", "-b", "review", linked);
-    if (origin === "local") {
+    if (origin === "local" || origin === "registered local") {
       await git(repo, "remote", "remove", "origin");
     } else {
-      await git(repo, "remote", "set-url", "origin", origin === "wrong" ? otherOrigin : gitUrl);
+      const wrong = origin === "wrong" || origin === "registered over clone";
+      await git(repo, "remote", "set-url", "origin", wrong ? otherOrigin : gitUrl);
       if (origin !== "linked only") {
         await registerClonedProjectRegistry({
           path: repo,
@@ -739,7 +742,9 @@ test.each([
     const project =
       origin === "conflicting registrations" || origin === "linked only"
         ? await registerClonedProjectRegistry({ path: linked, name: "Linked", originUrl: gitUrl })
-        : undefined;
+        : origin === "registered local" || origin === "registered over clone"
+          ? await registerProjectRegistry({ path: linked })
+          : undefined;
     const cwd = nested ? path.join(linked, "app") : linked;
     await fs.mkdir(cwd, { recursive: true });
     const key = "agent:main:dashboard:linked";
@@ -777,6 +782,65 @@ test.each([
         }
       }
       expect(setup.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    } finally {
+      await cleanupRun(context, storePath, key);
+    }
+  },
+);
+
+test.each(["direct", "deferred", "before launch"])(
+  "a redirected local registration keeps the checkout and warns the requester (%s)",
+  async (phase) => {
+    const { root, storePath } = await workspaceFixture("redirected-registration");
+    const selected = await initializeRepository(root, "selected");
+    await git(selected, "remote", "remove", "origin");
+    await git(selected, "branch", "base");
+    const project = await registerProjectRegistry({ path: selected });
+    expect(project.repoRoot).toBe(selected);
+    using setup = await observeSetup(selected, true);
+    const replacement = path.join(path.dirname(selected), "replacement");
+    await fs.cp(selected, replacement, { recursive: true });
+    const redirect = async () => {
+      await fs.rename(selected, path.join(root, "original"));
+      await fs.symlink(replacement, selected, process.platform === "win32" ? "junction" : "dir");
+    };
+    const key = "agent:main:dashboard:redirected-registration";
+    const client = operatorClient();
+    const { context, expectNotice } = setupNoticeContext(client);
+    using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+    if (phase === "before launch") {
+      checkout.mockImplementationOnce(async function (this: ManagedWorktreeService, params) {
+        expect(params.runSetupScript).toBe(true);
+        await redirect();
+        checkout.mockRestore();
+        return this.createWithOutcome(params);
+      });
+    } else {
+      await redirect();
+    }
+    try {
+      const created = await createRun(
+        {
+          key,
+          projectId: project.id,
+          worktreeBaseRef: "base",
+          worktreeName: "redirected",
+          ...(phase === "direct" ? {} : { message: "start" }),
+        },
+        { client, context },
+      );
+      if (phase !== "direct") {
+        await settleWorkspaceRuns(context, storePath, key);
+      }
+      expect(readSession(storePath, key)).toMatchObject({
+        projectId: project.id,
+        worktree: { repoRoot: replacement },
+      });
+      expect(setup.start).not.toHaveBeenCalled();
+      expect(created.warnings).toEqual([
+        phase === "before launch" ? pendingWarning : skippedWarning,
+      ]);
+      expectNotice(created, phase === "before launch");
     } finally {
       await cleanupRun(context, storePath, key);
     }

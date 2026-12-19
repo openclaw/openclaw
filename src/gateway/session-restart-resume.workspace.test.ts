@@ -22,7 +22,10 @@ import * as storeCandidates from "../config/sessions/session-store-read-candidat
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as cloneRuntime from "../projects/project-clone-runtime.js";
 import * as projectClone from "../projects/project-clone.js";
-import { findProjectsByCanonicalGitUrl } from "../projects/project-registry.js";
+import {
+  findProjectsByCanonicalGitUrl,
+  registerProjectRegistry,
+} from "../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -419,6 +422,45 @@ it.for(
       } else {
         expect(saved?.pendingWorktree?.setupConsent).toBeUndefined();
       }
+    }),
+);
+
+it.for(["default", "shared"])(
+  "restart rejects setup saved for a redirected local registration (%s store)",
+  (store, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir, workspaceDir }) => {
+      const { setup, cfg, target, entry, operatorSource, selected, setupDatabaseIdentity } =
+        await prepareRestartSetup(store, stateDir, workspaceDir);
+      const project = await registerProjectRegistry({ path: selected });
+      const moved = path.join(workspaceDir, "moved");
+      await fs.rename(selected, moved);
+      await fs.symlink(moved, selected, process.platform === "win32" ? "junction" : "dir");
+      const workspace = await fs.realpath(selected);
+      const saved = projectPreparedSessionWorkspace(undefined, {
+        entry,
+        projectId: project.id,
+        pendingWorktree: { workspace, name: "original", titleSource: "" },
+        setupDatabaseIdentity,
+        preparedLifecycle: {
+          worktreeSetupSource: setup.sourceFor(
+            target,
+            await captureSessionSetupRepository(workspace),
+          ),
+        },
+      });
+      expect(saved.pendingWorktree?.setupConsent).toEqual(expect.any(String));
+      replaceSessionEntrySync(target, {
+        ...entry,
+        ...saved,
+        resumeAfterRestart: { sourceRunId: "opening", operatorSource },
+      });
+      using checkout = vi
+        .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+        .mockRejectedValue(new Error("checkout interrupted"));
+      const context = createContext([], () => cfg);
+      context.resolveGatewayContext = () => context;
+      await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
+      expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([false]);
     }),
 );
 

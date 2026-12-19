@@ -253,7 +253,7 @@ const SESSION_SETUP_PENDING =
 
 export async function captureSessionSetupRepository(
   workspace: string,
-  clone?: { gitUrl?: string; project: ProjectRegistryRecord },
+  selection?: { gitUrl?: string; project: ProjectRegistryRecord },
   checkout?: SetupCheckout,
   onSource?: (root: string) => void,
 ) {
@@ -271,6 +271,11 @@ export async function captureSessionSetupRepository(
     ) {
       return undefined;
     }
+    const local = selection?.project.source === "registered" && !selection.gitUrl;
+    if (local && selection.project.repoRoot !== sourceRoot) {
+      return undefined;
+    }
+    const clone = local ? undefined : selection;
     const checkouts = new Set([sourceRoot, repoRoot]);
     let project: ProjectRegistryRecord | undefined;
     for (const root of checkouts) {
@@ -351,7 +356,7 @@ export async function requestedSetupRepository(
       if (!project || project.id !== projectId) {
         return undefined;
       }
-      if (project.source === "cloned") {
+      if (project.source === "registered" || project.source === "cloned") {
         return captureSessionSetupRepository(workspace, { project }, checkout, onSource);
       }
     }
