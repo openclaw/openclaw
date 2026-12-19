@@ -552,6 +552,13 @@ it("keeps the whole history on later turns of a model whose run was served it", 
   // A switch to another model is still bounded, and records its view for its later turns.
   const switched = viewOf(pending, "openai/other", onB.length)!;
   expect(switched.record).toMatchObject({ previousModel: B });
+  // It records the prompt the last reply sent, the size the view replaced.
+  const last = { ...onB.at(-1)!, usage: { input: 42_000 } } as AgentMessage;
+  const sized = [...onB.slice(0, -1), last, userTurn("question 43")];
+  expect(viewOf(sized, "openai/other", onB.length)?.record).toMatchObject({
+    previousModel: B,
+    promptTokensBefore: 42_000,
+  });
   expect(viewOf([...pending, reply("openai/other", "answer 42")], "openai/other")).toBeDefined();
 });
 
@@ -636,7 +643,11 @@ describe("idle return", () => {
     const first = idleView([...history, returning], history.length, cold)!;
     expect(first).toMatchObject({ switched: false, idle: true });
     expect(first.omitted).toBeGreaterThan(0);
-    expect(first.record).toEqual({ omitted: first.omitted, idle: true });
+    expect(first.record).toEqual({
+      omitted: first.omitted,
+      idle: true,
+      promptTokensBefore: 160_000,
+    });
     expect(JSON.stringify(first.messages[0])).not.toContain("Previous:");
     expect(first.messages.at(-1)).toBe(returning);
 

@@ -34,6 +34,8 @@ export type ContextHandoffRecord = {
   omitted: number;
   /** The same model returned after its prompt cache expired, with no summary to apply. */
   idle?: true;
+  /** Prompt tokens of the last reply before the view, when it reported them. */
+  promptTokensBefore?: number;
 };
 
 function openclawMeta(message: object): Record<string, unknown> | undefined {
@@ -751,35 +753,31 @@ export function selectSwitchView(params: {
     }
     return rows.toReversed();
   };
+  // The last reply before this request; a view records its prompt as the size it replaced. A
+  // reply kept by a later compaction reports the prompt before it, not the history now sent.
+  const last = messages.findLastIndex(
+    (message, index) => index < pendingStart && message.role !== "user",
+  );
+  const reply = messages[last];
+  const lastReply =
+    reply?.role === "assistant" && reply.timestamp > compactedAt && replayedAnswers(reply)
+      ? reply
+      : undefined;
+  // The final request's prompt, not the turn's billed total across its iterations.
+  const promptTokensBefore =
+    lastReply && deriveContextPromptTokens({ lastCallUsage: normalizeUsage(lastReply.usage) });
   // This route answered last, with a large prompt, and its cache has expired since.
   const coldLargeReturn = () => {
     const { idleReturn } = params;
+    // Only after a finished turn: a turn handed off to subagents resumes on their results.
     if (
       !idleReturn ||
-      (idleReturn.cacheExpiresAt !== undefined && params.now <= idleReturn.cacheExpiresAt)
-    ) {
-      return false;
-    }
-    const last = messages.findLastIndex(
-      (message, index) => index < pendingStart && message.role !== "user",
-    );
-    const reply = messages[last];
-    // Only after a finished turn: a turn handed off to subagents resumes on their results. A
-    // reply kept by a later compaction reports the prompt before it, not the history now sent.
-    if (
-      reply?.role !== "assistant" ||
-      reply.timestamp <= compactedAt ||
-      messageRoute(reply) !== route ||
-      reply.stopReason !== "stop"
-    ) {
-      return false;
-    }
-    // The final request's prompt, not the turn's billed total across its iterations.
-    const promptTokens = deriveContextPromptTokens({ lastCallUsage: normalizeUsage(reply.usage) });
-    if (
-      promptTokens === undefined ||
-      promptTokens < idleReturn.minPromptTokens ||
-      !replayedAnswers(reply)
+      (idleReturn.cacheExpiresAt !== undefined && params.now <= idleReturn.cacheExpiresAt) ||
+      !lastReply ||
+      messageRoute(lastReply) !== route ||
+      lastReply.stopReason !== "stop" ||
+      promptTokensBefore === undefined ||
+      promptTokensBefore < idleReturn.minPromptTokens
     ) {
       return false;
     }
@@ -788,8 +786,8 @@ export function selectSwitchView(params: {
     );
     const expiresAt = Math.max(
       idleReturn.cacheExpiresAt ?? -Infinity,
-      typeof reply.timestamp === "number" && lifetimeMs !== undefined
-        ? reply.timestamp + lifetimeMs
+      typeof lastReply.timestamp === "number" && lifetimeMs !== undefined
+        ? lastReply.timestamp + lifetimeMs
         : -Infinity,
     );
     return Number.isFinite(expiresAt) && params.now > expiresAt;
@@ -1131,6 +1129,7 @@ export function selectSwitchView(params: {
             ...(previousModel ? { previousModel } : {}),
             omitted: selection.omitted,
             ...(idle ? { idle: true as const } : {}),
+            ...(promptTokensBefore !== undefined ? { promptTokensBefore } : {}),
           },
         }
       : {}),
