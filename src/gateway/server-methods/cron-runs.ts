@@ -109,7 +109,11 @@ export async function cronRunsHandler(
         cronJobIsVisible(job, visibility, defaultAgentId)
           ? job
           : undefined;
-      if ((callerScope || p.agentId || visibility) && !matchedJob) {
+      // Operator history survives deletion; scoped reads need a live matching owner.
+      if (
+        !matchedJob &&
+        (job || callerScope || p.agentId || (visibility && !visibility.allowUnbound))
+      ) {
         respondCronJobNotFound(respond, jobId!);
         return undefined;
       }
@@ -121,8 +125,13 @@ export async function cronRunsHandler(
           matchedJob && typeof matchedJob.name === "string"
             ? { [jobId!]: matchedJob.name }
             : undefined,
+        // Deleted jobs no longer prove the owner of unkeyed records. Keep only
+        // independently authorized keyed history for session-filtered callers.
         entryFilter: visibility
-          ? (entry) => !entry.sessionKey || visibility(entry.sessionKey, matchedJob?.agentId, entry)
+          ? (entry) =>
+              entry.sessionKey
+                ? visibility(entry.sessionKey, matchedJob?.agentId, entry)
+                : Boolean(matchedJob)
           : undefined,
       };
     };

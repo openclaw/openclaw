@@ -58,6 +58,16 @@ export function createNodeWorkerProcessObserver(options: {
         "Update and reconnect this node to confirm background-command termination after access loss.",
       );
     }
+    if (
+      (input.operation.action === "stop-requester" ||
+        input.operation.action === "list-requesters") &&
+      input.operation.expectedLifecycleRevision !== undefined &&
+      node.workerHost.requesterProcessStopLifecycle !== 1
+    ) {
+      throw new Error(
+        "Update and reconnect this node to confirm incarnation-bound requester Stop.",
+      );
+    }
     const isDispatchAuthorized = () => {
       try {
         authorize();

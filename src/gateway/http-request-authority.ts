@@ -99,6 +99,25 @@ export function runGatewayHttpRequest(
   return context ? context.trackExecution(run) : run();
 }
 
+/** Retain a response-scoped authority and reject expired disclosure before writing bytes. */
+export function bindHttpResponseAuthority<T>(
+  value: T,
+  res: ServerResponse,
+  isCurrent: () => boolean,
+) {
+  return Object.assign({}, value, {
+    assertCurrent: () => {
+      if (res.destroyed || res.writableEnded || !isCurrent()) {
+        if (!res.destroyed && !res.writableEnded) {
+          sendUnauthorized(res);
+        }
+        throw new GatewayRequestAuthorityExpiredError();
+      }
+    },
+  });
+}
+
+/** Request owners consume authority outcomes; unexpected failures keep their own diagnostics. */
 export function finishGatewayHttpAuthorityError(res: ServerResponse, error: unknown): boolean {
   const signal = getAsyncWorkSignal();
   if (signal?.aborted && (error === signal.reason || isAbortError(error))) {

@@ -1,11 +1,13 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveParticipationTools } from "../agents/participation-ceiling.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
 import { getRuntimeConfigSnapshotMetadata } from "../config/runtime-snapshot.js";
 import type { SessionEntry } from "../config/sessions.js";
+import { canReadSessionAccess } from "../config/sessions/session-access.js";
 import { resolveSqliteSessionKey } from "../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { withSessionSourceValidation } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -85,6 +87,9 @@ export function canReceiveSessionEvent(params: {
   }
   const identity = sharingIdentity(client, operatorActor);
   if (!identity) {
+    const ownerEquivalent =
+      Boolean(policyConfig.gateway?.roles) &&
+      isSessionSharingOwnerEquivalent(client, operatorActor);
     return (
       (!operatorScopeSatisfied("operator.sessions.read", client.connect.scopes ?? []) ||
         operatorActor?.kind === "system" ||
@@ -92,7 +97,19 @@ export function canReceiveSessionEvent(params: {
       (!isNamedOperatorRoleEnforcementEnabled(policyConfig) ||
         isSessionSharingOwnerEquivalent(client, operatorActor)) &&
       event !== "session.suggestion" &&
-      event !== "session.typing"
+      event !== "session.typing" &&
+      (ownerEquivalent ||
+        operatorActor?.kind === "system" ||
+        client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID ||
+        sessionKeys.every((key) => {
+          const target = params.prepared.target(key, params.agentId);
+          return (
+            target !== null &&
+            (!client.authenticatedGitHubIdentitySync ||
+              resolveSessionVisibility(target.entry) !== "draft") &&
+            canReadSessionAccess(policyConfig, target.canonicalKey, target.entry, () => false)
+          );
+        }))
     );
   }
   const preparedSharing = params.prepared.sharing;
@@ -174,11 +191,19 @@ export function prepareSessionSharing(
       incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
     });
   };
+  const directEntryFilter = createSessionDirectEntryFilter(params, isCreator, { sessionCap });
   return {
     identity,
     isCreator,
     sessionCap,
     entryFilter,
+    directEntryFilter,
+    canReadDirectTarget: (target: SessionSharingTarget) =>
+      directEntryFilter?.(
+        target.canonicalKey,
+        target.entry,
+        Boolean(identity && prepared?.isMember(target, identity.id)),
+      ) ?? true,
     canReadTarget: (target: SessionSharingTarget) =>
       entryFilter?.(
         target.storeKey,
@@ -551,6 +576,7 @@ export function prepareProjectedSessionSharing(params: {
   const ownerEquivalent =
     !identity && rolesEnforced && isSessionSharingOwnerEquivalent(client, actor);
   const scopes = client?.connect?.scopes;
+  const accessPolicyKey = JSON.stringify(cfg.session?.sharing?.accessPolicy ?? null);
   const readSnapshot = (): ProjectedSharingSnapshot => {
     const viewer = params.owner ?? client ?? cfg;
     const previous = projectedSharingKeys.get(viewer);
@@ -578,10 +604,11 @@ export function prepareProjectedSessionSharing(params: {
       facts[18] === roleProfile?.githubLogin &&
       facts[19] === roleProfile?.profileId &&
       facts[20] === (params.owner ? params.memberAccess : undefined) &&
-      facts.length === 21 + (scopes?.length ?? 0)
+      facts[21] === accessPolicyKey &&
+      facts.length === 22 + (scopes?.length ?? 0)
     ) {
       let i = 0;
-      while (i < (scopes?.length ?? 0) && facts[21 + i] === scopes?.[i]) {
+      while (i < (scopes?.length ?? 0) && facts[22 + i] === scopes?.[i]) {
         i++;
       }
       if (i === (scopes?.length ?? 0)) {
@@ -610,6 +637,7 @@ export function prepareProjectedSessionSharing(params: {
       roleProfile?.githubLogin,
       roleProfile?.profileId,
       params.owner ? params.memberAccess : undefined,
+      accessPolicyKey,
     ];
     const snapshot = { facts: scopes?.length ? next.concat(scopes) : next };
     projectedSharingKeys.set(viewer, snapshot);
@@ -645,6 +673,8 @@ export function prepareProjectedSessionSharing(params: {
         profile && [...profile.aliases].sort(),
         policy,
         rolesEnforced,
+        accessPolicyKey,
+        // Equal effective scopes can retain different source sharing authority.
         ownerEquivalent,
       ]));
     },
@@ -687,24 +717,60 @@ export function createSessionListEntryFilter(
 ):
   | ((
       sessionKey: string | undefined,
-      entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
+      entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito" | "access">,
       isMember?: boolean,
     ) => boolean)
   | undefined {
   const boundary = resolveSessionListBoundary(params, prepared);
   if (boundary === undefined) {
-    return undefined;
+    const actor = resolveGatewayOperatorRoleActor(params.client);
+    if (
+      isGatewayAdmin(params.client) ||
+      actor?.kind === "system" ||
+      isSessionSharingOwnerEquivalent(params.client, actor) ||
+      (!isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
+        params.client?.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID)
+    ) {
+      return undefined;
+    }
+    return (key, entry) =>
+      (!params.client?.authenticatedGitHubIdentitySync ||
+        resolveSessionVisibility(entry) !== "draft") &&
+      canReadSessionAccess(params.cfg, key, entry, () => false);
   }
   if (boundary === "none") {
     return () => false;
   }
-  return createProfileSessionEntryFilter({ ...boundary, membership: params.membership }, isCreator);
+  return createProfileSessionEntryFilter(
+    { ...boundary, cfg: params.cfg, membership: params.membership },
+    isCreator,
+  );
+}
+
+/** Legacy roleless readers may address unset rows, never discover foreign Drafts. */
+export function createSessionDirectEntryFilter(
+  ...args: Parameters<typeof createSessionListEntryFilter>
+): ReturnType<typeof createSessionListEntryFilter> {
+  const [params] = args;
+  const filter = createSessionListEntryFilter(...args);
+  if (
+    params.cfg?.gateway?.roles ||
+    (params.client?.authenticatedGitHubIdentitySync &&
+      !sharingIdentity(params.client, resolveGatewayOperatorRoleActor(params.client))) ||
+    !operatorScopeSatisfied("operator.read", params.client?.connect?.scopes ?? [])
+  ) {
+    return filter;
+  }
+  return (key, entry, isMember) =>
+    (entry.access === undefined && entry.incognito !== true && !isIncognitoSessionKey(key)) ||
+    filter?.(key, entry, isMember) !== false;
 }
 
 export function createProfileSessionEntryFilter(
   params: {
     profileId: string;
     sessionCap?: ReturnType<typeof operatorSessionCap>;
+    cfg?: OpenClawConfig;
     membership?: ReadonlySet<string>;
   },
   isCreator?: ReturnType<typeof prepareSessionCreatorProfile>,
@@ -712,12 +778,13 @@ export function createProfileSessionEntryFilter(
   const creatorMatches = isCreator ?? ((actor) => isSessionCreatorProfile(actor, params.profileId));
   return (
     sessionKey: string | undefined,
-    entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
+    entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito" | "access">,
     isMember = params.membership &&
       readSessionMemberProfile(params.profileId, params.membership).present,
   ) =>
     entry.incognito !== true &&
     !isIncognitoSessionKey(sessionKey) &&
+    canReadSessionAccess(params.cfg, sessionKey, entry, creatorMatches) &&
     (creatorMatches(entry.createdActor) ||
       (params.sessionCap !== "none" &&
         (params.sessionCap !== "invited" || isMember === true) &&

@@ -64,6 +64,9 @@ export function prepareSessionPatchReplacement(params: {
   return {
     replacement: {
       entry: params.projectedEntry,
+      accessMutation:
+        JSON.stringify(params.existingEntry?.access) !==
+        JSON.stringify(params.projectedEntry.access),
       previousSessionKeys,
       sessionKey: params.primaryKey,
     },
@@ -180,6 +183,7 @@ export function createSessionPatchGroupWriter(params: {
       entries,
       patchDiffBaselines,
     ) => {
+      params.store.onCommittedEntries?.(entries, patchDiffBaselines);
       for (const replacement of projected?.replacements ?? []) {
         const entry = entries.get(replacement.sessionKey);
         const receipt = projected?.archiveReceipts?.get(replacement.sessionKey);

@@ -2,6 +2,7 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { filterToolsByMessageProvider } from "./agent-tools.message-provider-policy.js";
 import type { InternalCodingToolsOptions } from "./agent-tools.options.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
+import { resolveAutomationsRunScope } from "./automations-run-scope.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { CORE_TOOL_DEFINITIONS } from "./core-tool-facts.js";
@@ -16,8 +17,31 @@ import {
   hasRestrictiveAllowPolicy,
   replaceWithEffectiveToolAllowlist,
 } from "./tool-policy.js";
+import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { githubPublishToolDefinition } from "./tools/github-publish-tool.js";
 
+function hasSelfScopedAutomations(options?: InternalCodingToolsOptions): boolean {
+  // Native controllers can retain the admitted caller before projecting its run into options.
+  return Boolean(
+    resolveAutomationsRunScope(options).selfJobId ??
+    resolveAutomationsRunScope(getGatewayToolCallerIdentity()).selfJobId,
+  );
+}
+
+/** A parent's self-only grant is not a grant to work it creates. */
+export function childToolDenylist(
+  options: InternalCodingToolsOptions | undefined,
+  requesterToolDenylist: string[],
+  capabilityProfile: ResolvedConversationCapabilityProfile,
+): string[] {
+  return requesterToolDenylist.concat(
+    capabilityProfile.policy.inheritedToolPolicyForSpawn?.deny ?? [],
+    hasSelfScopedAutomations(options) ? [AUTOMATIONS_TOOL_NAME] : [],
+  );
+}
+
+/** Record parent restrictions for future children without adding callable parent tools. */
 export function captureChildToolAllowlist(params: {
   options?: InternalCodingToolsOptions;
   capabilityProfile: ResolvedConversationCapabilityProfile;
@@ -50,7 +74,10 @@ export function captureChildToolAllowlist(params: {
     return undefined;
   }
   const ordinary = params.inheritedToolAllowlist;
-  const initial = [...params.tools, ...extraNames.map((name) => ({ name }))];
+  const childTools = hasSelfScopedAutomations(options)
+    ? params.tools.filter((tool) => tool.name !== AUTOMATIONS_TOOL_NAME)
+    : params.tools;
+  const initial = [...childTools, ...extraNames.map((name) => ({ name }))];
   if (!grant?.allow) {
     replaceWithEffectiveToolAllowlist(ordinary, initial);
     return undefined;

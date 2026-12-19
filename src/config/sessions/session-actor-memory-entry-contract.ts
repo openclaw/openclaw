@@ -57,6 +57,7 @@ export type SessionActorMemoryEntryReads = {
 };
 
 type SessionActorMemoryEntryReplacement = {
+  accessMutation?: boolean;
   sessionKey: string;
   expected: SessionEntry | undefined;
   entry: SessionEntry | undefined;

@@ -337,12 +337,12 @@ export function publishUnchangedSessionTranscriptReceipts(
 
 export function publishCommittedSessionTranscriptReceipts(
   receipts: readonly SessionTranscriptAuthorityReceipt[] | undefined,
-): void {
-  sessionChanges.emitBatch(
-    (receipts ?? []).flatMap((receipt) =>
-      receiptChanges(receipt, undefined, receipt.source.canonicalPath ?? receipt.source.filename),
-    ),
+) {
+  const changes = (receipts ?? []).flatMap((receipt) =>
+    receiptChanges(receipt, undefined, receipt.source.canonicalPath ?? receipt.source.filename),
   );
+  sessionChanges.emitBatch(changes);
+  return changes;
 }
 
 function isTranscriptReceipt(value: unknown): value is SessionTranscriptAuthorityReceipt {

@@ -119,3 +119,22 @@ describe("idle worker capacity negotiation", () => {
     expect(availableWorkerSlots(slots)).toBe(slots.available + (slots.reclaimableIdle ?? 0));
   });
 });
+
+it("negotiates incarnation-bound requester Stop without changing old declarations", () => {
+  const legacy = declaration({ ...workerHost, requesterProcessStop: 1 });
+  expect(parseNodeRunnerInventoryDeclaration(legacy)).toEqual(legacy);
+  const current = declaration({
+    ...workerHost,
+    requesterProcessStop: 1,
+    requesterProcessStopLifecycle: 1,
+  });
+  expect(parseNodeRunnerInventoryDeclaration(current)).toEqual(current);
+  expect(
+    parseNodeRunnerInventoryDeclaration(
+      declaration({
+        ...workerHost,
+        requesterProcessStopLifecycle: 1,
+      }),
+    ),
+  ).toBeNull();
+});

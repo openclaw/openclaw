@@ -80,6 +80,7 @@ export function createChatSendSessionInitialization(params: {
   agentId: string;
   needsCreationBinding: boolean;
   bindOwnerSession?: (source: SessionEntry) => void;
+  assertCreationDefaultCurrent?: () => void;
   authorization: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -102,14 +103,18 @@ export function createChatSendSessionInitialization(params: {
     onDatabaseRegistration: authorization?.followRegistration
       ? (change) => authorization.followRegistration?.(target, change)
       : undefined,
-    ...(params.needsCreationBinding && authorization?.bindCreation
+    ...(params.needsCreationBinding &&
+    (authorization?.bindCreation || params.assertCreationDefaultCurrent)
       ? {
           bindSessionCreation: (operation) => {
-            authorization.bindCreation?.(target, operation);
-            return authorization.assertCurrent;
+            authorization?.bindCreation?.(target, operation);
+            return () => {
+              authorization?.assertCurrent?.();
+              params.assertCreationDefaultCurrent?.();
+            };
           },
           onSessionCreated: (created) => {
-            authorization.recordCreatedSession?.(created);
+            authorization?.recordCreatedSession?.(created);
             if (created.agentId === target.agentId && created.sessionKey === target.sessionKey) {
               params.bindOwnerSession?.(created.entry);
             }

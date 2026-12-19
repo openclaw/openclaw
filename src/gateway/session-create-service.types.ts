@@ -143,6 +143,8 @@ export type CreateGatewaySessionParams = {
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
   incognito?: boolean;
   visibility?: SessionVisibility;
+  access?: SessionEntry["access"];
+  /** Trusted creation default; existing keyed sessions retain their current visibility. */
   defaultVisibility?: SessionVisibility;
   catalogTarget?: TrustedCatalogSessionTarget;
   parentSessionKey?: string;
@@ -157,6 +159,8 @@ export type CreateGatewaySessionParams = {
   permissionMode?: SessionEntry["permissionMode"];
   applyAgentPermissionDefault?: boolean;
   recordFullAccessConsent?: boolean;
+  /** Host-attested direct Control UI profile, never accepted from public params. */
+  attendedControlUiProfile?: boolean;
   toolOverrides?: SessionToolOverrides;
   communication?: SessionEntry["communication"];
   prepareLifecycle?: PrepareGatewaySessionLifecycle;

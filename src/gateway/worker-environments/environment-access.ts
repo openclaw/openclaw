@@ -1,4 +1,5 @@
 import type { WorkerEnvironmentStartStatus } from "../../../packages/gateway-protocol/src/schema/environments.js";
+import { WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import { normalizeCloudRepo } from "../../config/cloud-worker-project-profiles.js";
 import type { OpenClawConfig } from "../../config/types.js";
@@ -718,6 +719,18 @@ export function createWorkerEnvironmentProcessObservation(options: {
     ) {
       throw new Error(
         "Worker process inspection needs the current runtime; update or restart the session worker, then retry.",
+      );
+    }
+    if (
+      (input.operation.action === "list-requesters" ||
+        input.operation.action === "stop-requester") &&
+      input.operation.expectedLifecycleRevision !== undefined &&
+      !record.bootstrapReceipt.protocolFeatures.includes(
+        WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_PROTOCOL_FEATURE,
+      )
+    ) {
+      throw new Error(
+        "Worker cannot confirm an incarnation-bound requester Stop; update it and retry.",
       );
     }
     return await options.trackOperation(

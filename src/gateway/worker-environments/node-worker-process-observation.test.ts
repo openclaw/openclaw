@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { NODE_WORKER_PROCESSES_COMMAND } from "../../infra/node-commands.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
 import { createManager, environment, transport } from "./node-worker-tunnel.test-support.js";
 
 it.each(["authority", "epoch", "connection"] as const)(
@@ -97,5 +98,35 @@ it("does not send requester-process operations to an older supervisor", async ()
       () => {},
     ),
   ).rejects.toThrow("Update and reconnect");
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("does not send an incarnation-bound Stop to an older supervisor", async () => {
+  const record = environment();
+  const nodeTransport = transport();
+  const node = createNodeWorkerBundleTestNode({
+    workerHost: { requesterProcessStop: 1 },
+    commands: [NODE_WORKER_PROCESSES_COMMAND],
+  });
+  nodeTransport.getCurrentNode = async () => node;
+  const invoke = vi.spyOn(nodeTransport, "invoke");
+  const manager = createManager(record, { getTransport: () => nodeTransport });
+  await expect(
+    manager.observeProcesses(
+      {
+        environmentId: record.environmentId,
+        ownerEpoch: record.ownerEpoch,
+        sessionId: "session-1",
+        placementGeneration: 1,
+        expectedBundleHash: record.bootstrapReceipt!.bundleHash,
+        operation: {
+          action: "stop-requester",
+          requester: { profileId: "person" },
+          expectedLifecycleRevision: "old",
+        },
+      },
+      () => {},
+    ),
+  ).rejects.toThrow("incarnation-bound");
   expect(invoke).not.toHaveBeenCalled();
 });

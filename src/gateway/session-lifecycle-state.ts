@@ -43,6 +43,7 @@ type GatewaySessionLifecycleEventParams = {
   assertCommitAllowed?: () => void;
   recordFailureNotice?: false;
   onFailureNoticeRecorded?: () => void;
+  assertTranscriptWriteAllowed?: () => void;
   expectedWriter?: {
     allowUnstartedFailure?: true;
     requireYielded?: true;
@@ -309,7 +310,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       desktopNotice,
       summaryAsTitle,
       errorObservation,
-      assertCommitAllowed: params.assertCommitAllowed,
+      assertCommitAllowed: composeSessionSourceAssertion([
+        params.assertCommitAllowed,
+        params.assertTranscriptWriteAllowed,
+      ]),
     };
     await measureDiagnosticsTimelineSpan(
       "gateway.session_lifecycle.failure_notice",
@@ -317,7 +321,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         withOwnedSessionTranscriptWrites(
           {
             sessionTarget: receipt.target,
-            assertCommitAllowed: params.assertCommitAllowed,
+            assertCommitAllowed: receipt.assertCommitAllowed,
             withTranscriptWrite: trackAsyncWork,
           },
           () => recordGatewaySessionRunFailure(receipt),

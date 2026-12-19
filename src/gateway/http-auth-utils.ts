@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -40,6 +42,7 @@ import {
 import {
   sendGatewayAuthFailure,
   sendMissingScopeForbidden,
+  sendJson,
   sendUnauthorized,
 } from "./http-common.js";
 import { getHeader, selectGatewayHttpAuthorization } from "./http-header-value.js";
@@ -51,7 +54,10 @@ import {
   verifyHttpOperatorDeviceToken,
   type HttpOperatorDeviceToken,
 } from "./http-operator-device-token.js";
-import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
+import {
+  bindHttpResponseAuthority,
+  type GatewayHttpRequestAuthOptions,
+} from "./http-request-authority.js";
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
@@ -488,19 +494,66 @@ export async function authorizeControlUiReadRequestOrReply(
 
 type ControlUiSessionReadFilter = (
   sessionKey: string | undefined,
-  entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
+  entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito" | "access">,
+  membership?: ReadonlySet<string>,
 ) => boolean;
 
 export type AuthorizedControlUiSessionOwnerReadRequest = AuthorizedControlUiReadRequest & {
   canReadSession: ControlUiSessionReadFilter;
+  assertCurrent?: () => void;
 };
 
 export async function authorizeControlUiSessionOwnerReadRequestOrReply(
   params: Omit<ControlUiReadAuthParams, "allowQueryToken" | "requiredOperatorMethod">,
-): Promise<AuthorizedControlUiSessionOwnerReadRequest | null> {
-  // Load session policy before authorization so loading never interrupts an admitted read.
-  const { authorizeSessionOwnerRead } = await import("./http-auth-session-owner.runtime.js");
-  return authorizeSessionOwnerRead(params, authorizeControlUiReadRequestOrReply);
+): Promise<(AuthorizedControlUiSessionOwnerReadRequest & { assertCurrent: () => void }) | null> {
+  const [{ prepareSessionCreatorProfile }, { createProfileSessionEntryFilter }] = await Promise.all(
+    [import("./session-creator.js"), import("./session-sharing-read.js")],
+  );
+  const requestAuth = await authorizeControlUiReadRequestOrReply({
+    ...params,
+    requiredOperatorMethod: "sessions.list",
+  });
+  if (!requestAuth) {
+    return null;
+  }
+  const retain = (canReadSession: ControlUiSessionReadFilter) =>
+    bindHttpResponseAuthority({ ...requestAuth, canReadSession }, params.res, () => {
+      assertRemoteControlUiIngressCurrent(getRemoteControlUiIngressContext(params.req));
+      return (
+        requestAuth.hasCurrentProfileAuthority?.() !== false &&
+        hasCurrentGatewayOperatorAccess(requestAuth.operatorAccessAuthority)
+      );
+    });
+  if (
+    requestAuth.operatorScopes.includes(ADMIN_SCOPE) ||
+    (getRemoteControlUiIngressContext(params.req) &&
+      requestAuth.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID)
+  ) {
+    return retain(() => true);
+  }
+  const profile = requestAuth.preparedSessionProfile;
+  if (!profile?.profileId) {
+    sendJson(params.res, 403, {
+      ok: false,
+      error: { message: "owner access required", type: "forbidden" },
+    });
+    return null;
+  }
+  // Aliases were prepared with the profile; the filter never reads resident state later.
+  const creatorMatches = prepareSessionCreatorProfile(profile.profileId, profile.aliases);
+  const canReadSession: ControlUiSessionReadFilter = (sessionKey, entry, membership) =>
+    createProfileSessionEntryFilter(
+      {
+        profileId: profile.profileId,
+        sessionCap: requestAuth.operatorRolePolicy?.sessions.others,
+        // Awaited image I/O can outlive a source-policy reload. The Gateway's
+        // live reader, not its request-start snapshot, owns each visibility check.
+        cfg: (params.getRuntimeConfig ?? getRuntimeConfig)(),
+        membership,
+      },
+      creatorMatches,
+    )(sessionKey, entry);
+  return retain(canReadSession);
 }
 
 export async function authorizeGatewayHttpRequestOrReply(
@@ -705,13 +758,7 @@ export function resolveTrustedHttpOperatorScopes(
     const header = getHeader(req, "x-openclaw-scopes");
     return header === undefined
       ? scopes
-      : intersectOperatorScopes(
-          scopes,
-          header
-            .split(",")
-            .map((scope) => scope.trim())
-            .filter(Boolean),
-        );
+      : intersectOperatorScopes(scopes, normalizeTrimmedStringList(header.split(",")));
   }
   if (!requestAuth.trustDeclaredOperatorScopes) {
     return [];
@@ -721,10 +768,7 @@ export function resolveTrustedHttpOperatorScopes(
   const scopes =
     headerValue === undefined
       ? [...CLI_DEFAULT_OPERATOR_SCOPES]
-      : headerValue
-          .split(",")
-          .map((scope) => scope.trim())
-          .filter((scope) => scope.length > 0);
+      : normalizeTrimmedStringList(headerValue.split(","));
   return applyHttpOperatorRoleScopeCeiling(scopes, requestAuth);
 }
 

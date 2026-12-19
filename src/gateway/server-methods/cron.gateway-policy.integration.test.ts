@@ -48,6 +48,7 @@ import { handleGatewayRequest } from "../server-methods.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { cronHandlers } from "./cron.js";
+import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
 const gatewayCall = vi.hoisted(() => vi.fn());
@@ -167,6 +168,7 @@ function createPolicyFixture(storePath: string) {
     scopes = identity ? ["operator.write"] : ["operator.admin"],
     directClient?: GatewayClient,
   ) => {
+    await initializeSessionReadContext(context);
     const client = directClient ?? createSyntheticPluginRuntimeClient({ scopes });
     if (identity) {
       client.internal = { ...client.internal, agentRuntimeIdentity: identity };

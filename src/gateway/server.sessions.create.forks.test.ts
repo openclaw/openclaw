@@ -17,7 +17,6 @@ import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/sessi
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
-import type { SessionCatalogProvider } from "../plugins/session-catalog.js";
 import {
   createColdPluginFixture,
   isColdPluginRuntimeLoaded,
@@ -32,9 +31,11 @@ import {
 import {
   setupSessionCreateHandlerTestHarness,
   requireNonEmptyString,
+  installSessionCatalog,
 } from "./server.sessions.create.test-support.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import type { GatewaySessionCommitResult } from "./session-create-service.types.js";
+import { roleClient } from "./session-sharing.test-utils.js";
 import { agentDiscoveryMock, testState, writeSessionStore } from "./test-helpers.js";
 import { createClaudeCliRegistrationFixture } from "./test-helpers.plugin-registry.js";
 import {
@@ -123,6 +124,151 @@ test.each([
     expect(created).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST", message } });
   },
 );
+
+test("sessions.create forks the parent transcript into the new session", async () => {
+  registerForkableCliBackend();
+  const { dir, storePath } = await createSessionStoreDir();
+  testState.sessionConfig = { scope: "per-sender" };
+  const parent = await createCompactedSessionFixture(dir);
+  const creator = roleClient("write", "transcript-fork-creator");
+  const creatorProfileId = requireNonEmptyString(
+    creator.authenticatedUserProfile?.profileId,
+    "fork creator profile",
+  );
+  const projectRoot = path.join(dir, "qa-writer");
+  await fs.mkdir(projectRoot);
+  await writeSessionStore({
+    entries: {
+      main: sessionStoreEntry(parent.sessionId, {
+        visibility: "draft",
+        createdActor: { type: "human", source: "profile", id: creatorProfileId },
+        sessionFile: parent.sessionFile,
+        projectId: "qa-writer",
+        spawnedCwd: projectRoot,
+        sessionRoot: projectRoot,
+        totalTokens: 123,
+        totalTokensFresh: true,
+        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+        cliSessionBindings: {
+          "claude-cli": { sessionId: "native-parent", resumeCheckpointId: "parent-checkpoint" },
+        },
+      }),
+    },
+  });
+  await seedSessionTranscript({
+    sessionId: parent.sessionId,
+    sessionKey: "agent:main:main",
+    storePath,
+    messages: [
+      { role: "user", content: "before compaction" },
+      { role: "assistant", content: [{ type: "text", text: "working on it" }] },
+    ],
+  });
+
+  const created = await directSessionReq<{
+    key?: string;
+    sessionId?: string;
+    entry?: {
+      sessionFile?: string;
+      parentSessionKey?: string;
+      forkSource?: { sessionKey: string; sessionId: string };
+      forkedFromParent?: boolean;
+      totalTokens?: number;
+      totalTokensFresh?: boolean;
+    };
+  }>(
+    "sessions.create",
+    {
+      agentId: "main",
+      parentSessionKey: "main",
+      key: "agent:main:dashboard:fork-publication",
+      fork: true,
+    },
+    { client: creator },
+  );
+
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  expect(created.payload?.entry?.parentSessionKey).toBe("agent:main:main");
+  expect(created.payload?.entry?.forkSource).toEqual({
+    sessionKey: "agent:main:main",
+    sessionId: parent.sessionId,
+  });
+  expect(created.payload?.entry?.forkedFromParent).toBe(true);
+  expect(created.payload?.entry?.totalTokens).toBeUndefined();
+  expect(created.payload?.entry?.totalTokensFresh).toBe(false);
+  expect(created.payload?.sessionId).not.toBe(parent.sessionId);
+  expect(created.payload?.entry).not.toHaveProperty("sessionFile");
+  const readMessages = async (scope: {
+    sessionFile?: string;
+    sessionId: string;
+    sessionKey: string;
+    storePath: string;
+  }) =>
+    (await loadTranscriptEvents(scope))
+      .filter((entry): entry is { type: "message"; message: unknown } => {
+        return (
+          entry !== null &&
+          typeof entry === "object" &&
+          "type" in entry &&
+          entry.type === "message" &&
+          "message" in entry
+        );
+      })
+      .map((entry) => entry.message);
+  const forkedSessionId = requireNonEmptyString(created.payload?.sessionId, "forked session id");
+  expect(
+    await readMessages({
+      sessionId: forkedSessionId,
+      sessionKey: created.payload?.key ?? "",
+      storePath,
+    }),
+  ).toEqual(
+    await readMessages({
+      sessionId: parent.sessionId,
+      sessionKey: "agent:main:main",
+      storePath,
+    }),
+  );
+
+  const key = requireNonEmptyString(created.payload?.key, "forked session key");
+  expect(loadSessionEntry({ sessionKey: key, storePath })).toMatchObject({
+    visibility: "draft",
+    projectId: "qa-writer",
+    spawnedCwd: projectRoot,
+    sessionRoot: projectRoot,
+    sessionId: created.payload?.sessionId,
+    cliSessionBindings: {
+      "claude-cli": {
+        sessionId: "native-parent",
+        resumeCheckpointId: "parent-checkpoint",
+        forkNextResume: true,
+      },
+    },
+    forkSource: {
+      sessionKey: "agent:main:main",
+      sessionId: parent.sessionId,
+    },
+  });
+  expect(loadSessionEntry({ sessionKey: key, storePath })).not.toHaveProperty("forkedFromParent");
+  const listed = await directSessionReq<{
+    sessions?: Array<{
+      key: string;
+      forkedFromParent?: boolean;
+    }>;
+  }>("sessions.list", {}, { client: creator });
+  expect(listed.ok, JSON.stringify(listed.error)).toBe(true);
+  const listedFork = listed.payload?.sessions?.find((row) => row.key === key);
+  expect(listedFork).toBeDefined();
+  expect(listedFork?.forkedFromParent).toBe(true);
+  const hidden = await directSessionReq<{ sessions: Array<{ key: string }> }>(
+    "sessions.list",
+    {},
+    { client: roleClient("write", "transcript-fork-outsider") },
+  );
+  expect(hidden.ok, JSON.stringify(hidden.error)).toBe(true);
+  expect(hidden.payload?.sessions.some((row) => row.key === key)).toBe(false);
+  testState.sessionConfig = undefined;
+});
 
 async function seedSizedForkParent(dir: string, entry: Parameters<typeof sessionStoreEntry>[1]) {
   const parent = await createCompactedSessionFixture(dir);
@@ -419,28 +565,6 @@ type CreatedSession = Pick<
   "key" | "entry" | "resolved"
 > & { sessionId: string };
 
-function installSessionCatalog(
-  resolveCreateSession: NonNullable<SessionCatalogProvider["resolveCreateSession"]>,
-  cli = false,
-) {
-  const registry = createEmptyPluginRegistry();
-  if (cli) {
-    registry.cliBackends.push(createClaudeCliRegistrationFixture());
-  }
-  registry.sessionCatalogs.push({
-    pluginId: "anthropic",
-    source: "test",
-    provider: {
-      id: "claude",
-      label: "Claude Code",
-      resolveCreateSession,
-      list: vi.fn(async () => []),
-      read: vi.fn(async ({ hostId, threadId }) => ({ hostId, threadId, items: [] })),
-    },
-  });
-  setActivePluginRegistry(registry);
-}
-
 test.each(["cli", "enabled", "disabled"] as const)(
   "sessions.create resolves a catalog target server-side with a %s harness",
   async (harness) => {
@@ -474,7 +598,10 @@ test.each(["cli", "enabled", "disabled"] as const)(
       model: "anthropic/claude-opus-4-8",
       agentRuntime,
     }));
-    installSessionCatalog(resolveCreateSession, harness === "cli");
+    installSessionCatalog(
+      resolveCreateSession,
+      harness === "cli" ? createClaudeCliRegistrationFixture() : undefined,
+    );
     testState.sessionConfig = { dmScope: "main" };
     await writeSessionStore({ entries: { main: sessionStoreEntry("sess-parent-catalog") } });
 

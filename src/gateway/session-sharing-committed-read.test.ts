@@ -236,6 +236,52 @@ it("retains sessions.send access during a worker writer update and rejects a vis
         publication.settle(undefined, false);
       }
     }
+    // Pending changes to access-relevant fields cannot borrow the prior grant.
+    const revocations: SessionEntry[] = [
+      { ...shared, access: { mode: "creator" } },
+      { ...shared, createdVia: "channel" },
+      { ...shared, delivery: { kind: "internal" } },
+      { ...shared, sessionId: "replacement" },
+      { ...shared, lifecycleRevision: "replacement-revision" },
+    ];
+    for (const next of revocations) {
+      const publication = retainSessionEntryWorkerPublication({
+        agentId: scope.agentId,
+        storePath: database.path,
+        databaseIdentity: identity,
+      });
+      try {
+        publication.beginChanges(
+          [scope.sessionKey],
+          undefined,
+          undefined,
+          undefined,
+          new Map([[scope.sessionKey, next]]),
+        );
+        expectCurrent(auth, "session changed");
+      } finally {
+        publication.settle(undefined, false);
+      }
+      expectCurrent(auth);
+    }
+    const memberPublication = retainSessionEntryWorkerPublication({
+      agentId: scope.agentId,
+      storePath: database.path,
+      databaseIdentity: identity,
+    });
+    try {
+      memberPublication.beginChanges(
+        [scope.sessionKey],
+        new Map([[scope.sessionKey, "member"]]),
+        undefined,
+        undefined,
+        new Map([[scope.sessionKey, shared]]),
+      );
+      expectCurrent(auth, "session changed");
+    } finally {
+      memberPublication.settle(undefined, false);
+    }
+    expectCurrent(auth);
   });
 });
 
@@ -272,7 +318,11 @@ it("keeps retained Goal Resume access during its successor's writer handoff", ()
       lifecycleRunId: "successor",
       activeWriterRunId: "successor",
     };
-    const assertDuringPublication = (entry: SessionEntry, check: () => void) => {
+    const assertDuringPublication = (
+      entry: SessionEntry,
+      check: () => void,
+      membershipChanged = false,
+    ) => {
       const publication = retainSessionEntryWorkerPublication({
         agentId: "main",
         storePath: owner.path,
@@ -280,7 +330,7 @@ it("keeps retained Goal Resume access during its successor's writer handoff", ()
       });
       publication.begin(
         [sessionKey],
-        [],
+        membershipChanged ? [sessionKey] : [],
         [],
         [sessionKey],
         undefined,
@@ -298,6 +348,16 @@ it("keeps retained Goal Resume access during its successor's writer handoff", ()
     assertDuringPublication({ ...successor, visibility: "draft" }, () => {
       expect(() => run.assertCurrent()).toThrow("session changed before sessions.goal.update");
     });
+    assertDuringPublication({ ...successor, access: { mode: "creator" } }, () => {
+      expect(() => run.assertCurrent()).toThrow("session changed before sessions.goal.update");
+    });
+    assertDuringPublication(
+      successor,
+      () => {
+        expect(() => run.assertCurrent()).toThrow("session changed before sessions.goal.update");
+      },
+      true,
+    );
   }));
 
 it.each(["resident", "fixed", "alias"] as const)(
@@ -443,7 +503,7 @@ it.each([false, true])(
 
       replaceSessionEntrySync(scope, { ...shared, visibility: "draft", updatedAt: 2 });
       inWriterTransaction(owner.db, () =>
-        expectCurrent(authorization, "session is draft for this connection"),
+        expectCurrent(authorization, `Session "${sessionKey}" was not found.`),
       );
       replaceSessionEntrySync(scope, { ...shared, updatedAt: 3 });
       inWriterTransaction(owner.db, () => expectCurrent(authorization));

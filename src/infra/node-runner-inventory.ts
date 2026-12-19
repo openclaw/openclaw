@@ -19,6 +19,7 @@ export const NODE_WORKER_PORTAL_STREAM_VERSION = 1;
 export const NODE_WORKER_ENVIRONMENT_SESSION_VERSION = 1;
 export const NODE_WORKER_STATUS_WAIT_VERSION = 1;
 export const NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION = 1;
+export const NODE_WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_VERSION = 1;
 export const NODE_WORKER_PREPARED_WORKSPACE_VERSION = 1;
 export const NODE_WORKER_NATIVE_INFERENCE_VERSION = 1;
 export const NODE_WORKER_INFERENCE_SETUP_ERROR =
@@ -105,6 +106,9 @@ const WorkerHost = z
       environmentSession: z.literal(NODE_WORKER_ENVIRONMENT_SESSION_VERSION).optional(),
       statusWait: z.literal(NODE_WORKER_STATUS_WAIT_VERSION).optional(),
       requesterProcessStop: z.literal(NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION).optional(),
+      requesterProcessStopLifecycle: z
+        .literal(NODE_WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_VERSION)
+        .optional(),
       deviceFolders: z.literal(true).optional(),
       preparedWorkspace: z.literal(NODE_WORKER_PREPARED_WORKSPACE_VERSION).optional(),
       capturedExecPolicy: z.literal(true).optional(),
@@ -123,6 +127,7 @@ const WorkerHost = z
     }).refine(
       (host) =>
         (host.bundleStatus === undefined || host.bundleRetention !== undefined) &&
+        (host.requesterProcessStopLifecycle === undefined || host.requesterProcessStop === 1) &&
         (host.capacity.reclaimableIdle === undefined || host.idleRetention === true) &&
         (host.sandboxExec === undefined || host.sandboxExecIsolation === undefined),
     ),

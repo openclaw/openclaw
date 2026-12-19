@@ -185,27 +185,67 @@ async function runManagedWorkerCommand(
                   ),
                 { includeIndependentServices: true },
               );
+              const revision = operation.expectedLifecycleRevision;
+              if (revision !== undefined) {
+                const scopeOwners = captureExecRequestCancellation(
+                  { sessionId: owner.sessionId, agentId: owner.agentId },
+                  (identity) =>
+                    operation.action !== "stop-requester" ||
+                    operation.runId === undefined ||
+                    matchesExecRequestTurn(identity, {
+                      runId: operation.runId,
+                      sessionId: owner.sessionId,
+                    }),
+                  { includeIndependentServices: true },
+                );
+                if (
+                  scopeOwners.owners.some(
+                    ({ identity }) =>
+                      !identity.workerRequester && !identity.initiatingPersonalOperator,
+                  )
+                ) {
+                  return {
+                    error: "Worker requester identity is unavailable; Stop is unconfirmed.",
+                  };
+                }
+              }
+              // A retained pre-feature requester cannot prove which incarnation it belongs to.
+              if (
+                revision !== undefined &&
+                stopped.owners.some(
+                  ({ identity }) => !identity.workerRequester?.sessionLifecycleRevision,
+                )
+              ) {
+                return {
+                  error: "Worker requester incarnation is unavailable; Stop is unconfirmed.",
+                };
+              }
+              const matchesRevision = (identity: (typeof stopped.owners)[number]["identity"]) =>
+                revision === undefined ||
+                identity.workerRequester?.sessionLifecycleRevision === revision;
               if (operation.action === "list-requesters") {
                 const requesters = new Map(
-                  stopped.owners.flatMap(({ identity }) =>
-                    identity.runId && identity.workerRequester
-                      ? [
-                          [
-                            identity.runId,
-                            {
-                              runId: identity.runId,
-                              requester: WorkerProcessRequesterSchema.parse(
-                                identity.workerRequester,
-                              ),
-                            },
-                          ] as const,
-                        ]
-                      : [],
-                  ),
+                  stopped.owners.flatMap(({ identity }) => {
+                    if (
+                      !identity.runId ||
+                      !identity.workerRequester ||
+                      !matchesRevision(identity)
+                    ) {
+                      return [];
+                    }
+                    // Legacy observers use a closed requester schema and do not know this field.
+                    const { sessionLifecycleRevision: _sessionLifecycleRevision, ...legacy } =
+                      identity.workerRequester;
+                    const requester = WorkerProcessRequesterSchema.parse(
+                      revision === undefined ? legacy : identity.workerRequester,
+                    );
+                    return [[identity.runId, { runId: identity.runId, requester }] as const];
+                  }),
                 );
                 return { result: { requesters: [...requesters.values()] } };
               }
-              const requested = stopped.cancel();
+              // Selection and cancellation happen synchronously on this captured owner set.
+              const requested = stopped.cancel(matchesRevision);
               await stopped.settle();
               return { result: { requested } };
             }

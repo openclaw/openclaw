@@ -72,6 +72,7 @@ import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 
 export type SessionEntryCanonicalReplacement = SqliteSessionEntryReplacement & {
   previousSessionKeys: readonly string[];
+  accessMutation?: boolean;
 };
 
 type CreationProjection = {
@@ -156,6 +157,7 @@ async function applyMemorySessionEntryReplacementProjection<T, TReplacement>(
         sessionKey: replacement.sessionKey,
         expected: prepared.get(replacement.sessionKey),
         entry: replacement.entry,
+        accessMutation: replacement.accessMutation,
         label:
           params.labelClaim?.sessionKey === replacement.sessionKey
             ? params.labelClaim.label
@@ -210,7 +212,17 @@ async function applyMemorySessionEntryReplacementProjection<T, TReplacement>(
               preservation?.capture();
             },
           },
-          { committed: () => params.onLifecycleCommitted?.(false) },
+          {
+            committed: ({ changes }) => {
+              const current = new Map(
+                changes.flatMap(({ sessionKey, after }) =>
+                  after?.entry ? [[sessionKey, after.entry] as const] : [],
+                ),
+              );
+              params.onCommittedEntries?.(current);
+              params.onLifecycleCommitted?.(false);
+            },
+          },
         ),
       );
       if (params.afterCommitted) {
@@ -706,6 +718,7 @@ export async function applySessionEntryCanonicalReplacements<T>(
       [...(replacements ?? [])].map((replacement) => {
         const normalized: SessionEntryCanonicalReplacement = {
           entry: replacement.entry,
+          accessMutation: replacement.accessMutation,
           previousSessionKeys: uniqueStrings(
             replacement.previousSessionKeys.map((key) => key.trim()).filter(Boolean),
           ),

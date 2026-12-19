@@ -31,6 +31,7 @@ import {
 } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
+import { preserveCreationStamp } from "./session-entry-provenance.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
@@ -85,8 +86,13 @@ function importSqliteSessionRowsInTransaction(
     currentEntry.lifecycleRevision === params.entry.lifecycleRevision
       ? currentEntry.agentHarnessId?.trim()
       : undefined;
+  // The stored policy and its creator belong to the logical node. A legacy
+  // transcript import must retain them when that node already has access metadata.
+  const entryWithRetainedAccess = currentEntry?.access
+    ? preserveCreationStamp({ ...params.entry, access: currentEntry.access }, currentEntry)
+    : params.entry;
   const importedEntry = {
-    ...params.entry,
+    ...entryWithRetainedAccess,
     ...(preservedHarnessId ? { agentHarnessId: preservedHarnessId } : {}),
     sessionFile: resolved.sessionKey,
   };
