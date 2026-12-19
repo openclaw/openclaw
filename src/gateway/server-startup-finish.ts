@@ -38,7 +38,10 @@ import type { GatewayKernelRuntime } from "./server-kernel-request-runtime.js";
 import { clearGatewayMaintenanceHandles } from "./server-maintenance-lifecycle.js";
 import { refreshConnectedNodeSurfaceCaches } from "./server-methods/nodes.read.js";
 import { broadcastPortalChange } from "./server-methods/portals.session.js";
-import { assertGatewayRuntimeSecurityConfig } from "./server-runtime-config.js";
+import {
+  assertGatewayRestartCandidateAuth,
+  assertGatewayRuntimeSecurityConfig,
+} from "./server-runtime-config.js";
 import { logGatewayReady } from "./server-startup-readiness.js";
 import { startGatewayTlsRenewal } from "./server-tls-renewal.js";
 import type { GatewayHttpTransport } from "./server-transport-bridge.js";
@@ -570,7 +573,13 @@ export async function finishGatewayStartup(params: {
               );
             }
           }
-          if (!plan.restartGateway) {
+          if (plan.restartGateway) {
+            await assertGatewayRestartCandidateAuth({
+              cfg: prepared.config,
+              auth: opts.auth,
+              tailscale: opts.tailscale,
+            });
+          } else {
             assertRuntimeSecurityConfig(prepared.config, candidate.runtimeEnv.env);
           }
           return candidate;
