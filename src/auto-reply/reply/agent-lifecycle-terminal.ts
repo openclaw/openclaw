@@ -1,6 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import {
+  bindAgentRunTerminalMessageId,
+  readAgentRunTerminalMessageId,
+} from "../../agents/agent-run-terminal-message.js";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
@@ -84,7 +88,7 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
       metadata[key] = record[key];
     }
   }
-  return metadata;
+  return bindAgentRunTerminalMessageId(metadata, readAgentRunTerminalMessageId(meta));
 }
 
 export function resolveDeferredLifecycleTerminal(
@@ -98,7 +102,10 @@ export function resolveDeferredLifecycleTerminal(
   return recoveryError
     ? {
         error: recoveryError,
-        metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+        metadata: bindAgentRunTerminalMessageId(
+          { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+          readAgentRunTerminalMessageId(metadata),
+        ),
       }
     : {
         error:
@@ -145,7 +152,10 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (phase === "finishing" && state.kind === "pending") {
       state.deferredError = readStringValue(evt.data.error) ?? state.deferredError;
-      Object.assign(state.metadata, resolveAgentLifecycleTerminalMetadata(evt.data));
+      bindAgentRunTerminalMessageId(
+        Object.assign(state.metadata, resolveAgentLifecycleTerminalMetadata(evt.data)),
+        readAgentRunTerminalMessageId(evt.data) ?? readAgentRunTerminalMessageId(state.metadata),
+      );
     }
     if (phase === "end" || phase === "error") {
       state = { kind: "emitted" };
@@ -314,7 +324,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
       lifecycleGeneration: params.getLifecycleGeneration(),
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
       stream: "lifecycle",
-      data,
+      data: bindAgentRunTerminalMessageId(
+        data,
+        workspaceFailure
+          ? undefined
+          : (readAgentRunTerminalMessageId(extraData) ??
+              readAgentRunTerminalMessageId(
+                isRecord(terminalValue) ? terminalValue.meta : undefined,
+              ) ??
+              readAgentRunTerminalMessageId(pending.metadata)),
+      ),
       ...(replayAdmissionConflict ? { replayAdmissionConflict: true } : {}),
     };
   };
@@ -335,7 +354,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
       current.kind === "captured"
         ? current.event
         : prepareTerminal(current, phase, resultOrError, extraData);
-    const settled = { ...event, data: { ...event.data, executionSettled: true } };
+    const settled = {
+      ...event,
+      data: bindAgentRunTerminalMessageId(
+        { ...event.data, executionSettled: true },
+        readAgentRunTerminalMessageId(event.data),
+      ),
+    };
     emitAgentEvent(settled);
     params.onTerminalEvent?.(settled);
   };

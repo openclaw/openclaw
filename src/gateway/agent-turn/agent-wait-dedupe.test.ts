@@ -2,12 +2,26 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
+import { readAgentRunTerminalMessageId } from "../../agents/agent-run-terminal-message.js";
+import {
+  buildRunEntryTerminal,
+  resolveRunEntryTerminalOutcome,
+} from "../../agents/embedded-agent-runner/run-entry-terminal.js";
+import {
+  assistantMessage,
+  attemptResult,
+  prepareAttempt,
+} from "../../agents/embedded-agent-runner/run/terminal-preparation.test-support.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun, reserveSteerCandidate } from "../../auto-reply/reply/queue/enqueue.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { derivePersistedSessionLifecyclePatch } from "../../config/sessions/session-run-lifecycle-projection.js";
-import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  bindAgentAssistantSource,
+  emitAgentEvent,
+  getAgentEventLifecycleGeneration,
+} from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   bindGatewayContextResolver,
@@ -181,6 +195,46 @@ function runFixture(dedupe = new Map<string, DedupeEntry>()) {
     job: () => waitForAgentJob({ runId, timeoutMs: 0 }),
   };
 }
+
+it("keeps saved reply identity out of live agent.wait receipts", async () => {
+  const fixture = runFixture();
+  const assistant = assistantMessage("stop");
+  bindAgentAssistantSource(assistant, {
+    committedMessageId: "wait-saved-final",
+    committedMessageSeq: 3,
+  });
+  const prepared = await prepareAttempt({
+    attempt: attemptResult({}, assistant),
+    currentAttemptCompletedAssistant: assistant,
+    runParams: { runId: fixture.runId },
+  });
+  const result = { payloads: [], meta: { durationMs: 0, agentMeta: prepared.agentMeta } };
+  const terminal = buildRunEntryTerminal({
+    result,
+    outcome: resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }),
+    behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+    runId: fixture.runId,
+    requested: { provider: "openai", model: "gpt-5.4" },
+    sessionId: "session-1",
+  });
+  expect(readAgentRunTerminalMessageId(terminal.metadata)).toBe("wait-saved-final");
+  expect(terminal.metadata).not.toHaveProperty("assistantTranscriptMessageId");
+  lifecycle(fixture.runId, { phase: "end", startedAt: 100, endedAt: 200, ...terminal.metadata });
+  fixture.complete();
+  const waiter = fixture.wait();
+  await waiter.promise;
+  expect(waiter.respond).toHaveBeenCalledWith(
+    true,
+    expect.objectContaining({
+      runId: fixture.runId,
+      status: "ok",
+      terminalReceipt: expect.objectContaining({ runId: fixture.runId }),
+    }),
+  );
+  const payload = waiter.respond.mock.calls[0]?.[1];
+  expect(payload.terminalReceipt).not.toHaveProperty("assistantTranscriptMessageId");
+  expect(Object.getOwnPropertySymbols(payload.terminalReceipt)).toEqual([]);
+});
 
 async function ownedWaitSession(sessionKey: string, sessionId: string, ownerId: string) {
   const cfg = rolePolicyConfig();

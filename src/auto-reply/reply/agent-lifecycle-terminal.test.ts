@@ -1,4 +1,8 @@
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  bindAgentRunTerminalMessageId,
+  readAgentRunTerminalMessageId,
+} from "../../agents/agent-run-terminal-message.js";
 import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
@@ -40,7 +44,13 @@ describe("createAgentLifecycleTerminalBackstop", () => {
   }
 
   function finishing(terminal: ReturnType<typeof createTerminal>, data: Record<string, unknown>) {
-    terminal.note({ stream: "lifecycle", data: { phase: "finishing", ...data } });
+    terminal.note({
+      stream: "lifecycle",
+      data: bindAgentRunTerminalMessageId(
+        { phase: "finishing", ...data },
+        readAgentRunTerminalMessageId(data),
+      ),
+    });
   }
 
   it.each([
@@ -221,10 +231,16 @@ describe("createAgentLifecycleTerminalBackstop", () => {
 
   it.each([false, true])("keeps only the selected attempt receipt (retry=%s)", (retry) => {
     const terminal = createTerminal();
-    finishing(terminal, {
-      error: "first failure",
-      assistantTranscriptIdempotencyKey: "saved-A",
-    });
+    finishing(
+      terminal,
+      bindAgentRunTerminalMessageId(
+        {
+          error: "first failure",
+          assistantTranscriptIdempotencyKey: "saved-A",
+        },
+        "saved-row-A",
+      ),
+    );
     terminal.capture("error", new Error("first failure"));
     expect(emitAgentEvent).not.toHaveBeenCalled();
     if (retry) {
@@ -233,6 +249,8 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     terminal.emit("error", new Error(retry ? "preparation failed" : "first failure"));
     const { data } = emitted();
     expect(data.assistantTranscriptIdempotencyKey).toBe(retry ? undefined : "saved-A");
+    expect(data).not.toHaveProperty("assistantTranscriptMessageId");
+    expect(readAgentRunTerminalMessageId(data)).toBe(retry ? undefined : "saved-row-A");
     expect(data.error).toBe(retry ? "preparation failed" : "first failure");
     expect(data.executionSettled).toBe(true);
   });

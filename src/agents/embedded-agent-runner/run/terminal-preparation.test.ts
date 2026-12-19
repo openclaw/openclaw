@@ -4,7 +4,9 @@ import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
+import { bindAgentAssistantSource } from "../../../infra/agent-events.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
+import { readAgentRunTerminalMessageId } from "../../agent-run-terminal-message.js";
 import {
   markCoreTtsAttemptResult,
   markCoreTtsToolResult,
@@ -72,6 +74,20 @@ vi.mock("./payloads.js", () => ({
 }));
 
 describe("prepareEmbeddedRunTerminal", () => {
+  it("keeps the saved reply identity out of its public terminal receipt", async () => {
+    const assistant = assistantMessage("stop");
+    bindAgentAssistantSource(assistant, {
+      committedMessageId: "saved-final",
+      committedMessageSeq: 3,
+    });
+    const prepared = await prepareAttempt({
+      attempt: attemptResult({}, assistant),
+      currentAttemptCompletedAssistant: assistant,
+    });
+    expect(prepared.agentMeta.terminalReceipt).not.toHaveProperty("assistantTranscriptMessageId");
+    expect(Object.getOwnPropertySymbols(prepared.agentMeta.terminalReceipt)).toEqual([]);
+    expect(readAgentRunTerminalMessageId(prepared.agentMeta.terminalReceipt)).toBe("saved-final");
+  });
   it("retains a saved receipt without claiming terminal transcript ownership", async () => {
     const prepared = await prepareAttempt({
       attempt: attemptResult({

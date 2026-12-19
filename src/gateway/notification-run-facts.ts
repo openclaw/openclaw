@@ -58,9 +58,16 @@ export function captureNotificationRunFacts(runId: string): NotificationRunFacts
   };
 }
 
-export function markMediaReply(
+export function completeNotificationRunFacts(
   facts: NotificationRunFacts | undefined,
   mediaOnly: boolean,
+  completionMessageId?: string,
 ): NotificationRunFacts | undefined {
-  return facts && mediaOnly ? { ...facts, replied: true } : facts;
+  return facts
+    ? {
+        ...facts,
+        ...(mediaOnly ? { replied: true } : {}),
+        ...(completionMessageId ? { completionMessageId } : {}),
+      }
+    : undefined;
 }

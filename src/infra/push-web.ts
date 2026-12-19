@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import https from "node:https";
 import type { LookupFunction } from "node:net";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { webPushCompletionInput } from "../shared/web-push-completion.js";
 import { shouldUseEnvHttpProxyForUrl } from "./net/proxy-env.js";
 import {
   assertHostnameAllowedWithPolicy,
@@ -205,6 +206,7 @@ export async function clearBoundWebPushSubscription(params: {
 }
 
 type WebPushPayload = {
+  completion?: import("../shared/web-push-completion.js").WebPushCompletion & { profileId: string };
   title: string;
   body?: string;
   renotify?: boolean;
@@ -231,6 +233,30 @@ export async function prepareWebPushNotificationSender(
       return [];
     }
 
+    const { completion, ...notification } = payload;
+    let boundedNotification = notification;
+    let encodedPayload = JSON.stringify(boundedNotification);
+    // RFC 8291 leaves 3993 plaintext bytes within the mandatory 4096-byte push limit.
+    if (boundedNotification.icon && Buffer.byteLength(encodedPayload) > 3_993) {
+      const { icon: _icon, ...withoutIcon } = boundedNotification;
+      boundedNotification = withoutIcon;
+      encodedPayload = JSON.stringify(boundedNotification);
+    }
+    if (completion) {
+      const withCompletion = JSON.stringify({
+        ...boundedNotification,
+        completion: {
+          v: 1,
+          key: createHash("sha256")
+            .update(webPushCompletionInput(completion, completion.profileId))
+            .digest("hex"),
+        },
+      });
+      if (Buffer.byteLength(withCompletion) <= 3_993) {
+        encodedPayload = withCompletion;
+      }
+    }
+
     const mapped: WebPushSendResult[] = await Promise.all(
       subscriptions.map(async (subscription): Promise<WebPushSendResult> => {
         const pushSubscription = {
@@ -243,11 +269,6 @@ export async function prepareWebPushNotificationSender(
 
         try {
           assertWebPushEndpointAllowed(subscription.endpoint);
-          let encodedPayload = JSON.stringify(payload);
-          if (payload.icon && Buffer.byteLength(encodedPayload) > 3_993) {
-            const { icon: _icon, ...withoutIcon } = payload;
-            encodedPayload = JSON.stringify(withoutIcon);
-          }
           const expiration = (Math.floor(Date.now() / 3_600_000) + 12) * 3_600;
           const audience = new URL(subscription.endpoint).origin;
           const cacheKey = JSON.stringify([audience, vapidKeys, expiration]);

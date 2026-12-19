@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  normalizeSessionProjectionRunId,
+  readSessionMessageIdentity,
+} from "@openclaw/gateway-client/browser";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -12,8 +16,10 @@ import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
+import { completionMessageId, type WebPushCompletion } from "../shared/web-push-completion.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
@@ -45,6 +51,7 @@ type NotificationRecipient = {
 
 export type NotificationIntent = {
   category: NotificationCategory;
+  completion?: WebPushCompletion;
   title: string;
   identifiedTitle?: string;
   body: string;
@@ -207,10 +214,19 @@ export function resolveEventNotificationIntent(
       return null;
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
+    const messageId =
+      run.completionMessageId ?? completionMessageId(readSessionMessageIdentity(value.message));
+    const completionRunId = normalizeSessionProjectionRunId(value.runId);
+    const completionAgentId = agentId ?? parseAgentSessionKey(sessionKey ?? "")?.agentId;
+    const completion =
+      completionAgentId && sessionKey && messageId && completionRunId
+        ? { agentId: completionAgentId, sessionKey, runId: completionRunId, messageId }
+        : undefined;
     const body = "An agent completed its response.";
     const reply = readChatMessageText(value.message);
     return {
       category: "agent-finished",
+      ...(completion ? { completion } : {}),
       title: "Agent finished",
       body,
       identifiedBody: "Finished its response.",

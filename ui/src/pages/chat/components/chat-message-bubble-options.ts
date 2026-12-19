@@ -44,6 +44,8 @@ export type MessageRenderOptions = {
   replyNavigationId?: string | null;
   sessionKey?: string;
   presented?: boolean;
+  transcriptVisible?: PresentationValue;
+  completionReadAllowed?: () => boolean;
   boardProvider?: BoardProvider;
   widgetLayout?: import("../session-message-cache.ts").ChatWidgetLayout;
   displayFacts?: import("../../../lib/chat/row-display-facts.ts").ChatDisplayFacts;
@@ -82,7 +84,6 @@ export type GroupedMessageOptions = MessageRenderOptions & {
   isForwarded?: boolean;
   forwardedDescription?: { text: string; disclosureId: string };
   searchResult?: boolean;
-  transcriptVisible?: PresentationValue;
   showReasoning: boolean;
   bubbleMode?: boolean;
   firstBubbleKey?: string | null;

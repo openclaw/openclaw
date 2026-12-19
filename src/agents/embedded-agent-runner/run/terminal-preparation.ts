@@ -7,9 +7,11 @@ import {
 } from "../../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../../auto-reply/reply/reply-directives.js";
 import { applyPreparedReplyMedia } from "../../../auto-reply/reply/reply-media-paths.js";
+import { readAgentAssistantSource } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { estimateAggregateUsageCost } from "../../../utils/usage-format.js";
+import { bindAgentRunTerminalMessageId } from "../../agent-run-terminal-message.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import type { AgentRunTerminalReceipt } from "../../agent-run-terminal-receipt.js";
 import {
@@ -215,17 +217,20 @@ export function prepareEmbeddedRunTerminal(input: {
     : undefined;
   const terminalTurnId = (attempt as { terminalTurnId?: string }).terminalTurnId;
   Object.assign(agentMeta, {
-    terminalReceipt: {
-      runId: runParams.runId,
-      sessionId: input.sessionIdUsed,
-      turnId: terminalTurnId?.trim() || runParams.runId,
-      requested: requestedModelRef,
-      effective: effectiveModelRef,
-      successfulToolNames: resolveSuccessfulToolNames(attempt),
-      assistantTranscriptIdempotencyKey: attempt.assistantTranscriptIdempotencyKey,
-      sourceReplyDelivered: replyDeliveryState === "delivered" ? true : undefined,
-      rerouted: isProviderModelRerouted(requestedModelRef, effectiveModelRef, runParams.config),
-    } satisfies Omit<AgentRunTerminalReceipt, "terminalDisposition">,
+    terminalReceipt: bindAgentRunTerminalMessageId(
+      {
+        runId: runParams.runId,
+        sessionId: input.sessionIdUsed,
+        turnId: terminalTurnId?.trim() || runParams.runId,
+        requested: requestedModelRef,
+        effective: effectiveModelRef,
+        successfulToolNames: resolveSuccessfulToolNames(attempt),
+        assistantTranscriptIdempotencyKey: attempt.assistantTranscriptIdempotencyKey,
+        sourceReplyDelivered: replyDeliveryState === "delivered" ? true : undefined,
+        rerouted: isProviderModelRerouted(requestedModelRef, effectiveModelRef, runParams.config),
+      } satisfies Omit<AgentRunTerminalReceipt, "terminalDisposition">,
+      readAgentAssistantSource(answerAssistant)?.committedMessageId,
+    ),
   });
   const cleanYield = attempt.yieldDetected && input.terminalState.outcome.status === "ok";
   const payloadAssistant = cleanYield

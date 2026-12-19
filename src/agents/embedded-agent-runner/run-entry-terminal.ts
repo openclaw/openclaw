@@ -1,5 +1,9 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
+import {
+  bindAgentRunTerminalMessageId,
+  readAgentRunTerminalMessageId,
+} from "../agent-run-terminal-message.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import {
   formatAgentRunRouteChange,
@@ -118,13 +122,16 @@ export function mergeRunEntryExecutionTrace<T extends EmbeddedAgentRunResult>(pa
   const agentMeta = terminalReceipt
     ? {
         ...params.result.meta.agentMeta,
-        terminalReceipt: {
-          ...terminalReceipt,
-          requested,
-          rerouted:
-            terminalReceipt.rerouted ||
-            isProviderModelRerouted(requested, terminalReceipt.effective, params.config),
-        },
+        terminalReceipt: bindAgentRunTerminalMessageId(
+          {
+            ...terminalReceipt,
+            requested,
+            rerouted:
+              terminalReceipt.rerouted ||
+              isProviderModelRerouted(requested, terminalReceipt.effective, params.config),
+          },
+          readAgentRunTerminalMessageId(terminalReceipt),
+        ),
       }
     : params.result.meta.agentMeta;
   return {
@@ -183,10 +190,14 @@ export function buildRunEntryTerminal(params: {
       : undefined);
   const terminalReceipt: AgentRunTerminalReceipt | undefined =
     normalizedTerminalReceipt?.runId === params.runId
-      ? {
-          ...normalizedTerminalReceipt,
-          terminalDisposition: terminalReply.disposition === "visible" ? "visible" : "not-visible",
-        }
+      ? bindAgentRunTerminalMessageId(
+          {
+            ...normalizedTerminalReceipt,
+            terminalDisposition:
+              terminalReply.disposition === "visible" ? "visible" : "not-visible",
+          } satisfies AgentRunTerminalReceipt,
+          readAgentRunTerminalMessageId(normalizedTerminalReceipt),
+        )
       : undefined;
   const modelRouteChange = formatAgentRunRouteChange(terminalReceipt, params.runId);
   if (modelRouteChange && terminalReply.disposition === "visible") {

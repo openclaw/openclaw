@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import https from "node:https";
 import os from "node:os";
@@ -875,6 +876,80 @@ describe("sending", () => {
       });
       expect(delivered.icon).toBe(oversized ? undefined : payload.icon);
       expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
+    },
+  );
+
+  it("keeps the avatar and long completion identity within the push byte budget", async () => {
+    const selected = await registerSubscription("https://push.example.com/long-completion");
+    const send = await prepareWebPushNotificationSender(tmpDir);
+    const runId = "r".repeat(1100);
+    const completion = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      runId,
+      messageId: `key:${runId}`,
+    };
+    const delivery = send({
+      subscriptions: [selected],
+      payload: {
+        title: "Agent finished",
+        icon: `data:image/png;base64,${"A".repeat(2378)}`,
+        completion: { ...completion, profileId: "alice" },
+      },
+    });
+    const synchronousStarts = sendNotification.mock.calls.length;
+    await delivery;
+    expect(synchronousStarts).toBe(1);
+    const encoded = sendNotification.mock.calls[0]?.[1] as string;
+    expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
+    expect(JSON.parse(encoded).icon).toBe(`data:image/png;base64,${"A".repeat(2378)}`);
+    expect(JSON.parse(encoded).completion).toEqual({
+      v: 1,
+      key: createHash("sha256")
+        .update(
+          JSON.stringify([
+            "alice",
+            completion.agentId,
+            completion.sessionKey,
+            runId,
+            completion.messageId,
+          ]),
+        )
+        .digest("hex"),
+    });
+    expect(Buffer.byteLength(JSON.stringify({ completion: JSON.parse(encoded).completion }))).toBe(
+      95,
+    );
+    expect(encoded).not.toContain(runId);
+  });
+
+  it.each([
+    { body: "b".repeat(1480), iconSize: 2378, keepIcon: true, keepCompletion: false },
+    { body: "🌱".repeat(800), iconSize: 2378, keepIcon: false, keepCompletion: true },
+  ])(
+    "preserves the existing notice before adding its fingerprint ($keepIcon, $keepCompletion)",
+    async ({ body, iconSize, keepIcon, keepCompletion }) => {
+      const selected = await registerSubscription("https://push.example.com/completion");
+      const send = await prepareWebPushNotificationSender(tmpDir);
+      const payload = {
+        title: "Agent finished",
+        body,
+        icon: `data:image/png;base64,${"A".repeat(iconSize)}`,
+        completion: {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          runId: "r".repeat(1100),
+          messageId: "m".repeat(1100),
+          profileId: "alice",
+        },
+      };
+      await send({ subscriptions: [selected], payload });
+      const encoded = sendNotification.mock.calls[0]?.[1] as string;
+      const delivered = JSON.parse(encoded);
+      expect(Buffer.byteLength(encoded)).toBeLessThanOrEqual(3_993);
+      expect(delivered).toMatchObject({ title: payload.title, body });
+      expect(delivered.icon).toBe(keepIcon ? payload.icon : undefined);
+      expect(Boolean(delivered.completion)).toBe(keepCompletion);
     },
   );
 

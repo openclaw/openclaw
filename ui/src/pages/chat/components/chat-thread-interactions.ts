@@ -154,6 +154,7 @@ export type ChatThreadProps = Omit<
     sessionKey: string;
     presented?: PresentationValue;
     transcriptVisible?: PresentationValue;
+    completionReadAllowed?: () => boolean;
     gatewayClient?: GatewayBrowserClient | null;
     selectedSession: GatewaySessionRow | undefined;
     modelCatalog?: ModelCatalogEntry[];

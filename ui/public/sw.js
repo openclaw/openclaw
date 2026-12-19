@@ -595,10 +595,28 @@ self.addEventListener("push", (event) => {
     data: {
       url: data.url || self.registration.scope,
       explicitUrl: Boolean(data.url),
+      ...(data.completion ? { completion: data.completion } : {}),
     },
   };
 
-  event.waitUntil(self.registration.showNotification(data.title || "OpenClaw", options));
+  event.waitUntil(
+    self.registration.showNotification(data.title || "OpenClaw", options).then(async () => {
+      if (data.completion?.v !== 1 || !/^[a-f0-9]{64}$/.test(data.completion.key)) {
+        return;
+      }
+      try {
+        const clients = await self.clients.matchAll({ type: "window" });
+        for (const client of clients) {
+          if (
+            client.visibilityState === "visible" &&
+            controlUiPathname(new URL(client.url)) !== null
+          ) {
+            client.postMessage({ type: "openclaw-completion-delivered" }, []);
+          }
+        }
+      } catch {}
+    }),
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {

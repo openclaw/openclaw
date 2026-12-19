@@ -7,12 +7,18 @@ import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import { resolveSettledTurnFinalizationRequest } from "../../agents/embedded-agent-runner/run/incomplete-turn-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "../../agents/embedded-agent-runner/run/terminal-outcome.js";
 import {
+  assistantMessage,
+  attemptResult,
+  prepareAttempt,
+} from "../../agents/embedded-agent-runner/run/terminal-preparation.test-support.js";
+import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { configureRuntimeActionDecisionSink } from "../../audit/runtime-action-decision.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { bindAgentAssistantSource } from "../../infra/agent-events.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -116,6 +122,31 @@ describe("plugin embedded-agent runtime admission", () => {
       close: mocks.close,
     });
     mocks.runEmbeddedAgentCore.mockResolvedValue({ payloads: [] });
+  });
+
+  it("keeps saved reply identity out of plugin run results", async () => {
+    const assistant = assistantMessage("stop");
+    bindAgentAssistantSource(assistant, {
+      committedMessageId: "plugin-saved-final",
+      committedMessageSeq: 3,
+    });
+    const prepared = await prepareAttempt({
+      attempt: attemptResult({}, assistant),
+      currentAttemptCompletedAssistant: assistant,
+    });
+    const result = { payloads: [], meta: { durationMs: 0, agentMeta: prepared.agentMeta } };
+    mocks.runEmbeddedAgentCore.mockResolvedValueOnce(result);
+    const returned = await withPluginRuntimePluginScope({ pluginId: "receipt-test" }, () =>
+      runPluginEmbeddedAgent(params),
+    );
+    expect(returned).toBe(result);
+    expect(returned.meta.agentMeta?.terminalReceipt).toMatchObject({
+      runId: "run-focused",
+      successfulToolNames: [],
+    });
+    expect(returned.meta.agentMeta?.terminalReceipt).not.toHaveProperty(
+      "assistantTranscriptMessageId",
+    );
   });
 
   it("runs deferred plugin work after its parent root and async scope end", async () => {

@@ -3,6 +3,7 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isAgentLifecycleYieldedWaiting } from "../agents/agent-lifecycle-parent-state.js";
+import { readAgentRunTerminalMessageId } from "../agents/agent-run-terminal-message.js";
 import {
   AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -29,6 +30,7 @@ import {
   renderProviderErrorWithoutDetails,
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
+import { encodeCompletionMessageId } from "../shared/web-push-completion.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -37,7 +39,10 @@ import {
   extractChatToolResultCanvasPreview,
 } from "./chat-display-projection.canvas.js";
 import { shouldSuppressAssistantEventForLiveChat } from "./live-chat-projector.js";
-import { captureNotificationRunFacts, markMediaReply } from "./notification-run-facts.js";
+import {
+  captureNotificationRunFacts,
+  completeNotificationRunFacts,
+} from "./notification-run-facts.js";
 import type {
   GatewayBroadcastFn,
   GatewayBroadcastOpts,
@@ -447,6 +452,11 @@ export function createAgentEventHandler({
           const terminalAssistantTranscriptIdempotencyKey = readStringValue(
             evt.data.assistantTranscriptIdempotencyKey,
           );
+          const terminalAssistantTranscriptMessageId = readAgentRunTerminalMessageId(evt.data);
+          const terminalCompletionMessageId = encodeCompletionMessageId(
+            terminalAssistantTranscriptIdempotencyKey,
+            terminalAssistantTranscriptMessageId,
+          );
           const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data.terminalReply);
           const terminalIsCurrent = () =>
             shouldProcessOwnedEvent(evt.runId, evt.contextClaimId, evt.lifecycleGeneration);
@@ -504,6 +514,7 @@ export function createAgentEventHandler({
                     timestamp,
                     canvasBlocks,
                     idempotencyKey: terminalAssistantTranscriptIdempotencyKey,
+                    messageId: terminalAssistantTranscriptMessageId,
                   })
                 : undefined;
             if (terminalState !== "error") {
@@ -522,11 +533,12 @@ export function createAgentEventHandler({
               }
               sendLivePayload("chat", terminalSessionKey, payload, {
                 ...terminalDelivery,
-                notificationRun: markMediaReply(
+                notificationRun: completeNotificationRunFacts(
                   notificationRun,
                   !payload.message &&
                     terminalState === "done" &&
                     Boolean(run?.managedMediaUrls?.size),
+                  terminalCompletionMessageId,
                 ),
               });
               return;

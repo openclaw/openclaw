@@ -1,5 +1,7 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { bindAgentRunTerminalMessageId } from "../../agents/agent-run-terminal-message.js";
 import { createTypingCallbacks } from "../../channels/typing.js";
 import {
   resolveSessionTranscriptReadFence,
@@ -19,6 +21,7 @@ import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
+import { readQueuedReplyCompletionIdentity } from "./queued-reply-completion.js";
 import type {
   AdmittedFollowupTurn,
   FollowupRunnerParams,
@@ -112,7 +115,7 @@ function admitTurn(admitted: ReturnType<typeof createTurn>, execution = createEx
 }
 
 function attachSource(source: ReturnType<typeof createTurn>) {
-  const deliver = vi.fn(async () => {});
+  const deliver = vi.fn<(batch: QueuedFollowupReplyBatch) => Promise<void>>(async () => {});
   source.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver };
   return deliver;
 }
@@ -187,6 +190,58 @@ beforeEach(() => {
 });
 
 describe("createFollowupRunner", () => {
+  it.each([
+    { canvasOnly: false, key: "saved-final", identity: "key:saved-final" },
+    { canvasOnly: true, key: "saved-final", identity: "key:saved-final" },
+    { canvasOnly: true, key: undefined, identity: "id:saved-row" },
+  ])(
+    "keeps $identity private on the queued callback (canvasOnly: $canvasOnly)",
+    async ({ canvasOnly, key, identity }) => {
+      const deliver = attachSource(turn);
+      if (!canvasOnly) {
+        const payloads = [{ text: "Saved reply" }];
+        state.resolveDecision.mockReturnValue({ kind: "deliver", payloads });
+        state.deliver.mockResolvedValue({ kind: "completed", payloads });
+      }
+      const execution = createExecution();
+      if (execution.execution.outcome.kind !== "settled") {
+        throw new Error("Expected settled fixture");
+      }
+      execution.execution.outcome.result.meta.agentMeta = {
+        sessionId: "session",
+        provider: "anthropic",
+        model: "claude",
+        terminalReceipt: bindAgentRunTerminalMessageId(
+          {
+            runId: "run-1",
+            sessionId: "session",
+            turnId: "turn",
+            requested: { provider: "anthropic", model: "claude" },
+            effective: { provider: "anthropic", model: "claude", responseModel: "claude" },
+            successfulToolNames: [],
+            rerouted: false,
+            terminalDisposition: "visible",
+            assistantTranscriptIdempotencyKey: key,
+          },
+          "saved-row",
+        ),
+      };
+      state.execute.mockResolvedValue(execution);
+      await createRunner()(turn.queued);
+      expect(deliver).toHaveBeenCalledOnce();
+      const batch = expectDefined(deliver.mock.calls[0]?.[0], "queued reply delivery");
+      const { completion } = batch;
+      const expected = canvasOnly
+        ? { kind: "completed", allowCanvasOnly: true }
+        : { kind: "completed" };
+      expect(Object.getOwnPropertySymbols(batch)).toHaveLength(0);
+      expect(Reflect.ownKeys(completion)).toEqual(Object.keys(expected));
+      expect({ ...completion }).toStrictEqual(expected);
+      expect(readQueuedReplyCompletionIdentity(completion)).toBe(identity);
+      expect(readQueuedReplyCompletionIdentity({ ...completion })).toBeUndefined();
+    },
+  );
+
   it.each(["required", "optional"] as const)(
     "settles queued empty output according to %s",
     async (expectation) => {
