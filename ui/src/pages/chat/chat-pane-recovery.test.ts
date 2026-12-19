@@ -31,7 +31,7 @@ function sessionsResult(row: GatewaySessionRow): SessionsListResult {
   return { ...createSessionsListResult({ defaultsModel: null }), sessions: [row] };
 }
 
-async function sendAndObserve(ackMs = 7_100) {
+async function sendAndObserve(ackMs = 7_100, status: "started" | "in_flight" = "started") {
   vi.stubGlobal("sessionStorage", createStorageMock());
   let now = 0;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -53,7 +53,7 @@ async function sendAndObserve(ackMs = 7_100) {
     "chat.send": ({ idempotencyKey }: { idempotencyKey: string }) => {
       runId = idempotencyKey;
       now += ackMs;
-      return { runId, status: "started", messageSeq: 1 };
+      return status === "started" ? { runId, status, messageSeq: 1 } : { runId, status };
     },
   });
   const { pane, state } = createTestChatPane({ client: createTestGatewayClient(request) });
@@ -148,26 +148,32 @@ it.each(["before first sample", "after first sample", "pending at deadline"] as 
   },
 );
 
-it("recovers at the original quiet deadline when the early check still sees an active run", async () => {
-  const { state, row, runId, request, messages, tick, prompt, reply } = await sendAndObserve();
-  await tick(1_100);
-  request.mockResolvedValueOnce({
-    session: { ...row, status: "running", hasActiveRun: true, activeRunIds: [runId] },
-  });
-  await tick();
-  expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
-  messages.push(prompt, reply);
-  await tick(20_000);
-  expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
-  await tick();
-  expectRequestCounts(request, { "chat.send": 1, "sessions.describe": 2, "chat.history": 2 });
-  await vi.waitFor(() =>
-    expect(renderedTranscript(state)).toEqual([
-      { role: "user", text: "Say hello" },
-      { role: "assistant", text: "Hello!" },
-    ]),
-  );
-});
+it.each(["started", "in_flight"] as const)(
+  "recovers at the original quiet deadline when the early check after %s sees an active run",
+  async (status) => {
+    const { state, row, runId, request, messages, tick, prompt, reply } = await sendAndObserve(
+      7_100,
+      status,
+    );
+    await tick(1_100);
+    request.mockResolvedValueOnce({
+      session: { ...row, status: "running", hasActiveRun: true, activeRunIds: [runId] },
+    });
+    await tick();
+    expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
+    messages.push(prompt, reply);
+    await tick(20_000);
+    expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
+    await tick();
+    expectRequestCounts(request, { "chat.send": 1, "sessions.describe": 2, "chat.history": 2 });
+    await vi.waitFor(() =>
+      expect(renderedTranscript(state)).toEqual([
+        { role: "user", text: "Say hello" },
+        { role: "assistant", text: "Hello!" },
+      ]),
+    );
+  },
+);
 
 it("recovers a saved reply by the original deadline when the early status request stalls", async () => {
   const { state, row, request, messages, tick, prompt, reply } = await sendAndObserve();

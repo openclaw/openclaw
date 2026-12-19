@@ -418,7 +418,6 @@ export async function sendPreparedChatQueueItem(
           const acknowledgedAt = performance.now();
           if (
             acknowledgedAt - requestStartedAtMs >= 5_000 &&
-            ack.status === "started" &&
             ack.runId === runId &&
             host.chatRunId === runId &&
             sendingItem.sessionId &&
