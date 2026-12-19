@@ -81,11 +81,16 @@ link it and state why; an unavailable ledger is not a publication blocker.
 
 ## Publication surfaces
 
-Keep one row per selected surface, with its exact run/attempt or immutable
-receipt, current state, and next action. Remove unselected rows rather than
-reporting them as passed. Stable/full includes macOS unless explicitly scoped
-out; extended-stable carries non-Latest GitHub Release evidence but does not inherit
-ClawHub or native apps.
+Before reporting closeout or writing the retrospective, reconcile these rows
+against the release scope. Omit surfaces that do not apply to the track:
+extended-stable carries non-Latest GitHub Release evidence but does not inherit
+ClawHub or native apps. Stable/full includes macOS by default. If the operator
+excludes a surface, keep its row and cite the operator decision.
+
+Record each selected surface's exact run/attempt or immutable receipt. Without
+either, mark it **not started** or **evidence missing**, not skipped. Give each
+open row an owner and next check. Report the gap without delaying independent
+work or calling the affected surface complete.
 
 | Surface                   | Evidence and state                                                       | Next action or blocker |
 | ------------------------- | ------------------------------------------------------------------------ | ---------------------- |
@@ -95,6 +100,9 @@ ClawHub or native apps.
 | GitHub Release / Latest   | `<release URL, draft/prerelease/latest readback>`                        | `<action>`             |
 | macOS                     | `<handoff, validation, notarized preflight, promotion run/attempts>`     | `<action>`             |
 | Stable appcast            | `<signed artifact, main commit/PR, public feed readback>`                | `<action>`             |
+| Linux                     | `<run/attempt, signed assets, public download readback>`                 | `<action>`             |
+| Windows / Microsoft Store | `<MSIX run/attempt, submission ID, Store status>`                        | `<action>`             |
+| Website                   | `<deployment run/attempt, live version and download links>`              | `<action>`             |
 | Other selected apps       | `<platform, exact source, publication proof>`                            | `<action>`             |
 | Stable main closeout      | `<PR, shipped metadata, immutable closeout manifest>`                    | `<action>`             |
 | Approved docs publication | `<source PR/merge SHA, ordered sources and digest, verified deployment>` | `<action>`             |
