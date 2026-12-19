@@ -222,7 +222,7 @@ it("prepares a pinned commit locally from main without a tracking branch", async
   expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
-it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
+it("sends a channel's pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
   const sha = "a".repeat(40);
   const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
   await expect(
@@ -230,6 +230,7 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
       json: true,
       restart: true,
       runningRoot: root,
+      channel: "dev",
       sha,
       timeoutMs: 5_000,
     }),
@@ -1029,20 +1030,21 @@ it("lets an accessible Gateway take over an opaque first-conversion owner", asyn
   expect(prepared).toEqual([]);
 });
 
-it.each([{ restart: false }, { restart: true, tag: "beta" }])(
-  "refuses opaque foreground ownership when RPC cannot carry the update: %j",
-  async (opts) => {
-    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
-      new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
-    );
-    await expect(runReleaseUpdateCli({ json: true, runningRoot: root, ...opts })).rejects.toThrow(
-      "operator access",
-    );
-    expect(sent).toEqual([]);
-    expect(prepared).toEqual([]);
-    expect(createRun).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  { restart: false },
+  { restart: true, tag: "beta" },
+  { restart: true, sha: "a".repeat(40) },
+])("refuses opaque foreground ownership when RPC cannot carry the update: %j", async (opts) => {
+  vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
+    new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
+  );
+  await expect(runReleaseUpdateCli({ json: true, runningRoot: root, ...opts })).rejects.toThrow(
+    "operator access",
+  );
+  expect(sent).toEqual([]);
+  expect(prepared).toEqual([]);
+  expect(createRun).not.toHaveBeenCalled();
+});
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";
