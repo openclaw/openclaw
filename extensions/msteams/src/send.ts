@@ -188,7 +188,8 @@ export async function sendMessageMSTeams(
     to,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
   });
-  const { conversationId, conversationType, tokenProvider, sharePointSiteId } = ctx;
+  const { conversationId, conversationType, tokenProvider, sharePointSiteId, sharePointFolder } =
+    ctx;
 
   if (mediaUrl) {
     const mediaMaxBytes = ctx.mediaMaxBytes ?? MSTEAMS_MAX_MEDIA_BYTES;
@@ -262,6 +263,7 @@ export async function sendMessageMSTeams(
         contentType: media.contentType,
         tokenProvider,
         siteId,
+        folderName: sharePointFolder,
         chatId: conversationId,
         usePerUserSharing: conversationType === "groupChat",
       });
@@ -314,6 +316,7 @@ async function sendTextWithMedia(
     log,
     tokenProvider,
     sharePointSiteId,
+    sharePointFolder,
     mediaMaxBytes,
     replyStyle,
   } = ctx;
@@ -345,6 +348,7 @@ async function sendTextWithMedia(
       },
       tokenProvider,
       sharePointSiteId,
+      sharePointFolder,
       mediaMaxBytes,
       serviceUrlBoundary: ctx.sdkCloudOptions,
     });

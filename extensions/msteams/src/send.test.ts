@@ -238,6 +238,16 @@ describe("sendMessageMSTeams", () => {
     await expect(sendFile()).rejects.toThrow("channels.msteams.sharePointSiteId is required");
     expect(mockState.uploadAndShareSharePoint).not.toHaveBeenCalled();
   });
+
+  it("forwards the SharePoint folder to message sends", async () => {
+    mockContext({ sharePointFolder: "BotUploads" });
+
+    await sendMessageMSTeams({ ...destination, text: "hello" });
+
+    expect(mockState.sendMSTeamsMessages).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sharePointFolder: "BotUploads" }),
+    );
+  });
 });
 
 describe("editMessageMSTeams", () => {

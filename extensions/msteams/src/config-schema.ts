@@ -20,6 +20,10 @@ import { canonicalizeWebhookRouteKey } from "openclaw/plugin-sdk/webhook-targets
 import { z } from "zod";
 import { resolveMSTeamsWebhookPath } from "./accounts-webhook.js";
 import { isAllowedBotFrameworkServiceUrl } from "./bot-framework-service-url.js";
+import {
+  MSTEAMS_SHAREPOINT_FOLDER_ERROR,
+  MSTEAMS_SHAREPOINT_FOLDER_PATTERN,
+} from "./sharepoint-folder.js";
 import { hasConfiguredMSTeamsCredentials } from "./token-config.js";
 
 type MSTeamsRefinementAccount = z.infer<typeof MSTeamsAccountConfigBaseSchema>;
@@ -207,6 +211,10 @@ const MSTeamsAccountConfigBaseSchema = z
     replyStyle: MSTeamsReplyStyleSchema.optional(),
     teams: z.record(z.string(), MSTeamsTeamSchema.optional()).optional(),
     sharePointSiteId: z.string().optional(),
+    sharePointFolder: z
+      .string()
+      .regex(MSTEAMS_SHAREPOINT_FOLDER_PATTERN, { error: MSTEAMS_SHAREPOINT_FOLDER_ERROR })
+      .optional(),
     welcomeCard: z.boolean().optional(),
     promptStarters: z.array(z.string()).optional(),
     groupWelcomeCard: z.boolean().optional(),

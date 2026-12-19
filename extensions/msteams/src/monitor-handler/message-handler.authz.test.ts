@@ -11,11 +11,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
 import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
-import { createMSTeamsActivityHandler } from "../monitor-handler.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 
 // oxfmt-ignore
-import { getRuntimeApiMockState } from "./message-handler-mock-support.test-support.js";
+import {
+  getReplyDispatcherMock,
+  getRuntimeApiMockState,
+} from "./message-handler-mock-support.test-support.js";
+import { createMSTeamsActivityHandler } from "../monitor-handler.js";
 import {
   keepConfiguredMSTeamsAllowlistActive,
   projectStableMSTeamsGroupAllowlist,
@@ -574,6 +577,18 @@ describe("msteams message authorization and supplemental context", () => {
     expect(context().BodyForAgent).toBe("please check the build");
     expect(context().SenderTimeZone).toBe("America/New_York");
     expect(dispatch.mock.calls[0]![0].cfg).toBe(deps.cfg);
+  });
+
+  it("passes the configured SharePoint site and folder to the reply dispatcher", async () => {
+    const { handle } = setup({
+      ...openGroup,
+      sharePointSiteId: "site-1",
+      sharePointFolder: "BotUploads",
+    });
+    await handle();
+    expect(getReplyDispatcherMock()).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sharePointSiteId: "site-1", sharePointFolder: "BotUploads" }),
+    );
   });
 
   it("keeps the configured clock for a personal chat even when the sender reports a zone", async () => {

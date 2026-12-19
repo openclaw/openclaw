@@ -149,6 +149,7 @@ export async function sendMSTeamsMessages(
     onMessageSent?: (messageId: string, messageIndex: number) => Promise<void> | void;
     tokenProvider?: MSTeamsAccessTokenProvider;
     sharePointSiteId?: string;
+    sharePointFolder?: string;
     mediaMaxBytes?: number;
     mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
     mediaLocalRoots?: readonly string[];
@@ -249,6 +250,7 @@ export async function sendMSTeamsMessages(
               contentType,
               tokenProvider,
               siteId,
+              folderName: params.sharePointFolder,
               chatId,
               usePerUserSharing: conversationType === "groupchat",
             });

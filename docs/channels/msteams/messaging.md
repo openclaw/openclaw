@@ -198,7 +198,7 @@ Per-user sharing is more secure since only chat participants can access the file
 
 ### Files stored location
 
-Uploaded files are stored in a `/OpenClawShared/` folder in the resolved or configured SharePoint site's default document library.
+Uploaded files are stored in a `/OpenClawShared/` folder (or `sharePointFolder`) in the resolved or configured SharePoint site's default document library.
 
 ## Formatting
 
