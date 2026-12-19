@@ -369,14 +369,6 @@ const reviewed = new Map([
     },
   ],
   [
-    "src/config/sessions/session-accessor.sqlite-display-position.ts",
-    {
-      priority: 99,
-      evidence:
-        "History workers share this query with plugin-sdk/session-transcript-runtime.readSessionTranscriptCatalogTitle -> readLegacySessionTranscriptCatalogTitle -> readSessionTranscriptHistoryEventPage. The synchronous SDK reader shipped in v2026.10.4 and remains deprecated through 2026-12-31.",
-    },
-  ],
-  [
     "src/config/sessions/session-accessor.sqlite-provenance.ts",
     {
       priority: 99,
@@ -546,6 +538,17 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "inspectSqliteSource is called only by port-command.worker.ts inspectSqliteImage; migrateSqliteSource is called only by port.worker.ts migrateDatabasePortSource on the CLI's private source copy. Other descriptor consumers use admission/export operations, not these SQL callbacks.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-accessor.sqlite-display-position.ts",
+    [
+      {
+        tier: "W",
+        operations: ["positionTranscriptDisplayEvents"],
+        evidence:
+          "History query, interval and source positioning run in transcript history, preview, anchor and activity workers. The only synchronous SDK consumer, readLegacySessionTranscriptCatalogTitle, omits positioning on both fixed-offset pages. The projection also imports the SQL-free readTranscriptDisplaySource.",
       },
     ],
   ],
@@ -2525,6 +2528,17 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "Native replacement is Doctor import only: src/commands/doctor-plugin-model-catalog.ts:103 -> plugin-model-catalog.ts:495,517 -> :162. The other caller is plugin-model-catalog.worker.ts:94; readPluginModelCatalogEntries remains T1.",
+      },
+    ],
+  ],
+  [
+    "src/agents/sandbox/registry-lock.kernel.ts",
+    [
+      {
+        tier: "W",
+        operations: ["acquireSandboxRegistryLockInDatabase"],
+        evidence:
+          "Only registry-write.worker.ts invokes the lock kernel through sandboxRegistryOperations, loaded by openclaw-state-worker-registry.ts in openclaw-state.worker.ts. The host registry submits sandboxRegistry.acquireLock.",
       },
     ],
   ],
