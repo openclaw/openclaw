@@ -26,6 +26,14 @@ class Gate(Exception):
     pass
 
 
+class ProbeFailure(Gate):
+    def __init__(self, label, category, rc=None):
+        super().__init__("probe-timeout" if category == "timeout" else "probe-failed")
+        self.detail = {"label": label, "category": category}
+        if rc is not None:
+            self.detail["signal" if rc < 0 else "exit"] = abs(rc)
+
+
 def need(ok, reason):
     if not ok:
         raise Gate(reason)
@@ -73,14 +81,31 @@ def childenv(work):
     return {"CI": "true", "PATH": PATH, "HOME": HOME, "RUNNER_TEMP": str(work),
             "TMPDIR": str(work), "TMP": str(work), "TEMP": str(work), "LC_ALL": "C.UTF-8",
             "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
-            "GIT_ALLOW_PROTOCOL": "", "COREPACK_ENABLE_NETWORK": "0",
+            "GIT_ALLOW_PROTOCOL": "", "COREPACK_ENABLE_NETWORK": "0", "COREPACK_HOME": COREPACK_HOME,
             "PNPM_CONFIG_FROZEN_LOCKFILE": "true", "npm_config_offline": "true"}
 
 
-def subprocess_exit(argv, env, deadline, out=subprocess.DEVNULL, err=subprocess.DEVNULL):
+def subprocess_exit(argv, env, deadline, out=subprocess.DEVNULL, err=subprocess.DEVNULL, *, probe_label=None):
     need(deadline > clock(), "deadline-before-launch")
-    p = subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                         stdout=out, stderr=err, start_new_session=True)
+    try:
+        p = subprocess.Popen(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                             stdout=out, stderr=err, start_new_session=True)
+    except OSError:
+        if probe_label is not None:
+            raise ProbeFailure(probe_label, "launch-failure") from None
+        raise
+    if probe_label is None:
+        return wait_owned(p, deadline)
+    try:
+        return wait_owned(p, deadline)
+    except Gate as exc:
+        category = {"command-timeout": "timeout", "interrupted": "interrupted"}.get(str(exc), "cleanup-unconfirmed")
+        raise ProbeFailure(probe_label, category, p.returncode) from None
+    except OSError:
+        raise ProbeFailure(probe_label, "process-error", p.returncode) from None
+
+
+def wait_owned(p, deadline):
     try:
         return p.wait(timeout=max(0, deadline - clock()))
     except subprocess.TimeoutExpired:
@@ -106,14 +131,32 @@ def subprocess_exit(argv, env, deadline, out=subprocess.DEVNULL, err=subprocess.
                 raise Gate("child-group-not-joined")
 
 
-def small(argv, deadline, limit=1024):
-    with tempfile.TemporaryFile(dir=SCRATCH) as tmp:
-        rc = subprocess_exit(argv, childenv(SCRATCH), deadline, out=tmp)
-        need(rc == 0, "input-command-failed")
-        tmp.seek(0)
-        data = tmp.read(limit + 1)
-        need(len(data) <= limit, "input-output-limit")
-        return data
+def probe(label, argv, deadline, matches=None, limit=1024):
+    rc = None
+    try:
+        with tempfile.TemporaryFile(dir=SCRATCH) as tmp:
+            rc = subprocess_exit(argv, childenv(SCRATCH), deadline, out=tmp, probe_label=label)
+            if rc != 0:
+                category = "signal" if rc < 0 else "command-error"
+                if label == "git-worktree" and rc == 1:
+                    category = "drift"
+                raise ProbeFailure(label, category, rc)
+            if matches is not None:
+                tmp.seek(0)
+                data = tmp.read(limit + 1)
+                if len(data) > limit:
+                    raise ProbeFailure(label, "output-limit", rc)
+                if not matches(data):
+                    raise ProbeFailure(label, "value-mismatch", rc)
+    except ProbeFailure:
+        raise
+    except Gate as exc:
+        category = {"deadline-before-launch": "timeout", "interrupted": "interrupted"}.get(str(exc), "value-mismatch")
+        raise ProbeFailure(label, category, rc) from None
+    except OSError:
+        raise ProbeFailure(label, "io-error", rc) from None
+    except (ValueError, TypeError, KeyError, IndexError, OverflowError, RuntimeError, AttributeError):
+        raise ProbeFailure(label, "invalid-value", rc) from None
 
 
 def tree_hash(entries):
@@ -143,18 +186,18 @@ def tree_hash(entries):
 
 
 def check_source(deadline):
-    def git(*args, limit=1024):
-        return small(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], deadline, limit)
-    need(Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() == ROOT, "not-checkout-root")
-    need(git("rev-parse", "--verify", "HEAD").decode().strip() == M["base"], "base-drift")
-    entries = git("ls-files", "--stage", "-z", limit=32 << 20)
-    need(tree_hash(entries) == M["tree"], "index-tree-drift")
-    flags = git("ls-files", "-v", "-z", limit=32 << 20)
-    need(all(row.startswith(b"H ") for row in flags.split(b"\0") if row), "hidden-or-nonregular-index-state")
-    rc = subprocess_exit(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "diff-files",
-                          "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"], childenv(SCRATCH), deadline)
-    need(rc == 0, "worktree-index-drift")
-    need(not git("ls-files", "--others", "--exclude-standard", "-z", limit=32 << 20), "unexpected-untracked-input")
+    git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false"]
+    probe("git-root", [*git, "rev-parse", "--show-toplevel"], deadline,
+          lambda raw: Path(os.fsdecode(raw.rstrip(b"\n"))).resolve() == ROOT)
+    probe("git-head", [*git, "rev-parse", "--verify", "HEAD"], deadline,
+          lambda raw: raw.decode().strip() == M["base"])
+    probe("git-index", [*git, "ls-files", "--stage", "-z"], deadline,
+          lambda raw: tree_hash(raw) == M["tree"], 32 << 20)
+    probe("git-flags", [*git, "ls-files", "-v", "-z"], deadline,
+          lambda raw: all(row.startswith(b"H ") for row in raw.split(b"\0") if row), 32 << 20)
+    probe("git-worktree", [*git, "diff-files", "--quiet", "--no-ext-diff", "--ignore-submodules=none", "--"], deadline)
+    probe("git-untracked", [*git, "ls-files", "--others", "--exclude-standard", "-z"], deadline,
+          lambda raw: not raw, 32 << 20)
     for rel, wanted in M["inputs"].items():
         p = ROOT / rel
         need(p.resolve(strict=True) == p and p.is_file() and hashfile(p) == wanted, "input-digest:" + rel)
@@ -164,16 +207,33 @@ def check_source(deadline):
 def validate_bun(deadline):
     b = M["bun"]
     exe = RT / b["relativeToRunnerTemp"]
-    need(exe.resolve(strict=True) == exe and exe.is_file() and os.access(exe, os.X_OK)
-         and hashfile(exe) == b["sha256"], "linux-bun-bytes")
-    need(small([str(exe), "--revision"], deadline).strip() == b["revision"].encode(), "linux-bun-revision")
+    try:
+        valid = (exe.resolve(strict=True) == exe and exe.is_file() and os.access(exe, os.X_OK)
+                 and hashfile(exe) == b["sha256"])
+    except (OSError, RuntimeError):
+        valid = False
+    if not valid:
+        raise ProbeFailure("bun-revision", "unverified-executable")
+    probe("bun-revision", [str(exe), "--revision"], deadline, lambda raw: raw.strip() == b["revision"].encode())
     return str(exe)
 
 
 def inputs(work, deadline, row):
+    global COREPACK_HOME
+    cache = Path(os.environ["RUNNER_TEMP"]) / "cc-corepack"
+    seed = Path("v1/pnpm/12.15.0")
+    try:
+        prepared = (cache.is_absolute() and os.environ.get("COREPACK_HOME") == str(cache)
+                    and (cache / seed).is_dir()
+                    and (cache / seed).resolve(strict=True) == RT / "cc-corepack" / seed)
+    except (OSError, RuntimeError):
+        prepared = False
+    if not prepared:
+        raise ProbeFailure("pnpm-version", "cache-binding")
+    COREPACK_HOME = str(cache)
     check_source(deadline)
-    need(small(["node", "--version"], deadline).strip() == b"v24.24.0", "node-version")
-    need(small(["pnpm", "--version"], deadline).strip() == b"12.15.0", "pnpm-version")
+    probe("node-version", ["node", "--version"], deadline, lambda raw: raw.strip() == b"v24.24.0")
+    probe("pnpm-version", ["pnpm", "--version"], deadline, lambda raw: raw.strip() == b"12.15.0")
     validate_bun(deadline)
     need((ROOT / ".oxlintrc.json").is_file() and (ROOT / "node_modules/.bin/oxfmt").is_file(), "dependencies-missing")
     raw = regular(JOURNAL, M["journal"]["bytes"], "journal-size")
@@ -203,6 +263,8 @@ def runphase(name, seconds, shared, action, expected=None):
         if name in ("types","lint","format","nomination-types"):
             row["lastCompletedStaticCheck"] = summary["lastCompletedStaticCheck"] = name
     except Gate as exc:
+        if isinstance(exc, ProbeFailure):
+            row["probe"] = exc.detail
         row.update(status="timed-out" if "timeout" in str(exc) or "deadline" in str(exc) else "failed",
                    reason=str(exc))
         row["timedOut"] = row["status"] == "timed-out"
@@ -450,6 +512,8 @@ def main():
         outcome = 0
     except Gate as exc:
         summary.update(result="failed", reason=str(exc))
+        if isinstance(exc, ProbeFailure):
+            summary["probe"] = exc.detail
     except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
         summary.update(result="failed", reason="input-or-environment:" + type(exc).__name__)
     finally:
