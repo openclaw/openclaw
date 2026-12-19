@@ -86,12 +86,18 @@ conversations. Read-only and session-only scopes do not imply `operator.cron`.
 
 The **Owner** field under **Agent** shows the human responsible for an
 automation. The current owner or an administrator can select another existing
-profile. For an active automation, the current owner and schedule stay in
-effect until the recipient selects **Accept and use my account**. Acceptance
-keeps the next run and does not start a run. The current owner can cancel a
-pending transfer. Paused jobs transfer paused.
+profile. Paused jobs transfer paused. For an active automation, an administrator
+can take ownership immediately by selecting their own personal profile. An
+owner-only change to a personal profile also takes effect immediately when
+the automation can keep using that recipient's existing authorization.
 
-For **Shared owner**, the recipient must connect as the OpenClaw ID owner
+While a transfer offer is pending, the current owner and schedule stay in
+effect. The current owner can cancel the offer. When the recipient selects
+**Accept and use my account**, the automation keeps its next scheduled run
+and does not run immediately.
+
+Transferring an active automation to **Shared owner** always requires
+acceptance. The recipient must connect as the OpenClaw ID owner
 with administrator access and the Shared owner profile. A Gateway token or
 password alone cannot accept the offer. If the owner signs in with a linked
 personal profile, select that profile instead. For an existing offer, cancel

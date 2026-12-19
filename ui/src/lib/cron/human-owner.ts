@@ -34,9 +34,7 @@ export function canManageCronJob(
 }
 
 export async function isSharedCronOwnerConnection(client: GatewayBrowserClient) {
-  const status = await client
-    .request<OpenClawIdStatusResult>("openclawId.status", {})
-    .catch(() => null);
+  const status = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
   return (
     status?.channel === "tunnel" && status.owner === true && status.connection?.kind === "owner"
   );

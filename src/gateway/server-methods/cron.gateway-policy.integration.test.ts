@@ -28,7 +28,7 @@ import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import type { CronAddOptions } from "../../cron/service/state.js";
-import { loadCronStore } from "../../cron/store.js";
+import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import type { CronJobCreate, CronJobPatch } from "../../cron/types.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -70,6 +70,7 @@ import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-cli
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { dispatchSharedRead } from "../shared-read-responses.js";
 import { cronHandlers } from "./cron.js";
+import { createCronJob } from "./cron.validation.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
 const gatewayCall = vi.hoisted(() => vi.fn());
@@ -1321,6 +1322,68 @@ it("projects management for each viewer after sharing the full automation list",
     const accepted = await edit(replacementClient);
     expect(accepted[0], accepted[2]?.message).toBe(true);
     expect((await readJobs()).jobs[0]).not.toHaveProperty("canManage");
+  });
+});
+
+it("preserves the stored account and schedule until a Shared owner offer is accepted", async () => {
+  await withSharedOwner(async ({ context, admin, rpc, invoke, readJobs }) => {
+    const alice = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+    const ownerProfileId = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
+    const job = {
+      ...createCronJob({
+        ...jobInput,
+        enabled: true,
+        ownerProfileId,
+        payload: { kind: "agentTurn", message: "Fixture", model: "openai/gpt-5", toolsAllow: [] },
+        state: { nextRunAtMs: 1_893_452_400_000 },
+      }),
+      inferenceBinding: {
+        version: 1,
+        source: "user",
+        provider: "openai",
+        profileId: "openai:work",
+      },
+    };
+    await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+    const read = async () => expectDefined((await readJobs()).jobs[0], "stored job");
+    const original = await read();
+    const request = { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(original) };
+    const destination = { ownerProfileId: "gateway-owner" };
+    const offer = (patch: CronJobPatch) =>
+      invoke(
+        "cron.update",
+        { ...request, patch: { ...destination, ...patch } },
+        undefined,
+        undefined,
+        alice,
+      );
+    expect(resolveCronLegacyPinnedProfileId(original, "openai")).toBe("openai:work");
+    for (const change of [
+      { schedule: { kind: "every", everyMs: 60_000 } },
+      { state: { nextRunAtMs: 1_893_456_000_000 } },
+      { payload: { kind: "agentTurn", message: "Changed" } },
+    ] satisfies CronJobPatch[]) {
+      expectDenied(await offer(change), "Save execution changes separately");
+      expect(await read()).toEqual(original);
+    }
+    const response = await offer({
+      agentId: job.agentId,
+      schedule: job.schedule,
+      payload: { kind: "agentTurn", message: "Fixture", model: "openai/gpt-5" },
+    });
+    expect(response[0], response[2]?.message).toBe(true);
+    const pending = await read();
+    expect(resolveCronLegacyPinnedProfileId(pending, "openai")).toBe("openai:work");
+    expect(resolveCronJobConfigRevision(pending)).toBe(request.expectedConfigRevision);
+    expect(pending).toMatchObject({
+      ownerProfileId,
+      pendingOwnerProfileId: "gateway-owner",
+      state: original.state,
+    });
+    await rpc(admin, { ...request, patch: destination });
+    const accepted = await read();
+    expect(accepted).toMatchObject({ ...destination, enabled: true, state: original.state });
+    expect(accepted.inferenceBinding).toBeUndefined();
   });
 });
 

@@ -275,6 +275,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         offerOwnerProfileId = null;
       }
     }
+    const sharedOffer = offerOwnerProfileId === GATEWAY_OWNER_PROFILE_ID;
     const creatorScope =
       callerScope?.manageAll &&
       (!callerScope.sessionKey ||
@@ -457,7 +458,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
-      if ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob) {
+      if (!sharedOffer && ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob)) {
         toolOptions = {
           scheduledToolPolicy:
             callerScope?.manageAll && !capture
@@ -498,8 +499,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       if (
-        offerOwnerProfileId === GATEWAY_OWNER_PROFILE_ID &&
-        operatorSourceExecutionRevision !== resolveCronOperatorExecutionRevision(currentJob)
+        sharedOffer &&
+        (patch.state !== undefined ||
+          operatorSourceExecutionRevision !== resolveCronOperatorExecutionRevision(currentJob))
       ) {
         throw new TypeError(
           "Save execution changes separately before offering this automation to Shared owner.",
@@ -586,7 +588,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
       if (
         captureSource &&
-        offerOwnerProfileId !== GATEWAY_OWNER_PROFILE_ID &&
+        !sharedOffer &&
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
@@ -754,7 +756,12 @@ export const cronHandlers: GatewayRequestHandlers = {
           }
           return context.cron.updateWithPrecondition(
             jobId,
-            definitionPatch,
+            sharedOffer
+              ? {
+                  ...("description" in patch ? { description: patch.description } : {}),
+                  ...("displayName" in patch ? { displayName: patch.displayName } : {}),
+                }
+              : definitionPatch,
             async (lockedJob) => {
               if (
                 !cronPersonalJobMatches(lockedJob, callerScope) &&

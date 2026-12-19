@@ -6,6 +6,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -224,6 +225,19 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
   });
 }
 
+function cronSettingsUnchanged(form: CronFormState, job: CronJob) {
+  const initial = jobToForm(job, form);
+  return Object.entries(form).every(
+    ([key, value]) =>
+      key === "name" ||
+      key === "description" ||
+      key === "ownerProfileId" ||
+      key === "enabled" ||
+      key === "originalScheduleAt" ||
+      value === Reflect.get(initial, key),
+  );
+}
+
 export async function addCronJob(state: CronState): Promise<CronSaveResult> {
   let result: CronSaveResult = { saved: false };
   await withCronBusy(state, undefined, async (client, reportFeedback, isCurrent) => {
@@ -331,14 +345,19 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const sessionKeyRaw = form.sessionKey.trim();
     const sessionKey = sessionKeyRaw || (editingJob?.sessionKey ? null : undefined);
     const hostCommand = editingJob && !canExecuteCronJob(null, editingJob);
-    const job: Record<string, unknown> = {
+    const controls = {
       name: form.name.trim() || undefined,
       description: form.description.trim(),
+      ...(editingJob && form.ownerProfileId && form.ownerProfileId !== editingJob.ownerProfileId
+        ? { ownerProfileId: form.ownerProfileId }
+        : {}),
+      ...(!editingJob || editingJob.enabled !== form.enabled ? { enabled: form.enabled } : {}),
+    };
+    const job: Record<string, unknown> = {
+      ...controls,
       agentId: agentId === null ? null : agentId || undefined,
       sessionKey,
-      ...(!editingJob || editingJob.enabled !== form.enabled || (form.enabled && !hostCommand)
-        ? { enabled: form.enabled }
-        : {}),
+      ...(editingJob && form.enabled && !hostCommand ? { enabled: true } : {}),
       ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
       ...(form.scheduleKind === "at" || form.scheduleKind === "on-exit"
         ? { deleteAfterRun: form.deleteAfterRun }
@@ -361,9 +380,6 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       delivery,
       failureAlert,
     };
-    if (editingJob && form.ownerProfileId && form.ownerProfileId !== editingJob.ownerProfileId) {
-      job.ownerProfileId = form.ownerProfileId;
-    }
     if (schedule) {
       job.schedule = schedule;
     }
@@ -376,25 +392,21 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
         job.pacing = null;
       }
     }
-    if (
-      payload &&
-      !(
-        hostCommand &&
-        sourcePayload &&
-        Object.entries(payload).every(
-          ([key, value]) => value === undefined || value === Reflect.get(sourcePayload, key),
-        )
-      )
-    ) {
+    if (payload) {
       job.payload = payload;
     }
     if (editingJob) {
+      const controlsOnly =
+        (hostCommand ||
+          (editingJob.enabled && controls.ownerProfileId === GATEWAY_OWNER_PROFILE_ID)) &&
+        !schedule &&
+        cronSettingsUnchanged(form, editingJob);
       if (
         !(await updateCronJobDefinition(
           state,
           client,
           editingJob,
-          job,
+          controlsOnly ? { ...controls, failureAlert: editingJob.failureAlert } : job,
           "save",
           isCurrent,
           reportFeedback,
