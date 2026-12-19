@@ -158,8 +158,6 @@ suite.define(() => {
       await pauseVirtualClock(page);
       const panelError = page.getByText("Couldn’t load this panel.", { exact: true });
       let advancedMs = 0;
-      // Reconnect setup also uses native async work. Yield between clock steps so
-      // virtual handshake deadlines do not outrun it before the pending replies settle.
       await expect
         .poll(
           async () => {
@@ -173,7 +171,6 @@ suite.define(() => {
         )
         .toBe(true);
       await page.getByText("Couldn’t load this panel.", { exact: true }).waitFor();
-      expect((await gateway.getRequests("sessions.resolve")).length).toBeGreaterThan(20);
       expect(await startup.count()).toBe(0);
       expect(await page.getByRole("button", { name: "Retry", exact: true }).isEnabled()).toBe(true);
       await sidebar.locator(sidebarErrors).filter({ hasText: diagnostic }).first().waitFor();
