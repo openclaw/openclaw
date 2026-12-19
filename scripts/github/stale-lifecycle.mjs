@@ -134,7 +134,7 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
   }
   const protectedReason =
     cheapProtection(pr, "stale") ||
-    snapshot.ownershipProtection ||
+    (snapshot.ownershipProtection !== "maintainer-ownership" && snapshot.ownershipProtection) ||
     securityProtection(comments, pr) ||
     snapshot.historyProtection ||
     snapshot.activityProtection;
