@@ -34,7 +34,8 @@ const handle = {
 describe("profile generation defaults", () => {
   it("checks automatic reasoning defaults against the selected runtime", () => {
     expect(hasBuiltInReasoningDefault("meta", "muse")).toBe(true);
-    expect(hasBuiltInReasoningDefault("meta", "embedded")).toBe(false);
+    expect(hasBuiltInReasoningDefault("meta", "embedded")).toBe(true);
+    expect(hasBuiltInReasoningDefault("meta", "google-gemini-cli")).toBe(false);
     expect(hasBuiltInReasoningDefault("unknown", "muse")).toBe(false);
     expect(hasBuiltInReasoningDefault("google", "embedded")).toBe(true);
     expect(hasBuiltInReasoningDefault("google", "google-gemini-cli")).toBe(false);
