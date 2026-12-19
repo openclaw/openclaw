@@ -720,7 +720,7 @@ export function createColdCheckpointRequest(params: {
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    // Pin the deferred catalog so selection and serialization see the same one.
+    // SAFETY: Provider options may carry the optional pinned catalog symbol; otherwise use the checkpoint callback.
     const deferred =
       (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
       params.getDeferredToolNames?.();
