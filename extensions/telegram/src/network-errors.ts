@@ -327,3 +327,14 @@ export function isRetryableTelegramApiError(err: unknown): boolean {
     isTelegramRateLimitError(err)
   );
 }
+
+function isTlsBadRecordMacError(err: unknown): boolean {
+  return normalizedErrorCode(err) === "ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC";
+}
+
+export function isRetryableTelegramPollingError(err: unknown): boolean {
+  return (
+    isRetryableTelegramApiError(err) ||
+    collectTelegramErrorCandidates(err).some(isTlsBadRecordMacError)
+  );
+}
