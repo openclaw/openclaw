@@ -314,10 +314,20 @@ it("prepares one first-switch run without restarting or reopening state after tr
   expect(process.exitCode).toBe(0);
 });
 
-it("keeps a stable-tag checkout on stable when it updates without the Gateway", async () => {
-  await runReleaseUpdateCli({ json: true, restart: false, runningRoot: root });
-  expect(prepared).toEqual([expect.objectContaining({ channel: "stable" })]);
-});
+it.each([
+  { channel: undefined, sha: undefined, expectedChannel: "stable" },
+  { channel: "dev", sha: "a".repeat(40), expectedChannel: "dev" },
+] as const)(
+  "prepares $expectedChannel locally without restart",
+  async ({ channel, sha, expectedChannel }) => {
+    packageTarget.version = "2000.1.1";
+    confirmDowngrade.mockResolvedValueOnce("confirmation-required");
+    await runReleaseUpdateCli({ json: true, restart: false, runningRoot: root, channel, sha });
+    expect(prepared).toEqual([expect.objectContaining({ channel: expectedChannel, sha })]);
+    expect(confirmDowngrade).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  },
+);
 
 it("prepares this checkout itself instead of updating a remote Gateway", async () => {
   vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://remote.example.invalid");

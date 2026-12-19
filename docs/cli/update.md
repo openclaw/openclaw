@@ -103,8 +103,9 @@ cannot be verified. Commit age alone does not require confirmation; matching
 package versions do not need it.
 
 On a checkout that tracks an upstream branch,
-`openclaw update --channel dev --sha <commit>` also saves the dev channel after
-confirmation. Declining leaves the saved channel and serving release unchanged.
+`openclaw update --channel dev --sha <commit>` with restart enabled also asks
+before a downgrade and saves the dev channel only after confirmation. Declining
+leaves the saved channel and serving release unchanged.
 `--sha` cannot be combined with `--channel stable` or `--channel beta`; the
 update and its `--dry-run` stop before any change.
 

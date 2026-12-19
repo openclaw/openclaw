@@ -453,7 +453,7 @@ export async function preflightUpdateCommandSchemas(params: {
     sha = opts.sha;
     gitPin =
       releaseTag ??
-      (params.requestedChannel === "dev"
+      (shouldRestart && params.requestedChannel === "dev"
         ? sha
         : localGitCommit({ channel: params.requestedChannel, sha }));
   }

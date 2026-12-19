@@ -330,7 +330,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
     );
   }
-  const devSha = opts.channel === "dev" && Boolean(opts.sha);
+  const devSha = opts.restart && opts.channel === "dev" && Boolean(opts.sha);
   if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
     const { status } = await installStatus();
     if (status.installKind === "package" || switchingToPackage || devSha) {
