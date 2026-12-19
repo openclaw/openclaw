@@ -89,6 +89,10 @@ export {
   sanitizeConfiguredModelProviderRequest,
   waitProviderOperationPollInterval,
 } from "../media-understanding/shared.js";
+export {
+  describeImageWithModelPayloadTransform,
+  describeImagesWithModelPayloadTransform,
+} from "../media-understanding/image-runtime.js";
 export { transcribeOpenAiCompatibleAudio } from "../media-understanding/openai-compatible-audio.js";
 export { postJsonResponse } from "../media-understanding/provider-json-post.js";
 export { openProviderWebSocket } from "../infra/net/provider-websocket.js";
