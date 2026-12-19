@@ -46,6 +46,7 @@ import {
 } from "./model-definitions.js";
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
 import { resolveMiniMaxRefreshRegion } from "./oauth-region.js";
+import { resolveMiniMaxRegionFromBaseUrl } from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
 import { buildMinimaxProvider, resolveMinimaxCatalogBaseUrl } from "./provider-catalog.js";
@@ -54,6 +55,7 @@ import {
   createMinimaxProvider,
   minimaxAuthMethodMetadata,
 } from "./provider-contract-api.js";
+import { isMinimaxCnOnlyModelId } from "./provider-models.js";
 import { buildMinimaxSpeechProvider } from "./speech-provider-factory.js";
 import { createMiniMaxWebSearchProvider } from "./src/minimax-web-search-provider.js";
 import {
@@ -160,12 +162,16 @@ function resolveMinimaxDynamicModel(params: {
   if (!catalogModelId) {
     return undefined;
   }
+  const baseUrl =
+    normalizeOptionalString(params.ctx.providerConfig?.baseUrl) ?? resolveMinimaxCatalogBaseUrl();
+  if (isMinimaxCnOnlyModelId(catalogModelId) && resolveMiniMaxRegionFromBaseUrl(baseUrl) !== "cn") {
+    return undefined;
+  }
   return normalizeModelCompat({
     ...buildMinimaxApiModelDefinition(catalogModelId),
     provider: params.providerId,
     api: "anthropic-messages",
-    baseUrl:
-      normalizeOptionalString(params.ctx.providerConfig?.baseUrl) ?? resolveMinimaxCatalogBaseUrl(),
+    baseUrl,
   });
 }
 

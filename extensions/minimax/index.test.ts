@@ -443,6 +443,31 @@ describe("minimax provider hooks", () => {
     },
   );
 
+  it("lists DeepSeek-Flash only on the China endpoint", async () => {
+    for (const provider of [apiProvider, portalProvider]) {
+      const cnCatalog = await provider.staticCatalog?.run({
+        env: { MINIMAX_API_HOST: "https://api.minimaxi.com" },
+        config: {},
+      } as never);
+      const cnModels =
+        cnCatalog && "providers" in cnCatalog ? cnCatalog.providers[provider.id]?.models : [];
+      expect(cnModels?.find((model) => model.id === "DeepSeek-Flash")).toEqual(
+        expect.objectContaining({
+          id: "DeepSeek-Flash",
+          input: ["text"],
+          contextWindow: 1_000_000,
+          reasoning: true,
+        }),
+      );
+      const globalCatalog = await provider.staticCatalog?.run({ env: {}, config: {} } as never);
+      const globalModels =
+        globalCatalog && "providers" in globalCatalog
+          ? globalCatalog.providers[provider.id]?.models
+          : [];
+      expect(globalModels?.find((model) => model.id === "DeepSeek-Flash")).toBeUndefined();
+    }
+  });
+
   it.each([
     ["MiniMax-M3.1-Flash", { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }],
     ["MiniMax-M3.1-Flash-Preview", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],

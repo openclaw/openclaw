@@ -43,6 +43,12 @@ Model refs follow the auth path: `minimax/<model>` for API-key setups, `minimax-
 
 `MiniMax-M3.1-Flash-Preview` remains recognized for saved configurations, with the same M3.1 capabilities and effort handling. Its legacy Token Plan cost fields remain zero because no per-token Preview pricing was published; this does not mean the service is free. Provider-side availability of the Preview id can change; select `MiniMax-M3.1-Flash` for new configurations.
 
+### China-only models
+
+| Model            | Notes                                                                                                                                                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DeepSeek-Flash` | Served by the China endpoint (`api.minimaxi.com`) only; it is not part of the international catalog. 1,000,000-token context, text input, thinking enabled. OpenClaw lists it only when the provider base URL resolves to the China region. |
+
 MiniMax M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on both API-key and OAuth routes. With no global Code Mode setting, the automatic tier can engage it; explicit agent or model settings still take precedence.
 
 ## Getting started
