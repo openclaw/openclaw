@@ -695,6 +695,7 @@ async function compareBaselineFiles(
   const tracked = await readTrackedBaseline(root, base);
   const matches = new Map<string, BaselineCandidate>();
   const conflicts = new Set<string>();
+  const matchedSources = new Set<string>();
   for (const candidate of tracked?.slice(0, MAX_FILES) ?? []) {
     const { path, oldPath, status } = candidate;
     const current = pending.get(path);
@@ -705,6 +706,9 @@ async function compareBaselineFiles(
       current.saved.has(hashBaselineDescriptor(candidate, current.data))
     ) {
       matches.set(path, candidate);
+      if (status === "renamed" && oldPath) {
+        matchedSources.add(oldPath);
+      }
     } else if (oldPath) {
       conflicts.add(oldPath);
     }
@@ -712,6 +716,7 @@ async function compareBaselineFiles(
   return {
     matches,
     conflicts,
+    matchedSources,
     complete: Boolean(base) && tracked !== null && tracked.length <= MAX_FILES,
   };
 }
@@ -730,26 +735,51 @@ async function compareDefaultBase(
 
 type BaselineComparison = Awaited<ReturnType<typeof compareBaselineFiles>>;
 
+function removedPaths(files: Iterable<BaselineCandidate>, initial?: ReadonlySet<string>) {
+  const removed = new Set(initial);
+  for (const file of files) {
+    if (file.status === "deleted") {
+      removed.add(file.path);
+    } else if (file.status === "renamed" && file.oldPath) {
+      removed.add(file.oldPath);
+    }
+  }
+  return removed;
+}
+
 function provesEarlierMove(
   source: string,
-  original: BaselineComparison,
-  originalMatch: BaselineCandidate | undefined,
+  path: string,
+  removed: ReadonlySet<string>,
+  original?: BaselineComparison,
   managed?: BaselineComparison,
-  managedMatch?: BaselineCandidate,
 ) {
-  if (!original.complete || (managed && !managed.complete)) {
-    return false;
+  for (const comparison of [original, managed]) {
+    if (!comparison) {
+      continue;
+    }
+    const match = comparison.matches.get(path);
+    if (!comparison.complete || (match && comparison.conflicts.has(source))) {
+      return false;
+    }
+    if (
+      match?.oldPath &&
+      match.oldPath !== source &&
+      (removed.has(match.oldPath) ||
+        original?.conflicts.has(match.oldPath) ||
+        managed?.conflicts.has(match.oldPath)) &&
+      !comparison.matchedSources.has(source)
+    ) {
+      return false;
+    }
   }
-  if (
-    (originalMatch && original.conflicts.has(source)) ||
-    (managedMatch && managed?.conflicts.has(source))
-  ) {
-    return false;
-  }
+  const originalMatch = original?.matches.get(path);
+  const managedMatch = managed?.matches.get(path);
   return (
+    !original ||
     originalMatch?.status === "renamed" ||
     managedMatch?.status === "renamed" ||
-    Boolean(originalMatch && managedMatch)
+    Boolean(original !== managed && originalMatch && managedMatch)
   );
 }
 
@@ -794,8 +824,9 @@ async function applySessionDiffBaseline(params: {
   const deletions = new Map(
     diff.files.filter((file) => file.status === "deleted").map((file) => [file.path, file]),
   );
-  const compareHead =
-    params.scope === "all" && differentBase && params.checkout.baseCommit && deletions.size > 0;
+  const removed = removedPaths(diff.files);
+  const allFromBranch = params.scope === "all" && differentBase;
+  const compareHead = allFromBranch && params.checkout.baseCommit && deletions.size > 0;
   const unchanged = new Set<SessionDiffFile>();
   const hideRenameSource = (match: BaselineCandidate) => {
     const deletion = match.status === "renamed" && match.oldPath && deletions.get(match.oldPath);
@@ -804,16 +835,24 @@ async function applySessionDiffBaseline(params: {
     }
   };
   const pending: PendingBaselineFiles = new Map();
-  let working: ReturnType<typeof indexTracked> | undefined;
+  let working: { files: ReturnType<typeof indexTracked>; removed: Set<string> } | undefined;
+  const headComparison = async () => {
+    if (!working) {
+      const files = indexTracked(
+        await readTrackedBaseline(params.checkout.root, params.checkout.head),
+      );
+      working = { files, removed: removedPaths(files.values(), removed) };
+    }
+    return working;
+  };
   const hideHeadSource = async (
     path: string,
     data: BaselineContent,
     saved: Set<string>,
     original?: BaselineComparison,
-    originalMatch?: BaselineCandidate,
   ) => {
-    working ??= indexTracked(await readTrackedBaseline(params.checkout.root, params.checkout.head));
-    const other = working.get(path);
+    const head = await headComparison();
+    const other = head.files.get(path);
     if (other?.status !== "renamed" || !other.oldPath || !deletions.has(other.oldPath)) {
       return false;
     }
@@ -823,7 +862,7 @@ async function applySessionDiffBaseline(params: {
         saved.size === 1 &&
         !baseline.truncated &&
         !fingerprints.has(other.oldPath) &&
-        provesEarlierMove(other.oldPath, original, originalMatch))
+        provesEarlierMove(other.oldPath, path, head.removed, original))
     ) {
       hideRenameSource(other);
       return true;
@@ -854,7 +893,7 @@ async function applySessionDiffBaseline(params: {
     if (
       !file.untracked &&
       file.status !== "deleted" &&
-      (compareBranch || params.checkout.baseCommit)
+      (compareBranch || params.checkout.baseCommit || (allFromBranch && file.oldPath))
     ) {
       pending.set(file.path, { file, data, saved });
     }
@@ -869,41 +908,40 @@ async function applySessionDiffBaseline(params: {
     const source = exact ? undefined : file.oldPath;
     const recorded = source ? fingerprints.get(source) : undefined;
     const missingSource = source && recorded === undefined;
-    if (missingSource && (baseline.truncated || saved.size > 1)) {
-      continue;
-    }
-    if (
+    const keepSource =
       source &&
-      recorded !== undefined &&
-      !recorded.has(hashBaselineDescriptor({ path: source, status: "deleted" }, deletedContent))
-    ) {
+      (recorded
+        ? !recorded.has(hashBaselineDescriptor({ path: source, status: "deleted" }, deletedContent))
+        : baseline.truncated || saved.size > 1);
+    if (keepSource && !deletions.size) {
       continue;
     }
     let match: BaselineCandidate | undefined;
     if (compareBranch) {
       branch ??= await compareBaselineFiles(diff.root, base, pending);
-      if (
-        missingSource &&
-        !params.checkout.baseCommit &&
-        (!branch.complete || branch.conflicts.has(source))
-      ) {
-        continue;
-      }
       match = branch.matches.get(file.path);
     }
     if (params.checkout.baseCommit && (!match || missingSource)) {
       previous ??= await compareDefaultBase(params.checkout, pending, branch);
-      const original = previous.matches.get(file.path);
-      if (missingSource && !provesEarlierMove(source, previous, original, branch, match)) {
-        continue;
+      match ??= previous.matches.get(file.path);
+    }
+    if (!match && allFromBranch && source && recorded && !keepSource) {
+      const other = (await headComparison()).files.get(file.path);
+      if (other?.status === "renamed" && saved.has(hashBaselineDescriptor(other, data))) {
+        match = other;
       }
-      match ??= original;
     }
     if (match) {
-      unchanged.add(file);
       hideRenameSource(match);
+      if (
+        keepSource ||
+        (missingSource && !provesEarlierMove(source, file.path, removed, previous, branch))
+      ) {
+        continue;
+      }
+      unchanged.add(file);
       if (!exact && compareHead && (saved.size > 1 || match.status === "renamed")) {
-        await hideHeadSource(file.path, data, saved, previous, match);
+        await hideHeadSource(file.path, data, saved, previous);
       }
     }
   }

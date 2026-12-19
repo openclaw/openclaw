@@ -823,6 +823,126 @@ describe("loadSessionDiff", () => {
     }
   });
 
+  it.each([
+    { reversed: false, retainFirst: true },
+    { reversed: true, retainFirst: true },
+    { reversed: false, retainFirst: false },
+    { reversed: true, retainFirst: false },
+  ])(
+    "keeps the new source when Git changes a saved rename (reversed=$reversed, retainFirst=$retainFirst)",
+    async ({ reversed, retainFirst }) => {
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      await drainGlobalSingletonLifecycleState("restart");
+      const stateRoot = tempDir("openclaw-review-source-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+      try {
+        openOpenClawStateDatabase();
+        const original = "01\n02\n03\n04\n05\n06\n07\n08\n09\n";
+        const longer = original + "10\n";
+        seedRepo({ "a.txt": original, ...(reversed ? { "b.txt": longer } : {}) });
+        repoGit("branch", "original");
+        repoGit("update-ref", "refs/remotes/origin/main", revision());
+        repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        if (reversed) {
+          repoGit("rm", "-q", "b.txt");
+        } else {
+          write("b.txt", longer);
+        }
+        commitFiles("accepted base");
+        const baseCommit = revision();
+        repoGit("branch", "accepted");
+        repoGit("checkout", "-qb", "task");
+        if (reversed) {
+          write("b.txt", longer);
+        }
+        if (!retainFirst) {
+          repoGit("rm", "-q", "a.txt");
+        }
+        if (reversed || !retainFirst) {
+          commitFiles("task head");
+        }
+        if (retainFirst) {
+          repoGit("rm", "-q", "a.txt");
+        }
+        write("c.txt", longer);
+        repoGit("add", "c.txt");
+        const before = await captureComparisons(baseCommit);
+        repoGit("rm", "-q", "b.txt");
+        const after = await captureComparisons(baseCommit);
+        const prior = reversed ? before.original : before.accepted;
+        const tie = reversed ? after.accepted : after.original;
+        expect(prior).toMatchObject({ files: [{ path: "c.txt" }] });
+        expect(tie).toEqual(prior);
+        const fresh = reversed ? before.fresh : before.managed;
+        expect(filePaths(fresh)).toEqual(retainFirst ? ["c.txt"] : ["c.txt", "c.txt"]);
+        const worktree = { id: randomUUID(), repoRoot, branch: "task" };
+        await seedManagedReview(
+          worktree,
+          { sessionKey: "agent:main:s1", sessionId: "s1" },
+          stateRoot,
+          baseCommit,
+        );
+        const check = async (sessionDiffBaseline: typeof prior, later: boolean) => {
+          mockSession(repoRoot, { worktree, sessionDiffBaseline });
+          for (const scope of ["all", "uncommitted"] as const) {
+            const visible = later && (!reversed || scope === "uncommitted");
+            for (const summaryOnly of [false, true]) {
+              expect.soft(await readDiff({ scope, summaryOnly })).toMatchObject({
+                files: visible ? [{ ...changedFile("c.txt", "renamed", 0), oldPath: "b.txt" }] : [],
+                additions: 0,
+                deletions: 0,
+              });
+            }
+          }
+        };
+        for (const captured of [prior, tie, fresh]) {
+          await check(captured, true);
+        }
+        await check(prior && { ...prior, truncated: true }, true);
+        if (retainFirst) {
+          await check(reversed ? before.managed : before.fresh, true);
+        }
+        for (const captured of [
+          reversed ? after.original : after.accepted,
+          after.fresh,
+          after.managed,
+        ]) {
+          await check(captured, false);
+        }
+        if (!reversed && retainFirst) {
+          const checkDefault = async (sessionDiffBaseline: typeof prior, additions: number) => {
+            mockSession(repoRoot, { sessionDiffBaseline });
+            for (const summaryOnly of [false, true]) {
+              expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
+                files: additions
+                  ? [{ ...changedFile("c.txt", "renamed", additions), oldPath: "a.txt" }]
+                  : [],
+                additions,
+                deletions: 0,
+              });
+            }
+          };
+          const saved = after.accepted;
+          await checkDefault(saved, 0);
+          await checkDefault(
+            saved && { ...saved, files: saved.files.filter((file) => file.path !== "a.txt") },
+            1,
+          );
+          append("c.txt", "11\n");
+          await checkDefault(saved, 2);
+          write("c.txt", longer);
+          await checkDefault(saved, 0);
+          fs.linkSync(path.join(repoRoot, "c.txt"), path.join(tempDir("unreadable-"), "c.txt"));
+          await checkDefault(saved, 1);
+        }
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        await drainGlobalSingletonLifecycleState("restart");
+      }
+    },
+  );
+
   it.each(["copies", "rewritten", "restored", "replaced", "existing destination"])(
     "keeps a later source removal across managed comparisons (%s)",
     async (history) => {
