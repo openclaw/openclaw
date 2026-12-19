@@ -1,48 +1,42 @@
-name: Apple node native transport
+name: Activity isolation native proof
 
 on:
-  push:
-    branches: [main]
-    paths: &apple_node_native_paths
-      - ".github/workflows/apple-node-native.yml"
-      - "crates/openclaw-iroh-ffi/**"
-      - "apps/shared/OpenClawKit/**"
-      - "apps/shared/mermaid/**"
-      - "packages/gateway-protocol/**"
-      - "packages/mermaid-renderer/**"
-      - "scripts/prepare-native-protocol.mjs"
-      - "scripts/prepare-apple-mermaid.mjs"
-      - "pnpm-lock.yaml"
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths: *apple_node_native_paths
   workflow_dispatch:
 
 concurrency:
-  group: apple-node-native-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: activity-isolation-proof-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  RUSTUP_TOOLCHAIN: "1.99.0"
 
 jobs:
-  swift:
+  proof:
+    name: Before-after activity isolation
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
-      - name: Checkout
+      - name: Checkout proof candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 3
           fetch-tags: false
           persist-credentials: false
           submodules: false
 
-      - name: Setup Node for Swift build inputs
+      - name: Select and record native toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/activity-isolation-proof"
+          source scripts/lib/swift-toolchain.sh
+          select_xcode_toolchain
+          require_swift_toolchain
+          { sw_vers; xcodebuild -version; swift --version; git rev-parse HEAD; } > "$RUNNER_TEMP/activity-isolation-proof/toolchain.log"
+
+      - name: Setup Node for native tests
         uses: ./.github/actions/setup-node-env
         with:
           node-version: "26.15.1"
@@ -50,42 +44,212 @@ jobs:
           install-deps: "false"
           cache-mode: "off"
 
-      - name: Prepare Swift build inputs
-        run: |
-          pnpm install --frozen-lockfile --filter '@openclaw/mermaid-renderer...' --filter '@openclaw/gateway-protocol...'
-          node scripts/prepare-apple-mermaid.mjs
-
-      - name: Test default build without native artifact
-        env:
-          OPENCLAW_IROH_NATIVE: "0"
-        run: |
-          test ! -e crates/openclaw-iroh-ffi/dist/apple/OpenClawIrohFFI.xcframework
-          swift test --package-path apps/shared/OpenClawKit --filter OpenClawIDNode
-
-      - name: Install pinned Rust and macOS targets on CI only
+      - name: Prepare native dependencies and assets
         run: |
           set -euo pipefail
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.cargo/bin:$PATH"
-          if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          fi
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          pnpm install --frozen-lockfile --prefer-offline --optional \
+            --filter '@openclaw/mermaid-renderer...' --filter '@openclaw/gateway-protocol...' --filter 'openclaw...' \
+            --config.ignore-scripts=false --config.engine-strict=false \
+            --config.enable-pre-post-scripts=true --config.side-effects-cache=true
+          node scripts/prepare-apple-mermaid.mjs
 
-      - name: Build same-revision bindings and macOS XCFramework
-        working-directory: crates/openclaw-iroh-ffi
-        env:
-          # iOS slices build in the FFI workflow; this adapter/runtime gate remains macOS-only.
-          OPENCLAW_IROH_APPLE_PLATFORMS: macos
+      - name: Install pinned Swift checks
         run: |
-          scripts/generate-bindings.sh
-          git diff --exit-code -- generated
-          test -z "$(git ls-files --others --exclude-standard generated)"
-          scripts/build-apple.sh
+          set -euo pipefail
+          swift_tools_dir="$RUNNER_TEMP/openclaw-swift-tools"
+          ./scripts/install-swift-tools.sh "$swift_tools_dir"
+          echo "$swift_tools_dir" >> "$GITHUB_PATH"
 
-      - name: Test native Swift package and opted-in adapter
-        env:
-          OPENCLAW_IROH_NATIVE: "1"
+      - name: Prove original and repaired isolation
         run: |
-          swift test --package-path crates/openclaw-iroh-ffi
-          swift test --package-path apps/shared/OpenClawKit --filter OpenClawIDNode
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/activity-overlap-probe.swift" <<'SWIFT'
+          import Foundation
+          import Testing
+          @testable import OpenClaw
+
+          @Suite(.testWaitLimit)
+          @MainActor
+          struct ActivityIsolationForcedOverlapProofTests {
+              @Test func forcedOriginalTestOverlap() async throws {
+                  let activity = Task { @MainActor in
+                      try await WorkActivityStoreTests().`replacement primary clears old work without retiring the new same-key tool`()
+                      print("[forced-order] original activity method returned")
+                  }
+                  do {
+                      try await TestWait.observed("original new-tool activity before competitor") {
+                          WorkActivityStore.shared.current?.label.contains("new-tool") == true
+                      }
+                      print("[forced-order] observed original new-tool activity")
+                      let browser = Task { @MainActor in
+                          print("[forced-order] invoking original browser method")
+                          try await BrowserTunnelStatusTests().`Connection follows the admitted browser tunnel without a native operator hello`()
+                          print("[forced-order] original browser method returned")
+                      }
+                      do {
+                          try await TestWait.value(of: activity, "original activity method completion")
+                          try await TestWait.value(of: browser, "original browser method completion")
+                      } catch {
+                          activity.cancel()
+                          browser.cancel()
+                          _ = await activity.result
+                          _ = await browser.result
+                          throw error
+                      }
+                  } catch {
+                      activity.cancel()
+                      _ = await activity.result
+                      throw error
+                  }
+              }
+          }
+          SWIFT
+          cat > "$RUNNER_TEMP/activity-isolation-proof.py" <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+          import time
+
+          BASE = "a9c603b0714380801c4f5ec2e855f15c344d32ad"
+          FIXED = "fad94e616e9d59d8ead209362ab689ef69b477dd"
+          BROWSER = "apps/macos/Tests/OpenClawIPCTests/BrowserTunnelStatusTests.swift"
+          ACTIVITY = "apps/macos/Tests/OpenClawIPCTests/WorkActivityStoreTests.swift"
+          PROBE = Path("apps/macos/Tests/OpenClawIPCTests/ActivityIsolationForcedOverlapProofTests.swift")
+          OUT = Path(os.environ["RUNNER_TEMP"]) / "activity-isolation-proof"
+          OUT.mkdir(exist_ok=True)
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          baseline = git("show", f"{BASE}:{BROWSER}")
+          fixed = Path(BROWSER).read_bytes()
+          activity = Path(ACTIVITY).read_bytes()
+          assert digest(baseline) == "8d5e0b8797f960544e5a794768d36549c7deba3cbefd413494d58b0698c3316a"
+          assert digest(fixed) == "0ab0ee234c1fc33e2b57b38488b3da99c17f1688d6c45d735c6c1bbad98a8897"
+          assert digest(activity) == "68018436f84ae60173bf603f003c21f3c02bc0dcbd72ada70fb9fa55ec17e89f"
+          assert git("show", f"{BASE}:{ACTIVITY}") == activity
+          assert git("show", f"{FIXED}:{BROWSER}") == fixed
+          assert git("diff", "--name-only", BASE, FIXED).decode().splitlines() == [BROWSER]
+          assert not PROBE.exists()
+          (OUT / "baseline-browser.swift").write_bytes(baseline)
+          (OUT / "fixed-browser.swift").write_bytes(fixed)
+          (OUT / "original-activity.swift").write_bytes(activity)
+          (OUT / "candidate.patch").write_bytes(git("diff", BASE, FIXED, "--", BROWSER))
+          probe = Path(os.environ["RUNNER_TEMP"], "activity-overlap-probe.swift").read_bytes()
+          (OUT / "temporary-forced-order-probe.swift").write_bytes(probe)
+          original_assertions = ["#expect(store.current == newTool)", "#expect(store.iconState == .workingMain(.tool(.read)))", "#expect(store.lastToolUpdatedAt == newToolUpdatedAt)"]
+          expected_lines = []
+          for assertion in original_assertions:
+              matches = [i for i, line in enumerate(activity.decode().splitlines(), 1) if line.strip() == assertion]
+              expected_lines.append(matches[0])
+          width = min(int(subprocess.check_output(["sysctl", "-n", "hw.logicalcpu"])), 12)
+          build_args = ["swift", "build", "--package-path", "apps/macos", "--build-system", "native", "--enable-code-coverage", "--disable-index-store", "-Xswiftc", "-gline-tables-only", "--build-tests"]
+          test_args = ["node", "scripts/test-macos-native.mts", "default", "--package-path", "apps/macos", "--build-system", "native", "--enable-code-coverage", "--disable-index-store", "-Xswiftc", "-gline-tables-only", "--skip-build", "--experimental-maximum-parallelization-width", str(width), "--filter"]
+          records = []
+          metadata = {
+              "baselineSHA": BASE, "fixedSourceSHA": FIXED,
+              "workflowSHA": git("rev-parse", "HEAD").decode().strip(),
+              "baselineBrowserSHA256": digest(baseline), "fixedBrowserSHA256": digest(fixed),
+              "unchangedActivitySHA256": digest(activity),
+              "launcherSHA256": digest(Path("scripts/test-macos-native.mts").read_bytes()),
+              "probeSHA256": digest(probe), "sourceAssertionLines": expected_lines,
+              "planned": {"naturalBaseline": 1, "forcedBaseline": 5, "forcedFixed": 20, "naturalFixed": 10},
+              "ordering": "Direct forced-order replay, not seeded scheduling or a universal flake claim",
+              "parallelizationWidth": width, "records": records, "complete": False,
+          }
+          def save():
+              (OUT / "proof.json").write_text(json.dumps(metadata, indent=2) + "\n")
+          def run(name, args, env=None):
+              print(f"PROOF running {name}", flush=True)
+              start = time.monotonic()
+              with (OUT / f"{name}.log").open("w") as log:
+                  code = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, env=env).returncode
+              content = (OUT / f"{name}.log").read_text(errors="replace")
+              print(content[-4500:], flush=True)
+              print(f"PROOF {name}: exit={code}, elapsed={time.monotonic()-start:.3f}s", flush=True)
+              return code, content, time.monotonic()-start
+          def build(name):
+              code, _, elapsed = run(name, build_args)
+              records.append({"name": name, "exitCode": code, "seconds": elapsed})
+              save()
+              assert code == 0, f"{name} build failed"
+          def tests(stage, count, forced, expected_red):
+              for index in range(1, count + 1):
+                  name = f"{stage}-{index:02}"
+                  code, content, elapsed = run(name, test_args + ["ActivityIsolationForcedOverlapProofTests" if forced else "WorkActivityStoreTests|BrowserTunnelStatusTests"])
+                  issue_locations = re.findall(r"recorded an issue at ([^\n]+)", content)
+                  actual_lines = [int(x) for x in re.findall(r"recorded an issue at (?:[^\s:]+/)?WorkActivityStoreTests\.swift:(\d+):", content)]
+                  summary = re.findall(r"Test run with (\d+) tests? (passed|failed)", content)
+                  executed = bool(summary) and int(summary[-1][0]) == (1 if forced else 7)
+                  traces = [line for line in content.splitlines() if "[forced-order]" in line]
+                  observed = not forced or all(fragment in content for fragment in [
+                      "[forced-order] observed original new-tool activity",
+                      "[forced-order] invoking original browser method",
+                      "[forced-order] original activity method returned",
+                      "[forced-order] original browser method returned",
+                  ])
+                  red_signature = code != 0 and len(issue_locations) == 3 and sorted(actual_lines) == sorted(expected_lines)
+                  if expected_red is True:
+                      valid = executed and observed and red_signature
+                  elif expected_red is False:
+                      valid = executed and observed and code == 0 and not issue_locations
+                  else:
+                      valid = executed and (code == 0 and not issue_locations or red_signature)
+                  record = {"name": name, "exitCode": code, "seconds": elapsed, "executed": executed,
+                            "summary": summary, "issueLocations": issue_locations, "originalThreeFailures": red_signature,
+                            "traces": traces, "valid": valid}
+                  records.append(record)
+                  save()
+                  assert valid, f"{name} did not produce its required execution/signature; inspect retained log"
+          save()
+          try:
+              for name, args in [
+                  ("swiftformat", ["swiftformat", "--lint", BROWSER, "--config", "config/swiftformat"]),
+                  ("swiftlint", ["node", "scripts/run-swiftlint.mts", "--strict", "--config", "config/swiftlint.yml", BROWSER]),
+              ]:
+                  code, content, elapsed = run(name, args)
+                  records.append({"name": name, "exitCode": code, "seconds": elapsed})
+                  save()
+                  assert code == 0, f"{name} failed"
+              Path(BROWSER).write_bytes(baseline)
+              build("baseline-natural-build")
+              tests("baseline-natural", 1, False, None)
+              PROBE.write_bytes(probe)
+              build("baseline-forced-build")
+              tests("baseline-forced", 5, True, True)
+              Path(BROWSER).write_bytes(fixed)
+              build("fixed-forced-build")
+              tests("fixed-forced", 20, True, False)
+              PROBE.unlink()
+              build("fixed-natural-build")
+              tests("fixed-natural", 10, False, False)
+              assert Path(ACTIVITY).read_bytes() == activity
+              assert Path(BROWSER).read_bytes() == fixed
+              assert not PROBE.exists()
+              assert git("diff", "--", "apps/macos", "scripts/test-macos-native.mts") == b""
+              metadata["complete"] = True
+          finally:
+              if PROBE.exists():
+                  PROBE.unlink()
+              Path(BROWSER).write_bytes(fixed)
+              metadata["probeRemoved"] = not PROBE.exists()
+              metadata["activityUnchanged"] = Path(ACTIVITY).read_bytes() == activity
+              metadata["fixedBrowserRestored"] = Path(BROWSER).read_bytes() == fixed
+              metadata["sourceDiffClean"] = git("diff", "--", "apps/macos", "scripts/test-macos-native.mts") == b""
+              save()
+          print(json.dumps(metadata, indent=2))
+          PYTHON
+          python3 "$RUNNER_TEMP/activity-isolation-proof.py"
+
+      - name: Upload complete proof and negative controls
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: activity-isolation-proof-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/activity-isolation-proof
+          if-no-files-found: error
+          retention-days: 14
