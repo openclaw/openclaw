@@ -126,6 +126,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   offline?: boolean;
   canSend: boolean;
   canCompose?: boolean;
+  draftRestoring?: boolean;
   modelRequiredReason?: string | null;
   submitDisabledReason?: string | null;
   submitPending?: boolean;
@@ -245,6 +246,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
   goalDraftMode?: ChatGoalDraftMode | null;
   onGoalDraftModeChange?: (mode: ChatGoalDraftMode | null) => void;
+  onPrepareGoalDraft?: (action: () => void) => boolean;
   currentSessionId?: string | null;
   onGatewayQuestionChange?: () => void;
   onGatewayQuestionSubmit?: (id: string, answers: Record<string, string[]>) => void | Promise<void>;

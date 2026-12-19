@@ -681,7 +681,6 @@
   "ui/src/lib/assistant-identity.ts",
   "ui/src/lib/authenticated-avatar-route.ts",
   "ui/src/lib/avatar.ts",
-  "ui/src/lib/blob-data-url.ts",
   "ui/src/lib/board/settings.ts",
   "ui/src/lib/browser-platform.ts",
   "ui/src/lib/browser-redact.ts",

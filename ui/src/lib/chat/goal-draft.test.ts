@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { draftMetadata } from "../../pages/chat/composer-draft-storage.ts";
+import { chatAttachmentDraftSignature } from "../../pages/chat/composer-draft.ts";
 import { parseStoredDraft } from "./composer-draft-store-codec.ts";
 import { isChatGoalDraftMode, restoreGoalDraft, storeGoalDraft } from "./goal-draft.ts";
 import { normalizeStoredSession } from "./outbox-store-codec.ts";
@@ -8,7 +10,25 @@ it("keeps the released goal text and queued input readable even with a stale sel
   const edit = { action: "edit", goalId: "goal", previousDraft: chatMessage } as const;
   for (const end of [undefined, 9, 12]) {
     const chatMentions = end ? [{ profileId: "alex", start: 4, end }] : undefined;
-    const stored = storeGoalDraft({ ...edit, previousDraft: { chatMessage, chatMentions } });
+    const goal = {
+      ...edit,
+      previousDraft: {
+        chatMessage,
+        chatMentions,
+        attachmentSignature: "saved-originals",
+        chatAttachments: [
+          { id: "paste", mimeType: "text/plain", dataUrl: "data:text/plain;base64,YQ==" },
+        ],
+      },
+    };
+    const stored = storeGoalDraft(goal);
+    for (const metadata of [
+      JSON.stringify(stored),
+      draftMetadata([], goal),
+      chatAttachmentDraftSignature("", [], goal),
+    ]) {
+      expect(metadata).not.toContain("data:text/plain");
+    }
     expect(stored.goalMode).toEqual(edit);
     const queue = [{ id: "one", text: "Queued message", createdAt: 1 }];
     const tab = normalizeStoredSession({ ...stored, draft: "Edit goal", queue });
@@ -29,7 +49,11 @@ it("keeps the released goal text and queued input readable even with a stale sel
     for (const record of [tab, durable]) {
       expect(restoreGoalDraft(record ?? undefined)).toEqual({
         ...edit,
-        previousDraft: { chatMessage, chatMentions: end === 9 ? chatMentions : undefined },
+        previousDraft: {
+          chatMessage,
+          chatMentions: end === 9 ? chatMentions : undefined,
+          attachmentSignature: "saved-originals",
+        },
       });
     }
   }

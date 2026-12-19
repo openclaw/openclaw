@@ -285,6 +285,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         (source) => source.read(),
         Object.is,
       );
+      const composerRestoring = projectOwner(
+        runtime.chatState.composerPersistence,
+        (source) => source.restorePending,
+        Object.is,
+      );
       const controlCommand = createMemo(() => isChatControlCommand(composerDraft.read().draft));
       const attachments = createMemo(() => composerDraft.read().attachments);
       const queuedEdit =
@@ -392,6 +397,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           realtime()?.view.read();
           theme.preferences.read();
           controlCommand();
+          composerRestoring.read();
           attachments();
           queuedEdit?.read();
           swarm()?.read();

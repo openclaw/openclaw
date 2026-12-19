@@ -1,5 +1,7 @@
 import type { DurableComposerDraftAttachment } from "./chat-types.ts";
 
+export const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
 export type StoredAttachment = Omit<DurableComposerDraftAttachment, "blob"> & {
   blob: ArrayBuffer | Blob;
 };

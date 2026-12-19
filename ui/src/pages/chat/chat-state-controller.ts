@@ -1,5 +1,6 @@
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { t } from "../../i18n/index.ts";
+import { MAX_DURABLE_DRAFT_ATTACHMENT_BYTES } from "../../lib/chat/attachment-storage.ts";
 import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
@@ -18,7 +19,11 @@ import { snapshotChatAttachments } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
-import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
+import {
+  chatDraftAttachmentBytes,
+  resolveChatAttachmentLimits,
+  showDraftAttachmentBudgetRefusal,
+} from "./components/chat-attachment-admission.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import {
@@ -26,6 +31,7 @@ import {
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
+import { chatAttachmentPayloadSignature } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -42,9 +48,9 @@ import {
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
 
-const goalEditDrafts = new WeakMap<
+const goalEditRecalls = new WeakMap<
   ChatGoalDraftMode,
-  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall" | "chatAttachments">
+  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
 >();
 
 type ChatRenderLifecycleScope = Set<() => void>;
@@ -97,6 +103,7 @@ export function createChatState<TState extends ChatPageHost>(
       publishComposerDraft();
       onStateChange?.();
     },
+    composerDraft.subscribe,
   );
   let privateDraftReview: { controller: AbortController; isCurrent: () => boolean } | undefined;
   let previousChatLoading = false;
@@ -121,31 +128,41 @@ export function createChatState<TState extends ChatPageHost>(
       const current = state.chatGoalDraftMode;
       if (mode?.action === "edit") {
         const recall = activeChatInputRecall(state);
-        const edit = recall ? { ...mode, previousDraft: recall.draft } : mode;
-        goalEditDrafts.set(edit, {
-          ...mode.previousDraft,
-          chatAttachments: snapshotChatAttachments(state.chatAttachments),
-          ...(recall ? { chatInputRecall: { ...recall, pending: undefined } } : {}),
-        });
+        const edit = {
+          ...mode,
+          previousDraft: {
+            ...(recall?.draft ?? mode.previousDraft),
+            chatAttachments: snapshotChatAttachments(state.chatAttachments),
+            attachmentSignature: chatAttachmentPayloadSignature(state.chatAttachments),
+          },
+        };
+        if (recall) {
+          goalEditRecalls.set(edit, {
+            chatMessage: mode.previousDraft.chatMessage,
+            chatMentions: mode.previousDraft.chatMentions,
+            chatInputRecall: { ...recall, pending: undefined },
+          });
+        }
         state.chatGoalDraftMode = edit;
         state.chatMentions = emptyMentions;
         state.chatInputRecall = undefined;
       } else {
         state.chatGoalDraftMode = mode;
         if (current?.action === "edit") {
-          const snapshot = goalEditDrafts.get(current);
-          const draft = snapshot ?? current.previousDraft;
+          const recall = goalEditRecalls.get(current);
+          const draft = recall ?? current.previousDraft;
           state.chatMessage = draft.chatMessage;
           state.chatMentions = draft.chatMentions;
-          state.chatInputRecall = snapshot?.chatInputRecall;
-          if (snapshot) {
-            const originalIds = new Set(snapshot.chatAttachments.map(({ id }) => id));
+          state.chatInputRecall = recall?.chatInputRecall;
+          const originals = current.previousDraft.chatAttachments;
+          if (originals) {
+            const originalIds = new Set(originals.map(({ id }) => id));
             state.chatAttachments = [
-              ...snapshot.chatAttachments,
+              ...originals,
               ...state.chatAttachments.filter(({ id }) => !originalIds.has(id)),
             ];
-            goalEditDrafts.delete(current);
           }
+          goalEditRecalls.delete(current);
         }
       }
       composerPersistence.schedule();
@@ -380,12 +397,30 @@ export function createChatState<TState extends ChatPageHost>(
     reads: ChatAttachmentReadLifecycle,
     readSignal: AbortSignal,
   ) {
+    const availableDraftBytes = (attachments = state.chatAttachments) => {
+      const goal = state.chatGoalDraftMode;
+      if (
+        goal?.action !== "edit" ||
+        isIncognitoComposerScope(
+          state,
+          resolveStoredUiConversationIdentity(state, state.sessionKey),
+        )
+      ) {
+        return undefined;
+      }
+      return (
+        MAX_DURABLE_DRAFT_ATTACHMENT_BYTES -
+        chatDraftAttachmentBytes(attachments, goal.previousDraft.chatAttachments ?? []) -
+        reads.pendingBytes(resolveChatAttachmentLimits(state.hello?.policy), attachments)
+      );
+    };
     return {
       state,
       reads,
       readSignal,
       callbacks: {
         getAttachments: () => state.chatAttachments,
+        getAvailableDraftAttachmentBytes: () => availableDraftBytes(),
         getPendingAttachmentReads: () => reads.pendingReads,
         onPendingReadsChange: (delta: 1 | -1) => {
           if (delta === 1 && readSignal === reads.readSignal) {
@@ -394,8 +429,15 @@ export function createChatState<TState extends ChatPageHost>(
           reads.updatePending(readSignal, delta);
         },
         onAttachmentsChange: (next: ChatPageHost["chatAttachments"]) => {
+          if (
+            (availableDraftBytes(next) ?? Infinity) < Math.min(0, availableDraftBytes() ?? Infinity)
+          ) {
+            showDraftAttachmentBudgetRefusal();
+            return false;
+          }
           state.chatAttachments = next;
           attachmentChanged();
+          return true;
         },
       },
     };

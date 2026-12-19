@@ -1,5 +1,10 @@
 import { listen } from "../reactive/listener.ts";
-import { attachmentBlob, attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
+import {
+  attachmentBlob,
+  attachmentSize,
+  MAX_DURABLE_DRAFT_ATTACHMENT_BYTES,
+  type StoredAttachment,
+} from "./attachment-storage.ts";
 import type {
   ChatGoalDraftMode,
   ChatReplyTarget,
@@ -32,7 +37,6 @@ const OWNER_INDEX = "ownerKey";
 const CHAT_SCOPE_PREFIX = "chat:v3:";
 const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ACTIVE_DRAFTS_PER_OWNER = 20;
-const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 type ReadDurableComposerDraft = DurableComposerDraft & { writeId: string };
 
@@ -122,6 +126,7 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     mentions: undefined,
     goalMode: undefined,
     previousInput: undefined,
+    goalPreviousAttachments: undefined,
     replyTarget: undefined,
     modelSelection: undefined,
     permissionMode: undefined,
@@ -380,7 +385,10 @@ export async function prepareDurableComposerRecovery(
           text: record.text,
           ...(record.goalMode ? { goalMode: restoreGoalDraft(record) } : {}),
           ...(record.replyTarget ? { replyTarget: record.replyTarget } : {}),
-          attachmentNames: record.attachments.map((a) => a.fileName ?? a.mimeType),
+          attachmentNames: [
+            ...record.attachments,
+            ...(record.goalPreviousAttachments?.filter((entry) => typeof entry !== "number") ?? []),
+          ].map((a) => a.fileName ?? a.mimeType),
         });
       }
     }
@@ -516,6 +524,17 @@ export async function readDurableComposerDraft(
           : {}),
       };
     }
+    const attachment = ({ blob, ...metadata }: StoredAttachment, slot: string) => ({
+      ...metadata,
+      draftId:
+        metadata.draftId ??
+        `legacy:${JSON.stringify([
+          current.key,
+          current.attachmentVersion ?? current.writeId,
+          slot,
+        ])}`,
+      blob: attachmentBlob(blob, metadata.mimeType),
+    });
     return {
       status: "found",
       ...(current.pendingDictationIds?.length
@@ -533,10 +552,16 @@ export async function readDurableComposerDraft(
         ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
-        attachments: current.attachments.map(({ blob, ...metadata }) => ({
-          ...metadata,
-          blob: attachmentBlob(blob, metadata.mimeType),
-        })),
+        attachments: current.attachments.map((entry, index) =>
+          attachment(entry, `active:${index}`),
+        ),
+        ...(current.goalPreviousAttachments
+          ? {
+              goalPreviousAttachments: current.goalPreviousAttachments.map((entry, index) =>
+                typeof entry === "number" ? entry : attachment(entry, `original:${index}`),
+              ),
+            }
+          : {}),
         ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
         ...(current.selectionAnnotations?.length
           ? { selectionAnnotations: current.selectionAnnotations }
@@ -594,7 +619,7 @@ export async function updatePendingComposerDictation(
 
 export async function writeDurableComposerDraft(
   scope: DurableComposerDraftScope,
-  draft: Omit<DurableComposerDraft, "attachments"> & { attachments: StoredAttachment[] },
+  draft: DurableComposerDraft<StoredAttachment>,
   options: {
     expectedRevision: number;
     expectedWriteId?: string;
@@ -603,13 +628,52 @@ export async function writeDurableComposerDraft(
     consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
 ): Promise<DurableComposerDraftWriteResult> {
-  const payloadBytes = draft.attachments.reduce((total, attachment) => {
-    return total + attachmentSize(attachment);
-  }, 0);
+  const activeBytes = draft.attachments.reduce(
+    (total, attachment) => total + attachmentSize(attachment),
+    0,
+  );
+  const payloadBytes =
+    activeBytes +
+    (draft.goalPreviousAttachments?.reduce<number>(
+      (total, entry) => total + (typeof entry === "number" ? 0 : attachmentSize(entry)),
+      0,
+    ) ?? 0);
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
+    const activeFits = activeBytes <= MAX_DURABLE_DRAFT_ATTACHMENT_BYTES;
+    const originalBytes = draft.goalPreviousAttachments?.reduce<number>((total, entry) => {
+      const original = typeof entry === "number" ? draft.attachments[entry] : entry;
+      return total + (original ? attachmentSize(original) : 0);
+    }, 0);
+    let attachments = activeFits ? draft.attachments : [];
+    let goalPreviousAttachments: typeof draft.goalPreviousAttachments;
+    if (
+      originalBytes !== undefined &&
+      originalBytes <= MAX_DURABLE_DRAFT_ATTACHMENT_BYTES &&
+      draft.goalPreviousAttachments
+    ) {
+      let remaining = MAX_DURABLE_DRAFT_ATTACHMENT_BYTES - originalBytes;
+      const shared = new Set(
+        draft.goalPreviousAttachments.filter((entry) => typeof entry === "number"),
+      );
+      const indices = new Map<number, number>();
+      attachments = draft.attachments.filter((attachment, index) => {
+        if (!shared.has(index)) {
+          const bytes = attachmentSize(attachment);
+          if (bytes > remaining) {
+            return false;
+          }
+          remaining -= bytes;
+        }
+        indices.set(index, indices.size);
+        return true;
+      });
+      goalPreviousAttachments = draft.goalPreviousAttachments.map((entry) =>
+        typeof entry === "number" ? indices.get(entry)! : entry,
+      );
+    }
     const fallbackResult = await writeDurableComposerDraft(
       scope,
-      { ...draft, attachments: [] },
+      { ...draft, attachments, goalPreviousAttachments },
       options,
     );
     return fallbackResult.status === "persisted"
@@ -669,6 +733,9 @@ export async function writeDurableComposerDraft(
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
       attachments: draft.attachments,
+      ...(draft.goalMode?.action === "edit" && draft.goalPreviousAttachments
+        ? { goalPreviousAttachments: draft.goalPreviousAttachments }
+        : {}),
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
       ...(draft.selectionAnnotations?.length

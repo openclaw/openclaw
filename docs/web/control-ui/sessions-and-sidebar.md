@@ -552,11 +552,11 @@ If the first send is rejected, the message shows **Not sent** with **Retry**.
 Reconnects show **Reconnecting** and resend automatically. If a reload is blocked by
 unsaved starts, choose **Discard unsaved starts and reload**.
 
-Unsent text and attachments are recoverable only in the same browser profile and
-Gateway credential scope. The browser keeps the 20 most recently edited drafts per
-credential scope for up to seven days, with at most 25 MiB of attachments per draft.
-Incognito drafts are never saved; reloading or closing the tab discards them. An
-expired Incognito link offers **New Incognito session**.
+Unsent drafts stay in the same browser profile and Gateway credential scope: the
+20 most recently edited drafts, seven days, and 25 MiB of attachments per draft.
+Goal edits count held originals too. If adding a file is refused, finish or cancel
+the edit, then remove unneeded files. Incognito drafts aren’t saved; reloading or
+closing discards them. Expired links offer **New Incognito session**.
 
 <a id="register-an-existing-repository" />
 

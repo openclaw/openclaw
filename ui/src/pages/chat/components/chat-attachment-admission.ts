@@ -45,12 +45,15 @@ export function admitAttachmentFiles(
     resizeImages?: boolean;
     compressVideos?: boolean;
     notify?: boolean;
+    availableDraftBytes?: number;
   } = {},
 ): File[] {
   const admitted: File[] = [];
   const empty: File[] = [];
   const oversized: File[] = [];
   let total = stagedBytes;
+  let availableDraftBytes = options.availableDraftBytes ?? Infinity;
+  let draftFull = false;
   for (const file of candidates) {
     const compressible = options.compressVideos && file.type.startsWith("video/");
     const reservation = attachmentReservationBytes(
@@ -70,9 +73,12 @@ export function admitAttachmentFiles(
         total + reservation > limits.maxBatchBytes)
     ) {
       oversized.push(file);
+    } else if (reservation > availableDraftBytes) {
+      draftFull = true;
     } else {
       admitted.push(file);
       total += reservation;
+      availableDraftBytes -= reservation;
     }
   }
   if (options.notify !== false && (oversized.length > 0 || empty.length > 0)) {
@@ -84,7 +90,18 @@ export function admitAttachmentFiles(
       severity: "error",
     });
   }
+  if (draftFull && options.notify !== false) {
+    showDraftAttachmentBudgetRefusal();
+  }
   return admitted;
+}
+
+export function showDraftAttachmentBudgetRefusal(): void {
+  showToast({
+    message: t("chat.attachments.goalDraftFull"),
+    placement: "top-center",
+    severity: "error",
+  });
 }
 
 export function attachmentReservationBytes(
@@ -103,10 +120,38 @@ function attachmentBytes(attachment: ChatAttachment): number {
     return size;
   }
   const dataUrl = getChatAttachmentDataUrl(attachment);
-  const payload = dataUrl?.match(/^data:[^,]*;base64,([\s\S]*)$/i)?.[1]?.replace(/\s/g, "");
-  return payload
-    ? Math.max(0, Math.floor((payload.length * 3) / 4) - (payload.match(/[=]+$/)?.[0].length ?? 0))
-    : 0;
+  const start = dataUrl?.indexOf(",") ?? -1;
+  if (!dataUrl || start < 0 || !/^data:[^,]*;base64$/i.test(dataUrl.slice(0, start))) {
+    return 0;
+  }
+  let length = 0;
+  let padding = 0;
+  const whitespace = /\s/;
+  for (let index = start + 1; index < dataUrl.length; index++) {
+    const char = dataUrl.charAt(index);
+    if (whitespace.test(char)) {
+      continue;
+    }
+    length += 1;
+    padding = char === "=" ? padding + 1 : 0;
+  }
+  return Math.max(0, Math.floor((length * 3) / 4) - padding);
+}
+
+export function chatDraftAttachmentBytes(
+  attachments: readonly ChatAttachment[],
+  originals: readonly ChatAttachment[],
+): number {
+  const activeIds = new Set(attachments.map(({ id, draftId }) => draftId ?? id));
+  return (
+    attachments.reduce((total, attachment) => total + attachmentBytes(attachment), 0) +
+    originals.reduce(
+      (total, attachment) =>
+        total +
+        (activeIds.has(attachment.draftId ?? attachment.id) ? 0 : attachmentBytes(attachment)),
+      0,
+    )
+  );
 }
 
 export function chatAttachmentBatchBytes(attachments: readonly ChatAttachment[]): number {

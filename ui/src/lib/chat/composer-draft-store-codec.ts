@@ -11,10 +11,9 @@ import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode" | "attachments"> &
+export type StoredDurableComposerDraft = Omit<DurableComposerDraft<StoredAttachment>, "goalMode"> &
   StoredGoalDraft &
   DurableComposerDraftScope & {
-    attachments: StoredAttachment[];
     key: string;
     ownerKey: string;
     updatedAt: number;
@@ -28,6 +27,8 @@ function isStoredAttachment(value: unknown): value is StoredAttachment {
     attachment !== undefined &&
     isStoredAttachmentData(attachment.blob) &&
     typeof attachment.mimeType === "string" &&
+    (attachment.draftId === undefined ||
+      (typeof attachment.draftId === "string" && attachment.draftId.length > 0)) &&
     (attachment.recordedAudio === undefined || attachment.recordedAudio === true) &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
@@ -81,6 +82,14 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     record.revision < 0 ||
     !Array.isArray(record.attachments) ||
     !record.attachments.every(isStoredAttachment) ||
+    (record.goalMode?.action === "edit" &&
+      record.goalPreviousAttachments !== undefined &&
+      (!Array.isArray(record.goalPreviousAttachments) ||
+        !record.goalPreviousAttachments.every((entry) =>
+          typeof entry === "number"
+            ? Number.isSafeInteger(entry) && entry >= 0 && entry < record.attachments!.length
+            : isStoredAttachment(entry),
+        ))) ||
     (record.questionDrafts !== undefined &&
       (!Array.isArray(record.questionDrafts) || !record.questionDrafts.every(isQuestionDraft))) ||
     (record.selectionAnnotations !== undefined &&
@@ -126,6 +135,9 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
       thinkingLevel: selection.thinkingLevel,
       cyberAccessProgram: selection.cyberAccessProgram,
     };
+  }
+  if (record.goalMode?.action !== "edit") {
+    record.goalPreviousAttachments = undefined;
   }
   record.mentions = readHumanMentions(record.text, record.mentions);
   record.previousInput = readPreviousInput(record.goalMode, record.previousInput);

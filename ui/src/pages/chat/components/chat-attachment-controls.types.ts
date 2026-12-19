@@ -16,6 +16,7 @@ export type ChatAttachmentControlsProps = {
   cameraActive?: boolean;
   imagesOnly?: boolean;
   getAttachments?: () => ChatAttachment[];
+  getAvailableDraftAttachmentBytes?: () => number | undefined;
   draft?: string;
   getDraft?: () => string;
   onAttachmentsChange?: (attachments: ChatAttachment[]) => boolean | void;

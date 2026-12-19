@@ -348,8 +348,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : null);
     const offlinePendingReason = state.connected ? null : pendingReason;
     const composerAvailability = {
-      canCompose: composerAccess && available,
-      canSend: composerAccess && available,
+      canCompose: composerAccess && available && !persistence.restorePending,
+      canSend: composerAccess && available && !persistence.restorePending,
+      draftRestoring: persistence.restorePending,
       modelRequiredReason: catalog || suggestionViewer ? undefined : requiredReason,
       disabledReason: blockingComposerReason ?? offlinePendingReason,
       disabledReasonExpandable: blockingComposerReason === null && offlinePendingReason !== null,
@@ -684,6 +685,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       goalDraftMode: state.chatGoalDraftMode ?? null,
       currentSessionId: state.currentSessionId,
       onGoalDraftModeChange: this.chatState.setGoalDraftMode,
+      onPrepareGoalDraft: (action) => persistence.prepareGoalDraft(action),
       onGoalSubmit: nativeConversation
         ? (draft, submissionAction) => submitChatGoalDraft(state, draft, submissionAction)
         : undefined,
@@ -697,8 +699,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           : this.openSessionCompanion(state, "", `${message}\n\n`);
       },
       replyTarget: state.chatReplyTarget ?? null,
-      onClearReply: () => setReply(null),
-      onSetReply: sessionDisabledBanner ? undefined : setReply,
+      onClearReply: persistence.restorePending ? undefined : () => setReply(null),
+      onSetReply: sessionDisabledBanner || persistence.restorePending ? undefined : setReply,
       replyMessageAccess: catalogKey ? undefined : this.currentReplyMessageAccess(state.sessionKey),
       onRewindMessage: selectedSessionArchived ? undefined : sessionActionCallbacks.onRewindMessage,
       agentsList: state.agentsList,

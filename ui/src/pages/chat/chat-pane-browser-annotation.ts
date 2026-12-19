@@ -5,6 +5,7 @@ import type {
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
+import { releaseChatAttachmentPayload } from "./attachment-payload-store.ts";
 import { canAdmitBrowserAnnotation } from "./browser-annotation-admission.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
@@ -29,7 +30,7 @@ export function receiveBrowserAnnotation(
   active: boolean,
   event: Event,
   pendingReadBytes: number,
-  replaceAttachments: (attachments: ChatPageHost["chatAttachments"]) => void,
+  replaceAttachments: (attachments: ChatPageHost["chatAttachments"]) => boolean | void,
 ): boolean {
   if (!state || !active || event.defaultPrevented || !(event instanceof CustomEvent)) {
     return false;
@@ -60,8 +61,7 @@ export function receiveBrowserAnnotation(
   if (!attachment) {
     return false;
   }
-  event.preventDefault();
-  replaceAttachments([
+  const accepted = replaceAttachments([
     ...state.chatAttachments,
     {
       ...attachment,
@@ -74,5 +74,10 @@ export function receiveBrowserAnnotation(
       },
     },
   ]);
+  if (accepted === false) {
+    releaseChatAttachmentPayload(attachment.id);
+    return false;
+  }
+  event.preventDefault();
   return true;
 }
