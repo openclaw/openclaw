@@ -34,6 +34,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import type { OpenClawConfig, TypingMode } from "../../config/types.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import {
   buildHandledBeforeAgentReplyPayloads,
@@ -3339,8 +3340,7 @@ describe("runReplyAgent typing", () => {
   );
 
   it("sends one fallback notice per backup without blocking the next attempt", async () => {
-    const sessionEntry = makeSessionEntry();
-    const sessionStore = { main: sessionEntry };
+    const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onBlockReply = vi.fn();
 
     const error = new FailoverError("quota", { reason: "rate_limit" });
@@ -3354,6 +3354,17 @@ describe("runReplyAgent typing", () => {
       .spyOn(modelFallbackModule, "runWithModelFallback")
       .mockImplementationOnce(async (params) => {
         const fallback = fireworksCooldownFallback();
+        const context = expectDefined(
+          getAgentRunContext(params.runId ?? ""),
+          "fallback run context",
+        );
+        context.transcriptContinuation = { unsettledTail: false };
+        await expect(
+          makeCompletedFallbackRunner({ ...fallback, provider: "claude-cli", model: "claude" })(
+            params,
+          ),
+        ).rejects.toMatchObject({ name: "TranscriptContinuationUnsupportedError" });
+        expect(onBlockReply).not.toHaveBeenCalled();
         const backup = { provider: "google", model: "gemini-2.5-flash" };
         await expect(makeCompletedFallbackRunner({ ...fallback, ...backup })(params)).rejects.toBe(
           error,
@@ -3372,11 +3383,13 @@ describe("runReplyAgent typing", () => {
         opts: { onBlockReply },
         sessionEntry,
         sessionStore,
+        storePath,
         sessionKey: "main",
       });
       const res = await run();
       const payloads = Array.isArray(res) ? res : res ? [res] : [];
 
+      await fallbackSpy.mock.results[0]?.value;
       expect(onBlockReply).toHaveBeenNthCalledWith(
         1,
         expect.objectContaining({

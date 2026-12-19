@@ -728,7 +728,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       runContext.transcriptContinuation = continuation;
     }
     if (
-      failureReason !== "rate_limit" &&
+      (failureReason !== "rate_limit" || Boolean(promptError)) &&
       (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
     ) {
       sessionPromptState.markOwnedTranscriptRetry();

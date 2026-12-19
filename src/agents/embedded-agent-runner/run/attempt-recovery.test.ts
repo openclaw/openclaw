@@ -792,6 +792,23 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
     });
 
+    it("resumes settled tools when a thrown rate limit rotates profiles", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...overCap,
+        ...promptError(providerError(undefined, overCap.errorMessage)),
+        nextProfileAvailable: true,
+      });
+      expect(fixture.recovery).toMatchObject({
+        action: "retry",
+        lastRetryFailoverReason: "rate_limit",
+      });
+      expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
+      expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+        transcript: fixture.attempt.messagesSnapshot,
+        unsettledTail: true,
+      });
+    });
+
     it("continues after a billing rejection following settled tools", async () => {
       const fixture = await recoverAfterTransportDrop({
         ...overCap,
