@@ -32,6 +32,12 @@ export type MentionAgentSource = {
   selfAgentId?: string;
   /** Ids a plugin owns at the start of the draft; those agents are hidden there only. */
   pluginIds?: ReadonlySet<string>;
+  /**
+   * Installed plugin ids (the shared `plugins.list` catalog). A draft that starts with
+   * `@<installed plugin> ` is a plugin reference with its own chip, so People stays closed.
+   * Kept apart from `pluginIds` so agent suggestions are unchanged.
+   */
+  installedPluginIds?: ReadonlySet<string>;
 };
 
 export type HumanMentionMenuHost = {
@@ -265,10 +271,15 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     const target = directory || agentSource ? findMentionTarget(value, caret) : null;
     const agents = target ? rankAgents(value, target) : [];
     // A leading `@<pluginId>` is a plugin reference with its own chip; People has nothing to add.
+    // The query may run past spaces (people names), so compare its first word.
+    const leadingWord = target?.query.split(/\s/u)[0]?.toLowerCase() ?? "";
     const pluginReference =
       target?.start === 0 &&
       !agents.length &&
-      Boolean(agentSource?.pluginIds?.has(target.query.toLowerCase()));
+      Boolean(
+        agentSource?.pluginIds?.has(leadingWord) ||
+          agentSource?.installedPluginIds?.has(leadingWord),
+      );
     const leftTarget =
       intent === "selection" &&
       previous !== null &&

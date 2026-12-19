@@ -124,6 +124,35 @@ describe("agent suggestions in the @ menu", () => {
     menu.dispose();
   });
 
+  it("keeps People closed while typing a message after an installed @plugin", () => {
+    const menu = createHumanMentionMenu();
+    const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
+    vi.spyOn(client, "request").mockResolvedValue({ users: [], truncated: false });
+    menu.syncDirectory({ client, ownerKey: "A", params: { sessionKey: "agent:main:chat" } });
+    menu.syncAgentSource(source({ installedPluginIds: new Set(["workboard"]) }));
+    const at = (value: string) => ({
+      value,
+      selectionStart: value.length,
+      selectionEnd: value.length,
+    });
+    menu.update(at("@"), "trigger");
+    flush();
+    expect(menu.open).toBe(true);
+    const typed = "@workboard list my cards";
+    for (let index = 2; index <= typed.length; index += 1) {
+      menu.update(at(typed.slice(0, index)), "input");
+      flush();
+    }
+    expect(menu.open).toBe(false);
+    menu.update(at(typed), "trigger");
+    flush();
+    expect(menu.open).toBe(false);
+    menu.update(at("@vivek myers"), "trigger");
+    flush();
+    expect(menu.open).toBe(true);
+    menu.dispose();
+  });
+
   it("offers no agent once the message already mentions four", () => {
     const f = fixture("");
     f.menu.syncAgentSource(source());

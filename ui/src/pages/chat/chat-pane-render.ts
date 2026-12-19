@@ -72,6 +72,7 @@ import {
   hasDirectSessionRun,
 } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
+import { readInstalledPlugins, type InstalledPlugin } from "../../lib/chat/plugin-mentions.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
 
@@ -532,6 +533,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
               ownerKey: JSON.stringify([this.context.gateway.connectionRevision, currentAgentId]),
               agents: this.context.agents.state.agentsList.agents,
               selfAgentId: currentAgentId ?? undefined,
+              installedPluginIds: installedPluginIdSet(readInstalledPlugins(this.context)),
             }
           : undefined,
       modelCatalog: state.chatModelCatalog,
@@ -789,4 +791,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       },
     };
   }
+}
+
+/** Lower-cased ids for the People-menu check; undefined until the catalog arrives. */
+function installedPluginIdSet(
+  plugins: ReadonlyMap<string, InstalledPlugin> | undefined,
+): ReadonlySet<string> | undefined {
+  return plugins ? new Set([...plugins.keys()].map((id) => id.toLowerCase())) : undefined;
 }
