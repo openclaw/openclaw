@@ -59,6 +59,22 @@ export default defineSingleProviderPluginEntry({
                   discoverRuntimeContext: false,
                   rawResult: true,
                   captureServingLimits: true,
+                  onDiscoveryResult(listing) {
+                    if (listing.kind !== "success") {
+                      return;
+                    }
+                    for (const row of listing.catalogRows) {
+                      const served = row.model.context_length;
+                      if (
+                        row.servingTokens === undefined &&
+                        typeof served === "number" &&
+                        Number.isSafeInteger(served) &&
+                        served > 0
+                      ) {
+                        row.servingTokens = served;
+                      }
+                    }
+                  },
                 });
                 if (result.kind === "http-error") {
                   throw new LiveModelCatalogHttpError(PROVIDER_ID, result.status);
