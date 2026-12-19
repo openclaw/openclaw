@@ -17,6 +17,11 @@ import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
+import {
+  estimateCompactionHistoryTokens,
+  estimateMessageTokenPressure,
+  SAFETY_MARGIN,
+} from "../sessions/context-token-pressure.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
@@ -582,6 +587,7 @@ function restoreHandoffResults(input: {
   measure: (message: AgentMessage) => number;
   bytes: number;
   transcriptMaxBytes?: number;
+  tokenBudget?: number;
 }) {
   const { history, fullResults, measure } = input;
   const stubs = new Map<AgentMessage, AgentMessage>();
@@ -590,6 +596,10 @@ function restoreHandoffResults(input: {
     input.transcriptMaxBytes === undefined
       ? Infinity
       : history.reduce((left, message) => left - serialized(message), input.transcriptMaxBytes - 2);
+  let tokensLeft =
+    input.tokenBudget === undefined
+      ? Infinity
+      : Math.floor((input.tokenBudget - estimateCompactionHistoryTokens(history)) / SAFETY_MARGIN);
   let bytes = input.bytes;
   let elided = false;
   for (let index = history.length - 1; index >= 0; index--) {
@@ -599,13 +609,22 @@ function restoreHandoffResults(input: {
       continue;
     }
     const extra = measure(full) - measure(stub);
+    if (extra > bytes) {
+      elided = true;
+      continue;
+    }
     const delta = transcriptLeft === Infinity ? 0 : serialized(full) - serialized(stub);
-    if (extra > bytes || delta > transcriptLeft) {
+    const tokens =
+      tokensLeft === Infinity
+        ? 0
+        : estimateMessageTokenPressure(full) - estimateMessageTokenPressure(stub);
+    if (delta > transcriptLeft || tokens > tokensLeft) {
       elided = true;
       continue;
     }
     bytes -= extra;
     transcriptLeft -= delta;
+    tokensLeft -= tokens;
     stubs.set(full, stub);
     history[index] = full;
   }
@@ -708,6 +727,7 @@ export function selectSwitchView(params: {
   maxBytes: number;
   /** The configured active-transcript limit; a compaction summary over it cannot be kept. */
   transcriptMaxBytes?: number;
+  tokenBudget?: number;
   /** Send time of this request when this route has not answered in the current run. */
   now: number;
   /** This route's prompt-cache lifetime as of the given history, or undefined for none. */
@@ -1159,6 +1179,7 @@ export function selectSwitchView(params: {
       measure,
       bytes: selection.bytes,
       transcriptMaxBytes: params.transcriptMaxBytes,
+      tokenBudget: params.tokenBudget,
     });
     handoffStubs = stubs.size ? stubs : undefined;
     if (!elided && pointer && !selection.omitted && historyTool) {
@@ -1228,6 +1249,7 @@ export function selectNativeSwitchHistory(params: {
       route: params.route,
       maxBytes,
       transcriptMaxBytes,
+      tokenBudget: Math.min(params.contextTokens ?? DEFAULT_CONTEXT_TOKENS, Math.floor(cap / 4)),
       now: Date.now(),
       cacheLifetimeMs: () => undefined,
       pointer: () => ({

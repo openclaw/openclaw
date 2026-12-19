@@ -17,7 +17,10 @@ import {
   createCompactionRequestBudget,
   estimateCompactedRequestTokens,
 } from "../../sessions/compaction/request-budget.js";
-import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
+import {
+  estimateMessageTokenPressure,
+  SAFETY_MARGIN,
+} from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
@@ -412,11 +415,28 @@ export async function runEmbeddedAttemptPromptPhase(
         const projected = promptContext.projectHistoryForCurrentPrompt(activeSession.messages);
         let history = activeSession.messages;
         if (handoffStubs) {
-          if (
-            estimateCompactedRequestTokens(projected, compactionRequestBudget) >
-            compactionRequestBudget.contextWindow - compactionRequestBudget.reserveTokens
-          ) {
-            history = history.map((message) => handoffStubs.get(message) ?? message);
+          const available =
+            compactionRequestBudget.contextWindow - compactionRequestBudget.reserveTokens;
+          if (estimateCompactedRequestTokens(projected, compactionRequestBudget) > available) {
+            const compact = history.map((message) => handoffStubs.get(message) ?? message);
+            const cost = estimateCompactedRequestTokens(
+              promptContext.projectHistoryForCurrentPrompt(compact),
+              compactionRequestBudget,
+            );
+            let remaining = Math.floor((available - cost) / SAFETY_MARGIN);
+            for (let index = history.length - 1; index >= 0; index--) {
+              const full = history[index]!;
+              const stub = compact[index]!;
+              if (stub === full) {
+                continue;
+              }
+              const extra = estimateMessageTokenPressure(full) - estimateMessageTokenPressure(stub);
+              if (extra <= remaining) {
+                compact[index] = full;
+                remaining -= extra;
+              }
+            }
+            history = compact;
           }
         } else {
           history = boundForkWorkingContext(

@@ -88,12 +88,13 @@ afterEach(() => {
 describe("runEmbeddedAttemptPromptPhase", () => {
   it.each([
     { tokens: 3_500, pendingImageCount: 0, toolChars: 0, full: true },
+    { tokens: 2_500, pendingImageCount: 0, toolChars: 0, full: true, competing: true },
     { tokens: 3_500, pendingImageCount: 1, toolChars: 0, full: false },
     { tokens: 1_000, pendingImageCount: 0, toolChars: 0, full: false },
     { tokens: 3_000, pendingImageCount: 0, toolChars: 5_000, full: false },
   ])(
     "fits handoff results around $pendingImageCount images and $toolChars tool characters in $tokens tokens",
-    async ({ tokens, pendingImageCount, toolChars, full }) => {
+    async ({ tokens, pendingImageCount, toolChars, full, competing }) => {
       const { input, promptState } = createFixture({ pendingImageCount });
       const { activeSession } = input.prepared.sessionRuntime.agentSession;
       const goal = { role: "user" as const, content: "Check staging only.", timestamp: 1 };
@@ -109,8 +110,13 @@ describe("runEmbeddedAttemptPromptPhase", () => {
         ...receipt,
         content: [{ type: "text" as const, text: "[tool result elided]" }],
       };
-      activeSession.agent.state.messages = [goal, receipt];
-      input.preparedStreamRuntime.history.handoffStubs = new Map([[receipt, stub]]);
+      const older = { ...receipt, toolCallId: "previous" };
+      const olderStub = { ...stub, toolCallId: "previous" };
+      activeSession.agent.state.messages = competing ? [goal, older, receipt] : [goal, receipt];
+      input.preparedStreamRuntime.history.handoffStubs = new Map([
+        [receipt, stub],
+        [older, olderStub],
+      ]);
       if (toolChars) {
         Object.assign(activeSession.agent.state, {
           tools: [{ name: "read", description: "x".repeat(toolChars), parameters: {} }],
@@ -124,7 +130,11 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       });
       await runEmbeddedAttemptPromptPhase(input, promptState);
       expect(mocks.submitPrompt).toHaveBeenCalledOnce();
-      expect(activeSession.messages).toEqual([goal, full ? receipt : stub]);
+      expect(activeSession.messages).toEqual([
+        goal,
+        ...(competing ? [olderStub] : []),
+        full ? receipt : stub,
+      ]);
     },
   );
 

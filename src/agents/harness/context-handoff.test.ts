@@ -419,6 +419,30 @@ it("restores the newest result first without expanding older work past 64 KB", (
   expect(view.messages[5]).toEqual(history[4]);
 });
 
+it("keeps the newest native receipt when both fit the bytes but not the remaining tokens", () => {
+  const history = [
+    userTurn("Check both builds."),
+    reply(A, "plan ".repeat(5_000)),
+    reply(A, "First", "first"),
+    toolResult("first", "a".repeat(5_000)),
+    reply(A, "Second", "second"),
+    toolResult("second", "b".repeat(5_000)),
+    reply(A, "Checked."),
+  ];
+  const view = selectNativeSwitchHistory({
+    messages: history,
+    route: B,
+    sessionKey: "agent:main:test",
+    historyTool: false,
+    maxBytes: 12_000,
+  })!;
+  const results = view.messages.filter((row) => row.role === "toolResult");
+  expect(results[0]?.content).toMatchObject([
+    { text: expect.stringContaining("tool result elided") },
+  ]);
+  expect(results[1]).toEqual(history[5]);
+});
+
 it("never splits a tool call from its result", () => {
   const history = Array.from({ length: 12 }, (_, index) => [
     userTurn(`run ${index}`),
