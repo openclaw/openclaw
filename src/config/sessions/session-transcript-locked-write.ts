@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assertDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import type {
   SessionTranscriptWriteScope,
   TranscriptMessageAppendResult,
@@ -39,6 +38,8 @@ import { withLockedSessionTranscriptReads } from "./session-transcript-execution
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import { assertLegacyTranscriptPreparation } from "./session-transcript-preparation.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import { captureOwnedTranscriptWriteAssertion } from "./transcript-write-context.js";
 
@@ -111,7 +112,7 @@ export async function withWorkerTranscriptWriteLock<T>(
       retainedExecution: execution,
       releaseSource: () =>
         releaseSessionSourceAuthorities([{ release: () => execution.release() }, owned]),
-      prepareWorker: (writer, source) => ({
+      prepareWorker: (_writer, source) => ({
         async prepare() {
           const { restoreSessionColdTranscript, SessionColdSourceReboundError } =
             await import("./session-cold-storage.js");
@@ -129,18 +130,20 @@ export async function withWorkerTranscriptWriteLock<T>(
                 acceptSourceValidation: (validation) =>
                   acceptSessionSourceValidation(owned, validation),
                 readMetadata: async () => {
-                  const metadata = await runOpenClawAgentWorkerWrite(database, () =>
-                    writer.runExisting(source, (worker) =>
-                      executeSessionMessageRewriteOperation(worker, database.agentId, {
-                        type: "session.transcript.lock.cold",
-                        input: { scope: resolved, readCustody: source.readCustody },
-                      }),
-                    ),
+                  return await withSessionHistoryWorkerDatabase(
+                    { ...database, readCustody: source.readCustody },
+                    async (owner) => {
+                      assertRestorationCurrent();
+                      const metadata = await owner.readColdMetadata({
+                        sessionId: resolved.sessionId,
+                        env: resolved.env ?? process.env,
+                      });
+                      owner.assertCurrent();
+                      assertRestorationCurrent();
+                      return metadata;
+                    },
+                    sessionStoreLane,
                   );
-                  if (!metadata) {
-                    throw new Error("Locked transcript lost its admitted database");
-                  }
-                  return metadata;
                 },
               },
               {

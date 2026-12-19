@@ -117,6 +117,7 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
     "spawnedBy",
     "parentSessionKey",
     "sidebarRoot",
+    "$sidebarParentKey",
     "archivedAt",
     ...fields,
   ];

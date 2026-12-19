@@ -28,6 +28,7 @@ import {
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import { formatWorktreeGcResult } from "./gc-result.js";
 import { git } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
 import { requireGit } from "./git.js";
@@ -597,7 +598,9 @@ describe("ManagedWorktreeService garbage collection", () => {
           presentFirst,
           admitRemoval: (alreadyRemoved) => (alreadyRemoved ? remaining-- > 0 : physical),
         },
-        (_error, id) => failures.push(id),
+        (_error, id) => {
+          failures.push(id);
+        },
       ).then(() => failures);
     };
 
@@ -618,6 +621,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
+    const fresh = await materializeRunOwnedFixture("recent", "workboard");
     await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", created.path);
     for (const record of [manual, created]) {
       await ageForCollection(record.id);
@@ -625,6 +629,11 @@ describe("ManagedWorktreeService garbage collection", () => {
 
     const result = await service.gc();
     expect(result.removed).toEqual([created.id]);
+    expect(result.idleSkips).toEqual({ notIdle: 1, ownerKind: 1 });
+    expect(formatWorktreeGcResult(result)).toContain(
+      "not yet idle 1; not idle-collected by owner kind 1",
+    );
+    expect(getRegistryWorktree(env, fresh.id)?.removedAt).toBeUndefined();
     expect(getRegistryWorktree(env, created.id)?.snapshotRef).toBeTruthy();
     expect(getRegistryWorktree(env, manual.id)?.removedAt).toBeUndefined();
     expect(await fs.stat(manual.path)).toBeTruthy();
@@ -658,6 +667,67 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(idle.eligibleCount).toBe(1);
     expect(idle.removed).toEqual([parent.id]);
   });
+
+  it.each([
+    ["ordinary", "continue"],
+    ["ordinary", "reject"],
+    ["retired", "continue"],
+    ["retired", "reject"],
+  ] as const)(
+    "reports a failed %s template removal before proceeding when checkpoints %s",
+    async (kind, action) => {
+      const blocked = path.join(root, "blocked-templates");
+      await fs.writeFile(blocked, "marker");
+      for (const id of ["first", "second"]) {
+        await reserveTemplateAsync(
+          env,
+          {
+            id,
+            cacheKey: kind === "retired" ? `retired:${id}` : id,
+            repoRoot: path.join(blocked, "repo"),
+            commonDir: path.join(blocked, "repo", ".git"),
+            worktreeRoot: blocked,
+            path: path.join(blocked, ".templates", id),
+            backend: "native",
+            sourceCommit: "d".repeat(40),
+            contentKey: id,
+            status: "preparing",
+            createdAt: 1,
+            lastUsedAt: 1,
+          },
+          () => {},
+        );
+      }
+      const stopped = new Error("checkpoint unavailable");
+      const observed: number[] = [];
+      let published = 0;
+      const observe = async () => {
+        observed.push(published);
+      };
+      const run = service.gc({
+        beforeTemplateRemoval: observe,
+        beforeOrphanRemoval: observe,
+        checkpoint: async (result) => {
+          const failures = result.failuresByStage?.templates ?? 0;
+          if (failures === 1 && action === "reject") {
+            throw stopped;
+          }
+          published = failures;
+        },
+      });
+      if (action === "reject") {
+        await expect(run).rejects.toBe(stopped);
+        expect(observed).toEqual([0]);
+      } else {
+        await expect(run).resolves.toMatchObject({
+          failedCount: 2,
+          failuresByStage: { templates: 2 },
+        });
+        expect(observed).toEqual([0, 1]);
+      }
+      expect(await fs.readFile(blocked, "utf8")).toBe("marker");
+    },
+  );
 
   it("reclaims preparing templates abandoned by an earlier process and keeps live builds", async () => {
     const started = Math.floor(Date.now() - process.uptime() * 1000);
@@ -743,6 +813,76 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(await eligibleMissing()).toBe(!("retryDeferred" in params));
     },
   );
+
+  async function reserveOnDisk(id: string, cacheKey: string, createdAt: number) {
+    const record = {
+      cacheKey,
+      id,
+      repoRoot: repo,
+      commonDir: path.join(repo, ".git"),
+      worktreeRoot: path.join(root, "templates"),
+      path: path.join(root, "templates", ".templates", id),
+      backend: "native",
+      sourceCommit: id,
+      contentKey: id,
+      status: "preparing" as const,
+      createdAt,
+      lastUsedAt: createdAt,
+    };
+    await fs.mkdir(record.path, { recursive: true });
+    await reserveTemplateAsync(env, record, () => {});
+    return record;
+  }
+
+  function treatAsBtrfsSubvolume(directory: string) {
+    const lstat = fs.lstat.bind(fs);
+    const statfs = fs.statfs.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+      const stat = await lstat(target, options);
+      return target === directory ? Object.assign(stat, { ino: 256 }) : stat;
+    });
+    vi.spyOn(fs, "statfs").mockImplementation(async (target, options) => {
+      const stat = await statfs(target, options);
+      return target === directory ? Object.assign(stat, { type: 0x9123683e }) : stat;
+    });
+    return vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockImplementation(async (target) => await fs.rm(target, { recursive: true }));
+  }
+
+  it("reclaims an abandoned Btrfs template while host pressure holds other removals", async () => {
+    const createdAt = Math.floor(Date.now() - process.uptime() * 1000) - 60_000;
+    const record = await reserveOnDisk("abandoned", "preparing:abandoned", createdAt);
+    const deleteSubvolume = treatAsBtrfsSubvolume(record.path);
+    try {
+      const result = await service.gc({
+        beforeTemplateRemoval: async (subvolume) => {
+          if (!subvolume) {
+            throw new Error("waiting for host IO pressure");
+          }
+        },
+      });
+
+      expect(result.failedCount).toBe(0);
+      expect(deleteSubvolume).toHaveBeenCalledWith(record.path, expect.anything());
+      expect(await templateIds()).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("drains retired Btrfs templates queued behind one waiting for host pressure", async () => {
+    const recursive = await reserveOnDisk("recursive", "retired:recursive", 1);
+    const subvolume = await reserveOnDisk("subvolume", "retired:subvolume", 2);
+    treatAsBtrfsSubvolume(subvolume.path);
+    try {
+      await service.collectArtifacts({ admitOrphanRemoval: (alreadyRetired) => alreadyRetired });
+
+      expect(await templateIds()).toEqual([recursive.id]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 
   it("drains retired siblings after restart despite activity and a new checkout claim", async () => {
     const live = await materializeRegisteredFixture("active");

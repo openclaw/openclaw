@@ -9,6 +9,7 @@ import {
   completeRestartResumeMarkerFromOriginalRun,
   createRestartResumeMarker,
   hasAdmittedRestartSource,
+  hasCompletedPendingFinalDeliveryForRun,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -36,7 +37,11 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
-export type PreparedRestartSession = { ready: Deferred; requested: Deferred };
+export type PreparedRestartSession = {
+  ready: Deferred;
+  requested: boolean;
+  predecessors?: ReadonlySet<PreparedRestartSession>;
+};
 
 export type PreparedRestartStore = {
   target: RestartStoreTarget;
@@ -169,7 +174,7 @@ async function prepareRestartStore(
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
-        { ready: createDeferredCore(), requested: createDeferredCore() },
+        { ready: createDeferredCore(), requested: false },
       ]),
     ),
     windows:
@@ -240,6 +245,14 @@ export function resolveStartupRestartMarker(
     restartResumeMarkerMatchesRun(selected.resumeAfterRestart, selected.lastRunId)
   ) {
     return { orphanedRun, marker: undefined, reason: "marker-run-completed" };
+  }
+  if (
+    sameRunAsSnapshot &&
+    !parked &&
+    !skip &&
+    hasCompletedPendingFinalDeliveryForRun(selected, savedMarker?.sourceRunId ?? orphanedRun)
+  ) {
+    return { orphanedRun, marker: undefined, reason: "reply-completed" };
   }
   const inCrashWindow = windows?.some(
     (window) =>

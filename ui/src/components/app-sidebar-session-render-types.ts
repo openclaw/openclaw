@@ -72,7 +72,6 @@ export interface SessionListHost {
     | "childSessionErrorsByParent"
     | "dismissSessionListError"
     | "loadMoreSessionCatalog"
-    | "loadMoreSidebarSessions"
     | "presenceInstanceId"
     | "presencePayload"
     | "refreshSessionCatalogs"
@@ -90,6 +89,9 @@ export interface SessionListHost {
     SessionOrganizer,
     | "draggingSidebarSection"
     | "draggingSessionKey"
+    | "dragOverSession"
+    | "leaveSession"
+    | "parentDropTarget"
     | "isDraggingChildSession"
     | "finishSessionDrag"
     | "finishSidebarSectionDrag"

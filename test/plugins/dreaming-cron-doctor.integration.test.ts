@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { captureFreshDoctorMigrationTables } from "../../src/commands/doctor-migration-backup.js";
 import {
   inspectCronJobsForDoctor,
   repairCronJobsForDoctor,
@@ -13,6 +14,7 @@ import type { EngineConnection } from "../../src/infra/sql-connection.js";
 import * as sqliteSnapshot from "../../src/infra/sqlite-snapshot.js";
 import { createPluginDoctorStateMigrationContext } from "../../src/infra/state-migrations.plugin-doctor-context.js";
 import type { PluginDoctorRepairAuthority } from "../../src/infra/state-migrations.types.js";
+import { runWithDoctorMigrationBackup } from "../../src/infra/update-doctor-migration-attribution.js";
 import type {
   PluginDoctorCronInventory,
   PluginDoctorCronJob,
@@ -418,6 +420,42 @@ describe("host Cron Doctor repair", () => {
       });
     },
   );
+
+  it("retires dreaming after an earlier Doctor repair without losing either recovery image", async () => {
+    await withCronFixture(async (fixture) => {
+      await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, async () => {
+        const original = readRows(fixture.db());
+        const inventory = await inspectCronJobsForDoctor(fixture.scope);
+        const first = await repairCronJobsForDoctor(fixture.scope, makeAuthority(), inventory, [
+          changeDescription(findJob(inventory, fixture.activeStore, "operator")),
+        ]);
+        const repaired = readRows(fixture.db());
+        const migration = await getDreamingMigration(fixture);
+        const result = await migration.migrateLegacyState(migrationInput(fixture));
+        expect(result.changes.join("\n")).toContain("Retired 3 managed dreaming cron row(s)");
+        expect(readRows(fixture.db()).jobs).toEqual(
+          repaired.jobs.filter(
+            (row) =>
+              !(
+                row.store_key === fixture.activeStore &&
+                ["survivor", "duplicate"].includes(String(row.job_id))
+              ) && !(row.store_key === fixture.retiredStore && row.job_id === "retired"),
+          ),
+        );
+        const backups = await listBackups(fixture.databasePath);
+        expect(backups).toHaveLength(2);
+        expect(backups).toContain(first.backupPath);
+        for (const backupPath of backups) {
+          const backup = new DatabaseSync(backupPath, { readOnly: true });
+          try {
+            expect(readRows(backup)).toEqual(backupPath === first.backupPath ? original : repaired);
+          } finally {
+            backup.close();
+          }
+        }
+      });
+    });
+  });
 
   it("does not back up or publish unchanged definitions", async () => {
     await withCronFixture(async (fixture) => {

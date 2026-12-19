@@ -20,6 +20,7 @@ import {
   activityRowIdentity,
   reconcileSessionActivityRead,
   withActiveSessions,
+  withMissingActiveSessions,
   sessionActivityLocation,
   timeFilterDays,
   type SessionActivityFilters,
@@ -29,7 +30,11 @@ export const ACTIVITY_SUMMARY_ENSURE_METHOD = "sessions.activitySummary.ensure";
 const SUMMARY_BATCH_SIZE = 20;
 
 function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
-  return JSON.stringify([row.agentId ?? parseAgentSessionKey(row.key)?.agentId, row.key]);
+  const { agentId, key } = row;
+  const parsed = parseAgentSessionKey(key);
+  return parsed && (agentId == null || agentId === parsed.agentId)
+    ? key
+    : JSON.stringify([agentId, key]);
 }
 
 function eventNamesProfile(session: unknown, profileId: string | undefined): boolean {
@@ -86,6 +91,7 @@ export function createSessionActivity(notify: () => void) {
     | undefined;
   let read: { promise: Promise<void> } | undefined;
   let summaryPending: AbortController | undefined;
+  let settledSummaries: WeakRef<SessionsListResult> | undefined;
   const summaryAttempts = new Map<string, string>();
   const summaryRetries = new Set<string>();
   let summariesAllowed = false;
@@ -103,26 +109,31 @@ export function createSessionActivity(notify: () => void) {
   function resetSummaries(): void {
     summaryPending?.abort();
     summaryPending = undefined;
+    settledSummaries = undefined;
     summaryAttempts.clear();
     summaryRetries.clear();
   }
 
   function applySummaryBatch(
     result: SessionsListResult,
-    rows: readonly GatewaySessionRow[],
-    summaries: ReadonlyMap<string, GatewaySessionRow["activitySummary"]> | null,
+    requestedKeys: ReadonlyMap<GatewaySessionRow, string>,
+    summaries: ReadonlyMap<string, Pick<GatewaySessionRow, "activitySummary">> | null,
   ): void {
     currentResult = {
       ...result,
       sessions: result.sessions.map((row) => {
-        if (!rows.includes(row) || (summaries && !summaries.has(summaryRowKey(row)))) {
+        const key = requestedKeys.get(row);
+        if (key === undefined) {
           return row;
         }
-        const activitySummary = summaries
-          ? summaries.get(summaryRowKey(row))
+        const update = summaries?.get(key);
+        if (summaries && !update) {
+          return row;
+        }
+        const activitySummary = update
+          ? update.activitySummary
           : { ...row.activitySummary, state: "unavailable" as const };
-        const next = historyRows.inheritRow({ ...row, activitySummary }, row);
-        return next;
+        return historyRows.inheritRow({ ...row, activitySummary }, row);
       }),
     };
   }
@@ -165,18 +176,29 @@ export function createSessionActivity(notify: () => void) {
     ) {
       return;
     }
+    settledSummaries = undefined;
     summaryAttempts.delete(summaryRowKey(row));
     summaryRetries.add(summaryRowKey(row));
     void ensureSummaries();
   }
 
-  function needsSummary(row: GatewaySessionRow): boolean {
-    const key = summaryRowKey(row);
-    return (
-      row.activitySummary?.canEnsure === true &&
-      (summaryRetries.has(key) || row.activitySummary.state === "stale") &&
-      summaryAttempts.get(key) !== summaryRevision(row)
-    );
+  function needsSummary(row: GatewaySessionRow, knownKey?: string): boolean {
+    if (row.activitySummary?.canEnsure !== true) {
+      return false;
+    }
+    const stale = row.activitySummary.state === "stale";
+    if (!stale && !summaryRetries.size) {
+      return false;
+    }
+    if (stale && !summaryAttempts.size) {
+      return true;
+    }
+    const key = knownKey ?? summaryRowKey(row);
+    if (!stale && !summaryRetries.has(key)) {
+      return false;
+    }
+    const attempted = summaryAttempts.get(key);
+    return attempted === undefined || attempted !== summaryRevision(row);
   }
 
   async function ensureSummaries(): Promise<void> {
@@ -189,19 +211,28 @@ export function createSessionActivity(notify: () => void) {
       eventRefresh.schedule();
       return;
     }
-    const visible = new Set(
-      currentResult.sessions
-        .filter((row) => row.activitySummary?.canEnsure === true)
-        .map(summaryRowKey),
-    );
-    for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
-      if (!visible.has(key)) {
+    if (settledSummaries?.deref() === currentResult) {
+      return;
+    }
+    if (summaryAttempts.size || summaryRetries.size) {
+      // Any writable occurrence keeps a tracked key alive, even if its recap is current.
+      const unseen = new Set([...summaryAttempts.keys(), ...summaryRetries]);
+      for (const row of currentResult.sessions) {
+        if (row.activitySummary?.canEnsure === true) {
+          unseen.delete(summaryRowKey(row));
+          if (!unseen.size) {
+            break;
+          }
+        }
+      }
+      for (const key of unseen) {
         summaryAttempts.delete(key);
         summaryRetries.delete(key);
       }
     }
     const candidates = currentResult.sessions.filter((row) => needsSummary(row));
     if (candidates.length === 0) {
+      settledSummaries = new WeakRef(currentResult);
       return;
     }
     const pending = new AbortController();
@@ -214,48 +245,45 @@ export function createSessionActivity(notify: () => void) {
       !pending.signal.aborted;
     try {
       for (let offset = 0; offset < candidates.length && current(); offset += SUMMARY_BATCH_SIZE) {
-        const latestRows = new Map<string, GatewaySessionRow>(
-          currentResult.sessions.map((row) => [summaryRowKey(row), row]),
-        );
-        const rows: GatewaySessionRow[] = candidates
-          .slice(offset, offset + SUMMARY_BATCH_SIZE)
-          .flatMap((candidate) => {
-            const row = latestRows.get(summaryRowKey(candidate));
-            return row && row.sessionId === candidate.sessionId && needsSummary(row) ? [row] : [];
-          });
-        if (rows.length === 0) {
+        const batch = candidates.slice(offset, offset + SUMMARY_BATCH_SIZE);
+        const batchKeys = new Set(batch.map((row) => row.key));
+        const latestRows = new Map<string, GatewaySessionRow>();
+        for (const row of currentResult.sessions) {
+          if (batchKeys.has(row.key)) {
+            latestRows.set(summaryRowKey(row), row);
+          }
+        }
+        const sessions: Pick<GatewaySessionRow, "key" | "agentId">[] = [];
+        const requestedKeys = new Map<GatewaySessionRow, string>();
+        for (const candidate of batch) {
+          const key = summaryRowKey(candidate);
+          const row = latestRows.get(key);
+          if (row && row.sessionId === candidate.sessionId && needsSummary(row, key)) {
+            sessions.push({ key: row.key, ...(row.agentId ? { agentId: row.agentId } : {}) });
+            requestedKeys.set(row, key);
+          }
+        }
+        if (!sessions.length) {
           continue;
         }
-        for (const row of rows) {
-          const key = summaryRowKey(row);
+        for (const [row, key] of requestedKeys) {
           summaryAttempts.set(key, summaryRevision(row));
           summaryRetries.delete(key);
         }
         try {
           const result = await client.request<{
             sessions: Array<Pick<GatewaySessionRow, "key" | "agentId" | "activitySummary">>;
-          }>(
-            ACTIVITY_SUMMARY_ENSURE_METHOD,
-            {
-              sessions: rows.map((row) => ({
-                key: row.key,
-                ...(row.agentId ? { agentId: row.agentId } : {}),
-              })),
-            },
-            { signal: pending.signal },
-          );
+          }>(ACTIVITY_SUMMARY_ENSURE_METHOD, { sessions }, { signal: pending.signal });
           if (!current() || !currentResult) {
             return;
           }
-          const summaries = new Map(
-            result.sessions.map((row) => [summaryRowKey(row), row.activitySummary]),
-          );
-          applySummaryBatch(currentResult, rows, summaries);
+          const summaries = new Map(result.sessions.map((row) => [summaryRowKey(row), row]));
+          applySummaryBatch(currentResult, requestedKeys, summaries);
         } catch {
           if (!current() || !currentResult) {
             return;
           }
-          applySummaryBatch(currentResult, rows, null);
+          applySummaryBatch(currentResult, requestedKeys, null);
         }
         notify();
       }
@@ -399,9 +427,10 @@ export function createSessionActivity(notify: () => void) {
     if (merged.sessions === kept) {
       runningExtras = new Set();
     } else {
-      const held = new Set(kept.map(activityRowIdentity));
+      // withActiveSessions preserves row references until reconciliation.
+      const held = new Set(kept);
       runningExtras = new Set(
-        merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
+        merged.sessions.filter((row) => !held.has(row)).map(activityRowIdentity),
       );
     }
     currentResult = reconcileSessionActivityRead(merged, currentResult, historyRows, revision);
@@ -485,30 +514,18 @@ export function createSessionActivity(notify: () => void) {
     if (currentClient !== client || currentFilters?.personId !== filters.personId) {
       resolvedPersonId = undefined;
     }
-    const request = {
-      source: "activity",
-      excludeDock: true,
-      rowMode: "compact",
-      archived: "all",
-      includeGlobal: true,
-      includeUnknown: true,
-      includeDerivedTitles: true,
-      includeLastMessage: true,
-      limit: 100,
-      includePeople: true,
-      excludeSubagents: true,
-      excludeCron: true,
-      excludeSystem: true,
-      includeActivitySummary: true,
-      sortBy: "activity",
+    const query = {
       ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
       ...(filters.query ? { search: filters.query } : {}),
       activeMinutes: timeFilterDays(filters.time) * 1440,
-    } as const;
-    const queryKey = JSON.stringify(request);
+    };
+    const queryKey = JSON.stringify(query);
     const sameQuery = currentClient === client && currentQueryKey === queryKey;
+    const needsFilterComparison = !available || !pageActive || forbidden || !sameQuery;
     const sameFilters =
-      currentClient === client && JSON.stringify(currentFilters) === JSON.stringify(filters);
+      needsFilterComparison &&
+      currentClient === client &&
+      JSON.stringify(currentFilters) === JSON.stringify(filters);
     const deferRead =
       available &&
       !pageActive &&
@@ -579,6 +596,24 @@ export function createSessionActivity(notify: () => void) {
     const readRevision = ++historyRevision;
     notify();
     const current = () => pendingRequest === pending && !forbidden;
+    const request = {
+      source: "activity",
+      excludeDock: true,
+      rowMode: "compact",
+      archived: "all",
+      includeGlobal: true,
+      includeUnknown: true,
+      includeDerivedTitles: true,
+      includeLastMessage: true,
+      limit: 100,
+      includePeople: true,
+      excludeSubagents: true,
+      excludeCron: true,
+      excludeSystem: true,
+      includeActivitySummary: true,
+      sortBy: "activity",
+      ...query,
+    } as const;
     const { includePeople: _people, activeMinutes: _window, ...activeRequest } = request;
     activeParams = { ...activeRequest, activeOnly: true };
     const activeQuery = activeParams;
@@ -614,7 +649,7 @@ export function createSessionActivity(notify: () => void) {
         }
         runningExtras = new Set(carried.map(activityRowIdentity));
         currentResult = reconcileSessionActivityRead(
-          withActiveSessions(result, { ...result, sessions: carried }),
+          withMissingActiveSessions(result, carried),
           currentResult,
           historyRows,
           readRevision,

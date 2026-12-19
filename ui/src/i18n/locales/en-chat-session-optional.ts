@@ -215,10 +215,11 @@ const catalog = {
       selectionTooLong: registerChatSessionEnglish.catalog.chat.rail.selectionTooLong,
       askSubmit: "Ask",
       askBusy: "Side chat is already answering a question.",
-      askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
+      askHistoryUnavailable:
+        "Couldn’t read this session yet. Send a message in the chat, then try again.",
       askMissing: "This session is no longer available.",
       askModelUnavailable:
-        "No model is available for Side chat. If the model picker lists a model, choose it and select Retry.",
+        "This chat’s model can’t answer side questions. Choose another model in the Side chat model picker, then select Retry.",
       askImageUnsupported:
         "This side chat model can’t read images. Choose a model that supports images, then try again.",
       askRateLimited: "Side chat reached its question limit. Try again shortly.",
