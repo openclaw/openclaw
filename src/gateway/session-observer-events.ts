@@ -72,7 +72,13 @@ export function createSessionObserverEventSink(
         pending++;
       }
       const work = observer.handleEventAsync(event);
-      void (progress ? work.finally(onSettled) : work).catch(reportError);
+      const completion = progress
+        ? work.then(onSettled, (error: unknown) => {
+            onSettled();
+            throw error;
+          })
+        : work;
+      void completion.catch(reportError);
     });
   };
 }

@@ -39,9 +39,9 @@ import type {
   ChatOutboxDrainDependencies,
   QueuedChatSendOptions,
   QueuedChatSendResult,
+  StoredChatOutboxReadiness,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import type { StoredChatOutboxReadiness } from "./chat-outbox-readiness.ts";
 import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-scopes.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";

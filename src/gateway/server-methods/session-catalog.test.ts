@@ -19,6 +19,7 @@ import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "../methods/core-method-policy.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   catalogHost,
   catalogProvider as provider,
@@ -416,14 +417,10 @@ describe("session catalog Gateway methods", () => {
       cursors: { "gateway:local": "next" },
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: ErrorCodes.INVALID_REQUEST,
-        message: "catalogId is required when cursors are provided",
-      }),
-    );
+    expectRpcError(respond, {
+      code: ErrorCodes.INVALID_REQUEST,
+      message: "catalogId is required when cursors are provided",
+    });
   });
 
   it("memoizes create targets until config changes", async () => {

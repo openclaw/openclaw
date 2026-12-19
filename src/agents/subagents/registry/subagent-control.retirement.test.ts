@@ -448,7 +448,7 @@ it("does not create a missing child database while binding cancellation", async 
   }
 });
 
-function historicalCancellation(days = 9) {
+function historicalCancellation() {
   vi.mocked(resolveContextEngine).mockReset();
   wake.mockImplementation(async (params) => {
     await params.completeBatch([params.settledEntry], 1, {
@@ -461,7 +461,7 @@ function historicalCancellation(days = 9) {
   announce.mockResolvedValue("delivered");
   capture.mockResolvedValue(undefined);
   const input = records();
-  const endedAt = Date.now() - days * 24 * 60 * 60_000;
+  const endedAt = Date.now() - 9 * 24 * 60 * 60_000;
   input.subagent = createSubagentRunRecord({
     runId: input.subagent.runId,
     generation: 1,

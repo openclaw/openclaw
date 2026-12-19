@@ -231,7 +231,7 @@ export async function noteMemorySearchHealth(
     Object.values(cfg.agents?.entries ?? {}).some((agent) => agent.workspaceFileMode)
   ) {
     note(
-      "Dreaming was retired. Bundled memory no longer uses workspaceFileMode. New session imports are private (0600). Existing settings and file permissions are unchanged.",
+      "Bundled memory no longer uses workspaceFileMode. New session imports are private (0600). Existing files keep their permissions.",
       "Memory file permissions",
     );
   }

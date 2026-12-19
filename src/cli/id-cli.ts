@@ -375,7 +375,7 @@ export function registerIdCli(program: Command) {
       .description(
         "Unlink this claw from OpenClaw ID for good: members are removed and the name is retired (on this machine only)",
       )
-      .option("--yes", "Skip the confirmation", false),
+      .option("--yes", "Skip the local v1 prompt, not v2 account confirmation", false),
   ).action(
     async (opts: IdCliOpts & { yes?: boolean }) =>
       await runUnlink(opts, (json, text) => write(opts, json, text)),
