@@ -17,6 +17,28 @@ import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
 const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
 
+function mediaDirectiveLine(line: string): string | undefined {
+  if (/^\s*MEDIA:/i.test(line)) {
+    return line;
+  }
+  const marker = /^\s*(\*{1,2}|_{1,2}|`{1,2})MEDIA:/i.exec(line)?.[1];
+  if (!marker) {
+    return undefined;
+  }
+  const trimmed = line.trim();
+  if (!trimmed.endsWith(marker)) {
+    return undefined;
+  }
+  const inner = trimmed.slice(marker.length, -marker.length);
+  if (/\s$/.test(inner) || inner.endsWith(marker.charAt(0))) {
+    return undefined;
+  }
+  if (marker === "_" ? /_(?![\p{L}\p{N}])/u.test(inner) : inner.includes(marker)) {
+    return undefined;
+  }
+  return inner;
+}
+
 const RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE =
   /^(?:https?:\/\/|data:(?:image|audio|video)\/|file:|~|\/|[a-z]:[\\/])/iu;
 
@@ -429,7 +451,7 @@ export function splitMediaOutput(
     let line = expectDefined(lines[lineIndex], "media output line");
     lineSeparator = lines[lineIndex + 1] ?? "";
     let lineEnd = lineOffset + line.length;
-    const isMediaDirective = extractMediaDirectives && /^\s*MEDIA:/i.test(line);
+    const directive = extractMediaDirectives ? mediaDirectiveLine(line) : undefined;
     const lineMedia: InlineMediaMatch[] = [];
     for (; inlineMediaIndex < inlineMedia.length; inlineMediaIndex += 1) {
       const match = expectDefined(inlineMedia[inlineMediaIndex], "Markdown image span");
@@ -437,7 +459,7 @@ export function splitMediaOutput(
         break;
       }
       if (
-        !isMediaDirective &&
+        !directive &&
         match.start >= lineOffset &&
         match.end > lineEnd &&
         match.end - lineOffset <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
@@ -474,14 +496,14 @@ export function splitMediaOutput(
       codeBlockIndex += 1;
       codeBlock = codeBlocks[codeBlockIndex];
     }
-    if ((codeBlock && lineEnd > codeBlock.start) || (!isMediaDirective && lineMedia.length === 0)) {
+    if ((codeBlock && lineEnd > codeBlock.start) || (!directive && lineMedia.length === 0)) {
       keepLine(line);
       pushTextSegment(line);
       lineOffset += line.length + lineSeparator.length;
       continue;
     }
 
-    if (!isMediaDirective) {
+    if (!directive) {
       const preserveTrailingWhitespace = options.preserveTrailingWhitespace;
       const segmentPieces: string[] = [];
       const visiblePieces: string[] = [];
@@ -556,7 +578,7 @@ export function splitMediaOutput(
       continue;
     }
 
-    const match = MEDIA_TOKEN_RE.exec(line);
+    const match = MEDIA_TOKEN_RE.exec(directive);
     if (!match) {
       keepLine(line);
       pushTextSegment(line);

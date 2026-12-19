@@ -37,12 +37,13 @@ For `message(action=send)`, use `media` for one attachment or `attachments: [{me
 
 ## Legacy `MEDIA:` lines
 
-In automatic visible-reply mode, final assistant replies can still attach media
-with a plain standalone `MEDIA:` line. WebChat also supports the committed
-commentary compatibility path described below. The parser only recognizes lines
-whose trimmed text starts with `MEDIA:` outside Markdown wrappers and fenced or
-indented code blocks. Up to three leading spaces are accepted; four-space or tab
-indentation follows CommonMark code-block rules.
+In automatic visible-reply mode, put `MEDIA:` and the file reference on their own
+line. The whole line can be plain, bold, italic, or wrapped in backticks. WebChat
+also supports the committed commentary described below.
+
+To show a literal example, use a fenced or indented code block. Up to three
+leading spaces are accepted; four-space or tab indentation follows CommonMark
+code-block rules.
 
 Valid automatic-mode assistant output:
 
@@ -50,13 +51,14 @@ Valid automatic-mode assistant output:
 Here is the generated image.
 
 MEDIA:/workspace/image.png
+**MEDIA:/workspace/report.pdf**
+`MEDIA:/workspace/clip.mp4`
 ```
 
 These remain ordinary text and do not attach media:
 
 ```text
-**MEDIA:/workspace/image.png**
-`MEDIA:/workspace/image.png`
+Example: **MEDIA:/workspace/image.png**
 Here is your image: MEDIA:/workspace/image.png
 ```
 

@@ -58,6 +58,32 @@ describe("splitMediaFromOutput", () => {
     expect(result.rejectedMediaCount).toBe(1);
   }
 
+  it.each(["**", "*", "__", "_", "`", "``"])(
+    "attaches a whole MEDIA line wrapped in %s, preserving its caption and footer",
+    (marker) => {
+      const clipPath = "deliveries/dear_openclaw/clip.mp4";
+      const input = `Video\r\n  ${marker}MEDIA:${clipPath}${marker}  \r\nLearned`;
+      expectParsedMediaOutputCase(input, { text: "Video\r\nLearned", mediaUrls: [clipPath] });
+    },
+  );
+
+  it("keeps wrapped MEDIA examples in prose and code, and incomplete spans, as text", () => {
+    for (const line of [
+      "Use **MEDIA:deliveries/clip.mp4** here.",
+      "**MEDIA:deliveries/clip.mp4** with **details**",
+      "`MEDIA:deliveries/clip.mp4` and `an example`",
+      "**MEDIA:deliveries/clip.mp4*",
+      "*MEDIA:deliveries/clip.mp4**",
+      "    **MEDIA:deliveries/clip.mp4**",
+      "```md\n`MEDIA:deliveries/clip.mp4`\n**MEDIA:deliveries/clip.mp4**\n```",
+    ]) {
+      expectUnrecognizedMediaTextCase(line);
+    }
+    expectUnrecognizedMediaTextCase("**MEDIA:deliveries/clip.mp4**", {
+      extractMediaDirectives: false,
+    });
+  });
+
   const mediaPathRoots = [
     ["posix", "/fixtures/", "/"],
     ["drive", "C:\\fixtures\\", "\\"],

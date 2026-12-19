@@ -301,6 +301,14 @@ it("preserves error-turn media after a later reply", () => {
 
 const managedUrl = "./attachment-catalog-tiny/demo.jpg";
 const delivery = { mediaUrls: [managedUrl] };
+it("hides a managed relative MEDIA line with emphasis before the attachment arrives", () => {
+  const source = assistant({
+    openclawDelivery: delivery,
+    content: [text(`Video\n**MEDIA:${managedUrl}**\nLearned`)],
+  });
+  expect(payloadFor(source)?.message).toMatchObject({ content: [text("Video\nLearned")] });
+});
+
 it("withholds only relative directives from a mixed legacy batch with LF lines", () => {
   const visibleLines = [
     "Prepared the mixed batch.",
