@@ -2,7 +2,35 @@
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
+import { createThemePaletteFixture } from "../../../test/helpers/theme-fixture.js";
+import { normalizeThemePalette } from "./theme-palette.ts";
 import { parseThemeSelection, resolveTheme, type ThemeName } from "./theme.ts";
+
+describe("normalizeThemePalette", () => {
+  it("derives the light-mode hover surface from text, not muted foreground", () => {
+    const light = createThemePaletteFixture({
+      background: "#f4f4f4",
+      foreground: "#373737",
+      card: "#ffffff",
+      muted: "#ebebeb",
+      "muted-foreground": "#5f5f5f",
+    });
+    const palette = normalizeThemePalette("light", light, undefined);
+    // Built-in light themes tint the text over the content surface; deriving from
+    // the muted foreground makes light-mode hover surfaces render dark gray.
+    expect(palette["bg-hover"]).toBe("color-mix(in srgb, var(--text) 5%, var(--bg-content))");
+  });
+
+  it("keeps the dark-mode hover surface derived from the muted surface", () => {
+    const dark = createThemePaletteFixture({
+      background: "#101020",
+      muted: "#222238",
+      "muted-foreground": "#aaaabb",
+    });
+    const palette = normalizeThemePalette("dark", dark, undefined);
+    expect(palette["bg-hover"]).toBe("color-mix(in srgb, var(--muted) 68%, var(--bg) 32%)");
+  });
+});
 
 describe("resolveTheme", () => {
   it.each([
