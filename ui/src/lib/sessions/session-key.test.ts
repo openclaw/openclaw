@@ -146,6 +146,27 @@ function identityHost(
   return { agentsList: { defaultId, mainKey, scope }, assistantAgentId: "main", sessionKey };
 }
 
+it.each([
+  [
+    "agent:main:matrix:direct:@alice:example.org:thread:$Ab",
+    "Agent:Main:Matrix:Direct:@alice:example.org:Thread:$Ab",
+  ],
+  ["agent:main:main:thread:$Ab", "Agent:Main:Main:Thread:$Ab"],
+])("keeps case-distinct Matrix DM thread live events separate: %s", (selectedKey, alias) => {
+  const otherThread = selectedKey.replace("$Ab", "$ab");
+  const host = identityHost(selectedKey);
+
+  expect(K.uiSessionEventMatches(host, alias, "main")).toBe(true);
+  expect(K.uiSessionEventMatches(host, `  ${alias}  `, "main")).toBe(true);
+  expect(K.uiSessionEventMatches(host, selectedKey, "other")).toBe(false);
+  expect(K.uiSessionEventMatches(host, otherThread, "main")).toBe(false);
+});
+
+it("preserves non-Matrix thread case equivalence for live events", () => {
+  const key = "agent:main:slack:channel:work:thread:$Ab";
+  expect(K.uiSessionEventMatches(identityHost(key), key.toLowerCase(), "main")).toBe(true);
+});
+
 it("distinguishes targeted events from unscoped broadcasts", () => {
   const host = identityHost("agent:main:main");
   for (const [key, agent, expected] of [
@@ -194,4 +215,19 @@ it.each([
   [pinRow("main:subagent:spawned", mainRoot), false],
 ])("projects pin eligibility for %j", (row, expected) => {
   expect(K.isPinnableUiSessionRow(row)).toBe(expected);
+});
+
+it("canonicalizes bare opaque thread prefixes without folding their event IDs", () => {
+  expect(K.resolveUiConversationIdentity({}, " MAIN:THREAD:$Ab ")).toEqual({
+    sessionKey: "main:thread:$Ab",
+  });
+  expect(K.uiConversationMatches({}, "main:thread:$Ab", " MAIN:THREAD:$Ab ")).toBe(true);
+  expect(K.uiConversationMatches({}, "main:thread:$Ab", "main:thread:$ab")).toBe(false);
+  expect(K.resolveUiConversationIdentity({}, "Unqualified-Note")).toEqual({
+    sessionKey: "Unqualified-Note",
+  });
+  expect(K.canonicalUiSessionKeyForPersistence({}, " MAIN:THREAD:$Ab ")).toBe("MAIN:THREAD:$Ab");
+  expect(K.canonicalUiSessionKeyForPersistence({}, " Agent:Main:Main:Thread:$Ab ")).toBe(
+    "agent:main:main:thread:$ab",
+  );
 });

@@ -115,6 +115,13 @@ describe("plugin subagent initial override policy", () => {
     },
   );
 
+  it("keeps a plugin alias from authorizing its resolved target", async () => {
+    config.models!.providers!.fixture!.models = [];
+    config.plugins!.entries!["override-fixture"]!.subagent!.allowedModels = ["fixture/literal"];
+    await expect(run({ model: "fixture/literal" })).rejects.toThrow(/not allowlisted/u);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("rejects a replaced configuration before admitting its prepared override", async () => {
     config.models!.providers!.fixture!.models = [];
     const pending = run({ provider: "fixture", model: "literal" });

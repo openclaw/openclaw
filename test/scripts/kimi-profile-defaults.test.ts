@@ -183,6 +183,31 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             catalog.models.map(({ id, compat }) => [id, compat?.defaultThinkingLevel]),
           ),
         ).toStrictEqual(expectedDefaults);
+        for (const id of ["kimi-for-coding", "kimi-for-coding-highspeed"]) {
+          const coding = catalog.models.find((r) => r.id === id);
+          assert(coding);
+          expect(hasProfileDefaultOrigin(coding.compat)).toBe(false);
+          const preparedModelProfile = prepareCandidateModelProfile({
+            provider: providerId,
+            modelId: id,
+            wireModelId: id,
+            runtime: "openclaw",
+          });
+          expect(preparedModelProfile.modelProfile.resolved.profileId).toBe("openclaw/kimi-coding");
+          const selected = resolveThinkingSelectionForModel({
+            provider: providerId,
+            model: id,
+            agentRuntime: "openclaw",
+            catalog: [{ ...coding, api: catalog.api, provider: providerId }],
+            preparedModelProfile,
+          });
+          expect(selected).toStrictEqual({
+            requestedLevel: "low",
+            level: "low",
+            supported: true,
+            requestedProfileDefault: true,
+          });
+        }
         const raw = modelId === "k3" ? "k3[1m]" : modelId;
         const ref = parseModelRef(`${providerId}/${raw}`, "kimi", {
           manifestPlugins: registry.plugins,

@@ -48,10 +48,10 @@
   flex-direction: column;
   gap: var(--space-1);
   font-weight: 500;
-}
 
-.session-progress-card__runtime[data-error="true"] {
-  color: var(--danger);
+  &[data-error="true"] {
+    color: var(--danger);
+  }
 }
 
 .session-progress-card--board > .session-progress-card__runtime {
@@ -66,10 +66,10 @@
   cursor: var(--cursor-action);
   list-style: none;
   user-select: none;
-}
 
-.session-progress-card__summary::-webkit-details-marker {
-  display: none;
+  &::-webkit-details-marker {
+    display: none;
+  }
 }
 
 .session-progress-card__options svg,
@@ -135,16 +135,16 @@
   border-radius: var(--radius-sm);
   background: transparent;
   touch-action: manipulation;
-}
 
-.session-progress-card__options:hover:not(:disabled) {
-  color: var(--text);
-  background: color-mix(in srgb, var(--text) 10%, transparent);
-}
+  &:hover:not(:disabled) {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+  }
 
-.session-progress-card__options:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }
 
 .session-progress-card__options[data-state="pending"] svg,
@@ -163,14 +163,14 @@
 
 .session-progress-card__refresh-status {
   font-weight: 400;
-}
 
-.session-progress-card__refresh-status:is([data-state="pending"], [data-state="updated"]) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+  &:is([data-state="pending"], [data-state="updated"]) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -37,12 +37,13 @@ import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
-import { AutomationEditError } from "../operator-refusal.js";
+import { AutomationEditError, operatorRefusalText } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -67,6 +68,7 @@ import {
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
   canHumanManageCronJob,
+  isHumanCronJobOwner,
   cronTransferRecipient,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
@@ -90,6 +92,7 @@ import {
   scopedCronJobHandler,
 } from "./cron-job-access.js";
 import { cronListHandler } from "./cron-list.js";
+import { cronListSuspendedHandler, cronReauthorizeHandler } from "./cron-reauthorize.js";
 import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
 import { cronRunHandler } from "./cron-run.js";
 import { cronRunsHandler } from "./cron-runs.js";
@@ -104,6 +107,8 @@ import { assertValidParams } from "./validation.js";
 export const cronHandlers: GatewayRequestHandlers = {
   wake: cronWakeHandler,
   "cron.list": cronListHandler,
+  "cron.listSuspended": cronListSuspendedHandler,
+  "cron.reauthorize": cronReauthorizeHandler,
   "cron.status": async ({ params, respond, context }) => {
     if (!assertValidParams(params, validateCronStatusParams, "cron.status", respond)) {
       return;
@@ -185,6 +190,14 @@ export const cronHandlers: GatewayRequestHandlers = {
         : undefined;
     if (!canHumanManageCronJob(client, currentJob, acceptingOwner)) {
       respondCronJobNotFound(respond, jobId);
+      return;
+    }
+    if (currentJob.openClawIdSuspension) {
+      respondInvalidCronParams(
+        respond,
+        "cron.update",
+        "Reauthorize the suspended automation from the OpenClaw ID reset review.",
+      );
       return;
     }
     const accountModel =
@@ -271,6 +284,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
+          usesStandingAuthority?: true;
         })
       | undefined;
     let sourceConversation: CronStoredJob["sourceConversation"];
@@ -359,6 +373,22 @@ export const cronHandlers: GatewayRequestHandlers = {
         context.cron.getDefaultAgentId(),
         takingOwnership,
       );
+      if (
+        !callerScope &&
+        nextJob.payload.kind === "agentTurn" &&
+        operatorCapture?.operatorSource &&
+        !operatorCapture.usesStandingAuthority
+      ) {
+        const source = operatorCapture.operatorSource.snapshot;
+        if (!operatorScopeSatisfied("operator.write", source.scopes)) {
+          throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
+        }
+        if (nextJob.ownerProfileId && source.profileId !== nextJob.ownerProfileId) {
+          throw new TypeError(
+            "Only the automation’s signed-in owner can authorize its execution source.",
+          );
+        }
+      }
       if (
         callerScope?.manageAll &&
         creatorScope &&
@@ -504,7 +534,19 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const ownerSaving =
+        !sealed &&
+        !changingOwner &&
+        !currentJob.requiresOperatorSource &&
+        nextJob.payload.kind === "agentTurn" &&
+        patch.enabled !== false &&
+        isDirectGatewayUserClient(client) &&
+        !client?.internal?.agentToolCaller &&
+        client?.internal?.authenticatedOperator === true &&
+        isHumanCronJobOwner(client, currentJob) &&
+        operatorScopeSatisfied("operator.write", client.connect.scopes ?? []);
       const captureSource =
+        ownerSaving ||
         ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||

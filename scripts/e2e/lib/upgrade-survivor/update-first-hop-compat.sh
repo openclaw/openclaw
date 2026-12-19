@@ -399,13 +399,18 @@ run_positive_hops() {
   local completed_receipts=()
   local service_pids
   service_pids=("$(cat "$ARTIFACT_DIR/$lane-before.pid")")
+  local first_target="$CANDIDATE_PACKAGE" bridge_free
+  bridge_free="$(node -p 'require(process.argv[1]).bridgeFreeFirstHop === true' "$ARTIFACT_DIR/source.json")"
+  if [ "$bridge_free" = true ]; then
+    first_target="$NEGATIVE_PACKAGE"
+  fi
   local hops=(first second)
   if [ "$ADMISSION_PROTOCOL" = "1" ]; then
     hops+=(unsupported-admission)
   fi
   for hop in "${hops[@]}"; do
     case "$hop" in
-      first) target="$CANDIDATE_PACKAGE" ;;
+      first) target="$first_target" ;;
       second) target="$FUTURE_PACKAGE" ;;
       unsupported-admission) target="$UNSUPPORTED_ADMISSION_PACKAGE" ;;
     esac

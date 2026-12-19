@@ -12,6 +12,7 @@ import {
 import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
@@ -181,11 +182,9 @@ describe("persistent chat session snapshots", () => {
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
     const make = (prefix: string, count: number): ChatSessionSnapshot => ({
       ...snapshot(),
-      messages: Array.from({ length: count }, (_, index) => ({
-        role: "assistant",
-        content: "Synthetic image",
-        __openclaw: { id: `${prefix}-${index}` },
-      })),
+      messages: Array.from({ length: count }, (_, index) =>
+        untimedMessage("assistant", "Synthetic image", { id: `${prefix}-${index}` }),
+      ),
       rowDisplay: Object.fromEntries(
         Array.from({ length: count }, (_, index) => [
           `${prefix}-${index}`,
@@ -504,6 +503,19 @@ describe("persistent chat session snapshots", () => {
     expect(await new SessionSnapshotStore().read(sessionKey)).toBeNull();
     expect(await readRawRecord(sessionKey)).toBeUndefined();
     expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
+  });
+
+  it.each(["direct", "prewarmed"])("retires a v19 folded Matrix snapshot (%s)", async (mode) => {
+    const foldedKey = key("agent:main:main:thread:$ab");
+    await putRawRecord(foldedKey, boardSnapshot(foldedKey, "Ambiguous thread reply"), {
+      projectionVersion: 19,
+    });
+    if (mode === "prewarmed") {
+      void prewarmChatSnapshot(foldedKey);
+    }
+    expect(await new SessionSnapshotStore().read(foldedKey)).toBeNull();
+    expect(await readRawRecord(foldedKey)).toBeUndefined();
+    expect(await readRawRecord(foldedKey, METADATA)).toBeUndefined();
   });
 
   it("purges all legacy unscoped history rather than adopting an unknown account", async () => {

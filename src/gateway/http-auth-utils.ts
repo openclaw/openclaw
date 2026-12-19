@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -40,7 +39,6 @@ import {
 } from "./http-authorization-contract.js";
 import {
   sendGatewayAuthFailure,
-  sendJson,
   sendMissingScopeForbidden,
   sendUnauthorized,
 } from "./http-common.js";
@@ -57,6 +55,7 @@ import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js"
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
+  isOpenClawIdBrowserChannelRequest,
   prepareGatewayIngressAttribution,
   PROXY_ATTRIBUTION_REQUIRED_REASON,
 } from "./ingress-attribution.js";
@@ -69,8 +68,6 @@ import { hasCurrentGatewayOperatorAccess } from "./operator-access-policy.js";
 import { resolveBrowserOriginPolicy } from "./origin-check.js";
 import { withSerializedCredentialFallbackAttempt } from "./rate-limit-attempt-serialization.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
-import { prepareSessionCreatorProfile } from "./session-creator.js";
-import { createProfileSessionEntryFilter } from "./session-sharing-read.js";
 import {
   GATEWAY_DELEGATION_DENIED,
   hasGatewayDelegationClaim,
@@ -494,40 +491,16 @@ type ControlUiSessionReadFilter = (
   entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
 ) => boolean;
 
-type AuthorizedControlUiSessionOwnerReadRequest = AuthorizedControlUiReadRequest & {
+export type AuthorizedControlUiSessionOwnerReadRequest = AuthorizedControlUiReadRequest & {
   canReadSession: ControlUiSessionReadFilter;
 };
 
 export async function authorizeControlUiSessionOwnerReadRequestOrReply(
   params: Omit<ControlUiReadAuthParams, "allowQueryToken" | "requiredOperatorMethod">,
 ): Promise<AuthorizedControlUiSessionOwnerReadRequest | null> {
-  const requestAuth = await authorizeControlUiReadRequestOrReply({
-    ...params,
-    requiredOperatorMethod: "sessions.list",
-  });
-  if (!requestAuth) {
-    return null;
-  }
-  if (
-    requestAuth.operatorScopes.includes(ADMIN_SCOPE) ||
-    (getRemoteControlUiIngressContext(params.req) &&
-      requestAuth.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID)
-  ) {
-    return { ...requestAuth, canReadSession: () => true };
-  }
-  const profile = requestAuth.preparedSessionProfile;
-  if (!profile?.profileId) {
-    sendJson(params.res, 403, {
-      ok: false,
-      error: { message: "owner access required", type: "forbidden" },
-    });
-    return null;
-  }
-  const canReadSession = createProfileSessionEntryFilter(
-    { profileId: profile.profileId, sessionCap: requestAuth.operatorRolePolicy?.sessions.others },
-    prepareSessionCreatorProfile(profile.profileId, profile.aliases),
-  );
-  return { ...requestAuth, canReadSession };
+  // Load session policy before authorization so loading never interrupts an admitted read.
+  const { authorizeSessionOwnerRead } = await import("./http-auth-session-owner.runtime.js");
+  return authorizeSessionOwnerRead(params, authorizeControlUiReadRequestOrReply);
 }
 
 export async function authorizeGatewayHttpRequestOrReply(
@@ -559,11 +532,12 @@ export function setControlUiPluginAuthCookieForRequest(
   if (hasGatewayDelegationClaim(req, cfg.gateway?.auth?.trustedProxy?.userHeader)) {
     return [];
   }
-  const grants = listControlUiPluginTabAuthGrants(authenticatedScopes);
+  const basePath = isOpenClawIdBrowserChannelRequest(req) ? "" : cfg.gateway?.controlUi?.basePath;
+  const grants = listControlUiPluginTabAuthGrants(authenticatedScopes, basePath);
   if (grants.length > 0) {
     return setControlUiPluginAuthCookie(res, grants, {
       generation: resolveControlUiPluginAuthCookieGeneration(authGeneration, cfg),
-      basePath: cfg.gateway?.controlUi?.basePath,
+      basePath,
       request: req,
       ...(authenticatedProfileId ? { profileId: authenticatedProfileId } : {}),
       ...(pairedDeviceAccess ? { pairedDeviceAccess } : {}),

@@ -19,7 +19,7 @@ import type { LogbookCardPayload, LogbookStatusPayload, LogbookUiState } from ".
 
 registerEnglishCatalog(registerLogbookEnglish);
 
-export type LogbookProps = {
+type LogbookProps = {
   initialClient: GatewayBrowserClient | null;
   getRetired: () => Promise<void>;
 };

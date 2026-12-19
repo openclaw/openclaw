@@ -23,7 +23,7 @@ import {
   buildOutputLimitNoticeText,
   canContinueSettledTranscript,
   isEmptyLengthStop,
-  needsReplyAfterFailedModelStep,
+  resolveReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
   isSettledTurnCutOffByLengthLimit,
   resolveSettledToolTerminalContinuation,
@@ -306,9 +306,14 @@ export async function runWorkerEmbeddedTurn(
     logWorkerStartupPhase("session-state-ready");
 
     const allowedToolNameSet = new Set<string>(params.allowedToolNames);
-    for (const entry of toolSurface.tools) {
-      if (entry.execution === "placement" && !allowedToolNameSet.has(entry.definition.name)) {
-        throw new Error(`Worker tool surface exceeds launch authority: ${entry.definition.name}`);
+    const placementToolNames = new Set(
+      toolSurface.tools
+        .filter((entry) => entry.execution === "placement")
+        .map((entry) => entry.definition.name),
+    );
+    for (const name of placementToolNames) {
+      if (!allowedToolNameSet.has(name)) {
+        throw new Error(`Worker tool surface exceeds launch authority: ${name}`);
       }
     }
     const activeToolNames = new Set(toolSurface.tools.map(({ definition }) => definition.name));
@@ -611,7 +616,7 @@ export async function runWorkerEmbeddedTurn(
         ? [
             ...(await buildExecutionHostRuntimeFacts({
               ...params,
-              capabilityToolNames: activeToolNames,
+              capabilityToolNames: placementToolNames,
               includeEmptySnapshots: true,
             })),
             ...params.runtimeContext,
@@ -656,7 +661,7 @@ export async function runWorkerEmbeddedTurn(
         if (
           isEmptyLengthStop(terminalAssistant, model.contextWindow, attempt) &&
           canContinueSettledTranscript(attempt, resolveSettledToolBatchEvidence(attempt)) &&
-          (await needsReplyAfterFailedModelStep(attempt, undefined))
+          (await resolveReplyAfterFailedModelStep(attempt, undefined)) === "owed"
         ) {
           continuedOutputLimit = true;
           await session.sendCustomMessage(

@@ -258,14 +258,17 @@ What `apply` may update:
 
 - `openclaw.json` (SecretRef targets + provider upserts/deletes)
 - auth profile store (explicit targets and provider-target scrubbing of profiles with valid replacement refs)
-- legacy `auth.json` residues
 - `.env` files in the effective state and active-config directories, for known secret keys whose values were migrated
 
 Plan contract details (allowed target paths, validation rules, failure semantics): [Secrets Apply Plan Contract](/gateway/secrets-plan-contract).
 
 ### Why no rollback backups
 
-`secrets apply` intentionally does not write rollback backups containing old plaintext values. Safety comes from strict preflight plus atomic-ish apply, with best-effort in-memory restore on failure.
+`secrets apply` skips config backups so it doesn't save another copy of the old key. This also applies to files loaded with `$include`. OpenClaw checks the plan before writing and tries to restore changes if a write fails. If OpenClaw can't confirm that it restored the config, it keeps the account and `.env` changes that the new config may need.
+
+Before applying the plan, OpenClaw warns that no config backup will be made and lists existing `.bak`, numbered `.bak`, and `.last-good` files that still contain the keys being moved. It never prints the key values and leaves those files unchanged. Rotate the affected keys with your provider and update the secrets that your references use. Check manual copies and archives separately. `secrets audit` doesn't scan these backups.
+
+Dry runs include these warnings without writing. With `--json`, apply prints the advance warnings to stderr and keeps stdout as a single JSON result.
 
 <a id="example" />
 

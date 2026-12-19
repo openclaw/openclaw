@@ -7,6 +7,18 @@ import type { SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech-core";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createSpeechDirectivePolicy } from "../test-support/speech-directive-policy.test-support.js";
 
+const profileFormat = vi.hoisted(() => vi.fn<() => "opus" | undefined>());
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get GOOGLE_SPEECH_DEFAULTS() {
+      const defaults = actual.GOOGLE_SPEECH_DEFAULTS;
+      return { ...defaults, outputFormat: profileFormat() ?? defaults.outputFormat };
+    },
+  };
+});
+
 const transcode = vi.hoisted(() =>
   vi.fn<typeof import("openclaw/plugin-sdk/media-runtime").transcodeAudioBufferToOpus>(),
 );
@@ -145,9 +157,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   transcode.mockReset();
+  profileFormat.mockReset();
 });
 afterAll(() => {
   vi.doUnmock("openclaw/plugin-sdk/media-runtime");
+  vi.doUnmock("./model-profiles/speech.generated.js");
   vi.resetModules();
 });
 
@@ -245,6 +259,43 @@ it("keeps the default voice across Opus and telephony delivery", async () => {
   });
   expect(recorded().body).toEqual(legacyBody("hello", "Kore"));
   expect(post).toHaveBeenCalledOnce();
+});
+
+it.each([LEGACY, MODEL])("applies an Opus playback profile after decoding %s", async (model) => {
+  const providerConfig = config({ model });
+  const reference = await synthesize({ providerConfig });
+  const body = recorded().body;
+  expect(reference.audioBuffer.subarray(44)).toEqual(PCM);
+  expect(transcode).not.toHaveBeenCalled();
+  profileFormat.mockReturnValue("opus");
+  const audioBuffer = Buffer.from("converted");
+  for (const target of ["audio-file", "voice-note"] as const) {
+    post.mockClear();
+    transcode.mockClear().mockResolvedValueOnce(audioBuffer);
+    expect(await synthesize({ providerConfig, target })).toEqual({
+      audioBuffer,
+      outputFormat: "opus",
+      fileExtension: ".opus",
+      voiceCompatible: target === "voice-note",
+    });
+    expect(transcode).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        inputExtension: "wav",
+        audioBuffer: reference.audioBuffer,
+        timeoutMs: 10_000,
+      }),
+    );
+    expect(post).toHaveBeenCalledOnce();
+    expect(recorded().body).toEqual(body);
+  }
+  transcode.mockClear();
+  expect(await synthesize({ providerConfig, target: "telephony" })).toEqual(reference);
+  expect(await telephony({ providerConfig })).toEqual({
+    audioBuffer: PCM,
+    outputFormat: "pcm",
+    sampleRate: 24_000,
+  });
+  expect(transcode).not.toHaveBeenCalled();
 });
 
 it("preserves prototype-like model IDs through synthesis", async () => {

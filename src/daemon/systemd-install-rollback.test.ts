@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
+import { reconcileGatewayServiceDefinition } from "./service-reconciliation.js";
 import {
   assertGatewayServiceUpdateCurrent,
   withGatewayServiceUpdateAuthority,
@@ -15,6 +16,7 @@ import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js"
 import { nativeExit } from "./systemd-exec.test-support.js";
 import { installSystemdService, stageSystemdService } from "./systemd-install.js";
 import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
+import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
   checkSystemUnit: vi.fn<typeof import("./systemd-system.js").assertNoSystemSystemdOwnership>(),
@@ -81,7 +83,7 @@ async function createInstallFixture() {
 }
 
 async function legacyProfile() {
-  const { unit, installArgs } = await createInstallFixture();
+  const { unit, installArgs, environment } = await createInstallFixture();
   const name = "openclaw-work.service";
   const legacy = path.join(path.dirname(unit), name);
   await fs.rename(unit, legacy);
@@ -92,7 +94,7 @@ async function legacyProfile() {
     native.read.mockResolvedValue({ programArguments, environment: profile, sourcePath: legacy });
     return stageSystemdService({ ...installArgs, env: profile, programArguments });
   };
-  return { unit, installArgs, name, legacy, profile, programArguments, stage };
+  return { unit, installArgs, environment, name, legacy, profile, programArguments, stage };
 }
 
 it.skipIf(process.platform !== "linux")(
@@ -130,18 +132,77 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
-it("refuses a legacy profile reinstall when the canonical system service exists", async () => {
+it.each(["openclaw-work.service", "openclaw-gateway-work.service"])(
+  "refuses a legacy profile reinstall when the system owns %s",
+  async (systemUnit) => {
+    const { legacy, stage } = await legacyProfile();
+    const before = await fs.readFile(legacy);
+    native.checkSystemUnit.mockImplementation(async (unit) => {
+      if (unit === systemUnit) {
+        throw new Error("system service exists");
+      }
+    });
+    await expect(stage()).rejects.toThrow("system service exists");
+    expect(await fs.readFile(legacy)).toEqual(before);
+    expect(native.exec).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps standalone reinstall independent of a stopped system instance", async () => {
   const { legacy, stage } = await legacyProfile();
-  const before = await fs.readFile(legacy);
   native.checkSystemUnit.mockImplementation(async (unit) => {
-    if (unit === "openclaw-gateway-work.service") {
-      throw new Error("canonical service exists");
+    if (unit === "openclaw-gateway-work@gateway.service") {
+      throw new Error("separate system instance");
     }
   });
-  await expect(stage()).rejects.toThrow("canonical service exists");
-  expect(await fs.readFile(legacy)).toEqual(before);
-  expect(native.exec).not.toHaveBeenCalled();
+  await expect(stage()).resolves.toEqual({ unitPath: legacy });
 });
+
+it.skipIf(process.platform !== "linux")(
+  "keeps the verified legacy unit selected from backup through staging",
+  async () => {
+    const { legacy, name, profile, programArguments } = await legacyProfile();
+    const command = {
+      programArguments,
+      environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: name },
+      sourcePath: legacy,
+      definitionPaths: [legacy],
+    };
+    await seedCompletedRuntimePinMigration(profile);
+    native.exec.mockResolvedValue(nativeExit("LoadState=loaded"));
+    const stage = (launcher?: "command") => {
+      const inspected = launcher ? { ...command, managedOverrides: { launcher } } : command;
+      native.read.mockResolvedValue(inspected);
+      return reconcileGatewayServiceDefinition({
+        env: profile,
+        root: process.cwd(),
+        command: inspected,
+        expectedCommand: command,
+        warn: vi.fn(),
+        install: async (definitionTransaction) => {
+          await stageSystemdService({
+            env: profile,
+            stdout: new PassThrough(),
+            programArguments,
+            environment: command.environment,
+            definitionTransaction,
+          });
+        },
+      });
+    };
+    const before = await fs.readFile(legacy);
+    await expect(stage("command")).rejects.toThrow("ExecStart override");
+    expect(await fs.readFile(legacy)).toEqual(before);
+    const receipt = await stage();
+    expect(receipt.files[0]?.sourcePath).toBe(legacy);
+    expect(
+      parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8")).OPENCLAW_SYSTEMD_UNIT,
+    ).toBe(name);
+    await expect(
+      fs.stat(path.join(path.dirname(legacy), "openclaw-gateway-work.service")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 it.each(["standalone", "root options"])("refreshes a legacy profile with %s", async (kind) => {
   const { profile, legacy, programArguments, stage } = await legacyProfile();
@@ -297,11 +358,24 @@ it("activates a repaired unit once when its previous executable exhausted the st
 it.each(["success", "failure", "interruption"] as const)(
   "keeps cached candidate inputs until rollback reload confirms restoration (%s)",
   async (reload) => {
-    const { unit, environment, originals, installArgs } = await createInstallFixture();
+    const {
+      legacy: unit,
+      profile,
+      programArguments,
+      environment,
+      installArgs,
+    } = await legacyProfile();
     await fs.rm(environment);
-    let cachedUnit = originals.get(unit)!;
+    const original = await fs.readFile(unit, "utf8");
+    let cachedUnit = original;
+    native.read.mockResolvedValue({ programArguments, environment: profile, sourcePath: unit });
+    native.checkSystemUnit.mockImplementation(async (name) => {
+      if (name === "openclaw-gateway-work@gateway.service") {
+        throw new Error("separate system instance");
+      }
+    });
     let activationFailed = false;
-    let restoredReload = false;
+    let restartedOriginal = false;
     let inputPresentAtReload = false;
     const warnings: string[] = [];
     native.active.mockResolvedValue({ ok: true, value: true });
@@ -309,7 +383,10 @@ it.each(["success", "failure", "interruption"] as const)(
       if (args[0] === "daemon-reload") {
         const diskUnit = await fs.readFile(unit, "utf8");
         if (activationFailed) {
-          expect(diskUnit).toBe(originals.get(unit));
+          expect(diskUnit).toBe(original);
+          expect(native.checkSystemUnit.mock.calls.map(([name]) => name)).toEqual(
+            expect.arrayContaining(["openclaw-work.service", "openclaw-gateway-work.service"]),
+          );
           inputPresentAtReload = await fs.stat(environment).then(
             () => true,
             () => false,
@@ -322,27 +399,37 @@ it.each(["success", "failure", "interruption"] as const)(
               stderr: `rollback reload ${reload}`,
             };
           }
-          restoredReload = true;
         }
         cachedUnit = diskUnit;
       }
+      if (args[0] === "restart" && activationFailed) {
+        restartedOriginal = cachedUnit === original;
+      }
       if (args[0] === "restart" && !activationFailed) {
         expect(cachedUnit).toContain(environment);
+        native.checkSystemUnit.mockClear();
         activationFailed = true;
         return { code: 1, termination: "exit", stdout: "", stderr: "candidate failed" };
       }
       return nativeExit(args[0] === "is-enabled" ? "enabled" : "");
     });
-    const installation = installSystemdService({
-      ...installArgs,
-      warn: (message) => warnings.push(message),
-    });
+    const installation = withGatewayServiceUpdateAuthority(
+      undefined,
+      () =>
+        installSystemdService({
+          ...installArgs,
+          env: profile,
+          programArguments,
+          warn: (message) => warnings.push(message),
+        }),
+      { updateOwned: false },
+    );
     await expect(installation).rejects.toThrow("candidate failed");
-    expect(await fs.readFile(unit, "utf8")).toBe(originals.get(unit));
+    expect(await fs.readFile(unit, "utf8")).toBe(original);
     expect(inputPresentAtReload).toBe(true);
     if (reload === "success") {
-      expect(restoredReload).toBe(true);
-      expect(cachedUnit).toBe(originals.get(unit));
+      expect(restartedOriginal).toBe(true);
+      expect(cachedUnit).toBe(original);
       await expect(fs.stat(environment)).rejects.toMatchObject({ code: "ENOENT" });
       expect(warnings).toEqual([]);
     } else {

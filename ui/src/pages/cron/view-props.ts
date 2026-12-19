@@ -103,6 +103,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   };
   return {
     ...page.actions,
+    attached: page.attached(),
     gateway: page.context().gateway,
     sessions: page.context().sessions,
     conversationAgentId: modelAgentId,
@@ -141,7 +142,6 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsError: page.cron().cronRunsError,
     highlightedRunId: page.cron().cronRunsRunId,
     runsHasMore: page.cron().cronRunsHasMore,
-    scriptOffer: page.cron().cronRunsScriptOffer,
     runsLoadingMore: page.cron().cronRunsLoadingMore,
     runsStatuses: page.cron().cronRunsStatuses,
     runsDeliveryStatuses: page.cron().cronRunsDeliveryStatuses,

@@ -210,6 +210,11 @@ describe("model fallback transcript dividers", () => {
         item.kind === "notice" || item.kind === "divider" ? [item] : [],
       );
 
+    const prompt = (message: object, tokens: number) => ({
+      ...message,
+      usage: { contextUsage: { state: "available", promptTokens: tokens } },
+    });
+
     it("marks a cold return of the same model once, without a model change", () => {
       const items = transitions([
         reply("a", 1000),
@@ -231,30 +236,23 @@ describe("model fallback transcript dividers", () => {
       expect(items[0]).not.toHaveProperty("modelChange");
     });
 
-    it("shows the prompt shrinking from the last reply to the cold return", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
+    it("shows the recorded prompt size before a cold return with a notice in between", () => {
+      const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+      const idle = { omitted: 221, idle: true, promptTokensBefore: 271_090 };
       const items = transitions([
-        prompt(reply("a", 1000), 182_400),
+        prompt(reply("a", 1000), 271_090),
+        { ...notice, timestamp: 1500, openclawDeliveryMirror: undefined, usage: zero },
         userTurn(2000),
-        prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
+        prompt(reply("a", 3000, idle), 77_938),
       ]);
       expect(items).toEqual([
-        expect.objectContaining({ label: "Idle compacted · 182.4k → 24.1k tokens" }),
+        expect.objectContaining({ label: "Idle compacted · 271.1k → 77.9k tokens" }),
       ]);
     });
 
-    it("drops the sizes when the reply before the return reports no usable prompt size", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
+    it("shows no sizes for a cold return recorded without them", () => {
       const items = transitions([
         prompt(reply("a", 1000), 182_400),
-        userTurn(1500),
-        { ...reply("a", 1800), usage: { contextUsage: { state: "unavailable" } } },
         userTurn(2000),
         prompt(reply("a", 3000, { omitted: 135, idle: true }), 24_100),
       ]);
@@ -262,14 +260,17 @@ describe("model fallback transcript dividers", () => {
     });
 
     it("shows the prompt shrinking across a handoff inline and on hover", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
       const items = transitions([
         prompt(reply("a", 1000), 182_400),
         switchTo("b", "a", 2000),
-        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }), 24_100),
+        prompt(
+          reply("b", 3000, {
+            previousModel: "fixture/a",
+            omitted: 12,
+            promptTokensBefore: 182_400,
+          }),
+          24_100,
+        ),
         userTurn(4000),
       ]);
       expect(items).toEqual([
@@ -281,16 +282,62 @@ describe("model fallback transcript dividers", () => {
       expect(items[0]).not.toHaveProperty("handoffDetail");
     });
 
+    it("labels the running turn's switch from its live handoff until a reply records it", () => {
+      const live = {
+        runId: "run-live",
+        route: "fixture/b",
+        previousModel: "fixture/a",
+        omitted: 12,
+        sentAt: 2500,
+      };
+      const build = (messages: unknown[], runId: string | null) =>
+        buildItems({ messages, runId, liveContextHandoff: live }).flatMap((item) =>
+          item.kind === "notice" || item.kind === "divider" ? [item] : [],
+        );
+      const running = [prompt(reply("a", 1000), 182_400), switchTo("b", "a", 2000)];
+      expect(build(running, "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
+      expect(build(running, "run-other")).toEqual([
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+      ]);
+      expect(build([prompt(reply("a", 1000), 182_400), userTurn(2000)], "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
+      const saved = [
+        ...running,
+        prompt(
+          reply("b", 3000, {
+            previousModel: "fixture/a",
+            omitted: 12,
+            promptTokensBefore: 182_400,
+          }),
+          24_100,
+        ),
+      ];
+      expect(build(saved, null)).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+    });
+
     it("compares the prompt sizes without implying a share when the prompt grows", () => {
-      const prompt = (message: object, tokens: number) => ({
-        ...message,
-        usage: { contextUsage: { state: "available", promptTokens: tokens } },
-      });
       // A bounded view after a short chat plus a long new request can be larger than before.
       const items = transitions([
         prompt(reply("a", 1000), 20_000),
         switchTo("b", "a", 2000),
-        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 2 }), 30_000),
+        prompt(
+          reply("b", 3000, { previousModel: "fixture/a", omitted: 2, promptTokensBefore: 20_000 }),
+          30_000,
+        ),
       ]);
       expect(items).toEqual([
         expect.objectContaining({

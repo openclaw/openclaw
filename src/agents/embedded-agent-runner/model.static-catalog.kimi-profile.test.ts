@@ -137,6 +137,98 @@ async function registerKimi(source: string) {
   return registerSingleProviderPlugin(entry.default);
 }
 
+it.each(["kimi-for-coding", "kimi-for-coding-highspeed"])(
+  "keeps the %s on-only policy separate from catalog defaults",
+  async (modelId) => {
+    const { source, activationKey } = prepareColdKimiCatalog();
+    const provider = "kimi";
+    const route = { provider, modelId, wireModelId: modelId, runtime: "openclaw" };
+    const row = createBundledStaticCatalogModelResolver()(route);
+    assert(row);
+    expect(row).toMatchObject({
+      id: modelId,
+      reasoning: true,
+      api: "anthropic-messages",
+      contextWindow: 262144,
+    });
+    expect(row.compat ?? {}).not.toHaveProperty("defaultThinkingLevel");
+    expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
+    const prepared = prepareCandidateModelProfile(route);
+    const profileId = "openclaw/kimi-coding";
+    const resolved = prepared.modelProfile.resolved;
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.ancestry.map((r) => r.profileId)).toEqual(["openclaw/base", profileId]);
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      inherited: false,
+    });
+    const named = prepareCandidateModelProfile({
+      ...route,
+      config: { agents: { defaults: { modelProfile: profileId } } },
+    });
+    for (const other of [
+      { provider: "moonshot" },
+      { runtime: "native-fixture" },
+      { modelId: "kimi-code" },
+      { modelId: "k2p5" },
+      { modelId: modelId + "-preview" },
+    ]) {
+      expect(
+        prepareCandidateModelProfile({ ...route, ...other, previous: prepared }).modelProfile
+          .resolved.profileId,
+      ).toBe("openclaw/base");
+    }
+    expect(Reflect.has(globalThis, activationKey)).toBe(false);
+    const owner = await registerKimi(source);
+    using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
+    const initial = { provider, modelId, agentRuntime: "openclaw", model: row };
+    const query = {
+      provider,
+      model: modelId,
+      cfg: {},
+      catalog: [row],
+      agentRuntime: "openclaw",
+      preparedModelProfile: prepared,
+    };
+    const low = { requestedLevel: "low", level: "low", supported: true };
+    const medium = { requestedLevel: "medium", level: "medium", supported: true };
+    for (const available of [false, true]) {
+      policy.mockImplementation(({ context }) =>
+        available ? owner.resolveThinkingProfile?.(context) : undefined,
+      );
+      const ordinary = available ? low : medium;
+      expect(
+        resolveThinkingSelectionCore({ ...query, preparedModelProfile: undefined }),
+      ).toStrictEqual(ordinary);
+      for (const preparedModelProfile of [prepared, named]) {
+        expect(resolveThinkingSelectionCore({ ...query, preparedModelProfile })).toStrictEqual(
+          available ? { ...low, requestedProfileDefault: true } : medium,
+        );
+        expect(resolveInitialThinkLevel({ ...initial, preparedModelProfile })).toBe(ordinary.level);
+      }
+      const stale = prepareCandidateModelProfile({ ...route, wireModelId: "other" });
+      expect(resolveThinkingSelectionCore({ ...query, preparedModelProfile: stale })).toStrictEqual(
+        ordinary,
+      );
+    }
+    const off = { requestedLevel: "off", level: "low", supported: false };
+    expect(resolveThinkingSelectionCore({ ...query, level: "off" })).toStrictEqual(off);
+    expect(
+      resolveThinkingSelectionCore({
+        ...query,
+        cfg: { agents: { defaults: { thinkingDefault: "off" } } },
+      }),
+    ).toStrictEqual(off);
+    expect(
+      resolveThinkingSelectionCore({
+        ...query,
+        catalog: [{ ...row, compat: { defaultThinkingLevel: "high" } }],
+      }),
+    ).toStrictEqual({ requestedLevel: "high", level: "high", supported: true });
+    expect(Reflect.has(globalThis, activationKey)).toBe(false);
+  },
+);
+
 it.each(k3Profiles)("respects configured levels over cold $modelId defaults", (leaf) => {
   const { modelId, profileId, contextWindow } = leaf;
   const { activationKey } = prepareColdKimiCatalog();

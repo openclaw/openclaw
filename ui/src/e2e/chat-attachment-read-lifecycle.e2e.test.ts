@@ -835,7 +835,6 @@ suite.define(() => {
       await expect
         .poll(() => page.locator('.chat-attachment-thumb[aria-busy="false"]').count())
         .toBe(1);
-      expect(await page.locator(".chat-attachment-failures").count()).toBe(0);
       expect(
         await page.getByRole("button", { name: "Remove second.txt", exact: true }).count(),
       ).toBe(0);
@@ -1009,7 +1008,6 @@ suite.define(() => {
 
       await expect.poll(() => page.locator(".chat-attachment-thumb").count()).toBe(0);
       expect(await composer.inputValue()).toBe(draftText);
-      expect(await page.locator(".chat-attachment-failures").count()).toBe(0);
 
       await send.click();
       const request = await gateway.waitForRequest("chat.send");

@@ -28,7 +28,10 @@ import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
-import { resolveEffectiveMediaEntryCapabilities } from "./entry-capabilities.js";
+import {
+  preferredMediaModelRank,
+  resolveEffectiveMediaEntryCapabilities,
+} from "./entry-capabilities.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
@@ -95,13 +98,14 @@ type MediaEntryRunParams = {
   entry: MediaUnderstandingModelConfig;
   cfg: OpenClawConfig;
   config?: MediaUnderstandingConfig;
-  request?: { timeoutMs?: number };
+  request?: { timeoutMs?: number; prompt?: string };
 };
 
 export type ResolveImageModelRequest = (
   entry: MediaUnderstandingModelConfig,
   headerNames: string[],
   useBearer: boolean,
+  useHeader?: boolean,
 ) => Promise<MediaUnderstandingModelConfig["request"]>;
 
 export async function resolveImageRequestEndpoint(
@@ -183,7 +187,7 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
   maxChars?: number;
   timeoutMs: number;
   prompt: string;
-  hasConfiguredPrompt: boolean;
+  hasExplicitPrompt: boolean;
 } {
   const { capability, entry, cfg } = params;
   const maxBytes = resolveMaxBytes(params);
@@ -206,11 +210,14 @@ export function resolveEntryRunOptions(params: MediaEntryRunParams): {
     maxBytes,
     maxChars,
     timeoutMs,
+    // An explicit request supplies the complete prompt. Output trimming
+    // still applies even when we omit the generated length hint.
     prompt:
-      maxChars && capability !== "audio"
+      params.request?.prompt ??
+      (maxChars && capability !== "audio"
         ? `${basePrompt} Respond in at most ${maxChars} characters.`
-        : basePrompt,
-    hasConfiguredPrompt: Boolean(configuredPrompt),
+        : basePrompt),
+    hasExplicitPrompt: params.request?.prompt !== undefined || Boolean(configuredPrompt),
   };
 }
 
@@ -317,20 +324,6 @@ export function resolveModelEntries(params: {
     return [{ entry: { provider, model } }];
   }
   return entries;
-}
-
-function preferredMediaModelRank(entry: MediaUnderstandingModelConfig, preferred: string): number {
-  if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 2 : 0;
-  }
-  const model = entry.model?.trim();
-  if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 2 : 0;
-  }
-  if (preferred === `${entry.provider?.trim() ?? ""}/${model}`) {
-    return 2;
-  }
-  return preferred === model ? 1 : 0;
 }
 
 export function resolveConcurrency(cfg: OpenClawConfig): number {

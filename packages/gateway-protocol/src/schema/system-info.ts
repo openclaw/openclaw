@@ -32,6 +32,7 @@ export const SystemInfoResultSchema = closedObject({
   osLabel: Type.String(),
   lanAddress: Type.Optional(Type.String()),
   port: Type.Optional(Type.Integer()),
+  runtime: Type.Optional(Type.Union([Type.Literal("node"), Type.Literal("bun")])),
   nodeVersion: Type.String(),
   pid: Type.Integer(),
   processInstanceId: Type.Optional(Type.String({ minLength: 1 })),

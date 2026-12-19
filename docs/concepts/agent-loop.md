@@ -387,7 +387,7 @@ native terminal receipt, OpenClaw allows two minutes for local settlement.
 After separately bounded abort cleanup, queued projection gets a five-second
 drain grace. Neither window resets on progress. These cleanup limits still
 apply when the execution budget is unlimited. See
-[Codex timeouts](/plugins/codex-harness-reference#timeouts).
+[Codex timeouts](/plugins/codex-harness/timeouts#timeouts).
 
 Harness cleanup flushes trajectory events accepted before foreground work ended,
 including during restart cancellation. It cannot accept new events after that

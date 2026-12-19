@@ -9,6 +9,7 @@ import {
   buildGoogleStaticCatalogProvider,
   buildGoogleVertexStaticCatalogProvider,
 } from "./provider-catalog.js";
+import { resolveGoogleThinkingProfile } from "./provider-policy.js";
 
 const geminiFields = {
   reasoning: true,
@@ -17,13 +18,16 @@ const geminiFields = {
   maxTokens: 65_536,
   compat: { codeMode: "preferred" },
 };
-const thinkingLevelMap = { minimal: null };
-function expectedGemini(id: string, name: string, hasThinkingFloor = false) {
+function expectedGemini(
+  id: string,
+  name: string,
+  thinkingLevelMap?: Record<string, string | null>,
+) {
   return expect.objectContaining({
     id,
     name,
     ...geminiFields,
-    ...(hasThinkingFloor ? { thinkingLevelMap } : {}),
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
   });
 }
 function liveRow(id: string, displayName = id, overrides: Record<string, unknown> = {}) {
@@ -63,7 +67,49 @@ it("keeps Google AI Studio and Vertex model ids aligned", () => {
   expect(buildGoogleVertexStaticCatalogProvider().models.map((model) => model.id)).toEqual(
     models.map((model) => model.id),
   );
-  expect(models[0]).toEqual(expectedGemini("gemini-4-argon", "Gemini 4 Argon", true));
+  expect(models[0]).toEqual(
+    expectedGemini("gemini-4-carbon", "Gemini Carbon", { minimal: null, xhigh: null }),
+  );
+});
+
+it("lists catalogued Gemini models under their catalog names whatever their id shape", async () => {
+  const provider = await discover(
+    inventory({
+      models: [
+        liveRow("gemini-helium", "Gemini Helium"),
+        liveRow("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+      ],
+    }),
+  );
+
+  expect(provider.models).toEqual([
+    expectedGemini("gemini-4-hydrogen", "Gemini Hydrogen", { minimal: null }),
+    expectedGemini("gemini-helium", "Gemini Helium", {
+      minimal: "minimal",
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: "xhigh",
+    }),
+  ]);
+  expect(provider.models[1]?.cost).toMatchObject({ input: 1.5, output: 7.5, cacheRead: 0.075 });
+});
+
+it("keeps catalog thinking support when models.list omits the thinking field", async () => {
+  const provider = await discover(
+    inventory({ models: [liveRow("gemini-helium", "Gemini Helium", { thinking: undefined })] }),
+  );
+  const helium = provider.models[0];
+
+  expect(helium?.reasoning).toBe(true);
+  expect(
+    resolveGoogleThinkingProfile({
+      provider: "google",
+      modelId: "gemini-helium",
+      reasoning: helium?.reasoning,
+      thinkingLevelMap: helium?.thinkingLevelMap,
+    })?.levels.map((level) => level.id),
+  ).toEqual(["off", "minimal", "low", "medium", "adaptive", "high", "xhigh"]);
 });
 
 it("builds the authenticated text catalog from Google models.list metadata", async () => {
@@ -101,7 +147,7 @@ it("builds the authenticated text catalog from Google models.list metadata", asy
   expect(provider.apiKey).toBe("GEMINI_API_KEY");
   expect(provider.models).toEqual([
     expectedGemini("gemini-3.6-flash", "Gemini 3.6 Flash"),
-    expectedGemini("gemini-4-argon", "Gemini 4 Argon", true),
+    expectedGemini("gemini-4-argon", "Gemini 4 Argon", { minimal: null }),
     expect.objectContaining({ id: "gemma-3-1b-it", name: "Gemma 3 1B", input: ["text"] }),
     expect.objectContaining({
       id: "gemma-3-4b-it",
@@ -109,6 +155,12 @@ it("builds the authenticated text catalog from Google models.list metadata", asy
       input: ["text", "image"],
     }),
   ]);
+  expect(provider.models.find((model) => model.id === "gemini-4-argon")?.cost).toMatchObject({
+    input: 4,
+    output: 20,
+    cacheRead: 0.2,
+  });
+  expect(provider.models.find((model) => model.id === "gemma-3-1b-it")?.cost.input).toBe(0);
   expect(
     provider.models
       .filter((model) => model.id.startsWith("gemma-"))

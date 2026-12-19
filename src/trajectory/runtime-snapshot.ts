@@ -1,4 +1,4 @@
-import { hash, randomUUID } from "node:crypto";
+import { createHash, hash, randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES,
@@ -100,7 +100,16 @@ export function fragmentTrajectorySnapshot(
   ) {
     return undefined;
   }
-  integrityToken = hash("sha256", `[${messages.map(({ json }) => json).join(",")}]`);
+  const digest = createHash("sha256").update("[");
+  const serializedChunks = groups.map((chunk, index) => {
+    const json = chunk.map((message) => message.json).join(",");
+    if (index > 0) {
+      digest.update(",");
+    }
+    digest.update(json);
+    return json;
+  });
+  integrityToken = digest.update("]").digest("hex");
   parent.data!.messagesSnapshotFragments = { id, count: groups.length, integrityToken };
   const records = groups.map((chunk, index) => {
     const entry = fragment(
@@ -114,7 +123,7 @@ export function fragmentTrajectorySnapshot(
     });
     return {
       event: entry,
-      line: `${header.slice(0, -2)},"messagesSnapshot":[${chunk.map(({ json }) => json).join(",")}]}}`,
+      line: `${header.slice(0, -2)},"messagesSnapshot":[${serializedChunks[index]!}]}}`,
     };
   });
   records.push({ event: parent, line: JSON.stringify(parent) });

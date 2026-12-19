@@ -1367,8 +1367,7 @@
     var(--chat-attachment-inset-block);
   padding-inline: var(--chat-composer-editor-inset-inline)
     calc(var(--chat-composer-editor-inset-inline) + var(--chat-attachment-hit-slop));
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto hidden;
   overscroll-behavior-inline: contain;
   scrollbar-width: none;
 
@@ -1662,6 +1661,22 @@
   width: max-content;
   min-width: 168px;
   max-width: min(216px, calc(100vw - 64px));
+}
+
+.chat-attachment-thumb--audio {
+  display: grid;
+  align-items: center;
+  width: 300px;
+  max-width: calc(100vw - 80px);
+
+  .chat-attachment-file__name {
+    padding-inline: 12px;
+  }
+
+  audio {
+    width: 100%;
+    height: 32px;
+  }
 }
 
 .chat-attachment-file__icon,
@@ -2637,7 +2652,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-state-label--default {
   margin-inline-start: 6px;
-  color: var(--muted);
 }
 
 .chat-controls__model-option-meta {

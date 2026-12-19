@@ -100,7 +100,7 @@ export function createMessageActionContextFixture() {
         resolvedDmTestPlugin,
         withActions(
           threadChannelTestPlugin,
-          ["upload-file", "thread-reply", "thread-create", "edit"],
+          ["upload-file", "sticker", "thread-reply", "thread-create", "edit"],
           successfulAction,
         ),
       );
@@ -228,7 +228,10 @@ const threadChannelTestPlugin: ChannelPlugin = {
     resolveTarget: (to) => ({ to, kind: "group" }),
   }),
   outbound: { ...directOutbound, sendPoll: async () => ({ messageId: "poll-1" }) },
-  threading: { resolveCurrentChannelId: ({ to, threadId }) => String(threadId ?? to) },
+  threading: {
+    resolveCurrentChannelId: ({ to, threadId }) => String(threadId ?? to),
+    isThreadAddressedByTarget: ({ to, threadId }) => to === String(threadId),
+  },
 };
 
 type ChannelActionHandler = NonNullable<NonNullable<ChannelPlugin["actions"]>["handleAction"]>;

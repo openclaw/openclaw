@@ -34,6 +34,11 @@ validate config without running local state migrations. They require a reachable
 Gateway. Local actions, broadcasts, dry-runs, and commands that need local channel
 discovery retain local config and plugin preparation.
 
+For single-target actions, a bare channel ID, alias, or target prefix is not a
+destination when the channel comes only from sole-channel discovery. Use a
+qualified recipient or set `--channel` explicitly, even when a directory entry
+has that same name. Broadcast destination handling is unchanged.
+
 ## Agent ownership
 
 `openclaw message` uses the configured
@@ -172,7 +177,7 @@ openclaw message send --channel discord \
 
 - `--media <path-or-url>`: attach image/audio/video/document (local path or
   URL). Repeat to send multiple files in order; Telegram groups consecutive
-  photos into [albums](/channels/telegram/media#photo-albums).
+  photos into [albums](/channels/telegram/rich-messages-and-media#photo-albums).
 - `--presentation <json>`: shared payload with `text`, `context`, `divider`,
   `chart`, `table`, `buttons`, and `select` blocks, rendered per channel
   capability. See [Message Presentation](/plugins/message-presentation).

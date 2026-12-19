@@ -286,13 +286,14 @@ describe("createSlackMessageHandler", () => {
 
   it.each([
     "ordinary",
+    "channel-thread",
     "agent-roots",
     "agent-followups",
     "agent-contexts",
     "agent-context-cleared",
-  ])("preserves conversation boundaries when buffering durable DMs (%s)", async (scenario) => {
+  ])("preserves conversation boundaries when buffering durable messages (%s)", async (scenario) => {
     await withDurableDms(async ({ ctx, flush, ingress, receiveDm, queue }) => {
-      ctx.isSlackAgentView = async () => scenario !== "ordinary";
+      ctx.isSlackAgentView = async () => scenario.startsWith("agent-");
       const separateRoots = scenario === "agent-roots";
       const separateContexts = scenario.startsWith("agent-context");
       const separateTurns = separateRoots || separateContexts;
@@ -304,12 +305,15 @@ describe("createSlackMessageHandler", () => {
         turnAdoptionLifecycle?.onDeferred?.();
       });
       const thread =
-        scenario === "agent-followups" || separateContexts
-          ? { thread_ts: "0.9", parent_user_id: "U_TEST" }
-          : {};
-      const firstContext = thread.thread_ts
-        ? { entities: [{ type: "slack#/types/channel_id", value: "C_FIRST" }] }
-        : undefined;
+        scenario === "channel-thread"
+          ? { channel: "C_TEST", channel_type: "channel" as const, thread_ts: "0.9" }
+          : scenario === "agent-followups" || separateContexts
+            ? { thread_ts: "0.9", parent_user_id: "U_TEST" }
+            : {};
+      const firstContext =
+        thread.thread_ts && scenario.startsWith("agent-")
+          ? { entities: [{ type: "slack#/types/channel_id", value: "C_FIRST" }] }
+          : undefined;
       const secondContext =
         scenario === "agent-contexts"
           ? { entities: [{ type: "slack#/types/channel_id", value: "C_SECOND" }] }
@@ -343,17 +347,22 @@ describe("createSlackMessageHandler", () => {
     });
   });
 
-  it("keeps a migration behind every failed DM across repeated preparation retries", async () => {
+  it.each(["D", "C"])("retries message batches before migrations (%s)", async (prefix) => {
     const now = Date.now.bind(Date);
     let clockOffset = 0;
     vi.spyOn(Date, "now").mockImplementation(() => now() + clockOffset);
     await withDurableDms(async ({ app, flush, ingress, receive, receiveDm, queue }) => {
       const order: string[] = [];
+      const thread: Partial<SlackMessageEvent> = {
+        channel: `${prefix}_TEST`,
+        channel_type: prefix === "D" ? "im" : "channel",
+        ...(prefix === "C" ? { thread_ts: "1.9" } : {}),
+      };
       const migration = createReceiverEvent("third");
       migration.body.event = {
         type: "channel_id_changed",
-        old_channel_id: "D_OLD",
-        new_channel_id: "D_TEST",
+        old_channel_id: `${prefix}_OLD`,
+        new_channel_id: thread.channel,
       };
       app.event("channel_id_changed", async () => {
         order.push("migration");
@@ -380,11 +389,11 @@ describe("createSlackMessageHandler", () => {
       }
       prepareMock.mockResolvedValueOnce({ ctxPayload: {}, route: { sessionKey: "shared" } });
       dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
-        order.push("dm");
+        order.push("messages");
         await turnAdoptionLifecycle?.onAdopted();
       });
-      await receiveDm("first", "2.0");
-      await receiveDm("second", "2.1");
+      await receiveDm("first", "2.0", thread);
+      await receiveDm("second", "2.1", thread);
       await receive(migration);
       for (const attempts of [1, 2]) {
         await flush("2.0", "2.1");
@@ -400,7 +409,7 @@ describe("createSlackMessageHandler", () => {
       }
       await flush("2.0", "2.1");
       await ingress.waitForIdle();
-      expect(order).toEqual(["dm", "migration"]);
+      expect(order).toEqual(["messages", "migration"]);
       expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
     });
   });

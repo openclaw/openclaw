@@ -194,11 +194,20 @@ async function makeState(env?: NodeJS.ProcessEnv) {
   return state;
 }
 
-async function makeSelectedWorkspace() {
-  const state = await makeState();
+async function makeSelectedWorkspace(env?: NodeJS.ProcessEnv) {
+  const state = await makeState(env);
   const workspace = state.path("selected-workspace");
   await fs.mkdir(workspace);
   return { state, workspace };
+}
+
+function writeWorkspacePair(state: OpenClawTestState, main: string, other: string) {
+  return state.writeConfig({
+    agents: {
+      ownership: "explicit",
+      entries: { main: { workspace: main }, other: { workspace: other } },
+    },
+  });
 }
 
 function readCoreConfigSnapshot() {
@@ -923,11 +932,9 @@ it("refuses a home-relative provider shared by different Gateway and CLI homes",
 it.for(["outside", "inside"] as const)(
   "retries workspace removal after pinning the same Gateway file (%s)",
   async (layout) => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const gatewayHome = layout === "inside" ? workspace : state.path("gateway-home");
     const cliHome = state.path("cli-home");
-    await fs.mkdir(workspace);
     await fs.mkdir(gatewayHome, { recursive: true });
     await fs.mkdir(cliHome);
     const credential = path.join(gatewayHome, "secrets.json");
@@ -1004,10 +1011,8 @@ it.for([
 ] as const)(
   "refuses authored provider $field substitutions ($value, include=$include)",
   async ({ field, value, include }) => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const prefix = state.path("provider-prefix");
-    await fs.mkdir(workspace);
     await fs.mkdir(prefix);
     const credential = path.join(workspace, "private.json");
     await fs.writeFile(credential, "retained credential bytes");
@@ -1066,10 +1071,8 @@ it.for([
 );
 
 it("preserves escaped literal provider paths from included authored configuration", async () => {
-  const state = await makeState();
-  const workspace = state.path("selected-workspace");
+  const { state, workspace } = await makeSelectedWorkspace();
   const directory = state.path("literal-provider");
-  await fs.mkdir(workspace);
   await fs.mkdir(directory);
   const credential = path.join(directory, "${CLEANUP_LITERAL}");
   await fs.writeFile(credential, "literal filename credential");
@@ -1505,10 +1508,8 @@ it("refuses a home-relative agent directory from a different cleanup home", asyn
 it.skipIf(process.platform === "win32")(
   "retains an orphan from a fixed family whose owner is not configured",
   async () => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const directory = state.path("shared-session-family");
-    await fs.mkdir(workspace);
     await fs.mkdir(directory);
     const retained = path.join(workspace, "retained-sidecar");
     const orphan = path.join(directory, "history.retired.7.sqlite-wal");
@@ -1684,10 +1685,10 @@ it.skipIf(process.platform === "win32").for([
 ] as const)(
   "retains $scope declarations from a $location plugin without its runtime",
   async ({ location, scope }) => {
-    const state = await makeState({ OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1" });
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace({
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+    });
     const shared = state.path("shared-workspace");
-    await fs.mkdir(workspace);
     await fs.mkdir(shared);
     const retained = path.join(workspace, "retained-data");
     const notes = path.join(workspace, "MEMORY.md");
@@ -1800,12 +1801,10 @@ it.skipIf(process.platform === "win32").for([
 it.skipIf(process.platform === "win32").for(["workspace", "tracked"] as const)(
   "uses fresh retained discovery with a persisted index and %s plugin",
   async (kind) => {
-    const state = await makeState({
+    const { state, workspace } = await makeSelectedWorkspace({
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
       OPENCLAW_DEV_SOURCE_ROOT: undefined,
     });
-    const workspace = state.path("selected-workspace");
-    await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-data");
     await fs.writeFile(retained, "retained plugin bytes");
     const resource = state.statePath("retention-owner", "data");
@@ -1878,11 +1877,9 @@ it.skipIf(process.platform === "win32").for(["implicit", "runtime"] as const)(
       context.skip("Root bypasses directory access permissions.");
       return;
     }
-    const state = await makeState(
+    const { state, workspace } = await makeSelectedWorkspace(
       kind === "runtime" ? { OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1" } : undefined,
     );
-    const workspace = state.path("selected-workspace");
-    await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-data");
     await fs.writeFile(retained, "retained implicit plugin bytes");
     const { plugin, resource } = await linkRetainedPluginData(state, retained);
@@ -2020,13 +2017,11 @@ it.skipIf(process.platform === "win32")(
 it.runIf(process.platform === "win32")(
   "preserves mixed-case Windows environment lookups during retained plugin discovery",
   async () => {
-    const state = await makeState({
+    const { state, workspace } = await makeSelectedWorkspace({
       OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
       OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
     });
-    const workspace = state.path("selected-workspace");
-    await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-state");
     await fs.writeFile(retained, "retained Windows plugin data");
     const resource = state.statePath("retention-owner");
@@ -2132,13 +2127,11 @@ it.skipIf(process.platform === "win32").for(["directory", "ancestor"] as const)(
 it.skipIf(process.platform === "win32")(
   "uses the private preview environment for retained plugin inventory",
   async () => {
-    const state = await makeState({
+    const { state, workspace } = await makeSelectedWorkspace({
       OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
     });
-    const workspace = state.path("selected-workspace");
-    await fs.mkdir(workspace);
     const retained = path.join(workspace, "plugin-state");
     await fs.writeFile(retained, "retained plugin bytes");
     const { plugin, resource } = await linkRetainedPluginData(state, retained);
@@ -2212,19 +2205,12 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32").for(["load", "workspace"] as const)(
   "refuses environment-dependent plugin discovery via %s before removing retained bytes",
   async (selector) => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const gatewayWorkspace = state.path("gateway-workspace");
-    await fs.mkdir(workspace);
     await fs.mkdir(gatewayWorkspace);
     const retained = path.join(workspace, "plugin-state");
     await fs.writeFile(retained, "retained plugin bytes");
-    await fs.mkdir(path.join(state.stateDir, "retention-owner"));
-    await fs.symlink(retained, path.join(state.stateDir, "retention-owner", "data"));
-    const plugin = await writeRetainedResourcePlugin(state, {
-      scope: "state",
-      relativePath: "retention-owner/data",
-    });
+    const { plugin } = await linkRetainedPluginData(state, retained);
     const gatewayPlugin = path.join(gatewayWorkspace, ".openclaw", "extensions", "retention-owner");
     await fs.mkdir(path.dirname(gatewayPlugin), { recursive: true });
     await fs.rename(plugin, gatewayPlugin);
@@ -2354,10 +2340,8 @@ it("removes regenerable plugin data without treating an unrelated invalid manife
 it.skipIf(process.platform === "win32").for([false, true])(
   "limits unresolved plugin-resource refusal to the selected removal (inside=%s)",
   async (inside) => {
-    const state = await makeState();
-    const workspace = state.path("selected-workspace");
+    const { state, workspace } = await makeSelectedWorkspace();
     const outside = state.path("retained-owner");
-    await fs.mkdir(workspace);
     await fs.mkdir(outside);
     const marker = path.join(workspace, "MEMORY.md");
     await fs.writeFile(marker, "selected workspace notes");
@@ -2955,12 +2939,7 @@ it("removes both distinct case-sensitive workspace entries", async (context) => 
     await fs.writeFile(path.join(workspace, "MEMORY.md"), "Distinct workspace notes");
     await mergeWorkspaceSetupState(workspace, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
   }
-  await state.writeConfig({
-    agents: {
-      ownership: "explicit",
-      entries: { main: { workspace: upper }, other: { workspace: lower } },
-    },
-  });
+  await writeWorkspacePair(state, upper, lower);
 
   await uninstallWorkspaces();
 
@@ -2983,12 +2962,7 @@ it("settles both workspace identities when selected directories overlap", async 
       true,
     );
   }
-  await state.writeConfig({
-    agents: {
-      ownership: "explicit",
-      entries: { main: { workspace: parent }, other: { workspace: child } },
-    },
-  });
+  await writeWorkspacePair(state, parent, child);
   await uninstallWorkspaces();
   await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
   for (const workspace of [parent, child]) {
@@ -3048,15 +3022,7 @@ it.runIf(process.platform !== "win32").each(["requested", "canonical"] as const)
     await fs.symlink(parent, alias, "dir");
     await fs.writeFile(path.join(home, "MEMORY.md"), "keep home");
     await fs.writeFile(path.join(other, "MEMORY.md"), "keep batch");
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: other },
-          other: { workspace: spelling === "requested" ? requested : home },
-        },
-      },
-    });
+    await writeWorkspacePair(state, other, spelling === "requested" ? requested : home);
     const config = await fs.readFile(state.configPath);
 
     await withEnvAsync({ OPENCLAW_HOME: requested }, async () => {
@@ -3306,15 +3272,7 @@ it.runIf(process.platform !== "win32").for([
     const markers = await writeAliasLegacyMarkers(state, alias);
     const finalClaim = `${finalTarget}.attested`;
     await fs.writeFile(finalClaim, "openclaw-workspace-attestation:v1\n");
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: leafFirst ? alias : parent },
-          other: { workspace: leafFirst ? parent : alias },
-        },
-      },
-    });
+    await writeWorkspacePair(state, leafFirst ? alias : parent, leafFirst ? parent : alias);
     const rm = fs.rm;
     const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
       if (failParent && entry === parent) {
@@ -3363,12 +3321,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     const canonicalClaims = [`${child}.attested`, `${child}.attested.doctor-importing`];
     const retained = await readFiles(canonicalClaims);
     const lexicalClaims = markers.filter((candidate) => !candidate.startsWith(first));
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: { main: { workspace: first }, other: { workspace: second } },
-      },
-    });
+    await writeWorkspacePair(state, first, second);
     const rm = fs.rm;
     const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
       if (failFirst && entry === first) {
@@ -3426,12 +3379,7 @@ it.runIf(process.platform === "win32")(
       ...(await writeAliasLegacyMarkers(state, workspace)),
       ...(await writeAliasLegacyMarkers(state, equivalent)),
     ];
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: { main: { workspace }, other: { workspace: equivalent } },
-      },
-    });
+    await writeWorkspacePair(state, workspace, equivalent);
     const removals = vi.spyOn(fs, "rm");
 
     await uninstallWorkspaces();
@@ -3464,15 +3412,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     const markers = await writeAliasLegacyMarkers(state, alias);
     const targetMarker = `${target}.attested`;
     await fs.writeFile(targetMarker, "openclaw-workspace-attestation:v1\n");
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: linkFirst ? alias : target },
-          other: { workspace: linkFirst ? target : alias },
-        },
-      },
-    });
+    await writeWorkspacePair(state, linkFirst ? alias : target, linkFirst ? target : alias);
     const rm = fs.rm;
     const removal = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
       if (entry === target) {
@@ -3632,15 +3572,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
     const legacyMarkers = await writeAliasLegacyMarkers(state, alias);
     const before = await readWorkspaceStateSnapshot(target, { readOnly: true });
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: linkFirst ? alias : container },
-          other: { workspace: linkFirst ? container : alias },
-        },
-      },
-    });
+    await writeWorkspacePair(state, linkFirst ? alias : container, linkFirst ? container : alias);
     await uninstallWorkspaces();
     await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
     for (const marker of legacyMarkers) {
@@ -3668,15 +3600,7 @@ it.runIf(process.platform !== "win32").each([
     await fs.mkdir(target, { recursive: true });
     await fs.symlink(target, alias, "dir");
     await mergeWorkspaceSetupState(alias, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: linkFirst ? alias : parent },
-          other: { workspace: linkFirst ? parent : alias },
-        },
-      },
-    });
+    await writeWorkspacePair(state, linkFirst ? alias : parent, linkFirst ? parent : alias);
     await uninstallWorkspaces();
     await expect(fs.lstat(parent)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
@@ -3703,15 +3627,7 @@ it.runIf(process.platform !== "win32").each([false, true])(
     await fs.symlink(parent, alias, "dir");
     const requestedChild = path.join(alias, "child");
     await mergeWorkspaceSetupState(child, { setupCompletedAt: "2026-01-01T00:00:00.000Z" });
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: selectedContainer },
-          other: { workspace: requestedChild },
-        },
-      },
-    });
+    await writeWorkspacePair(state, selectedContainer, requestedChild);
     const sibling = `${child}.attested`;
     const claim = `${sibling}.doctor-importing`;
     for (const marker of [sibling, claim]) {
@@ -3792,15 +3708,7 @@ it.runIf(process.platform !== "win32")(
     await fs.mkdir(replacement);
     await fs.symlink(second, first, "dir");
     await fs.symlink(first, second, "dir");
-    await state.writeConfig({
-      agents: {
-        ownership: "explicit",
-        entries: {
-          main: { workspace: first },
-          other: { workspace: second },
-        },
-      },
-    });
+    await writeWorkspacePair(state, first, second);
     const config = await fs.readFile(state.configPath);
     const remove = fs.rm;
     vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {

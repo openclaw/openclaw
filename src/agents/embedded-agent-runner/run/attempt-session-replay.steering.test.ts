@@ -103,13 +103,24 @@ it("saves the answer to steering that arrives while a compacted turn is resent i
               );
               return resumed.response;
             })
-            .mockImplementation((model) => {
+            .mockImplementation((model, request) => {
               const answer = holdAssistantResponse(() => createAssistant(model, "EDGE-ALIVE-PINE"));
               fixtureOperations.push(
                 Promise.allSettled([
                   followUp
                     .persistApproved()
                     .then(() => {
+                      const lastUser = request.messages.findLast(
+                        (message) => message.role === "user",
+                      );
+                      const shown =
+                        typeof lastUser?.content === "string"
+                          ? lastUser.content
+                          : lastUser?.content.find((part) => part.type === "text")?.text;
+                      expect(shown).toMatch(/^\[.+\] Reply with EDGE-ALIVE-PINE$/u);
+                      expect(context.resolveUserMessageExcerpt?.(shown!)).toBe(
+                        "Reply with EDGE-ALIVE-PINE",
+                      );
                       expect(
                         context.resolveUserMessageExcerpt?.("Reply  with EDGE—ALIVE PINE!"),
                       ).toBe("Reply with EDGE-ALIVE-PINE");

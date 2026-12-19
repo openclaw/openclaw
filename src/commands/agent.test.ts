@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it as baseIt, vi } from "vitest";
 import "./agent-command.test-mocks.js";
 import "./agent-command-attempt.test-mocks.js";
 import { testing as acpManagerTesting } from "../acp/control-plane/manager.js";
+import { readRunExecutionGrant } from "../agents/admitted-run-context.js";
 import { executionIdentity } from "../agents/agent-command-execution-identity.js";
 import { createHostWorkspaceWriteTool } from "../agents/agent-tools.read.js";
 import * as authProfileStoreModule from "../agents/auth-profiles/store-runtime.js";
@@ -1050,9 +1051,10 @@ describe("agentCommand", () => {
     let outsideWriteError: unknown;
     vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (opts) => {
       const codingRoot = opts.cwd ?? opts.workspaceDir;
+      const grant = readRunExecutionGrant(opts);
       const writeTool = createHostWorkspaceWriteTool(codingRoot, {
-        containmentRoot: opts.sessionRoot ?? codingRoot,
-        workspaceOnly: opts.permissionMode !== undefined && opts.permissionMode !== "full",
+        containmentRoot: grant?.sessionRoot ?? codingRoot,
+        workspaceOnly: grant?.permissionMode !== undefined && grant.permissionMode !== "full",
       });
       try {
         await writeTool.execute("outside-write", {

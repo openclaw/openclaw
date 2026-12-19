@@ -69,6 +69,7 @@ function fixture(initialAgentId = "main", mode: "chip" | "roster" = "roster") {
   const capture = vi.fn(() => captured);
   const foreground = { foregroundReady: true };
   const host: Parameters<typeof createSidebarSnapshot>[0] = {
+    hostElement: document.createElement("aside"),
     get sidebarAgentsMode() {
       return sidebarMode;
     },
@@ -408,27 +409,48 @@ describe("sidebar snapshot lifecycle", () => {
     expect(test.capture).toHaveBeenCalledOnce();
   });
 
-  it("hands off the complete roster at idle after the current transcript is ready", async () => {
-    const idle = vi.fn<(callback: IdleRequestCallback) => number>().mockReturnValue(1);
-    vi.stubGlobal("requestIdleCallback", idle);
-    const cancelIdle = vi.fn();
-    vi.stubGlobal("cancelIdleCallback", cancelIdle);
-    const test = await warmFixture();
-    test.foreground.foregroundReady = false;
-    test.publish();
-    void test.settle();
-    test.snapshotOwner.synchronize();
-    expect(test.host.sidebarSnapshot).toEqual(model);
-    expect(idle).not.toHaveBeenCalled();
-    test.foreground.foregroundReady = true;
-    document.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed"));
-    await Promise.resolve();
-    expect(test.host.sidebarSnapshot).toEqual(model);
-    expect(idle).toHaveBeenCalledOnce();
-    idle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
-    expect(test.host.sidebarSnapshot).toBeNull();
-    expect(cancelIdle).toHaveBeenCalledWith(1);
-  });
+  it.each(["pointer", "Enter", " "])(
+    "hands off after idle readiness and the %s activation",
+    async (input) => {
+      const idle = vi.fn<(callback: IdleRequestCallback) => number>().mockReturnValue(1);
+      vi.stubGlobal("requestIdleCallback", idle);
+      const cancelIdle = vi.fn();
+      vi.stubGlobal("cancelIdleCallback", cancelIdle);
+      const test = await warmFixture();
+      test.foreground.foregroundReady = false;
+      test.publish();
+      void test.settle();
+      test.snapshotOwner.synchronize();
+      expect(test.host.sidebarSnapshot).toEqual(model);
+      expect(idle).not.toHaveBeenCalled();
+      test.foreground.foregroundReady = true;
+      document.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed"));
+      await Promise.resolve();
+      expect(test.host.sidebarSnapshot).toEqual(model);
+      expect(idle).toHaveBeenCalledOnce();
+      const button = document.createElement("button");
+      test.host.hostElement.append(button);
+      document.body.append(test.host.hostElement);
+      disposers.push(() => test.host.hostElement.remove());
+      const event = (phase: "down" | "up") =>
+        input === "pointer"
+          ? new PointerEvent(`pointer${phase}`, { bubbles: true, pointerId: 7, isPrimary: true })
+          : new KeyboardEvent(`key${phase}`, { bubbles: true, key: input });
+      button.dispatchEvent(event("down"));
+      idle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
+      expect(test.host.sidebarSnapshot).toEqual(model);
+      button.dispatchEvent(event("up"));
+      await Promise.resolve();
+      test.snapshotOwner.synchronize();
+      const clicked = vi.fn(() => test.host.sidebarSnapshot);
+      button.addEventListener("click", clicked);
+      button.click();
+      expect(clicked).toHaveReturnedWith(model);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(test.host.sidebarSnapshot).toBeNull();
+      expect(cancelIdle).toHaveBeenCalledWith(1);
+    },
+  );
 
   it.each(["incomplete-roster", "transcript", "scope-change"] as const)(
     "retains a stalled %s handoff until readiness or scope retirement",
@@ -443,6 +465,9 @@ describe("sidebar snapshot lifecycle", () => {
       await vi.advanceTimersByTimeAsync(4000);
       expect(test.host.sidebarSnapshot).toEqual(model);
       if (boundary === "scope-change") {
+        test.host.hostElement.dispatchEvent(
+          new PointerEvent("pointerdown", { pointerId: 7, isPrimary: true }),
+        );
         test.publish({ selfUser: { id: "profile-b" } });
       } else {
         void test.settle();

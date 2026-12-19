@@ -17,3 +17,4 @@ spec:
       synthesis:
         voice: pMsXgVXv3BLzUgSXRplE
         speed: 1
+        outputFormat: mp3

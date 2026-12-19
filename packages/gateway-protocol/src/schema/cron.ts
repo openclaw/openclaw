@@ -433,8 +433,26 @@ export const CronJobStateSchema = closedObject({
   runningAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastMeaningfulResult: Type.Optional(AutomationLastMeaningfulResultSchema),
-  scriptOffer: Type.Optional(
-    closedObject({ tokensPerRun: Type.Optional(Type.Integer({ minimum: 1 })) }),
+  review: Type.Optional(
+    closedObject({
+      reviewedAtMs: CronDateTimestampMsSchema,
+      configRevision: Type.String({ minLength: 1 }),
+      offer: Type.Optional(
+        Type.Union([
+          closedObject({
+            kind: Type.Literal("script"),
+            script: Type.String({ minLength: 1 }),
+            reason: Type.String({ minLength: 1 }),
+            tokensPerRun: Type.Optional(Type.Integer({ minimum: 1 })),
+          }),
+          closedObject({
+            kind: Type.Literal("prompt"),
+            message: Type.String({ minLength: 1 }),
+            reason: Type.String({ minLength: 1 }),
+          }),
+        ]),
+      ),
+    }),
   ),
   lastRunStatus: Type.Optional(CronRunStatusSchema),
   lastStatus: Type.Optional(DeprecatedCronRunStatusSchema),
@@ -466,7 +484,7 @@ const CronJobStatePatchSchema = closedObject(
     "scheduleActivatedAtMs",
     "oneShotEnded",
     "lastMeaningfulResult",
-    "scriptOffer",
+    "review",
     "lastDiagnostics",
     "lastDiagnosticSummary",
     "scheduleErrorCount",

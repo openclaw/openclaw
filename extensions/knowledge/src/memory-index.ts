@@ -7,7 +7,8 @@ const MEMORY_INDEX_MAX_CHARS = 4_000;
 const RECENT_DAYS = 14;
 const DAY_MS = 86_400_000;
 const TITLE_MAX = 80;
-const CLAIM_MAX = 110;
+const CLAIM_PREVIEW = 110;
+const CLAIM_TITLE_MAX = 200;
 const HANDLE_MAX = 60;
 const HUB_PAGES = 3;
 const HUB_HEADLINES = 3;
@@ -74,9 +75,9 @@ function pageLine(page: Page): string {
   return `- ${record.type}: ${name}${claims}`;
 }
 
-function claimLine(record: LoadedRecord, indent = ""): string {
+function claimLine(record: LoadedRecord, indent = "", limit = CLAIM_PREVIEW): string {
   const kind = record.metadata.claim_kind ?? "claim";
-  const text = promptLabel(record.title, CLAIM_MAX) ?? `(id ${record.id})`;
+  const text = promptLabel(record.title, limit) ?? `(id ${record.id})`;
   const when = recordOccurrence(record.metadata);
   return `${indent}- ${kind}${when ? " (" + when + ")" : ""}: ${text}`;
 }
@@ -285,28 +286,46 @@ export function buildMemoryIndex(
   const caution = "Take care applying another person's memory to the current user.";
   let spare = maxChars - used - footer.length - caution.length - 2;
   let labeled = false;
-  const lines = out.flatMap((row) => {
+  const lines: string[] = [];
+  const expansions: Array<[number, string]> = [];
+  for (const row of out) {
     if (typeof row === "string") {
-      return [row];
+      lines.push(row);
+      continue;
     }
     const [record, block] = row;
     const group = [record, ...(headlines.get(record.id) ?? [])];
-    return block.split("\n").map((line, i) => {
-      const source = promptLabel(group[i]?.metadata.attribution, HANDLE_MAX);
-      if (!source) {
-        return line;
-      }
-      const prefix = `[Attribution: ${source}] `;
+    for (const [i, line] of block.split("\n").entries()) {
+      const item = group[i];
+      const source = promptLabel(item?.metadata.attribution, HANDLE_MAX);
+      let prefix = source ? `[Attribution: ${source}] ` : "";
       if (prefix.length > spare) {
-        return line;
+        prefix = "";
       }
       spare -= prefix.length;
-      labeled = true;
-      return prefix + line;
-    });
-  });
+      labeled ||= Boolean(prefix);
+      if (item?.kind === "claim" && line.endsWith("…")) {
+        const longer = claimLine(item, i ? "  " : "", CLAIM_TITLE_MAX);
+        if (longer.length > line.length) {
+          expansions.push([lines.length, prefix + longer]);
+        }
+      }
+      lines.push(prefix + line);
+    }
+  }
   if (labeled) {
     lines.push(caution);
+  } else {
+    spare += caution.length + 1;
+  }
+  // Finish short previews only after every selected row and attribution has its space.
+  // A long title must not push a later record or its speaker out of the index.
+  for (const [index, longer] of expansions) {
+    const cost = longer.length - lines[index]!.length;
+    if (cost <= spare) {
+      lines[index] = longer;
+      spare -= cost;
+    }
   }
   return [...lines, footer].join("\n");
 }

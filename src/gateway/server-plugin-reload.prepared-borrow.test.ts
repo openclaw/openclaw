@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { makeModel } from "../agents/embedded-agent-runner/model.test-harness.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resolveOpenClawPluginToolsForOptions } from "../agents/openclaw-plugin-tools.js";
 import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime-generation-scope.js";
 import {
@@ -327,7 +327,7 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
   "borrows unchanged Gateway instances into prepared turns across %s",
   (change) =>
     withOpenClawTestState({ label: "prepared-gateway-borrow" }, async (state) => {
-      const queued = createDeferredCore();
+      const queued = createTestCheckpoint();
       const disposed = createDeferredCore();
       const disposalEvent = `prepared-borrow-disposed:${state.workspaceDir}`;
       const onDisposed = (generation: number) => {
@@ -496,8 +496,7 @@ it.each(["plugins.reload", "auth refresh", "tool handoff"] as const)(
         }
       } else {
         const reload = startReload();
-        await awaitGateBeforeSettlement(
-          queued.promise,
+        await queued.waitBefore(
           reload,
           "Expected plugin replacement to queue behind the admitted turn",
         );

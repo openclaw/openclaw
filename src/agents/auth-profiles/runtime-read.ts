@@ -4,7 +4,10 @@ import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { captureAuthProfileCredentialAuthority } from "../../state/user-model-account-authority.js";
+import {
+  AuthProfileCredentialPublicationPendingError,
+  captureAuthProfileCredentialAuthority,
+} from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import type {
   ExternalCliOverlayOptions,
@@ -647,7 +650,22 @@ export function createAuthProfileStoreRuntimeReader({
     return withPreparedAuthProfileStoreReads(
       agentDir,
       options,
-      (reads) => consume({ read: reads.readFreshStore, assertCurrent: reads.assertCurrent }),
+      (reads) =>
+        consume({
+          read: async () => {
+            for (;;) {
+              try {
+                return await reads.readFreshStore();
+              } catch (error) {
+                if (!(error instanceof AuthProfileCredentialPublicationPendingError)) {
+                  throw error;
+                }
+                await error.waitUntilCurrent();
+              }
+            }
+          },
+          assertCurrent: reads.assertCurrent,
+        }),
       undefined,
       true,
     );

@@ -22,12 +22,17 @@ const mimo25 = { modelId: "mimo-v2.5", profileId: "openclaw/xiaomi-mimo-2-5" };
 const mimo25Pro = { modelId: "mimo-v2.5-pro", profileId: "openclaw/xiaomi-mimo-2-5-pro" };
 const pro = { modelId: "mimo-v2.6-pro", profileId: "openclaw/xiaomi-mimo-2-6-pro" };
 const flash = { modelId: "mimo-v2.6-flash", profileId: "openclaw/xiaomi-mimo-2-6-flash" };
+const ultraSpeed = {
+  modelId: "mimo-v2.6-pro-ultraspeed",
+  profileId: "openclaw/xiaomi-mimo-2-6-pro-ultraspeed",
+};
 const routes = ["xiaomi", "xiaomi-token-plan"].flatMap((provider) => [
   { provider, ...mimo25, sibling: pro },
   { provider, ...mimo25Pro, sibling: mimo25 },
   { provider, ...pro, sibling: flash },
   { provider, ...flash, sibling: pro },
 ]);
+routes.push({ provider: "xiaomi", ...ultraSpeed, sibling: pro });
 
 it.each(routes)("binds $provider/$modelId and inherits base tools", (scenario) => {
   const { provider, modelId, profileId, sibling } = scenario;
@@ -58,7 +63,8 @@ it.each(routes)("binds $provider/$modelId and inherits base tools", (scenario) =
   for (const change of [
     { provider: "mimo" },
     { modelId: "mimo-v2.6-flash-preview" },
-    { modelId: "mimo-v2.6-pro-ultraspeed" },
+    { provider: "xiaomi-token-plan", modelId: ultraSpeed.modelId },
+    { modelId: "MIMO-V2.6-PRO-ULTRASPEED" },
     { modelId: "MIMO-V2.5" },
     { modelId: "MIMO-V2.5-PRO" },
     { modelId: "MIMO-V2.6-PRO" },
@@ -80,6 +86,9 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   const result = await runProviderStaticCatalog({ provider: owner });
   assert(result && "provider" in result);
   const providerConfig = result.provider;
+  if (provider === "xiaomi-token-plan") {
+    expect(providerConfig.models.some((row) => row.id === ultraSpeed.modelId)).toBe(false);
+  }
   const model = expectDefined(
     providerConfig.models.find((entry) => entry.id === modelId),
     modelId,
@@ -89,7 +98,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     api: "openai-completions",
     reasoning: true,
   });
-  if (modelId === mimo25Pro.modelId) {
+  if (modelId === mimo25Pro.modelId || modelId === ultraSpeed.modelId) {
     expect(row.compat ?? {}).not.toHaveProperty("codeMode");
   } else {
     expect(row.compat).toMatchObject({ codeMode: "preferred" });

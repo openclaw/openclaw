@@ -14,8 +14,8 @@ media understanding (Voxtral batch transcription), realtime STT for Voice Call
 | Property         | Value                                       |
 | ---------------- | ------------------------------------------- |
 | Provider id      | `mistral`                                   |
-| Plugin           | `@openclaw/mistral-provider`                |
-| Auth env var     | `MISTRAL_API_KEY`                           |
+| Package          | `@openclaw/mistral-provider`                |
+| Auth env var     | `MISTRAL_API_KEY` (Bearer header)           |
 | Onboarding flag  | `--auth-choice mistral-api-key`             |
 | Direct CLI flag  | `--mistral-api-key <key>`                   |
 | API              | OpenAI-compatible (`openai-completions`)    |
@@ -25,47 +25,12 @@ media understanding (Voxtral batch transcription), realtime STT for Voice Call
 | Voxtral batch    | `voxtral-mini-latest` (audio transcription) |
 | Voxtral realtime | `voxtral-mini-transcribe-realtime-2602`     |
 
-## Getting started
-
-<Steps>
-  <Step title="Install the plugin">
-    ```bash
-    openclaw plugins install @openclaw/mistral-provider
-    ```
-
-    Installation applies to a running Gateway automatically; otherwise it takes effect
-    on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
-
-  </Step>
-  <Step title="Get your API key">
-    Create an API key in the [Mistral Console](https://console.mistral.ai/).
-  </Step>
-  <Step title="Run onboarding">
-    ```bash
-    openclaw onboard --auth-choice mistral-api-key
-    ```
-
-    Or pass the key directly:
-
-    ```bash
-    openclaw onboard --mistral-api-key "$MISTRAL_API_KEY"
-    ```
-
-  </Step>
-  <Step title="Set a default model">
-    ```json5
-    {
-      env: { vars: { MISTRAL_API_KEY: "sk-..." } },
-      agents: { defaults: { model: { primary: "mistral/mistral-large-latest" } } },
-    }
-    ```
-  </Step>
-  <Step title="Verify the model is available">
-    ```bash
-    openclaw models list --provider mistral
-    ```
-  </Step>
-</Steps>
+Mistral uses the OpenAI-compatible chat completions request shape. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
+and config; Mistral-specific values are below. Create an API key in the
+[Mistral Console](https://console.mistral.ai/). Override
+`models.providers.mistral.baseUrl` only when Mistral publishes a regional
+endpoint you need.
 
 ## Built-in LLM catalog
 
@@ -82,6 +47,8 @@ openclaw models list --refresh --provider mistral
 
 | Model ref                      | Input       | Context   | OpenClaw output cap | Notes                                 |
 | ------------------------------ | ----------- | --------- | ------------------- | ------------------------------------- |
+| `mistral/mistral-5-flash`      | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-flash`              |
+| `mistral/mistral-5-nano`       | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-nano`               |
 | `mistral/mistral-large-latest` | text, image | 1,048,576 | 16,384              | Default; Mistral Large 4              |
 | `mistral/mistral-large-4`      | text, image | 1,048,576 | 16,384              | Mistral Large 4                       |
 | `mistral/mistral-large-4-0`    | text, image | 1,048,576 | 16,384              | Mistral Large 4.0                     |
@@ -124,7 +91,7 @@ openclaw infer model run --local \
 Mistral schedules both Voxtral defaults below for retirement on April 30, 2027.
 See the [Voxtral 3 migration guide](https://docs.mistral.ai/studio/audio/migrate-from-voxtral-2) for changes to realtime sessions.
 
-Use Voxtral for batch audio transcription through the media understanding pipeline:
+Use Voxtral for batch audio transcription through the [media understanding](/nodes/media-understanding) pipeline:
 
 ```json5
 {
@@ -142,6 +109,21 @@ Use Voxtral for batch audio transcription through the media understanding pipeli
 <Tip>
 The media transcription path uses `/v1/audio/transcriptions`. The default audio model for Mistral is `voxtral-mini-latest`.
 </Tip>
+
+## Control UI dictation
+
+To use Voxtral Realtime 3 for live text in the composer, configure a Mistral API key
+through a saved auth profile or `MISTRAL_API_KEY`, then set:
+
+```json5
+{
+  talk: { transcription: { provider: "mistral" } },
+  agents: { defaults: { voiceModel: "mistral/voxtral-mini-transcribe-realtime-3-0" } },
+}
+```
+
+Without a model preference or override, Mistral streaming still uses
+`voxtral-mini-transcribe-realtime-2602`. Dictation does not require Voice Call.
 
 ## Voice Call streaming STT
 
@@ -190,6 +172,10 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
 
 <AccordionGroup>
   <Accordion title="Adjustable reasoning">
+    Mistral 5 Flash and Nano always reason. Choose **low**, **high** (default), or
+    **max**. OpenClaw omits `temperature` because Mistral controls it through
+    `reasoning_effort`, including for automatic session titles.
+
     [Mistral Large 4](https://docs.mistral.ai/inference/conversations/reasoning#mistral-large-4-reasoning-effort)
     always reasons. Choose **low**, **medium**, or **high** (default). OpenClaw sends
     the selected value as `reasoning_effort`. Use **low** to minimize reasoning;
@@ -200,8 +186,6 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
 
     For DeepSeek V4.1 Flash 1017, choose **off**, **low**, **high** (OpenClaw default),
     **xhigh**, or **max**. OpenClaw sends `none` for **off**.
-
-    Update the Mistral plugin to use the new controls. A catalog refresh alone is not enough.
 
     Mistral Small 4 and Medium 3.5 default to **off**. For these models, OpenClaw
     sends `none` for **off** or **minimal** and `high` for all other thinking levels.
@@ -262,22 +246,4 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
 
   </Accordion>
 
-  <Accordion title="Auth and base URL">
-    - Mistral auth uses `MISTRAL_API_KEY` (Bearer header).
-    - Provider base URL defaults to `https://api.mistral.ai/v1` and accepts the standard OpenAI-compatible chat-completions request shape.
-    - Onboarding default model is `mistral/mistral-large-latest`.
-    - Override the base URL under `models.providers.mistral.baseUrl` only when Mistral explicitly publishes a regional endpoint you need.
-
-  </Accordion>
 </AccordionGroup>
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="Model selection" href="/concepts/model-providers" icon="layers">
-    Choosing providers, model refs, and failover behavior.
-  </Card>
-  <Card title="Media understanding" href="/nodes/media-understanding" icon="microphone">
-    Audio transcription setup and provider selection.
-  </Card>
-</CardGroup>
