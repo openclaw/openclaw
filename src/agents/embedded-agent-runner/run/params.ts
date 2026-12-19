@@ -87,6 +87,7 @@ export type RunEmbeddedAgentParams = Pick<
   currentMessagingTarget?: string;
   hasRepliedRef?: { value: boolean };
   disableMessageTool?: boolean;
+  progressCardVisibleInChat?: boolean;
   swarmCollector?: boolean;
   swarmOutputSchema?: Record<string, unknown>;
   codeModeOverride?: boolean | "auto";
@@ -200,6 +201,7 @@ export type EmbeddedForegroundPromptContext = Pick<
   | "chatId"
   | "currentMessagingTarget"
   | "disableMessageTool"
+  | "progressCardVisibleInChat"
   | "conversationRecall"
   | "toolOverrides"
   | "permissionMode"

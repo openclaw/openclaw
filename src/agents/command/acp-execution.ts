@@ -193,6 +193,7 @@ export async function runAcpAgentCommand(params: {
       workspaceDir: params.workspaceDir,
       toolsAllow: params.opts.toolsAllow,
       inputProvenance: params.opts.inputProvenance,
+      userTurnTranscriptRecorder: params.opts.userTurnTranscriptRecorder,
       spawnedBy: params.opts.spawnedBy ?? undefined,
       requester: {
         channel: runContext?.messageChannel ?? params.opts.messageChannel,

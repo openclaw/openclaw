@@ -460,6 +460,30 @@ export function getChatSessionProjection(
   return scopedProjection;
 }
 
+export function advanceProjectedInputLeaf(
+  owner: ChatSessionProjectionOwner,
+  entryId: string,
+): boolean {
+  const current = chatSessionProjections.get(owner);
+  const projection = current?.projection;
+  const input = projection?.entries.at(-1);
+  if (
+    !current ||
+    !projection ||
+    input?.pending ||
+    input?.identity?.id !== entryId ||
+    input.message !== owner.chatMessages.at(-1)
+  ) {
+    return false;
+  }
+  current.projection = {
+    ...projection,
+    scope: { ...projection.scope, activeLeafEntryId: entryId },
+  };
+  owner.chatDisplayedLeafEntryId = entryId;
+  return true;
+}
+
 export function getChatRunProjection(owner: object, runId: string) {
   return chatSessionProjections.get(owner)?.projection?.runs[runId];
 }
