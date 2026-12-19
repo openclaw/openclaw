@@ -430,7 +430,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   sidebarSessionHref(session: SidebarRecentSession): string {
     return sessionNavigationTarget({
       face: resolveSessionPreferredFace(session),
-      sessionKey: session.key,
+      sessionKey: session.backgroundChatKey ?? session.key,
       fallbackAgentId: this.sessionNavigationAgentId(session),
       basePath: this.context.basePath,
       row: session,
@@ -540,7 +540,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
     handleSidebarSessionRowClick(event, session, this.sessionSelection, (key) =>
-      this.selectSession(key, undefined, session),
+      this.selectSession(session.backgroundChatKey ?? key, undefined, session),
     );
   }
 

@@ -139,6 +139,7 @@ export type SidebarRecentSession = Readonly<{
   visuallyActive: boolean;
   hasActiveRun: boolean;
   backgroundTaskCount?: number;
+  backgroundChatKey?: string;
   backgroundProcessCount?: number;
   yieldWaitReasons?: GatewaySessionRow["yieldWaitReasons"];
   subagentRunState?: GatewaySessionRow["subagentRunState"];

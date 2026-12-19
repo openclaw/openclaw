@@ -137,7 +137,7 @@ async function update(sidebar: Sidebar, change: (() => void) | Partial<Sidebar>)
 }
 
 it("keeps both background moves and the first request’s approval on one sidebar row", async () => {
-  const original = session("south");
+  const original = session("south", { backgroundChatKey: key("chat") });
   const moved = (name: string, from: GatewaySessionRow) =>
     session(name, {
       parentSessionKey: from.key,
@@ -168,6 +168,9 @@ it("keeps both background moves and the first request’s approval on one sideba
   expect(row(current.key)).not.toBeNull();
   expect(row(original.key)).toBeNull();
   expect(row(second.key)).toBeNull();
+  await update(sidebar, { sidebarEntries: [`session:${original.key}`] });
+  expect(row(original.key)).not.toBeNull();
+  expect(row(current.key)).toBeNull();
 });
 
 it("does not prepare unreachable worker keys for single-agent root promotion", async () => {
