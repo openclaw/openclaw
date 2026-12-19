@@ -266,34 +266,44 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "isolates installed copies with failed copy first: %s",
-  async (failedFirst) => {
+it.each([
+  { relative: false, failedFirst: true },
+  { relative: false, failedFirst: false },
+  { relative: true, failedFirst: true },
+])(
+  "isolates copies with relative=$relative and failedFirst=$failedFirst",
+  async ({ relative, failedFirst }) => {
     const root = tempDirs.make("vitest-copies-", import.meta.dirname);
+    const modulePath = relative ? "adapter.mjs" : "node_modules/example-dep/index.mjs";
     async function install(copy: string): Promise<{
       register: () => void;
       clear: () => void;
       load: () => Promise<{ default: string }>;
     }> {
       const dir = path.join(root, copy);
-      const dep = path.join(dir, "node_modules", "example-dep");
+      const file = path.join(dir, modulePath);
+      const dep = path.dirname(file);
       fs.mkdirSync(dep, { recursive: true });
-      fs.writeFileSync(path.join(dep, "package.json"), '{"exports":"./index.mjs"}');
-      fs.writeFileSync(path.join(dep, "index.mjs"), `export default ${JSON.stringify(copy)};`);
+      if (!relative) {
+        fs.writeFileSync(path.join(dep, "package.json"), '{"exports":"./index.mjs"}');
+      }
+      if (!relative || copy !== "first") {
+        fs.writeFileSync(file, `export default ${JSON.stringify(copy)};`);
+      }
       const helper = path.join(dir, "helper.ts");
       fs.writeFileSync(
         helper,
         `import { vi } from "vitest";
-       const id = "example-dep";
+       const id = ${JSON.stringify(relative ? "./adapter.mjs" : "example-dep")};
        export const register = () => { vi.doMock(id); };
        export const clear = () => { vi.doUnmock(id); };
-       export const load = () => import(id);`,
+       export const load = async () => ${relative ? "await vi.importMock(id)" : "import(id)"};`,
       );
       return import(helper);
     }
     const first = await install("first");
     const second = await install("second");
-    const loadFirst = () => import(path.join(root, "first/node_modules/example-dep/index.mjs"));
+    const loadFirst = () => import(path.join(root, "first", modulePath));
     const failure = new Error("first copy registration failed");
     using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
     resolver.mockRejectedValueOnce(failure);
@@ -313,6 +323,9 @@ it.each([true, false])(
       await expect.soft(__vitest_mocker__.resolveMocks()).rejects.toBe(failure);
       await expect.soft(loadFirst()).rejects.toThrow(failure.message);
     } finally {
+      if (relative) {
+        fs.writeFileSync(path.join(root, "first", modulePath), 'export default "first";');
+      }
       first.clear();
       await __vitest_mocker__.resolveMocks();
     }
