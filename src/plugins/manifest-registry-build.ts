@@ -399,6 +399,7 @@ export function buildPluginManifestRegistry(
           schemaCacheKey,
           configSchema,
           trust: resolvePluginTrust({
+            manifestId: isManifestlessConfiguredFile ? undefined : manifest.id,
             registryPath,
             candidate,
             env,
