@@ -5,6 +5,7 @@ import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNullableRecord,
   normalizeOptionalString,
+  readNonEmptyStringPreservingWhitespace,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
@@ -62,7 +63,7 @@ async function assertCanReplaceExistingSourcePage(params: {
     const parsed = parseWikiMarkdown(params.existing);
     if (parsed.hasFrontmatter) {
       existingSourceType = normalizeOptionalString(parsed.frontmatter.sourceType);
-      existingSourcePath = normalizeOptionalString(parsed.frontmatter.sourcePath);
+      existingSourcePath = readNonEmptyStringPreservingWhitespace(parsed.frontmatter.sourcePath);
     }
   } catch {
     // Malformed frontmatter cannot prove ownership of the target source page.

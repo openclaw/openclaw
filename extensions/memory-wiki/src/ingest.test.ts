@@ -180,4 +180,47 @@ describe("ingestMemoryWikiSource", () => {
       expect(await read("sources/manual.md")).toBe(content);
     },
   );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves significant whitespace in sourcePath for same-file refresh and collision checks",
+    async () => {
+      const rootDir = await createTempDir("memory-wiki-ingest-ws-");
+      const trailingSpaceFile = path.join(rootDir, "notes.md ");
+      const trimmedFile = path.join(rootDir, "notes.md");
+      await fs.writeFile(trailingSpaceFile, "trailing space v1\n", "utf8");
+      await fs.writeFile(trimmedFile, "trimmed filename body\n", "utf8");
+      const { config, read } = await createVault({ rootDir: path.join(rootDir, "vault") });
+
+      expect(
+        await ingestMemoryWikiSource({
+          config,
+          inputPath: trailingSpaceFile,
+          title: "Notes",
+          nowMs: Date.UTC(2026, 3, 5, 12),
+        }),
+      ).toMatchObject({ pagePath: "sources/notes.md", created: true });
+
+      await fs.writeFile(trailingSpaceFile, "trailing space v2\n", "utf8");
+      expect(
+        await ingestMemoryWikiSource({
+          config,
+          inputPath: trailingSpaceFile,
+          title: "Notes",
+          nowMs: Date.UTC(2026, 3, 5, 13),
+        }),
+      ).toMatchObject({ pagePath: "sources/notes.md", created: false });
+      const refreshedPage = await read("sources/notes.md");
+      expect(refreshedPage).toContain("trailing space v2");
+
+      await expect(
+        ingestMemoryWikiSource({
+          config,
+          inputPath: trimmedFile,
+          title: "Notes",
+          nowMs: Date.UTC(2026, 3, 5, 14),
+        }),
+      ).rejects.toThrow(/Refusing to overwrite existing wiki page sources\/notes\.md.*--title/);
+      expect(await read("sources/notes.md")).toBe(refreshedPage);
+    },
+  );
 });
