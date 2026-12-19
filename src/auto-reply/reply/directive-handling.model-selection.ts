@@ -8,6 +8,7 @@ import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
+import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import {
   createModelVisibilityPolicy,
@@ -36,6 +37,25 @@ function validateOperatorSelection(
   } catch (error) {
     return formatErrorMessage(error);
   }
+}
+
+function isAuthProfileProviderCompatible(params: {
+  cfg: OpenClawConfig;
+  selection: Pick<ModelDirectiveSelection, "provider" | "model">;
+  profileProvider: string;
+}): boolean {
+  const authConfig = resolveModelProviderAuthConfig({
+    config: params.cfg,
+    provider: params.selection.provider,
+    modelId: params.selection.model,
+  });
+  return (
+    resolveProviderIdForAuth(params.selection.provider, { config: authConfig }) ===
+    resolveProviderIdForAuth(params.profileProvider, {
+      config: authConfig,
+      storedCredential: true,
+    })
+  );
 }
 
 async function resolveStoredNumericProfileModelDirective(
@@ -153,14 +173,13 @@ export async function resolveModelSelectionFromDirective(params: {
     ? resolveSelection(storedNumericProfile.modelRaw)
     : null;
   const useStoredNumericProfile =
-    Boolean(storedNumericProfileSelection?.selection) &&
-    resolveProviderIdForAuth(storedNumericProfileSelection?.selection?.provider ?? "", {
-      config: params.cfg,
-    }) ===
-      resolveProviderIdForAuth(storedNumericProfile?.profileProvider ?? "", {
-        config: params.cfg,
-        storedCredential: true,
-      });
+    storedNumericProfileSelection?.selection &&
+    storedNumericProfile &&
+    isAuthProfileProviderCompatible({
+      cfg: params.cfg,
+      selection: storedNumericProfileSelection.selection,
+      profileProvider: storedNumericProfile.profileProvider,
+    });
   if (/^[0-9]+$/.test(raw)) {
     return {
       errorText: [
@@ -172,10 +191,7 @@ export async function resolveModelSelectionFromDirective(params: {
     };
   }
 
-  const resolved =
-    useStoredNumericProfile && storedNumericProfileSelection
-      ? storedNumericProfileSelection
-      : resolveSelection(raw);
+  const resolved = useStoredNumericProfile ? storedNumericProfileSelection : resolveSelection(raw);
   if (resolved.error) {
     return { errorText: resolved.error };
   }
@@ -191,7 +207,7 @@ export async function resolveModelSelectionFromDirective(params: {
   let validateAuthProfileSelection: (() => string | undefined) | undefined;
   const rawProfile =
     params.directives.rawModelProfile ??
-    (useStoredNumericProfile ? storedNumericProfile?.profileId : undefined);
+    (useStoredNumericProfile ? storedNumericProfile.profileId : undefined);
   if (modelSelection && rawProfile) {
     const provider = modelSelection.provider;
     const agentDir = params.agentDir;
@@ -228,7 +244,13 @@ export async function resolveModelSelectionFromDirective(params: {
         }
         profileProvider = profile.provider;
       }
-      if (profileProvider !== provider) {
+      if (
+        !isAuthProfileProviderCompatible({
+          cfg: params.cfg,
+          selection: modelSelection,
+          profileProvider,
+        })
+      ) {
         return {
           errorText: `Auth profile "${profileId}" is for ${profileProvider}, not ${provider}.`,
         };
