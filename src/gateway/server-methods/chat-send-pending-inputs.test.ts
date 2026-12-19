@@ -166,9 +166,12 @@ describe("ordinary chat input admission", () => {
           reader,
         ),
       );
+      if (!Array.isArray(history.messages)) {
+        throw new Error("Expected history messages.");
+      }
       expectSelection(
         history.messages.find(
-          (message) =>
+          (message: unknown) =>
             isRecord(message) && message.idempotencyKey === `${fixture.params.idempotencyKey}:user`,
         ),
       );

@@ -36,11 +36,8 @@ const Lessons = Type.Object(
           kind: Type.Optional(RememberItem.properties.kind),
           text: Type.String({ minLength: 1, maxLength: 450 }),
           excerpt: Type.String({ minLength: 1, maxLength: REMEMBER_EXCERPT_MAX_BYTES }),
-          sourceRelativeDates: {
-            ...MemoryImportLearningSchema.properties.items.items.properties.sourceRelativeDates,
-            description:
-              "Quote the event and exact relative expression; resolve against referenceDate.",
-          },
+          sourceRelativeDates:
+            MemoryImportLearningSchema.properties.items.items.properties.sourceRelativeDates,
         },
         { additionalProperties: false },
       ),

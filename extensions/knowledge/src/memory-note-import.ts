@@ -352,10 +352,10 @@ export async function* memoryNoteSources(
           }
           dates.coverage = {
             ...dates.coverage,
-            inFlight: undefined,
             offset: flight.end,
             prefixHash: flight.prefixHash,
           };
+          delete dates.coverage.inFlight;
           await write();
         };
         await call(settle);

@@ -756,7 +756,7 @@ fi
       return {
         path: file.path,
         sha256: sum?.split(/\s+/, 1)[0],
-        prefixHash,
+        ...(prefixHash && { prefixHash }),
         page: decodeImportPage(
           Buffer.from(encoded.join(""), "base64"),
           page.offset,
@@ -769,7 +769,7 @@ fi
     return {
       path: file.path,
       sha256: sum?.split(/\s+/, 1)[0],
-      prefixHash,
+      ...(prefixHash && { prefixHash }),
       ...(offset && { offset: Number(offset) }),
       ...(excerpt !== undefined && { supported: supported.map(Number) }),
     };

@@ -535,7 +535,9 @@ describe("runAgentHarnessAttempt", () => {
       const manager = SessionManager.inMemory();
       const result = await runAgentHarnessAttempt({
         ...createAttemptParams(),
+        sessionKey: "agent:main:memory-import",
         sessionManager: manager,
+        toolExecutionAllow: Object.freeze(["knowledge_memory_import_progress"]),
         toolBindings: {
           knowledge_scribe: {
             kind: "memory",

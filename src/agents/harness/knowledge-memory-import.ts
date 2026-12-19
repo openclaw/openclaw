@@ -10,6 +10,7 @@ import type { EmbeddedRunAttemptResult } from "../embedded-agent-runner/run/type
 import { isAutomaticMemoryImport } from "../knowledge-scribe-scope.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { runBeforeAgentRunGate } from "./before-agent-run.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./hook-helpers.js";
 import type { AgentHarnessAttemptParamsV3 } from "./types.js";
@@ -84,12 +85,13 @@ export async function runHarnessAutomaticMemoryImport(
   if (block) {
     throw new Error(block.message);
   }
+  const executionAllow = params.toolExecutionAllow;
+  const executionTools = executionAllow
+    ? tools.filter((tool) => isToolExecutionAllowed(executionAllow, tool.name))
+    : tools;
   const text = await runAutomaticMemoryImport({
     selection: params.toolBindings?.knowledge_scribe,
-    tools: applyEmbeddedAttemptToolsAllow(
-      applyEmbeddedAttemptToolsAllow(tools, params.toolExecutionAllow),
-      prompt.toolsAllow,
-    ),
+    tools: applyEmbeddedAttemptToolsAllow(executionTools, prompt.toolsAllow),
     signal: params.abortSignal,
     assertCurrent: host.assertActive,
   });

@@ -228,7 +228,7 @@ it("lets a bound history callback validate and outlive the read budget, then can
             ).toBe(true);
           }
         }),
-      ).rejects.toThrow("The selected transcript changed");
+      ).rejects.toThrow("The selected history source changed");
     } finally {
       controller.abort();
       release.resolve();

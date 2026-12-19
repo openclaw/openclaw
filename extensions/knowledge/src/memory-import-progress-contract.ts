@@ -43,7 +43,7 @@ export const MemoryImportLearningSchema = Type.Object(
               {
                 additionalProperties: false,
                 description:
-                  "Quote the event and exact relative expression; resolve against the filename date.",
+                  "Quote the event and exact relative expression; resolve against the source reference date.",
               },
             ),
           ),

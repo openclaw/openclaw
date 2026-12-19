@@ -500,30 +500,9 @@ contracts, not third-party typed SDK entrypoints.
 
 ### Selected history reader
 
-The bundled `memory-host-search` facade provides `openMemoryHistoryReader` for
-application-owned learning from a selected Memory Core transcript. Pass the
-current config, admitted agent and the existing
-`MemoryCallerContext` copied from trusted host context, never model input.
-The facade binds that caller for its lifetime, including abort, access loss,
-host-minted audience, sandbox and conversation-recall restrictions. It does not
-grant access to another agent or a Knowledge destination.
-
-The reader lists only configured, visible sources and opens a canonical source path.
-Disabled history selection returns an empty list. Each opened source exposes its
-real reference/revision and streamed rendered
-pages with source lines, message timestamps and origin provenance. Return `false`
-to stop receiving pages; the reader still finishes source verification before
-returning. The requesting conversation is excluded. Selection,
-Forget and visibility remain enforced by Memory Core. The completed read also applies
-Memory Core’s rendered-source eligibility check; excluded sources must not be
-passed for learning. Missing live-session metadata does not disqualify an archive.
-Retained readers reject
-expired authority, removed selection or changed source revisions. Consumers
-must preserve role/provenance when splitting a rendered line and settle their
-own publication receipts before advancing a learning checkpoint.
-
-Pass the current operation's cancellation signal in `MemoryCallerContext.signal`.
-It cancels pending reads and callback waits. With that signal, application-owned
-callbacks may await model work and publication without consuming the transcript
-worker's read budget. Callbacks must pass the same signal to their own work and
-settle any accepted effects through their existing owners.
+Use `openMemoryHistoryReader({ cfg, agentId, context })` from bundled
+`memory-host-search` with trusted `MemoryCallerContext` and its cancellation signal.
+It streams configured, visible, non-forgotten history with revisions, timestamps,
+and provenance, excluding the current conversation. Preserve attribution and require
+complete, eligible reads and settled publications before checkpointing. Signaled
+callbacks can await extraction. Cancellation, access loss, and source changes stop reading.

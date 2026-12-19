@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { memoryFixture, useTestTempDirs } from "../extensions/knowledge/test-api.js";
 import { resolveSessionTranscriptsDirForAgent } from "../src/config/sessions/paths.js";
@@ -104,9 +105,10 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       },
     });
     let calls = 0;
+    const interrupted = new Error("interrupted extraction");
     const complete = f.complete.mockImplementation(async (input) => {
       if (++calls === 3) {
-        throw new Error("interrupted extraction");
+        throw interrupted;
       }
       const inputText: Prompt = JSON.parse(input.messages[0]!.content);
       expect(Object.keys(inputText).toSorted()).toEqual(
@@ -146,7 +148,14 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     );
     const run = () => f.service.memory_import_progress({ operation: "import" }, f.tool);
     try {
-      await expect(run()).rejects.toThrow("interrupted extraction");
+      try {
+        await run();
+        expect.unreachable("Expected extraction interruption.");
+      } catch (error) {
+        if (error !== interrupted) {
+          throw error;
+        }
+      }
       expect(complete).toHaveBeenCalledTimes(3);
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(6);
       await live.stop();
@@ -385,7 +394,9 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
         { query: "Knowledge scribe checkpoint · Learn from conversations" },
         f.tool,
       );
-      return found.outcome === "found" ? f.current(found.hits[0].record.id) : undefined;
+      return found.outcome === "found"
+        ? f.current(expectDefined(found.hits[0], "conversation checkpoint").record.id)
+        : undefined;
     },
     async stop() {
       for (const service of f.services) {
@@ -542,7 +553,7 @@ it("imports a canonical multi-source corpus from one inventory without growing a
         },
       ]);
       const config: MemoryHistoryOpenParams["cfg"] = {
-        ...f.api.runtime.config.current(),
+        ...f.api.runtime.config.current({ clone: true }),
         memory: { search: { sources: ["memory"] } },
       };
       f.api.runtime.config.current = () => config;
@@ -634,7 +645,7 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
       });
       expect(f.complete).toHaveBeenCalledTimes(1);
       expect((await f.claims()).total).toBe(1);
-      expect((await f.checkpoint()).body).toBe("");
+      expect(expectDefined(await f.checkpoint(), "conversation checkpoint").body).toBe("");
     } finally {
       await f.stop();
     }
