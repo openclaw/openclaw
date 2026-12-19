@@ -138,7 +138,9 @@ describe.each(["none", "analyzed", "team"] as const)("%s statistics", (state) =>
         .all()
         .map((row) => String(row.detail));
       expect(plan).toContainEqual(
-        expect.stringMatching(/^SEARCH transcript_event_identities .*\(session_id=\? AND seq=\?\)/u),
+        expect.stringMatching(
+          /^SEARCH transcript_event_identities .*\(session_id=\? AND seq=\?\)/u,
+        ),
       );
 
       const probes: string[] = [];
