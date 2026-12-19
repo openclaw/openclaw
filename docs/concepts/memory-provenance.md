@@ -204,11 +204,15 @@ preview.
 
 ## Upgrading from memory quarantine
 
-Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context, and
-daily memory files out of dreaming promotion, after an agent wrote them in a
-turn that read network content. That quarantine is gone: eligible root memory
-files return to session bootstrap with no action needed. Daily notes and
-session-memory hook captures are eligible for ordinary recall.
+A write after an agent read network content could quarantine a memory file.
+Check your version before deciding how to restore it.
+
+On [`2026.12.15`](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/memory-provenance.md#freeform-edits-and-quarantine) and [`2026.12.18-beta.1`](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/concepts/memory-provenance.md#freeform-edits-and-quarantine), a quarantined root `MEMORY.md` or `USER.md` stays out of automatic context until its contents change. Review the file and save an edit in the Control UI or an editor. Saving identical content does not restore it. This recovery applies to root files only. Editing a quarantined daily note does not return it to Dreaming promotion.
+
+On [`2026.11.33`](https://github.com/openclaw/openclaw/blob/v2026.11.33/docs/concepts/memory-provenance.md#freeform-edits-and-quarantine), follow that release's guidance to identify excluded files.
+
+On `main`, eligible root memory files return to session bootstrap without an edit.
+Daily notes and session-memory hook captures are eligible for ordinary recall.
 `openclaw doctor` explains the change when it finds retained
 quarantine records. The old records stay in the database and remain available
 as historical write evidence for `memory forget`.
