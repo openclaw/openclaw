@@ -5,6 +5,10 @@ import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-th
 import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import { resolveProviderModelProfilePolicy } from "../../src/plugins/provider-model-profiles.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const provider = "amazon-bedrock";
@@ -15,12 +19,7 @@ const profileId = "openclaw/amazon-bedrock-ergo";
 const identity = { provider, modelId, wireModelId: modelId };
 const route = { ...identity, runtime: "openclaw" };
 const medium = { requestedLevel: "medium", level: "medium", supported: true };
-const high = {
-  requestedLevel: "high",
-  level: "high",
-  supported: true,
-  requestedProfileDefault: true,
-};
+const high = expectedProfileThinking("high", "high", true);
 
 async function loadBedrock() {
   const cold = prepareCandidateModelProfile({
@@ -87,21 +86,15 @@ it("attributes the same medium to cold and registered Ergo routes", () => {
   const carried = { ...query, preparedModelProfile: alternate };
   expect(resolveThinkingSelection(carried)).toStrictEqual(high);
   const cfg = { agents: { defaults: { thinkingDefault: "max" } } } as const;
-  expect(resolveThinkingSelection({ ...carried, cfg })).toStrictEqual({
-    requestedLevel: "max",
-    level: "max",
-    supported: true,
-  });
-  expect(resolveThinkingSelection({ ...carried, cfg, level: "low" })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
-  expect(resolveThinkingSelection({ ...carried, level: "off" })).toStrictEqual({
-    requestedLevel: "off",
-    level: "low",
-    supported: false,
-  });
+  expect(resolveThinkingSelection({ ...carried, cfg })).toStrictEqual(
+    expectedThinking("max", "max", true),
+  );
+  expect(resolveThinkingSelection({ ...carried, cfg, level: "low" })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
+  expect(resolveThinkingSelection({ ...carried, level: "off" })).toStrictEqual(
+    expectedThinking("off", "low", false),
+  );
 });
 
 it("keeps unprepared admission on constrained or stale routes", () => {
@@ -122,11 +115,9 @@ it("keeps unprepared admission on constrained or stale routes", () => {
     ).toStrictEqual(medium);
   }
   const catalog = [{ ...model, thinkingLevelMap: { medium: null } }];
-  expect(resolveThinkingSelection({ ...query, catalog })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(resolveThinkingSelection({ ...query, catalog })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
 });
 
 it("waits for reasoning support before promoting an opaque backing's effort at startup", () => {

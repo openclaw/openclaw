@@ -5,6 +5,10 @@ import { createAiTransportHost, getAiTransportHost, runWithAiTransportHost } fro
 import { streamSimpleOpenAICompletions } from "@openclaw/ai/internal/openai";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../../../test/helpers/expected-thinking-selection.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveSupportedThinkingLevel } from "../../auto-reply/thinking.js";
 import {
@@ -123,19 +127,13 @@ it.each(requiredProfiles)(
     const params = { ...selection, cfg: {} };
     const preparedModelProfile = prepareCandidateModelProfile({ ...route, runtime: "openclaw" });
     expect(preparedModelProfile.modelProfile.resolved.profileId).toBe(profileId);
-    expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile })).toEqual({
-      requestedLevel: level,
-      level,
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile })).toEqual(
+      expectedProfileThinking(level, level, true),
+    );
     const changed = prepareThinkingProfileFixture({ ...route, level: alternative });
-    expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile: changed })).toEqual({
-      requestedLevel: alternative,
-      level,
-      supported: false,
-      requestedProfileDefault: true,
-    });
+    expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile: changed })).toEqual(
+      expectedProfileThinking(alternative, level, false),
+    );
     const sibling = modelId.endsWith("-highspeed")
       ? modelId.slice(0, -"-highspeed".length)
       : modelId === "kimi-k3"
@@ -143,11 +141,9 @@ it.each(requiredProfiles)(
         : `${modelId}-highspeed`;
     for (const stale of [{ wireModelId: sibling }, { catalogCanonicalModelId: sibling }]) {
       const previous = prepareThinkingProfileFixture({ ...route, ...stale, level: alternative });
-      expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile: previous })).toEqual({
-        requestedLevel: level,
-        level,
-        supported: true,
-      });
+      expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile: previous })).toEqual(
+        expectedThinking(level, level, true),
+      );
     }
     const [row] = buildThinkingCatalog(params);
     expect(row?.compat?.defaultThinkingLevel).toBe(level);
@@ -327,12 +323,9 @@ it.each(["moonshotai", "moonshot-ai"])(
       ...canonical,
       runtime: "openclaw",
     });
-    expect(resolveThinkingSelectionCore({ ...selection, cfg: {}, preparedModelProfile })).toEqual({
-      requestedLevel: "max",
-      level: "max",
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(resolveThinkingSelectionCore({ ...selection, cfg: {}, preparedModelProfile })).toEqual(
+      expectedProfileThinking("max", "max", true),
+    );
     expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
   },
 );
@@ -361,11 +354,9 @@ it.each(k3Profiles)("forces $modelId max on the wire even if excluded", async ({
   };
   const implicit = resolveThinkingSelectionCore(prepared);
   expect(implicit).toStrictEqual(fallback);
-  expect(resolveThinkingSelectionCore({ ...prepared, level: "max" })).toStrictEqual({
-    requestedLevel: "max",
-    level: "off",
-    supported: false,
-  });
+  expect(resolveThinkingSelectionCore({ ...prepared, level: "max" })).toStrictEqual(
+    expectedThinking("max", "off", false),
+  );
 
   const wire = makeProviderModelFixture<"openai-completions">({
     id: row.id,
@@ -435,11 +426,9 @@ it.each([undefined, "off", "high", "max"] as const)(
       ...(level === undefined ? { requestedProfileDefault: true } : {}),
     });
     if (level !== undefined) {
-      expect(resolveThinkingSelectionCore({ ...params, level })).toStrictEqual({
-        requestedLevel: level,
-        level: "max",
-        supported: level === "max",
-      });
+      expect(resolveThinkingSelectionCore({ ...params, level })).toStrictEqual(
+        expectedThinking(level, "max", level === "max"),
+      );
     }
   },
 );
