@@ -21,7 +21,10 @@ it.each(["auto", "off"])(
     using staged = vi
       .spyOn(fs, "writeFile")
       .mockImplementationOnce(async (target, data, options) => {
-        expect(path.basename(String(target))).toMatch(/^\.openclaw-media-output-/u);
+        if (typeof target !== "string") {
+          throw new Error("Expected a string staging path");
+        }
+        expect(path.basename(target)).toMatch(/^\.openclaw-media-output-/u);
         await write(target, data, options);
         await write(filePath, "competing video", { flag: "wx" });
       });
