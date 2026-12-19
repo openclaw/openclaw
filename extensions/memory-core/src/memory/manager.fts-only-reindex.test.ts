@@ -143,15 +143,25 @@ describe("memory manager FTS-only reindex", () => {
   async function createManager(
     params: {
       provider?: string;
+      fallback?: string;
       purpose?: "status" | "cli";
       vectorEnabled?: boolean;
       rememberAcrossConversations?: boolean;
+      sources?: Array<"memory" | "sessions">;
+      ftsTokenizer?: "unicode61" | "trigram" | "porter";
     } = {},
   ): Promise<MemoryIndexManager> {
     const store =
-      params.vectorEnabled === undefined
+      params.vectorEnabled === undefined && params.ftsTokenizer === undefined
         ? undefined
-        : { vector: { enabled: params.vectorEnabled } };
+        : {
+            ...(params.vectorEnabled === undefined
+              ? {}
+              : { vector: { enabled: params.vectorEnabled } }),
+            ...(params.ftsTokenizer === undefined
+              ? {}
+              : { fts: { tokenizer: params.ftsTokenizer } }),
+          };
     const cfg = {
       plugins: { enabled: false },
       memory: {
@@ -159,6 +169,8 @@ describe("memory manager FTS-only reindex", () => {
 
         search: {
           provider: params.provider,
+          ...(params.fallback ? { fallback: params.fallback } : {}),
+          ...(params.sources ? { sources: params.sources } : {}),
           rememberAcrossConversations: params.rememberAcrossConversations,
           model: "",
           store,
@@ -721,6 +733,182 @@ describe("memory manager FTS-only reindex", () => {
     ).toEqual({ value: "1" });
     expect(db.prepare("SELECT COUNT(*) AS count FROM memory_index_chunks_vec").get()).toEqual({
       count: 2,
+    });
+  });
+
+  it.each([undefined, "auto", "local"] as const)(
+    "preserves compatible keyword-only recall and incremental watch sync across restarts (provider: %j)",
+    async (provider) => {
+      providerAvailable = true;
+      providerEmbeddingError = providerQueryError = quotaError();
+      const initial = await createManager({ provider });
+      await expect(initial.search("Alpha topic")).resolves.toEqual([
+        expect.objectContaining({ path: "MEMORY.md", source: "memory" }),
+      ]);
+      await initial.close();
+      await closeAllMemorySearchManagers();
+
+      const batchCallsAfterBootstrap = providerBatchCalls;
+      const queryCallsAfterBootstrap = providerQueryCalls;
+      providerEmbeddingError = null;
+      providerQueryError = null;
+
+      const statusManager = await createManager({ provider, purpose: "status" });
+      expect(await statusManager.statusAsync({ includeCounts: false })).toMatchObject({
+        provider: "none",
+        model: undefined,
+        dirty: false,
+        custom: {
+          indexIdentity: { status: "valid" },
+          searchMode: "fts-only",
+          providerState: { mode: "fts-only" },
+        },
+      });
+      await expect(statusManager.probeVectorAvailability()).resolves.toBe(false);
+      await statusManager.close();
+
+      for (const [overrides, code] of [
+        [{ ftsTokenizer: "trigram" as const }, "fts_tokenizer"],
+        [
+          {
+            sources: ["memory"] as Array<"memory" | "sessions">,
+            rememberAcrossConversations: false,
+          },
+          "sources",
+        ],
+      ] as const) {
+        const mismatched = await createManager({ provider, ...overrides });
+        await expect(mismatched.search("Alpha")).resolves.toEqual([]);
+        expect(await mismatched.statusAsync({ includeCounts: false })).toMatchObject({
+          custom: {
+            indexIdentity: {
+              status: "mismatched",
+              owner: "configuration",
+              code,
+            },
+          },
+        });
+        await mismatched.close();
+      }
+      await closeAllMemorySearchManagers();
+
+      const reopened = await createManager({ provider });
+      await expect(reopened.search("Alpha topic")).resolves.toEqual([
+        expect.objectContaining({ path: "MEMORY.md", source: "memory" }),
+      ]);
+      expect(providerBatchCalls).toBe(batchCallsAfterBootstrap);
+      expect(providerQueryCalls).toBe(queryCallsAfterBootstrap);
+      expect(await reopened.statusAsync({ includeCounts: false })).toMatchObject({
+        provider: "none",
+        model: undefined,
+        custom: {
+          indexIdentity: { status: "valid" },
+          searchMode: "fts-only",
+          providerState: { mode: "fts-only" },
+        },
+      });
+
+      await writeMemory("Alpha topic\n\nSapphire post-restart note.");
+      Reflect.set(reopened, "dirty", true);
+      await reopened.sync({ reason: "watch" });
+      expect(providerBatchCalls).toBe(batchCallsAfterBootstrap);
+      expect(providerQueryCalls).toBe(queryCallsAfterBootstrap);
+      expect(await reopened.search("Sapphire post-restart")).toEqual([
+        expect.objectContaining({ path: "MEMORY.md", source: "memory" }),
+      ]);
+      expect((await reopened.statusAsync({ includeCounts: false })).dirty).toBe(false);
+
+      if (provider === undefined) {
+        const fallbackConfigured = await createManager({ fallback: "local", purpose: "status" });
+        expect(await fallbackConfigured.statusAsync({ includeCounts: false })).toMatchObject({
+          custom: {
+            indexIdentity: { status: "mismatched", owner: "configuration", code: "provider" },
+          },
+        });
+        await fallbackConfigured.close();
+
+        const upgrader = await createManager({ provider, purpose: "cli" });
+        await upgrader.sync({ reason: "cli" });
+        expect(providerBatchCalls).toBeGreaterThan(batchCallsAfterBootstrap);
+        await upgrader.close();
+
+        await expect(reopened.search("Sapphire post-restart")).resolves.toEqual([
+          expect.objectContaining({ path: "MEMORY.md", source: "memory" }),
+        ]);
+        expect(providerQueryCalls).toBeGreaterThan(queryCallsAfterBootstrap);
+
+        await writeMemory("Alpha topic\n\nSapphire post-restart note.\nAmber semantic note.");
+        Reflect.set(reopened, "dirty", true);
+        await expect(reopened.sync({ reason: "watch" })).resolves.toBeUndefined();
+        await expect(reopened.search("Amber semantic")).resolves.toEqual([
+          expect.objectContaining({ path: "MEMORY.md", source: "memory" }),
+        ]);
+        expect(await reopened.statusAsync({ includeCounts: false })).toMatchObject({
+          provider: "openai",
+          model: "mock-embed",
+          custom: {
+            indexIdentity: { status: "valid" },
+            searchMode: "hybrid",
+          },
+        });
+      }
+    },
+  );
+
+  it("keeps degraded bootstrap state intact during post-cooldown watch sync on an FTS-only index", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    providerAvailable = true;
+    providerEmbeddingError = providerQueryError = quotaError();
+    const memoryManager = await createManager();
+    await expect(memoryManager.search("Alpha topic")).resolves.toHaveLength(1);
+    const providerCreatesAfterBootstrap = createEmbeddingProviderMock.mock.calls.length;
+    const batchCallsAfterBootstrap = providerBatchCalls;
+
+    clock.mockReturnValue(now + 31_000);
+    await writeMemory("Alpha topic\n\nPost-cooldown watch update.");
+    Reflect.set(memoryManager, "dirty", true);
+    await expect(memoryManager.sync({ reason: "watch" })).resolves.toBeUndefined();
+
+    expect(createEmbeddingProviderMock).toHaveBeenCalledTimes(providerCreatesAfterBootstrap);
+    expect(providerBatchCalls).toBe(batchCallsAfterBootstrap);
+    expect(await memoryManager.statusAsync({ includeCounts: false })).toMatchObject({
+      provider: "none",
+      dirty: false,
+      custom: {
+        indexIdentity: { status: "valid" },
+        searchMode: "fts-only",
+        providerState: {
+          mode: "degraded",
+          reason: expect.stringContaining("embedding quota exhausted"),
+        },
+        providerUnavailableReason: expect.stringContaining("embedding quota exhausted"),
+      },
+    });
+  });
+
+  it("bootstraps semantic embeddings when an empty FTS-only index gains its first note", async () => {
+    await fs.rm(path.join(workspaceDir, "MEMORY.md"), { force: true });
+    const empty = await createManager({ provider: "none" });
+    await empty.sync({ force: true });
+    await empty.close();
+    await closeAllMemorySearchManagers();
+
+    providerAvailable = true;
+    await writeMemory("Alpha topic\n\nFirst note after adding embeddings.");
+    const reopened = await createManager();
+    await expect(reopened.search("First note after adding embeddings")).resolves.toEqual([
+      expect.objectContaining({ path: "MEMORY.md", source: "memory" }),
+    ]);
+    expect(providerBatchCalls).toBeGreaterThan(0);
+    expect(providerQueryCalls).toBeGreaterThan(0);
+    expect(await reopened.statusAsync({ includeCounts: false })).toMatchObject({
+      provider: "openai",
+      model: "mock-embed",
+      custom: {
+        indexIdentity: { status: "valid" },
+        searchMode: "hybrid",
+      },
     });
   });
 });
