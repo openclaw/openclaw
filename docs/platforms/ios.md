@@ -181,6 +181,7 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
 
 - **Appearance**: **System** (default), **Light**, or **Dark**.
+- **Text size**: The percentage picker (**Dashboard text size** on iOS) changes only the Dashboard. For native chat, add OpenClaw under iOS **Settings → Accessibility → Per-App Settings** and adjust **Larger Text**.
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
 - **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
@@ -188,7 +189,7 @@ Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permission
 
 To sign in to a model provider, open the model picker and choose **Sign in** or **Provider accounts**.
 
-The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
+These sidebar pages open in the embedded Dashboard and require a connected `operator.admin` session:
 
 | Sidebar destination | Dashboard path      |
 | ------------------- | ------------------- |
@@ -198,7 +199,7 @@ The sidebar opens these Gateway pages in the embedded Dashboard. They need a con
 | Skill Workshop      | `/skills/workshop`  |
 | Instances           | `/settings/devices` |
 
-If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
+Plain-text or JSON HTTP errors (for example, `gateway.controlUi.enabled: false`) show **Dashboard unavailable**, the status, and **Reload**. Unsupported pages prompt you to update the Gateway.
 
 ## Share extension
 

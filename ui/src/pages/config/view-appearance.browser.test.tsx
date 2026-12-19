@@ -155,6 +155,51 @@ describe("config appearance preferences", () => {
     ).toContain("Saved to your profile");
   });
 
+  it.each(["phone", "pad"])("keeps Dashboard text scaling in the iOS %s embed", (formFactor) => {
+    Object.assign(window, {
+      __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor },
+    });
+    onTestFinished(() => Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__"));
+    const { container, props } = renderAppearance();
+    document.body.append(container);
+    onTestFinished(() => container.remove());
+    const row = settingsRow(container, "Dashboard text size");
+    const control = required(
+      row,
+      '.settings-segmented[aria-label="Dashboard text size"]',
+      HTMLElement,
+    );
+    expect([...control.querySelectorAll("input")].map((input) => input.value)).toEqual([
+      "90",
+      "100",
+      "110",
+      "125",
+      "140",
+    ]);
+    required(control, 'input[value="110"]', HTMLInputElement).click();
+    expect(props.setTextScale).toHaveBeenCalledWith(110);
+    expect(row.querySelector(".settings-row__desc")?.textContent).toContain(
+      "Native chat follows iOS Text Size",
+    );
+  });
+
+  it("keeps the web text size picker functional in the standalone browser", () => {
+    const { container, props } = renderAppearance();
+    document.body.append(container);
+    onTestFinished(() => container.remove());
+    const textSizeRow = settingsRow(container, "Text size");
+    expect(textSizeRow.querySelector(".settings-row__desc")?.textContent).toBe(
+      "Stored in this browser only.",
+    );
+    expect(textSizeRow.querySelector(".settings-segmented")).not.toBeNull();
+    const large = textSizeRow.querySelector<HTMLInputElement>(
+      '.settings-segmented__input[value="110"]',
+    );
+    expect(large).not.toBeNull();
+    large?.click();
+    expect(props.setTextScale).toHaveBeenCalledWith(110);
+  });
+
   it("uses dark ink on a light custom accent swatch", () => {
     const custom = renderAppearance({
       accent: "#c3cfdb",
