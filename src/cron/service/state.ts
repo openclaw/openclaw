@@ -160,6 +160,10 @@ export type CronServiceDeps = {
     sessionKey?: string;
     agentId?: string;
   }) => DeliveryContext | undefined | Promise<DeliveryContext | undefined>;
+  resumeOpenClawIdSuspension?: () => Promise<void>;
+  retiringOpenClawIdLineage?: () =>
+    | import("./openclaw-id-impact.js").OpenClawIdScheduleLineage
+    | undefined;
   runSchedulerOwned?: <T>(run: () => Promise<T>) => Promise<T>;
   enqueueSessionEvent?: (
     text: string,
@@ -326,6 +330,7 @@ export type CronServiceDeps = {
   failureRepairTimeoutMs?: number;
   runCronFailureRepair?: (request: CronFailureRepairRequest) => Promise<void>;
   onEvent?: (evt: CronEvent, context?: CronEventContext) => void;
+  stopSuspendedWatcher?: (job: CronStoredJob) => Promise<void>;
   onDefinitionChange?: (previous: CronJob | undefined, next: CronJob | undefined) => void;
   onProvisionedJobsReloaded?: () => Promise<void>;
 };
@@ -655,6 +660,7 @@ export type CronUpdateOptions = Pick<
   offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
   requireOwnerReauthorization?: true;
+  reauthorizeOpenClawId?: true;
   operatorSourceCaptured?: true;
   editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
