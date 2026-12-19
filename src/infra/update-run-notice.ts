@@ -153,7 +153,7 @@ export function renderUpdateRunSummary(
         index > end && /[Ee]rror|ERROR|^E[A-Z]{3,}\b/u.test(line);
       const last = lines.some(marked)
         ? -1
-        : lines.findLastIndex((line) => line.trim() && !/^\[openclaw\] /u.test(line));
+        : lines.findLastIndex((line) => line.trim() && !line.startsWith("[openclaw] "));
       return lines
         .filter(
           (line, index) =>
