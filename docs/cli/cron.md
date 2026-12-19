@@ -481,6 +481,15 @@ A job with an unresolved owner is skipped with an explanation in `state.lastErro
 
 `--json` always requests JSON output. Commands whose product is already a machine-readable result emit JSON results by default: `add`/`create`, `status`, `enable`, `disable`, `rm`/`remove`/`delete`, `run`, `edit`, `get`, and `runs`. They accept `--json` as the explicit machine-output spelling. `openclaw automations get <job-id>` returns the stored job JSON directly. Use `automations show <job-id>` when you want the human-readable view with delivery-route preview.
 
+For `openclaw automations add` (alias `create`), read the automation ID from the
+top-level `id` field unless you pass `--declaration-key`. With that option, read
+`job.id`. The response includes `created: true` for a new automation or
+`created: false` when OpenClaw reuses an existing one. The optional `updated`
+field tells you whether the existing automation changed.
+
+To extract the ID from either response, pipe the JSON to `jq -er '.job.id // .id'`.
+If both fields are missing, `jq` exits with a nonzero status.
+
 `list` and `show` use human-readable output by default and switch to JSON with `--json`. `scratch` reads raw scratch content by default. With `--json` it prints the scratch plus revision metadata. Scratch writes return the revision result as JSON by default, and accept `--json` as the explicit machine-output spelling.
 
 When a job is waiting to retry admission, `list` and `show` display `waiting` and the reason; `Next` is the next attempt, not a guaranteed run time.
