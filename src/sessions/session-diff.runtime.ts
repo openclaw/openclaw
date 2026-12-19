@@ -46,15 +46,20 @@ function clippedOutput(result: GitResult) {
   return Boolean(result.stdoutTruncatedBytes || result.outputLimitExceeded);
 }
 
-async function gitOut(cwd: string, args: string[]): Promise<string | null> {
+async function readGitOutput(cwd: string, args: string[]) {
   try {
     const result = await runGit(cwd, ["-c", "core.quotePath=false", ...args]);
-    return result.termination === "exit" && result.code === 0 && !clippedOutput(result)
-      ? result.stdout
+    return result.termination === "exit" && result.code === 0 && !result.outputLimitExceeded
+      ? result
       : null;
   } catch {
     return null;
   }
+}
+
+async function gitOut(cwd: string, args: string[]): Promise<string | null> {
+  const result = await readGitOutput(cwd, args);
+  return result && !result.stdoutTruncatedBytes ? result.stdout : null;
 }
 
 async function readGitInventory(
@@ -337,18 +342,19 @@ async function collectTrackedFiles(
     }
     numstat = parseDiffInventoryZ(stats.text, MAX_FILES).numstat;
   }
-  let patchText: string | null = null;
+  let patch: GitResult | null = null;
   if (!summaryOnly && !inventory.truncated) {
     const totalChangedLines = [...numstat.values()].reduce(
       (sum, entry) => sum + entry.additions + entry.deletions,
       0,
     );
     if (totalChangedLines <= MAX_TOTAL_CHANGED_LINES) {
-      patchText = await gitOut(root, diffArgs(PATCH_DIFF_ARGS));
+      patch = await readGitOutput(root, diffArgs(PATCH_DIFF_ARGS));
     }
   }
-  const chunks = patchText === null ? new Map<string, string>() : splitPatchByFile(patchText);
-  let truncated = inventory.truncated || entries.length > MAX_FILES;
+  const clipped = Boolean(patch?.stdoutTruncatedBytes);
+  const chunks = splitPatchByFile(patch?.stdout ?? "", clipped);
+  let truncated = inventory.truncated || entries.length > MAX_FILES || clipped;
   const files: SessionDiffFile[] = [];
   for (const entry of entries.slice(0, MAX_FILES)) {
     const stat = numstat.get(entry.path);
@@ -729,33 +735,33 @@ export async function collectCheckoutDiffBaseline(
     compareHead ? readTrackedBaseline(root, head) : undefined,
     readUntrackedPaths(root, BASELINE_GIT_OPTIONS),
   ]);
-  if ((!tracked && base) || !listing) {
-    return { version: 1, root, files: [], truncated: true };
-  }
-  const selected = tracked?.files ?? new Map<string, BaselineCandidate>();
-  const untracked = listing.paths;
+  const untracked = listing?.paths ?? [];
   let truncated =
+    !listing ||
     listing.truncated ||
-    tracked?.truncated ||
+    !tracked ||
+    tracked.truncated ||
     (compareHead && (!working || working.truncated)) ||
     untracked.length > MAX_UNTRACKED_FILES;
-  for (const [path, file] of working?.files ?? []) {
-    if (!selected.has(path)) {
-      if (selected.size === MAX_FILES) {
-        truncated = true;
-        break;
-      }
-      selected.set(path, file);
-    }
-  }
-  const candidates: BaselineCandidate[] = [
-    ...selected.values(),
-    ...untracked.slice(0, MAX_UNTRACKED_FILES).map((path) => ({
+  const sources: BaselineCandidate[][] = [
+    [...(tracked?.files.values() ?? [])],
+    [...(working?.files.values() ?? [])],
+    untracked.slice(0, MAX_UNTRACKED_FILES).map((path) => ({
       path,
       status: "added" as const,
       untracked: true,
     })),
-  ].toSorted((left, right) => left.path.localeCompare(right.path));
+  ];
+  const candidates = new Set<BaselineCandidate>();
+  const count = Math.max(...sources.map((source) => source.length));
+  for (let i = 0; i < count; i++) {
+    for (const source of sources) {
+      const file = source[i];
+      if (file) {
+        candidates.add(file.untracked ? file : (tracked?.files.get(file.path) ?? file));
+      }
+    }
+  }
   const read = await createBaselineReader(root);
   const files: SessionDiffBaseline["files"] = [];
   for (const candidate of candidates) {
@@ -789,7 +795,7 @@ export async function collectCheckoutDiffBaseline(
   return {
     version: 1,
     root,
-    files,
+    files: files.toSorted((left, right) => left.path.localeCompare(right.path)),
     ...(truncated ? { truncated: true } : {}),
   };
 }

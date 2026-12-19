@@ -265,6 +265,74 @@ it("keeps the per-file and aggregate byte caps while rejecting hardlinks", async
   await expect(fs.readFile(outside, "utf8")).resolves.toBe("outside bytes\n");
 });
 
+it("bounds each baseline comparison and stores identical removals just once", async () => {
+  const root = repository();
+  const object = execFileSync("git", ["-C", root, "hash-object", "-w", "--stdin"], {
+    input: "tracked\n",
+    encoding: "utf8",
+  }).trim();
+  const populate = (prefix: string) => {
+    const paths = ["00-shared", ...Array.from({ length: 500 }, (_, i) => prefix + i)];
+    execFileSync("git", ["-C", root, "update-index", "--index-info"], {
+      input: paths.map((file) => "100644 " + object + "\t" + file + "\n").join(""),
+    });
+    git(root, "commit", "-qm", prefix);
+    git(root, "add", "-u");
+  };
+  populate("managed");
+  git(root, "checkout", "-qb", "task");
+  populate("working");
+  for (let i = 0; i < 101; i++) {
+    await fs.writeFile(path.join(root, "draft" + i), "before\n");
+  }
+  const captured = await collectCheckoutDiffBaseline({ cwd: root, baseCommit: "main" });
+  const paths = captured?.files.map((entry) => entry.path) ?? [];
+  expect(captured?.truncated).toBe(true);
+  expect(paths.filter((name) => name === "00-shared")).toHaveLength(1);
+  for (const prefix of ["managed", "working"]) {
+    expect(paths.filter((name) => name.startsWith(prefix))).toHaveLength(499);
+  }
+  expect(paths.filter((name) => name.startsWith("draft"))).toHaveLength(100);
+  expect(new Set(paths).size).toBe(1099);
+  for (const scope of ["all", "uncommitted"] as const) {
+    expect(
+      await collectCheckoutDiff({
+        cwd: root,
+        baseCommit: "main",
+        sessionId: "s1",
+        scope,
+        summaryOnly: true,
+        baseline: captured && { ...captured, sessionId: "s1" },
+      }),
+    ).toMatchObject({ files: [], additions: 0, deletions: 0, truncated: true });
+  }
+});
+
+it("shares one content budget across the managed base, working edits and drafts", async () => {
+  const root = repository();
+  const working = path.join(root, "working.txt");
+  await fs.writeFile(working, "original\n");
+  commit(root, "base");
+  git(root, "checkout", "-qb", "topic");
+  await fs.writeFile(working, "branch\n");
+  const bytes = Buffer.alloc(4 * 1024 * 1024);
+  for (const name of ["a.bin", "b.bin", "c.bin", "d.bin"]) {
+    await fs.writeFile(path.join(root, name), bytes);
+  }
+  commit(root, "large branch");
+  await fs.writeFile(working, "original\n");
+  await fs.writeFile(path.join(root, "draft.txt"), "earlier\n");
+  const captured = await collectCheckoutDiffBaseline({ cwd: root, baseCommit: "main" });
+  expect(captured?.truncated).toBe(true);
+  expect(captured?.files.map((row) => row.path)).toEqual([
+    "a.bin",
+    "b.bin",
+    "c.bin",
+    "draft.txt",
+    "working.txt",
+  ]);
+});
+
 it.each([
   { baseCommit: undefined, tracked: true },
   { baseCommit: "HEAD", tracked: true },

@@ -144,14 +144,14 @@ function chunkPath(chunk: string): string | null {
     : decodeGitPath(`"${header[1]}"`);
 }
 
-export function splitPatchByFile(patch: string): Map<string, string> {
+export function splitPatchByFile(patch: string, clipped = false): Map<string, string> {
   const byPath = new Map<string, string>();
   if (!patch.trim()) {
     return byPath;
   }
   const parts = patch.split(/(?<=\n)(?=diff --git )/);
-  for (const part of parts) {
-    if (!part.startsWith("diff --git ")) {
+  for (const [index, part] of parts.entries()) {
+    if ((clipped && index === 0) || !part.startsWith("diff --git ")) {
       continue;
     }
     const path = chunkPath(part);

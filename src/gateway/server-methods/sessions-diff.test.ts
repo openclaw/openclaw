@@ -436,6 +436,48 @@ describe("loadSessionDiff", () => {
     }
   });
 
+  it.each(["clipped", "failed"])(
+    "only accepts complete following tracked patches after a %s read",
+    async (outcome) => {
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      seedRepo({ "a.txt": "a\n", "b.txt": "b\n", "z.txt": "z\n" });
+      write("a.txt", "changed\n");
+      write("b.txt", "prefix diff --git a/a.txt b/a.txt\n");
+      write("z.txt", "last\n");
+      const patch = repoGit("diff", "-M", "--patch", "--no-color", "HEAD");
+      const tail = patch.slice(patch.lastIndexOf("diff --git a/a.txt b/a.txt"));
+      const last = patch.slice(patch.indexOf("diff --git a/z.txt b/z.txt"));
+      expect(tail).toContain("\n" + last);
+      const run = execRunner.runCommandBuffersWithTimeout;
+      vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation(
+        async (argv, options) => {
+          if (!argv.includes("--patch") || typeof options === "number") {
+            return run(argv, options);
+          }
+          const result = await run(argv, {
+            ...options,
+            maxOutputBytes: { stdout: Buffer.byteLength(tail) },
+          });
+          return outcome === "failed" ? { ...result, code: 1 } : result;
+        },
+      );
+      const result = await readDiff();
+      expect(result).toMatchObject({ additions: 3, deletions: 3, truncated: true });
+      expect(result.files).toEqual([
+        { ...changedFile("a.txt", "modified", 1, 1), truncated: true },
+        { ...changedFile("b.txt", "modified", 1, 1), truncated: true },
+        {
+          ...changedFile("z.txt", "modified", 1, 1),
+          ...(outcome === "failed" ? { truncated: true } : { patch: last }),
+        },
+      ]);
+      const summary = await readDiff({ summaryOnly: true });
+      expect(summary).toMatchObject({ additions: 3, deletions: 3 });
+      expect(summary.truncated).toBeUndefined();
+    },
+  );
+
   function failStatus() {
     const runCommand = execRunner.runCommandBuffersWithTimeout;
     vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation(
@@ -1102,6 +1144,109 @@ describe("loadSessionDiff", () => {
       baseCommit: base,
       sessionId: "s1",
     });
+  it("keeps working edits when the managed inventory fills all tracked rows", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    await drainGlobalSingletonLifecycleState("restart");
+    const stateRoot = tempDir("openclaw-review-coverage-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+    try {
+      openOpenClawStateDatabase();
+      seedRepo({ "z.txt": "original\n" });
+      const object = repoGit("rev-parse", "HEAD:z.txt").trim();
+      const entries = Array.from(
+        { length: 500 },
+        (_, i) => "100644 " + object + "\ta" + i + ".txt\n",
+      );
+      execFileSync("git", ["-C", repoRoot, "update-index", "--index-info"], {
+        input: entries.join(""),
+      });
+      repoGit("commit", "-qm", "accepted");
+      const base = revision();
+      repoGit("add", "-u");
+      repoGit("commit", "-qm", "updated main");
+      repoGit("update-ref", "refs/remotes/origin/main", revision());
+      repoGit("checkout", "-qb", "task");
+      const worktree = { id: randomUUID(), repoRoot, branch: "task" };
+      await seedManagedReview(
+        worktree,
+        { sessionKey: "agent:main:s1", sessionId: "s1" },
+        stateRoot,
+        base,
+      );
+      write("z.txt", "earlier\n");
+      write("draft.txt", "draft\n");
+      const saved = await captureAt(base);
+      expect.soft(saved?.truncated).toBe(true);
+      expect.soft(filePaths(saved)).toContain("z.txt");
+      expect.soft(filePaths(saved)).toContain("draft.txt");
+      await drainGlobalSingletonLifecycleState("restart");
+      mockSession(repoRoot, { worktree, sessionDiffBaseline: saved });
+      for (const scope of ["uncommitted", "all"] as const) {
+        for (const summaryOnly of [false, true]) {
+          expect.soft(await readDiff({ scope, summaryOnly })).toMatchObject({
+            baseRef: base,
+            files: [],
+            additions: 0,
+            deletions: 0,
+          });
+        }
+      }
+      append("z.txt", "later\n");
+      append("draft.txt", "later\n");
+      for (const summaryOnly of [false, true]) {
+        expect(await readDiff({ scope: "uncommitted", summaryOnly })).toMatchObject({
+          files: [addedFile("draft.txt", 2, {}), changedFile("z.txt", "modified", 2, 1)],
+          additions: 4,
+          deletions: 1,
+        });
+      }
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      await drainGlobalSingletonLifecycleState("restart");
+    }
+  });
+
+  it.each(["managed", "HEAD", "untracked"])(
+    "keeps independent baseline records when the %s read fails",
+    async (missing) => {
+      seedRepo({ "a.txt": "base\n", "z.txt": "original\n" });
+      const baseCommit = revision();
+      repoGit("checkout", "-qb", "task");
+      write("a.txt", "branch\n");
+      commitFiles("branch change");
+      const head = revision();
+      write("z.txt", "earlier\n");
+      write("draft.txt", "draft\n");
+      const run = processExec.runCommandBuffered;
+      const failed = vi
+        .spyOn(processExec, "runCommandBuffered")
+        .mockImplementation(async (argv, options) => {
+          const result = await run(argv, options);
+          const selected =
+            missing === "untracked"
+              ? argv.includes("ls-files")
+              : argv.includes("--raw") && argv.includes(missing === "managed" ? baseCommit : head);
+          return selected ? { ...result, code: null, termination: "timeout" } : result;
+        });
+      const saved = await captureAt(baseCommit);
+      failed.mockRestore();
+      expect.soft(saved?.truncated).toBe(true);
+      const branch = missing === "managed" ? ["a.txt"] : [];
+      const draft = missing === "untracked" ? ["draft.txt"] : [];
+      mockSession(repoRoot, { sessionDiffBaseline: saved });
+      for (const scope of ["all", "uncommitted"] as const) {
+        for (const summaryOnly of [false, true]) {
+          const result = await readDiff({ scope, summaryOnly });
+          expect.soft(filePaths(result)).toEqual(scope === "all" ? [...branch, ...draft] : draft);
+        }
+      }
+      append("z.txt", "later\n");
+      append("draft.txt", "later\n");
+      expect(filePaths(await readDiff({ scope: "uncommitted" }))).toEqual(["draft.txt", "z.txt"]);
+    },
+  );
+
   const singleComparison = async (branch: string) => {
     const current = repoGit("symbolic-ref", "HEAD").trim();
     repoGit("symbolic-ref", "HEAD", "refs/heads/" + branch);
