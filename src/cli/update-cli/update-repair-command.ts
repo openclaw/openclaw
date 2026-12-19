@@ -31,6 +31,7 @@ import {
   inspectNewerRecoveryHistory,
   needsPostCoreRepair,
   isFreshUnacknowledgedAbandonedUpdateRun,
+  isPendingUpdateRunActivation,
   recordedUpdateRunDrivers,
 } from "../../infra/update-run-activity.js";
 import { listUnverifiedDataAtRisk } from "../../infra/update-run-data-at-risk.js";
@@ -111,6 +112,9 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   });
   const reconcileUnderRepairOwnership = async (repairOwnership: UpdateRecoveryFence) => {
     for (const run of activeRuns) {
+      if (isPendingUpdateRunActivation(run)) {
+        continue;
+      }
       const reconciled = await reconcileAbandonedUpdateRunsAsync(
         { explicit: true, runIds: [run.runId] },
         { ...options, repairOwnership },
