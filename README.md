@@ -43,10 +43,7 @@ Already manage Node.js? Install the published package instead (Node 24.16.0+ on 
 npm install -g openclaw@latest --allow-scripts=openclaw
 ```
 
-That command is for npm 12 or npm 11.16+. On npm 11.15 and earlier, omit
-`--allow-scripts=openclaw`. See the
-[installation guide](https://docs.openclaw.ai/install) for the lifecycle script
-contract, Docker, Nix, and other deployment paths.
+That command is for npm 12 or npm 11.16+. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`. See the [installation guide](https://docs.openclaw.ai/install) for the lifecycle script contract, Docker, Nix, and other deployment paths.
 
 ## Quick start
 
