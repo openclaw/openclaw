@@ -707,7 +707,8 @@ describeLive("quiet steering with real caller authority", () => {
         return { input: queued.runId, aborted, receipts: after.inputReceipts };
       });
 
-      const restrictedKey = "agent:main:dashboard:private-" + randomUUID();
+      // The profile is isolated. Keep the exact tool target easy to copy without transcribing a UUID.
+      const restrictedKey = "agent:main:dashboard:private-report";
       await high.request("sessions.create", {
         key: restrictedKey,
         agentId: "main",
