@@ -190,13 +190,22 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
   mocks.capability.mockResolvedValue({ kind: "sealed", reason: "system-owned" });
   await stageReleaseService(params);
   expect(params.warn).toHaveBeenCalledWith(
-    "Service definition refresh skipped: the definition is sealed.",
+    "Sealed service definition left unchanged; it starts the new release.",
   );
   mocks.readCommand.mockResolvedValue(command);
   mocks.matches.mockResolvedValue(false);
   await stageReleaseService(params);
   expect(mocks.reconcile).not.toHaveBeenCalled();
   expect(mocks.stage).not.toHaveBeenCalled();
+});
+
+it("keeps refusing a sealed named-profile user service that shares the package", async () => {
+  mocks.capability.mockResolvedValue({ kind: "sealed", reason: "foreign-owner" });
+  mocks.reconcile.mockRejectedValue(new Error("SERVICE_DEFINITION_UNKNOWN: sealed"));
+  await expect(
+    stageReleaseService({ ...params, env: { ...params.env, OPENCLAW_PROFILE: "work" } }),
+  ).rejects.toThrow("SERVICE_DEFINITION_UNKNOWN");
+  expect(mocks.reconcile).toHaveBeenCalledOnce();
 });
 
 const foreignMismatch = {
