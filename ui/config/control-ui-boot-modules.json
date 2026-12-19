@@ -1052,6 +1052,7 @@
   "ui/src/plugins/control-ui-scope.ts",
   "ui/src/plugins/control-ui-view.solid.tsx",
   "ui/src/plugins/navigation-sections.ts",
+  "ui/src/sidebar-entries.ts",
   "ui/src/styles.css",
   "ui/src/styles/app-sidebar.css",
   "ui/src/styles/assistant-panel.css",
