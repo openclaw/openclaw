@@ -407,8 +407,16 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     createdVia: "operator" as const,
   };
   expect(await run(prewarmFork, {}, copiedFork)).toHaveLength(81);
-  // An idle summary (cached reply) and other detached forks read the whole history.
-  expect(await run({ sessionForkRequest: { cachedReply: true } })).toHaveLength(81);
+  // An idle summary (cached reply) reads the view its prewarms warmed; other detached forks read
+  // the whole history.
+  const summary = await run(
+    { sessionForkRequest: { cachedReply: true, sourceTarget, pin } },
+    {
+      built: ["sessions_history", "tool_search"],
+    },
+  );
+  expect(summary[0]).toEqual(prewarm[0]);
+  expect(summary.length).toBe(prewarm.length);
   expect(await run({})).toHaveLength(81);
   heldGet.mockRestore();
 });
