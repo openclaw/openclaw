@@ -795,6 +795,7 @@ export function prepareProjectedSessionPresentation(
         }
         if (
           !copy ||
+          (copy.entry.archivedAt !== undefined) !== (record.entry.archivedAt !== undefined) ||
           !canReadLinkedEntry(copy.key, copy.entry, copy.agentId, copy.storeTarget.storePath)
         ) {
           break;

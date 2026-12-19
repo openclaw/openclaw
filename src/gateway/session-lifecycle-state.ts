@@ -1,5 +1,9 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
-import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  getSubagentRunsForRequesterSession,
+  subagentRuns,
+} from "../agents/subagents/registry/subagent-registry-memory.js";
+import { isRequesterSettleWakeForRun } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import {
@@ -155,9 +159,37 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     omitErrorMessage: true,
   };
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
+  const moved = previousEntry.$backgroundTurn;
+  let yieldSourceRunId: string | undefined;
   if (
     startedRunId &&
-    !(restartSourceRunId && previousEntry.$backgroundTurn?.status === "interrupted") &&
+    moved &&
+    moved.endedAt === undefined &&
+    moved.sourceId === previousEntry.sessionId
+  ) {
+    for (const child of getSubagentRunsForRequesterSession(sessionEntry.canonicalKey)) {
+      const wake = child.requesterSettleWake;
+      if (
+        wake?.requesterYieldBatch &&
+        !wake.pauseNotice &&
+        wake.requesterRunId === (moved.executionRunId ?? moved.runId) &&
+        isRequesterSettleWakeForRun({
+          entry: child,
+          runId: startedRunId,
+          requesterSessionKey: sessionEntry.canonicalKey,
+          requesterAgentId: sessionEntry.agentId,
+          runsById: subagentRuns,
+        })
+      ) {
+        yieldSourceRunId = wake.requesterRunId;
+        break;
+      }
+    }
+  }
+  if (
+    startedRunId &&
+    !yieldSourceRunId &&
+    !(restartSourceRunId && moved?.status === "interrupted") &&
     previousEntry.lifecycleRunId === startedRunId &&
     previousEntry.status === undefined &&
     previousEntry.endedAt === undefined &&
@@ -238,6 +270,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           gatewayShutdown: resumeOnShutdown,
           restartOperatorSource,
           restartSourceRunId,
+          yieldSourceRunId,
           visibleActivityAt,
           expectedWriter: params.expectedWriter,
           providerReview: providerReview

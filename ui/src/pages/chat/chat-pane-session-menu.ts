@@ -70,11 +70,11 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   }
 
   protected foregroundChatKey(selectedSession: GatewaySessionRow | undefined) {
-    if (selectedSession?.backgroundChatKey) {
+    if (selectedSession?.backgroundRunId) {
       return selectedSession.backgroundChatKey;
     }
     let returnToChat: string | undefined;
-    if (selectedSession?.childSessions?.length || selectedSession?.backgroundRunId) {
+    if (selectedSession?.childSessions?.length) {
       const copies = workflowContinuations(this.state?.sessionsResult?.sessions ?? []);
       let row = selectedSession;
       while (row.sessionId) {

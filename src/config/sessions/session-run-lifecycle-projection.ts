@@ -34,6 +34,7 @@ export type SessionLifecyclePatchInput = {
   exactCronRun: boolean;
   gatewayShutdown?: true;
   restartSourceRunId?: string;
+  yieldSourceRunId?: string;
   restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
@@ -449,11 +450,13 @@ export function projectSessionLifecyclePatch(
   if (
     phase === "start" &&
     eventRunId &&
-    params.restartSourceRunId &&
     moved?.sourceId === entry.sessionId &&
-    moved.status === "interrupted" &&
-    (params.restartSourceRunId === moved.runId ||
-      params.restartSourceRunId === moved.executionRunId)
+    ((moved.status === "interrupted" &&
+      params.restartSourceRunId &&
+      (params.restartSourceRunId === moved.runId ||
+        params.restartSourceRunId === moved.executionRunId)) ||
+      (moved.endedAt === undefined &&
+        params.yieldSourceRunId === (moved.executionRunId ?? moved.runId)))
   ) {
     patch.$backgroundTurn = {
       ...moved,

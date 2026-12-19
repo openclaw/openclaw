@@ -72,54 +72,60 @@ it("follows only a recovery of the interrupted background request", () => {
   }
 });
 
-it("keeps the incoming and outgoing requests distinct in a nested copy", async () => {
-  await withOpenClawTestState({}, async (state) => {
-    const storePath = path.join(state.sessionsDir(), "sessions.json");
-    const cfg = { session: { store: storePath } };
-    const first = "agent:main:dashboard:first";
-    const middle = "agent:main:dashboard:middle";
-    const next = "agent:main:dashboard:next";
-    const scope = { agentId: "main", storePath };
-    await upsertSessionEntryCore(
-      { ...scope, sessionKey: first },
-      {
-        sessionId: "a",
-        updatedAt: 1,
-        $backgroundTurn: { runId: "incoming", sourceId: "a", key: middle, sessionId: "b" },
-      },
-    );
-    await upsertSessionEntryCore(
-      { ...scope, sessionKey: middle },
-      {
-        sessionId: "b",
-        updatedAt: 2,
+it.each([false, true])(
+  "keeps the incoming and outgoing requests distinct in a nested copy (archived %s)",
+  async (archived) => {
+    await withOpenClawTestState({}, async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const cfg = { session: { store: storePath } };
+      const first = "agent:main:dashboard:first";
+      const middle = "agent:main:dashboard:middle";
+      const next = "agent:main:dashboard:next";
+      const scope = { agentId: "main", storePath };
+      await upsertSessionEntryCore(
+        { ...scope, sessionKey: first },
+        {
+          sessionId: "a",
+          updatedAt: 1,
+          $backgroundTurn: { runId: "incoming", sourceId: "a", key: middle, sessionId: "b" },
+        },
+      );
+      await upsertSessionEntryCore(
+        { ...scope, sessionKey: middle },
+        {
+          sessionId: "b",
+          updatedAt: 2,
+          parentSessionKey: first,
+          sidebarRoot: true,
+          forkSource: { sessionKey: first, sessionId: "a" },
+          $backgroundTurn: { runId: "outgoing", sourceId: "b", key: next, sessionId: "c" },
+        },
+      );
+      await upsertSessionEntryCore(
+        { ...scope, sessionKey: next },
+        {
+          sessionId: "c",
+          updatedAt: 3,
+          ...(archived ? { archivedAt: 4 } : {}),
+          parentSessionKey: middle,
+          forkSource: { sessionKey: middle, sessionId: "b" },
+        },
+      );
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      const view = prepareProjectedSessionPresentation(projection);
+      expect(view.snapshot({ key: first, agentId: "main" }).row?.backgroundChatKey).toBe(
+        archived ? middle : next,
+      );
+      expect(view.snapshot({ key: middle, agentId: "main" }).row).toMatchObject({
         parentSessionKey: first,
         sidebarRoot: true,
-        forkSource: { sessionKey: first, sessionId: "a" },
-        $backgroundTurn: { runId: "outgoing", sourceId: "b", key: next, sessionId: "c" },
-      },
-    );
-    await upsertSessionEntryCore(
-      { ...scope, sessionKey: next },
-      {
-        sessionId: "c",
-        updatedAt: 3,
-        parentSessionKey: middle,
-        forkSource: { sessionKey: middle, sessionId: "b" },
-      },
-    );
-    using projection = await createTestProjection({ cfg, modelCatalog: [] });
-    await projection.ensureMaterialized();
-    const view = prepareProjectedSessionPresentation(projection);
-    expect(view.snapshot({ key: first, agentId: "main" }).row?.backgroundChatKey).toBe(next);
-    expect(view.snapshot({ key: middle, agentId: "main" }).row).toMatchObject({
-      parentSessionKey: first,
-      sidebarRoot: true,
-      movedRunId: "incoming",
-      backgroundRunId: "outgoing",
+        movedRunId: "incoming",
+        backgroundRunId: "outgoing",
+      });
     });
-  });
-});
+  },
+);
 
 it("keeps the answer in the source and refreshes the linked chat only when its request ends", async () => {
   await withOpenClawTestState({}, async (state) => {
