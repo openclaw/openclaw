@@ -282,6 +282,7 @@ test.each([true, false])(
     await vi.advanceTimersByTimeAsync(2_000);
     await Promise.all(wakes);
     expect(fold).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledWith(item);
     expect(mocks.enqueue.mock.calls.map(([text]) => text)).toEqual([
       ...ordered.map((entry) => entry.text),
       item.text,

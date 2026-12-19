@@ -325,7 +325,7 @@ function startSharedTurn(
   held: HeldOccurrence[],
   group: HeldOccurrence[],
   target: HeldOccurrence["options"]["expectedTarget"],
-  occurrences: HeldOccurrence["occurrence"][],
+  queued: HeldOccurrence["occurrence"][],
   text: string,
 ) {
   const first = group[0]!;
@@ -344,10 +344,10 @@ function startSharedTurn(
     first.batch.folded = { head: first, target, settled: createDeferredCore() };
     if (combined) {
       // A stale removal for one command must not abort the combined turn.
-      consumeSelectedSystemEventEntries(first.queueKey, occurrences);
-      occurrences = [combined];
+      consumeSelectedSystemEventEntries(first.queueKey, queued);
     }
   }
+  const occurrences = combined ? [combined] : queued;
   let receipt: SessionEventReceipt;
   try {
     const resolveGatewayContext = getSharedGatewayContextResolver(
