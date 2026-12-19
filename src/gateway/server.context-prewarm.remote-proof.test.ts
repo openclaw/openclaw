@@ -108,7 +108,6 @@ it("keeps unrelated work responsive during the real post-ready warmup", async ()
       owner.modelCatalog.entries,
       owner.modelCatalog.staticEntries ?? [],
     ];
-    // Count real input consumption, so runner scheduling cannot inflate the work budget.
     for (const rows of new Set(inventories)) {
       vi.spyOn(rows, Symbol.iterator).mockImplementation(() => {
         const iterator = rows.values();

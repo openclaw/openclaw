@@ -21,7 +21,7 @@ openclaw plugins list   # OpenAI routes need the codex harness plugin; enable/in
 
 If the harness plugin for the target provider is missing or disabled, remediate here (`openclaw plugins enable codex` or `openclaw plugins install @openclaw/codex`) so the Prove step does not stall on it later; plugin enable is picked up by gateway hot-reload.
 
-Decide the auth contract: API-key providers take a SecretRef on `models.providers.<id>.apiKey`; subscription/OAuth providers (ChatGPT/Codex, Claude subscriptions) use `openclaw models auth login --provider <id>` instead and must not be given an API key path.
+Decide the auth contract. A saved profile for the provider (shown by `models auth list`) wins over its environment variable and over a plain config key. If one exists and you are replacing its key, follow Replace a key below. Otherwise, API-key providers take a SecretRef on `models.providers.<id>.apiKey` plus `models.providers.<id>.auth` set to `api-key`, so the configured key wins over saved profiles and environment variables in the default order. Exception: OpenAI image generation with an explicit configured key uses `OPENAI_API_KEY` first when it is set, so keep that variable unset or equal to the configured key. Subscription/OAuth providers (ChatGPT/Codex, Claude subscriptions) use `openclaw models auth login --provider <id>` instead and must not be given an API key path.
 
 ## Mutate
 
@@ -31,13 +31,28 @@ API-key example (OpenAI), key staged by the operator in a `0600` file — valida
 openclaw config set secrets.providers.openai_key_file --provider-source file --provider-path /path/to/openai.key --provider-mode singleValue --dry-run
 openclaw config set secrets.providers.openai_key_file --provider-source file --provider-path /path/to/openai.key --provider-mode singleValue
 openclaw config set models.providers.openai.apiKey --ref-provider openai_key_file --ref-source file --ref-id value
+openclaw config set models.providers.openai.auth api-key
 ```
 
 Env-var alternative when the gateway process env carries the key:
 
 ```
 openclaw config set models.providers.openai.apiKey --ref-provider default --ref-source env --ref-id OPENAI_API_KEY
+openclaw config set models.providers.openai.auth api-key
 ```
+
+Never write a literal key into config, including `env.vars`.
+
+## Replace a key
+
+When the provider already has a saved profile (for example `openrouter:default`), update that profile in place. The Gateway can keep running; no restart is needed.
+
+```
+openclaw models auth list --provider openrouter --agent <agentId>
+printf '%s\n' "$NEW_KEY" | openclaw models auth paste-api-key --provider openrouter --profile-id openrouter:default --agent <agentId>
+```
+
+Pipe the key from where the operator supplied it; never put it on the command line or in a tool message. Setting the key in an environment variable or `env.vars` does not replace a saved profile, and restarting does not change that. Do not search state or config files for keys or test keys found on disk. Then run Prove against a model on that provider.
 
 To change a default model, use the in-session `set_default_model` action (with `agentId` for a non-default agent); it live-tests the route before saving. Do not change defaults with raw config writes.
 

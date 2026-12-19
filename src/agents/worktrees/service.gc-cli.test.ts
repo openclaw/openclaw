@@ -19,7 +19,6 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import * as allocation from "./allocation.js";
-import type { WorktreeCleanupOwnerPolicy } from "./gc-removal.js";
 import { formatWorktreeGcResult } from "./gc-result.js";
 import { requireGit } from "./git.js";
 import {
@@ -36,7 +35,7 @@ import {
   materializeManagedWorktreeFixtures,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
-import type { ManagedWorktreeGcResult } from "./types.js";
+import type { ManagedWorktreeGcResult, WorktreeCleanupOwnerPolicy } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
@@ -188,8 +187,12 @@ it("reports Git errors when the recorded repository directory still exists", asy
       outcome: "partial",
       issues: expect.arrayContaining([
         expect.objectContaining({ id: idle!.id, stage: "idle", outcome: "failed" }),
-        expect.objectContaining({ stage: "orphans", outcome: "failed" }),
-        expect.objectContaining({ stage: "git-maintenance", outcome: "failed" }),
+        expect.objectContaining({
+          id: repo,
+          stage: "git-maintenance",
+          outcome: "deferred",
+          reason: expect.stringMatching(/determine sandbox access.*Git metadata/),
+        }),
       ]),
     });
     expect(getRegistryWorktree(env, record!.id)).toEqual(retained);
@@ -198,38 +201,90 @@ it("reports Git errors when the recorded repository directory still exists", asy
   }
 });
 
+async function createCleanupProjection(name: string) {
+  const creator = new ManagedWorktreeService({ env });
+  const created = await creator.create({
+    repoRoot: repo,
+    name,
+    baseRef: "HEAD",
+    runSetupScript: false,
+    ownerKind: "session",
+    ownerId: `agent:main:${name}`,
+  });
+  const record = (await creator.list()).find((item) => item.id === created.id)!;
+  const owner = {
+    worktree: record,
+    env,
+    agentId: "main",
+    sessionKey: record.ownerId!,
+    sessionId: `${name}-session`,
+    lifecycleRevision: null,
+    assertCurrent: () => {},
+  };
+  await fs.writeFile(path.join(record.path, ".gitignore"), ".artifacts/\n");
+  const projection = await withLocalWorkspaceProjection(owner, (state) => state.prepare());
+  return { creator, record, owner, projection };
+}
+
+it.skipIf(process.platform === "win32")(
+  "defers an unsafe pending directory across sweeps and preserves the corrected workspace",
+  async () => {
+    const { creator, record, owner, projection } = await createCleanupProjection("pending");
+    const invalid = "unpublished\\guest\\folder";
+    const original = path.join(projection, invalid);
+    await fs.mkdir(original);
+    await fs.writeFile(path.join(projection, "draft.txt"), "guest change\n");
+    const stage = vi.spyOn(workerWorkspaceResultStaging, "stageWorkerWorkspaceResult");
+    await updateRegistryWorktree(env, record.id, { lastActiveAt: now - IDLE_GC_MS - 3_600_001 });
+    let pendingRef: string | null = null;
+    for (let pass = 0; pass < 3; pass++) {
+      const service = pass === 2 ? new ManagedWorktreeService({ env }) : creator;
+      const result = await service.gc();
+      expect(result, JSON.stringify(result)).toMatchObject({
+        outcome: "deferred",
+        failedCount: 0,
+        removed: [],
+      });
+      const pending = (await readLocalWorkspaceProjection(record.id, env))!;
+      expect(pending.pending_ref).toBeTruthy();
+      pendingRef ??= pending.pending_ref;
+      expect(pending.pending_ref).toBe(pendingRef);
+      expect(pending.pending_target).toBe("canonical");
+      expect(pending.checkpoint_json).toBeTruthy();
+      expect(pending.rejectedResult).toBeUndefined();
+      const visible = formatWorktreeGcResult(result);
+      expect(visible).toContain("unsafe path");
+      expect(visible).toContain(pendingRef);
+      expect(visible).toContain("--retry-deferred");
+      expect(visible).not.toContain(invalid);
+      expect(visible).not.toContain("too large");
+      expect((await fs.stat(original)).isDirectory()).toBe(true);
+      expect(await fs.readFile(path.join(projection, "draft.txt"), "utf8")).toBe("guest change\n");
+      if (pass === 1) {
+        await closeOpenClawStateDatabaseAsync();
+      }
+    }
+    expect(stage).toHaveBeenCalledTimes(1);
+    await fs.rename(original, path.join(projection, "fixed"));
+    await checkpointLocalWorkspace(owner);
+    expect((await readLocalWorkspaceProjection(record.id, env))?.pending_ref).toBeNull();
+    const recovered = await new ManagedWorktreeService({ env }).gc({ retryDeferred: true });
+    expect(recovered.removed).toEqual([record.id]);
+    const restored = await creator.restore({ id: record.id });
+    expect(await fs.readFile(path.join(restored.path, "draft.txt"), "utf8")).toBe("guest change\n");
+  },
+);
+
 it.each(["checkpoint", "archive"] as const)(
   "records oversized idle %s results once across warm sweeps and reopening",
   async (phase) => {
-    const creator = new ManagedWorktreeService({ env });
-    const created = await creator.create({
-      repoRoot: repo,
-      name: "oversized",
-      baseRef: "HEAD",
-      runSetupScript: false,
-      ownerKind: "session",
-      ownerId: "agent:main:oversized",
-    });
-    const record = (await creator.list()).find((item) => item.id === created.id)!;
-    const owner = {
-      worktree: record,
-      env,
-      agentId: "main",
-      sessionKey: record.ownerId!,
-      sessionId: "oversized-session",
-      lifecycleRevision: null,
-      assertCurrent: () => {},
-    };
-    await fs.writeFile(path.join(record.path, ".gitignore"), ".artifacts/\n");
-    const projection = await withLocalWorkspaceProjection(owner, (state) => state.prepare());
+    const { creator, record, owner, projection } = await createCleanupProjection("oversized");
     await fs.mkdir(path.join(projection, ".artifacts"));
-    // Each file is admissible; their combined size exceeds the real 768 MiB result cap.
     for (let index = 0; index < 13; index++) {
       const file = path.join(projection, `.artifacts/artifact-${index}.bin`);
       await fs.writeFile(file, "recoverable guest bytes\n");
       await fs.truncate(file, 64 * 1024 * 1024);
       if (phase === "archive" && (index === 6 || index === 12)) {
-        // Individually accepted checkpoints can exceed the archive overlay cap together.
         await withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
       }
     }
@@ -280,7 +335,6 @@ it.each(["checkpoint", "archive"] as const)(
         "corrected result\n",
       );
       if (phase === "archive" && index === 6) {
-        // Keep each repair's rollback payload within the same real byte cap.
         await checkpointLocalWorkspace(owner);
       }
     }
@@ -376,7 +430,6 @@ it("finishes CLI cleanup across moved HEADs, orphans, idle, active, leased and m
   const gitdir = await requireGit(orphan!.path, ["rev-parse", "--absolute-git-dir"]);
   await fs.rm(gitdir, { recursive: true });
   await fs.writeFile(path.join(orphan!.path, "local.txt"), "preserve uncertain checkout files\n");
-  // Protected metadata has no managed checkout: protection must precede Git inspection.
   const protectedRecords = ["active", "leased", "manual"].map((name) =>
     Object.assign({}, moved!, {
       id: name,
@@ -427,17 +480,16 @@ it("finishes CLI cleanup across moved HEADs, orphans, idle, active, leased and m
   expect(output).toHaveBeenCalledWith(
     expect.objectContaining({
       outcome: "deferred",
-      removed: [idle!.id],
+      removed: [idle!.id, moved!.id],
       orphansRetired: 1,
       retiredCheckoutPaths: [orphan!.path],
-      eligibleCount: 1,
-      deferredCount: 3,
+      eligibleCount: 2,
+      deferredCount: 2,
       failedCount: 0,
-      protectedCount: 3,
+      protectedCount: 2,
       protectionReasons: {
         "owner is active": 1,
         "run lease is active": 1,
-        "branch-moved": 1,
       },
     }),
   );
@@ -452,8 +504,7 @@ it("finishes CLI cleanup across moved HEADs, orphans, idle, active, leased and m
     "checkout preserved. Repair its Git metadata or create a new worktree before retrying",
   );
   expect(await requireGit(repo, ["rev-parse", "--verify", orphan!.branch])).toBeTruthy();
-  expect(getRegistryWorktree(env, moved!.id)?.removedAt).toBeUndefined();
-  expect(await requireGit(repo, ["rev-parse", "--verify", moved!.branch])).toBeTruthy();
+  expect(getRegistryWorktree(env, moved!.id)?.snapshotRef).toBeTruthy();
   expect(await fs.readFile(path.join(orphan!.path, "local.txt"), "utf8")).toBe(
     "preserve uncertain checkout files\n",
   );

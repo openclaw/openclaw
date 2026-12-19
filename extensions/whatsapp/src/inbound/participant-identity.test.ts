@@ -24,6 +24,45 @@ const cfg: OpenClawConfig = {
 };
 
 describe("WhatsApp participant admission", () => {
+  it("preserves an unmapped group LID through host context finalization", async () => {
+    const openGroupConfig: OpenClawConfig = { channels: { whatsapp: { groupPolicy: "open" } } };
+    const conversationId = "120363000000000000@g.us";
+    const senderJid = "88000000001@lid";
+    await withRegisteredChannelIngress(
+      { plugin: whatsappPlugin, config: openGroupConfig, setRuntime: setWhatsAppRuntime },
+      async (runtime) => {
+        const normalized = await normalizeTestWhatsAppMessage({
+          cfg: openGroupConfig,
+          from: conversationId,
+          senderE164: null,
+          senderJid,
+          group: true,
+        });
+        if (!normalized) {
+          throw new Error("Expected the open group to admit its native sender");
+        }
+        const msg = createTestWebInboundMessage();
+        msg.admission = normalized.access.admission;
+        const { ctxPayload } = await prepareWhatsAppInboundContext({
+          combinedBody: "The delivery is Friday.",
+          msg,
+          sender: { id: senderJid },
+          route: {
+            agentId: "main",
+            channel: "whatsapp",
+            accountId: "default",
+            sessionKey: `agent:main:whatsapp:group:${conversationId}`,
+            mainSessionKey: "agent:main:main",
+            lastRoutePolicy: "session",
+            matchedBy: "default",
+          },
+          buildContext: runtime.channel.inbound.buildContext,
+        });
+        expect(ctxPayload.SenderId).toBe(senderJid);
+      },
+    );
+  });
+
   it("retains one person across DM, group, and plugin replacement while rejecting retired evidence", async () => {
     let principal: string | undefined;
     for (let generation = 0; generation < 2; generation++) {

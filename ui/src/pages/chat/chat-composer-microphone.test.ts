@@ -308,7 +308,9 @@ it.each([
   } else {
     const empty = await waitForSolid(() => {
       const node = v.part(fault ? "alert" : "empty");
-      expect(node?.textContent?.trim()).toBe(copy(messageKey));
+      expect(node?.textContent?.trim()).toBe(
+        issue === "list-unsupported" ? "This browser can’t list microphones." : copy(messageKey),
+      );
       return node;
     });
     expect(v.items()).toHaveLength(0);

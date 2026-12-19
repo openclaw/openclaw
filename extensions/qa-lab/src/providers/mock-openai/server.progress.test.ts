@@ -1,4 +1,3 @@
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it } from "vitest";
 import { buildMatrixToolProgressMentionSafetyPrompt } from "../../live-transports/matrix/scenarios/scenario-runtime-prompts.js";
@@ -7,6 +6,7 @@ import {
   buildChannelStreamingFixtureEvents,
   resolveTelegramChannelStreamingPause,
 } from "./mock-openai-events.js";
+import { classifyMockOpenAiRequest, normalizeResponsesInput } from "./mock-openai-input.js";
 import {
   anthropicCall,
   completedResult,
@@ -136,7 +136,6 @@ it.each([
     );
     expect(outputItems(completed).map((item) => item.type)).toEqual(["message"]);
   }
-  // Current Codex additionalContext is a marked user message before the authored input.
   const currentContext = {
     type: "message",
     role: "user",
@@ -302,6 +301,32 @@ it.each<[string, ProgressResult[], boolean, string]>([
   expectResponseText(await requestProgress("responses", prompt, results), expected);
 });
 
+it("preserves the Telegram current-session answer through the candidate completion check", async () => {
+  const server = await startMockServer();
+  const turn = userInputs(
+    "Telegram current session_status QA check. Call session_status with sessionKey set to current, then reply with the exact QA marker and resolved session key.",
+    functionCall(
+      "dispatch_action",
+      { id: "session_status", args: { sessionKey: "current" } },
+      "status",
+    ),
+    makeToolOutputWithCallId(
+      "status",
+      "🧵 Session: agent:qa:telegram:group:-123 • updated just now",
+    ),
+  );
+  const final = await respond(server, turn);
+  expectResponseText(final, "QA-TELEGRAM-CURRENT-SESSION-OK agent:qa:telegram:group:-123");
+  const check = await respond(server, [
+    ...turn,
+    ...outputItems(final),
+    ...userInputs(
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  ]);
+  expectResponseText(check, "NO_REPLY");
+});
+
 it("selects commentary, exec, and final delivery for the actual Telegram scenario prompt", async () => {
   const server = await startMockServer();
   const captured = new Error("captured the scenario's provider input");
@@ -340,6 +365,42 @@ it("selects commentary, exec, and final delivery for the actual Telegram scenari
     { type: "function_call", name: "exec" },
   ]);
   const call = outputToolCall(plan, "exec");
+  const result = makeToolOutputWithCallId(String(call.call_id), "SLACK-QA-OUTPUT-00000000");
+  const completed = [...input, ...outputItems(plan), result];
+  const answer = await request(completed);
+  expectStage(answer, "final_answer", "SLACK-QA-COMMENTARY-DONE-00000000");
+  const checkInput = [
+    ...completed,
+    ...outputItems(answer),
+    ...userInputs(
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  ];
+  expectResponseText(await request(checkInput), "NO_REPLY");
+  const debug = await readDebugRequest(server);
+  expect(debug.requestKind).toBe("fixture-completion-check");
+  expect(debug.toolOutputCallId).toBe(call.call_id);
+  expect(debug.plannedToolName).toBeUndefined();
+  const items = normalizeResponsesInput(checkInput);
+  for (const [index, change] of [
+    [-2, { content: [{ type: "output_text", text: "SLACK-QA-COMMENTARY-DONE-FFFFFFFF" }] }],
+    [-2, { phase: "commentary" }],
+    [-3, { output: "SLACK-QA-OUTPUT-FFFFFFFF" }],
+    [-3, { is_error: true }],
+    [-3, { isError: true }],
+    [-3, { call_id: "other" }],
+    [-4, { name: "read" }],
+    [-4, { arguments: JSON.stringify({ command: "other" }) }],
+    [-5, { content: [{ type: "output_text", text: "SLACK-QA-COMMENTARY-FFFFFFFF" }] }],
+    [0, { content: "An unrelated operation" }],
+    [-1, { content: "Continue unfinished work" }],
+  ] as const) {
+    const changed = items.with(index, { ...items.at(index), ...change });
+    expect(classifyMockOpenAiRequest(changed, {}), JSON.stringify(change)).not.toBe(
+      "fixture-completion-check",
+    );
+  }
+
   const running = [...input, call, makeToolOutputWithCallId(String(call.call_id), RUNNING_OUTPUT)];
   const poll = outputToolCall(await request(running), "process");
   expect(poll.arguments).toBe(
@@ -430,15 +491,10 @@ describe("Telegram policy hot-reload mock provider", () => {
   it("holds an incomplete preview before the final answer with timestamped sender context", async ({
     signal,
   }) => {
-    const completionGate = createDeferred<void>();
-    const server = await startMockServer({
-      telegramChannelStreamingPause: () => completionGate.promise,
-    });
-    const fixture = policyFixture(
-      40,
-      "TG-RELOAD-root-a1b2c3d4",
-      "hot reload keeps this conversation connected",
-    );
+    const server = await startMockServer();
+    const marker = "TG-RELOAD-root-a1b2c3d4";
+    const hold = server.holdTelegramPolicyPreview(marker, signal);
+    const fixture = policyFixture(40, marker, "hot reload keeps this conversation connected");
     const prompt = `[Sat 2026-10-03 11:56 UTC] ${senderEnvelope}${fixture.prompt}`;
     const response = await postResponses(server, {
       model: "gpt-5.6-luna",
@@ -474,9 +530,12 @@ describe("Telegram policy hot-reload mock provider", () => {
         expect(await readEvents()).toBe(false);
       }
       expect(preview).toBe(fixture.preview);
+      expect(events.filter((event) => event.type === "response.output_text.delta")).toMatchObject([
+        { delta: fixture.preview },
+      ]);
       expect(events.map((event) => event.type)).not.toContain("response.output_text.done");
       expect(events.map((event) => event.type)).not.toContain("response.completed");
-      completionGate.resolve();
+      hold.release();
       while (!(await readEvents())) {}
       expect(events.find((event) => event.type === "response.output_text.done")?.text).toBe(
         fixture.expected,
@@ -485,7 +544,7 @@ describe("Telegram policy hot-reload mock provider", () => {
         outputText(events.find((event) => event.type === "response.completed")?.response),
       ).toBe(fixture.expected);
     } finally {
-      completionGate.resolve();
+      hold.cancel();
       await reader.cancel();
     }
     expect(resolveTelegramChannelStreamingPause(prompt)).toEqual({ previewPauseMs: 3_000 });

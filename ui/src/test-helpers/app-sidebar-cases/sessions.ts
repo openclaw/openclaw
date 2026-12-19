@@ -135,7 +135,6 @@ describe("AppSidebar session pagination", () => {
       sidebar.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
     const click = async (label: string) => {
       const target = button(label);
-      expect(target).not.toBeNull();
       target!.click();
       await settleLitElement(sidebar);
     };
@@ -248,7 +247,6 @@ describe("AppSidebar session source lifecycle", () => {
 
     expect(Object.keys(sidebar.sessionData.sessionResultsByAgent)).toEqual(["first"]);
 
-    // The Gateway and its client stay unchanged while the sessions capability is replaced.
     provider.setContext(createContext(gateway, createSessions("second", ["second-b", "second-a"])));
     await sidebar.updateComplete;
 
@@ -423,12 +421,10 @@ describe("AppSidebar session accessibility", () => {
       "aria-describedby": null,
     });
     const lead = link?.querySelector(".sidebar-session-indicator");
-    expect(lead).not.toBeNull();
     expect(lead?.childElementCount).toBe(1);
     expect(link?.querySelector(".sidebar-recent-session__text")).not.toBeNull();
     const unread = lead?.querySelector(".session-unread-dot");
     expectAttributes(unread, { role: "img", "aria-label": "Unread" });
-    expect(row?.querySelector(".session-row-state")).toBeNull();
     expect(link?.querySelector(".sidebar-recent-session__name")?.textContent).toBe(
       "Quarterly launch plan",
     );

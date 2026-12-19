@@ -27,7 +27,7 @@ export const SIDEBAR_PANEL_SHORTCUTS = {
   browser: panel("browser", combos.browserPanel, (c) => c.state?.browserPanelAvailable === true),
   workspace: panel("workspace", combos.workspaceFiles),
   companion: panel("companion", combos.sideChat, (c) =>
-    canPresentGatewayMethod(c.state, "sessions.companion.state", "operator.read"),
+    canPresentGatewayMethod(c.state, "sessions.create", "operator.write"),
   ),
   desktop: panel("desktop", combos.desktopPanel, (c) => c.desktopAvailable === true),
   discussion: panel(
@@ -45,7 +45,6 @@ export const SIDEBAR_PANEL_SHORTCUTS = {
   processes: undefined,
 };
 
-/** Keyboard and panel metadata use the same availability policy. */
 export function resolveSidebarPanelShortcut(
   event: KeyboardEvent,
   context: () => PanelContext,

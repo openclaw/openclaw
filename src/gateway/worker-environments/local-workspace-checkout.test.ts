@@ -9,15 +9,13 @@ import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-nati
 import * as worktreeGit from "../../agents/worktrees/git.js";
 import * as commandStdinFile from "../../process/command-stdin-file.js";
 import * as execution from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { prepareLocalWorkspaceCheckout } from "./local-workspace-checkout.js";
 import * as packOwner from "./workspace-git-base.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("refreshes independent checkouts without replacing unchanged files or dependencies", async ({
   signal,
@@ -115,7 +113,6 @@ it.each([
     ]) {
       vi.stubEnv(key, "synthetic-host-only");
     }
-    // Observe process boundaries without executing Windows programs on a POSIX host.
     vi.spyOn(nativeWorktreeFilesystem, "remove").mockResolvedValue();
     const pack = path.join(root, "fixture.pack");
     await fs.writeFile(pack, "fixture");
@@ -250,7 +247,6 @@ it("filters URL and named-remote fetches without sharing host objects or credent
         ...args,
       );
     await fetch("fetch", "--no-tags", remote, ...heads.slice(1, 4));
-    // Inspect only present objects; asking cat-file for a missing blob would fetch it.
     expect(
       await git(destination, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
     ).not.toContain(obsoleteBlob);

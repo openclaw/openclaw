@@ -3,7 +3,6 @@ import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { createFinalizeArgs } from "./setup.finalize.fixtures.test-support.js";
 import { ensureGatewayServiceForOnboarding } from "./setup.finalize.js";
 
-// systemd reports a stopped, disabled unit as not loaded, but its definition remains.
 const service = vi.hoisted(() => ({
   isLoaded: vi.fn(async () => false),
   hasInstalledDefinition: vi.fn(async () => true),

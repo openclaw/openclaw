@@ -1,6 +1,5 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -9,6 +8,7 @@ import {
 } from "../../../infra/diagnostic-events.js";
 import { fixtureCatalog, staticRuntime } from "../../agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "../../agent-bundle-mcp-types.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { Agent, type AgentMessage } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
@@ -28,12 +28,12 @@ import {
 const tempPaths: string[] = [];
 let runtime: SessionMcpRuntime;
 
-// Restore harness-skipped tool owners; replace only the MCP transport.
 beforeAll(async () => {
   vi.doUnmock("../../agent-tool-definition-adapter.js");
   vi.doUnmock("../../agent-tools.async.js");
   vi.doUnmock("../../tool-fs-policy.js");
   vi.doUnmock("../../model-auth.js");
+  vi.doUnmock("../../model-selection.js");
   vi.doMock("../../agent-bundle-mcp-tools.js", async () => {
     const materialize = await import("../../agent-bundle-mcp-materialize.js");
     return {
@@ -51,8 +51,7 @@ afterEach(async () => cleanupTempPaths(tempPaths));
 it.each([false, true])(
   "configured MCP delivers the result with one lifecycle, cataloged=%s",
   async (cataloged) => {
-    const started = createDeferred();
-    const finish = createDeferred();
+    const gate = createEnteredGate();
     const marker = "configured-mcp-result";
     const toolName = "silent__delayed_local";
     const callable = cataloged ? "dispatch_action" : toolName;
@@ -61,7 +60,6 @@ it.each([false, true])(
     const finalContent = [{ type: "text" as const, text: marker }];
     const runId = `configured-mcp-${cataloged}`;
     const sessionKey = "agent:main:main";
-    // The session lists its full tool set, so tool construction reads the runtime config.
     const config: OpenClawConfig = {
       tools: {
         codeMode: false,
@@ -92,8 +90,7 @@ it.each([false, true])(
       getCatalog: async () => catalog,
       peekCatalog: () => catalog,
       callTool: async () => {
-        started.resolve();
-        await finish.promise;
+        await gate.hold();
         return { content: [{ type: "text", text: marker }] };
       },
       joinCleanup: async () => {},
@@ -127,7 +124,6 @@ it.each([false, true])(
         }),
       attemptOverrides: {
         runId,
-        // The session lists its full tool set, which overflows the harness's 2k prompt budget.
         model: makeProviderModelFixture({
           id: "gpt-test",
           api: "openai-completions",
@@ -144,7 +140,7 @@ it.each([false, true])(
     });
     try {
       await Promise.race([
-        started.promise,
+        gate.entered,
         attempt.then(() => {
           throw new Error("Tool never started");
         }),
@@ -152,7 +148,7 @@ it.each([false, true])(
       await nextTurn();
       expect(events).toMatchObject([startedEvent]);
       expect(requests).toHaveLength(1);
-      finish.resolve();
+      gate.release();
       await attempt;
       await nextTurn();
       expect(events).toMatchObject([
@@ -168,7 +164,7 @@ it.each([false, true])(
         },
       ]);
     } finally {
-      finish.resolve();
+      gate.release();
       try {
         await attempt;
       } finally {

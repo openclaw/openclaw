@@ -66,10 +66,6 @@ enum OpenClawBrand {
     static let carapaceSea = Color(red: 79 / 255.0, green: 200 / 255.0, blue: 174 / 255.0)
     static let uiAccent = OpenClawIOSBrand.accent
     static let uiAccentFill = uiAccent
-    // periphery:ignore - Keep the legacy UIKit hot-accent fill name for source compatibility.
-    static let uiAccentHot = uiAccentFill
-    // periphery:ignore - Keep the legacy UIKit hot-accent foreground name for source compatibility.
-    static let uiAccentHotForeground = uiAccent
     static let uiVoid = OpenClawIOSBrand.canvas
     static let uiObsidian = OpenClawIOSBrand.raisedSurface
     static let uiTextSecondary = OpenClawIOSBrand.secondaryText
@@ -89,24 +85,16 @@ enum OpenClawBrand {
     static let prominentForeground = Color(uiColor: OpenClawIOSBrand.prominentForeground)
     static let switchOn = Color(uiColor: OpenClawIOSBrand.switchOn)
     static let accentFill = Color(uiColor: Self.uiAccentFill)
-    // periphery:ignore - Keep the legacy SwiftUI hot-accent fill name for source compatibility.
-    static let accentHot = Color(uiColor: Self.uiAccentHot)
-    // periphery:ignore - Keep the legacy SwiftUI hot-accent foreground name for source compatibility.
-    static let accentHotForeground = Color(uiColor: Self.uiAccentHotForeground)
     static let canvas = Color(uiColor: Self.uiVoid)
     static let surfaceRaised = Color(uiColor: Self.uiObsidian)
-    static let surfaceMuted = Color(uiColor: adaptiveUIColor(light: (239, 238, 237), dark: (35, 35, 34)))
+    static let surfaceMuted = Color(uiColor: OpenClawIOSBrand.mutedSurface)
     static let sidebarSurface = Color(uiColor: adaptiveUIColor(light: (245, 244, 243), dark: (35, 35, 34)))
     static let selection = Color(uiColor: adaptiveUIColor(light: (227, 226, 225), dark: (50, 50, 49)))
     static let border = Color(uiColor: OpenClawIOSBrand.border)
-    static let textStrong = Color(uiColor: adaptiveUIColor(light: (32, 32, 30), dark: (243, 243, 238)))
+    static let textStrong = Color(uiColor: OpenClawIOSBrand.strongText)
     static let text = Color(uiColor: OpenClawIOSBrand.text)
     static let textSecondary = Color(uiColor: Self.uiTextSecondary)
     static let textTertiary = Color(uiColor: OpenClawIOSBrand.tertiaryText)
-    // periphery:ignore - Keep the legacy SwiftUI name for the canvas color for source compatibility.
-    static let void = canvas
-    // periphery:ignore - Keep the legacy SwiftUI name for the raised surface color for source compatibility.
-    static let obsidian = surfaceRaised
     static let danger = Color(uiColor: Self.uiDanger)
     static let ok = Color(uiColor: Self.uiOK)
     static let warn = Color(uiColor: Self.uiWarn)

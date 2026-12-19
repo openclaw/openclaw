@@ -9,10 +9,23 @@ title: "Sub-agents"
 sidebarTitle: "Sub-agents"
 ---
 
-Sub-agents are background agent runs spawned from an existing agent run.
-Each one runs in its own session (`agent:<agentId>:subagent:<uuid>`) and,
-by default, **announces** its result back to the requester for review.
-Subagent runs are tracked by the native subagent lifecycle owner.
+Your agent can ask other agents to work on separate parts of a task and bring their answers back to your chat. These helpers are called **sub-agents**.
+
+## Delegate a task
+
+Give your agent the material it needs and ask for a specific result. For example, paste two proposals into a chat and ask:
+
+> Ask one sub-agent to compare prices and another to check deadlines. Wait for both, then recommend one proposal and explain the tradeoff.
+
+If your agent has permission to start sub-agents, it can split the work. Each helper needs access to the relevant information and uses additional model tokens. If your agent can’t delegate, ask it to do the comparison itself.
+
+In the original chat, open **Panels** → **Subagents** in the OpenClaw App UI. Select a working or finished helper to read its progress. In chat, you can also use `/subagents list` where commands are available.
+
+A finished helper has stopped working. Your agent may still be waiting for another result or preparing the recommendation. Look for the combined answer in the original chat. If it’s missing, ask your agent which results it received before starting over.
+
+## How sub-agents run
+
+Each sub-agent runs in its own session (`agent:<agentId>:subagent:<uuid>`) and, by default, **announces** its result back to the requester for review. The native subagent lifecycle owner tracks these runs.
 
 Goals:
 
@@ -41,12 +54,13 @@ omits steering it can no longer match. The child receives this history alongside
 the fork keeps the opening request and the most recent messages that fit. A
 stopped prompt and its partial reply take two slots and stay together. Older
 guidance remains in the copied session history.
-Named subagent sessions use their task title without an automatic “Subagent:”
-prefix; their parent relationship and view-only state still identify the run.
+The Control UI shows a subagent's `label` without a “Subagent:” prefix.
+If you omit the label or leave it blank, a new hidden native subagent without
+its own worktree uses a short excerpt from the start of its task as its title.
+Worktree sessions, visible sessions, and ACP runs keep their own naming rules.
 
-A subagent run ends; a session does not. In the Control UI, open **Subagents**
-from the parent conversation to see child runs, including swarm workers, under **Running** and
-**Finished**. Selecting a run opens its existing view-only transcript beside
+A subagent run ends; a session does not. In the parent conversation, open **Panels** → **Subagents**
+to see working and finished helpers, including swarm workers. Selecting a run opens its existing view-only transcript beside
 the parent. **Back to Subagents** returns to the list without replacing the
 parent conversation or its draft. Each parent initially shows up to 100 working
 children and ten finished children. Older workers can appear as soon as the

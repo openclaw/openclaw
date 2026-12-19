@@ -1,7 +1,6 @@
 import { getAiTransportHost } from "../host.js";
 import type { ModelRequestHeaders } from "../types.js";
 
-/** Inspect resolved credential shape for auth routing without exposing its value. */
 export function isAnthropicOAuthApiKey(apiKey: unknown): boolean {
   return (
     typeof apiKey === "string" &&

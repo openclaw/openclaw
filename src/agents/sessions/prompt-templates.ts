@@ -18,7 +18,7 @@ export interface PromptTemplate {
   argumentHint?: string;
   content: string;
   sourceInfo: SourceInfo;
-  filePath: string; // Absolute path to the template file
+  filePath: string;
 }
 
 function loadTemplateFromFile(filePath: string, sourceInfo: SourceInfo): PromptTemplate | null {
@@ -50,11 +50,8 @@ function loadTemplateFromFile(filePath: string, sourceInfo: SourceInfo): PromptT
 }
 
 interface LoadPromptTemplatesOptions {
-  /** Working directory for project-local templates. */
   cwd: string;
-  /** Agent config directory for global templates. */
   agentDir: string;
-  /** Explicit prompt template paths (files or directories). */
   promptPaths: string[];
 }
 
@@ -63,7 +60,6 @@ function resolvePromptPath(p: string, cwd: string): string {
   return isAbsolute(normalized) ? normalized : resolve(cwd, normalized);
 }
 
-/** Load explicit prompt paths with metadata for their source scope. */
 export function loadPromptTemplates({
   cwd,
   agentDir,
@@ -116,10 +112,6 @@ export function loadPromptTemplates({
   return templates;
 }
 
-/**
- * Expand a prompt template if it matches a template name.
- * Returns the expanded content or the original text if not a template.
- */
 export function expandPromptTemplate(text: string, templates: PromptTemplate[]): string {
   const match = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
   if (!match) {

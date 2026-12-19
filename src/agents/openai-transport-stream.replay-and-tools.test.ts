@@ -241,7 +241,6 @@ describe("openai transport stream", () => {
 
     await expect(async () => {
       for await (const event of result.stream) {
-        // Consume until the provider stream rejects.
         void event;
       }
     }).rejects.toBe(streamFailure);

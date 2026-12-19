@@ -1,4 +1,3 @@
-// Exercise the public TTS runtime with the actual OpenAI speech provider in one module graph.
 import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -19,7 +18,6 @@ import { buildOpenAISpeechProvider } from "./speech-provider.js";
 const REQUEST_TIMEOUT_MS = 100;
 const STALLED_REQUEST_WATCHDOG_MS = 1_000;
 const TIMEOUT_CASE_MS = 2_000;
-// Vitest also replaces node:timers exports; retain the real watchdog functions first.
 const { clearTimeout: clearWatchdog, setTimeout: setWatchdog } = timers;
 
 const { resolveTtsConfig, getTtsProvider } = ttsRuntime;
@@ -59,7 +57,6 @@ async function withHangingSpeechServer<T>(
   ) => Promise<void>,
 ): Promise<void> {
   const startedAt = Date.now();
-  // Keep setup finite and leave one caller timeout for drainage before the case deadline.
   const watchdogDeadline = startedAt + TIMEOUT_CASE_MS - REQUEST_TIMEOUT_MS;
   const watchdogFailure = createDeferred<never>();
   const requestStarted = createDeferred<void>();
@@ -97,7 +94,6 @@ async function withHangingSpeechServer<T>(
           res.writeHead(200, { "content-type": "audio/mpeg" });
           res.write(Buffer.alloc(16));
         }
-        // Leave the response unfinished to prove the provider deadline also closes the connection.
       },
       async (baseUrl) => {
         armWatchdog(watchdogDeadline);
@@ -115,7 +111,6 @@ async function withHangingSpeechServer<T>(
     );
   } finally {
     clearWatchdog(watchdog);
-    // Socket teardown must precede drainage when the watchdog interrupts a hanging response.
     await settlement;
   }
 }
@@ -338,7 +333,6 @@ describe("OpenAI speech public runtime contract", () => {
     { timeout: TIMEOUT_CASE_MS },
     async (testCase) => {
       if (!testCase.partialBody) {
-        // Reach the header stall before advancing the caller's deadline; connection setup varies.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       }
       await withHangingSpeechServer(

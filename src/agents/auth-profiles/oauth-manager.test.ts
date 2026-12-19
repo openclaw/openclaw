@@ -316,6 +316,30 @@ describe("createOAuthManager", () => {
   });
 
   it.each([false, true])(
+    "reuses a saved credential on forced refresh only if its access changed (changed=%s)",
+    async (changed) => {
+      await withOAuthAgentDirs("oauth-manager-reuse-", async ({ mainAgentDir }) => {
+        const profileId = "openai:default";
+        const accountId = "test-account";
+        const attempted = rotated({ accountId });
+        const saved = rotated({ accountId, access: changed ? "saved-access" : attempted.access });
+        const refreshed = rotated({ accountId, access: "fresh-access", refresh: "fresh-refresh" });
+        const refreshCredential = vi.fn(async () => refreshed);
+        const manager = createTestManager({ refreshCredential });
+        saveCredential(profileId, saved, mainAgentDir);
+        const result = await manager.resolveOAuthAccess({
+          profileId,
+          credential: attempted,
+          store: { version: 1, profiles: { [profileId]: attempted } },
+          forceRefresh: true,
+        });
+        expect(result?.apiKey).toBe(changed ? saved.access : refreshed.access);
+        expect(refreshCredential).toHaveBeenCalledTimes(changed ? 0 : 1);
+      });
+    },
+  );
+
+  it.each([false, true])(
     "refreshes adopted external OAuth and redacts failures (reject=%s)",
     async (reject) => {
       await withOAuthAgentDirs("oauth-manager-refresh-", async ({ agentDir }) => {
@@ -417,7 +441,6 @@ describe("createOAuthManager", () => {
         let readsBeforeFailure = 0;
         const manager = createTestManager({
           refreshCredential: vi.fn(async () => {
-            // Arm faults after the real owner has persisted its pending refresh fence.
             readsBeforeFailure = readStore.mock.calls.length;
             readStore.mockRejectedValueOnce(ownerReadError).mockRejectedValue(recoveryReadError);
             updateStore.mockRejectedValue(ownerCleanupError);
@@ -622,7 +645,6 @@ describe("Copilot tenant boundaries", () => {
       await withOAuthAgentDirs("oauth-manager-copilot-", async ({ agentDir }) => {
         const failure = mode !== "refresh";
         const sameTenant = mode === "recover";
-        // Post-claim recovery requires positive identity; ordinary refresh does not.
         const identity = failure ? { accountId: "shared-account-fixture" } : {};
         const local = {
           ...credential("acme.ghe.com", "child-fixture", Date.now() - 60_000),
@@ -708,7 +730,6 @@ describe("credentials owned by a running Gateway", () => {
       gatewayOwner.stateDir = process.env.OPENCLAW_STATE_DIR;
       const manager = createTestManager({ refreshCredential });
 
-      // Like agent exec: this run's own state moves, its credentials stay with the Gateway.
       const result = redirected
         ? withEnvAsync({ OPENCLAW_STATE_DIR: path.join(mainAgentDir, "exec-state") }, () =>
             withAuthProfileStoreAgentDir(mainAgentDir, gatewayOwner.stateDir!, () =>

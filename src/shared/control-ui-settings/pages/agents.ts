@@ -1,6 +1,5 @@
 import { defineSettingsPage } from "../define.js";
 
-// The agent is part of the path, so these IDs are the same for every agent.
 export const AGENT_OVERVIEW_SETTINGS = defineSettingsPage({
   path: "/settings/agents",
   title: "Agents > Overview",
@@ -31,6 +30,8 @@ export const AGENT_TOOLS_SETTINGS = defineSettingsPage({
   settings: {
     "agent.tools.access.*": { label: "Tool access" },
     "agent.tools.profile": { label: "Tool presets" },
+    "agent.tools.ssh": { label: "SSH machines" },
+    "agent.tools.ssh.*": { label: "SSH machine access" },
   },
 });
 
@@ -44,7 +45,6 @@ export const AGENT_SKILLS_SETTINGS = defineSettingsPage({
   },
 });
 
-// Settings > Memory > Dreams draws the same panel for its agent.
 export const AGENT_MEMORY_SETTINGS = defineSettingsPage({
   path: "/settings/agents",
   title: "Agents > Memory",
@@ -53,11 +53,7 @@ export const AGENT_MEMORY_SETTINGS = defineSettingsPage({
   settings: {
     "agentsPage.memorySettings": { label: "Memory" },
     "agentsPage.memoryImport": { label: "Import memory" },
-    "agentsPage.dreaming": { label: "Dreaming" },
-    "agentsPage.dreamingWaiting": { label: "Waiting for promotion" },
-    "agentsPage.dreamingPromotions": { label: "Recent promotions" },
-    "agentsPage.dreamingDailyLog": { label: "From the daily log" },
-    "agentsPage.dreamingInsights": { label: "Imported insights" },
-    "agentsPage.dreamingWiki": { label: "Memory wiki" },
+    "agentsPage.memoryWikiPanelInsights": { label: "Imported insights" },
+    "agentsPage.memoryWikiPanelWiki": { label: "Memory wiki" },
   },
 });

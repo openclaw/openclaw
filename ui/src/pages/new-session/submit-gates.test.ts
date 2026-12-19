@@ -6,10 +6,9 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
-// Keep the intentional silent gates in sync with submit-gates.ts.
 const SILENT_SUBMIT_GATES = ["submitting", "empty-draft"];
 const projectMethods = [
   "sessions.create",
@@ -89,12 +88,7 @@ function unavailableModel(reason: "missing-auth" | "auth-failed" | "cooldown") {
   return { id: "gpt-5.6-luna", provider: "openai", available: false, unavailableReason: reason };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 describe("DraftSubmissionFlow submit gates", () => {
   it.each(["registered", "cloned"] as const)(
@@ -147,7 +141,7 @@ describe("DraftSubmissionFlow submit gates", () => {
       {
         id: "openclaw",
         source: "agent",
-        cloudPlacementExecutionMode: "worker-turn",
+        cloudPlacementExecutionMode: "remote-exec",
         devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
       },
       { available: () => freeSlots, deviceFolders: true },
@@ -163,14 +157,44 @@ describe("DraftSubmissionFlow submit gates", () => {
       },
     });
     expect(place.deviceFolder).toEqual({ deviceId: "runner", path: "/srv/project" });
-    // The pending session itself can hold the device's only slot.
     freeSlots = 0;
     await gateway.refreshCloudProfiles();
     expect(place.deviceFolderAvailable).toBe(false);
     expect(flow.submitBlock()).toBeUndefined();
   });
 
-  it.each(["retry", "choose-workspace"] as const)(
+  it("keeps device-folder attachments in the draft and names the next step", async () => {
+    const { place, flow, gateway } = deviceFixture(
+      "runner",
+      {
+        id: "openclaw",
+        source: "agent",
+        cloudPlacementExecutionMode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      { deviceFolders: true },
+    );
+    await gateway.refreshCloudProfiles();
+    place.selectDevice("runner");
+    place.selectDeviceFolder("/srv/project");
+    const image = {
+      id: "shot",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,aQ==",
+    };
+    flow.attachmentDraft.replace([image]);
+    expectGate(
+      flow,
+      "folder",
+      "A session in an existing device folder can’t start with attachments. Remove them and start the session, then send images in the chat. Refer to other files by their path in the folder.",
+    );
+    expect(flow.attachmentDraft.attachments).toEqual([image]);
+    flow.attachmentDraft.replace([]);
+    expect(flow.submitBlock()).toBeUndefined();
+  });
+
+  it.each(["retry", "choose-workspace", "ssh"] as const)(
     "retains a saved project after failed discovery until %s resolves the choice",
     async (recovery) => {
       replaceBrowserPreference("ws://gateway.example", "main", {
@@ -181,14 +205,28 @@ describe("DraftSubmissionFlow submit gates", () => {
       const discovery = createDeferred<ProjectsListResult>();
       const availability = createDeferred<ProjectsCheckoutOptionsResult>();
       let projects = discovery.promise;
-      const { place, flow, context } = withMessage({
-        methods: projectMethods,
+      const { place, flow, context, gateway } = withMessage({
+        methods: [...projectMethods, "environments.list"],
+        scopes: adminScopes,
         request: (method) =>
-          method === "projects.list"
-            ? projects
-            : method === "projects.checkoutOptions"
-              ? availability.promise
-              : Promise.resolve({ repositoryStatus: "not_git", branches: [] }),
+          method === "environments.list"
+            ? Promise.resolve({
+                environments: [
+                  {
+                    id: "node:ssh:Cedar",
+                    type: "node",
+                    status: "available",
+                    sessionHost: false,
+                    capabilities: ["ssh", "system.run"],
+                  },
+                ],
+                profiles: [],
+              })
+            : method === "projects.list"
+              ? projects
+              : method === "projects.checkoutOptions"
+                ? availability.promise
+                : Promise.resolve({ repositoryStatus: "not_git", branches: [] }),
       });
       const read = place.browser.refreshProjects();
       expectGate(flow, "preference-restore", "Restoring your last session setup…");
@@ -204,7 +242,11 @@ describe("DraftSubmissionFlow submit gates", () => {
       await flow.submit(undefined, true);
       expect(context.sessions.createResult).not.toHaveBeenCalled();
 
-      if (recovery === "choose-workspace") {
+      if (recovery === "ssh") {
+        await gateway.inventory.start();
+        place.selectDevice("ssh:Cedar");
+        expect(place.execNode).toBe("ssh:Cedar");
+      } else if (recovery === "choose-workspace") {
         place.applyFolder("/workspace");
       } else {
         projects = Promise.resolve({
@@ -221,6 +263,9 @@ describe("DraftSubmissionFlow submit gates", () => {
       await flow.submit();
       expect(context.sessions.createResult).toHaveBeenCalledOnce();
       const params = vi.mocked(context.sessions.createResult).mock.calls[0]?.[0];
+      if (recovery === "ssh") {
+        expect(params).toHaveProperty("execNode", "ssh:Cedar");
+      }
       if (recovery === "retry") {
         expect(params).toHaveProperty("projectId", "registered");
       } else {
@@ -566,7 +611,7 @@ describe("DraftSubmissionFlow submit gates", () => {
         "worktree-unavailable",
         result === "forbidden"
           ? "You need admin access to check Git for this folder. Ask an admin for access."
-          : "This folder cannot provide a Git checkout. Select New workspace to start empty, or choose a repository.",
+          : "OpenClaw can’t use this folder to start the session on a device. Choose New workspace to start without existing files, or pick a repository.",
       );
       await fixture.flow.submit();
       expect(fixture.context.sessions.createResult).not.toHaveBeenCalled();
@@ -595,7 +640,7 @@ describe("DraftSubmissionFlow submit gates", () => {
     await vi.waitFor(() => expect(fixture.place.devices()).toHaveLength(1));
     fixture.place.selectDevice("build-mac");
 
-    expectGate(fixture.flow, "device-runtime", "This runtime doesn’t support paired devices");
+    expectGate(fixture.flow, "device-runtime", "This harness doesn’t support paired devices.");
     expect(fixture.request).not.toHaveBeenCalledWith("node.list", expect.anything());
   });
 

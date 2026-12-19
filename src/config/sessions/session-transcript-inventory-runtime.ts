@@ -106,7 +106,6 @@ export async function readSessionTranscriptCorpusInWorker(
       const artifacts = await prepareArtifacts();
       assertCurrent();
       if (options.readOnly !== true && !continuation) {
-        // Default corpus discovery retains its historical writable-open admission.
         await prepareOpenClawAgentDatabaseExecution(database, assertCurrent);
       }
       const entries = await reader.readCorpusInventory({ scope, options, artifacts, continuation });

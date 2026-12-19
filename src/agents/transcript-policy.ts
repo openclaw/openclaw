@@ -1,8 +1,7 @@
-/**
- * Combines provider plugin replay hooks with core transport fallbacks so chat
- * history sanitization, tool IDs, thinking blocks, and turn validation align.
- */
-import { requiresReasoningContentReplay } from "@openclaw/ai/internal/openai-completions-compat";
+import {
+  observesStreamedReasoning,
+  requiresReasoningContentReplay,
+} from "@openclaw/ai/internal/openai-completions-compat";
 import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -24,6 +23,7 @@ const DEFAULT_TRANSCRIPT_POLICY: TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: false,
   repairToolUseResultPairing: true,
   preserveSignatures: false,
+  preserveSignedThinkingBeforeCompaction: false,
   sanitizeThoughtSignatures: undefined,
   dropThinkingBlocks: false,
   dropReasoningFromHistory: false,
@@ -38,13 +38,6 @@ function modelDisablesReasoningEffort(model?: ProviderRuntimeModel): boolean {
   return compat?.supportsReasoningEffort === false;
 }
 
-/**
- * Provides a narrow replay-policy fallback for providers that do not have an
- * owning runtime plugin.
- *
- * This exists to preserve generic custom-provider behavior. Bundled providers
- * should express replay ownership through `buildReplayPolicy` instead.
- */
 function buildUnownedProviderTransportReplayFallback(
   params: {
     modelApi?: string | null;
@@ -72,6 +65,7 @@ function buildUnownedProviderTransportReplayFallback(
     isOpenAiResponses && /(?:^|[./:_-])claude(?:$|[./:_-])/.test(modelId);
   return {
     sanitizeMode: isGoogle ? "full" : undefined,
+    preserveSignedThinkingBeforeCompaction: isGoogle ? true : undefined,
     sanitizeToolCallIds: true,
     toolCallIdMode: "strict",
     sanitizeThoughtSignatures: isGoogle
@@ -81,7 +75,9 @@ function buildUnownedProviderTransportReplayFallback(
         }
       : undefined,
     dropReasoningFromHistory: isStrictOpenAiCompatible
-      ? params.model?.reasoning !== true && !requiresReasoningContentReplay(params.modelId)
+      ? params.model?.reasoning !== true &&
+        !observesStreamedReasoning(params.model) &&
+        !requiresReasoningContentReplay(params.modelId)
       : undefined,
     applyAssistantFirstOrderingFix: isGoogle || isStrictOpenAiCompatible ? true : undefined,
     validateGeminiTurns: isGoogle || isStrictOpenAiCompatible ? true : undefined,
@@ -90,7 +86,6 @@ function buildUnownedProviderTransportReplayFallback(
   };
 }
 
-/** Resolve the effective replay policy from the prepared provider and model context. */
 export function resolveTranscriptPolicy(params: {
   modelApi?: string | null;
   provider?: string | null;
@@ -123,7 +118,6 @@ export function resolveTranscriptPolicy(params: {
     model: params.model,
   };
 
-  // Provider hooks replace the transport fallback, not the core history invariant.
   const buildReplayPolicy = runtimePlugin?.buildReplayPolicy;
   const isChatCompletions = params.modelApi === "openai-completions";
   const replayPolicy = buildReplayPolicy
@@ -137,7 +131,6 @@ export function resolveTranscriptPolicy(params: {
       });
     }
   }
-  // Chat Completions opts into references. Other transports may later select a checkpoint or delta.
-  policy.supportsTurnInstructionReferences = isChatCompletions;
+  policy.supportsTurnInstructionReferences ||= isChatCompletions;
   return policy;
 }

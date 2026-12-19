@@ -1,3 +1,4 @@
+import { emitGatewayStartupDiagnostic } from "../infra/gateway-boot-restart.js";
 import type { PreparedReadinessChecker } from "./health/types.js";
 import type { GatewayStartupTrace } from "./server-startup-trace.js";
 import { announceGatewayInstallationReady } from "./stale-install.js";
@@ -7,7 +8,6 @@ type GatewayReadinessLog = {
   getReadiness: PreparedReadinessChecker;
   isClosing?: () => boolean;
   startupTrace?: GatewayStartupTrace;
-  /** Agent databases still inspecting after an unclean stop; readiness is checked again once they settle. */
   waitForAgentPreparation?: (agentId: string) => Promise<void> | undefined;
 };
 
@@ -55,6 +55,7 @@ export async function logGatewaySidecarsReady(
     ["postReadySidecarCount", params.postReadySidecarCount],
   ]);
   params.startupTrace?.mark("sidecars.ready");
+  emitGatewayStartupDiagnostic();
   await logGatewayReady(params);
 }
 

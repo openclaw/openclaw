@@ -13,7 +13,6 @@ const modalModule = vi.hoisted(() => ({
   canReload: (): boolean => false,
 }));
 
-// Keep the production renderer; hold and reject its actual cold-import boundary.
 vi.mock("./modal-dialog.tsx", async (importOriginal) => {
   modalModule.load();
   if (modalModule.load.mock.calls.length === 1) {
@@ -27,7 +26,6 @@ vi.mock("../app/stale-chunk-reload.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../app/stale-chunk-reload.ts")>();
   return {
     ...actual,
-    // Vitest wraps rejected mock imports; browsers deliver the original import error.
     isStaleChunkImportError: (error: unknown) =>
       actual.isStaleChunkImportError(
         error instanceof Error && error.cause instanceof Error ? error.cause : error,

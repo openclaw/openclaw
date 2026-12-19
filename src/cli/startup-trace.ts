@@ -1,4 +1,3 @@
-// Shared startup tracing for the entry wrapper and CLI dispatcher.
 import process from "node:process";
 import { getHeapStatistics } from "node:v8";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
@@ -71,11 +70,9 @@ export function formatGatewayStartupMemoryUsage(): string {
     workers.workerHeapTotalBytes === undefined
       ? ""
       : ` workerHeapMb=${(workers.workerHeapTotalBytes / 1024 / 1024).toFixed(1)} workerHeapSource=cached`;
-  // MiB: RSS includes worker isolates; the heap belongs to the main isolate.
   return `rssMb=${(process.memoryUsage.rss() / 1024 / 1024).toFixed(1)} heapUsedMb=${(getHeapStatistics().used_heap_size / 1024 / 1024).toFixed(1)} workers=${workers.workerCount} workerHeapSamples=${workers.workerHeapSampledCount}/${workers.workerCount}${workerHeap}`;
 }
 
-/** Collect process facts once; Gateway startup consumes them before serving. */
 export function recordGatewayBootstrapStep(
   name: string,
   startedAt: number,
@@ -109,7 +106,6 @@ export function consumeGatewayBootstrapSteps(): GatewayBootstrapStep[] {
   return steps.toSorted((a, b) => a.startedAt - b.startedAt || a.name.localeCompare(b.name));
 }
 
-/** Whether this process writes the startup trace (`OPENCLAW_GATEWAY_STARTUP_TRACE`). */
 export function isGatewayStartupTraceEnabled(): boolean {
   return isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
 }
@@ -135,7 +131,6 @@ export async function measureGatewayBootstrapStep<T>(
   }
   const startedAt = performance.now();
   const { formatConsoleDiagnosticLine } = await import("../logging/json-console-line.js");
-  // Update filters the trace it enables internally; keep ordinary progress visible.
   const starting = `[gateway] startup ${progressEnabled ? "phase" : "trace"}: ${name} starting total=${startedAt.toFixed(1)}ms`;
   process.stderr.write(`${formatConsoleDiagnosticLine({ level: "info", message: starting })}\n`);
   const progress =
@@ -283,8 +278,6 @@ export function createGatewayDispatchStartupTrace(
     }
   };
   if (enabled) {
-    // Direct process.exit paths cannot await config-backed formatting. Never
-    // silently lose explicitly requested trace records on an unknown early exit.
     process.once("exit", flushPendingPlainOnExit);
   }
   const writeMessage = (message: string) => {
@@ -375,7 +368,6 @@ export function createGatewayDispatchStartupTrace(
           }
           bufferCompletedTimelineSpan = timelineActivation === "unknown";
         }
-        // Match live spans: activation/import waits precede the measured operation.
         if (bufferCompletedTimelineSpan) {
           timelineStartedAt = performance.now();
         }
@@ -417,7 +409,6 @@ export async function configureCliStartupDiagnostics(
   }
   const { withConsoleLogsRoutedToStderr } = await import("./json-output-mode.js");
   const { readSourceConfigBestEffort } = await import("../config/io.js");
-  // Clients need authored flags; Gateway admission supplies its isolated config reader.
   const config = await withConsoleLogsRoutedToStderr(readConfig ?? readSourceConfigBestEffort);
   await Promise.all(activeTraces.map((trace) => trace.configureDiagnosticsTimeline(config)));
 }

@@ -56,7 +56,6 @@ function readDiscordErrorStatus(err: unknown): number | undefined {
 export function classifyDiscordDeliveryFailure(error: unknown): DiscordDeliveryFailure {
   const candidates = collectDiscordErrorCandidates(error);
 
-  // An HTTP response proves the request reached Discord, even with a nested transport error.
   for (const candidate of candidates) {
     const status = readDiscordErrorStatus(candidate);
     if (status !== undefined) {
@@ -78,7 +77,6 @@ export function classifyDiscordDeliveryFailure(error: unknown): DiscordDeliveryF
   ) {
     return "ambiguous";
   }
-  // A confirmed connect/DNS failure is safer than generic outer "fetch failed" wording.
   if (
     candidates.some(
       (candidate) =>
@@ -119,11 +117,6 @@ export function canFallbackDiscordWebhookSend(error: unknown): boolean {
   return failure === "rejected" || failure === "pre-connect";
 }
 
-// Discord rejects opening a DM with code 40003 ("You are opening direct
-// messages too fast") on a non-429 response, so neither the REST scheduler's
-// RateLimitError requeue nor the 429 check below sees it. Only DM-open call
-// sites opt in: there the channel was not created, so a bounded retry that
-// honors the reported cooldown is safe. Other operations keep rejecting.
 const DISCORD_DM_OPEN_THROTTLE_CODE = 40003;
 
 function readDiscordErrorCode(err: unknown): number | undefined {
@@ -170,8 +163,6 @@ export function createDiscordRetryRunner(params: {
   signal?: AbortSignal;
 }): DiscordRetryRunner {
   const retryConfig = resolveRetryConfig(DISCORD_RETRY_DEFAULTS, params.retry);
-  // Extend only the per-request runner. A delivery may contain several REST
-  // writes, so replaying its outer adapter can duplicate already-sent chunks.
   const attempts =
     retryConfig.attempts > 1
       ? retryConfig.attempts + DISCORD_GATEWAY_RECONNECT_EXTRA_ATTEMPTS
@@ -214,8 +205,6 @@ export function createDiscordRetryRunner(params: {
       if (!allowDmOpenThrottleRetry || !hasDiscordDmOpenThrottleRejection(err)) {
         return undefined;
       }
-      // The DM-open throttle arrives as a plain DiscordError; its cooldown is
-      // the body retry_after or the Retry-After header, parsed at construction.
       for (const candidate of collectDiscordErrorCandidates(err)) {
         const seconds = parseDiscordRetryAfterBodySeconds(
           candidate && typeof candidate === "object" && "retryAfterSeconds" in candidate
@@ -240,8 +229,6 @@ export function createDiscordRetryRunner(params: {
           try {
             await sleepWithAbort(delayMs, signal);
           } catch (error) {
-            // Preserve the owner's timeout error and clear the pending retry timer
-            // when a webhook deadline expires in the middle of Discord backoff.
             throw signal.aborted && signal.reason instanceof Error ? signal.reason : error;
           }
         },

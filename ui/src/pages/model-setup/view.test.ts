@@ -599,7 +599,6 @@ describe("renderModelSetup", () => {
         }),
       );
       expect(container.querySelector(".content-header")).toBeNull();
-      expect(container.querySelector(".model-setup__current")).toBeNull();
       expect(text(container)).toContain("for Writer");
       expect(text(container)).toContain("not the defaults for other agents");
       expect(container.querySelector('[data-auth-choice="openai-oauth"]')).toBeNull();

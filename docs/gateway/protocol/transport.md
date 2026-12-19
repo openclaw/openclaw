@@ -251,6 +251,26 @@ For `chat.send`, reconnect retries preserve the original submission key;
 recorded user messages and input receipts prevent duplicate dispatch even after
 cache expiry or restart. See [chat submission idempotency](/gateway/protocol/rpc-session-control).
 
+### Long-operation receipts
+
+If a client offers `long-operation-receipts-v1` and `hello-ok.features.capabilities`
+echoes it, the Gateway sends a matching `{status: "accepted"}` when the handler
+starts. This is not completion or approval. Wait for the final response or error.
+Without opt-in, these operations return only their final response:
+
+- `agents.avatar.generate`, `ollama.pull.start`, `worktrees.restore`, `projects.add`
+  with `gitUrl`, `/download` or `POST /dashboard` on `browser.request` or `browser.dashboard.request`.
+- `openclaw.chat`, `sessions.companion.ask`, `sessions.dispatch`, `sessions.move`,
+  `sessions.reclaim`, `sessions.compact` without `maxLines`.
+- `plugins.install`, `skills.install`, `talk.session.close` without discard or disposition.
+- `wizard.next`, `web.login.wait`, `openclaw.setup.activate`, `openclaw.setup.auto`,
+  `openclaw.setup.verify`, `openclaw.setup.welcome.start`, `update.report` with
+  `action: "submit"`.
+- `terminal.upload`, `device.scopes.waitUpgrade`, `exec.approval.waitDecision`,
+  `plugin.approval.waitDecision`, `agent.wait` and `question.waitAnswer` for
+  waits of at least 60 seconds. The default agent poll is short; an unbounded
+  question wait qualifies.
+
 ### Profile binding
 
 Use profile binding only when `hello-ok.features.capabilities` includes
@@ -302,9 +322,21 @@ separate from [scheduled agent heartbeats](/gateway/heartbeat); disabling agent
 heartbeats does not disable connection monitoring.
 
 A ping queued behind outgoing data is governed by transport inactivity, including
-partial write progress and incoming traffic. Once its write completes, the peer
-gets a full 25-second pong window; unrelated incoming messages do not extend that
-window. The periodic check closes expired connections and releases their owners.
+partial write progress and incoming traffic. Once the write completes, the
+Gateway allows authenticated Control UI browser operators 90 seconds for a
+pong. Other authenticated clients still get 25 seconds, with expiry checked
+periodically. Unrelated application messages do not extend the pong deadline.
+
+For a Control UI connection, a pong that echoes the outstanding ping satisfies
+the check. The Gateway also accepts an empty pong so that a proxy can answer on
+the browser's behalf. That confirms the connection to the proxy, not that the
+browser beyond it is reachable. A nonempty pong with different data counts as
+inbound traffic for diagnostics but neither satisfies the check nor extends its
+deadline.
+
+The Control UI also runs its own browser watchdog. It can replace an
+unresponsive connection before the Gateway's pong deadline expires.
+
 Transport inactivity is not an independent write-only deadline: a peer sending
 traffic can keep a queued write alive. Existing slow-consumer buffer limits still
 apply. Streaming transports retain their stream-owner lifecycle policy.

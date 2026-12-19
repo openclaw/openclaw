@@ -13,11 +13,6 @@ type PersistedThinkingSelection = {
   thinking?: string;
 };
 
-/**
- * Reject a new explicit level only when the current catalog can authoritatively
- * prove the selected model does not offer it. Existing unknown or stale jobs
- * stay editable so operators can repair unrelated settings or pause them.
- */
 export function getCronModelThinkingIncompatibility(
   form: Pick<CronFormState, "payloadKind" | "payloadModel" | "payloadThinking">,
   catalog: CatalogSnapshot | undefined,
@@ -43,7 +38,6 @@ export function getCronModelThinkingIncompatibility(
           value.toLowerCase(),
       )
     : undefined;
-  // An omitted levels list means this catalog entry cannot make a compatibility claim.
   if (!knownModel?.thinkingLevels) {
     return undefined;
   }
@@ -51,7 +45,6 @@ export function getCronModelThinkingIncompatibility(
   const supported = knownModel.thinkingLevels.some(
     (level) => normalizeThinkingOptionValue(level.id) === requestedThinking,
   );
-  // An explicit empty profile hides all picker choices, but preserves a legacy Off override.
   if (supported || (knownModel.thinkingLevels.length === 0 && requestedThinking === "off")) {
     return undefined;
   }

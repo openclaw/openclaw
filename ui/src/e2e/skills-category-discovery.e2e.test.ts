@@ -224,7 +224,6 @@ suite.define(() => {
         await gateway.resolveDeferred("skills.categories");
         await row(page, notebook.displayName).waitFor();
         await frames(page);
-        // Include recent-input entries: fast navigation must not mask directory-arrival shifts.
         expect(await shifts.evaluate((probe) => probe.read().entries)).toEqual([]);
         await shifts.dispose();
         const research = button(page, "Research");
@@ -311,18 +310,15 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl + "skills");
       await row(page, index.displayName).waitFor();
       const scoped = { category: "research", limit: 20 };
-      // Clearing text keeps the category, but returning to All retires its in-flight read.
       const search = page.getByRole("searchbox", { name: "Search skills" });
       await search.focus();
       await page.keyboard.type("cit");
       await gateway.waitForRequest("skills.search", { match: { query: "cit" } });
       await shelf(page, "ClawHub").getByRole("heading", { name: notebook.displayName }).waitFor();
-      // Use the keyboard, not locator.fill/type: those would silently refocus a replacement input.
       await page.keyboard.type("ations");
       expect(await search.inputValue()).toBe("citations");
       expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
       await gateway.waitForRequest("skills.search", { match: { query: "citations" } });
-      // The registry found this semantic match even though neither its copy nor the category contains the query.
       await gateway.setMethodResponse("skills.search", { results: [atlas] });
       await button(page, "Research").click();
       const query = { ...scoped, query: "citations" };

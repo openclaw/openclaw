@@ -266,6 +266,32 @@ it("links a channel account detail back to the filtered request queue", () => {
   expect(container.textContent).not.toContain("1 pending");
 });
 
+it("counts channel requests without rescanning for each listed account", () => {
+  const props = createProps();
+  let visits = 0;
+  props.channels.pairingSnapshot = pairingSnapshot({
+    accounts: [personal, { ...personal, accountId: "work", accountLabel: "Work" }],
+    requests: [
+      { ...request, channel: "telegram" },
+      {
+        ...request,
+        requestId: "unlisted",
+        accountId: "unlisted",
+        get channel() {
+          visits++;
+          return personal.channel;
+        },
+      },
+    ],
+  });
+  const panel = renderInto(props, (current) =>
+    renderChannelPairingDetail(personal.channel, current),
+  );
+  expect(panel.querySelector("details")?.open).toBe(true);
+  expect(panel.textContent?.match(/No pending requests/g)).toHaveLength(2);
+  expect(visits).toBeLessThanOrEqual(2);
+});
+
 it("lets an admin link the approved sender to themselves or another person", async () => {
   const onPairingPromptChange = vi.fn();
   const container = renderInto(

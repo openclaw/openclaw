@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Generates package-lock.json files that mirror pnpm lock policy for
-// published packages while stripping dev-only dependency state.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -63,8 +61,6 @@ const NPM_LOCK_COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
 const NPM_LOCK_COMMAND_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const NPM_LOCK_DEFAULT_JOBS = 4;
 const NPM_LOCK_MAX_JOBS = 16;
-// Observed nested-override locks settle after one reload; a lock still changing after
-// this many reloads is oscillating and must fail instead of shipping an unstable lock.
 const NPM_LOCK_MAX_RELOAD_PASSES = 3;
 
 function usage() {
@@ -114,7 +110,6 @@ function parsePnpmScopedOverride(
       targetSelector: formatPnpmPackageSelector(parsed.targetPkg),
     };
   } catch {
-    // Let npm report malformed non-pnpm keys when it consumes the generated manifest.
     return undefined;
   }
 }
@@ -125,8 +120,6 @@ function normalizeOverrides(overrides: unknown): OverrideMap {
   }
   const normalized: OverrideMap = {};
   for (const [key, value] of Object.entries(overrides)) {
-    // pnpm's removal marker is not an npm version. Final lock membership checks
-    // still reject dependencies resurrected by the npm runtime graph.
     if (value === "-") {
       continue;
     }
@@ -372,8 +365,6 @@ function expandScopedOverrideChildren(overrides: OverrideMap): OverrideMap {
           const pinnedChildren =
             parentVersion &&
             scopedOverrideChildrenForVersion(overrides, parentSelector, parentVersion);
-          // npm uses the first matching parent rule, so object-form pins must
-          // carry the same locked children as scalar pins before shadowing it.
           const children = pinnedChildren
             ? (mergeOverrides(nestedOverrides, pinnedChildren, {}) ?? nestedOverrides)
             : nestedOverrides;
@@ -492,8 +483,6 @@ function mergeOverrideEntry(merged: OverrideMap, name: string, spec: unknown): v
     return;
   }
   if (isRecord(current) || isRecord(spec)) {
-    // npm's scalar shorthand constrains the package itself, not its children.
-    // Promote it to "." so either input order retains both policies.
     const currentObject = typeof current === "string" ? { ".": current } : current;
     const incomingObject = typeof spec === "string" ? { ".": spec } : spec;
     if (isRecord(currentObject) && isRecord(incomingObject)) {
@@ -675,8 +664,6 @@ function readNpmLockOverrides(
   localPackageArtifacts: NpmLocalPackageArtifact[] = [],
   lockfile = readPnpmLock(),
 ) {
-  // npm can merge sibling override contexts at their common ancestor. Unrelated
-  // workspace versions must not turn an exact runtime pin into nested-only rules.
   const runtimeLockfile = runtimePnpmLock(lockfile, packageJson, packageDir, localPackageArtifacts);
   const plan = resolvePnpmLockOverridePlan(runtimeLockfile);
   const workspaceOverrides = readWorkspaceOverrides();
@@ -723,7 +710,6 @@ function readNpmLockOverrides(
   const versionOverrides = Object.fromEntries(
     Object.entries(plan.versionOverrides).filter(([name]) => {
       const spec = workspaceOverrides[name];
-      // Explicit workspace roots own the default; their scoped rules own forks.
       return (isRecord(spec) ? spec["."] : spec) === undefined;
     }),
   );
@@ -756,9 +742,6 @@ function packageJsonForNpmLock(
   delete normalized.bundleDependencies;
   delete normalized.bundledDependencies;
   delete normalized.devDependencies;
-  // The generated lock mirrors dependency resolution and must be reproducible on
-  // every CI host. Preserve platform constraints in the published package.json,
-  // but do not let npm reject this temporary lock-generation manifest.
   delete normalized.os;
   delete normalized.cpu;
   delete normalized.libc;
@@ -782,8 +765,6 @@ function packageJsonForNpmLock(
     if (isRecord(current) && current["."] === `$${artifact.name}`) {
       const field = packageRuntimeDependencyField(packageJson, artifact.name);
       if (recordAt(packageJson, field)?.[artifact.name] === artifact.spec) {
-        // Reentry already selected the effective rule. Its synthetic exact key
-        // must not merge children from a previously shadowed exact policy.
         localOverrides[selector] = current;
         delete packageOverrides[selector];
         delete policyOverrides[selector];
@@ -794,7 +775,6 @@ function packageJsonForNpmLock(
       if (!artifactMatchesOwnOverride(artifact, ownSpec)) {
         throw new Error(`local package artifact conflicts with override for ${artifact.name}`);
       }
-      // Source-owned references still use the ordinary first-pass policy merge.
       current["."] = ownSpec ?? artifact.version;
     }
   }
@@ -817,8 +797,6 @@ function packageJsonForNpmLock(
     if (!artifactMatchesOwnOverride(artifact, ownSpec)) {
       throw new Error(`local package artifact conflicts with override for ${artifact.name}`);
     }
-    // npm matches overrides in order. Only this version references the temporary
-    // direct file spec; keep broad registry pins and child policies for other versions.
     delete overrides[selector];
     localOverrides[selector] = { ...(isRecord(current) ? current : {}), ".": `$${artifact.name}` };
     const field = packageRuntimeDependencyField(normalized, artifact.name);
@@ -1122,8 +1100,6 @@ type OverrideViolation = {
   path: string;
 };
 
-// Trusted release tooling validates frozen targets as well as current main. Keep each
-// reviewed npm tarball exact here until no supported frozen target can reference it.
 const NPM_BUNDLE_EXCEPTIONS_THROUGH_12_2_0 = new Map([
   ["node_modules/npm/node_modules/minimatch", "10.2.5"],
   ["node_modules/npm/node_modules/brace-expansion", "5.0.9"],
@@ -1136,8 +1112,6 @@ const NPM_BUNDLED_DEPENDENCY_POLICIES = new Map<
   ["11.20.0", { allowMissingBundleMarker: true, exceptions: NPM_BUNDLE_EXCEPTIONS_THROUGH_12_2_0 }],
   ["12.1.0", { allowMissingBundleMarker: false, exceptions: NPM_BUNDLE_EXCEPTIONS_THROUGH_12_2_0 }],
   ["12.2.0", { allowMissingBundleMarker: false, exceptions: NPM_BUNDLE_EXCEPTIONS_THROUGH_12_2_0 }],
-  // npm 12.2.1 bundles brace-expansion 5.0.12, satisfying the workspace override, and
-  // ip-address 10.7.2, which is newer than 12.2.0's bundle but still below the override.
   [
     "12.2.1",
     {
@@ -1145,8 +1119,6 @@ const NPM_BUNDLED_DEPENDENCY_POLICIES = new Map<
       exceptions: new Map([
         ["node_modules/npm/node_modules/minimatch", "10.2.5"],
         ["node_modules/npm/node_modules/ip-address", "10.7.2"],
-        // npm ships its own tar; the generated lock records npm's bundle, not a
-        // dependency OpenClaw publishes, so the workspace tar override cannot apply.
         ["node_modules/npm/node_modules/tar", "7.5.22"],
       ]),
     },
@@ -1306,7 +1278,6 @@ function requestedSpecMatchesSelector(requestedSpec: string, selectorRange: stri
   );
   const keyRange = semver.validRange(selectorRange);
   if (requestedRange === null || keyRange === null) {
-    // Arborist accepts tag, directory, and file edges because they have no comparable range.
     return !isGitSpec;
   }
   return semver.intersects(requestedRange, keyRange, { includePrerelease: true });
@@ -1359,8 +1330,6 @@ function matchOverridePolicy(
       return {
         expectedPackageName: targetPackageName,
         expectedSpec: targetSpec,
-        // A broad parent range owns its version constraint, while an exact authored
-        // parent selector owns the child policy for that installed parent version.
         policies: [...new Set(nestedPolicies), ...policies],
       };
     }
@@ -1416,7 +1385,6 @@ function collectUnallowedOverrideViolations(
     const shrinkwrapSource =
       metadata.hasShrinkwrap === true ? current.path : current.shrinkwrapSource;
     const dependencySpecs = new Map<string, string | undefined>();
-    // Arborist loads these in precedence order; each later edge replaces the earlier one.
     for (const dependencySet of [
       recordAt(metadata, "peerDependencies"),
       recordAt(metadata, "dependencies"),
@@ -1565,9 +1533,6 @@ function installNpmPackageLock(tempDir: string, npmInstallArgs: string[], env: N
     const npmLock = parseJsonObject(npmLockText);
     const remaining = collectUnallowedOverrideViolations(npmLock, overrideRules, enforcedOverrides);
     if (remaining.length === 0) {
-      // npm can assign nested override sets differently on a fresh tree than when it
-      // reloads that lock, so `npm ci` rejects a first-pass lock as out of sync.
-      // Rerun from the written lock until npm's own reload leaves it unchanged.
       if (npmLockText === previousLockText) {
         return;
       }
@@ -1579,8 +1544,6 @@ function installNpmPackageLock(tempDir: string, npmInstallArgs: string[], env: N
       previousLockText = npmLockText;
       continue;
     }
-    // npm 11 ignores root overrides inside dependency-owned shrinkwraps. Disable every
-    // current source, rerun npm, then rescan the whole graph because its placement can change.
     const newlyDisabled = disableDependencyShrinkwrapOverrideConflictSources(
       npmLock,
       overrideRules,
@@ -1620,8 +1583,6 @@ function normalizeNpmVersionDrift<T>(lockfile: T): T {
     if (metadata.inBundle === undefined && isApprovedNpmBundledDependency(packages, lockPath)) {
       metadata.inBundle = true;
     }
-    // Normalize descriptive metadata and peer bookkeeping, never platform
-    // constraints: npm uses os/cpu/libc to filter native package installs.
     delete metadata.deprecated;
     if (metadata.peer === true) {
       delete metadata.peer;
@@ -1661,9 +1622,6 @@ function normalizeNpmRegistryIntegrities(
         `cannot normalize registry integrity for ${packageKey}: expected one pnpm SHA512 pin`,
       );
     }
-    // Some mirrors expose only dist.shasum. Carry the reviewed archive constraint,
-    // not an assertion that SHA1 metadata authenticated those bytes. Consumers
-    // still verify downloaded archives against this SHA512; strong mismatches stay errors.
     metadata.integrity = pin;
   }
 }
@@ -1690,7 +1648,6 @@ export function generateNpmPackageLock(packageDir: string, options: NpmLockOptio
     );
     const localPackageArtifacts = options.localPackageArtifacts ?? [];
     validateLocalPackageArtifacts(packageDir, localPackageArtifacts);
-    // One source snapshot per generation; the next generation reads fresh policy.
     const pnpmLock = readPnpmLock();
     const installOverrides = readNpmLockOverrides(
       packageJson,
@@ -1720,8 +1677,6 @@ export function generateNpmPackageLock(packageDir: string, options: NpmLockOptio
       `${JSON.stringify(normalizedPackageJson, null, 2)}\n`,
     );
     copyLocalFileDependencies(normalizedPackageJson, packageDir, tempDir);
-    // Lock-derived overrides steer npm placement. Only explicit workspace overrides
-    // are policy that dependency shrinkwraps must not violate.
     installNpmPackageLock(tempDir, npmInstallArgs, env);
     const generated = normalizeNpmVersionDrift(
       applyPackageExtensionPeerMetadata(
@@ -1753,8 +1708,6 @@ export function generateNpmPackageLock(packageDir: string, options: NpmLockOptio
   }
 }
 
-// Bundled packages have no independent pnpm resolution or registry integrity.
-// Prove their exact occurrence from the parent tarball that pnpm locked instead.
 function verifiedNpmBundlePackages(
   packages: UnknownRecord,
   tarball: Buffer | undefined,
@@ -1863,8 +1816,6 @@ function collectPnpmLockViolations(
       violations.push({ path: lockPath, packageKey });
       continue;
     }
-    // Only this direct occurrence may use the independently verified packed bytes.
-    // Registry copies, including nested copies of the same package, retain their lock hashes.
     const artifact = localPackageArtifacts.find(
       (entry) => lockPath === `node_modules/${entry.name}`,
     );
@@ -2151,7 +2102,6 @@ export function resolveNpmLockJobs(
 async function runPackageWorker(packageDir: string, rootDir: string) {
   return await new Promise<string>((resolve, reject) => {
     const worker = new Worker(resolveRuntimeToolingEntrypointUrl("npmPackageLock"), {
-      // Each worker loads policy from the source checkout, using this checkout's tooling.
       env: { ...process.env, OPENCLAW_NPM_PACKAGE_LOCK_REPO_ROOT: rootDir },
       workerData: {
         packageDir,
@@ -2243,8 +2193,6 @@ function handleMainError(error: unknown) {
 
 /** @internal Directly tested and shared repository-script contracts. */
 export {
-  // Test-facing helpers cover lockfile normalization, override merging, and
-  // changed-package detection without invoking npm.
   collectOverrideViolations,
   collectPnpmLockViolations,
   collectPnpmLockPlatformViolations,

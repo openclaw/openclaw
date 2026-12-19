@@ -1,4 +1,3 @@
-// Isolate runner routing and send coordination from channel/Gateway runtimes.
 import { afterEach, beforeEach, expect, vi, type MockInstance } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { jsonResult } from "../../agents/tools/common.js";
@@ -21,7 +20,6 @@ import {
 
 type ChannelActionHandler = NonNullable<NonNullable<ChannelPlugin["actions"]>["handleAction"]>;
 
-// Mock factories run before the exported alias initializes; use the hoisted binding.
 const runnerMocks = vi.hoisted(() => ({
   resolveOutboundChannelPlugin: vi.fn(),
   executeSendAction: vi.fn(),

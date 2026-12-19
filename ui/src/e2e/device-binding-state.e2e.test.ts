@@ -203,7 +203,6 @@ suite.define(() => {
           ...config,
           tools: { exec: {} },
         });
-        // Hold refresh until the acknowledged removal is published.
         const refreshReads = (await gateway.getRequests("config.get")).length;
         await gateway.deferNext("config.get");
         await gateway.resolveDeferred("config.set");
@@ -227,13 +226,12 @@ suite.define(() => {
         await gateway.resolveDeferred("config.set");
         await expect
           .poll(async () => {
-            // Let each real config.get settle before advancing the next polling window.
             await page.clock.runFor(1_000);
             return indicator.textContent();
           })
           .toContain("Apply changes");
         await expect(
-          section.getByText("No devices can run commands yet.", { exact: true }),
+          section.getByText("No paired devices can run commands yet.", { exact: true }),
         ).toBeVisible();
         if (artifacts) {
           await page.screenshot({ path: path.join(artifacts, "unavailable-cleared.png") });

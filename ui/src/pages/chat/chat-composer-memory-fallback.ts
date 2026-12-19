@@ -9,7 +9,7 @@ import {
 } from "../../lib/chat/outbox-store-scope.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
 import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
@@ -19,7 +19,7 @@ import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 
 let lastChatComposerMemoryFallbackSequence = 0;
 
-export type ChatComposerMemoryFallbackOwnership = {
+type ChatComposerMemoryFallbackOwnership = {
   sequence: number;
 };
 
@@ -43,7 +43,7 @@ function resolveChatComposerMemoryFallback(
       source &&
       state.chatComposerFallbackByScope[key]?.awaitingDefaults &&
       storedChatOutboxScopeKey(
-        resolveUiConversationIdentity(state, source.sessionKey, source.agentId),
+        resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId),
       ) === scopeKey
     ) {
       fallbackSourceKeys.add(key);
@@ -74,8 +74,6 @@ function resolveChatComposerMemoryFallback(
       sessionKey,
       scope.agentId,
     ).revisions;
-    // Rebase only when this unresolved edit is newer than every resolved
-    // attempt. Otherwise its original CAS must keep newer pane input intact.
     if (sourceFallback.draftRetry.draftRevision > latestRevision) {
       adoptedFallback = {
         ...sourceFallback,
@@ -91,9 +89,6 @@ function resolveChatComposerMemoryFallback(
     delete nextFallbacks[candidate.scopeKey];
   }
   nextFallbacks[scopeKey] = adoptedFallback;
-  // Losing sibling fallbacks are dropped for good here; release their
-  // payload-store entries (like the pane-handoff owner does) or the data URLs
-  // leak for the pane's lifetime.
   releaseDisplacedChatAttachmentPayloads(
     candidates.flatMap((candidate) => candidate.fallback.attachments),
     [state.chatAttachments, ...Object.values(nextFallbacks).map((f) => f.attachments)],

@@ -17,6 +17,7 @@ import {
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   requestContext,
@@ -31,12 +32,8 @@ import {
 import { requestSessionRow } from "./session-row-projection.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 const nativeOwnership = (model: string, provider = "openai") => ({
   model: "native" as const,

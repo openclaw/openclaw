@@ -1,4 +1,3 @@
-/** Process-local LRU storage; callers own freshness and lifecycle. */
 export class LruCache<T> {
   readonly #maxEntries: number;
   readonly #maxBytes: number;
@@ -43,12 +42,10 @@ export class LruCache<T> {
     }
   }
 
-  /** Reads without promoting a value whose revalidation is still pending. */
   peek(cacheKey: string): T | undefined {
     return this.#entries.get(cacheKey);
   }
 
-  /** Returns a cached value and refreshes its recency when present. */
   get(cacheKey: string): T | undefined {
     if (!this.#entries.has(cacheKey)) {
       return undefined;
@@ -60,11 +57,26 @@ export class LruCache<T> {
     return cached;
   }
 
-  /** Stores a value as the newest entry and evicts oldest entries past capacity. */
   set(cacheKey: string, value: T): void {
     this.delete(cacheKey);
     this.#entries.set(cacheKey, value);
     this.#bytes += this.#sizeOf?.(value) ?? 0;
+    this.#prune();
+  }
+
+  replaceExisting(cacheKey: string, value: T): boolean {
+    if (!this.#entries.has(cacheKey)) {
+      return false;
+    }
+    // Background refreshes change the retained charge without making an entry recently used.
+    const previous = this.#entries.get(cacheKey) as T;
+    this.#bytes += (this.#sizeOf?.(value) ?? 0) - (this.#sizeOf?.(previous) ?? 0);
+    this.#entries.set(cacheKey, value);
+    this.#prune();
+    return true;
+  }
+
+  #prune(): void {
     for (const key of this.#entries.keys()) {
       if (this.#entries.size <= this.#maxEntries && this.#bytes <= this.#maxBytes) {
         break;

@@ -1,4 +1,3 @@
-// Discord plugin module owns its transport-private approval callback envelope.
 import { buildApprovalResolutionRef } from "openclaw/plugin-sdk/approval-reference-runtime";
 import type { MessagePresentationAction } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ComponentData } from "./internal/components.base.js";
@@ -22,8 +21,6 @@ function encodeBoundedDiscordApprovalCustomId(action: DiscordApprovalAction): st
   if (exact.length <= DISCORD_APPROVAL_CUSTOM_ID_MAX_CHARS) {
     return exact;
   }
-  // The full digest is a durable locator, not authorization. Gateway auth and
-  // kind/decision checks still guard the canonical approval record.
   return encodeDiscordApprovalCustomId({
     ...action,
     approvalId: buildApprovalResolutionRef({

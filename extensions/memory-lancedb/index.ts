@@ -19,7 +19,12 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
-import { type MemoryConfig, memoryConfigSchema, vectorDimsForModel } from "./config.js";
+import {
+  type MemoryConfig,
+  memoryConfigSchema,
+  resolveMemoryDbPath,
+  vectorDimsForModel,
+} from "./config.js";
 import {
   buildMemoryRecallUnavailableResult,
   createEmbeddings,
@@ -62,8 +67,6 @@ const AUTO_RECALL_RESULT_CAP = 3;
 const DEFAULT_RECALL_COOLDOWN_MS = 60_000;
 const DEFAULT_TOOL_RECALL_OVERFETCH_EXTRA = 10;
 const MAX_AUTO_CAPTURE_TEXTS_PER_TURN = 3;
-// Keep recent material outcomes across compaction, sized for twenty three-text turns.
-// Older retained occurrences are still protected by their visited progress.
 const MAX_RECENT_AUTO_CAPTURE_TEXTS = 20 * MAX_AUTO_CAPTURE_TEXTS_PER_TURN;
 
 const memoryRecallSchema = Type.Object({
@@ -134,8 +137,7 @@ export default definePluginEntry({
       });
       return;
     }
-    const dbPath = cfg.dbPath!;
-    const resolvedDbPath = dbPath.includes("://") ? dbPath : api.resolvePath(dbPath);
+    const resolvedDbPath = resolveMemoryDbPath(cfg.dbPath, api.resolvePath);
     const { model, dimensions } = cfg.embedding;
     const disabledHookCfg = { ...cfg, autoCapture: false, autoRecall: false };
 
@@ -151,7 +153,6 @@ export default definePluginEntry({
       rawAgentId: string | undefined,
       runtimeConfig = resolveRuntimeConfig(),
     ): string | undefined => {
-      // Context-free discovery cannot safely choose a private namespace.
       if (!rawAgentId?.trim()) {
         return undefined;
       }
@@ -191,7 +192,6 @@ export default definePluginEntry({
       }
       const currentCfg = memoryConfigSchema.parse({
         embedding: { ...cfg.embedding, baseUrl: cfg.embedding.baseUrl || undefined },
-        dreaming: cfg.dreaming,
         dbPath: cfg.dbPath,
         autoCapture: cfg.autoCapture,
         autoRecall: cfg.autoRecall,
@@ -201,8 +201,6 @@ export default definePluginEntry({
         ...asOptionalRecord(runtimePluginConfig),
       });
       const { apiKey, baseUrl } = currentCfg.embedding;
-      // LanceDB's fixed-size persisted vectors keep semantic identity startup-stable;
-      // changing provider/model/dimensions without re-embedding corrupts search compatibility.
       return { ...currentCfg, embedding: { ...cfg.embedding, apiKey, baseUrl } };
     };
     const embeddingHealth = createEmbeddingHealthTracker(createEmbeddings(api));
@@ -276,7 +274,6 @@ export default definePluginEntry({
         "Search through long-term memories. Use when you need context about user preferences, past decisions, or previously discussed topics.",
       parameters: memoryRecallSchema,
       async execute(_toolCallId, params) {
-        // Tool definitions outlive hot config reloads; revalidate before memory I/O.
         assertRetainedToolEnabled(agentId, ctx.getRuntimeConfig);
         const rawParams = params as Record<string, unknown>;
         const query = rawParams.query as string;
@@ -513,8 +510,6 @@ export default definePluginEntry({
         if (!agentId || !event.prompt || event.prompt.length < 5) {
           return undefined;
         }
-        // One hung embedding request must not stall both automatic and explicit recall.
-        // Keep the breaker per agent so unrelated memory namespaces still probe.
         const cooldown = readMemoryRecallCooldown(agentId);
         if (cooldown) {
           api.logger.debug?.(
@@ -524,7 +519,6 @@ export default definePluginEntry({
         }
 
         try {
-          // Prompt hooks receive prior history separately from the current request.
           const recallQuery = normalizeRecallQuery(
             dropMediaNoteLines(event.prompt),
             recallMaxChars,
@@ -642,7 +636,6 @@ export default definePluginEntry({
                     return;
                   }
                   const vector = await embeddings.embed(agentId, sanitized, currentCfg.embedding);
-                  // A host stop deadline may expire while embedding I/O is still in flight.
                   if (captureStopped) {
                     return;
                   }
@@ -660,13 +653,11 @@ export default definePluginEntry({
                     stored++;
                   }
                 }
-                // Commit each text outcome so a later failed block retries only unfinished work.
                 completedTexts.add(textFingerprint);
                 if (completedTexts.size > MAX_RECENT_AUTO_CAPTURE_TEXTS) {
                   completedTexts.delete(completedTexts.values().next().value!);
                 }
               }
-              // Keep quota-only visits stable when the same transcript is delivered again.
               entry.visited = true;
             }
 
@@ -681,14 +672,12 @@ export default definePluginEntry({
     });
 
     api.on("session_end", async (event, ctx) => {
-      // Compaction rotates the transcript, not the logical conversation's capture ownership.
       if (event.reason === "compaction") {
         return;
       }
       const agentId = ctx.agentId ? normalizeAgentId(ctx.agentId) : undefined;
       const rawCursorKey = ctx.sessionKey ?? event.sessionKey ?? ctx.sessionId ?? event.sessionId;
       const nextCursorKey = event.nextSessionKey ?? event.nextSessionId;
-      // Queue both clears before yielding so successor captures cannot overtake their reset.
       await Promise.all(
         [...new Set([rawCursorKey, nextCursorKey])].map(async (key) => {
           if (!agentId || !key) {

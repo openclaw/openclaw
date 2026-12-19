@@ -7,7 +7,6 @@ import {
 } from "../../config/sessions/session-actor-storage-binding.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 
-/** Pin one memory namespace for both classification and capability policy. */
 export function captureMemoryReplyToolAuthoritySession(
   scope: Pick<SessionActorStorageScope, "sessionKey" | "agentId" | "storePath">,
   assertCurrent: () => void,
@@ -34,7 +33,6 @@ export function captureMemoryReplyToolAuthoritySession(
   };
 }
 
-/** The final tool check consumes current actor policy; no native reader is retained. */
 export function prepareMemoryReplyToolAuthorityCaller(
   readEntry: () => SessionEntry | undefined,
   assertActive: () => void,

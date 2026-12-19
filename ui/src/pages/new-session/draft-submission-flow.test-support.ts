@@ -80,13 +80,11 @@ export function createDraftFixture(options: FixtureOptions = {}) {
       },
     ],
   };
-  // The roster carries the placement policy; a scripted policy arrives with a roster refresh.
   const agentListeners = createChangeListeners();
   const agents = {
     subscribe: agentListeners.subscribe,
     state: { agentsList: options.placementPolicy ? roster : { ...roster, sessionPlacement: {} } },
     refreshList: async () => {
-      // A failed refresh publishes no policy, like the roster owner.
       const policy = await options.placementPolicy?.().catch(() => undefined);
       if (policy) {
         agents.state.agentsList = Object.assign({}, roster, policy);
@@ -134,7 +132,11 @@ export function createDraftFixture(options: FixtureOptions = {}) {
         return describeOptions.client.request("sessions.describe", params);
       }) satisfies ApplicationContext["sessions"]["describe"],
     },
-    placementStartup: { get: vi.fn(() => undefined), hasPendingTurn: vi.fn(() => false) },
+    placementStartup: {
+      get: vi.fn(() => undefined),
+      hasPendingTurn: vi.fn(() => false),
+      hasPendingStoredTurn: vi.fn(() => false),
+    },
     chatSubmissions: createChatSubmissions(),
     agentSelection: { state: { selectedId: "main" }, set: vi.fn() },
     config: {
@@ -147,8 +149,6 @@ export function createDraftFixture(options: FixtureOptions = {}) {
     preload: vi.fn(async () => undefined),
   } as unknown as ApplicationContext;
   Object.assign(context, { agentIdentity: createAgentIdentityCapability(context.gateway) });
-  // The navigation spy represents an admitted Chat route; route ownership is
-  // exercised with the real router in the transition tests.
   void router.navigate("chat", context);
   vi.mocked(context.gateway.setSessionKey).mockImplementation((sessionKey) => {
     context.gateway.snapshot.sessionKey = sessionKey;

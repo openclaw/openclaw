@@ -40,7 +40,6 @@ describeLive("OpenCode Go live dynamic catalog", () => {
       discoveryApiKey: OPENCODE_API_KEY,
     });
     const discoveredIds = live.models.map((model) => model.id).toSorted();
-    // Listed ids without public metadata stay visible; only inactive metadata rows hide them.
     const inactiveIds = new Set(
       listOpencodeGoModelCatalogEntries()
         .filter((row) => row.status)
@@ -56,7 +55,7 @@ describeLive("OpenCode Go live dynamic catalog", () => {
     ["glm-5.3-flash", "openai-completions"],
     ["gpt-5.6-luna", "openai-responses"],
     ["qwen3.8-flash", "anthropic-messages"],
-    ["gemini-4-argon-contributor", "google-generative-ai"],
+    ["gemini-4-argon", "google-generative-ai"],
   ] as const)(
     "runs discovered %s through %s",
     async (modelId, api) => {
@@ -109,14 +108,6 @@ describeLive("OpenCode Go live dynamic catalog", () => {
         },
       );
       if (result.stopReason === "error") {
-        // Contributor models require a workspace opt-in to training on request data; this
-        // refusal still proves the route, auth, and model id reached Go.
-        if (
-          modelId.endsWith("-contributor") &&
-          result.errorMessage?.includes("trains on request data")
-        ) {
-          return;
-        }
         throw new Error(result.errorMessage || "OpenCode Go inference returned an error");
       }
       expect(extractNonEmptyAssistantText(result.content)).toMatch(/^ok[.!]?$/i);

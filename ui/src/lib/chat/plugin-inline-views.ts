@@ -6,7 +6,6 @@ import type { ChatItem } from "./chat-types.ts";
 
 type MessageItem = Extract<ChatItem, { kind: "message" }>;
 
-/** Each admitted result owns a row; never queue across turns or scan text/guest JSON. */
 export function pluginInlineViewItems(item: MessageItem, seen: Set<string>): MessageItem[] {
   const entry = asOptionalRecord(item.message);
   if (!entry || entry.role === "user" || entry.isError === true) {
@@ -19,12 +18,10 @@ export function pluginInlineViewItems(item: MessageItem, seen: Set<string>): Mes
       return;
     }
     const messageIdentity = readSessionMessageIdentity(entry, {
-      // A raw id equal to the call id may be a tool alias, not a durable message receipt.
       messageId:
         normalizeOptionalString(entry.messageId) ??
         (entry.id === block.toolCallId ? undefined : entry.id),
     });
-    // Nested tool blocks carry their own producer facts even when their enclosing row differs.
     const resultIdentity =
       result === entry
         ? messageIdentity
@@ -41,8 +38,6 @@ export function pluginInlineViewItems(item: MessageItem, seen: Set<string>): Mes
     const externalSource = resultIdentity?.externalSource ?? messageIdentity?.externalSource;
     const messageId = resultIdentity?.id ?? messageIdentity?.id;
     const sequence = resultIdentity?.sequence ?? messageIdentity?.sequence;
-    // Legacy rows without ownership use their receipt or the transcript owner's existing source
-    // key. A bare call id cannot prove that an unscoped row belongs to another run's live result.
     const scope = runId
       ? ["run", runId]
       : externalSource
@@ -63,7 +58,6 @@ export function pluginInlineViewItems(item: MessageItem, seen: Set<string>): Mes
           id: key,
           timestamp: entry.timestamp,
           runId,
-          // Plain-text consumers (search and export) read text; the bubble renders content.
           text: block.summary,
           content: [block],
         },

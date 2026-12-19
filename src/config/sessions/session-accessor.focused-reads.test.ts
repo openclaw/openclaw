@@ -1,4 +1,5 @@
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
+import * as sqliteAdmission from "../../infra/sqlite-database-admission.js";
 import { resolveSessionEntryCandidateTarget } from "./session-accessor.entry.js";
 import { resolveSessionEntry as resolveSessionEntrySelection } from "./session-accessor.sqlite-entry-admitted-read.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "./session-accessor.sqlite-entry.js";
@@ -6,6 +7,7 @@ import { recordSessionParticipant } from "./session-accessor.sqlite-participants
 import { resolveSessionTranscriptReadTarget } from "./session-accessor.transcript-target.js";
 import { listSessionChildEntriesReadOnly } from "./session-entry-children-read.js";
 import { test } from "./session-entry-fixture.test-support.js";
+import { historyLane } from "./session-transcript-worker-resources.js";
 
 test("ignores unrelated corrupt blobs in focused reads", async ({ store }) => {
   const { database, scope, sessionKey } = store;
@@ -29,7 +31,6 @@ test("ignores unrelated corrupt blobs in focused reads", async ({ store }) => {
       { identity: { type: "agent", id: childSessionKey }, promptedAt: 43 },
     );
   }
-  // Admit the reader before injecting an unrelated corrupt row.
   expect(loadSessionEntry(scope)?.sessionId).toBe("focused-session");
   const unrelatedEntryJson = "{ unrelated, intentionally invalid JSON";
   database.db
@@ -71,4 +72,36 @@ test("ignores unrelated corrupt blobs in focused reads", async ({ store }) => {
     sessionId: "focused-session",
   });
   expect(transcript).toMatchObject({ agentId: "main", sessionId: "focused-session", sessionKey });
+});
+
+test("lists child sessions while transcript history reads occupy their workers", async ({
+  store,
+}) => {
+  const { scope, sessionKey } = store;
+  await upsertSessionEntryCore(scope, { sessionId: "parent-session", updatedAt: 42 });
+  await upsertSessionEntryCore(
+    { ...scope, sessionKey: "agent:main:busy-history-child" },
+    { sessionId: "busy-history-child", spawnedBy: sessionKey, updatedAt: 43 },
+  );
+  expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
+  const admitted = vi
+    .spyOn(sqliteAdmission, "hasSqliteDatabaseSchemaAdmissionForPath")
+    .mockReturnValue(true);
+  const busy = vi.spyOn(historyLane.pool, "run").mockReturnValue(new Promise(() => {}));
+  try {
+    let timer: NodeJS.Timeout | undefined;
+    const children = await Promise.race([
+      listSessionChildEntriesReadOnly(scope),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("child listing waited behind transcript history reads")),
+          2_000,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+    expect(children.map((child) => child.sessionKey)).toEqual(["agent:main:busy-history-child"]);
+  } finally {
+    busy.mockRestore();
+    admitted.mockRestore();
+  }
 });

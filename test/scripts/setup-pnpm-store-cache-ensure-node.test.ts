@@ -178,85 +178,53 @@ describe("setup-pnpm-store-cache ensure-node", () => {
     },
   );
 
-  it.each([
-    {
-      local: "24.99.99",
-      restored: "",
-      downloaded: "24.99.99",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "",
-      toolcache: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "24.13.0",
-      toolcache: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "",
-      restored: "24.99.99",
-      downloaded: "24.99.99",
-      restores: 1,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "24.13.0",
-      restored: "24.99.99",
-      downloaded: "24.99.99",
-      restores: 1,
-      downloads: 0,
-      status: 0,
-    },
-    {
-      local: "",
-      restored: "24.13.0",
-      downloaded: "24.99.99",
-      restores: 1,
-      downloads: 1,
-      status: 0,
-    },
-    { local: "", restored: "24.13.0", downloaded: "24.13.0", restores: 1, downloads: 1, status: 1 },
-    {
-      local: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-      cacheMode: "off",
-    },
-    {
-      local: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-      runnerOs: "Windows",
-    },
-    {
-      local: "24.99.99",
-      restored: "",
-      downloaded: "",
-      restores: 0,
-      downloads: 0,
-      status: 0,
-      runnerEnvironment: "github-hosted",
-    },
+  const requestedNode = "24.99.99";
+  const stale = "24.13.0";
+  const localHit = {
+    local: requestedNode,
+    restored: "",
+    downloaded: "",
+    restores: 0,
+    downloads: 0,
+    status: 0,
+  };
+  const toolHit = {
+    local: "",
+    toolcache: requestedNode,
+    restored: "",
+    downloaded: "",
+    restores: 0,
+    downloads: 0,
+    status: 0,
+  };
+  const restoredHit = {
+    local: "",
+    restored: requestedNode,
+    downloaded: requestedNode,
+    restores: 1,
+    downloads: 0,
+    status: 0,
+  };
+  const staleRestore = { ...restoredHit, restored: stale, downloads: 1 };
+
+  it.each<
+    typeof localHit & {
+      toolcache?: string;
+      cacheMode?: "off";
+      runnerOs?: "Windows";
+      runnerEnvironment?: "github-hosted";
+    }
+  >([
+    { ...localHit, downloaded: requestedNode },
+    toolHit,
+    { ...toolHit, local: stale },
+    restoredHit,
+    { ...restoredHit, local: stale },
+    staleRestore,
+    { ...staleRestore, downloaded: stale, status: 1 },
+    { ...localHit, cacheMode: "off" },
+    { ...localHit, runnerOs: "Windows" },
+    { ...localHit, runnerEnvironment: "github-hosted" },
   ])("runs the shipped local/restore/download flow: %j", (scenario) => {
     const root = temps.make("openclaw-node-action-");
     const steps = (
@@ -495,8 +463,8 @@ esac`,
     const activeBin = join(root, "active", "bin");
     writeFakeNode(activeBin, "20.20.0");
     writeFakeNode(join(root, "toolcache", "node", "24.13.0", "x64", "bin"), "24.13.0");
-    const cachedBin = join(root, "cached", "node", "v24.22.1-linux-x64", "bin");
-    const cachedNode = writeFakeNode(cachedBin, "24.22.1");
+    const cachedBin = join(root, "cached", "node", "v24.24.0-linux-x64", "bin");
+    const cachedNode = writeFakeNode(cachedBin, "24.24.0");
     const result = runEnsureNode(root, "24.x", {
       PATH: `${activeBin}:${process.env.PATH ?? ""}`,
       RUNNER_TOOL_CACHE: join(root, "toolcache"),
@@ -504,20 +472,20 @@ esac`,
     });
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(`Using Node 24.22.1 from ${cachedNode}`);
+    expect(result.stdout).toContain(`Using Node 24.24.0 from ${cachedNode}`);
     expect(result.stdout).not.toContain("Downloading Node");
-    expect(result.stdout.trim().endsWith("24.22.1")).toBe(true);
+    expect(result.stdout.trim().endsWith("24.24.0")).toBe(true);
   });
 
   it("enforces patched Node 24 and 26 wildcard minimums", () => {
     const match = (actual: string, requested: string) =>
       runShell([`openclaw_node_version_matches "${actual}" "${requested}"`]).status;
     expect(match("24.14.1", "24.x")).toBe(1);
-    expect(match("24.22.0", "24.x")).toBe(1);
-    expect(match("24.22.1", "24.x")).toBe(0);
+    expect(match("24.22.1", "24.x")).toBe(1);
+    expect(match("24.24.0", "24.x")).toBe(0);
     expect(match("26.0.0", "26.x")).toBe(1);
-    expect(match("26.12.0", "26.x")).toBe(1);
-    expect(match("26.12.1", "26.x")).toBe(0);
+    expect(match("26.15.0", "26.x")).toBe(1);
+    expect(match("26.15.1", "26.x")).toBe(0);
   });
 
   it("replaces a rejected payload in the cached toolchain root instead of accreting", () => {
@@ -596,7 +564,6 @@ esac`,
             [
               "set -euo pipefail",
               'source "$ENSURE_NODE_SCRIPT"',
-              // Rewrite only the transport endpoint; real curl owns retries and file replacement.
               "curl() {",
               "  local args=() arg",
               '  for arg in "$@"; do',

@@ -121,7 +121,6 @@ describe("typed Git read ownership", () => {
     expect(await runGitReadOperation(operation, { snapshot: true })).toEqual(ready);
     expect(workerCalls("repository.branches")).toHaveLength(1);
 
-    // Ref publication invalidates the recorded facts without discarding usable rows.
     branchChanges.get("/slow-picker/.git")!("packed-refs", "rename");
     const refreshed = { ...ready, branches: [{ name: "next", kind: "local" as const }] };
     const refresh = holdRead("repository.branches", refreshed);
@@ -143,7 +142,6 @@ describe("typed Git read ownership", () => {
     refresh.resolve(discovered);
     await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(9));
     expect(await runGitReadOperation(operation, { snapshot: true })).toEqual(refreshed);
-    // A newly discovered shared/reftable layout replaces the initial metadata watch.
     branchChanges.get("/shared.git/reftable")!("tables.list", "rename");
     const failed = holdRead("repository.branches", refreshed);
     expect(await runGitReadOperation(operation, { snapshot: true, onRefresh: changed })).toEqual({
@@ -172,7 +170,6 @@ describe("typed Git read ownership", () => {
     await runGitReadOperation(operation, { snapshot: true, onRefresh: initial.resolve });
     await initial.promise;
     expect(await runGitReadOperation(operation, { snapshot: true })).toEqual(notGit);
-    // Git init in an ancestor does not notify the nested folder's metadata watch.
     const ready = {
       branches: [{ name: "main", kind: "local" as const }],
       repositoryStatus: "git" as const,
@@ -222,14 +219,12 @@ describe("typed Git read ownership", () => {
       { creatable: false, stats: null },
     ];
     expect(await Promise.all([read("a"), read("b")])).toEqual(expected);
-    // One worktree check and one refs check, independent of each session's PR receipts.
     expect(readRevision).toHaveBeenCalledTimes(2);
     expect(gitRead).toHaveBeenCalledTimes(2);
     expect(await read("a")).toEqual(expected[0]);
     expect(await read("b")).toEqual(expected[1]);
     expect(gitRead).toHaveBeenCalledTimes(2);
 
-    // The result includes branch and index-refresh policy; neither may cross slots.
     await read("a", "other");
     await read("a", "feature", true);
     expect(gitRead).toHaveBeenCalledTimes(4);
@@ -443,7 +438,6 @@ describe("typed Git read ownership", () => {
     await vi.waitFor(() => expect(gitRead).toHaveBeenCalledOnce());
     vi.advanceTimersByTime(15_000);
     const second = read("second");
-    // Admit the second viewer through its async revision check before settling the scan.
     await vi.advanceTimersByTimeAsync(0);
     expect(gitRead).toHaveBeenCalledOnce();
     held.resolve({ ...emptyDiff, additions: 2 });

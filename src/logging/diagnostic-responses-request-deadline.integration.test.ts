@@ -320,7 +320,6 @@ it.for(["success", "expiry"] as const)(
           chainSettled = true;
         });
 
-      // The fallback owner advances both failed candidates automatically; the test controls only HTTP settlement and Date.
       for (const index of [0, 1]) {
         await waitForStage(fixture.received[index]!, "chain settled before failed HTTP request");
         await waitForDiagnosticEventsDrained();

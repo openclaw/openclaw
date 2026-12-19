@@ -47,7 +47,6 @@ async function makeSession(sessionId: string) {
 
 it("binds a workspace while retaining an admitted canonical session reader", async () => {
   const { identity, scope, target } = await makeSession("workspace");
-  // A warm native reader is retained by worker admission across workspace preparation.
   expect(loadSessionEntry(scope)?.sessionId).toBe(identity.sessionId);
   const sessionRoot = path.join(tempDirs.make("worker-root-"), identity.sessionId);
   await withGatewayWorkerSessionAdmission({ identity, target }, async (source) => {
@@ -106,7 +105,6 @@ it.each(["replacement", "database-close"] as const)(
         void closing.then(() => {
           closed = true;
         });
-        // Cross the close owner's scheduling boundary, not a timer or polling loop.
         await Promise.resolve();
         expect(closed).toBe(false);
       }
@@ -171,7 +169,6 @@ it.each<
         input,
         assertCurrent,
         async (result, owner) => {
-          // The UI can publish metadata while dispatch is acquiring its exact row.
           if (facts) {
             sessionChanges.emit({ ...scope, scope: "session-entry", facts });
           } else if (field === "transcript" || field === "unknown") {

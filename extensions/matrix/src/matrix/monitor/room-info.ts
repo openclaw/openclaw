@@ -43,8 +43,6 @@ export function createMatrixRoomInfoResolver(client: MatrixClient) {
     };
   }
 
-  // The first name resolved for a room, kept until it is evicted or the monitor restarts.
-  // DM promotion reads this one, so renames do not change which rooms can be promoted.
   const getRoomName = createRoomStateResolver("m.room.name", (state) =>
     typeof state?.name === "string" ? state.name : undefined,
   );
@@ -60,10 +58,6 @@ export function createMatrixRoomInfoResolver(client: MatrixClient) {
       : [],
   }));
 
-  /**
-   * `name` is the first name resolved for the room. With `currentName`, a room renamed since
-   * then (an observed m.room.name event) reports its current name instead.
-   */
   const getRoomInfo = async (
     roomId: string,
     opts: { includeAliases?: boolean; currentName?: boolean } = {},
@@ -90,8 +84,6 @@ export function createMatrixRoomInfoResolver(client: MatrixClient) {
     try {
       memberState = await client.getRoomStateEvent(roomId, "m.room.member", userId);
     } catch {
-      // A transient homeserver failure is not authoritative room state; retry
-      // the next lookup instead of pinning the fallback user ID for the session.
       return userId;
     }
     const displayName =
@@ -105,7 +97,6 @@ export function createMatrixRoomInfoResolver(client: MatrixClient) {
   };
 
   const invalidateRoomName = (roomId: string): void => {
-    // An unresolved entry keeps current-name reads retryable without changing the first-name cache.
     setBoundedMap(
       currentRoomNameCache,
       roomId,

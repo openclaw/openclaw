@@ -99,7 +99,6 @@ it("keeps focus and consumes ArrowDown while moving a row to the final position"
   );
   await userEvent.keyboard("{ArrowDown}");
   expect(onQueueMove).toHaveBeenCalledWith("c", "d");
-  // Arrow keys belong to the handle, so the transcript must not also scroll.
   expect(prevented).toBe(true);
   await waitForSolid(() =>
     expect(all("[data-chat-queue-item]").map((row) => row.dataset.chatQueueItem)).toEqual(ids),

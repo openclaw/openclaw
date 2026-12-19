@@ -35,7 +35,6 @@ type ApprovalGatewayRuntime = {
 };
 
 type CanonicalResolveApprovalOverGatewayParams = ResolveApprovalOverGatewayBaseParams & {
-  /** Explicit owner required by the canonical approval resolver. */
   approvalKind: ChannelApprovalKind;
   gatewayRuntime?: ApprovalGatewayRuntime;
   allowPluginFallback?: never;
@@ -71,7 +70,6 @@ type ResolveApprovalOverGatewayParams =
 export function resolveApprovalOverGateway(
   params: LegacyResolveApprovalOverGatewayParams,
 ): Promise<void>;
-/** Resolves a typed approval through the canonical operator approval service. */
 export function resolveApprovalOverGateway(
   params: CanonicalResolveApprovalOverGatewayParams,
 ): Promise<ApprovalResolveResult>;
@@ -124,8 +122,6 @@ export async function resolveApprovalOverGateway(
     channel && accountId && senderId
       ? { channel, accountId, senderId, ...(conversationId ? { conversationId } : {}) }
       : undefined;
-  // Channel manifests own operator-facing labels; using their generated metadata
-  // keeps approval clients aligned without importing plugin runtime or hardcoding ids.
   const channelLabel = channel ? (findChatChannelLabel(channel) ?? channel) : undefined;
   const clientDisplayName =
     params.clientDisplayName ??
@@ -203,11 +199,6 @@ export async function resolveApprovalOverGateway(
   return hasCanonicalKind ? result : undefined;
 }
 
-/**
- * Whether an approval id is a pending OpenClaw change this chat approval client
- * can see. The approval runtime is device-less, so it reads the pending list it
- * already replays rather than the device-bound `approval.get` projection.
- */
 export async function isPendingSystemAgentApprovalOverGateway(params: {
   cfg: OpenClawConfig;
   approvalId: string;

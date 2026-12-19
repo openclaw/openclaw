@@ -153,6 +153,10 @@ image or `sandbox.docker.env`.
   </Accordion>
   <Accordion title="Network security defaults">
     - `network: "host"` is blocked.
+    - New Podman sandboxes are blocked by default for explicit host-access options: `slirp4netns:allow_host_loopback=true`, pasta `--map-gw` and `--map-host-loopback`, and container-to-host TCP forwards (`-T`/`--tcp-ns`). Existing sandboxes keep working after an update without changing their network or granting consent. Set `agents.defaults.sandbox.dangerous_network_mode: true` or the corresponding per-agent sandbox setting to permit new sandboxes with these options. Security audit still reports the dangerous mode. The saved config remains valid, so the Gateway, updates, and config tools continue working. Pasta's `none` operands and explicit `--no-map-gw` remain allowed.
+    - `bridge`, `none`, custom network names, and bare `slirp4netns`/`pasta` modes remain allowed. Docker network behavior is unchanged.
+    - Explicit recreation, removal, or normal pruning ends the existing sandbox's lifetime. Its next allocation uses the new-creation policy. Changing saved config does not change a running container's network; normal config-mismatch and mount-safety rules still apply. A forbidden automatic replacement preserves the old container rather than deleting it first. To remove host access, set `sandbox.docker.network` to a safe mode such as `"none"` or `"bridge"`, preserve needed container data, stop the Gateway through its service owner, and use [`openclaw sandbox list`](/cli/sandbox#openclaw-sandbox-list) to select the exact runtime for [`openclaw sandbox recreate`](/cli/sandbox#openclaw-sandbox-recreate). A blocked new allocation never falls back to unsandboxed execution.
+    - This is a targeted configuration guardrail, not a complete host-network boundary. Namespace-path joins (`ns:<path>`), pasta UDP forwarding, and options inherited from Podman's own configuration remain outside this check.
     - `network: "container:<id>"` is blocked by default (namespace join bypass risk).
     - Break-glass override: `agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin: true`.
 

@@ -43,7 +43,6 @@ export function createWorkerLiveTrajectoryRecorder(params: {
 }): WorkerLiveTrajectoryRecorder {
   const target = params.source.sessionTarget;
   return createTrajectoryRuntimeRecorder({
-    // Capture policy stays current; storage routing belongs to the admitted turn.
     env: { ...target.env, OPENCLAW_TRAJECTORY: process.env.OPENCLAW_TRAJECTORY },
     runId: params.runId,
     sessionId: target.sessionId,
@@ -64,8 +63,6 @@ export async function recordWorkerLiveTrajectoryEvent(
   if (!recorder) {
     return undefined;
   }
-  // Live listeners can mutate their copy; prepare independent diagnostics only
-  // for phases that the trajectory records.
   if (event.kind === "tool") {
     if (event.payload.phase === "start") {
       recorder.recordEvent("tool.call", prepareWorkerLiveEventData(event));
@@ -108,7 +105,5 @@ export async function recordWorkerLiveTrajectoryEvent(
   } else {
     return undefined;
   }
-  // Live delivery is authoritative; trajectory diagnostics must never reject a
-  // worker event, but its acknowledgment still owns the accepted write through settlement.
   return recorder.flush().catch(() => undefined);
 }

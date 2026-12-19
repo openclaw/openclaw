@@ -1,4 +1,3 @@
-/** A started scribe's Settings in its detail, and Change settings, which changes which sources it reads. */
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import {
@@ -10,6 +9,7 @@ import {
   show,
 } from "./scribe-dialog.js";
 import { mailFields } from "./scribe-mail-fields.js";
+import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
 import { needsUpgrade, updateScribe } from "./scribes-actions.js";
 import {
@@ -24,17 +24,13 @@ import {
 import type { ScribeDetection, ScribeJob, ScribeSnapshot } from "./scribes-state.js";
 import { messageDiff } from "./scribes-updates.js";
 
-/** What Change settings needs from the page. */
 type SettingsDialogInput = {
   scribe: ScribeDefinition;
   detection: ScribeDetection;
-  /** The settings the scribe's run message was generated from. */
   options: ScribeOptions[ScribeId];
-  /** Asks for the new settings; a rejection keeps the dialog open with the error. */
   save: (options: ScribeOptions[ScribeId]) => Promise<void>;
 };
 
-// The start dialog's "Which…" choices for a scribe with editable settings, from its settings now.
 function settingsFields(input: SettingsDialogInput, changed: () => void) {
   const { scribe, detection, options } = input;
   if (scribe.id === "conversations" && "scope" in options) {
@@ -46,13 +42,15 @@ function settingsFields(input: SettingsDialogInput, changed: () => void) {
   if (scribe.id === "mail" && "sent" in options) {
     return { valid: () => true, ...mailFields(changed, options) };
   }
+  if (scribe.id === "notion" && "coverage" in options) {
+    return { valid: () => true, ...notionFields(changed, options) };
+  }
   if (scribe.id === "slack" && "userToken" in options) {
     return slackFields(detection, changed, options);
   }
   return undefined;
 }
 
-/** Open Change settings for a scribe whose settings Knowledge can read and change. */
 function openSettingsDialog(input: SettingsDialogInput) {
   const fields = settingsFields(input, () => refresh());
   if (!fields) {
@@ -60,9 +58,7 @@ function openSettingsDialog(input: SettingsDialogInput) {
   }
   const { scribe } = input;
   const frame = dialogFrame(`Change settings for ${scribe.title}`, scribeTile(scribe, 28));
-  // The choices as the dialog opens: the settings now, in the form the fields give them.
   const before = JSON.stringify(fields.options());
-  // One save at a time: changing a choice while one is sent must not enable another.
   let saving = false;
   const submit = button("Save settings", () => void save(), "knowledge-button knowledge-primary");
   const refresh = () => {
@@ -107,11 +103,6 @@ function openSettingsDialog(input: SettingsDialogInput) {
   return frame.dialog;
 }
 
-/**
- * A started scribe's editable settings with Change…, read from its run message. An edited run
- * message names no settings Knowledge can read, so it offers Reset… to the generated one with
- * the default settings instead (a differing one already offers its new run instructions).
- */
 export function settingsValue(
   ui: Page,
   snapshot: ScribeSnapshot,
@@ -126,13 +117,10 @@ export function settingsValue(
     runMessage?.state === "current" || runMessage?.state === "outdated"
       ? runMessage.options
       : undefined;
-  // The run message keeps the automation's schedule and time zone; only the settings change.
   const save = (next: ScribeOptions[ScribeId]) =>
     updateScribe(host, snapshot, job, agentId, {
       runMessage: runPrompt(scribeSetup(scribe.id, "ongoing", next, job.schedule.tz)),
     });
-  // A turn-created automation is replaced only through Upgrade, which says what changes; a
-  // settings save would replace it without that confirmation.
   if (needsUpgrade(snapshot)) {
     value.append(
       el("span", "Upgrade the automation to change its settings here", "knowledge-muted"),

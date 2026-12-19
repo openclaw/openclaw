@@ -248,9 +248,7 @@ export async function runCleanup(cleanupFns: Cleanup[]) {
   for (const cleanupFn of cleanupFns.toReversed()) {
     try {
       await cleanupFn();
-    } catch {
-      // Ignore cleanup failures so the main failure surface stays visible.
-    }
+    } catch {}
   }
 }
 
@@ -342,7 +340,6 @@ export async function runCommandInvocation(
           `watchdog fired: ${watchdogAt}; child exit observed: ${exitObservedAt ?? "not observed"}`,
         );
       }
-      // Keep both streams visible; a noisy stdout must not crowd out the failure on stderr.
       for (const [label, output] of [
         ["stderr", stderr],
         ["stdout", stdout],
@@ -399,8 +396,6 @@ export async function runCommandInvocation(
     const requestKill = () => {
       if (process.platform === "win32") {
         try {
-          // This helper joins taskkill /T /F. Leader close alone cannot prove
-          // npm descendants released the prefix before a fallback install.
           const termination = terminateManagedChild(child, "SIGKILL");
           if (termination?.processTreeState !== "terminated") {
             throw termination?.error ?? new Error("Windows process tree exit is unverified");
@@ -424,8 +419,6 @@ export async function runCommandInvocation(
     timer =
       options.timeoutMs && Number.isFinite(options.timeoutMs)
         ? setTimeout(() => {
-            // A stalled Windows worker can receive this timer before the queued child exit.
-            // A missing leader is not proof of tree cleanup: still require close and bounded drain.
             const exited = process.platform === "win32" && hasManagedChildExited(child);
             if (!exited) {
               watchdogAt = new Date().toISOString();
@@ -497,8 +490,6 @@ export async function runCommandInvocation(
     });
     child.on("close", (exitCode) => {
       if (forwardedSignalExitCode !== undefined) {
-        // The leader can exit on SIGTERM while descendants remain in its group.
-        // Kill the group before unregistering so signal forwarding cannot leave them running.
         activeChildTree.killChildTree("SIGKILL");
         activeChildTree.unregister();
         finalize(exitForwardedSignalWhenChildTreesDone);

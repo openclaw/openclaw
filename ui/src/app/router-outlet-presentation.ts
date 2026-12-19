@@ -28,7 +28,6 @@ export function selectRenderedRouteMatch<TRouteId extends string, TModule, TData
   return coldPending && active ? active : (pending ?? active);
 }
 
-/** Presentation timing belongs to this Solid owner; route loading stays with the router. */
 export function createRouterOutletPresentation<
   TRouteId extends string,
   TLoadContext,
@@ -51,7 +50,6 @@ export function createRouterOutletPresentation<
   let stopRouter: (() => void) | undefined;
   let selection: Selection<TRouteId, TModule, TData> = idle();
   let published: OutletSnapshot & { source: OutletRouter } = { ...idle(), source: undefined };
-  // Retention-scope navigation can notify synchronously inside the caller's render memo.
   const [snapshot, setSnapshot] = createSignal<OutletSnapshot>(published, { ownedWrite: true });
   let settled: OutletSnapshot["settled"];
   let notFoundActive = false;
@@ -79,7 +77,6 @@ export function createRouterOutletPresentation<
     ) {
       return;
     }
-    // Readiness compares this receipt synchronously, before Solid commits the same object.
     published = next;
     setSnapshot(next);
   }
@@ -91,7 +88,6 @@ export function createRouterOutletPresentation<
   }
   function updateStartupRetry() {
     const { retryEnabled, retryContext } = inputs;
-    // A new destination cancels the old retry before its module finishes loading.
     const match = selection.pending ?? selection.active;
     if (match?.id !== startupMatchId) {
       clearStartupRetry();
@@ -159,7 +155,6 @@ export function createRouterOutletPresentation<
       ) {
         return;
       }
-      // Declined recovery waits for readiness rather than retrying on unrelated renders.
       notFoundDeclined = props.onNotFound?.() === false;
     });
   }
@@ -176,7 +171,6 @@ export function createRouterOutletPresentation<
         rendered?.status === "notFound" ||
         rendered?.status === "redirected"
       ) {
-        // A terminal destination must not revive the previously disposed page on retry.
         settled = undefined;
       }
     }
@@ -190,7 +184,6 @@ export function createRouterOutletPresentation<
     cancelNotFound();
     clearStartupRetry();
   }
-  // Synchronize the external router subscription and its navigation recovery timers.
   createEffect(
     () => ({
       router: props.router,
@@ -217,7 +210,6 @@ export function createRouterOutletPresentation<
         settled = undefined;
         const source = router;
         const refresh = () => {
-          // Earlier subscribers can navigate reentrantly; their current destination wins.
           const state = source?.getState();
           applySelection(
             state
@@ -245,7 +237,6 @@ export function createRouterOutletPresentation<
   return {
     snapshot: (): OutletSnapshot => {
       snapshot();
-      // Subscribe even before binding; reentrant navigation reads the latest receipt.
       return props.router === router ? published : empty;
     },
     isCurrent: (value: OutletSnapshot | undefined) =>

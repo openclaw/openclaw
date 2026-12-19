@@ -37,7 +37,6 @@ vi.mock("../channels/plugins/read-only.js", () => ({
   resolveReadOnlyChannelPluginsForConfig: vi.fn(),
 }));
 
-// Only seeded runtime records participate in these installed snapshots.
 vi.mock("../plugins/status.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/status.js")>();
   const emptyReport = { plugins: [], diagnostics: [] } as unknown as ReturnType<

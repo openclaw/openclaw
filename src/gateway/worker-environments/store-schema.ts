@@ -23,7 +23,6 @@ const ensureStoreSchema = createSqliteSchemaEnsurer(
   },
 );
 
-/** The worker store prepares its companion tables inside its mutation transaction. */
 export function ensureWorkerEnvironmentStoreSchema(database: OpenClawStateDatabase): void {
   const facts = getAdmittedSqliteSchemaFacts(database.db);
   if (facts && ensuredDatabases.get(database.db) === facts) {

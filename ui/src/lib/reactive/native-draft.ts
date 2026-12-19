@@ -10,7 +10,6 @@ type NativeDraftState = {
   revalidate?: (target: NativeDraftControl) => void;
 };
 
-/** Reconcile native drafts and their validity without rewriting unchanged user text. */
 export function createNativeDraft(
   read: () => NativeDraftState,
   options: {
@@ -43,7 +42,6 @@ export function createNativeDraft(
       previous.presentationIdentity !== current.presentationIdentity ||
       previous.renderedValue !== current.renderedValue
     ) {
-      // Scalar fields retain an uncommitted focused draft through background refreshes.
       if (
         previous &&
         options.preserveFocusedDraft &&

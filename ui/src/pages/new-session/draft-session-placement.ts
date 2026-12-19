@@ -34,6 +34,7 @@ export function resolveDraftSessionPlacement(
     requiredPlacement?: boolean;
     cloudProfileId: string;
     deviceId: string;
+    execNode?: string;
     cloudSelection: Readonly<{ os: string; machineClass: string }>;
   },
 ) {
@@ -48,7 +49,7 @@ export function resolveDraftSessionPlacement(
           ...(os ? { os } : {}),
           ...(machineClass ? { machineClass } : {}),
         }
-      : place.deviceId
+      : place.deviceId && !place.execNode
         ? { kind: "device" as const, deviceId: place.deviceId }
         : place.autoDevice
           ? { kind: "auto-device" as const }
@@ -91,7 +92,6 @@ export function projectDraftSessionPlacementRecovery(recovery: SessionPlacementR
   };
 }
 
-/** Transfer startup custody before retiring the source draft or navigating. */
 export async function completeDraftSessionPlacement(params: {
   context: ApplicationContext;
   client: GatewayBrowserClient;
@@ -120,8 +120,6 @@ export async function completeDraftSessionPlacement(params: {
     submittedRecovery.phase === "creating" &&
     (!params.isLifecycleCurrent() || !ownsSubmissionRecovery())
   ) {
-    // A remounted surface can claim the same idempotent creating record.
-    // Its live retry, not this departed submitter, now owns settlement.
     if (pending.hasOtherLiveOwner(gatewayUrl, recoveryScope, submittedRecovery.sessionKey)) {
       return;
     }

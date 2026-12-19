@@ -124,7 +124,6 @@ it.each(["global", "bundled", "bundled without package.json"] as const)(
           caches.push(cache);
           const context = { config: configFor(nextWorkspace), env, workspaceDir: nextWorkspace };
           return withPluginCache(cache, () => {
-            // Read the same committed installation facts through both real metadata producers.
             const snapshot = loadPluginMetadataSnapshot({
               ...context,
               allowCurrent: false,
@@ -174,7 +173,6 @@ it.each(["global", "bundled", "bundled without package.json"] as const)(
           return respond.mock.calls[0]?.[1];
         };
         const initialResponse = await call(initial.handler);
-        // First installation can derive metadata; the following settings reload hydrates it.
         for (const preferPersisted of [false, true]) {
           const current = load(preferPersisted);
           expect.soft(current.manifest).toEqual(initial.manifest);
@@ -190,17 +188,33 @@ it.each(["global", "bundled", "bundled without package.json"] as const)(
         let nextWorkspace = workspaceDir;
         let expectedRegistrations = 1;
         if (origin === "global") {
+          const install = installRecords[id];
+          assert(install);
+          const at = "2026-01-01T00:00:00Z";
+          installRecords[id] = {
+            ...install,
+            resolvedAt: at,
+            installedAt: at,
+            acceptedSurfaceAt: at,
+          };
+          const refreshed = load(false);
+          expect.soft(refreshed.record).toBe(initial.record);
+          expect.soft(await call(refreshed.handler)).toBe(initialResponse);
+          expect.soft(registered).toHaveBeenCalledTimes(1);
+          installRecords[id] = { ...installRecords[id], acceptedSurfaceHash: "a".repeat(64) };
+          const consent = load(false);
+          expect(consent.record).not.toBe(refreshed.record);
+          expect(await call(consent.handler)).not.toBe(initialResponse);
+          expect.soft(registered).toHaveBeenCalledTimes(++expectedRegistrations);
           nextWorkspace = path.join(root, "other-workspace");
           const changed = load(false, nextWorkspace);
           expect(changed.manifest.workspaceDir).toBe(nextWorkspace);
-          expect(changed.record).not.toBe(initial.record);
-          expect(changed.handler).not.toBe(initial.handler);
-          expect(await call(changed.handler)).not.toBe(initialResponse);
+          expect(changed.record).not.toBe(consent.record);
+          expect(changed.handler).not.toBe(consent.handler);
+          expect(await call(changed.handler)).not.toBe(await call(consent.handler));
           expect.soft(registered).toHaveBeenCalledTimes(++expectedRegistrations);
           previous = changed;
         }
-        // A real package metadata edit must still replace the runtime; cache-path
-        // equivalence must not remove description from the loader's full comparison.
         writeDescription("Updated package description");
         const changedDescription = load(false, nextWorkspace);
         expect(changedDescription.manifest.packageDescription).toBe("Updated package description");

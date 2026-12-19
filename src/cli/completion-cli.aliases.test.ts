@@ -13,7 +13,6 @@ const powerShellCompletion = new PowerShellCompletionRunner();
 
 afterAll(() => powerShellCompletion.close());
 
-// Aliases are typeable commands, so every shell must preserve their nested command paths.
 describe("completion-cli command aliases", () => {
   itWithFish.each([
     ["openclaw --profile capability cap", expect.arrayContaining(["capability"])],

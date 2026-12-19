@@ -7,18 +7,25 @@ struct AutomationGateway {
     typealias Params = [String: OpenClawProtocol.AnyCodable]
     let request: @MainActor (String, Params) async throws -> Data
     let canManage: Bool
+    let drafts: OperatorDrafts
 
     @MainActor static func connected(_ app: NodeAppModel, gatewayID: String?) async -> Self? {
         // The sidebar has no Gateway ID in screenshot mode; Chat Info passes the fixture's.
         if app.isLocalChatFixtureEnabled, gatewayID == nil || gatewayID == ScreenshotFixtureMode.gatewayID {
-            return Self(request: { try ScreenshotFixtureMode.automationResponse($0, $1) }, canManage: true)
+            return Self(
+                request: { try ScreenshotFixtureMode.automationResponse($0, $1) },
+                canManage: true,
+                drafts: OperatorDrafts())
         }
-        guard let gatewayID, app.isOperatorGatewayConnected,
+        guard let gatewayID, let drafts = app.operatorDrafts,
               let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return nil }
         let session = app.operatorSession
-        return Self(request: { method, params in
-            try await session.request(method: method, params: params, ifCurrentRoute: route)
-        }, canManage: app.hasOperatorAdminScope)
+        return Self(
+            request: { method, params in
+                try await session.request(method: method, params: params, ifCurrentRoute: route)
+            },
+            canManage: app.hasOperatorAdminScope,
+            drafts: drafts)
     }
 
     @MainActor func read<T: Decodable & Sendable>(

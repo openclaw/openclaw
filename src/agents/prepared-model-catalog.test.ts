@@ -134,7 +134,6 @@ describe("prepared model catalog access", () => {
     }
   });
 
-  // Projection rejection/release is covered with real SQLite by the resources sibling.
   it("retains the published owner until its refresh rejects", async () => {
     const release = mocks.releasePublishedSnapshot;
     const entered = createDeferred();
@@ -339,7 +338,6 @@ describe("prepared model catalog access", () => {
     mocks.prepareSnapshot.mockResolvedValue(published);
     const cfg = { agents: { defaults: { model: "openai/current" } } };
 
-    // Exact readers still refuse a generation built from another config.
     await expect(
       loadCatalog({ config: cfg, agentId: "main", readOnly: true }),
     ).rejects.toBeInstanceOf(PreparedModelCatalogConfigReplacedError);
@@ -354,9 +352,6 @@ describe("prepared model catalog access", () => {
   });
 
   it("reads the published full inventory for picker menus after a config republish", async () => {
-    // A generation keeps discovered rows apart from its configured (manifest) catalog until a
-    // reader materializes them. After the runtime config is republished, the exact lookup no
-    // longer matches this generation, but it is still the published owner menus must read.
     const configuredCatalog = catalog("configured", "Configured");
     const discoveredCatalog = catalog("discovered", "Discovered");
     bindFullCatalog(discoveredCatalog);

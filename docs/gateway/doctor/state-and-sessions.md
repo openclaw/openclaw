@@ -32,7 +32,7 @@ For families already using PostgreSQL, Doctor records an intentional non-outcome
 for these SQLite-only migrations and leaves the engine anchor alone. Legacy
 memory sidecars remain unchanged; normal reindexing uses the authoritative
 memory sources to rebuild the PostgreSQL index and may re-embed them. See
-[Database engines](/reference/database-engines#legacy-data-and-postgresql).
+[PostgreSQL operator guide](/gateway/postgresql#prepare-and-port-to-postgresql).
 
 ## Checks 3-7b
 
@@ -44,7 +44,7 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
 
     Relative `session.store` paths resolve against the active state directory. Older versions resolved them against the Gateway's working directory, which could create a second store under `~/agents/` in a systemd installation. Doctor backs up the affected stores and shared state, copies sessions and retained history into the state-relative store, and retires the old registrations after verification. The original database and its backup remain available for recovery. Completed repairs do not replay that retained source or restore conversations deleted later.
 
-    Conflicting conversations with distinct session IDs are preserved under recovered session keys, with their original sharing state. Doctor preserves the canonical session's membership and existing delivery receipts. If the same session ID has conflicting history or membership, repair stops with a data-at-risk message and retains both originals and backups. Pending durable work, unexpired Goal operation receipts, or retained transcript archives without a safe transfer also prevent retirement of the original store. Resolve the named pending work or recover its history before retrying Doctor or update. Update rehearsals only repair copied stores. If an old store was not included in the rehearsal, run standalone `openclaw doctor --fix` against the original state before updating.
+    Conflicting conversations with distinct session IDs are preserved under recovered session keys, with their original sharing state. Doctor preserves the canonical session's membership and existing delivery receipts. If the same session ID has conflicting history or membership, repair stops with a data-at-risk message and retains both originals and backups. Pending durable work or retained transcript archives without a safe transfer also prevent retirement of the original store. Resolve the named pending work or recover its history before retrying Doctor or update. Update rehearsals only repair copied stores. If an old store was not included in the rehearsal, run standalone `openclaw doctor --fix` against the original state before updating.
 
     Doctor can migrate supported on-disk layouts into the current structure:
 
@@ -72,6 +72,8 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
     Legacy session-file import and repair belong to Doctor. Gateway startup checks readiness without importing those files; runtime session access uses the configured database engine. An unreadable legacy session index and its transcripts remain at their original paths, and repeated startups refuse readiness with the Doctor command for the active profile. Stop the Gateway, back up its state, repair the named source, and run `openclaw doctor --fix` before restarting it. The [targeted migration sequence](/cli/doctor#session-sqlite-migration) provides inspection and validation evidence. Current SQLite maintenance does not require legacy files to remain on disk.
 
     Older releases could lowercase the event ID in a Matrix DM thread’s session key. Doctor uses the thread ID saved with the Matrix delivery metadata to restore the original key and updates the matching idle local placement so replies can continue in that thread. It does not move active turns or remote workers.
+
+    OpenClaw device and SSH sessions now run every turn through the Gateway. `openclaw doctor --fix` moves stored worker session placements that still record the retired worker-turn execution mode, or no execution mode, to Gateway-owned turns (`remote-exec`). This covers every placement state, including failed and reclaimed history. A placement with a turn in progress keeps its mode; a later Doctor run moves it after the turn ends. Doctor reports how many placements it moved, and repeating the repair makes no further changes. Gateway startup never runs it.
 
     Session routing repair preserves an explicit user-selected model and runtime when the installed, enabled runtime supports that model, even if the default route uses a different runtime. This also applies to archived sessions and the Doctor pass during `openclaw update`. Doctor removes the runtime selection if its plugin is unavailable or the selection is invalid. It still clears legacy CLI runtime residue that live routing ignored after the old backend and model were removed; changing defaults alone does not invalidate a current explicit session choice.
 
@@ -215,9 +217,11 @@ memory sources to rebuild the PostgreSQL index and may re-embed them. See
 
   </Accordion>
   <Accordion title="5. Model auth health (OAuth expiry)">
-    Doctor inspects OAuth profiles in the auth store, warns when tokens are expiring/expired, and can refresh them when safe. If the Anthropic OAuth/token profile is stale, it suggests an Anthropic API key or the Anthropic setup-token path. Refresh prompts only appear when running interactively (TTY); `--non-interactive` skips refresh attempts.
+    Doctor inspects saved accounts in the auth store. Automatically renewable OAuth stays healthy even when its access token expires. If the provider supplies a refresh-grant expiry, Doctor warns within 24 hours and reports the account as expired when the grant ends. Sign in again by the displayed date.
 
-    When an OAuth refresh fails permanently (for example `refresh_token_reused`, `invalid_grant`, or a provider telling you to sign in again), doctor reports that re-auth is required and prints the exact `openclaw models auth login --provider ...` command to run.
+    OAuth without automatic refresh and static tokens still warn or expire based on their access-token expiry. Doctor can refresh credentials when safe. If the Anthropic OAuth/token profile is stale, it suggests an Anthropic API key or the Anthropic setup-token path. Refresh prompts only appear when running interactively (TTY). `--non-interactive` skips refresh attempts.
+
+    When an OAuth refresh fails permanently (for example `refresh_token_reused`, `invalid_grant`, or a provider telling you to sign in again), Doctor reports `refresh_failed` and prints the exact `openclaw models auth login --provider ...` command to run.
 
     Doctor also reports auth profiles that are temporarily unusable due to short cooldowns (rate limits/timeouts/auth failures) or longer disables (billing/credit failures).
 

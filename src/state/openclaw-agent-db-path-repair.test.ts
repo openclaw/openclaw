@@ -88,14 +88,12 @@ it("decides from a read and opens no write transaction for a clean registry", ()
   const holder = new DatabaseSync(f.state.path);
   holder.exec("BEGIN IMMEDIATE");
   try {
-    // A write transaction would wait out the busy timeout and fail on the held lock.
     expect(f.repair()).toEqual([]);
   } finally {
     holder.exec("ROLLBACK");
     holder.close();
   }
 
-  // Registrations that need repair still reach the write transaction.
   const sentinels = [
     f.register("(multiple).sqlite", ""),
     f.register("(multiple).main.2.sqlite", ""),

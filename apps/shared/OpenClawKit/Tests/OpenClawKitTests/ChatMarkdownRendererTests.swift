@@ -268,9 +268,7 @@ struct ChatMarkdownRendererTests {
         }
 
         #expect(String(disclosure.summary.attributed.characters) == "More detail")
-        try #require(disclosure.blocks.count == 3)
-
-        guard case let .prose(prose) = disclosure.blocks[0] else {
+        guard case let .prose(prose) = disclosure.blocks.first else {
             Issue.record("expected renderable disclosure prose")
             return
         }
@@ -280,6 +278,8 @@ struct ChatMarkdownRendererTests {
         #expect(prose.prefix.characters.isEmpty)
         #expect(prose.tail.isEmpty)
 
+        #if os(iOS)
+        try #require(disclosure.blocks.count == 3)
         guard case let .list(list) = disclosure.blocks[1] else {
             Issue.record("expected rendered disclosure list")
             return
@@ -289,8 +289,13 @@ struct ChatMarkdownRendererTests {
             [.markdown("Clear answers")],
             [.markdown("Thoughtful assistance")],
         ])
+        #else
+        #expect(disclosure.blocks.count == 2)
+        #expect(proseText.contains("Clear answers"))
+        #expect(proseText.contains("Thoughtful assistance"))
+        #endif
 
-        guard case let .code(code) = disclosure.blocks[2] else {
+        guard case let .code(code) = disclosure.blocks.last else {
             Issue.record("expected rendered disclosure code block")
             return
         }

@@ -83,7 +83,6 @@ vi.mock("../../config/io.js", async (original) => ({
 }));
 vi.mock("../../daemon/runtime-paths.js", async (original) => ({
   ...(await original<typeof import("../../daemon/runtime-paths.js")>()),
-  // This fixture models system Node; runtime audit tests own version-manager policy.
   isVersionManagedNodePath: () => false,
   resolvePreferredNodePath: async () => process.execPath,
   resolveNodeRuntimeInfo: async () => ({
@@ -287,7 +286,6 @@ async function fixture(
   if (cliBinDir) {
     expect(plan.environment.PATH?.split(path.delimiter)).toContain(cliBinDir);
   }
-  // The updater invokes the candidate's dist entry after the initial CLI install.
   process.argv = [process.execPath, entry];
   native.source =
     edit === "foreign-unit"
@@ -531,8 +529,6 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     const execute = native.systemctl.getMockImplementation()!;
     const events: string[] = [];
     let nativeBoundary = false;
-    // The real executors assert the caller's live authority and the inherited native
-    // service authority before dispatch (systemd-exec.ts, exec-file.ts).
     native.systemctl.mockImplementation(async (env, args, ...rest) => {
       nativeBoundary = true;
       try {
@@ -553,8 +549,6 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     });
     expect(systemctlCalls("restart")).toHaveLength(1);
     expect(events.filter((event) => event.endsWith("at native boundary"))).toEqual([]);
-    // The definition install, which here also restarts the Gateway, starts right
-    // after both admissions are reread.
     const definitionInstall = events.indexOf("systemctl daemon-reload");
     expect(events.slice(definitionInstall - 2, definitionInstall)).toEqual([
       "restore admission",
@@ -726,7 +720,6 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
       await writeFixture(source, original, 0o600);
 
       if (updater) {
-        // Published drivers invoke the candidate installer with this existing marker.
         await install();
         expect(response().ok).toBe(true);
       } else {

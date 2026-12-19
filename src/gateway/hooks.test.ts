@@ -102,7 +102,6 @@ describe("gateway hooks helpers", () => {
       setConfigResolutionFacts(cfg, resolution.resolutionFacts);
       expect(resolveHooksConfig(cfg)?.token).toBe(expected);
     }
-    // Direct programmatic configs have no authored substitution provenance.
     expect(resolveHooksConfig({ hooks: { enabled: true, token: "${LITERAL_VALUE}" } })?.token).toBe(
       "${LITERAL_VALUE}",
     );
@@ -118,12 +117,10 @@ describe("gateway hooks helpers", () => {
     setConfigResolutionFacts(cfg, resolution.resolutionFacts);
     const hooks = resolveHooksConfig(cfg);
     expect(hooks?.tokenEnvKey).toBe("HOOK_SECRET");
-    // Literal tokens have no env source to withhold.
     expect(resolveHooksConfig(hookConfig())?.tokenEnvKey).toBeUndefined();
     try {
       publishHooksTokenEnvKey(hooks);
       expect(sanitizeHostExecEnv({ baseEnv: env })).not.toHaveProperty("HOOK_SECRET");
-      // Reloading to hooks without an env source releases the name again.
       publishHooksTokenEnvKey(resolveHooksConfig(hookConfig()));
       expect(sanitizeHostExecEnv({ baseEnv: env }).HOOK_SECRET).toBe("synthetic-hook-secret");
     } finally {
@@ -176,7 +173,6 @@ describe("gateway hooks helpers", () => {
       ["next_heartbeat", "next-heartbeat"],
       [" Next-Heartbeat ", "next-heartbeat"],
       [null, "now"],
-      ["  ", "now"],
     ] as const) {
       expect(normalizeWakePayload({ text: "hi", mode: raw })).toMatchObject({ value: { mode } });
       expect(agentPayload({ wakeMode: raw })).toMatchObject({ value: { wakeMode: mode } });

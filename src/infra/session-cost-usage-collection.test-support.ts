@@ -17,7 +17,6 @@ import {
   type UsageCostCollectionAccess,
 } from "./session-cost-usage-collection.js";
 
-// These storage tests inspect their own native handles; runtime collection uses worker custody.
 function createNativeStorageUsageAccess(env?: NodeJS.ProcessEnv): UsageCostCollectionAccess {
   return {
     env,

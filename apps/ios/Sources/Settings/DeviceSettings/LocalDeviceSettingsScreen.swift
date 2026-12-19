@@ -303,13 +303,14 @@ struct LocalDeviceSettingsScreen: View {
                 let registrationChanged: Bool
                 switch request {
                 case let .set(key, value):
-                    registrationChanged = try await IOSDeviceSettingsActions.set(
+                    let result = try await IOSDeviceSettingsActions.set(
                         key,
                         value: value,
                         appModel: self.appModel,
                         appearanceModel: self.appearanceModel,
                         confirm: confirm,
                         isCurrent: isCurrent)
+                    registrationChanged = result.registrationChanged
                 case let .requestPermission(permission):
                     let changed = try await IOSDeviceSettingsActions.requestPermission(
                         permission,
@@ -317,7 +318,7 @@ struct LocalDeviceSettingsScreen: View {
                         permissions: self.permissions,
                         confirm: confirm,
                         isCurrent: isCurrent)
-                    registrationChanged = changed && !Task.isCancelled && isCurrent()
+                    registrationChanged = changed.registrationChanged && !Task.isCancelled && isCurrent()
                 case .openSystemSettings:
                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                     await UIApplication.shared.open(url)

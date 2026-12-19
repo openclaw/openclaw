@@ -94,6 +94,15 @@ describe("anthropic-vertex provider plugin", () => {
     ]);
   });
 
+  it.each(["claude-opus-5-5", "claude-sonnet-5-5"])(
+    "keeps the configured price of %s instead of forcing its 5.0 sibling's",
+    (id) => {
+      const cost = { input: 4, output: 20, cacheRead: 0.1, cacheWrite: 5 };
+      const model = staleModel(id, { ...currentMetadata, cost, thinkingLevelMap: opusThinking });
+      expect(normalize(model)?.cost ?? model.cost).toEqual(cost);
+    },
+  );
+
   describe.each([
     ["global", globalUrl, [2, 10, 0.2, 2.5], [3, 15, 0.3, 3.75]],
     ["us", usUrl, [2.2, 11, 0.22, 2.75], [3.3, 16.5, 0.33, 4.125]],

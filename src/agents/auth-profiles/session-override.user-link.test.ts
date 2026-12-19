@@ -22,7 +22,6 @@ import {
 } from "./credential-fixtures.test-support.js";
 import { resolveSessionAuthSelection, resolveUserLinkedAuthProfile } from "./session-override.js";
 
-// Runtime eligibility has separate owner coverage; account ownership stays real here.
 vi.mock("../model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../model-runtime-choice.js").preparePublishedModelRuntimeChoice

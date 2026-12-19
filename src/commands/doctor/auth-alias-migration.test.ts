@@ -594,7 +594,6 @@ describe("Doctor stored auth alias migration", () => {
       const agent: AuthProfileStore = authStore({
         "openai:chatgpt-work": agentCredential,
       });
-      // Keep the retired field explicit in this migration fixture.
       const legacyRuntime: AgentRuntimePolicyConfig & { authProfileId: string } = {
         authProfileId: "openai-codex:work",
       };

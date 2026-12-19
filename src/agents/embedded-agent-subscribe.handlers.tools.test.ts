@@ -311,7 +311,6 @@ describe("handleToolExecutionStart read path checks", () => {
       );
       ctx.params.onToolResult = onToolResult;
       ctx.params.messageChannel = messageChannel;
-      // A destination id must not be mistaken for the channel family.
       ctx.params.currentChannelId = "telegram";
       ctx.params.config = {
         gateway: { publicOrigin, controlUi: { basePath: "/control", enabled } },
@@ -345,7 +344,6 @@ describe("handleToolExecutionStart read path checks", () => {
         runId: ctx.params.runId,
       });
 
-      // Attach rejection handling before any assertion, and always retire both waits.
       const outcome = tool.execute("secret-call-1", args).then(
         (result) => ({ result }),
         (error: unknown) => ({ error }),
@@ -385,7 +383,6 @@ describe("handleToolExecutionStart read path checks", () => {
           expect(payload).not.toHaveProperty("interactive");
           expect(payload?.text).not.toContain("Reply with your answer");
         }
-        // A blocker must finish delivery while its question is still pending.
         expect(gatewayCall.mock.calls.some(([method]) => method === "question.resolve")).toBe(
           false,
         );

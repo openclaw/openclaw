@@ -4,7 +4,6 @@ import { resolveSessionCreatorActor } from "../../config/sessions/session-entry-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectSessionActor } from "../../gateway/session-identity-projection.js";
 
-/** Resolve stored owner identity through current presentation without losing the agent fallback. */
 export function resolveVisibleSessionOwner(
   entry: Pick<SessionEntry, "createdActor" | "owner"> | undefined,
   requesterAgentId: string,

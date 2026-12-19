@@ -15,7 +15,6 @@ export function pkgQueryResult(
   };
 }
 
-/** Answers `pkg which -q` or `pacman -Qqo` like a database that registers `owned`. */
 export function pkgOwnerQuery(owned: readonly string[] = []) {
   return async (argv: string[]): Promise<BufferedCommandResult> => {
     const paths = argv.filter((arg) => arg.startsWith("/") && arg !== "/usr/sbin/pkg");

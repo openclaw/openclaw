@@ -86,6 +86,15 @@ The maintained test-file runner expands `${repoRoot}` to the selected checkout
 and `${outputDir}` to the scenario's artifact directory. Script scenarios can
 pass these as distinct arguments without embedding a campaign path or SHA.
 
+## Holding a Telegram mock preview
+
+The Telegram policy hot-reload flow arms a marker-scoped mock completion hold
+with its scenario signal. After the real observer sees the preview and the
+Gateway acknowledges the policy change while the turn is active, the flow
+releases the final answer. Cancellation and provider shutdown clear the hold.
+A missing next-turn reply reports whether the proxy saw a Bot API write and what
+HTTP status it recorded. It does not report tokens, chat IDs, or message bodies.
+
 ## Holding a mock provider continuation
 
 Private QA Lab flows using `mock-openai` can call

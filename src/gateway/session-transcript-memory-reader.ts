@@ -20,7 +20,6 @@ type MemoryTranscriptReader = SessionTranscriptReader &
     prepareVisibility(messages: unknown[]): Promise<void>;
   };
 
-/** Adapt the selected actor's history operations to the shared Gateway reader contract. */
 export function createSessionActorTranscriptReader(
   memory: NonNullable<ReturnType<typeof captureSessionActorTranscriptRead>>,
   visitorPurpose: SessionActorMemoryHistoryReads["session.history.visitor-source"]["input"]["purpose"] = "source",

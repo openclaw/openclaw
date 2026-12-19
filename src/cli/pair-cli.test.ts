@@ -60,7 +60,6 @@ describe("openclaw pair", () => {
   it("shows who is asking and approves only after the operator agrees", async () => {
     setTty(true);
     mocks.prompt.mockResolvedValue(true);
-    // Startup already selected the profile the code names; the CLI sends only the random code.
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     await run("work:abcd-efgh");
     vi.unstubAllEnvs();

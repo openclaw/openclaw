@@ -7,16 +7,9 @@ substitute. Examples below abbreviate code from the named OpenClaw modules.
 
 ## Replace rendering controllers
 
-Replace a rendering controller with `createThing(deps)`, called inside the owning
-component or Solid root. Return accessors and actions. Local interaction state
-belongs in signals; structured local drafts belong in `createStore` with its
-draft setter and `reconcile` for keyed updates. Derive values with `createMemo`,
-never effects that copy state. Domain owners stay plain TypeScript; their
-synchronous decisions do not become signals or stores.
+Call `createThing(deps)` in the owning component or Solid root. Return accessors and actions. Use the primitive table below for local state. Domain decisions stay synchronous in plain TypeScript.
 
-Replace `hostConnected`/`hostDisconnected` with owner-scoped setup and cleanup in
-the same function. Signals replace `requestUpdate`. For example, this local
-disclosure replaces a controller's mutable `open`, key listener, and host update:
+Pair `hostConnected`/`hostDisconnected` setup and cleanup in one owner. Signals replace `requestUpdate`. This disclosure owns `open` and its key listener:
 
 ```ts
 import { createMemo, createSignal, onSettled } from "solid-js";
@@ -110,12 +103,7 @@ const markup = createMemo(() => formatForDisplay(props.value));
 return <SanitizedHtml tag="pre" html={markup()} />;
 ```
 
-Use `createSignal` for local interaction state, such as whether a disclosure is
-open. A writable derivation (`createSignal(() => source())`) fits a local draft
-that deliberately resets or reconciles when its source changes. Solid re-derives
-from the locally written previous value: explain the reset policy, rather than
-using it to mirror owner state. Gateway decisions and synchronous domain state
-remain in their existing TypeScript owners.
+Writable derivations (`createSignal(() => source())`) re-derive from the previous local write when the source changes. Explain how the draft resets or reconciles. Never mirror owner state.
 
 Split effects into tracked preparation and imperative application. For example,
 `lib/reactive/shadow-styles.ts` tracks the style list, binds it to the external
@@ -215,17 +203,7 @@ resources without publishing new presentation state.
 
 ## Projections and local stores have different jobs
 
-Reuse `projectOwner`/`projectSource` from `lib/reactive/projection.ts`
-when consuming an owner's snapshot, rather than inventing revision signals and
-subscribe/notify loops in each view. These adapters share observation, read
-through synchronously, and release subscriptions with the view's owner. Mutable
-snapshots require revision equality; object identity cannot detect in-place
-mutations. Derive displayed fields narrowly from a projection.
-
-Add a thin domain projection only with its first production caller. Event APIs
-stay direct subscriptions with their original ordering and completion contract;
-a latest-value signal loses deliveries. [State and ownership](state-and-ownership.md)
-owns scope replacement and retained/parked presentation.
+Use `projectOwner`/`projectSource` from `lib/reactive/projection.ts` and derive narrow display fields. Follow [state and ownership](state-and-ownership.md) for shared synchronous observation, revision equality, adoption, scope replacement, and parking. Subscribe directly to ordered events: latest-value signals lose deliveries.
 
 Use `createStore` for genuinely local structured drafts with field-level reads,
 not for owner snapshots. Its setter mutates a draft:
@@ -306,46 +284,12 @@ return (
 );
 ```
 
-This illustrates a pure read contract, not permission to move admitted owner
-requests into rendering. Keep connection/session/query identity, cancellation,
-cache publication, and uncertain mutation outcomes at their existing owners.
-Async memos drop superseded results but do not abort transport; retain explicit
-cancellation where the owner requires it. Avatar loading and route loading have
-existing owners: do not replace them merely to remove a loading flag.
+Use this pattern only for pure reads. Follow [async and actions](async-and-actions.md) for admitted requests, loading, retry, and mutation recipes. Preserve avatar and route loaders, complete connection/session/query identity, cancellation, cache publication, and uncertain outcomes. Async memos drop stale results without aborting transport.
 
-Place `Loading` around the data-dependent slot, preserving surrounding chrome.
-Once content has rendered, revalidation retains it. `on={identity()}` re-arms
-fallback on dependency changes; pass the value, not `on={() => identity()}`.
-It is not a key and does not remount children.
-Keep all reads of that pending data under the boundary, or an outside hold can
-prevent its fallback from appearing.
-
-`isPending(() => details())` describes an in-flight value change, not every
-network request. A bare `refresh(details)` re-asks the same question quietly;
-`affects(details); refresh(details)` declares a reload that should read pending.
-Do not call either from a pure read. A "saving" process indicator is a local
-optimistic flag or an existing owner's mutation state, not inferred from every
-read's pending status.
-
-Refresh a derived store at its root (`await refresh(details)`), then read its
-nested value; a nested object is not a refresh target. Return-form object
-derivations can omit the seed (`createProjection(() => owner.readDetails())`);
-if supplied, the seed must be complete. Array derivations retain their `[]`
-seed. These remain presentation stores, not replacements for domain owners.
-
-`createDeferred(fn)` is for a deliberate lagging view: its first answer suspends
-like a memo, but subsequent refetches keep the previous answer without holding
-the rest of the screen. `isPending` still reports the refetch. Use it only when
-showing stale content is intended; ordinary `createMemo` keeps its existing
-transition contract.
-
-For presentation mutations, `action(function* (...) { yield ownerMutation(); })`
-keeps Solid's transition context across async work; plain `await` does not.
-`createOptimistic`/`createOptimisticStore` can display an expected value until
-settlement, then reconcile with the owner. These APIs do not replace write
-admission, rollback policy, target capture, or stale-result authority. Keep the
-owner's visible error/retry outcome and catch async rendering errors with
-`Errored` rather than an invented `.error` field on a read accessor.
+- Keep chrome outside `Loading` and all pending reads inside. Revalidation retains content. `on={identity()}` re-arms fallback without remounting; `on={() => identity()}` misses the dependency.
+- `isPending(() => details())` tracks value changes, not traffic or saving. `refresh(details)` quietly re-asks; `affects(details); refresh(details)` declares pending. Neither belongs in a pure read. Await root refresh (`await refresh(details)`) before reading nested values.
+- Object projections can omit seeds (`createProjection(() => owner.readDetails())`); supplied seeds must be complete. Arrays need `[]`. See [rc.16 notes](lessons.md#rc16-upgrade) for `createDeferred(fn)` when stale refetch answers are intentional.
+- `action(function* (...) { yield ownerMutation(); })` preserves transition context across async work; plain `await` loses it. Optimistic values reconcile at settlement. Owners retain admission, target capture, rollback, stale-result checks, and visible error/retry outcomes. Catch rendering failures with `Errored`, not an accessor `.error`.
 
 ## Context, components, and children
 

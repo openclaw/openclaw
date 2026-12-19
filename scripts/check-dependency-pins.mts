@@ -24,7 +24,6 @@ function runGit(cwd: string, args: string[], timeoutMs = DEFAULT_GIT_TIMEOUT_MS)
       cwd,
       encoding: "utf8",
       timeout: timeoutMs,
-      // A synchronous child that ignores SIGTERM otherwise keeps its parent blocked.
       killSignal: "SIGKILL",
     });
   } catch (error) {

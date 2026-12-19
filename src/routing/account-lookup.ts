@@ -3,6 +3,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { BUNDLED_CANONICAL_ACCOUNT_KEY_CHANNELS } from "../channels/bundled-channel-ids.generated.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
 import {
@@ -14,13 +15,38 @@ export type ChannelAccountKeyPolicy = {
   canonicalAliasesRequireOwnField: string;
 };
 
-/** Uses the prepared channel owner policy; discovery and account state stay outside lookup. */
+export type ChannelAccountKeyPolicyInput =
+  | (ChannelAccountKeyPolicy & { canonicalAliases?: never })
+  | { canonicalAliases: "always"; canonicalAliasesRequireOwnField?: never };
+
+function hasOwnAliasField(value: unknown, field: string): boolean {
+  const entry = asOptionalRecord(value);
+  return Boolean(entry && Object.hasOwn(entry, field) && normalizeOptionalString(entry[field]));
+}
+
+export function resolveChannelAccountKeyPolicy(
+  channelId: string,
+): ChannelAccountKeyPolicyInput | undefined {
+  const snapshot = snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
+    allowScopedSnapshot: true,
+    allowWorkspaceScopedSnapshot: true,
+  });
+  const declared = snapshot?.owners.channelAccountKeyPolicies?.get(channelId);
+  if (declared) {
+    return declared;
+  }
+  const canonical = snapshot
+    ? snapshot.owners.enabledCanonicalAccountKeyChannels?.has(channelId)
+    : BUNDLED_CANONICAL_ACCOUNT_KEY_CHANNELS.includes(channelId);
+  return canonical ? { canonicalAliases: "always" } : undefined;
+}
+
 export function resolveChannelAccountKey<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
   channelId: string,
   normalizeAccountId: ((accountId: string) => string) | undefined,
-  accountKeyPolicy: ChannelAccountKeyPolicy | undefined,
+  accountKeyPolicy: ChannelAccountKeyPolicyInput | undefined,
   options: { allowMissing: true },
 ): string;
 export function resolveChannelAccountKey<T>(
@@ -28,7 +54,7 @@ export function resolveChannelAccountKey<T>(
   accountId: string,
   channelId: string,
   normalizeAccountId?: (accountId: string) => string,
-  accountKeyPolicy?: ChannelAccountKeyPolicy,
+  accountKeyPolicy?: ChannelAccountKeyPolicyInput,
   options?: { allowMissing?: boolean },
 ): string | undefined;
 export function resolveChannelAccountKey<T>(
@@ -36,7 +62,7 @@ export function resolveChannelAccountKey<T>(
   accountId: string,
   channelId: string,
   normalizeAccountId?: (accountId: string) => string,
-  accountKeyPolicy?: ChannelAccountKeyPolicy,
+  accountKeyPolicy?: ChannelAccountKeyPolicyInput,
   options?: { allowMissing?: boolean },
 ): string | undefined {
   return resolveAccountKey(accounts, accountId, normalizeAccountId, accountKeyPolicy, {
@@ -50,7 +76,7 @@ export function resolveChannelAccountEntry<T>(
   accountId: string,
   channelId: string,
   normalizeAccountId?: (accountId: string) => string,
-  accountKeyPolicy?: ChannelAccountKeyPolicy,
+  accountKeyPolicy?: ChannelAccountKeyPolicyInput,
 ): T | undefined {
   const key = resolveChannelAccountKey(
     accounts,
@@ -62,8 +88,6 @@ export function resolveChannelAccountEntry<T>(
   return key === undefined ? undefined : accounts?.[key];
 }
 
-// Case-insensitive account lookup for config maps that may preserve user
-// casing. Exact keys win so callers can still distinguish intentional entries.
 export function resolveAccountEntry<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
@@ -72,38 +96,32 @@ export function resolveAccountEntry<T>(
   return key === undefined ? undefined : accounts?.[key];
 }
 
-// Lookup variant for account ids with a channel-specific normalization rule.
-// Used when config keys should match the same canonical id as routing state.
 export function resolveNormalizedAccountEntry<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
   normalizeAccountId: (accountId: string) => string,
-  policy?: ChannelAccountKeyPolicy,
+  policy?: ChannelAccountKeyPolicyInput,
 ): T | undefined {
   const key = resolveAccountKey(accounts, accountId, normalizeAccountId, policy);
   return key === undefined ? undefined : accounts?.[key];
 }
 
-/** Select the stored spelling once for account readers and writers; exact keys win. */
 export function resolveAccountKey<T>(
   accounts: Record<string, T> | undefined,
   accountId: string,
   normalizeAccountId?: (accountId: string) => string,
-  policy?: ChannelAccountKeyPolicy,
+  policy?: ChannelAccountKeyPolicyInput,
   options?: { allowMissing?: boolean; channelId?: string },
 ): string | undefined {
   const effectivePolicy =
-    policy ??
-    (options?.channelId
-      ? snapshotReaderSlot
-          .getCurrentPluginMetadataSnapshot?.({
-            allowScopedSnapshot: true,
-            allowWorkspaceScopedSnapshot: true,
-          })
-          ?.owners.channelAccountKeyPolicies?.get(options.channelId)
-      : undefined);
-  const normalizer = effectivePolicy ? normalizeRoutingAccountId : normalizeAccountId;
+    policy ?? (options?.channelId ? resolveChannelAccountKeyPolicy(options.channelId) : undefined);
+  const requiredField = effectivePolicy?.canonicalAliasesRequireOwnField;
+  const canonicalAliases = effectivePolicy?.canonicalAliases === "always" && !normalizeAccountId;
+  const normalizer =
+    requiredField || canonicalAliases ? normalizeRoutingAccountId : normalizeAccountId;
   const normalize = normalizer ?? normalizeLowercaseStringOrEmpty;
+  const entries = accounts && typeof accounts === "object" ? accounts : undefined;
+  const validAlias = !canonicalAliases || Boolean(normalizeOptionalAccountId(accountId));
   if (
     options?.allowMissing &&
     (isBlockedObjectKey(normalizeLowercaseStringOrEmpty(accountId)) ||
@@ -111,24 +129,35 @@ export function resolveAccountKey<T>(
   ) {
     throw new Error(`Account id "${accountId}" is reserved. Choose a different account id.`);
   }
-  const targetId = effectivePolicy ? normalize(accountId) : accountId;
-  // Creation uses the owner's target id, never the spelling of a rejected alias.
-  const missingKey = options?.allowMissing ? targetId : undefined;
-  if (!accounts || typeof accounts !== "object") {
-    return missingKey;
+  if (!validAlias) {
+    if (options?.allowMissing) {
+      throw new Error(`Account id "${accountId}" is invalid. Choose a different account id.`);
+    }
+    return undefined;
   }
-  if (Object.hasOwn(accounts, targetId) && (!normalizer || !isBlockedObjectKey(targetId))) {
+  if (canonicalAliases && entries && Object.hasOwn(entries, accountId)) {
+    return accountId;
+  }
+  const targetId = requiredField || canonicalAliases ? normalize(accountId) : accountId;
+  if (
+    entries &&
+    Object.hasOwn(entries, targetId) &&
+    (!normalizer || !isBlockedObjectKey(targetId))
+  ) {
     return targetId;
+  }
+  const missingKey = options?.allowMissing ? targetId : undefined;
+  if (!entries) {
+    return missingKey;
   }
   const normalized = normalize(targetId);
   const lowercaseTarget = normalizeLowercaseStringOrEmpty(targetId);
   let canonicalMatch: string | undefined;
-  for (const key of Object.keys(accounts)) {
+  for (const key of Object.keys(entries)) {
     if (normalizer && isBlockedObjectKey(key)) {
       continue;
     }
-    // Existing case-only matches retain precedence over newly reachable aliases.
-    if (effectivePolicy && normalizeLowercaseStringOrEmpty(key) === lowercaseTarget) {
+    if (requiredField !== undefined && normalizeLowercaseStringOrEmpty(key) === lowercaseTarget) {
       return key;
     }
     const candidate = normalize(key);
@@ -137,16 +166,10 @@ export function resolveAccountKey<T>(
         (Boolean(normalizeOptionalAccountId(key)) && !isBlockedObjectKey(candidate))) &&
       candidate === normalized
     ) {
-      if (!effectivePolicy) {
+      if (requiredField === undefined) {
         return key;
       }
-      const entry = asOptionalRecord(accounts[key]);
-      if (
-        canonicalMatch === undefined &&
-        entry &&
-        Object.hasOwn(entry, effectivePolicy.canonicalAliasesRequireOwnField) &&
-        normalizeOptionalString(entry[effectivePolicy.canonicalAliasesRequireOwnField])
-      ) {
+      if (canonicalMatch === undefined && hasOwnAliasField(entries[key], requiredField)) {
         canonicalMatch = key;
       }
     }

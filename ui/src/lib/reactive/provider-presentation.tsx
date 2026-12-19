@@ -15,7 +15,6 @@ const projectCatalog = createSharedSourceProjection<ModelCatalogClient, ModelCat
   subscribe: subscribeModelCatalogCache,
 });
 
-/** Connect the existing catalog owner only when a provider-identity surface reads it. */
 export function useProviderPresentation(): ProviderLookup {
   const app = useOptionalApplication();
   if (!app) {
@@ -36,13 +35,13 @@ export function useProviderDisplayLabel(): (provider: string) => string {
   return (provider) => defaultProviderLabel(provider, presentation(provider));
 }
 
-/** Model-specific surfaces without rows consume the same admitted catalog projection. */
 export function ModelProviderIcon(props: Parameters<typeof ProviderBrandIcon>[0]) {
   const presentation = useProviderPresentation();
   return (
     <ProviderBrandIcon
       provider={props.provider}
       presentation={props.presentation ?? presentation(props.provider)}
+      family={props.family}
       class={props.class}
     />
   );

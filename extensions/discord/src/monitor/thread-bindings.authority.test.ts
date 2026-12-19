@@ -179,7 +179,6 @@ it("drains native create without blocking another account's mutations or shutdow
     .then(touched, touchFailed);
   const independentStopping = independent.stop().then(independentStopped);
   try {
-    // One full turn drains the independent memory-only mutation.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

@@ -30,7 +30,6 @@ import {
 import { readSessionDependencyInput } from "./database-restore-session-dependencies.input.js";
 import { assertRetainedRecoveryProfile } from "./database-restore-session-dependencies.retained.js";
 
-/** Restore only the dependencies an existing session selected, under exclusive offline custody. */
 export async function restoreSessionDependencies(options: { input: string; sha256: string }) {
   const input = await readSessionDependencyInput(options.input, options.sha256);
   const artifacts = await prepareSessionDependencyArtifacts(input);
@@ -86,7 +85,6 @@ export async function restoreSessionDependencies(options: { input: string; sha25
         });
         const assertRecoveryOwner = () => {
           assertCurrent();
-          // Offline custody permits native reads; publication never borrows historical authority.
           withEngineStoreAdmission(() =>
             assertSkillLibraryRecoveryOwnerInDatabase(
               database.db,

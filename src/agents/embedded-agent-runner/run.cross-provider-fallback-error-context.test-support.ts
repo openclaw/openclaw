@@ -125,7 +125,6 @@ describe("runEmbeddedAgent cross-provider fallback error handling", () => {
         currentAttemptAssistant: completed ? undefined : current,
         currentAttemptCompletedAssistant: current,
       });
-      // Every credential attempt must preserve the completed-event fallback.
       if (completed) {
         mockedRunEmbeddedAttempt.mockResolvedValue(result);
       } else {

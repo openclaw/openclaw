@@ -23,7 +23,6 @@ const packageExports = isPackageJsonRecord(parsedPackageJson.exports)
   : {};
 parsedPackageJson.exports = packageExports;
 
-// Match the private build's facades without adding them to the candidate package.
 for (const subpath of [...privateLocalOnlyPluginSdkEntrypoints, ...privateQaPluginSdkEntrypoints]) {
   const exportPath = `./plugin-sdk/${subpath}`;
   if (!packageExports[exportPath]) {

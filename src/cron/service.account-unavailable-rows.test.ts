@@ -9,8 +9,6 @@ const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "openclaw-cron
 let cron: CronService | undefined;
 afterEach(() => cron?.stop());
 
-// Earlier main builds paused a job whose recorded account was gone. Those rows stay readable,
-// and enabling one returns it to the current rules: a sign-in failure no longer disables it.
 it("lists, re-enables and runs a job an earlier build disabled for its account", async () => {
   const { storePath } = await makeStorePath();
   await writeCronStoreSnapshot({

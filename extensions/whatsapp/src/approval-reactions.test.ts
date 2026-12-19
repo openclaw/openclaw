@@ -1,5 +1,4 @@
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-// Whatsapp tests cover approval reactions plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   maybeResolveWhatsAppApprovalReaction,
@@ -142,7 +141,6 @@ describe("WhatsApp approval reactions", () => {
           remoteJid: "15551230000@s.whatsapp.net",
           messageId: "msg-invalid-kind",
           approvalId: "exec-invalid-kind",
-          // Runtime callers must not register missing or unsupported kinds.
           approvalKind: approvalKind as unknown as "exec",
           allowedDecisions: ["allow-once"],
         }),

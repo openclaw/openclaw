@@ -1,4 +1,3 @@
-// Streams one-property legacy JSON object stores without buffering the whole file.
 import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -53,8 +52,6 @@ function parseLegacyJson(raw: string): unknown {
   try {
     return JSON.parse(raw) as unknown;
   } catch {
-    // V8 parse errors can quote source bytes. Legacy state may contain device
-    // credentials, so Doctor warnings must expose only a content-free message.
     throw new Error("legacy JSON store contains invalid JSON");
   }
 }
@@ -67,7 +64,6 @@ async function expectCharacter(cursor: JsonCharacterCursor, expected: string): P
   }
 }
 
-/** The opening quote has already been consumed by the enclosing parser. */
 async function readJsonStringToken(
   cursor: JsonCharacterCursor,
   enclosing: "string" | "object",
@@ -200,7 +196,6 @@ function assertStableRead(before: BigIntStats, after: BigIntStats, bytesRead: nu
   }
 }
 
-/** Hash a safely opened file, optionally parsing its single object property entry by entry. */
 export async function readLegacyJsonObjectStream(params: {
   stateRoot: Root;
   relativePath: string;

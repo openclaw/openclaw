@@ -61,8 +61,6 @@ describe("parseConfigSetValue", () => {
   });
 });
 
-// Each subcommand may only be pointed at the flags it registers; `config patch` has no
-// --merge/--replace, so advice naming them strands the user.
 describe("replacement guard advice", () => {
   const root = {
     models: {
@@ -89,7 +87,6 @@ describe("replacement guard advice", () => {
     return [...message.matchAll(/--replace-path (\S+)/g)].map((match) => match[1] ?? "");
   }
 
-  /** Delivers one argument the way a POSIX shell does: quoted spans are literal, `'\''` splices a quote. */
   function readShellArgument(token: string): string {
     let value = "";
     for (let index = 0; index < token.length; index += 1) {
@@ -111,7 +108,6 @@ describe("replacement guard advice", () => {
     return value;
   }
 
-  /** Delivers one argument the way PowerShell does: quoted spans are literal, `''` splices a quote. */
   function readPowerShellArgument(token: string): string {
     let value = "";
     let quoted = false;
@@ -162,7 +158,6 @@ describe("replacement guard advice", () => {
       ),
     );
     expect(argumentsFromGuard).toEqual([token]);
-    // A quoted span with no apostrophe in it is literal in both conventions, so one token serves both.
     expect(readShellArgument(token)).toBe(argument);
     expect(readPowerShellArgument(token)).toBe(argument);
     expect(parseConfigSetPath(readShellArgument(token))).toEqual(path);
@@ -196,14 +191,11 @@ describe("replacement guard advice", () => {
     expect(readPowerShellArgument(powershell ?? "")).toBe(argument);
     expect(parseConfigSetPath(readShellArgument(posix ?? ""))).toEqual(path);
     expect(parseConfigSetPath(readPowerShellArgument(powershell ?? ""))).toEqual(path);
-    // Copying either form into the other shell is what the two spellings exist to prevent.
     expect(readPowerShellArgument(posix ?? "")).not.toBe(argument);
     expect(readShellArgument(powershell ?? "")).not.toBe(argument);
   });
 
   it("names both spellings for a key holding a typographic quote", () => {
-    // PowerShell ends a quoted span on its own delimiter class, not just on an ASCII apostrophe,
-    // so the divergence test reads both owners' output instead of looking for one character.
     const path = ["models", "providers", "it\u2018s", "models"];
     const advice = refusal(() =>
       assertNonDestructiveReplacement({
