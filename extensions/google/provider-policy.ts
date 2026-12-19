@@ -148,6 +148,7 @@ export function normalizeGoogleProviderConfig(
 export function resolveGoogleThinkingProfile({
   modelId,
   reasoning,
+  thinkingLevelMap,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
   const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
@@ -163,6 +164,7 @@ export function resolveGoogleThinkingProfile({
     { id: "medium" },
     { id: "adaptive" },
     { id: "high" },
+    ...(typeof thinkingLevelMap?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
   ];
 
   return {

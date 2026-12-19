@@ -936,11 +936,14 @@ describe("openrouter provider hooks", () => {
       "x-ai/grok-4-1-fast",
       "openrouter/x-ai/grok-4-1-fast",
       "google/gemini-2.5-pro",
+      "google/gemini-2.5-flash-lite",
+      "google/gemini-3.1-pro-preview",
+      "google/gemini-4-neon:batch",
+      "~google/gemini-helium-latest",
+      "google/gemini-helium",
       "openrouter/google/gemini-3.1-pro-preview",
-    ])("recognizes the live upstream cacheable model reference %s", async (modelId) => {
-      expect(provider.isCacheTtlEligible?.({ provider: "openrouter", modelId } as never)).toBe(
-        true,
-      );
+    ])("recognizes the live upstream cacheable model reference %s", (modelId) => {
+      expect(provider.isCacheTtlEligible?.({ provider: "openrouter", modelId })).toBe(true);
     });
 
     it.each([
@@ -950,14 +953,13 @@ describe("openrouter provider hooks", () => {
       // OpenRouter documents implicit Gemini caching only for 2.5 and newer.
       "google/gemini-2.0-flash-001",
       "google/gemma-3-27b-it",
-    ])(
-      "does not infer provider cache support for unrelated model reference %s",
-      async (modelId) => {
-        expect(provider.isCacheTtlEligible?.({ provider: "openrouter", modelId } as never)).toBe(
-          false,
-        );
-      },
-    );
+      "google/gemini-flash-1.5:free",
+      "google/gemini-pro:nitro",
+      "google/gemini-pro",
+      "google/gemini-pro-1.5",
+    ])("excludes non-cacheable reference %s", (modelId) => {
+      expect(provider.isCacheTtlEligible?.({ provider: "openrouter", modelId })).toBe(false);
+    });
 
     it.each([
       ["anthropic/claude-opus-5", { reasoning: { enabled: false } }],

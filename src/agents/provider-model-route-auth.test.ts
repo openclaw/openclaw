@@ -379,6 +379,8 @@ const googleKey = profile("google:key", "api_key");
 const googlePlan = profile("google:plan", "oauth");
 
 it.each([
+  "gemini-helium",
+  "gemini-4-helium",
   "gemini-4-hydrogen",
   "gemini-4-neon",
   "gemini-4-carbon",

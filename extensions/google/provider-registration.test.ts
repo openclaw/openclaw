@@ -161,6 +161,50 @@ describe("buildGoogleProvider createStreamFn", () => {
     }
   });
 
+  it("limits the OAuth profile to the six Ultra rows without calling models.list", async () => {
+    const fetchGuard = vi
+      .spyOn(ssrfRuntime, "fetchWithSsrFGuard")
+      .mockRejectedValue(new Error("unexpected discovery"));
+    try {
+      const result = await provider.catalog?.run({
+        providerIds: ["google"],
+        config: {},
+        env: {},
+        resolveProviderApiKey: () => ({
+          apiKey: "synthetic-plan-token",
+          mode: "oauth",
+          profileId: "google:plan",
+        }),
+        resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+      } as never);
+      assert(result && "providers" in result);
+      const ids = [
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+      ];
+      const models = result.providers.google?.models ?? [];
+      expect(models.map(({ id }) => id).toSorted()).toEqual(ids.toSorted());
+      expect(models.find(({ id }) => id === "gemini-helium")).toMatchObject({
+        name: "Gemini Helium",
+        reasoning: true,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+        cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+        thinkingLevelMap: { minimal: "minimal", xhigh: "xhigh" },
+      });
+      expect(result.outcomes).toEqual([
+        { provider: "google", profileId: "google:plan", status: "ready", listedModelIds: ids },
+      ]);
+      expect(fetchGuard).not.toHaveBeenCalled();
+    } finally {
+      fetchGuard.mockRestore();
+    }
+  });
+
   it("does not resolve AI Studio credentials for Vertex-only catalog scope", async () => {
     const resolveProviderApiKey = vi.fn();
 
@@ -238,6 +282,7 @@ describe("Google catalog transport defaults", () => {
 
   it.each([
     ["gemini-4-argon", "google-interactions"],
+    ["gemini-helium", "google-interactions"],
     ["gemini-3.1-pro-preview", "google-interactions"],
     ["gemma-4-26b-a4b-it", "google-generative-ai"],
   ] as const)("defaults %s on AI Studio to %s", (modelId, api) => {

@@ -105,13 +105,14 @@ A run that starts after the sign-in has ended, for example a cron job, fails wit
 
 ## Choose a model
 
-The plan serves five model IDs:
+The plan serves six model IDs:
 
 | Model                 | Model ref                         | Also on a Gemini API key | When to pick it                                              |
 | --------------------- | --------------------------------- | ------------------------ | ------------------------------------------------------------ |
-| Gemini 4 Hydrogen     | `google/gemini-4-hydrogen`        | Yes                      | Default choice for coding, tool use, and balanced reasoning. |
-| Gemini 4 Neon         | `google/gemini-4-neon`            | Yes                      | Harder reasoning tasks.                                      |
-| Gemini 4 Carbon       | `google/gemini-4-carbon`          | Yes                      | Fast everyday work.                                          |
+| Gemini Helium         | `google/gemini-helium`            | Yes                      | Reasoning tasks that need `xhigh`.                           |
+| Gemini Hydrogen       | `google/gemini-4-hydrogen`        | Yes                      | Default choice for coding, tool use, and balanced reasoning. |
+| Gemini Neon           | `google/gemini-4-neon`            | Yes                      | Harder reasoning tasks.                                      |
+| Gemini Carbon         | `google/gemini-4-carbon`          | Yes                      | Fast everyday work.                                          |
 | Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Yes                      | Short summaries, titles, and light tasks.                    |
 | Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Yes                      | Same role as Gemini 3.5 Flash-Lite.                          |
 
@@ -131,13 +132,14 @@ To make a plan model your default in `openclaw.json`:
 
 ### Thinking levels
 
-| Models                          | Levels                                                          |
-| ------------------------------- | --------------------------------------------------------------- |
-| Gemini 4 Hydrogen, Neon, Carbon | `off`, `low`, `medium` (default), `adaptive`, `high`            |
-| Gemini Flash-Lite models        | `off`, `minimal`, `low`, `medium` (default), `adaptive`, `high` |
+| Models                        | Levels                                                          |
+| ----------------------------- | --------------------------------------------------------------- |
+| Gemini Helium                 | `off`, `minimal`, `low`, `medium`, `adaptive`, `high`, `xhigh`  |
+| Gemini Hydrogen, Neon, Carbon | `off`, `low`, `medium` (default), `adaptive`, `high`            |
+| Gemini Flash-Lite models      | `off`, `minimal`, `low`, `medium` (default), `adaptive`, `high` |
 
-- `xhigh` is not offered. A request for `xhigh` runs at `high`.
-- Gemini 4 models cannot turn thinking off: `off` runs at the lowest level and hides the thinking.
+- Only Helium offers `xhigh`. On other plan models, `xhigh` runs at `high`.
+- Helium, Hydrogen, Neon, and Carbon cannot turn thinking off: `off` runs at the lowest level and hides the thinking.
 - `adaptive` lets Google choose the thinking level for each request.
 - The thinking level is a setting (`/think medium`), not part of the model ref. `google/gemini-4-neon-medium` is not a model; OpenClaw rejects it before sending and names `google/gemini-4-neon` with thinking `medium` instead.
 
@@ -199,7 +201,7 @@ For example, a model with a 100% share has handled all your usage, not exhausted
 
 | Case                              | What you see                                                                | What to do                                                                                                                                   |
 | --------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model or feature outside the plan | A notice that the model or feature isn't included, not an allowance notice. | Choose Hydrogen, Neon, Carbon, or Flash-Lite, disable the unsupported feature, or use a Gemini API key.                                      |
+| Model or feature outside the plan | A notice that the model or feature isn't included, not an allowance notice. | Choose Helium, Hydrogen, Neon, Carbon, or Flash-Lite, disable the unsupported feature, or use a Gemini API key.                              |
 | Unsupported region                | A notice that plan access isn't available in your region.                   | Check [supported regions](https://aistudio.google.com/docs/available-regions). Turn off VPNs or proxies routing through unsupported regions. |
 | Monthly allowance used            | An allowance notice with Google's refresh countdown, when available.        | Wait for the refresh or use a Gemini API key. Switching plan models doesn't reset the allowance.                                             |
 | Short burst limit                 | A temporary rate-limit pause.                                               | Let OpenClaw retry with short backoff.                                                                                                       |
@@ -281,7 +283,7 @@ To also revoke OpenClaw's access at Google, remove OpenClaw at [Google Account C
   </Accordion>
 
   <Accordion title="A Gemini model is missing on the plan">
-    A plan account serves only the five models above. Without a Gemini API key, `openclaw models list` and the model picker show other Gemini models, such as `google/gemini-4-argon`, as unavailable. Add a Gemini API key to use them.
+    A plan account serves only the six models above. Without a Gemini API key, `openclaw models list` and the model picker show other Gemini models, such as `google/gemini-4-argon`, as unavailable. Add a Gemini API key to use them.
   </Accordion>
 
   <Accordion title="Image, video, or music generation is missing on the plan">

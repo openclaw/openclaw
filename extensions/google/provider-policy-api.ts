@@ -4,6 +4,7 @@ import type {
   ProviderModelRouteResolution,
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
+import { normalizeGoogleModelId } from "./model-id.js";
 import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
@@ -53,7 +54,7 @@ export function resolveModelRoutes(
       context.configuredProvider?.api ??
       (isGoogleGeminiTextModelId(modelId) ? "google-interactions" : "google-generative-ai"),
   );
-  if (!GOOGLE_PLAN_MODEL_IDS.has(modelId)) {
+  if (!GOOGLE_PLAN_MODEL_IDS.has(normalizeGoogleModelId(modelId))) {
     return { kind: "routes", routes: [apiKey] };
   }
   const requirement = context.routeIntent?.authRequirement;

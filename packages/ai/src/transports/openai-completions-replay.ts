@@ -1,5 +1,5 @@
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.js";
-import { isGoogleGemini3ThinkingLevelModel } from "../internal/google-model-family.js";
+import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
 import type { ProviderModel } from "../provider-types.js";
 import type { AssistantMessage } from "../types.js";
 import {
@@ -24,7 +24,10 @@ function hasGoogleCompatThoughtSignatureTruncationFootprint(value: string): bool
 
 // Resolve against the exact source occurrence, before IDs can alias another turn.
 export function toolCallThoughtSignatureReplay(
-  model: Pick<ProviderModel, "api" | "provider" | "id" | "baseUrl" | "reasoning" | "compat">,
+  model: Pick<
+    ProviderModel,
+    "api" | "provider" | "id" | "baseUrl" | "reasoning" | "compat" | "thinkingLevelMap"
+  >,
   message: Pick<AssistantMessage, "api" | "provider" | "model">,
   thoughtSignature: string | undefined,
 ) {
@@ -34,7 +37,7 @@ export function toolCallThoughtSignatureReplay(
     endpointClass === "google-generative-ai" ||
     endpointClass === "google-vertex";
   const fallback =
-    google && isGoogleGemini3ThinkingLevelModel(model.id)
+    google && isGoogleThinkingLevelModel(model)
       ? GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP
       : undefined;
   const sameRoute =
