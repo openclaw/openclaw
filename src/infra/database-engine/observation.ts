@@ -64,7 +64,7 @@ function reportSlowDatabaseStatement(params: {
     threadId,
     isMainThread,
   };
-  getDatabaseLogger().warn("slow database statement", warningFields);
+  getDatabaseLogger().warn("slow database statement", { ...warningFields, consoleMessage: false });
   if (channels.slowStatement.hasSubscribers) {
     const event: SlowDatabaseStatementEvent = {
       ...warningFields,
