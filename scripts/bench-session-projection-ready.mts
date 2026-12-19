@@ -74,11 +74,16 @@ const script = fileURLToPath(import.meta.url);
 const sessionId = (index: number) => `projection-${String(index).padStart(4, "0")}`;
 const sessionKey = (index: number) => `agent:main:${sessionId(index)}`;
 
-async function measureRewind(databasePath: string) {
+async function measureRewind(
+  databasePath: string,
+  env: NodeJS.ProcessEnv,
+  gateway: ChildProcess | undefined,
+) {
   const sourceEntry = fileURLToPath(new URL("../src/entry.ts", import.meta.url));
   if (!values.rewind || values["counts-only"] || path.resolve(values.entry) !== sourceEntry) {
     return undefined;
   }
+  assert(gateway?.exitCode != null || gateway?.signalCode != null, "Gateway is still running");
   const reader = new URL(
     "../src/config/sessions/session-transcript-projection-rebuild.ts",
     import.meta.url,
@@ -90,7 +95,7 @@ async function measureRewind(databasePath: string) {
     await import("../src/state/openclaw-agent-db-readonly-open.js");
   const { evictLinuxFilePageCache } = await import("./lib/linux-page-cache.ts");
   assert(path.resolve(databasePath).startsWith(fixture + path.sep));
-  const opened = openOpenClawAgentDatabaseReadOnly({ agentId: "main", path: databasePath });
+  const opened = openOpenClawAgentDatabaseReadOnly({ agentId: "main", path: databasePath, env });
   assert(opened.found);
   try {
     const db = opened.database.db;
@@ -170,11 +175,7 @@ async function seed() {
       },
       { agentId: "main", path: databasePath },
     );
-    const preparation = await measureRewind(databasePath);
-    writeFileSync(
-      seedFile,
-      JSON.stringify({ databasePath, sessions, messages, payloadBytes, preparation }),
-    );
+    writeFileSync(seedFile, JSON.stringify({ databasePath, sessions, messages, payloadBytes }));
   } finally {
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
@@ -515,7 +516,7 @@ if (values["seed-only"]) {
         warmSamples,
         ...(values.rewind ? { rewind: true } : {}),
       },
-      preparation: seeded.preparation,
+      preparation: complete ? await measureRewind(databasePath, environment, gateway) : undefined,
       ...(values.observer
         ? {
             reproduced: (requestCounts["cold-read"]?.projectionRequests ?? 0) > 1,
