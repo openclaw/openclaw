@@ -2,16 +2,20 @@
 import { publicationCheckpoint as checkpoint } from "./github-publication-actions.test-support.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
+import * as requesterAdmission from "./github-publication-requester.js";
 import {
+  createGitHubPublicationRequesterFixture,
   createPublicationRepositories,
   createRequesterPublicationFixture,
+  guestScopes,
+  holdWorkerTurn,
   readPublicationWorktreeState,
 } from "./github-publication-requester.test-support.js";
 import {
@@ -480,6 +484,119 @@ describe("shared publication to a prepared original PR", () => {
       "Named fork follow-up",
     );
   });
+
+  it.each(["target replacement", "transferred origin reset"] as const)(
+    "refuses recovered bound publication after %s before push",
+    async (change) => {
+      const f = await fixture(true);
+      const target = { agentId: "main", sessionKey: f.session.sessionKey };
+      let source = f.guestSource;
+      let requester = f.guest;
+      if (change === "transferred origin reset") {
+        const parent = { agentId: "main", sessionKey: "agent:main:publication-origin" };
+        await upsertSessionEntryCore(parent, {
+          sessionId: "publication-origin",
+          updatedAt: 1,
+          createdActor: f.entry.createdActor,
+          owner: f.entry.owner,
+        });
+        source = await createGitHubPublicationRequesterFixture({
+          ...parent,
+          profileId: f.guestProfile,
+          scopes: guestScopes,
+        });
+        const transferred = await requesterAdmission.admitGitHubPublicationRequester(target, {
+          transfer: source.requester,
+          origin: {
+            ...parent,
+            sessionId: "publication-origin",
+            lifecycleRevision: null,
+            runId: "publication-origin-run",
+          },
+          getCommittedRuntimeConfig: source.context.getCommittedRuntimeConfig,
+        });
+        onTestFinished(transferred.release);
+        requester = transferred.requester;
+      }
+      const claim = await holdWorkerTurn(f);
+      const accepted = await f.coordinator.requestForSessionV2(
+        f.request("lifecycle-custody", requester),
+      );
+      expect(accepted.status).toBe("requested");
+      expect(f.readRequester(accepted.requestId)).toEqual(requester.snapshot);
+      source.release();
+      await f.placements.releaseTurn(claim);
+      const readState = () =>
+        readPublicationWorktreeState({
+          ...f.local,
+          git: (...args: string[]) =>
+            f.local.git("--no-optional-locks", "-c", "diff.autoRefreshIndex=false", ...args),
+        });
+      let before: Awaited<ReturnType<typeof readState>> | undefined;
+      let restored: requesterAdmission.GitHubPublicationRequesterV2 | undefined;
+      const admit = requesterAdmission.admitGitHubPublicationRequester;
+      const observer = vi
+        .spyOn(requesterAdmission, "admitGitHubPublicationRequester")
+        .mockImplementation(async (...args) => {
+          const admitted = await admit(...args);
+          if ("stored" in args[1]) {
+            restored = admitted.requester;
+          }
+          return admitted;
+        });
+      onTestFinished(() => observer.mockRestore());
+      let changed = false;
+      const transport = mocks.runCommand.getMockImplementation()!;
+      mocks.runCommand.mockImplementation(async (argv: string[], options) => {
+        const result = await transport(argv, options);
+        if (
+          changed ||
+          argv[0] !== "git" ||
+          !argv.includes("reset") ||
+          !argv.includes("--no-refresh")
+        ) {
+          return result;
+        }
+        before = await readState();
+        expect(restored?.signal.aborted).toBe(false);
+        expect(restored?.snapshot).toEqual(requester.snapshot);
+        const scope = change === "target replacement" ? target : requester.snapshot.origin!;
+        const current = loadSessionEntryReadOnly(scope)!;
+        await upsertSessionEntryCore(scope, {
+          ...current,
+          ...(change === "target replacement"
+            ? { sessionId: "publication-target-replaced" }
+            : { lifecycleRevision: "publication-origin-reset" }),
+        });
+        expect(loadSessionEntryReadOnly(scope)).toMatchObject(
+          change === "target replacement"
+            ? { sessionId: "publication-target-replaced" }
+            : { lifecycleRevision: "publication-origin-reset" },
+        );
+        expect(restored!.signal.aborted).toBe(false);
+        changed = true;
+        return result;
+      });
+      const restarted = f.restart();
+
+      try {
+        await expect(restarted.resumeSessionRequests()).rejects.toThrow(
+          "GitHub publication session authorization is unavailable",
+        );
+      } finally {
+        f.expectWrites(0);
+      }
+
+      expect(changed).toBe(true);
+      expect(await restarted.readAsync(accepted.requestId)).toMatchObject({
+        requestId: accepted.requestId,
+        status: "publishing",
+      });
+      expect(f.readRequester(accepted.requestId)).toEqual(requester.snapshot);
+      expect(f.pr.head.sha).toBe(f.originalHead);
+      expect(await readState()).toEqual(before);
+    },
+  );
 
   it.each(["forbidden", "not found", "unavailable", "rate limit"] as const)(
     "classifies interrupted bound publication branch preflight: %s",

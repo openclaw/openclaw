@@ -675,7 +675,7 @@ describe("shared GitHub publication requester authority", () => {
               ...f.config,
               session: { ...f.config.session, mainKey: "main" },
             });
-            expect(admitted.requester.assertCurrent).toThrow(GitHubPublicationRecoveryPendingError);
+            expect(admitted.requester.assertCurrent).not.toThrow();
             expect(admitted.requester.assertInvocationCurrent).not.toThrow();
             const fresh = await guestRequester(f);
             expect(fresh.requester.snapshot.actor).toEqual(admitted.requester.snapshot.actor);

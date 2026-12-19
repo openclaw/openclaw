@@ -31,6 +31,7 @@ import {
 import type { GitHubPublicationSourceSelector } from "../state/github-publication-source.types.js";
 import { UserProfileMutationUnsettledError } from "../state/user-profile-events.js";
 import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import {
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
@@ -126,13 +127,13 @@ export function captureGitHubPublicationActionAuthority(requester: GitHubPublica
       requestedScopes: ["operator.write"],
       allowedScopes: scopes,
     });
-  requester.assertInvocationCurrent();
+  requester.assertCurrent();
   return {
     scopes,
     operatorWrite,
-    assertCurrent: requester.assertInvocationCurrent,
+    assertCurrent: requester.assertCurrent,
     assertOperatorWrite: () => {
-      requester.assertInvocationCurrent();
+      requester.assertCurrent();
       if (!operatorWrite) {
         throw new OperatorRefusalError("role-denies", { action: "work on another person's PR" });
       }
@@ -546,7 +547,7 @@ export async function admitGitHubPublicationRequester(
       }
     }
     const fences: Array<{
-      prepared: PreparedPublicationSession;
+      prepared: Awaited<ReturnType<typeof prepareGitHubPublicationSession>>;
       view: ReturnType<typeof captureSessionEntryView>;
     }> = [];
     for (const target of [
@@ -592,8 +593,25 @@ export async function admitGitHubPublicationRequester(
       ) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
+      let lifecycle;
+      try {
+        lifecycle = await prepareGitHubPublicationSession(target.session.sessionKey, {
+          agentId: facts.target.agentId,
+          cfg: config,
+          target: {
+            agentId: facts.target.agentId,
+            sessionKey: facts.target.storeKey,
+            storePath: facts.target.storePath,
+          },
+          fields: ["sessionId", "lifecycleRevision"],
+        });
+        releases.push(lifecycle.release);
+        prepared.readCurrent(getConfig());
+      } catch (cause) {
+        throw sessionStorageUnavailable(cause);
+      }
       fences.push({
-        prepared,
+        prepared: lifecycle,
         view: captureSessionEntryView(
           {
             ...facts.target.entry,
@@ -620,7 +638,7 @@ export async function admitGitHubPublicationRequester(
       for (const fence of fences) {
         let entry;
         try {
-          entry = fence.prepared.readCurrent(getConfig()).target.entry;
+          entry = fence.prepared.readCurrent().entry;
         } catch (cause) {
           throw sessionStorageUnavailable(cause);
         }
