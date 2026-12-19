@@ -400,6 +400,12 @@ function* createOpenClawToolsSteps(
         message: {
           ...options,
           ...loopbackTurnCapabilityOptions,
+          fsPolicy:
+            options.sessionPermissionPolicy || options.fsPolicy?.workspaceOnly
+              ? options.fsPolicy
+              : options.fsPolicy?.readOnlyRoots && {
+                  readOnlyRoots: options.fsPolicy.readOnlyRoots,
+                },
           agentId: sessionAgentId,
           admitScheduledInvocation: options?.admitScheduledMessageInvocation,
           preparedMessageToolCatalog: options?.preparedModelRuntime?.messageToolCatalog,

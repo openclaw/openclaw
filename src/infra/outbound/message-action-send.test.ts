@@ -1,10 +1,13 @@
 import fs from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { resolveConfigDir } from "../../utils.js";
 import {
   createActionPluginBase,
   createGatewayActionPlugin,
@@ -375,6 +378,33 @@ describe("runMessageAction plugin dispatch", () => {
         ),
       ).rejects.toThrow("not under an allowed directory");
       expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    });
+
+    it("keeps a managed file URI intact for requester-origin Gateway sends", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-managed" });
+      mocks.loadWebMedia.mockResolvedValueOnce({
+        buffer: Buffer.from("report"),
+        contentType: "text/plain",
+        fileName: "report #1.txt",
+        kind: "document",
+      });
+      const media = pathToFileURL(
+        path.join(resolveConfigDir(), "media", "outbound", "report #1.txt"),
+      ).href;
+      await gatewaySend(
+        { media },
+        {
+          requesterOrigin: {
+            sessionKey: "agent:main:main",
+            messageProvider: "gatewaychat",
+            chatType: "group",
+            groupId: "ops",
+          },
+        },
+      );
+      expect(gatewayMessageParams().media).toBe(media);
+      expect(mocks.loadWebMedia).not.toHaveBeenCalled();
     });
 
     it("leaves operator media for the Gateway to read", async () => {

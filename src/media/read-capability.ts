@@ -6,7 +6,10 @@ import type { RequesterOrigin } from "../agents/requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../agents/requester-tool-policy.js";
 import { resolveManagedMediaRoot } from "../agents/sandbox-paths.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
-import { resolveEffectiveToolFsRootExpansionAllowed } from "../agents/tool-fs-policy.js";
+import {
+  resolveEffectiveToolFsRootExpansionAllowed,
+  type ToolFsPolicy,
+} from "../agents/tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { captureAgentWorkspaceOutboundMedia } from "../agents/workspace-access.js";
 import { resolveWorkspaceRoot } from "../agents/workspace-dir.js";
@@ -82,6 +85,7 @@ type AgentScopedOutboundMediaAccessParams = {
   workspaceDir?: string;
   sessionWorkspaceDir?: string;
   workspaceOnly?: boolean;
+  sessionFsPolicy?: Partial<ToolFsPolicy>;
   allowHostWorkspace?: boolean;
   mediaAccess?: OutboundMediaAccess;
   localRoots?: readonly string[];
@@ -170,17 +174,24 @@ function resolveAgentScopedMediaAccess(
     ? captureAgentWorkspaceOutboundMedia(resolvedWorkspaceDir)
     : undefined;
   const managedLocalRoots = getManagedMediaLocalRoots(params.mediaSources);
-  const configuredHostLocalRoots =
+  const hostPolicy = {
+    cfg: params.cfg,
+    agentId: params.agentId,
+    workspaceOnly: params.sessionFsPolicy?.workspaceOnly ?? params.workspaceOnly,
+  };
+  const baseHostRoots =
     params.localRoots ??
-    (registeredMedia
+    (registeredMedia && params.sessionFsPolicy?.workspaceOnly !== false
       ? getAgentScopedMediaLocalRoots(params.cfg, params.agentId, params.sessionWorkspaceDir)
       : getAgentScopedMediaLocalRootsForSources({
-          cfg: params.cfg,
-          agentId: params.agentId,
+          ...hostPolicy,
           mediaSources: params.mediaSources,
           sessionWorkspaceDir: params.sessionWorkspaceDir,
-          workspaceOnly: params.workspaceOnly,
         }));
+  const readOnlyRoots = params.sessionFsPolicy?.readOnlyRoots;
+  const configuredHostLocalRoots = readOnlyRoots?.length
+    ? [...baseHostRoots, ...readOnlyRoots]
+    : baseHostRoots;
   const registeredRoots =
     registeredMedia && resolvedWorkspaceDir
       ? [path.resolve(resolvedWorkspaceDir), ...registeredMedia.localRoots]
@@ -206,7 +217,7 @@ function resolveAgentScopedMediaAccess(
       ? appendWorkspaceDirToLocalRoots(baseLocalRoots, resolvedWorkspaceDir)
       : baseLocalRoots;
   let hostReadFile = params.mediaReadFile;
-  if (!hostReadFile && mediaReadAllowed && resolveEffectiveToolFsRootExpansionAllowed(params)) {
+  if (!hostReadFile && mediaReadAllowed && resolveEffectiveToolFsRootExpansionAllowed(hostPolicy)) {
     const workspaceRoot = resolveWorkspaceRoot(resolvedWorkspaceDir);
     hostReadFile = createBoundedOutboundMediaReadFile(async (filePath, options) => {
       const resolvedPath = resolvePathFromInput(filePath, workspaceRoot);

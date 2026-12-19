@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { onTestFinished, beforeEach, describe, expect, it } from "vitest";
+import { onTestFinished, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
+import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -192,6 +193,27 @@ describe("WebChat reply media workspace ownership", () => {
       );
     },
   );
+
+  it("keeps agent-default replies inside a registered workspace", async () => {
+    const { cfg, workspaceDir } = createMediaTestContext({ allowRead: true });
+    const source = await writeMedia(testState.path("outside", "report.png"));
+    const readFile = vi.fn(async () => PNG_BYTES);
+    onTestFinished(
+      registerAgentWorkspaceAccess(workspaceDir, {
+        bridge: { readFile: vi.fn(), stat: vi.fn(), writeFile: vi.fn() },
+        outboundMedia: { localRoots: [workspaceDir], readFile },
+      }),
+    );
+    const scope = await seedScope(cfg, {});
+    const [local, outside] = await normalize(scope, ["./chart.png", source]);
+    await expectImage(local?.mediaUrls?.[0]);
+    expect(readFile).toHaveBeenCalledExactlyOnceWith(
+      path.join(workspaceDir, "chart.png"),
+      expect.any(Number),
+    );
+    expect(outside?.mediaUrls).toBeUndefined();
+    expect(outside?.text).toContain("report.png: Delivery failed.");
+  });
 
   it("keeps sender read denial authoritative in full mode", async () => {
     const { cfg } = createMediaTestContext({ allowRead: true });
