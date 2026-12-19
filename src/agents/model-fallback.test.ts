@@ -45,6 +45,7 @@ import {
 } from "./harness/errors.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
 import type { AgentHarness } from "./harness/types.js";
+import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import { isFallbackSummaryError } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
@@ -1365,4 +1366,26 @@ describe("runWithModelFallback quota recovery", () => {
     await expect(runWithModelFallback({ ...fallbackOptions, run })).rejects.toBe(error);
     expect(run).not.toHaveBeenCalled();
   });
+});
+
+it("redirects past an unrelated candidate to the exact literal sibling", async () => {
+  const calls: string[] = [];
+  const result = await runWithModelFallback({
+    cfg: { plugins: { enabled: false } },
+    provider: "lab",
+    model: "lab/vision",
+    requestedRouteResolution: "resolved",
+    manifestPlugins: [],
+    fallbacksOverride: ["lab/other", "lab/vision"],
+    skipAuthProfileRuntime: true,
+    run: async (provider, model) => {
+      calls.push(model);
+      if (model === "lab/vision") {
+        throw new LiveSessionModelSwitchError({ provider, model: "vision" });
+      }
+      return model;
+    },
+  });
+  expect(calls).toEqual(["lab/vision", "vision"]);
+  expect(result).toMatchObject({ provider: "lab", model: "vision", attempts: [] });
 });

@@ -1,7 +1,6 @@
 // Process-local skip markers share credential failures across turns of a session.
 // Restarting clears them so every fallback candidate gets another attempt.
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-import { modelKey } from "./model-ref-shared.js";
 
 // Operators opt in with OPENCLAW_FALLBACK_SKIP_TTL_MS.
 const DEFAULT_FALLBACK_SKIP_TTL_MS = 0;
@@ -46,7 +45,7 @@ function getState(): SkipCacheState {
 }
 
 function candidateKey(provider: string, model: string, authScope?: string): string {
-  return JSON.stringify([modelKey(provider, model), authScope?.trim() || null]);
+  return JSON.stringify([provider, model, authScope?.trim() || null]);
 }
 
 function pruneExpired(bucket: Map<string, SkipEntry>, now: number): void {

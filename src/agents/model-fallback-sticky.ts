@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
@@ -7,7 +8,6 @@ import {
   type ModelCandidate,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
-import { modelKey } from "./model-ref-shared.js";
 
 const IDLE_WINDOW_MS = 10 * 60_000;
 const HARD_CAP_MS = 30 * 60_000;
@@ -42,17 +42,19 @@ export function takeStickyRateLimitFallback(
   // An aborted sticky run drops stickiness; its next turn tries the primary.
   stickyFallbacks.delete(sessionId);
   const requested = candidates.find((candidate) => candidate.routeOrigin === "requested");
-  const requestedKey = requested ? modelKey(requested.provider, requested.model) : undefined;
+  const requestedKey = requested
+    ? buildModelCatalogRef(requested.provider, requested.model)
+    : undefined;
   const now = Date.now();
   const stickyIndex =
     entry &&
-    requestedKey === modelKey(entry.requested.provider, entry.requested.model) &&
+    requestedKey === buildModelCatalogRef(entry.requested.provider, entry.requested.model) &&
     now - entry.lastUsedAtMs <= IDLE_WINDOW_MS &&
     now - entry.stuckAtMs <= HARD_CAP_MS
       ? candidates.findIndex(
           (candidate) =>
-            modelKey(candidate.provider, candidate.model) ===
-            modelKey(entry.fallback.provider, entry.fallback.model),
+            buildModelCatalogRef(candidate.provider, candidate.model) ===
+            buildModelCatalogRef(entry.fallback.provider, entry.fallback.model),
         )
       : -1;
   const stickyCandidate = stickyIndex > 0 ? candidates[stickyIndex] : undefined;
@@ -62,7 +64,7 @@ export function takeStickyRateLimitFallback(
     skippedAttempt = {
       provider: requested.provider,
       model: requested.model,
-      error: `Trying ${modelKey(stickyCandidate.provider, stickyCandidate.model)} first after a recent rate limit in this session`,
+      error: `Trying ${buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model)} first after a recent rate limit in this session`,
       reason: "rate_limit",
       code: MODEL_FALLBACK_SKIPPED_CODE,
     };
@@ -72,7 +74,7 @@ export function takeStickyRateLimitFallback(
       ...candidates.slice(stickyIndex + 1),
     ];
     log.info(
-      `Session ${sessionId}: trying sticky rate-limit fallback ${modelKey(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
+      `Session ${sessionId}: trying sticky rate-limit fallback ${buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
     );
   }
   return {
@@ -80,19 +82,20 @@ export function takeStickyRateLimitFallback(
     /** Seeds the run's attempts: a skipped selected model keeps the fallback reason visible. */
     attempts: skippedAttempt ? [skippedAttempt] : [],
     record(winner: ModelCandidate, attempts: readonly FallbackAttempt[]) {
-      const winnerKey = modelKey(winner.provider, winner.model);
+      const winnerKey = buildModelCatalogRef(winner.provider, winner.model);
       if (!requested || winnerKey === requestedKey) {
         return;
       }
       const reuseSticky =
-        stickyCandidate && winnerKey === modelKey(stickyCandidate.provider, stickyCandidate.model);
+        stickyCandidate &&
+        winnerKey === buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model);
       if (
         !reuseSticky &&
         !attempts.some(
           (attempt) =>
             attempt !== skippedAttempt &&
             attempt.reason === "rate_limit" &&
-            modelKey(attempt.provider, attempt.model) === requestedKey,
+            buildModelCatalogRef(attempt.provider, attempt.model) === requestedKey,
         )
       ) {
         return;
