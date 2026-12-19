@@ -12,11 +12,10 @@ import { resolveRuntimeWorkerArgv } from "./runtime-worker-url.js";
 
 type Listener = (event: string, filename?: string) => void;
 export type DirectoryWatch = {
-  openedRoot?: string;
   close(): void;
   on(event: "error", listener: (error: Error, pathUnavailable: boolean) => void): unknown;
 };
-type HostedWatch = EventEmitter & { path: string; recursive: boolean; openedRoot?: string };
+type HostedWatch = EventEmitter & { path: string; recursive: boolean };
 type Host = {
   child: ChildProcessByStdio<Writable, Readable, null>;
   watches: Map<number, HostedWatch>;
@@ -25,7 +24,7 @@ type Host = {
 
 type WatchRequest = { id: number; path: string; recursive: boolean } | { id: number };
 type WatchReply =
-  | { id: number; event: string; filename?: string; root?: string }
+  | { id: number; event: string; filename?: string }
   | { id: number; error: Error; pathUnavailable: boolean };
 
 const state = resolveGlobalSingleton<{
@@ -75,20 +74,12 @@ function startHost(): Host {
     buffered = lines.pop() ?? "";
     for (const line of lines) {
       // SAFETY: The dedicated host entry is the only writer and sends this shape.
-      const message = JSON.parse(line) as {
-        id: number;
-        event?: string;
-        filename?: string | null;
-        root?: string;
-      };
+      const message = JSON.parse(line) as { id: number; event?: string; filename?: string | null };
       const watch = started.watches.get(message.id);
       if (!watch) {
         continue;
       }
       if (message.event) {
-        if (message.root) {
-          watch.openedRoot = message.root;
-        }
         watch.emit("change", message.event, message.filename ?? undefined);
       } else {
         started.watches.delete(message.id);
@@ -199,7 +190,7 @@ export function createDirectoryWatchChannel(): { port: MessagePort; close(): voi
     }
     const watch = watchDirectory(
       request.path,
-      (event, filename) => post({ id, event, filename, root: watch.openedRoot }),
+      (event, filename) => post({ id, event, filename }),
       request.recursive,
     );
     watches.set(id, watch);
@@ -213,16 +204,13 @@ export function createDirectoryWatchChannel(): { port: MessagePort; close(): voi
 }
 
 export function installDirectoryWatchPort(port: MessagePort): void {
-  const watches = new Map<number, EventEmitter & { openedRoot?: string }>();
+  const watches = new Map<number, EventEmitter>();
   let closed = false;
   const disconnected = () => new Error("Directory watch owner disconnected");
   port.on("message", (replies: WatchReply[]) => {
     for (const reply of replies) {
       const watch = watches.get(reply.id);
       if ("event" in reply) {
-        if (watch && reply.root) {
-          watch.openedRoot = reply.root;
-        }
         watch?.emit("change", reply.event, reply.filename);
       } else {
         watches.delete(reply.id);
@@ -241,7 +229,7 @@ export function installDirectoryWatchPort(port: MessagePort): void {
   port.unref();
   state.remote = (path, listener, recursive) => {
     const id = state.nextId++;
-    const watch: EventEmitter & { openedRoot?: string } = new EventEmitter().on("change", listener);
+    const watch = new EventEmitter().on("change", listener);
     if (closed) {
       queueMicrotask(() => watch.emit("error", disconnected(), false));
     } else {

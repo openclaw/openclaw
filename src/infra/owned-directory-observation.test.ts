@@ -322,43 +322,11 @@ it("shares one watcher, forwards invalidation and reconciles an atomic replaceme
   expect(listener).toHaveBeenCalledWith(path.basename(directory), "change");
   expect(watch).toHaveBeenCalledTimes(1);
   expect(resolve).not.toHaveBeenCalled();
-  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
-  resolve.mockImplementation((...args: Parameters<typeof path.win32.resolve>) =>
-    path.win32.resolve(...args),
-  );
-  basename.mockImplementation((...args: Parameters<typeof path.win32.basename>) =>
-    path.win32.basename(...args),
-  );
-  const windowsRoot = "C:\\Users\\runner\\AppData\\Local\\Temp\\openclaw-root";
-  const windowsListener = vi.fn();
-  const windowsObservation = observeOwnedDirectory(windowsRoot, windowsListener);
-  subscriptions.push(windowsObservation);
+  const close = vi.spyOn(watch.mock.results[0]!.value, "close");
+  watch.mock.calls[0]![2]("rename", null);
+  expect(close).toHaveBeenCalledOnce();
   expect(watch).toHaveBeenCalledTimes(2);
-  const windowsClose = vi.spyOn(watch.mock.results[1]!.value, "close");
-  watch.mock.calls[1]![2]("rename", `\\\\?\\${windowsRoot}-sibling`);
-  expect(windowsClose).not.toHaveBeenCalled();
-  watch.mock.calls[1]![2]("rename", `\\\\?\\${windowsRoot}`);
-  expect(windowsClose).toHaveBeenCalledOnce();
-  expect(watch).toHaveBeenCalledTimes(3);
-  expect(watch.mock.calls[2]![0]).toBe(windowsRoot);
-  expect(windowsObservation.isWatching()).toBe(true);
-  windowsListener.mockClear();
-  watch.mock.calls[2]![2]("change", "state.sqlite");
-  expect(windowsListener).toHaveBeenCalledWith("state.sqlite", "change");
-  const shortRoot = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\openclaw-planner";
-  const longRoot = "C:\\Users\\runner\\AppData\\Local\\Temp\\openclaw-planner";
-  subscriptions.push(observeOwnedDirectory(shortRoot, vi.fn()));
-  expect(watch).toHaveBeenCalledTimes(4);
-  const shortClose = vi.spyOn(watch.mock.results[3]!.value, "close");
-  watch.mock.calls[3]![2]("rename", `\\\\?\\${longRoot}`);
-  expect(shortClose).not.toHaveBeenCalled();
-  Object.assign(watch.mock.results[3]!.value, { openedRoot: longRoot });
-  watch.mock.calls[3]![2]("rename", `\\\\?\\${longRoot}-sibling`);
-  expect(shortClose).not.toHaveBeenCalled();
-  watch.mock.calls[3]![2]("rename", `\\\\?\\${longRoot}`);
-  expect(shortClose).toHaveBeenCalledOnce();
-  expect(watch).toHaveBeenCalledTimes(5);
-  expect(watch.mock.calls[4]![0]).toBe(shortRoot);
+  expect(watch.mock.calls[1]![0]).toBe(directory);
 });
 
 it("ignores ancestor activity while observing missing subtree creation and replacement", async () => {

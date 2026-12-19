@@ -1,5 +1,7 @@
 import fs from "node:fs";
+import { win32 } from "node:path";
 import { Worker } from "node:worker_threads";
+import { normalizeWindowsPathForComparison } from "./path-guards.js";
 
 const caller = Number(process.argv[2]);
 if (process.platform === "linux") {
@@ -22,7 +24,7 @@ if (process.platform === "linux") {
 
 type Request = { id: number; path?: string; recursive?: boolean };
 const live = new Map<number, fs.FSWatcher>();
-const send = (message: { id: number; event?: string; filename?: string | null; root?: string }) =>
+const send = (message: { id: number; event?: string; filename?: string | null }) =>
   process.stdout.write(`${JSON.stringify(message)}\n`);
 let buffered = "";
 process.stdin.setEncoding("utf8").on("data", (chunk: string) => {
@@ -44,15 +46,22 @@ process.stdin.setEncoding("utf8").on("data", (chunk: string) => {
       }
       const watchPath =
         process.platform === "win32" && path.includes("~") ? fs.realpathSync.native(path) : path;
+      const root =
+        process.platform === "win32" ? normalizeWindowsPathForComparison(watchPath) : undefined;
       const watcher = fs
         .watch(watchPath, { persistent: false, recursive }, (event, filename) => {
           if (live.has(id)) {
-            send({ id, event, filename });
+            const deletedRoot =
+              root !== undefined &&
+              filename !== null &&
+              win32.isAbsolute(filename) &&
+              normalizeWindowsPathForComparison(filename) === root;
+            send({ id, event, filename: deletedRoot ? null : filename });
           }
         })
         .on("error", () => live.delete(id) && send({ id }));
       live.set(id, watcher);
-      send({ id, event: "change", root: watchPath !== path ? watchPath : undefined });
+      send({ id, event: "change" });
     } catch {
       send({ id });
     }

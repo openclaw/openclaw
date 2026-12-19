@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { watchDirectory, type DirectoryWatch } from "./directory-watch-host.js";
-import { isPathInside, normalizeWindowsPathForComparison } from "./path-guards.js";
+import { isPathInside } from "./path-guards.js";
 
 type Listener = (filename?: string, event?: string) => void;
 type Directory = {
@@ -164,14 +164,7 @@ function attach(directory: Directory, candidate = directory.watchRoot) {
         }
         source.admitted = true;
         const affected = source.directories;
-        const renamedRoot =
-          event === "rename" &&
-          (!filename ||
-            filename === candidateName ||
-            (process.platform === "win32" &&
-              path.win32.isAbsolute(filename) &&
-              normalizeWindowsPathForComparison(filename) ===
-                normalizeWindowsPathForComparison(watcher?.openedRoot ?? candidate)));
+        const renamedRoot = event === "rename" && (!filename || filename === candidateName);
         let changedPath: string | undefined;
         const childName = process.platform === "win32" ? filename?.toLowerCase() : filename;
         for (const entry of affected) {
