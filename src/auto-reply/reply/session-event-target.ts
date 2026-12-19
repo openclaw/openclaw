@@ -21,6 +21,7 @@ import {
   resolveGatewayToolCallerSteerNarrowed,
   prepareGatewayToolCallerAssertion,
 } from "../../agents/tools/gateway-caller-context.js";
+import { normalizeChatType, type ChatType } from "../../channels/chat-type.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -58,6 +59,8 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import {
   prepareCommandOwnerAuthority,
@@ -88,6 +91,8 @@ const targetScopes = resolveGlobalSingleton(
           requester: CommandOwnerRequester;
         };
         scheduledRequester?: SessionEventScheduledRequester;
+        /** The requester and conversation a completion continues; see `retainRequesterOwner`. */
+        retainedRequester?: RetainedSessionEventRequester;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
     >(),
@@ -134,6 +139,11 @@ export async function captureSessionEventTargetForHost(
     operatorSource?: RestartRecoveryOperatorSource;
     /** Mode of the narrower session whose request this event resumes. */
     permissionCeiling?: SessionPermissionMode;
+    /**
+     * Continue the producing turn's requester: their identity and conversation for current
+     * sender and conversation policy, and command-owner authority while they remain an owner.
+     * The identity comes from the host-owned caller, never from the producer.
+     */
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -231,6 +241,16 @@ export async function captureSessionEventTargetForHost(
         : (options.producerPolicy?.settings ?? callerSettings);
     const requester =
       options.retainRequesterOwner && callerAgentMatches ? caller?.requesterOrigin : undefined;
+    // The route of the requester's own turn. A completion can travel the session's stored route,
+    // which in a shared session can name another chat, so restoration compares against this.
+    const requesterRoute = requester
+      ? normalizeDeliveryContext({
+          channel: caller?.turnSourceChannel,
+          to: caller?.turnSourceTo,
+          accountId: caller?.turnSourceAccountId,
+          threadId: caller?.turnSourceThreadId,
+        })
+      : undefined;
     const commandOwner =
       requester?.messageProvider && requester.senderId
         ? await prepareCommandOwnerAuthority(
@@ -327,6 +347,27 @@ export async function captureSessionEventTargetForHost(
         : {}),
       ...(options.scheduledRequester
         ? { scheduledRequester: { requester: options.scheduledRequester } }
+        : {}),
+      ...(requester?.messageProvider && requester.senderId && requesterRoute
+        ? {
+            retainedRequester: Object.freeze({
+              channel: requester.messageProvider,
+              accountId: requester.accountId ?? undefined,
+              senderId: requester.senderId,
+              senderAliases: requester.senderAliases?.length
+                ? Object.freeze([...requester.senderAliases])
+                : undefined,
+              senderE164: requester.senderE164 ?? undefined,
+              senderName: requester.senderName ?? undefined,
+              senderUsername: requester.senderUsername ?? undefined,
+              groupSpace: requester.groupSpace ?? undefined,
+              groupParentId: requester.groupParentId ?? undefined,
+              groupChannel: requester.groupChannel ?? undefined,
+              chatType: normalizeChatType(requester.chatType),
+              conversationId: requester.conversationId ?? undefined,
+              route: Object.freeze(requesterRoute),
+            }),
+          }
         : {}),
       ...(requester?.messageProvider &&
       requester.senderId &&
@@ -624,20 +665,55 @@ export type CommandOwnerRequester = Readonly<{
   senderE164?: string;
 }>;
 
+/**
+ * The host-captured requester of a completion and the conversation they spoke in. Keep every
+ * fact that sender and conversation policy match on: the sender's known alternate ids (a
+ * Signal UUID, a WhatsApp LID), the mutable name and username keys, and the group space, thread
+ * parent and channel name a channel's group policy selects its entry by (a Discord guild, the
+ * parent channel of a thread, and the channel). The group id itself comes from the completion's
+ * own route, which must reach the conversation of `route`, the route of the requester's turn.
+ */
+export type RetainedSessionEventRequester = CommandOwnerRequester &
+  Readonly<{
+    senderAliases?: readonly string[];
+    senderName?: string;
+    senderUsername?: string;
+    groupSpace?: string;
+    groupParentId?: string;
+    groupChannel?: string;
+    chatType?: ChatType;
+    conversationId?: string;
+    route?: Readonly<DeliveryContext>;
+  }>;
+
 export function readSessionEventTargetCommandOwner(
   target: SessionEventTarget,
 ): { authority: PreparedCommandOwnerAuthority; requester: CommandOwnerRequester } | undefined {
   return targetScopes.get(target)?.commandOwner;
 }
 
-function commandOwnerRequesterKey(target: SessionEventTarget): string | undefined {
-  const requester = targetScopes.get(target)?.commandOwner?.requester;
+export function readSessionEventTargetRetainedRequester(
+  target: SessionEventTarget,
+): RetainedSessionEventRequester | undefined {
+  return targetScopes.get(target)?.retainedRequester;
+}
+
+function requesterKey(requester: RetainedSessionEventRequester | undefined): string | undefined {
   return requester
     ? JSON.stringify([
         requester.channel,
         requester.accountId ?? null,
         requester.senderId,
+        requester.senderAliases ?? null,
         requester.senderE164 ?? null,
+        requester.senderName ?? null,
+        requester.senderUsername ?? null,
+        requester.groupSpace ?? null,
+        requester.groupParentId ?? null,
+        requester.groupChannel ?? null,
+        requester.chatType ?? null,
+        requester.conversationId ?? null,
+        channelRouteDedupeKey(requester.route) ?? null,
       ])
     : undefined;
 }
@@ -668,7 +744,11 @@ export function combineSessionEventTargetsForHost(
         readSessionEventTargetScheduledOrigin(first) ||
       readSessionEventTargetRuntimePolicySessionKey(target) !==
         readSessionEventTargetRuntimePolicySessionKey(first) ||
-      commandOwnerRequesterKey(target) !== commandOwnerRequesterKey(first) ||
+      requesterKey(readSessionEventTargetCommandOwner(target)?.requester) !==
+        requesterKey(readSessionEventTargetCommandOwner(first)?.requester) ||
+      // The combined turn restores the first target's requester for every target.
+      requesterKey(readSessionEventTargetRetainedRequester(target)) !==
+        requesterKey(readSessionEventTargetRetainedRequester(first)) ||
       readSessionEventTargetScheduledRequester(target) !==
         readSessionEventTargetScheduledRequester(first) ||
       channelRouteDedupeKey(target.deliveryContext) !== route
