@@ -24,6 +24,7 @@ export const reportChunkTestFiles: readonly string[] = Array.from(
 export type ReportFixtureMode =
   | "overlap"
   | "serial"
+  | "file-list"
   | "parallel"
   | "automatic"
   | "grouped"
@@ -229,7 +230,9 @@ if(output&&path.basename(path.dirname(output))==='1'&&process.argv.some(arg=>arg
             "src/utils.test.ts",
             "src/agents/embedded-agent-runner/model-resolution-consistency.test.ts",
           ]
-        : ["alpha.test.ts", "beta.test.ts"];
+        : mode === "file-list"
+          ? ["src/commands/models.set.e2e.test.ts", "beta.test.ts"]
+          : ["alpha.test.ts", "beta.test.ts"];
     const mergeAfterJoins = path.join(evidence, "merge-after-joins");
     const asyncPlugin = mode.endsWith("async-plugin");
     if (asyncPlugin) {
@@ -294,8 +297,22 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
       path.join(root, "covered.ts"),
       "export function classify(n:number){return n===0?'zero':'one'}",
     );
+    if (mode === "file-list") {
+      write(
+        path.join(root, "test/vitest/vitest.e2e.config.ts"),
+        fs.readFileSync(path.join(root, configs[0]!), "utf8"),
+      );
+    }
     let targets =
-      mode === "automatic" ? testFiles : mode === "single" ? [configs[0]!] : [...configs];
+      mode === "automatic"
+        ? testFiles
+        : mode === "file-list"
+          ? [testFiles[0]!]
+          : mode === "single"
+            ? [configs[0]!]
+            : [...configs];
+    const originalSource =
+      mode === "file-list" ? fs.readFileSync(path.join(root, testFiles[0]!)) : undefined;
     if (mode === "grouped" || mode === "grouped-conflict") {
       const leaf = "test/vitest/vitest.alpha.config.ts";
       writeConfig(
@@ -658,7 +675,7 @@ await import(${JSON.stringify(pathToFileURL(sourceEntry).href)});`,
         ),
       );
       const reportSet = stderr.match(/\[test\] native report set: (.+)/u)?.[1];
-      return { ...result, stdout, stderr, output, reportSet };
+      return { ...result, stdout, stderr, output, reportSet, originalSource };
     } finally {
       if (releaseAfterBeta) {
         observation.receipts.release(ready, "beta-done");

@@ -135,7 +135,9 @@ import {
 import { resolveVitestCliEntry } from "./lib/vitest-build-prerequisites.mts";
 import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest-cache-slots.mts";
 import {
+  appendVitestFileFilters,
   collectVitestFileFilters,
+  getVitestSubcommand,
   hasNonRunVitestSubcommand,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
@@ -4430,7 +4432,12 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
       forwardedArgs.push(next!);
       nonTargetArgs.push(arg, next!);
       index++;
-    } else if (!passthrough && isPathLikeTargetArg(arg, cwd)) {
+    } else if (
+      !passthrough &&
+      isPathLikeTargetArg(arg, cwd) &&
+      (getVitestSubcommand(nonTargetArgs) !== "related" ||
+        isVitestConfigFileTarget(toRepoRelativeTarget(arg, cwd)))
+    ) {
       targetArgs.push(arg);
     } else {
       nonTargetArgs.push(arg);
@@ -4783,7 +4790,7 @@ export function buildVitestRunPlans(
     );
     const scopedTargetArgs =
       useCliTargetArgs && !useWholeConfigTarget ? uniqueOrdered(grouped) : [];
-    const forwardedPlanArgs = [...nonTargetArgs, ...scopedTargetArgs];
+    const forwardedPlanArgs = appendVitestFileFilters(nonTargetArgs, scopedTargetArgs);
     const unitCliIncludes =
       kind === "default" &&
       useCliTargetArgs &&
@@ -4897,7 +4904,11 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           shard.config === FULL_EXTENSIONS_VITEST_CONFIG));
     const configs = expandShard ? shard.projects : [shard.config];
     return configs.flatMap((config) => {
-      if (expandShard && targetArgs.length === 0) {
+      if (
+        expandShard &&
+        targetArgs.length === 0 &&
+        getVitestSubcommand(forwardedArgs) !== "related"
+      ) {
         let chunks: string[][] | null = null;
         if (config === AGENTS_CORE_VITEST_CONFIG) {
           chunks = splitTargetChunks(
@@ -4959,7 +4970,7 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           }
           return chunks.map((targets) => ({
             config,
-            forwardedArgs: [...forwardedArgs, ...targets],
+            forwardedArgs: appendVitestFileFilters(forwardedArgs, targets),
             timingTargets: targets,
             includePatterns: null,
             watchMode: false,

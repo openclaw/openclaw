@@ -25,6 +25,7 @@ const VITEST_OPTIONS_WITH_VALUE = new Set([
   "--outputFile",
   "--pool",
   "--project",
+  "-p",
   "--reporter",
   "--reporters",
   "--repeats",
@@ -105,17 +106,35 @@ function* vitestPositionals(argv: string[]) {
   }
 }
 
+export function getVitestSubcommand(argv: string[]): string | undefined {
+  const first = vitestPositionals(argv).next();
+  const command = first.done ? undefined : argv[first.value];
+  return command !== undefined && VITEST_SUBCOMMANDS.has(command) ? command : undefined;
+}
+
 export function hasNonRunVitestSubcommand(
   argv: string[],
   commands = NON_RUN_VITEST_SUBCOMMANDS,
 ): boolean {
-  const first = vitestPositionals(argv).next();
-  return !first.done && commands.has(argv[first.value]!);
+  return commands.has(getVitestSubcommand(argv) ?? "");
 }
 
 export function collectVitestFileFilters(argv: string[]): string[] {
   const values = [...vitestPositionals(argv)].map((index) => argv[index]!);
+  if (values[0] === "related") {
+    return [];
+  }
   return values[0] && VITEST_SUBCOMMANDS.has(values[0]) ? values.slice(1) : values;
+}
+
+export function appendVitestFileFilters(args: string[], files: string[]): string[] {
+  const separator = args.indexOf("--");
+  const optionEnd = separator < 0 ? args.length : separator;
+  const insertion =
+    getVitestSubcommand(args) === "list" && args[optionEnd - 1] === "--json"
+      ? optionEnd - 1
+      : optionEnd;
+  return [...args.slice(0, insertion), ...files, ...args.slice(insertion)];
 }
 
 /** Native sharding, stateful options, and aggregate output need one process. */
@@ -142,9 +161,7 @@ export function replaceVitestFileFilters(argv: string[], files: string[]): strin
   }
   const filters = new Set(indices);
   const result = argv.filter((_, index) => !filters.has(index));
-  const separator = result.indexOf("--");
-  result.splice(separator < 0 ? result.length : separator, 0, ...files);
-  return result;
+  return appendVitestFileFilters(result, files);
 }
 
 export function resolveBooleanModeFlag(

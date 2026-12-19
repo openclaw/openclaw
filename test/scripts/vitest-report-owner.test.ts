@@ -132,7 +132,18 @@ it.for(["list", "related", "bench"])(
           [invocation("a.config.ts"), invocation("b.config.ts", "results.json")],
           cwd,
         ),
-      ).rejects.toThrow("require distinct JSON output files");
+      ).rejects.toThrow("require distinct output files");
+      if (command !== "list") {
+        await expect(
+          createVitestReportOwner(
+            ["a.config.ts", "b.config.ts"].map((config) => ({
+              config,
+              args: ["--config", config, command, "--run", `--outputFile.json=${output}`],
+            })),
+            cwd,
+          ),
+        ).rejects.toThrow("require distinct output files");
+      }
       expect(text(output)).toBe("retained output");
       await expect(
         createVitestReportOwner(
@@ -241,6 +252,23 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   });
 
   reportTest(
+    "keeps bare JSON listing on stdout without overwriting its selected file",
+    async ({ expect, reports }) => {
+      const result = await reports.run("file-list", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json"],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain("models.set.e2e.test.ts");
+      expect(
+        fs.readFileSync(path.join(reports.root, "src/commands/models.set.e2e.test.ts")),
+      ).toEqual(result.originalSource);
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
     "preserves the existing native list report on a project collision",
     async ({ expect, reports }) => {
       const output = path.join(reports.root, "reports/result.json");
@@ -251,7 +279,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
         nativeArgs: ["list", "--filesOnly", "--json", output],
       });
       expect(result.code, result.stderr).toBe(2);
-      expect(result.stderr).toContain("require distinct JSON output files");
+      expect(result.stderr).toContain("require distinct output files");
       expect(text(output)).toBe("retained output");
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },

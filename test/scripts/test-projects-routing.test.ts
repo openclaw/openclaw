@@ -27,6 +27,7 @@ import { collectVitestExcludePatterns, matchesVitestGlob } from "../vitest/vites
 
 const {
   applyParallelVitestCachePaths,
+  buildFullSuiteVitestRunPlans,
   buildVitestRunPlans: planRuns,
   createVitestRunSpecs: runSpecs,
   findUnmatchedExplicitTestTargets: unmatchedTargets,
@@ -274,6 +275,45 @@ describe("test-projects args", () => {
       output,
       "list",
     ]);
+  });
+
+  it("keeps the short project option with its native command", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", "-p", "unit-fast-isolated", "list", "--filesOnly"]);
+    expect(spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)).toEqual([
+      "--config",
+      config,
+      "-p",
+      "unit-fast-isolated",
+      "list",
+      "--filesOnly",
+    ]);
+  });
+
+  it("preserves related source operands through full-suite planning", () => {
+    const args = ["related", "src/update/launcher.ts", "--run"];
+    expect(parseArgs(args).targetArgs).toEqual([]);
+    const plans = buildFullSuiteVitestRunPlans(args);
+    expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      expect(plan.forwardedArgs).toEqual(args);
+    }
+    const selections = resolveVitestRuntimeCliSelections(
+      "test/vitest/vitest.unit-src.config.ts",
+      args,
+      {},
+      false,
+    );
+    expect(resolveVitestPretestBuildMode(selections)).toBe("runtime");
+  });
+
+  it("keeps bare JSON as stdout when full-suite plans add file filters", () => {
+    vi.stubEnv("OPENCLAW_TEST_PROJECTS_LEAF_SHARDS", "1");
+    const plans = buildFullSuiteVitestRunPlans(["list", "--json"]);
+    expect(plans.some((plan) => plan.forwardedArgs.length > 2)).toBe(true);
+    for (const plan of plans) {
+      expect(parseCLI(["vitest", ...plan.forwardedArgs]).options).toMatchObject({ json: true });
+    }
   });
 
   it.each([["--watch", "false"], ["--no-watch"]])(

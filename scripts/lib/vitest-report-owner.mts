@@ -81,22 +81,21 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
         return [];
       }
       const { options } = parseCLI(["vitest", ...args], { allowUnknownOptions: true });
-      const reporters = [options.reporter ?? [], options.reporters ?? []].flat();
-      let output: unknown;
-      if (hasNonRunVitestSubcommand(args, listCommand)) {
-        output = "json" in options ? options.json : undefined;
-      } else if (reporters.includes("json")) {
-        output =
-          typeof options.outputFile === "string" ? options.outputFile : options.outputFile?.json;
-      }
-      return typeof output === "string" && output
-        ? [path.resolve(cwd, options.root ?? ".", output)]
-        : [];
+      const outputs = hasNonRunVitestSubcommand(args, listCommand)
+        ? ["json" in options ? options.json : undefined]
+        : typeof options.outputFile === "string"
+          ? [options.outputFile]
+          : Object.values(options.outputFile ?? {});
+      return outputs.flatMap((output) =>
+        typeof output === "string" && output
+          ? [path.resolve(cwd, options.root ?? ".", output)]
+          : [],
+      );
     });
     assert.equal(
       new Set(destinations).size,
       destinations.length,
-      "Native subcommands across multiple projects require distinct JSON output files. Run each project separately.",
+      "Native subcommands across multiple projects require distinct output files. Run each project separately.",
     );
     return null;
   }

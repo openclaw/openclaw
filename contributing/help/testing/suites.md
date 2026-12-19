@@ -26,10 +26,12 @@ Forward native Vitest commands after the selected project and `--`. For example,
 lists that project's files without running its tests. The same form supports
 `related <source-file> --run` and `bench --run`.
 
-When selecting multiple projects, native commands need distinct explicit JSON
+When selecting multiple projects, native commands need distinct explicit report
 output files. Run each project separately to write its own report. A shared
 explicit destination is rejected before execution; ordinary test-run JSON
 aggregation is unchanged.
+Relative destinations use the CLI `--root` or current directory for this check.
+Use distinct absolute paths or separate runs when configs set different roots.
 
 The QA site requires Docker and source (the npm tarball omits QA Lab); the VM
 runner requires Multipass. See [QA runners](qa-runners.md).
