@@ -237,12 +237,12 @@ suite.define(() => {
       { viewport, hasTouch: true, isMobile: true, colorScheme: "dark" },
       async ({ page }) => {
         const dir = createControlUiE2eArtifactDir("duo-rotation");
-        const sessionKey = "agent:main:rotation";
+        const rotationSessionKey = "agent:main:rotation";
         await installMockGateway(page, {
-          sessionKey,
+          sessionKey: rotationSessionKey,
           historyMessages: [{ role: "assistant", content: "Ready to continue." }],
         });
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, rotationSessionKey));
         await page.getByText("Ready to continue.").first().waitFor();
         await page.addStyleTag({ content: ":root { --safe-area-bottom: 34px; }" });
         const shell = page.locator(".shell");
