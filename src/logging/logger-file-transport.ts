@@ -3,7 +3,7 @@ import { lstat, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
-import { coerceErrorMessage, extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { resolveStateDir } from "../config/state-dir.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -153,33 +153,23 @@ async function cloneFileLogPrefix(file: string, temp: string, prefix: FileLogPre
   if (fileLogRevision(info) !== prefix.revision) {
     throw new Error("File log changed before its replacement");
   }
+  // The full source may exceed a quota even when the rolled file fits. Only the
+  // optional clone may fail here. The ordinary writer still reports write errors.
+  let cloned = true;
   try {
-    // Never substitute a full copy before the ordinary rewrite on unsupported filesystems.
     await fs.promises.copyFile(
       file,
       temp,
       fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE,
     );
-  } catch (error) {
-    if (
-      [
-        "ENOTSUP",
-        "EOPNOTSUPP",
-        "ENOSYS",
-        "EINVAL",
-        "ENOTTY",
-        "EXDEV",
-        "EEXIST",
-        "EPERM",
-        "EACCES",
-      ].includes(extractErrorCode(error) ?? "")
-    ) {
-      return false;
-    }
-    throw error;
+  } catch {
+    cloned = false;
   }
   if (fileLogRevision(await lstat(file, { bigint: true })) !== prefix.revision) {
     throw new Error("File log changed while preparing its replacement");
+  }
+  if (!cloned) {
+    return false;
   }
   await using clone = await open(temp, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
   const staged = await clone.stat({ bigint: true });

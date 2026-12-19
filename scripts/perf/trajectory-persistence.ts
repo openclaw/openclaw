@@ -186,7 +186,11 @@ async function measureGuardedRoll(cold: boolean) {
     return Number(match[1]);
   };
   const payloads = Array.from({ length: 8 }, (_, index) =>
-    Array.from({ length: 1920 }, (_, chunk) => hash("sha256", index + "-" + chunk)).join(""),
+    Array.from({ length: 2 }, (_, part) =>
+      Array.from({ length: 960 }, (_, chunk) =>
+        hash("sha256", [index, part, chunk].join("-")),
+      ).join(""),
+    ),
   );
   // Each eight-event batch fills one window. Unacknowledged prior runs must survive.
   const previous = 24;
@@ -239,7 +243,7 @@ async function measureGuardedRoll(cold: boolean) {
   const digest = createHash("sha256");
   for (const [i, { seq, event }] of events.entries()) {
     assert.equal(seq, i < previous * count ? i : i + turns * count);
-    assert.equal(event.data?.text, payloads[i % count]);
+    assert.deepEqual(event.data?.text, payloads[i % count]);
     digest.update(JSON.stringify([seq, { ...event, ts: "<time>" }]) + "\n");
   }
   const golden = digest.digest("hex");
