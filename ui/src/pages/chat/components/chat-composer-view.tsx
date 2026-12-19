@@ -531,6 +531,7 @@ export function renderChatComposerView(
                     surface="thread"
                     sessionKey={props.sessionKey}
                     agentId={props.currentAgentId}
+                    open={capabilityOpen()}
                     bindResourceCatalog={(catalog) => {
                       if (!shell?.closest(".mcp-app-workspace")) {
                         setThreadCatalog(catalog);
