@@ -28,21 +28,21 @@ OpenClaw ACP runtime backend with plugin-owned session and transport management.
 Plugin keys live under `plugins.entries.acpx.config` and form a strict object:
 an unknown key is rejected.
 
-| Key                                             | Values                                                                                                             | Default                       |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| `nativeAgents`                                  | per-agent booleans (`opencode`, `qwen`, `pi`, `kilocode`, `copilot`, `grok-build`, `qoder`, `antigravity`, `vibe`) | enabled unless set to `false` |
-| `cwd`                                           | non-empty path                                                                                                     | agent workspace               |
-| `stateDir`                                      | non-empty path                                                                                                     | `<state>/acpx`                |
-| `probeAgent`                                    | non-empty agent id                                                                                                 | unset                         |
-| `permissionMode`                                | `approve-all` / `approve-reads` / `deny-all`                                                                       | `approve-reads`               |
-| `nonInteractivePermissions`                     | `deny` / `fail`                                                                                                    | `fail`                        |
-| `pluginToolsMcpBridge`                          | boolean                                                                                                            | `false`                       |
-| `openClawToolsMcpBridge`                        | boolean                                                                                                            | `false`                       |
-| `timeoutSeconds`                                | number ≥ 0.001                                                                                                     | `120`                         |
-| `agentProcessEnvAllow` / `agentProcessEnvBlock` | environment-variable name lists                                                                                    | unset                         |
-| `piSessionCatalog.enabled`                      | boolean                                                                                                            | `true`                        |
-| `mcpServers`                                    | map of MCP server configs                                                                                          | unset                         |
-| `agents.<id>`                                   | `{ command, args? }` for a custom ACP adapter                                                                      | unset                         |
+| Key                                             | Values                                                                                                             | Default                                       |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| `nativeAgents`                                  | per-agent booleans (`opencode`, `qwen`, `pi`, `kilocode`, `copilot`, `grok-build`, `qoder`, `antigravity`, `vibe`) | enabled unless set to `false`                 |
+| `cwd`                                           | non-empty path                                                                                                     | agent workspace                               |
+| `stateDir`                                      | non-empty path                                                                                                     | `<state>/acpx`                                |
+| `probeAgent`                                    | non-empty agent id                                                                                                 | first `acp.allowedAgents` entry, else `codex` |
+| `permissionMode`                                | `approve-all` / `approve-reads` / `deny-all`                                                                       | `approve-reads`                               |
+| `nonInteractivePermissions`                     | `deny` / `fail`                                                                                                    | `fail`                                        |
+| `pluginToolsMcpBridge`                          | boolean                                                                                                            | `false`                                       |
+| `openClawToolsMcpBridge`                        | boolean                                                                                                            | `false`                                       |
+| `timeoutSeconds`                                | number ≥ 0.001                                                                                                     | `120`                                         |
+| `agentProcessEnvAllow` / `agentProcessEnvBlock` | environment-variable name lists                                                                                    | unset                                         |
+| `piSessionCatalog.enabled`                      | boolean                                                                                                            | `true`                                        |
+| `mcpServers`                                    | map of MCP server configs                                                                                          | unset                                         |
+| `agents.<id>`                                   | `{ command, args? }` for a custom ACP adapter                                                                      | unset                                         |
 
 `permissionMode` and `nonInteractivePermissions` control how ACP permission
 requests are approved and what happens when no reviewer is available;
