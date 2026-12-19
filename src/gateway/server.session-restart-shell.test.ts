@@ -79,7 +79,7 @@ test("a disabled channel preserves a pending restart notice and settles a comple
       namespace: "prepared",
       status: "completed",
     });
-    await expect(recover()).resolves.toBe(true);
+    await expect(recover()).resolves.toBe(1);
     expect(send).toHaveBeenCalledTimes(2);
     const settled = expectDefined(
       await readSessionEntryReadOnlyInWorker(target),

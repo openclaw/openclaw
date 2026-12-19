@@ -146,7 +146,7 @@ then restart the Gateway.
 
 Before its checks, the new release compares its bundled dependencies with
 `dist/bundled-content-inventory.json` and restores changed files from
-`dist/bundled-content-repair.json.gz` in the staged package. If restoration
+`dist/bundled-content-repair.v1.zst` in the staged package. If restoration
 fails, the update is refused and the current version keeps running. When the
 target Doctor has the node-launcher repair, it replaces a legacy
 `dist/index.js node run` service command for a stopped node of the same

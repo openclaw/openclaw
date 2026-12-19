@@ -985,6 +985,41 @@ describe("applyExtraParamsToAgent", () => {
     });
   });
 
+  it.each([
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: "xhigh",
+      expected: "XHIGH",
+    },
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: undefined,
+      expected: "XHIGH",
+    },
+    { thinkingLevelMap: { minimal: null }, thinkingLevel: "xhigh", expected: "HIGH" },
+    { thinkingLevelMap: { minimal: null, xhigh: null }, thinkingLevel: "xhigh", expected: "HIGH" },
+  ] as const)(
+    "keeps Gemini thinkingLevelMap $thinkingLevelMap at $thinkingLevel as $expected",
+    ({ thinkingLevelMap, thinkingLevel, expected }) => {
+      const payload = runResponsesPayloadMutationCase({
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        model: {
+          api: "google-generative-ai",
+          provider: "google",
+          id: "gemini-4-hydrogen",
+          reasoning: true,
+          thinkingLevelMap,
+        } as Model<"google-generative-ai">,
+        payload: {
+          config: { thinkingConfig: { includeThoughts: true, thinkingLevel: "XHIGH" } },
+        },
+      });
+      expect(payload.config).toStrictEqual({
+        thinkingConfig: { includeThoughts: true, thinkingLevel: expected },
+      });
+    },
+  );
+
   it("preserves Gemma 4 thinking off instead of rewriting thinkingBudget=0 to MINIMAL", () => {
     const payload = runResponsesPayloadMutationCase({
       thinkingLevel: "off",

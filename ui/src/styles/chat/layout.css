@@ -2370,30 +2370,6 @@ openclaw-chat-ci-details {
   }
 }
 
-.chat-session-rail__composer.agent-chat__input {
-  --chat-composer-min-height: auto;
-  --chat-composer-editor-inset-block: 4px;
-
-  flex: 0 0 auto;
-  margin: 0 10px 10px;
-}
-
-.shell:not(.shell--mobile-nav) .chat-session-rail__composer.agent-chat__input {
-  margin-bottom: 20px;
-}
-
-.chat-session-rail__composer.agent-chat__input .agent-chat__composer-footer {
-  margin-bottom: 4px;
-}
-
-@media (max-width: 1100px) {
-  .chat-session-rail__composer.agent-chat__input {
-    --chat-composer-editor-inset-inline: 10px;
-
-    margin-inline: 6px;
-  }
-}
-
 .agent-chat__composer-notices
   :is(
     .chat-composer-neighbor-card,

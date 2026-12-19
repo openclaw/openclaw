@@ -70,7 +70,9 @@ export type CodexNativeSubagentAssignmentStore = {
   record(
     assignment: CodexNativeSubagentPendingAssignment,
     assertCurrent: () => void,
-    condition?: { firstTurn: CodexNativeSubagentPendingAssignment },
+    condition?:
+      | { firstTurn: CodexNativeSubagentPendingAssignment }
+      | { mode: "complete"; recoverAdmission?: true },
   ): Promise<boolean>;
   consume(
     assignment: CodexNativeSubagentPendingAssignment,
@@ -302,6 +304,8 @@ export function mutateNativePendingAssignments(params: {
   assignment: CodexNativeSubagentPendingAssignment;
   consume: boolean;
   firstTurn?: CodexNativeSubagentPendingAssignment;
+  mode?: "complete";
+  recoverAdmission?: boolean;
   supersededBy?: CodexNativeSubagentPendingAssignment;
   retiredTurnId?: string;
   consumedSuccessor?: true;
@@ -323,6 +327,36 @@ export function mutateNativePendingAssignments(params: {
         entry.childThreadId === assignment.childThreadId &&
         entry.nativeTurnId === assignment.nativeTurnId,
     );
+  const saved =
+    params.acknowledgements === undefined
+      ? undefined
+      : assignmentInventory(params.acknowledgements, { childThreadId: assignment.childThreadId });
+  const acknowledgements = saved?.inventory.assignments ?? [];
+  if (params.mode === "complete") {
+    const { submission, recordedCompletion } = assignment;
+    if (
+      params.consume ||
+      !submission ||
+      !recordedCompletion ||
+      acknowledgements.some((row) => matchesNativeAssignmentReceipt(row, submission))
+    ) {
+      return { applied: false };
+    }
+    if (
+      !existing
+        ? !params.recoverAdmission
+        : !isDeepStrictEqual(
+            {
+              ...existing,
+              submission: existing.submission ?? (params.recoverAdmission ? submission : undefined),
+              recordedCompletion: existing.recordedCompletion ?? recordedCompletion,
+            },
+            assignment,
+          )
+    ) {
+      return { applied: false };
+    }
+  }
   if (params.consume && !existing) {
     return { applied: false, absent: true };
   }
@@ -354,11 +388,7 @@ export function mutateNativePendingAssignments(params: {
     }
     assignment = { ...assignment, nativeTurnId: first.nativeTurnId };
   }
-  const saved =
-    params.acknowledgements === undefined
-      ? undefined
-      : assignmentInventory(params.acknowledgements, { childThreadId: assignment.childThreadId });
-  const acknowledgements = saved?.inventory.assignments ?? [];
+
   const successor = params.supersededBy;
   if (
     successor &&

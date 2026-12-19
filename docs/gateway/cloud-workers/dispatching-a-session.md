@@ -59,9 +59,9 @@ While `sessions_spawn` is waiting, the parent remains an active turn under its e
 
 ### Runtime support
 
-- **OpenClaw** uses `worker-turn` placement. The restricted `openclaw worker` process runs each turn on the leased node and proxies inference through the Gateway by default. An explicitly configured paired-device profile can select [worker-local inference](/gateway/cloud-workers/native-inference).
+- **OpenClaw** uses `remote-exec` placement. The Gateway runs each turn with the native runner, including model inference, and sends commands and file tools to the remote host through the `node` sandbox backend on an enrolled node or paired device, or the `ssh` sandbox backend on an SSH-backed provider. A paired-device profile with `settings.inference: "worker"` refuses OpenClaw turns; set it to `"gateway"`.
 - **Codex** uses `remote-exec` placement on the same bundled Crabbox cloud profile, an eligible paired device, or a provider that advertises an SSH-backed execution carrier. The Gateway keeps the Codex app-server and authentication local; an enrolled cloud node runs only the explicitly authorized Codex exec-server and does not start an OpenClaw worker child.
 
-The Control UI checks each cloud destination's advertised execution modes in both New Session and Move Session. One Crabbox **Cloud · profile** row is selectable for OpenClaw and Codex, while a genuinely single-mode provider stays disabled for the other runtime. An incompatible move is rejected before the active source starts draining or changes its durable placement.
+The Control UI checks each cloud destination's advertised execution modes in both New Session and Move Session. One Crabbox **Cloud · profile** row is selectable for OpenClaw and Codex, while a provider that doesn't advertise `remote-exec` stays disabled for both. An incompatible move is rejected before the active source starts draining or changes its durable placement.
 
 Other runtimes remain unavailable unless their harness explicitly declares a cloud placement mode. Cloud targets are not offered for external CLI session catalogs. Remote-exec refuses execution if the selected provider or placement sandbox is unavailable; it never falls back to running the operation on the Gateway host.

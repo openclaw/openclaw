@@ -924,7 +924,7 @@ describe("handleSendChat", () => {
     async ({ chatMessage, attached }) => {
       installPairClientPresentationCommand();
       const dispatchClientPresentation = vi.fn(async () => true);
-      const openSessionCompanion = vi.fn();
+      const openSessionCompanion = vi.fn(() => true);
       const baselineMessages = [{ role: "assistant", content: "Ready." }];
       const host = makeChatHost({
         requestHandlers: { "chat.send": { status: "started" } },

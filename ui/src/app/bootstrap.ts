@@ -66,6 +66,7 @@ import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { createNativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import { prepareNativeUpdateFallback, startNativeLinkRouting } from "./native-link-routing.ts";
@@ -113,12 +114,14 @@ export function bootstrapApplication(
   } = initial;
   const firstRunDefaultLanding =
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
+  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const gateway = createApplicationGateway(
     settings,
     startup.password ?? "",
     hasPendingGateway ? "" : (startup.pendingBootstrapToken ?? ""),
     {
       earlyGateway,
+      connectionBootstrap,
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
@@ -143,7 +146,6 @@ export function bootstrapApplication(
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
     isDocumentGateway() ? getGatewayAuth() : {},
   );
-  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
   const bootRecord = initial.bootRecord;
@@ -283,6 +285,7 @@ export function bootstrapApplication(
   });
   const scopeUpgrade = createScopeUpgradeCapability(gateway);
   const sessions = createSessionCapability(gateway, agentSelection, {
+    initialRosterVisible: !startsApplicationRouter || !usesBrowserDrawer(isMobileNavLayout()),
     bootRecord,
     connectionBootstrap,
   });

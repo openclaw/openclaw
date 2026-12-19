@@ -21,6 +21,7 @@ export type IncompatibleOpenClawDatabase = {
   foundVersion: number;
   supportedVersion: number;
   writerAppVersion?: string;
+  readerFloor?: number;
 };
 
 export type IndeterminateOpenClawDatabase = {

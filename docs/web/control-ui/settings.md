@@ -317,6 +317,7 @@ Use [`openclaw plugins`](/cli/plugins) for npm, git, or local-path sources, upda
 - Notices in **Notifications** appear for the `stable` and `beta` channels. The `dev` channel can still update manually.
 - For `dev` git updates, the view shows installed → target short SHAs and **Compare on GitHub** when upstream is GitHub.
 - The run view lists phases, step output, elapsed time, and verification of service, version, plugins, channels, and inference. It shows **Restart scheduled · the Gateway is still running**, then **Gateway restarting…**, and resumes the same run after reconnecting.
+- If an update fails, the report shows where it stopped and what OpenClaw could verify about recovery. Warnings appear separately. Open **Step details** for diagnostic output, or select **Show details** in the update history.
 - Every run keeps a report. Failed runs offer **Check status**, **Retry update**, and Triage actions. **Notifications → System → View update details** reopens a report.
 
 In the Mac app, **This Mac → Check for Updates…** updates the app; the signed app with a local Gateway uses **Update Mac app + Gateway**. See [Updating](/install/updating) and [Run history and reports](/cli/update#run-history-and-reports).

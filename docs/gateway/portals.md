@@ -379,7 +379,7 @@ broader collaborators retain the existing session-sharing rules. Required sandbo
 isolation and all sessions with `modelSelectionLocked: true` exclude this mode.
 Support for locked sessions requires a prepared session-ownership contract,
 including native and imported session ownership;
-the existing owner tool remains available under its ordinary policy. This does not change primary worker-turn
+the existing owner tool remains available under its ordinary policy. This does not change primary
 placement permissions or grant access to other attached environments.
 
 Scoped previews have their own resource identity. Opening the same application

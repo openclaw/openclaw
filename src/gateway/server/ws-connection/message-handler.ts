@@ -68,6 +68,7 @@ import { authorizeGatewayConnectDevice } from "./connect-device-pairing.js";
 import { publishConnectModelCatalog } from "./connect-model-catalog.js";
 import { attachAuthenticatedGatewayConnect } from "./connect-session.js";
 import { resolveHandshakeBrowserSecurityContext } from "./handshake-auth-helpers.js";
+import { takeHelloFeatureCatalogOffer } from "./hello-feature-catalog.js";
 import type {
   GatewayConnectAttachTiming,
   GatewayConnectPhaseContext,
@@ -385,6 +386,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           recordHandshakeResponse(response.ok, bytes, performance.now() - sendStartedAt);
         };
         const connectParams = frame.params as ConnectParams;
+        const helloFeatureCatalogRevision = takeHelloFeatureCatalogOffer(connectParams);
         const clientLabel = connectParams.client.displayName ?? connectParams.client.id;
         const clientMeta = {
           client: connectParams.client.id,
@@ -436,6 +438,7 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           },
           frame,
           connectParams,
+          helloFeatureCatalogRevision,
           configSnapshot,
           trustedProxies,
           allowRealIpFallback,

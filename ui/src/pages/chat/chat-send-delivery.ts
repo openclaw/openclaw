@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { loadStreamingMarkdown } from "../../components/markdown-live-loader.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
@@ -11,6 +12,7 @@ import {
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import {
   flushStoredChatOutbox,
   scheduleStoredChatOutboxDrain as scheduleOutboxDrain,
@@ -71,14 +73,52 @@ export async function sendQueuedChatMessage(
   const retryOwnerIsCurrent = () =>
     !options?.canDispatch ||
     options.canDispatch() ||
-    failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR);
+    (!options.retryAbortedAttempt && failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR));
   if (!retryOwnerIsCurrent()) {
     return preparationStorageFailed ? "storage-failed" : "failed";
   }
   let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
-  const history = queued.sendAttempts
-    ? undefined
-    : waitForQueuedChatHistory(host, queued, queuedSessionKey, options);
+  if (queued.sendAttempts && queued.sendState === "waiting-reconnect") {
+    const requests = chatHistoryRequests(host);
+    const target = { sessionKey: retrySessionKey, agentId: retryAgentId };
+    const route = queued.routingSessionKey;
+    const visible = () =>
+      visibleDeliverySessionMatches(host, target, route, options?.routingSessionKey);
+    while (requests.subscriptionReady && visible()) {
+      const subscription = requests.subscriptionReady;
+      const signal = requests.subscriptionRetry?.signal;
+      const ready = await racePromiseWithAbortSignal(subscription, signal).catch(
+        (error: unknown) => {
+          if (signal?.aborted) {
+            return false;
+          }
+          throw error;
+        },
+      );
+      if (!connectionIsCurrent()) {
+        return "pending";
+      }
+      if (subscription !== requests.subscriptionReady) {
+        continue;
+      }
+      if (!ready && visible()) {
+        requests.resumeOutboxOnSubscription = () => {
+          if (connectionIsCurrent()) {
+            void scheduleOutboxDrain(host, target, chatOutboxDrainDependencies);
+          }
+        };
+        return "pending";
+      }
+      break;
+    }
+  }
+  const history =
+    queued.sendAttempts ||
+    (queued.offlineTarget &&
+      options?.offlineAdmission &&
+      options.offlineAdmission.mode !== "history")
+      ? undefined
+      : waitForQueuedChatHistory(host, queued, queuedSessionKey, options);
   if (history) {
     const ready = await history;
     if (!retryOwnerIsCurrent()) {
@@ -160,10 +200,26 @@ export async function deliverChatQueueItem(
       chatOutboxOwner(host).syncHost(host);
       return "pending";
     }
-    const drain = async (admittedItem: ChatQueueItem): Promise<QueuedChatSendResult> => {
+    const drain = async (admission: ChatQueueItem): Promise<QueuedChatSendResult> => {
+      let admittedItem = admission;
       const visible = routeVisible(admittedItem.agentId);
       if (options.routingSessionKey !== undefined && !visible) {
         return "pending";
+      }
+      if (
+        visible &&
+        sendOptions.queueModePendingHistory &&
+        outbox.queue.some((entry) => entry.offlineTarget)
+      ) {
+        const ready = await waitForQueuedChatHistory(host, admittedItem, sessionKey, sendOptions);
+        if (ready === "storage-failed") {
+          return ready;
+        }
+        if (!ready) {
+          return "pending";
+        }
+        admittedItem = ready.item;
+        sendOptions.queueModePendingHistory = false;
       }
       if (
         visible &&
@@ -190,12 +246,13 @@ export async function deliverChatQueueItem(
       if (!host.connected || !host.client) {
         return "pending";
       }
-      const drained = visible
-        ? await scheduleOutboxDrain(host, outbox, chatOutboxDrainDependencies, item.id, {
-            ...sendOptions,
-            pendingSettings: undefined,
-          })
-        : await scheduleOutboxDrain(host, outbox, chatOutboxDrainDependencies);
+      const drained =
+        visible && !admittedItem.offlineTarget
+          ? await scheduleOutboxDrain(host, outbox, chatOutboxDrainDependencies, item.id, {
+              ...sendOptions,
+              pendingSettings: undefined,
+            })
+          : await scheduleOutboxDrain(host, outbox, chatOutboxDrainDependencies);
       return drained ?? "pending";
     };
     const initialSettings = item.localCommandName

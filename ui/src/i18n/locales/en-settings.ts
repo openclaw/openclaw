@@ -766,6 +766,14 @@ const enSettings = {
     },
   },
   agentTools: {
+    sshMachines: "SSH machines",
+    sshAccess: "Machine access",
+    sshAll: "All saved machines",
+    sshSelected: "Selected only",
+    sshAllHint: "Includes machines you save later. Command rules still apply.",
+    sshNone: "No machines allowed. New machines stay off until you select them.",
+    sshSelectedHint: "Only machines you turn on are allowed. Command rules still apply.",
+    sshRemoved: "No longer saved. Turn off to remove from this list.",
     pluginSource: "Plugin",
     channelSource: "Channel: {id}",
     channel: "Channel",
@@ -2530,8 +2538,7 @@ const enSettings = {
       deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
       incomplete: "The import couldn’t finish. Try again when your agents are available.",
       restored: "Memory Core is back on. {reason} Your originals are safe.",
-      restorePending:
-        "Memory Core is saved. Check your memory settings after OpenClaw restarts. {reason}",
+      restorePending: "{reason} Your original memories are safe.",
       switch: "Switch to Knowledge",
       switching: "Switching to Knowledge…",
       failed:

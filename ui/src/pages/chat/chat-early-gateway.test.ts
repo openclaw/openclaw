@@ -87,7 +87,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     "sessions.branches.list": { branches: [] },
     "question.list": { questions: [] },
     "session.suggestions.list": { suggestions: [] },
-    "sessions.companion.state": { exchanges: [] },
   });
   const {
     sessionKey: _key,

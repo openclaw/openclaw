@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isNamedProfile } from "../config/paths.js";
 import {
   readDaemonRuntimePinForInstall,
   withDaemonRuntimePinMigration,
@@ -62,6 +63,10 @@ export async function stageReleaseService(params: {
     source?.startsWith("/lib/systemd/")
   ) {
     return;
+  }
+  const seal = await service.readDefinitionMutationCapability?.({ env: params.env });
+  if (seal?.kind === "sealed" && !isNamedProfile(params.env)) {
+    return params.warn("Sealed service definition left unchanged; it starts the new release.");
   }
   const managed = resolveManagedGatewayServiceCommand(command)!;
   const entry = resolveServiceEntrypointIndex(managed.programArguments);

@@ -92,7 +92,7 @@ describe("outbound session persistence", () => {
       workerGuard,
     });
   async function register(
-    overrides: Partial<Parameters<typeof buildConversationIdentity>[0]> = {},
+    overrides: Partial<Parameters<typeof buildConversationIdentity>[0]>,
     timestamp = 200,
   ) {
     const identity = buildConversationIdentity({

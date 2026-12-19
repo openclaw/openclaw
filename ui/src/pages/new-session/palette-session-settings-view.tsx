@@ -63,7 +63,7 @@ export function PaletteSessionSettingsView(properties: {
     }
     machine.select();
     const place = properties.options.draft.place;
-    if (!machine.hosted) {
+    if (!machine.singleChoice) {
       if (projectId) {
         place.selectProjectId(projectId);
       } else if (machine.remote) {
@@ -225,7 +225,7 @@ export function PaletteSessionSettingsView(properties: {
   }) {
     const selected = () =>
       props.machine.selected &&
-      (props.machine.hosted ||
+      (props.machine.singleChoice !== undefined ||
         (props.choice.id
           ? properties.options.draft.browser.projectId === props.choice.id
           : !properties.options.draft.browser.projectId &&
@@ -287,7 +287,7 @@ export function PaletteSessionSettingsView(properties: {
     properties.options.onChange();
   });
   const projectLabel = () =>
-    view().placementLocked
+    view().placementLocked || place().execNode
       ? view().machineLabel
       : place().hostedEnvironment
         ? t("newSession.hostedWorkspace")
@@ -295,7 +295,7 @@ export function PaletteSessionSettingsView(properties: {
   const projectDescription = () =>
     [
       projectLabel(),
-      !view().placementLocked && view().machineLabel,
+      !view().placementLocked && !place().execNode && view().machineLabel,
       view().cloudSummary,
       place().worktree && t("newSession.checkoutWorktree"),
     ]

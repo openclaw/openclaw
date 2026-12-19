@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import * as terminalTable from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import type { HealthSummary } from "./health.js";
 import { pluginHealthError } from "./health.test-fixtures.js";
 import { buildStatusCommandReportLines } from "./status.command-report.js";
@@ -26,10 +27,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   vi.spyOn(terminalTable, "renderTable").mockReturnValue("table");
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function report(overrides: Parameters<typeof createStatusCommandReportDataParams>[0]) {
   const lines = await buildStatusCommandReportLines(createStatusCommandReportDataParams(overrides));

@@ -1,5 +1,6 @@
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
 import {
   listStoredChatOutboxes,
@@ -8,6 +9,7 @@ import {
 } from "../../lib/chat/outbox-store-projection.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
+import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areStoredUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
@@ -16,7 +18,12 @@ import {
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import {
+  chatOutboxOwner,
+  chatOutboxPaneBinding,
+  type ChatOutboxPaneBinding,
+} from "./chat-outbox-owner.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 
 // Storage and wire addresses keep their spelling; FIFO compares the live conversation.
@@ -32,6 +39,53 @@ export function chatOutboxConversationKey(
     : undefined;
 }
 
+const recoveryPanes = new WeakMap<
+  ChatOutboxPaneBinding,
+  { host: ChatHost; isCurrent: () => boolean }
+>();
+
+export function noteRecoveryPane(host: ChatHost, owner = chatOutboxOwner(host)): void {
+  const binding = chatOutboxPaneBinding(host);
+  if (binding?.owner === owner && !recoveryPanes.get(binding)?.isCurrent()) {
+    recoveryPanes.set(binding, { host, isCurrent: captureChatConnectionOwner(host) });
+  }
+}
+
+export function captureOfflineDelivery(
+  host: ChatHost,
+  scope: StoredChatOutboxScope,
+  routingSessionKey?: string,
+) {
+  const owner = chatOutboxOwner(host);
+  const { ownerGatewayKey } = owner;
+  const client = host.client;
+  const connectionIsCurrent = captureChatConnectionOwner(host);
+  const shows = (pane: ChatHost) => visibleDeliverySessionMatches(pane, scope, routingSessionKey);
+  const matches = (pane: ChatHost) =>
+    pane.client === client && outboxOwnerKey(pane) === ownerGatewayKey && shows(pane);
+  const attached = () =>
+    chatOutboxPaneBinding(host) !== null &&
+    connectionIsCurrent() &&
+    outboxOwnerKey(host) === ownerGatewayKey;
+  const ownsView = () => attached() && shows(host);
+  const resolve = () => {
+    if (ownsView()) {
+      return host;
+    }
+    for (const binding of owner.paneBindings()) {
+      const candidate = recoveryPanes.get(binding);
+      if (candidate?.isCurrent() && matches(candidate.host)) {
+        return candidate.host;
+      }
+    }
+    return undefined;
+  };
+  return {
+    isCurrent: matches(host) ? ownsView : () => attached() && !resolve(),
+    resolve,
+  };
+}
+
 export function readChatOutboxLane(
   host: ChatHost,
   scope: StoredChatOutboxScope,
@@ -42,7 +96,9 @@ export function readChatOutboxLane(
 }
 
 export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): StoredChatOutbox[] {
-  chatOutboxOwner(host).syncHost(host, { notify: false });
+  const owner = chatOutboxOwner(host);
+  owner.syncHost(host, { notify: false });
+  noteRecoveryPane(host, owner);
   const eventScope = event ? readSessionChangedEvent(event.payload) : undefined;
   if (event && !eventScope) {
     return [];
@@ -50,7 +106,7 @@ export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): 
   const scopes = new Map(
     listStoredChatOutboxes(host).map((outbox) => [storedChatOutboxScopeKey(outbox), outbox]),
   );
-  for (const item of chatOutboxOwner(host).allItems(host)) {
+  for (const item of owner.allItems(host)) {
     const scope = resolveStoredUiConversationIdentity(
       host,
       item.sessionKey ?? host.sessionKey,

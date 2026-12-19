@@ -30,6 +30,7 @@ import {
 } from "../../lib/cron/index.ts";
 import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
+import { automationRecovery } from "../../lib/cron/reset-recovery.ts";
 import {
   loadCronRuns,
   retryCronRuns,
@@ -100,11 +101,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     captureConnection: () => gateway.capture(),
     isCurrentConnection: (scope) => gateway.isCurrent(scope),
   });
+  const attached = () => active && host().isConnected;
   const eventSource = createCronEventEditor({
     currentCronState: () => cron,
     context,
     canManage: canManageCron,
-    isConnected: () => active && host().isConnected,
+    isConnected: attached,
     captureConnection: () => gateway.capture(),
     isCurrentConnection: (scope) => gateway.isCurrent(scope),
     notify: publish,
@@ -282,8 +284,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
 
   function canRefreshCron(current: CronState = cron) {
     return (
-      active &&
-      host().isConnected &&
+      attached() &&
       cron === current &&
       isGatewayAvailable(context().gateway.snapshot) &&
       hasOperatorReadAccess(context().gateway.snapshot.hello?.auth ?? null) &&
@@ -365,6 +366,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     presentation.retire();
     routeSearch = search;
+    if (search === "?paused") {
+      onSettled(() => automationRecovery(context().gateway).review());
+    }
     const routeData = cronRoute.resolveCronRouteData(search);
     const job = cron.cronEditingJob;
     if (job && routeData.jobId === job.id && !routeData.clone) {
@@ -770,6 +774,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     actions,
     deliveryDirectory,
     eventSource,
+    attached,
     revision: projection.revision,
     publish,
     setRouteSearch,

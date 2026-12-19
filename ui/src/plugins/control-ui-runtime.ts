@@ -21,6 +21,7 @@ import type {
 } from "../../../src/plugin-sdk/control-ui.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readOfflineStorageScope } from "../app/boot-record.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
 import { i18n } from "../i18n/lib/translate.ts";
@@ -263,7 +264,17 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     if (client) {
       const reuseBootstrap = this.firstConnection;
       this.firstConnection = false;
-      void this.refresh(reuseBootstrap);
+      const reply = !reuseBootstrap && pendingReconnectReply(client);
+      if (reply) {
+        const generation = this.refreshGeneration;
+        void reply.then((resume) => {
+          if (resume && this.refreshGeneration === generation && !this.disposed) {
+            void this.refresh();
+          }
+        });
+      } else {
+        void this.refresh(reuseBootstrap);
+      }
     }
   }
 

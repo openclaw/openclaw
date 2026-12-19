@@ -697,7 +697,10 @@
         "stopFailed": "无法停止导入。请重试或打开会话。",
         "importStore": "请检查 {agent} 使用的 Knowledge 存储，然后重试。",
         "importTools": "{agent} 无法读取或保存记忆。请联系管理员检查此智能体的工具，然后重试。",
-        "importIncomplete": "{agent} 未能完成记忆复制。请检查此智能体的模型和笔记，然后重试。"
+        "importIncomplete": "{agent} 未能完成记忆复制。请检查此智能体的模型和笔记，然后重试。",
+        "importStoreUnnamed": "请检查智能体的知识存储分配情况，然后重试。",
+        "importToolsUnnamed": "某个智能体无法读取或保存记忆。请让管理员检查智能体的工具，然后重试。",
+        "importIncompleteUnnamed": "某个智能体未能完成记忆复制。请检查智能体的模型和备注，然后重试。"
       },
       "scribeDialog": {
         "plugin": {
@@ -1799,7 +1802,10 @@
         "stopFailed": "無法停止匯入。請再試一次或開啟工作階段。",
         "importStore": "請確認 {agent} 使用的是哪個知識儲存庫，然後再試一次。",
         "importTools": "{agent} 無法讀取或儲存記憶。請管理員檢查此代理的工具，然後再試一次。",
-        "importIncomplete": "{agent} 無法完成記憶複製。請檢查此代理的模型與筆記，然後再試一次。"
+        "importIncomplete": "{agent} 無法完成記憶複製。請檢查此代理的模型與筆記，然後再試一次。",
+        "importStoreUnnamed": "請檢查各個代理程式的知識儲存庫指派設定，然後再試一次。",
+        "importToolsUnnamed": "有代理程式無法讀取或儲存記憶。請管理員檢查各個代理程式的工具，然後再試一次。",
+        "importIncompleteUnnamed": "有代理程式無法完成記憶複製。請檢查各個代理程式的模型和筆記，然後再試一次。"
       },
       "scribeDialog": {
         "plugin": {
@@ -2901,7 +2907,10 @@
         "stopFailed": "Não foi possível interromper a importação. Tente novamente ou abra a sessão.",
         "importStore": "Verifique qual repositório do Knowledge {agent} usa e tente novamente.",
         "importTools": "{agent} não pode ler nem salvar memórias. Peça a um administrador para verificar as ferramentas deste agente e tente novamente.",
-        "importIncomplete": "{agent} não conseguiu concluir a cópia das memórias. Verifique o modelo e as notas deste agente e tente novamente."
+        "importIncomplete": "{agent} não conseguiu concluir a cópia das memórias. Verifique o modelo e as notas deste agente e tente novamente.",
+        "importStoreUnnamed": "Verifique as atribuições de repositórios de Conhecimento dos seus agentes e tente novamente.",
+        "importToolsUnnamed": "Um agente não consegue ler ou salvar memórias. Peça a um administrador para verificar as ferramentas dos seus agentes e tente novamente.",
+        "importIncompleteUnnamed": "Um agente não conseguiu concluir a cópia das memórias. Verifique os modelos e as notas dos seus agentes e tente novamente."
       },
       "scribeDialog": {
         "plugin": {
@@ -4003,7 +4012,10 @@
         "stopFailed": "Der Import konnte nicht gestoppt werden. Versuchen Sie es erneut oder öffnen Sie die Sitzung.",
         "importStore": "Prüfen Sie, welchen Knowledge-Speicher {agent} verwendet, und versuchen Sie es dann erneut.",
         "importTools": "{agent} kann keine Erinnerungen lesen oder speichern. Bitten Sie einen Administrator, die Tools dieses Agenten zu prüfen, und versuchen Sie es dann erneut.",
-        "importIncomplete": "{agent} konnte das Kopieren der Erinnerungen nicht abschließen. Prüfen Sie das Modell und die Notizen dieses Agenten und versuchen Sie es dann erneut."
+        "importIncomplete": "{agent} konnte das Kopieren der Erinnerungen nicht abschließen. Prüfen Sie das Modell und die Notizen dieses Agenten und versuchen Sie es dann erneut.",
+        "importStoreUnnamed": "Prüfe die Wissensspeicher-Zuweisungen deiner Agenten und versuche es dann erneut.",
+        "importToolsUnnamed": "Ein Agent kann Erinnerungen nicht lesen oder speichern. Bitte einen Administrator, die Tools deiner Agenten zu prüfen, und versuche es dann erneut.",
+        "importIncompleteUnnamed": "Ein Agent konnte das Kopieren der Erinnerungen nicht abschließen. Prüfe die Modelle und Notizen deiner Agenten und versuche es dann erneut."
       },
       "scribeDialog": {
         "plugin": {
@@ -5105,7 +5117,10 @@
         "stopFailed": "No se pudo detener la importación. Vuelve a intentarlo o abre la sesión.",
         "importStore": "Comprueba qué almacén de Knowledge usa {agent} y vuelve a intentarlo.",
         "importTools": "{agent} no puede leer ni guardar recuerdos. Pide a un administrador que revise las herramientas de este agente y vuelve a intentarlo.",
-        "importIncomplete": "{agent} no pudo terminar de copiar los recuerdos. Revisa el modelo y las notas de este agente y vuelve a intentarlo."
+        "importIncomplete": "{agent} no pudo terminar de copiar los recuerdos. Revisa el modelo y las notas de este agente y vuelve a intentarlo.",
+        "importStoreUnnamed": "Revisa los almacenes de conocimiento asignados a tus agentes y vuelve a intentarlo.",
+        "importToolsUnnamed": "Un agente no puede leer ni guardar recuerdos. Pide a un administrador que revise las herramientas de tus agentes y vuelve a intentarlo.",
+        "importIncompleteUnnamed": "Un agente no pudo terminar de copiar los recuerdos. Revisa los modelos y las notas de tus agentes y vuelve a intentarlo."
       },
       "scribeDialog": {
         "plugin": {
@@ -6207,7 +6222,10 @@
         "stopFailed": "インポートを停止できませんでした。もう一度試すか、セッションを開いてください。",
         "importStore": "{agent} が使用している Knowledge ストアを確認してから、もう一度お試しください。",
         "importTools": "{agent} はメモリを読み取ったり保存したりできません。管理者にこのエージェントのツールを確認してもらってから、もう一度お試しください。",
-        "importIncomplete": "{agent} はメモリのコピーを完了できませんでした。このエージェントのモデルとノートを確認してから、もう一度お試しください。"
+        "importIncomplete": "{agent} はメモリのコピーを完了できませんでした。このエージェントのモデルとノートを確認してから、もう一度お試しください。",
+        "importStoreUnnamed": "エージェントへのナレッジストアの割り当てを確認してから、もう一度お試しください。",
+        "importToolsUnnamed": "メモリの読み取りまたは保存ができないエージェントがあります。管理者にエージェントのツールの確認を依頼してから、もう一度お試しください。",
+        "importIncompleteUnnamed": "メモリのコピーを完了できなかったエージェントがあります。エージェントのモデルとメモを確認してから、もう一度お試しください。"
       },
       "scribeDialog": {
         "plugin": {
@@ -7309,7 +7327,10 @@
         "stopFailed": "가져오기를 중지할 수 없습니다. 다시 시도하거나 세션을 여세요.",
         "importStore": "{agent}이(가) 사용하는 Knowledge 저장소를 확인한 후 다시 시도하세요.",
         "importTools": "{agent}이(가) 기억을 읽거나 저장할 수 없습니다. 관리자에게 이 에이전트의 도구를 확인해 달라고 요청한 후 다시 시도하세요.",
-        "importIncomplete": "{agent}이(가) 기억 복사를 완료하지 못했습니다. 이 에이전트의 모델과 메모를 확인한 후 다시 시도하세요."
+        "importIncomplete": "{agent}이(가) 기억 복사를 완료하지 못했습니다. 이 에이전트의 모델과 메모를 확인한 후 다시 시도하세요.",
+        "importStoreUnnamed": "에이전트의 지식 저장소 할당을 확인한 후 다시 시도하세요.",
+        "importToolsUnnamed": "에이전트가 메모리를 읽거나 저장할 수 없습니다. 관리자에게 에이전트의 도구를 확인해 달라고 요청한 후 다시 시도하세요.",
+        "importIncompleteUnnamed": "에이전트가 메모리 복사를 완료하지 못했습니다. 에이전트의 모델과 메모를 확인한 후 다시 시도하세요."
       },
       "scribeDialog": {
         "plugin": {
@@ -8411,7 +8432,10 @@
         "stopFailed": "Impossible d’arrêter l’importation. Réessayez ou ouvrez la session.",
         "importStore": "Vérifiez quel espace de stockage Knowledge utilise {agent}, puis réessayez.",
         "importTools": "{agent} ne peut ni lire ni enregistrer de souvenirs. Demandez à un administrateur de vérifier les outils de cet agent, puis réessayez.",
-        "importIncomplete": "{agent} n’a pas pu terminer la copie des souvenirs. Vérifiez le modèle et les notes de cet agent, puis réessayez."
+        "importIncomplete": "{agent} n’a pas pu terminer la copie des souvenirs. Vérifiez le modèle et les notes de cet agent, puis réessayez.",
+        "importStoreUnnamed": "Vérifiez les attributions de bases de connaissances de vos agents, puis réessayez.",
+        "importToolsUnnamed": "Un agent ne peut pas lire ou enregistrer des souvenirs. Demandez à un administrateur de vérifier les outils de vos agents, puis réessayez.",
+        "importIncompleteUnnamed": "Un agent n’a pas pu terminer la copie des souvenirs. Vérifiez les modèles et les notes de vos agents, puis réessayez."
       },
       "scribeDialog": {
         "plugin": {
@@ -9513,7 +9537,10 @@
         "stopFailed": "आयात रोका नहीं जा सका। फिर से कोशिश करें या सत्र खोलें।",
         "importStore": "जाँचें कि {agent} किस Knowledge स्टोर का उपयोग करता है, फिर दोबारा कोशिश करें।",
         "importTools": "{agent} यादें पढ़ या सहेज नहीं सकता। किसी एडमिन से इस एजेंट के टूल जाँचने को कहें, फिर दोबारा कोशिश करें।",
-        "importIncomplete": "{agent} यादें कॉपी करने की प्रक्रिया पूरी नहीं कर सका। इस एजेंट का मॉडल और नोट्स जाँचें, फिर दोबारा कोशिश करें।"
+        "importIncomplete": "{agent} यादें कॉपी करने की प्रक्रिया पूरी नहीं कर सका। इस एजेंट का मॉडल और नोट्स जाँचें, फिर दोबारा कोशिश करें।",
+        "importStoreUnnamed": "जाँचें कि आपके एजेंटों को कौन-से नॉलेज स्टोर असाइन किए गए हैं, फिर दोबारा कोशिश करें।",
+        "importToolsUnnamed": "एक एजेंट स्मृतियाँ पढ़ या सहेज नहीं सकता। किसी एडमिन से अपने एजेंटों के टूल जाँचने को कहें, फिर दोबारा कोशिश करें।",
+        "importIncompleteUnnamed": "एक एजेंट स्मृतियाँ कॉपी करने का काम पूरा नहीं कर सका। अपने एजेंटों के मॉडल और नोट्स जाँचें, फिर दोबारा कोशिश करें।"
       },
       "scribeDialog": {
         "plugin": {
@@ -10615,7 +10642,10 @@
         "stopFailed": "تعذّر إيقاف الاستيراد. حاول مرة أخرى أو افتح الجلسة.",
         "importStore": "تحقق من مخزن المعرفة الذي يستخدمه {agent}، ثم حاول مرة أخرى.",
         "importTools": "لا يستطيع {agent} قراءة الذكريات أو حفظها. اطلب من أحد المسؤولين التحقق من أدوات هذا الوكيل، ثم حاول مرة أخرى.",
-        "importIncomplete": "تعذّر على {agent} إكمال نسخ الذكريات. تحقق من نموذج هذا الوكيل وملاحظاته، ثم حاول مرة أخرى."
+        "importIncomplete": "تعذّر على {agent} إكمال نسخ الذكريات. تحقق من نموذج هذا الوكيل وملاحظاته، ثم حاول مرة أخرى.",
+        "importStoreUnnamed": "تحقّق من مخازن المعرفة المعيّنة لوكلائك، ثم حاول مرة أخرى.",
+        "importToolsUnnamed": "يتعذّر على أحد الوكلاء قراءة الذكريات أو حفظها. اطلب من مسؤول التحقّق من أدوات وكلائك، ثم حاول مرة أخرى.",
+        "importIncompleteUnnamed": "لم يتمكّن أحد الوكلاء من إكمال نسخ الذكريات. تحقّق من نماذج وكلائك وملاحظاتهم، ثم حاول مرة أخرى."
       },
       "scribeDialog": {
         "plugin": {
@@ -11717,7 +11747,10 @@
         "stopFailed": "Impossibile interrompere l’importazione. Riprova o apri la sessione.",
         "importStore": "Controlla quale archivio Knowledge usa {agent}, poi riprova.",
         "importTools": "{agent} non può leggere o salvare ricordi. Chiedi a un amministratore di controllare gli strumenti di questo agente, poi riprova.",
-        "importIncomplete": "{agent} non ha potuto completare la copia dei ricordi. Controlla il modello e le note di questo agente, poi riprova."
+        "importIncomplete": "{agent} non ha potuto completare la copia dei ricordi. Controlla il modello e le note di questo agente, poi riprova.",
+        "importStoreUnnamed": "Controlla le assegnazioni degli archivi Knowledge dei tuoi agenti, quindi riprova.",
+        "importToolsUnnamed": "Un agente non può leggere o salvare ricordi. Chiedi a un amministratore di controllare gli strumenti dei tuoi agenti, quindi riprova.",
+        "importIncompleteUnnamed": "Un agente non è riuscito a completare la copia dei ricordi. Controlla i modelli e le note dei tuoi agenti, quindi riprova."
       },
       "scribeDialog": {
         "plugin": {
@@ -12819,7 +12852,10 @@
         "stopFailed": "İçe aktarma durdurulamadı. Tekrar deneyin veya oturumu açın.",
         "importStore": "{agent} adlı ajanın hangi Knowledge deposunu kullandığını kontrol edip tekrar deneyin.",
         "importTools": "{agent} adlı ajan anıları okuyamıyor veya kaydedemiyor. Bir yöneticiden bu ajanın araçlarını kontrol etmesini isteyip tekrar deneyin.",
-        "importIncomplete": "{agent} adlı ajan anıları kopyalamayı tamamlayamadı. Bu ajanın modelini ve notlarını kontrol edip tekrar deneyin."
+        "importIncomplete": "{agent} adlı ajan anıları kopyalamayı tamamlayamadı. Bu ajanın modelini ve notlarını kontrol edip tekrar deneyin.",
+        "importStoreUnnamed": "Ajanlarınızın Bilgi deposu atamalarını kontrol edip tekrar deneyin.",
+        "importToolsUnnamed": "Bir ajan anıları okuyamıyor veya kaydedemiyor. Bir yöneticiden ajanlarınızın araçlarını kontrol etmesini isteyip tekrar deneyin.",
+        "importIncompleteUnnamed": "Bir ajan anıları kopyalamayı tamamlayamadı. Ajanlarınızın modellerini ve notlarını kontrol edip tekrar deneyin."
       },
       "scribeDialog": {
         "plugin": {
@@ -13921,7 +13957,10 @@
         "stopFailed": "Не вдалося зупинити імпортування. Спробуйте ще раз або відкрийте сеанс.",
         "importStore": "Перевірте, яке сховище Knowledge використовує {agent}, і спробуйте ще раз.",
         "importTools": "{agent} не може читати або зберігати спогади. Попросіть адміністратора перевірити інструменти цього агента й спробуйте ще раз.",
-        "importIncomplete": "{agent} не вдалося завершити копіювання спогадів. Перевірте модель і нотатки цього агента й спробуйте ще раз."
+        "importIncomplete": "{agent} не вдалося завершити копіювання спогадів. Перевірте модель і нотатки цього агента й спробуйте ще раз.",
+        "importStoreUnnamed": "Перевірте призначення сховищ знань для ваших агентів і спробуйте ще раз.",
+        "importToolsUnnamed": "Агент не може читати або зберігати спогади. Попросіть адміністратора перевірити інструменти ваших агентів і спробуйте ще раз.",
+        "importIncompleteUnnamed": "Агент не зміг завершити копіювання спогадів. Перевірте моделі та нотатки ваших агентів і спробуйте ще раз."
       },
       "scribeDialog": {
         "plugin": {
@@ -15023,7 +15062,10 @@
         "stopFailed": "Tidak dapat menghentikan impor. Coba lagi atau buka sesi.",
         "importStore": "Periksa penyimpanan Knowledge yang digunakan {agent}, lalu coba lagi.",
         "importTools": "{agent} tidak dapat membaca atau menyimpan memori. Minta admin untuk memeriksa alat agen ini, lalu coba lagi.",
-        "importIncomplete": "{agent} tidak dapat menyelesaikan penyalinan memori. Periksa model dan catatan agen ini, lalu coba lagi."
+        "importIncomplete": "{agent} tidak dapat menyelesaikan penyalinan memori. Periksa model dan catatan agen ini, lalu coba lagi.",
+        "importStoreUnnamed": "Periksa penetapan penyimpanan Pengetahuan untuk agen Anda, lalu coba lagi.",
+        "importToolsUnnamed": "Ada agen yang tidak dapat membaca atau menyimpan memori. Minta admin untuk memeriksa alat agen Anda, lalu coba lagi.",
+        "importIncompleteUnnamed": "Ada agen yang tidak dapat menyelesaikan penyalinan memori. Periksa model dan catatan agen Anda, lalu coba lagi."
       },
       "scribeDialog": {
         "plugin": {
@@ -16125,7 +16167,10 @@
         "stopFailed": "Nie udało się zatrzymać importu. Spróbuj ponownie lub otwórz sesję.",
         "importStore": "Sprawdź, z którego magazynu Knowledge korzysta {agent}, a następnie spróbuj ponownie.",
         "importTools": "Agent {agent} nie może odczytywać ani zapisywać wspomnień. Poproś administratora o sprawdzenie narzędzi tego agenta, a następnie spróbuj ponownie.",
-        "importIncomplete": "Agent {agent} nie zdołał ukończyć kopiowania wspomnień. Sprawdź model i notatki tego agenta, a następnie spróbuj ponownie."
+        "importIncomplete": "Agent {agent} nie zdołał ukończyć kopiowania wspomnień. Sprawdź model i notatki tego agenta, a następnie spróbuj ponownie.",
+        "importStoreUnnamed": "Sprawdź przypisania magazynów wiedzy do agentów, a następnie spróbuj ponownie.",
+        "importToolsUnnamed": "Agent nie może odczytywać ani zapisywać wspomnień. Poproś administratora o sprawdzenie narzędzi agentów, a następnie spróbuj ponownie.",
+        "importIncompleteUnnamed": "Agent nie mógł dokończyć kopiowania wspomnień. Sprawdź modele i notatki agentów, a następnie spróbuj ponownie."
       },
       "scribeDialog": {
         "plugin": {
@@ -17227,7 +17272,10 @@
         "stopFailed": "ไม่สามารถหยุดการนำเข้าได้ ลองอีกครั้งหรือเปิดเซสชัน",
         "importStore": "ตรวจสอบว่า {agent} ใช้คลัง Knowledge ใด แล้วลองอีกครั้ง",
         "importTools": "{agent} ไม่สามารถอ่านหรือบันทึกความทรงจำได้ ขอให้ผู้ดูแลระบบตรวจสอบเครื่องมือของเอเจนต์นี้ แล้วลองอีกครั้ง",
-        "importIncomplete": "{agent} คัดลอกความทรงจำไม่สำเร็จ ตรวจสอบโมเดลและบันทึกของเอเจนต์นี้ แล้วลองอีกครั้ง"
+        "importIncomplete": "{agent} คัดลอกความทรงจำไม่สำเร็จ ตรวจสอบโมเดลและบันทึกของเอเจนต์นี้ แล้วลองอีกครั้ง",
+        "importStoreUnnamed": "ตรวจสอบการกำหนดคลังความรู้ให้กับเอเจนต์ของคุณ แล้วลองอีกครั้ง",
+        "importToolsUnnamed": "เอเจนต์ไม่สามารถอ่านหรือบันทึกความทรงจำได้ โปรดขอให้ผู้ดูแลระบบตรวจสอบเครื่องมือของเอเจนต์ของคุณ แล้วลองอีกครั้ง",
+        "importIncompleteUnnamed": "เอเจนต์คัดลอกความทรงจำไม่สำเร็จ โปรดตรวจสอบโมเดลและบันทึกของเอเจนต์ของคุณ แล้วลองอีกครั้ง"
       },
       "scribeDialog": {
         "plugin": {
@@ -18329,7 +18377,10 @@
         "stopFailed": "Không thể dừng quá trình nhập. Hãy thử lại hoặc mở phiên.",
         "importStore": "Kiểm tra kho Kiến thức mà {agent} sử dụng, rồi thử lại.",
         "importTools": "{agent} không thể đọc hoặc lưu ký ức. Hãy nhờ quản trị viên kiểm tra các công cụ của tác nhân này, rồi thử lại.",
-        "importIncomplete": "{agent} không thể hoàn tất việc sao chép ký ức. Kiểm tra mô hình và ghi chú của tác nhân này, rồi thử lại."
+        "importIncomplete": "{agent} không thể hoàn tất việc sao chép ký ức. Kiểm tra mô hình và ghi chú của tác nhân này, rồi thử lại.",
+        "importStoreUnnamed": "Kiểm tra các kho kiến thức được gán cho tác nhân của bạn, rồi thử lại.",
+        "importToolsUnnamed": "Một tác nhân không thể đọc hoặc lưu bộ nhớ. Hãy nhờ quản trị viên kiểm tra các công cụ của tác nhân, rồi thử lại.",
+        "importIncompleteUnnamed": "Một tác nhân không thể hoàn tất việc sao chép bộ nhớ. Kiểm tra mô hình và ghi chú của các tác nhân, rồi thử lại."
       },
       "scribeDialog": {
         "plugin": {
@@ -19431,7 +19482,10 @@
         "stopFailed": "Kon de import niet stoppen. Probeer het opnieuw of open de sessie.",
         "importStore": "Controleer welke Knowledge-opslag {agent} gebruikt en probeer het opnieuw.",
         "importTools": "{agent} kan geen herinneringen lezen of opslaan. Vraag een beheerder om de tools van deze agent te controleren en probeer het opnieuw.",
-        "importIncomplete": "{agent} kon het kopiëren van herinneringen niet voltooien. Controleer het model en de notities van deze agent en probeer het opnieuw."
+        "importIncomplete": "{agent} kon het kopiëren van herinneringen niet voltooien. Controleer het model en de notities van deze agent en probeer het opnieuw.",
+        "importStoreUnnamed": "Controleer aan welke kennisopslaglocaties je agents zijn toegewezen en probeer het opnieuw.",
+        "importToolsUnnamed": "Een agent kan geen herinneringen lezen of opslaan. Vraag een beheerder om de tools van je agents te controleren en probeer het opnieuw.",
+        "importIncompleteUnnamed": "Een agent kon het kopiëren van herinneringen niet voltooien. Controleer de modellen en notities van je agents en probeer het opnieuw."
       },
       "scribeDialog": {
         "plugin": {
@@ -20533,7 +20587,10 @@
         "stopFailed": "توقف عملیات وارد کردن ممکن نشد. دوباره تلاش کنید یا جلسه را باز کنید.",
         "importStore": "بررسی کنید {agent} از کدام مخزن دانش استفاده می‌کند، سپس دوباره تلاش کنید.",
         "importTools": "{agent} نمی‌تواند خاطرات را بخواند یا ذخیره کند. از یک مدیر بخواهید ابزارهای این عامل را بررسی کند، سپس دوباره تلاش کنید.",
-        "importIncomplete": "{agent} نتوانست کپی کردن خاطرات را به پایان برساند. مدل و یادداشت‌های این عامل را بررسی کنید، سپس دوباره تلاش کنید."
+        "importIncomplete": "{agent} نتوانست کپی کردن خاطرات را به پایان برساند. مدل و یادداشت‌های این عامل را بررسی کنید، سپس دوباره تلاش کنید.",
+        "importStoreUnnamed": "تنظیمات تخصیص مخزن دانش به عامل‌هایتان را بررسی کنید، سپس دوباره تلاش کنید.",
+        "importToolsUnnamed": "یکی از عامل‌ها نمی‌تواند خاطرات را بخواند یا ذخیره کند. از یک مدیر بخواهید ابزارهای عامل‌هایتان را بررسی کند، سپس دوباره تلاش کنید.",
+        "importIncompleteUnnamed": "یکی از عامل‌ها نتوانست کپی کردن خاطرات را به پایان برساند. مدل‌ها و یادداشت‌های عامل‌هایتان را بررسی کنید، سپس دوباره تلاش کنید."
       },
       "scribeDialog": {
         "plugin": {
@@ -21635,7 +21692,10 @@
         "stopFailed": "Не удалось остановить импорт. Попробуйте ещё раз или откройте сеанс.",
         "importStore": "Проверьте, какое хранилище Knowledge использует {agent}, затем повторите попытку.",
         "importTools": "{agent} не может читать или сохранять воспоминания. Попросите администратора проверить инструменты этого агента, затем повторите попытку.",
-        "importIncomplete": "{agent} не удалось завершить копирование воспоминаний. Проверьте модель и заметки этого агента, затем повторите попытку."
+        "importIncomplete": "{agent} не удалось завершить копирование воспоминаний. Проверьте модель и заметки этого агента, затем повторите попытку.",
+        "importStoreUnnamed": "Проверьте, какие хранилища знаний назначены вашим агентам, затем повторите попытку.",
+        "importToolsUnnamed": "Один из агентов не может читать или сохранять воспоминания. Попросите администратора проверить инструменты ваших агентов, затем повторите попытку.",
+        "importIncompleteUnnamed": "Одному из агентов не удалось завершить копирование воспоминаний. Проверьте модели и заметки ваших агентов, затем повторите попытку."
       },
       "scribeDialog": {
         "plugin": {
@@ -22737,7 +22797,10 @@
         "stopFailed": "Det gick inte att stoppa importen. Försök igen eller öppna sessionen.",
         "importStore": "Kontrollera vilket Knowledge-lager {agent} använder och försök sedan igen.",
         "importTools": "{agent} kan inte läsa eller spara minnen. Be en administratör att kontrollera agentens verktyg och försök sedan igen.",
-        "importIncomplete": "{agent} kunde inte slutföra kopieringen av minnen. Kontrollera agentens modell och anteckningar och försök sedan igen."
+        "importIncomplete": "{agent} kunde inte slutföra kopieringen av minnen. Kontrollera agentens modell och anteckningar och försök sedan igen.",
+        "importStoreUnnamed": "Kontrollera vilka kunskapslager dina agenter har tilldelats och försök sedan igen.",
+        "importToolsUnnamed": "En agent kan inte läsa eller spara minnen. Be en administratör kontrollera dina agenters verktyg och försök sedan igen.",
+        "importIncompleteUnnamed": "En agent kunde inte slutföra kopieringen av minnen. Kontrollera dina agenters modeller och anteckningar och försök sedan igen."
       },
       "scribeDialog": {
         "plugin": {
@@ -23839,7 +23902,10 @@
         "stopFailed": "No s'ha pogut aturar la importació. Torneu-ho a provar o obriu la sessió.",
         "importStore": "Comprova quin magatzem de Knowledge utilitza {agent} i torna-ho a provar.",
         "importTools": "{agent} no pot llegir ni desar records. Demana a un administrador que comprovi les eines d’aquest agent i torna-ho a provar.",
-        "importIncomplete": "{agent} no ha pogut acabar de copiar els records. Comprova el model i les notes d’aquest agent i torna-ho a provar."
+        "importIncomplete": "{agent} no ha pogut acabar de copiar els records. Comprova el model i les notes d’aquest agent i torna-ho a provar.",
+        "importStoreUnnamed": "Comprova les assignacions dels magatzems de coneixement dels teus agents i torna-ho a provar.",
+        "importToolsUnnamed": "Un agent no pot llegir ni desar records. Demana a un administrador que comprovi les eines dels teus agents i torna-ho a provar.",
+        "importIncompleteUnnamed": "Un agent no ha pogut acabar de copiar els records. Comprova els models i les notes dels teus agents i torna-ho a provar."
       },
       "scribeDialog": {
         "plugin": {

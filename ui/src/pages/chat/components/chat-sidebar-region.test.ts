@@ -67,9 +67,7 @@ async function createRegion(
     definitions ??
     sidebarPanelDefinitions().map((definition) =>
       Object.assign(definition, {
-        available: ["detail", "terminal", "workspace", "companion", "dashboard"].includes(
-          definition.slot,
-        ),
+        available: ["detail", "terminal", "workspace", "dashboard"].includes(definition.slot),
         content: content[definition.slot] ?? null,
       }),
     );
@@ -292,12 +290,8 @@ describe("chat sidebar region", () => {
   it.each([false, true])(
     "claims native Close for the focused side tab and preserves its neighbor (mobile=%s)",
     async (mobile) => {
-      const region = await createRegion(slots("workspace", "companion"));
-      await mountPanel(
-        region,
-        "companion",
-        element('<textarea aria-label="Side chat"></textarea>'),
-      );
+      const region = await createRegion(slots("workspace", "terminal"));
+      await mountPanel(region, "terminal", element('<textarea aria-label="Terminal"></textarea>'));
       const mobileHost = mobile ? mobilePanelHost(region) : undefined;
       region.callbacks!.closeSlot = (slot) => {
         region.layout = closeSlot(region.layout, slot);
@@ -471,7 +465,6 @@ describe("chat sidebar region", () => {
     const params = sidebarPanelFixtureParams(state, {
       paneId: "fixture",
       panePresentationId: "fixture-main",
-      connected: false,
       workspace: undefined,
       isPluginPanelPresented: () => true,
     });
