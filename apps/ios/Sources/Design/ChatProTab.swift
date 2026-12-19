@@ -6,6 +6,8 @@ import SwiftUI
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
+    @Environment(AppAppearanceModel.self) private var appearanceModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -114,6 +116,7 @@ struct ChatProTab: View {
             branch: checkout.branch)
     }
 
+    @State private var showsChatTextSize = false
     @State private var speech: OpenClawChatSpeechController?
     var childKey: String?
     var childName: String?
@@ -264,6 +267,11 @@ struct ChatProTab: View {
                 return .handled
             })
             .task(id: self.linkedSession) { await self.openLinkedSession() }
+            .sheet(isPresented: self.$showsChatTextSize) {
+                ChatTextSizeSettingsView()
+                    .presentationDetents(self.dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
+                    .presentationDragIndicator(.visible)
+            }
             .sheet(item: self.$linkedAutomation) { link in
                 NavigationStack {
                     AutomationsScreen(gatewayID: link.gatewayID, initialJobID: link.id)
@@ -539,6 +547,9 @@ struct ChatProTab: View {
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
                 }
+                .environment(
+                    \.dynamicTypeSize,
+                    self.appearanceModel.chatTextSize.dynamicTypeSize(relativeTo: self.dynamicTypeSize))
                 .environment(
                     \.openClawEmbeddedBrowserUnavailableReason,
                     self.appModel.activeGatewayConnectConfig?.ingressAuthorization == nil ? nil :
@@ -911,6 +922,7 @@ struct ChatProTab: View {
             isMainChat: self.isMainChat,
             hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
             isDisabled: self.areSessionActionsDisabled,
+            showTextSize: { self.showsChatTextSize = true },
             newChat: {
                 guard !self.areSessionActionsDisabled else { return }
                 self.appModel.requestNewChat()
