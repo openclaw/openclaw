@@ -61,6 +61,60 @@ const env = {
   OPENCLAW_SKIP_CRON: "1",
   OPENCLAW_SKIP_CANVAS_HOST: "1",
 };
+const diagnosticSecrets = new Set([
+  token,
+  root,
+  nativeHome,
+  workspace,
+  state,
+  acpxState,
+  ...Object.entries(env)
+    .filter(
+      ([key, value]) =>
+        /TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL|AUTH/.test(key) &&
+        typeof value === "string" &&
+        value.length > 6,
+    )
+    .map(([, value]) => value),
+]);
+function diagnosticMessage(value) {
+  const messages = [];
+  const appendError = (entry) => {
+    const error = entry?.error ?? entry?.result?.error;
+    if (typeof error === "string") messages.push(error);
+    else if (typeof error?.message === "string") messages.push(error.message);
+  };
+  if (value && typeof value === "object") appendError(value);
+  for (const raw of [value?.stderr, value?.stdout]) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const text = raw.replace(/\u001b\[[0-9;]*m/g, "").trim();
+    try {
+      appendError(JSON.parse(text));
+    } catch {
+      if (raw === value?.stderr) {
+        const lines = text
+          .split("\n")
+          .filter(
+            (line) =>
+              /error|failed|cannot|not found|denied|unknown|timeout/i.test(line) &&
+              !/[\[{]/.test(line) &&
+              !/payloads|messages|tool_calls|content\s*:/i.test(line),
+          );
+        messages.push(...lines.slice(-3));
+      }
+    }
+  }
+  let result = messages.join(" | ");
+  for (const secret of diagnosticSecrets)
+    if (secret) result = result.split(secret).join("[redacted]");
+  return (
+    result
+      .replace(/(?:sk-|Bearer\s+)[A-Za-z0-9_.-]{12,}/g, "[redacted]")
+      .replace(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/gi, "[session-id]")
+      .slice(0, 900) || null
+  );
+}
+
 const expectedSignature = "Unknown command: get_available_thinking_levels";
 function signals(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
@@ -99,7 +153,12 @@ function signals(value) {
 }
 function failure(operation, details, metadata = {}) {
   const error = new Error("Proof operation failed");
-  error.proofSummary = { operation, ...metadata, ...signals(details) };
+  error.proofSummary = {
+    operation,
+    ...metadata,
+    ...signals(details),
+    diagnostic: diagnosticMessage(details),
+  };
   return error;
 }
 function errorSummary(error) {
@@ -626,6 +685,7 @@ try {
   await start("release");
   const sessionId = randomUUID();
   const marker = `cedar canoe ${["amber", "violet", "silver", "quiet"][randomBytes(1)[0] % 4]} ${randomBytes(3).toString("hex")}`;
+  diagnosticSecrets.add(marker);
   const first = agent(
     sessionId,
     `Remember this harmless phrase for our later conversation: ${marker}. Reply with only that phrase. Do not use tools.`,
