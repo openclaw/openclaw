@@ -649,6 +649,7 @@ export async function runMountedCOnly() {
     };
     type Fact = Parameters<Parameters<typeof watchChatSocket>[5]>[2];
     const wire: Array<{ epoch: number; fact: Fact }> = [];
+    const one = (kind: Fact["kind"]) => wire.filter((r) => r.fact.kind === kind);
     // Independent unfiltered framesent census on every WebSocket of this page.
     // Count the method BEFORE testing origin, RPC, destination, deliver, intent, content or session.
     let total = 0,
@@ -1012,7 +1013,6 @@ export async function runMountedCOnly() {
       },
       terminal: async () => {
         await work(final.promise);
-        const one = (kind: Fact["kind"]) => wire.filter((r) => r.fact.kind === kind);
         const sends = one("send"),
           replies = one("reply");
         const terminal = wire.filter(
