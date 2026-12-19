@@ -231,6 +231,7 @@ export function bindSessionPendingInputSources(
 type PendingInputStageOptions = PendingInputRequest & {
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
+  onCommitPending?: () => void;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
   authority?: SessionPendingInputAuthority;
   recoverySource?: origin.QueuedOperatorRecoverySource;
@@ -719,7 +720,7 @@ async function stagePreparedPendingInput(
                 ? JSON.stringify(origin.decodeQueuedOperatorRecoverySource(options.recoverySource))
                 : undefined),
           },
-          (_stage, facts) => {
+          (stage, facts) => {
             assertPrepared(facts, () => {
               options.assertCurrent();
               if (!existing) {
@@ -728,6 +729,9 @@ async function stagePreparedPendingInput(
               assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
               assertUnowned(facts?.candidate);
             });
+            if (stage === "commit") {
+              options.onCommitPending?.();
+            }
           },
           (facts, assertSourceCurrent) => {
             using _ = observeDiagnosticsTimelinePhases("persist.stage.publication");

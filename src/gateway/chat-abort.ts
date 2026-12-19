@@ -70,6 +70,7 @@ import {
 } from "./chat-abort-lifecycle-internal.js";
 import { chatAbortMessageKey } from "./chat-abort-message.js";
 import { resolveChatRunOwnerAgentId } from "./chat-run-owner.js";
+import { readQueuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { projectChatTerminalMessage } from "./server-chat-live-text.js";
 import { createChatAbortMarker, type ChatRunState } from "./server-chat-state.js";
@@ -192,6 +193,10 @@ export function registerChatAbortController(params: {
     return createUnregisteredChatAbortController(ownEntry ? existingEntry : undefined);
   }
   const adapter: RpcSourceAdapter = {
+    cancelQueuedInput:
+      params.kind === "chat-send"
+        ? readQueuedChatInputAdmission(params.runId)?.cancelBeforeReattach
+        : undefined,
     authority: params.authority,
     requester: { connectionId: params.ownerConnId, deviceId: params.ownerDeviceId },
     lifecycleGeneration: params.lifecycleGeneration ?? getAgentEventLifecycleGeneration(),
@@ -237,6 +242,20 @@ export function registerChatAbortController(params: {
   adapter.cancel = () => {
     adapter.abortStopReason ??= resolveChatAbortStopReason(input.abortSignal);
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
+    if (
+      adapter.cancelQueuedInput &&
+      !input.claim &&
+      !input.injection &&
+      !input.withdrawalHolds &&
+      (input.phase === "preparing" || input.phase === "waiting") &&
+      (adapter.abortDiagnosticReason === "user-stop" ||
+        adapter.abortDiagnosticReason === "rpc" ||
+        adapter.abortDiagnosticReason === "stop")
+    ) {
+      const cancellation = adapter.cancelQueuedInput(input.abortSignal);
+      adapter.queuedInputCancellation = cancellation;
+      trackSessionControllerSourceWork(input, cancellation);
+    }
     if (
       !isIncognitoDiagnosticSession({
         sessionId: params.sessionId,

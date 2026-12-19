@@ -575,6 +575,7 @@ export function createUserTurnTranscriptRecorder(
           const stagedOrigin = requesterOrigin;
           const runId = acceptedPendingInputRunId ?? options.runId;
           const adopt = (receipt: NonNullable<typeof pendingInput>) => {
+            delete admissionOwner.pendingInputPublication;
             acceptedPendingInputRunId ??= runId;
             acceptedPendingInputId ??= receipt.inputId;
             adoptPendingInput(receipt);
@@ -589,6 +590,9 @@ export function createUserTurnTranscriptRecorder(
             retryCancelled: options.retryCancelled,
             replaySourceSessionKeys: params.pendingInputReplaySourceSessionKeys,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
+            onCommitPending: () => {
+              admissionOwner.pendingInputPublication = staging;
+            },
             onCommitted: adopt,
             inputAlreadyAccepted,
             prepareMessageAfterIdempotencyCheck: (next) =>

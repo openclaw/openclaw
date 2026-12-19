@@ -42,6 +42,7 @@ type AdmissionOwner = {
   requesterOrigin: () => RequesterOrigin | undefined;
   promptReactionSource?: UserTurnPromptReactionSource;
   pendingInput: () => SessionPendingInputReceipt | undefined;
+  pendingInputPublication?: Promise<boolean>;
   withdrawnInputId: () => string | undefined;
   receipt: () => UserTurnTranscriptAdmissionReceipt | undefined;
   message: () => PersistedUserTurnMessage | undefined;

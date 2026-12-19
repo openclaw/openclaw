@@ -99,6 +99,9 @@ export async function continueSessionQueuedInputs(
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
+    let cancellation: Promise<void> | undefined;
+    const cancel = (cause: SessionPendingInputEndCause) =>
+      (cancellation ??= failQueuedInput(target, row, assertCurrent, cause));
     try {
       if (owedKind && typeof owedText === "string") {
         const source = owedSource;
@@ -174,6 +177,8 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
+            cancelBeforeReattach: (signal) =>
+              cancel(resolvePendingInputEndCause(signal) ?? "failed"),
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
               : row.request_hash,
@@ -244,7 +249,7 @@ export async function continueSessionQueuedInputs(
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
       );
-      await failQueuedInput(target, row, assertCurrent, endCause);
+      await cancel(endCause);
     } finally {
       admitted?.release();
     }

@@ -119,6 +119,9 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
   if (persistence) {
     await persistence;
   }
+  if (entry.adapter.queuedInputCancellation) {
+    await entry.adapter.queuedInputCancellation;
+  }
   if (!persistence && terminalPersistenceErrorByEntry.has(entry)) {
     throw terminalPersistenceErrorByEntry.get(entry);
   }

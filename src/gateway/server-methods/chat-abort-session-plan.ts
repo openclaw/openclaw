@@ -368,7 +368,11 @@ export function prepareChatSessionAbort(
         ) {
           return false;
         }
-        return cancel();
+        const cancelled = cancel();
+        if (cancelled && source?.adapter.queuedInputCancellation) {
+          terminalWrites.push(source.adapter.queuedInputCancellation);
+        }
+        return cancelled;
       }
       const { runId, entry } = target;
       if (!isRpcSourceRegistered(entry)) {
