@@ -324,10 +324,14 @@ export async function appendTrajectoryLog(
     }
   }
   const active = new Set(input.events.map((event) => event.runId ?? null));
-  let prefix: TrajectoryLogPrefix | undefined;
+  let boundary: TrajectoryLogRange | undefined;
+  let firstActive: number | undefined;
   const existing = await readTrajectoryLog(file, (row, range, index) => {
-    if (guard && process.platform !== "win32" && !prefix && active.has(row.runId)) {
-      prefix = { records: index, bytes: range.start, revision: range.revision };
+    if (guard && process.platform !== "win32" && firstActive === undefined) {
+      boundary = range;
+      if (active.has(row.runId)) {
+        firstActive = index;
+      }
     }
   });
   let log = existing;
@@ -338,6 +342,9 @@ export async function appendTrajectoryLog(
     }
     log = source.log;
   }
+  // A new run has no active row yet. Rewrite the last complete record to join
+  // the batch at its delimiter and discard any unfinished bytes after it.
+  const prefixRecords = firstActive ?? log.records.length - 1;
   const seq = (log.records.at(-1)?.seq ?? -1) + 1;
   const additions = prepared && known?.nextSeq === seq ? prepared : await encode(seq);
   if (input.discardPrevious && !guard) {
@@ -364,13 +371,12 @@ export async function appendTrajectoryLog(
     // last row before this turn kept its position. The active run can change in place.
     const retain =
       archive &&
-      trimmed &&
-      prefix &&
-      prefix.bytes >= limit &&
-      prefix.records > 0 &&
-      prefix.records < log.records.length &&
-      log.records[prefix.records - 1] === original[prefix.records - 1]
-        ? prefix
+      boundary &&
+      boundary.start >= limit &&
+      prefixRecords > 0 &&
+      prefixRecords < log.records.length &&
+      log.records[prefixRecords - 1] === original[prefixRecords - 1]
+        ? { records: prefixRecords, bytes: boundary.start, revision: boundary.revision }
         : undefined;
     await publish(log, retainedBytes, trimmed, retain);
   }
