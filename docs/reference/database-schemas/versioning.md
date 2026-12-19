@@ -95,8 +95,10 @@ floor, without scratch DDL or resealing; an unsealed newer store is refused.
 OpenClaw applies forward-only migrations to older supported stores. Gateway
 startup checks registered stores before serving. Explicit
 [`openclaw update`](/cli/update) target checks still compare writer versions;
-launcher rollback uses admission instead. Known releases without schema metadata
-retain their shipped schema-1 contract. The 2026.9.2 updater can defer publication;
+launcher rollback uses admission instead. Doctor maintenance still refuses a newer
+schema. When the database's reader floor is one this build can read, as after a
+launcher rollback, Doctor's refusal says so and does not advise restoring a backup. Known
+releases without schema metadata retain their shipped schema-1 contract. The 2026.9.2 updater can defer publication;
 see [Schema bumps and older updaters](#schema-bumps-and-older-updaters).
 
 ### Local client credentials

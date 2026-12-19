@@ -5645,9 +5645,13 @@ jobs:
             swift_test_args+=(--experimental-maximum-parallelization-width "$swift_test_width")
             # Isolate app activation and menu focus from parallel suites.
             if [[ "$HISTORICAL_TARGET" != "true" || -f apps/macos/Tests/OpenClawIPCTests/QuickChatCatalogPresentationTests.swift ]]; then
-              run_check "macOS default profile" run_apple_command_logged "$native_test_log_dir/default-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --skip "AppStateIsolationTests|ProfileChatPreferencesTests|QuickChatCatalogPresentationTests|DashboardExperienceTests"
+              run_check "macOS default profile" run_apple_command_logged "$native_test_log_dir/default-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --skip "AppStateIsolationTests|ProfileChatPreferencesTests|QuickChatCatalogPresentationTests|DashboardExperienceTests|DashboardOpenClawIDSignInTests"
               if [[ "$HISTORICAL_TARGET" != "true" || -f apps/macos/Tests/OpenClawIPCTests/DashboardExperienceTests.swift ]]; then
                 run_check "macOS default profile Dashboard experience" run_apple_command_logged "$native_test_log_dir/default-dashboard-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --filter "DashboardExperienceTests"
+              fi
+              # Keep the real WebKit sign-in document load off the shared AppKit main actor.
+              if [[ "$HISTORICAL_TARGET" != "true" || -f apps/macos/Tests/OpenClawIPCTests/DashboardOpenClawIDSignInTests.swift ]]; then
+                run_check "macOS default profile Dashboard sign-in" run_apple_command_logged "$native_test_log_dir/default-signin-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --filter "DashboardOpenClawIDSignInTests"
               fi
               run_check "macOS default profile rendered chat" run_apple_command_logged "$native_test_log_dir/default-rendered-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --filter "QuickChatCatalogPresentationTests"
             else

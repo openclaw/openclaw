@@ -4868,6 +4868,7 @@
     "native.apple.d3e1d54154887d17": "Poproś właściciela o prywatne zaproszenie do węzła.",
     "native.apple.d4015177cb634fc6": "Odczytano i zmodyfikowano pliki",
     "native.apple.d40597f2d391f8cf": "Wybrane wejście audio nie ma użytecznego formatu Float32",
+    "native.apple.d40aee7f93a6d731": "Nie udało się wczytać załącznika. Sprawdź wiadomość i ponownie dołącz plik przed wysłaniem.",
     "native.apple.d41a945dcaad4944": "Zapisany pin certyfikatu TLS dla %@ nie jest już zgodny z certyfikatem Gateway. Nowy certyfikat jest zaufany przez to urządzenie; zwykle jest to spowodowane rotacją certyfikatów.",
     "native.apple.d45ae0bafb4079af": "Nie udało się odczytać odpowiedzi na głos. Przeczytaj ją na czacie.",
     "native.apple.d4693fe5e971933d": "Nie udało się zaktualizować umiejętności.",

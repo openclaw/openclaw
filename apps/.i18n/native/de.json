@@ -4859,6 +4859,7 @@
     "native.apple.d3e1d54154887d17": "Bitten Sie den Eigentümer um eine private Einladung für einen Knoten.",
     "native.apple.d4015177cb634fc6": "Dateien gelesen und geändert",
     "native.apple.d40597f2d391f8cf": "Der ausgewählte Audioeingang hat kein nutzbares Float32-Format",
+    "native.apple.d40aee7f93a6d731": "Ein Anhang konnte nicht geladen werden. Überprüfen Sie die Nachricht und hängen Sie die Datei vor dem Senden erneut an.",
     "native.apple.d41a945dcaad4944": "Der gespeicherte TLS-Zertifikat-Pin für %@ stimmt nicht mehr mit dem Gateway-Zertifikat überein. Dieses Gerät vertraut dem neuen Zertifikat; dies wird häufig durch einen Zertifikatswechsel verursacht.",
     "native.apple.d45ae0bafb4079af": "Die Antwort konnte nicht vorgelesen werden. Lesen Sie sie im Chat.",
     "native.apple.d4693fe5e971933d": "Skills konnten nicht aktualisiert werden.",
