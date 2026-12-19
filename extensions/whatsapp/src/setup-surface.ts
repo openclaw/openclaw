@@ -1,5 +1,4 @@
 import {
-  DEFAULT_ACCOUNT_ID,
   setSetupChannelEnabled,
   createSetupTranslator,
   type ChannelSetupWizard,
@@ -34,24 +33,19 @@ export const whatsappSetupWizard: ChannelSetupWizard = {
       }
       return false;
     },
-    resolveStatusLines: async ({ cfg, accountId, configured }) => {
-      const linkedAccountId = (
-        await Promise.all(
-          (accountId ? [accountId] : listWhatsAppAccountIds(cfg)).map(
-            async (resolvedAccountId) => ({
-              accountId: resolvedAccountId,
-              state: await readWhatsAppSetupLinkState(cfg, resolvedAccountId),
-            }),
-          ),
-        )
-      ).find((entry) => entry.state === "linked" || entry.state === "unstable");
-      const labelAccountId = accountId ?? linkedAccountId?.accountId;
-      const label = labelAccountId
-        ? `WhatsApp (${labelAccountId === DEFAULT_ACCOUNT_ID ? "default" : labelAccountId})`
-        : "WhatsApp";
-      const stateLabel = configured
-        ? formatWhatsAppWebAuthStatusState("linked")
-        : formatWhatsAppWebAuthStatusState(linkedAccountId?.state ?? "not-linked");
+    resolveStatusLines: async ({ cfg, accountId }) => {
+      const accounts = await Promise.all(
+        (accountId ? [accountId] : listWhatsAppAccountIds(cfg)).map(async (id) => ({
+          accountId: id,
+          state: await readWhatsAppSetupLinkState(cfg, id),
+        })),
+      );
+      const selected =
+        accounts.find((account) => account.state === "linked") ??
+        accounts.find((account) => account.state === "unstable");
+      const labelAccountId = selected?.accountId ?? accountId;
+      const label = labelAccountId ? `WhatsApp (${labelAccountId})` : "WhatsApp";
+      const stateLabel = formatWhatsAppWebAuthStatusState(selected?.state ?? "not-linked");
       return [`${label}: ${stateLabel}`];
     },
   },
