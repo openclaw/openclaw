@@ -377,6 +377,7 @@ function createArtifactListCollector(
     artifacts,
     attachments,
     visit,
+    isDone: () => !attachments && downloadArtifactIds?.size === 0,
     getState: () => ({ artifactCount: collection.count, metadataBytes }),
   };
 }
@@ -556,8 +557,8 @@ async function readArtifactList(
   query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
   readers: ArtifactReaders,
 ): Promise<ArtifactRecord[]> {
-  const { artifacts, visit } = createArtifactListCollector(query);
-  await readers.visitSessionMessagesAsync(scope, visit);
+  const { artifacts, visit, isDone } = createArtifactListCollector(query);
+  await readers.visitSessionMessagesAsync(scope, visit, isDone);
   return artifacts;
 }
 
@@ -615,12 +616,12 @@ export async function selectSessionArtifacts(
     const projectAttachment = query.includeAttachments
       ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
       : undefined;
-    const { artifacts, attachments, visit } = createArtifactListCollector(
+    const { artifacts, attachments, visit, isDone } = createArtifactListCollector(
       query,
       scope.sessionId,
       projectAttachment,
     );
-    await readers.visitSessionMessagesAsync(scope, visit);
+    await readers.visitSessionMessagesAsync(scope, visit, isDone);
     return { kind: "list", artifacts, ...(attachments ? { attachments } : {}) };
   }
   if (query.kind === "image-page") {
