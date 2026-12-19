@@ -378,7 +378,7 @@ export function normalizeCronJobInput(
   }
 
   if (isRecord(base.payload)) {
-    next.payload = normalizeCronPayload(base.payload);
+    next.payload = normalizeCronPayload(base.payload, options.authored);
   }
 
   if ("trigger" in base && base.trigger !== null) {
