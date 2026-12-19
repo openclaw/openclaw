@@ -129,7 +129,7 @@ describe.each(["none", "analyzed", "team"] as const)("%s statistics", (state) =>
       );
       expect(result).toMatchObject({ boundaryCount: 3, totalEvents: 20000 });
       const dependencies = queries.filter(
-        ({ columns }) => columns.includes("navigation_json") && columns.includes("serialized_bytes"),
+        ({ columns }) => columns.includes("event_seq") && columns.includes("navigation_json"),
       );
       expect(dependencies).toHaveLength(1);
       const sql = dependencies[0]!.sql;
