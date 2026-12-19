@@ -379,7 +379,7 @@ describe("update command admission with fresh state", () => {
 
   const unsafeDefinition =
     'SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service file "/u/50-x.conf" is group/world-writable.';
-  it.each([
+  it.skipIf(process.platform === "win32").each([
     [undefined, "package", unsafeDefinition, true],
     [undefined, "package", undefined, false],
     ["dev", "package", unsafeDefinition, true],
