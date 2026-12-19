@@ -1,6 +1,6 @@
 import type { ApiClientOptions } from "grammy";
 import { captureEffectAuthority, responseWithRelease } from "openclaw/plugin-sdk/fetch-runtime";
-import { extractTelegramApiMethod } from "./api-root.js";
+import { extractTelegramApiMethod, isSelfHostedTelegramApiRequest } from "./api-root.js";
 import type { TelegramTransport } from "./fetch.js";
 import {
   isTelegramMisdirectedRequestError,
@@ -59,11 +59,14 @@ export function createTelegramClientFetch(params: {
   timeoutSeconds?: unknown;
   shutdownSignal?: unknown;
   transport?: Partial<Pick<TelegramTransport, "forceFallback" | "sourceFetch">>;
+  trustedLocalFileRoots?: readonly string[];
 }): TelegramCompatFetch {
   const callFetch = params.fetchImpl as unknown as TelegramCompatFetch;
   const isRawSourceFetch =
     params.transport?.sourceFetch !== undefined &&
     params.fetchImpl === asTelegramClientFetch(params.transport.sourceFetch);
+  const localFileMode =
+    params.trustedLocalFileRoots?.some((root) => root.trim().length > 0) ?? false;
   return async (input: TelegramFetchInput, init?: TelegramFetchInit) => {
     const effect = captureEffectAuthority();
     const assertCurrent = getTelegramRequestAuthority(init);
@@ -72,6 +75,7 @@ export function createTelegramClientFetch(params: {
       method,
       params.timeoutSeconds,
       getTelegramUploadBytes(),
+      { selfHostedBotApi: localFileMode && isSelfHostedTelegramApiRequest(input) },
     );
     const shutdownSignal = isTelegramAbortSignalLike(params.shutdownSignal)
       ? params.shutdownSignal

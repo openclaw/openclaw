@@ -6,6 +6,8 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 
 export const TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS = 45_000;
+export const TELEGRAM_SELF_HOSTED_GET_FILE_TIMEOUT_MS = 120_000;
+
 const TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const TELEGRAM_DEFAULT_LONG_POLL_TIMEOUT_SECONDS = 30;
 const TELEGRAM_LONG_POLL_ABORT_MARGIN_SECONDS = 5;
@@ -63,6 +65,7 @@ export function resolveTelegramRequestTimeoutMs(
   method: string | null,
   timeoutSeconds?: unknown,
   uploadBytes?: number,
+  options?: { selfHostedBotApi?: boolean },
 ): number | undefined {
   if (!method) {
     return undefined;
@@ -70,9 +73,13 @@ export function resolveTelegramRequestTimeoutMs(
   if (method === "getupdates") {
     return TELEGRAM_REQUEST_TIMEOUTS_MS.getupdates;
   }
-  const baseTimeoutMs =
+  const tableTimeoutMs =
     TELEGRAM_REQUEST_TIMEOUTS_MS[method as keyof typeof TELEGRAM_REQUEST_TIMEOUTS_MS] ??
     TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS;
+  const baseTimeoutMs =
+    method === "getfile" && options?.selfHostedBotApi
+      ? Math.max(tableTimeoutMs, TELEGRAM_SELF_HOSTED_GET_FILE_TIMEOUT_MS)
+      : tableTimeoutMs;
   return resolveConfiguredTimeoutMs(
     timeoutSeconds,
     Math.max(baseTimeoutMs, resolveTelegramUploadTimeoutMs(uploadBytes)),

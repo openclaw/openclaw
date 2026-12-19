@@ -233,14 +233,18 @@ it.each(["shutdown", "request"] as const)(
 );
 
 it.each([
-  ["getUpdates", 45000],
-  ["deleteWebhook", 15000],
-] as const)("settles held %s at its own deadline", async (method, deadline) => {
+  ["getUpdates", 45000, false],
+  ["deleteWebhook", 15000, false],
+  ["getFile", 120000, true],
+] as const)("settles held %s at its own deadline", async (method, deadline, localFileMode) => {
   hold = "headers";
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const forceFallback = vi.fn(() => true);
   const fallback = method === "deleteWebhook";
-  const client = clientFor(fallback ? { transport: { forceFallback } } : {});
+  const client = clientFor({
+    ...(localFileMode ? { trustedLocalFileRoots: ["/srv/telegram-bot-api-data"] } : {}),
+    ...(fallback ? { transport: { forceFallback } } : {}),
+  });
   let settled = false;
   const sending = client(`${apiRoot}/${method}`).finally(() => {
     settled = true;

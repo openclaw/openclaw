@@ -1,4 +1,5 @@
 const DEFAULT_TELEGRAM_API_ROOT = "https://api.telegram.org";
+const DEFAULT_TELEGRAM_API_HOST = "api.telegram.org";
 
 const TELEGRAM_BOT_ENDPOINT_SEGMENT_RE = /^bot\d+:[^/]+$/u;
 
@@ -37,17 +38,24 @@ export function hasTelegramBotEndpointApiRoot(apiRoot: unknown): boolean {
   return Boolean(last && isTelegramBotEndpointSegment(last));
 }
 
+function telegramRequestUrl(input: unknown): string | null {
+  return typeof input === "string"
+    ? input
+    : input instanceof URL
+      ? input.toString()
+      : input instanceof Request
+        ? input.url
+        : null;
+}
+
 export function extractTelegramApiMethod(input: unknown): string | null {
-  const url =
-    typeof input === "string"
-      ? input
-      : input instanceof URL
-        ? input.toString()
-        : input instanceof Request
-          ? input.url
-          : null;
-  const segments = URL.parse(url ?? "")
+  const segments = URL.parse(telegramRequestUrl(input) ?? "")
     ?.pathname.split("/")
     .filter(Boolean);
   return segments?.at(-1)?.toLowerCase() ?? null;
+}
+
+export function isSelfHostedTelegramApiRequest(input: unknown): boolean {
+  const hostname = URL.parse(telegramRequestUrl(input) ?? "")?.hostname;
+  return Boolean(hostname) && hostname !== DEFAULT_TELEGRAM_API_HOST;
 }

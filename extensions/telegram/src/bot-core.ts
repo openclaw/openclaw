@@ -105,6 +105,7 @@ export async function createTelegramBotCore(
     fetchImpl: asTelegramClientFetch(telegramTransport.fetch),
     shutdownSignal: opts.fetchAbortSignal,
     transport: telegramTransport,
+    trustedLocalFileRoots: telegramCfg.trustedLocalFileRoots,
   });
 
   const client: ApiClientOptions = {
