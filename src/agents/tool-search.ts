@@ -12,6 +12,7 @@ import { bindGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
+import { captureToolReadReceipt } from "./tool-effect-receipt.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
 import {
@@ -39,6 +40,7 @@ import {
   type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
+import { completedDispatchReads, isDispatchRead } from "./tool-search-read-receipts.js";
 import {
   readToolSearchCallArgs,
   readToolSearchId,
@@ -406,6 +408,20 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
         const call = readToolSearchCallArgs(args, catalog);
         try {
           assertCatalogTargetNotDirectOnly(ctx, catalog, call.id);
+          const issueRead =
+            ctx.runId &&
+            catalog.entries.some(
+              (entry) =>
+                (entry.id === call.id || entry.name === call.id) &&
+                isDispatchRead(entry.name, call.input),
+            )
+              ? captureToolReadReceipt({
+                  runId: ctx.runId,
+                  toolCallId,
+                  toolName: TOOL_CALL_RAW_TOOL_NAME,
+                  arguments: args,
+                })
+              : undefined;
           const callResult = await runtime.call(call.id, call.input, {
             parentToolCallId: toolCallId,
             signal,
@@ -418,6 +434,15 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
             { parentToolCallId: toolCallId, modelContent: callResult.result.content },
           );
           const failureKind = resolveToolResultFailureKind(callResult.result);
+          if (
+            !failureKind &&
+            issueRead &&
+            completedDispatchReads.delete(callResult) &&
+            !signal?.aborted &&
+            !ctx.abortSignal?.aborted
+          ) {
+            return issueRead(controlResult);
+          }
           return failureKind
             ? copyInternalToolResultState(controlResult, {
                 ...controlResult,

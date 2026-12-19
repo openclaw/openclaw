@@ -425,6 +425,10 @@ Overloaded and rate-limit errors allow one same-provider profile rotation by def
 
 Fallback is blocked when an action that is not safe to repeat started or may have started. A tool call rejected before it ran does not block fallback.
 
+When `dispatch_action` calls the built-in `read` tool or the `list` action of
+`automations`, a verified completed read allows model fallback to continue.
+Dispatched writes still block fallback.
+
 ## Model fallback
 
 If all profiles for a provider fail, OpenClaw moves to the next model in `agents.defaults.model.fallbacks` when the failure matches a failover reason below. This includes `model_not_found` for HTTP 404, but not a 404 whose body names a more specific cause such as context overflow, session expiry, billing, authentication, or request format. In fallback state, `empty_response` means the provider returned no usable message, `no_error_details` means it returned `Unknown error (no error details in response)`, and `unclassified` means no classifier matched.
