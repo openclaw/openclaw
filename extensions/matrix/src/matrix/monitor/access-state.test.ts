@@ -113,7 +113,6 @@ describe("resolveMatrixMonitorAccessState", () => {
   });
 
   it("fails closed when group policy is allowlist with an empty sender allowlist", async () => {
-    // The advisory configuration: operator lists rooms, sets allowlist, names no senders.
     const state = await resolveAccess({ groupPolicy: "allowlist", groupAllowFrom: [] });
 
     expect(state.messageIngress.ingress).toMatchObject({

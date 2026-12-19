@@ -158,7 +158,6 @@ it.each([
   vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
   if (phase === "observation") {
     const originalIdentity = await identity(packageRoot);
-    // Allocate while the original exists: deletion may immediately recycle its inode.
     const replacementRoot = tempDirs.make("openclaw-lifecycle-replacement-");
     const replacementIdentity = await identity(replacementRoot);
     expect(replacementIdentity).not.toEqual(originalIdentity);
@@ -179,7 +178,6 @@ it.each([
       await expect(dispose(cooperativeDiscard)).rejects.toBeInstanceOf(OwnershipError);
       expect(cooperativeDiscard).not.toHaveBeenCalled();
       originalLock = await fs.readFile(lock);
-      // This mutation deliberately bypasses the cooperative disposal lock.
       await fs.rename(packageRoot, displaced);
       if (state !== "absent") {
         await fs.mkdir(packageRoot);
@@ -200,7 +198,6 @@ it.each([
   if (state === "absent") {
     await missing(packageRoot);
   } else if (state === "replacement-pending") {
-    // The failed generation does not authorize recovery of its replacement.
     expect(await read(pending)).toBe("replacement pending\n");
   }
 });
@@ -250,7 +247,6 @@ it.each([
   }
   vi.restoreAllMocks();
   if (phase === "release-before-retirement") {
-    // Sidecar removal cannot settle the SDK's retained generation.
     const held = createFileLockManager("openclaw.package-lifecycle")
       .heldEntries()
       .find((entry) => entry.lockPath === lock);
@@ -393,7 +389,6 @@ it.each(["pending", "completed", "replacement"])("reads %s after release", async
       (flags & (fsSync.constants.O_WRONLY | fsSync.constants.O_RDWR)) === 0
     ) {
       released = true;
-      // Root.create may reject before open; release only on the contended read.
       await fs.rm(lock);
       if (state === "completed") {
         await fs.rm(pending);
@@ -424,7 +419,6 @@ it("bounds admission with monotonic time", async () => {
   const refused = expect(waiting).rejects.toThrow("admission wait expired");
   try {
     await vi.waitFor(() => expect(clock.mock.calls.length).toBeGreaterThanOrEqual(3));
-    // Neither a backward wall-clock jump nor refreshed metadata extends admission.
     vi.spyOn(Date, "now").mockReturnValue(0);
     await writeOwner({ updatedAt: 9e15 });
     monotonicNow = 20 * 60_000 + 3;
@@ -462,7 +456,6 @@ it.each(["ownership", "release"])("keeps work retired after %s failure", async (
   let retainedLock = "";
   onPendingAccess(
     async () => {
-      // Dispose after observation, before the admitted generation's pending check.
       await rm(pending);
       if (failure === "ownership") {
         await fs.rename(lock, path.join(packageRoot, "original-generation"));
@@ -558,12 +551,10 @@ it.each(["pending", "legacy"])("retires %s before disposal waiters enter", async
   try {
     await dispose(async () => {
       await missing(pending, legacy);
-      // A recursive remover may unlink the in-tree lock before other files.
       await rm(lock, { force: true });
       expect(runScript).not.toHaveBeenCalled();
       await rm(packageRoot, { recursive: true, force: true });
     });
-    // Release must not depend on this same-process waiter's settlement.
     const result = await contender;
     expect(result).toBeDefined();
     if (result && "error" in result) {
@@ -595,7 +586,6 @@ it.each(["removed", "replacement"])("refuses %s roots after disposal", async (st
           throw new Error("expected lifecycle admission to wait for the disposal owner");
         }),
       ]);
-      // Control only retry time, not provider/filesystem operations.
       if (state === "removed") {
         await fs.rm(packageRoot, { recursive: true, force: true });
       } else {

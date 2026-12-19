@@ -49,7 +49,6 @@ export function registerVoiceCall(
     logger?: OpenClawPluginApi["logger"];
     registrationMode?: OpenClawPluginApi["registrationMode"];
     startOnRegistration?: OpenClawPluginServiceContextV2;
-    /** Session rows the plugin reads through api.runtime.agent.session. */
     sessionStore?: Record<string, unknown>;
   } = {},
 ) {

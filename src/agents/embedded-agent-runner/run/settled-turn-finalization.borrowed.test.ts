@@ -25,9 +25,6 @@ import { createQueuedAssistantStream } from "../../test-helpers/assistant-event-
 import { runEmbeddedAgent } from "../run.js";
 import { clearEmbeddedSessionPromptStates } from "../session-prompt-state.js";
 
-// Known gap surfaced by the suite-wide prefix assertion: after custody revocation the settled
-// finalization request is observed against the conversation baseline. This suite asserts
-// custody and revocation, so it keeps the production warning path.
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
 });
@@ -38,7 +35,6 @@ afterEach(() => {
 it.each([false, true])(
   "keeps borrowed finalization custody after private replacement (revoked=%s)",
   async (revoked) => {
-    // A session lists its whole tool set, so the run starts the session MCP runtime.
     const scheduler = createTestGatewayScheduler();
     onTestFinished(() => scheduler.stop());
     await setSessionMcpRuntimeScheduler(scheduler);

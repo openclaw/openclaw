@@ -24,7 +24,6 @@ import {
   withIsolatedSignals,
 } from "./run-loop.test-support.js";
 
-// Exercise real lock files, lease publication, workers and release inside Vitest.
 vi.mock("../../infra/gateway-lock.js", async (original) => {
   const actual = await original<typeof import("../../infra/gateway-lock.js")>();
   return {
@@ -85,7 +84,6 @@ it.each(["none", "automatic", "manual"] as const)(
     await withIsolatedSignals(async ({ captureSignal }) => {
       const loop = context.run("gateway-loop", () =>
         runGatewayLoop({
-          // This port is lease metadata only; the fixture opens no listener.
           lockPort: 43821,
           resolveRestartPort,
           onRestartStartupFailure,
@@ -118,7 +116,6 @@ it.each(["none", "automatic", "manual"] as const)(
           aborted: true,
           starts: 1,
         });
-        // Delayed close retains real custody; another startup cannot enter it.
         await expect(acquireGatewayLock({ timeoutMs: 0 })).rejects.toThrow(
           "OpenClaw state database is busy",
         );

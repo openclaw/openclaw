@@ -115,7 +115,6 @@ describe("Matrix read policy", () => {
         setAccountData,
       },
     );
-    // The production client refreshes its DM cache after an account-data write.
     vi.mocked(client.dms.isDm).mockImplementation((candidate) =>
       Object.values(directMapping).some(
         (rooms) => Array.isArray(rooms) && rooms.includes(candidate),

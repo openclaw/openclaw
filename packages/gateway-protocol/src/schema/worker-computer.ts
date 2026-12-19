@@ -16,8 +16,6 @@ export const WorkerComputerParamsSchema = closedObject({
   idempotencyKey: Type.Optional(WorkerIdentifierSchema),
 });
 
-// Desktop snapshots use the already bounded image transport budget; ordinary
-// worker command requests retain the smaller control-frame ceiling.
 export const WorkerComputerResultSchema = closedObject({
   resultJson: Type.String({ minLength: 2, maxLength: WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES }),
 });

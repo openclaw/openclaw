@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { resolveDebugProxySettings } from "./env.js";
 import { captureHttpExchangeAsync, finalizeDebugProxyCaptureAsync } from "./runtime.js";
 import { createDebugProxyCaptureStoreForContext } from "./store.async.js";
@@ -21,10 +22,7 @@ const fixture = vi.hoisted(() => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 // mock-isolation: Drive retirement and lost terminal writes without opening a capture database.
 vi.mock("./store.async.js", () => ({

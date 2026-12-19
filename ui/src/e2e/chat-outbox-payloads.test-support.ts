@@ -15,7 +15,6 @@ function pngChunk(type: string, data: Buffer): Buffer {
 
 export function sizedOutboxPng(size: number, color = 255): Buffer {
   const png = encodePngRgba(Buffer.from([color, 100, 180, 255]), 1, 1);
-  // A CRC-covered tEXt ancillary chunk pads a decodable PNG, not trailing junk.
   const padding = Buffer.alloc(size - png.length - 12, 120);
   padding.write("Padding\0", 0, "ascii");
   return Buffer.concat([png.subarray(0, -12), pngChunk("tEXt", padding), png.subarray(-12)]);
@@ -119,7 +118,6 @@ export async function outboxChatUrl(
   return url.href;
 }
 
-/** Pause native Blob decoding in the next document until reconnect has parked the source. */
 export async function holdOutboxPreviewReads(page: Page): Promise<() => Promise<number>> {
   await page.addInitScript(() => {
     const NativeFileReader = FileReader;

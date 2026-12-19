@@ -1,4 +1,3 @@
-// Shared Matrix sync-cache persistence; no live SDK runtime is needed to migrate state.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -18,10 +17,8 @@ const SYNC_CACHE_MAX_ENTRIES = 20_000;
 const SYNC_CACHE_MAX_CHUNKS = Math.floor((SYNC_CACHE_MAX_ENTRIES - 1) / 2);
 const SYNC_CACHE_META_KEY = "current:meta";
 const SYNC_CACHE_CHUNK_PREFIX = "current:sync:";
-// PluginState serializes this string inside a row object; 24KB leaves room for JSON escaping.
 const SYNC_CACHE_CHUNK_BYTES = 24_000;
 
-// A reader must finish its generation before another local writer retires its chunks.
 const syncCacheOperations = new KeyedAsyncQueue();
 
 export type PersistedMatrixSyncStore = {
@@ -58,8 +55,6 @@ function normalizeRoomsData(value: unknown): IRooms | null {
   if (!isRecord(value)) {
     return null;
   }
-  // These are the Matrix /sync room categories, shared by persisted SDK snapshots.
-  // Keep protocol keys here without loading the live SDK for Doctor migrations.
   return {
     // SAFETY: Joined-room fields remain opaque SDK snapshot data after the record check.
     join: isRecord(value.join) ? (value.join as IRooms["join"]) : {},
@@ -223,7 +218,6 @@ export async function writeMatrixSyncCacheStateToStore(params: {
     ...(clientOptions ? { clientOptions } : {}),
   };
   return syncCacheOperations.enqueue(path.resolve(storageRootDir), async () => {
-    // Compare and prune against the same committed rows under the storage-root queue.
     const entries = await store.entries();
     const current = entries.find(({ key }) => key === SYNC_CACHE_META_KEY)?.value;
     let retainedKeys: Set<string> | undefined;

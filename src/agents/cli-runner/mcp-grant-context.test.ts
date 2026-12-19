@@ -25,6 +25,7 @@ function buildGrant(
   return buildCliMcpGrantContext({
     run,
     config: {},
+    explicitToolsAllow: run.toolsAllow,
     requireExplicitMessageTarget: false,
     agentId: "main",
     modelProvider: "openai",
@@ -33,6 +34,13 @@ function buildGrant(
 }
 
 describe("buildCliMcpGrantContext", () => {
+  it("captures original tool overrides separately from the projected catalog", () => {
+    expect(buildGrant().localModelLeanPreserveToolNames).toEqual([]);
+    const allow = ["browser"];
+    const grant = buildGrant({ cliToolAvailability: undefined, toolsAllow: allow });
+    allow.push("pdf");
+    expect(grant.localModelLeanPreserveToolNames).toEqual(["browser"]);
+  });
   it("snapshots host tool bindings into the grant", () => {
     const toolBindings = { voice_call: { kind: "active-call", callId: "call-1" } };
     const grant = buildGrant({ toolBindings });
@@ -137,5 +145,10 @@ describe("buildCliMcpGrantContext", () => {
     }
     expect(buildGrant({ chatId: " D01234567 " }).nativeChannelId).toBe("D01234567");
     expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
+    expect(buildGrant()).not.toHaveProperty("progressCardVisibleInChat");
+    expect(
+      buildGrant({ messageProvider: "whatsapp", progressCardVisibleInChat: false })
+        .progressCardVisibleInChat,
+    ).toBe(false);
   });
 });

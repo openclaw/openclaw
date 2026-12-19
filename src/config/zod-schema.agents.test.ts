@@ -2,6 +2,33 @@ import { describe, expect, it } from "vitest";
 import { AgentsSchema } from "./zod-schema.agents.js";
 import { OpenClawSchema } from "./zod-schema.js";
 
+describe("model profile selection", () => {
+  it.each(["auto", "openclaw/base", "vendor.example/profile-2.0"])(
+    "preserves %s at both config scopes",
+    (modelProfile) => {
+      const agents = { defaults: { modelProfile }, entries: { main: { modelProfile } } };
+      expect(AgentsSchema.parse(agents)).toEqual(agents);
+      expect(AgentsSchema.parse({ entries: { main: {} } })?.defaults).toBeUndefined();
+    },
+  );
+
+  it.each(["", "Auto", " base ", "openclaw", "/base", "openclaw/base/extra", "../base", false])(
+    "rejects noncanonical profile selection %j at either scope",
+    (modelProfile) => {
+      for (const agents of [
+        { defaults: { modelProfile }, entries: { main: {} } },
+        { entries: { main: { modelProfile } } },
+      ]) {
+        const result = AgentsSchema.safeParse(agents);
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues.map(({ path }) => path.at(-1))).toContain("modelProfile");
+        }
+      }
+    },
+  );
+});
+
 describe("agent recommended prompts", () => {
   it("shares plugin whitespace and Unicode limits", () => {
     const recommendedPrompts = ["  Brief\n me  ", "🦞".repeat(128)];

@@ -219,11 +219,9 @@ describe("hover marquee measurement budget", () => {
     };
     host.tabIndex = 0;
     host.focus();
-    // Reused jsdom windows retain mouse modality from earlier files.
     host.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     expect(document.activeElement).toBe(host);
     expect(host.matches(":focus-visible")).toBe(true);
-    // Focusing collapses jsdom's selection and queues a separate selectionchange event.
     vi.advanceTimersByTime(0);
     reveal(clock);
     expectResting();
@@ -293,7 +291,6 @@ describe("hover marquee measurement budget", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { clock, label, host } = denseTitles();
     host.tabIndex = 0;
-    // jsdom does not model keyboard focus visibility consistently.
     const matches = host.matches.bind(host);
     vi.spyOn(host, "matches").mockImplementation((selector) =>
       selector === ":hover, :focus-visible" || selector === ":focus-visible"

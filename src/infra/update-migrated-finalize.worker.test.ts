@@ -24,48 +24,6 @@ import {
   POST_CORE_UPDATE_RESULT_PATH_ENV,
 } from "./update-post-core-context.js";
 
-it.each([false, true])(
-  "validates the internal retirement-only hint (%s)",
-  async (retirementOnly) => {
-    const doctor = vi.fn();
-    // mock-isolation: Observe the private wire contract without running host maintenance.
-    vi.doMock("../flows/doctor-health.js", () => ({ runDoctorHealthFlow: doctor }));
-    process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH = "/synthetic/doctor.json";
-    try {
-      await runWorker(
-        {
-          executor: {},
-          runId: "synthetic-run",
-          root: "/synthetic",
-          configInputHash: "hash",
-          repair: true,
-          retirementOnly,
-        },
-        "--doctor",
-      );
-    } finally {
-      delete process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH;
-      vi.doUnmock("../flows/doctor-health.js");
-    }
-
-    if (retirementOnly) {
-      expect(fixture.stopService).toHaveBeenCalledOnce();
-      expect(doctor).toHaveBeenCalledExactlyOnceWith(
-        expect.anything(),
-        expect.anything(),
-        expect.objectContaining({ retirementOnly: true }),
-      );
-      expect(process.exitCode).toBe(originalExitCode);
-    } else {
-      expect(fixture.stopService).not.toHaveBeenCalled();
-      expect(doctor).not.toHaveBeenCalled();
-      expect(fixture.activation).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-      expect(stderr.join("")).toContain("retirementOnly");
-    }
-  },
-);
-
 const fixture = vi.hoisted(() => ({
   close: vi.fn<() => Promise<void>>(),
   closeNative: vi.fn<() => Promise<void>>(),
@@ -94,7 +52,6 @@ vi.mock("../cli/update-cli/update-command-database-engine.js", () => ({
   withUpdateDatabaseEngine: async (_env: NodeJS.ProcessEnv, run: () => Promise<unknown>) => run(),
 }));
 
-// Exercise the executable's output boundary without update, service, or database effects.
 vi.mock("node:fs/promises", () => ({ default: { writeFile: fixture.writeFile } }));
 vi.mock("../cli/daemon-cli.js", () => ({ finishUpdateRun: vi.fn() }));
 vi.mock("../cli/runtime-cleanup-scope.js", () => ({
@@ -286,11 +243,10 @@ async function runDoctorWorker(
   input: object,
   beforeImport = () => {},
 ) {
-  // mock-isolation: Retain the flow's exports while keeping repairs inside this fixture.
-  vi.doMock("../flows/doctor-health.js", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("../flows/doctor-health.js")>();
+  // mock-isolation: Simulate Doctor startup without loading host maintenance.
+  vi.doMock("../flows/doctor-health.js", () => {
     beforeImport();
-    return { ...actual, runDoctorHealthFlow: doctor };
+    return { runDoctorHealthFlow: doctor };
   });
   vi.stubEnv("OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH", "/synthetic/doctor.json");
   try {
@@ -360,7 +316,6 @@ it("refuses a malformed post-core timeout before invoking the updater", async ()
       },
       "--post-core",
     );
-    await setImmediate();
   } finally {
     vi.unstubAllEnvs();
     vi.doUnmock("../cli/update-cli/update-command.js");
@@ -373,15 +328,27 @@ it("refuses a malformed post-core timeout before invoking the updater", async ()
   expect(fixture.closePostgres).toHaveBeenCalledOnce();
 });
 
+it("forwards the retirement-only hint to delegated Doctor maintenance", async () => {
+  const doctor = vi.fn();
+  await runDoctorWorker(doctor, { retirementOnly: true });
+
+  expect(fixture.stopService).toHaveBeenCalledOnce();
+  expect(doctor).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    expect.anything(),
+    expect.objectContaining({ retirementOnly: true }),
+  );
+  expect(process.exitCode).toBe(originalExitCode);
+});
+
 it.each([
+  { field: "retirementOnly", value: false },
   { field: "repair", value: "false" },
   { field: "requester", value: { senderId: 42 } },
   { field: "databaseGenerations", value: { "/synthetic/agent.sqlite": false } },
 ])("refuses malformed Doctor $field before maintenance", async ({ field, value }) => {
   const doctor = vi.fn();
   await runDoctorWorker(doctor, { [field]: value });
-  // The executable reports its terminal error after all cleanup promises settle.
-  await setImmediate();
 
   expect(doctor).not.toHaveBeenCalled();
   expect(fixture.stopService).not.toHaveBeenCalled();
@@ -486,7 +453,6 @@ it("stops an early Git release updater's schema change from --check and starts i
       stderr.length = 0;
       vi.resetModules();
       await runWorker({}, "--check");
-      // The updater parses stdout as the contract; an empty stdout and exit 1 fail its check.
       expect(stdout.join("")).toBe("");
       expect(process.exitCode).toBe(1);
       attempts.push(stderr.join(""));
@@ -745,19 +711,11 @@ it("does not stop a supervised predecessor when the delegated Doctor deadline ex
   let elapsedMs = 0;
   vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
   const deadlineAtMs = wallNow + 500;
-  const errorReported = createDeferredCore();
-  vi.spyOn(process.stderr, "write").mockImplementation((value) => {
-    stderr.push(String(value));
-    errorReported.resolve();
-    return true;
-  });
   vi.spyOn(Date, "now").mockImplementation(() => wallNow);
   await runDoctorWorker(doctor, { serviceInspectionDeadlineAtMs: deadlineAtMs }, () => {
     wallNow -= 90_000;
     elapsedMs = 501;
   });
-  // Database cleanup settles before the executable reports its terminal error.
-  await errorReported.promise;
 
   expect(fixture.stopService).not.toHaveBeenCalled();
   expect(doctor).not.toHaveBeenCalled();
@@ -824,7 +782,7 @@ it.each(["stopped", "port-bound", "uncertain", "not-stopped"] as const)(
     } else {
       expect(doctor, stderr.join("\n")).toHaveBeenCalledExactlyOnceWith(
         expect.anything(),
-        expect.objectContaining({ fullIntegrityCheck: true }),
+        expect.not.objectContaining({ integrityCheck: expect.anything() }),
         expect.objectContaining({
           databaseGenerations: { "/synthetic/agent.sqlite": null },
           databasePluginOwners,
@@ -840,8 +798,6 @@ it.each(["stopped", "port-bound", "uncertain", "not-stopped"] as const)(
       }),
     );
     if (stops) {
-      // The receipt is a retained `finalize:` step whose key carries the identity,
-      // so published parents' detail compaction cannot erase it.
       expect(fixture.recordStep).toHaveBeenCalledExactlyOnceWith(
         "synthetic-run",
         { step: "finalize:predecessor-stop:7:1000:631:f", status: "completed", endedAtMs: 7 },

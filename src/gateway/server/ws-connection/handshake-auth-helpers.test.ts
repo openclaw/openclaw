@@ -1,4 +1,3 @@
-// Handshake auth helper tests cover browser-origin security, pairing locality, and auth error details.
 import { describe, expect, it } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,
@@ -107,7 +106,7 @@ function resolveNodeLoopbackLocality(overrides: PairingLocalityOverrides = {}) {
   return resolveLoopbackLocality(NODE_HOST_CONNECT_PARAMS, overrides);
 }
 
-function resolveCliLoopbackLocality(overrides: PairingLocalityOverrides = {}) {
+function resolveCliLoopbackLocality(overrides: PairingLocalityOverrides) {
   return resolveLoopbackLocality(CLI_CONNECT_PARAMS, overrides, "172.17.0.2:18789");
 }
 
@@ -123,7 +122,7 @@ function allowSilentLocalPairing(overrides: Partial<SilentLocalPairingParams>) {
   });
 }
 
-function skipBackendSelfPairing(overrides: Partial<BackendSelfPairingParams> = {}) {
+function skipBackendSelfPairing(overrides: Partial<BackendSelfPairingParams>) {
   return shouldSkipLocalBackendSelfPairing({
     connectParams: GATEWAY_BACKEND_CONNECT_PARAMS,
     locality: "direct_local",
@@ -134,7 +133,7 @@ function skipBackendSelfPairing(overrides: Partial<BackendSelfPairingParams> = {
   });
 }
 
-function preserveLocalCliSharedAuthScopes(overrides: Partial<LocalCliSharedAuthScopeParams> = {}) {
+function preserveLocalCliSharedAuthScopes(overrides: Partial<LocalCliSharedAuthScopeParams>) {
   return shouldPreserveLocalCliSharedAuthScopes({
     connectParams: CLI_CONNECT_PARAMS,
     locality: "direct_local",
@@ -282,8 +281,6 @@ describe("handshake auth helpers", () => {
     for (const authMethod of ["none", "token", "password"] as const) {
       expect(allowSilentLocalPairing({ authMethod, reason: "scope-upgrade" })).toBe(true);
     }
-    // Identity-proxy and bearer-token connects never proved local-grade
-    // credentials, so their pairing rows stay a durable scope cap.
     for (const authMethod of [
       "tailscale",
       "trusted-proxy",
@@ -422,14 +419,10 @@ describe("handshake auth helpers", () => {
 
   it("skips backend self-pairing when auth mode is none (scoped, sharedAuthOk-independent)", () => {
     for (const [input, expected] of [
-      // auth:none on local backend skips regardless of sharedAuthOk
       [{ authMethod: "none" }, true],
       [{ locality: "shared_secret_loopback_local", authMethod: "none" }, true],
-      // sharedAuthOk=false is fine for auth:none on local backend
       [{ sharedAuthOk: false, authMethod: "none" }, true],
-      // Remote connections with auth:none should NOT skip
       [{ locality: "remote", authMethod: "none" }, false],
-      // Browser origin with auth:none should NOT skip
       [{ hasBrowserOriginHeader: true, sharedAuthOk: false, authMethod: "none" }, false],
     ] as const) {
       expect(skipBackendSelfPairing(input)).toBe(expected);
@@ -456,8 +449,6 @@ describe("handshake auth helpers", () => {
     for (const [input, expected] of [
       [{ locality: "shared_secret_loopback_local", reason: "scope-upgrade" }, true],
       [{ locality: "shared_secret_loopback_local", reason: "role-upgrade" }, true],
-      // metadata-upgrade now auto-approves for shared_secret_loopback_local
-      // (extended allowlist — see shouldAllowSilentLocalPairing).
       [{ locality: "shared_secret_loopback_local", reason: "metadata-upgrade" }, true],
     ] as const) {
       expect(allowSilentLocalPairing(input)).toBe(expected);

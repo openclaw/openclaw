@@ -333,8 +333,6 @@ export async function handleNativeGoal(
       {
         threadId: binding.threadId,
         ...(objective ? { objective } : {}),
-        // Upstream thread/goal/set creates or partially updates the native goal;
-        // omitted status and budget preserve Codex's canonical state.
         ...(requestedStatus ? { status: requestedStatus } : {}),
       },
       {
@@ -425,8 +423,6 @@ export async function setConversationModel(
         ? (currentSession.modelOverride ?? currentSession.model)
         : undefined;
     authority.assertCurrent();
-    // Direct sessions report their desired selection; bound conversations
-    // must never mistake an ambient outer-session model for native ownership.
     const activeModel =
       target.identity.kind === "conversation" ? binding?.model : (selectedModel ?? binding?.model);
     return activeModel
@@ -494,9 +490,6 @@ export async function setConversationPreference(
   if (value && !parsed && value.trim().toLowerCase() !== "status") {
     return usage;
   }
-  // Full access requires operator.admin in the turn's admitted grant. A Gateway client's grant is
-  // its scopes. A channel turn's grant reaches sessions.patch through setPermissionModeV1, and
-  // sessions.patch requires operator.admin for full access.
   const grantDecides = !ctx.gatewayClientScopes && ctx.runtimeContext?.setPermissionModeV1;
   if (parsed === "yolo" && !hasCodexAdminScope(ctx) && !grantDecides) {
     return CODEX_FULL_PERMISSIONS_AUTH_ERROR;

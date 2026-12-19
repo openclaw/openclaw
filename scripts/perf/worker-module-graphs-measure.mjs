@@ -1,13 +1,3 @@
-// Worker CPU and allocation use per-isolate counters. --sample-allocation writes a
-// separate inspector allocation pass; its timing must not be used for latency gates.
-// --discovery-skills scales each of four workspaces; --discovery-plugins adds shared contributions.
-// --worker identity-avatar-file measures a 64 KiB local avatar: startup, retained heap and warm reads.
-// --worker memory-search measures the read worker's import floor; use memory-search-status-measure.ts for actual queries.
-// --worker memory-index measures guarded stats loading with two missing-store reads, not SQL throughput.
-// --built loads dist workers; source-mode heap includes the TypeScript loader and is not packaged RSS.
-// --build-dir selects a preserved runtime build for --built comparisons.
-// --git-operation provisioning measures the common inspection with no .worktreeinclude file.
-// Run on the benchmark host: node --import ./scripts/tsx.mjs scripts/perf/worker-module-graphs-measure.mjs --state-dir <owned-dir> --output <json>
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -71,7 +61,6 @@ Object.assign(process.env, {
   OPENCLAW_BUNDLED_SKILLS_DIR: path.join(state, "absent"),
 });
 installBaselineHook(values["baseline-dir"]);
-// Unrelated workers must not inherit different host graphs from the Git comparison.
 const { runGitBytes, runGitBuffered } =
   !values.worker || values.worker === "git-operation"
     ? await import("../../src/agents/worktrees/git.ts")
@@ -179,8 +168,6 @@ const admission = {
   files: new Map(),
   namespaces: new Map(),
 };
-// Capture transfers the selected owner's receipts, but all prepared physical facts.
-// This new standalone JS fixture has no selected owner or previously published receipt.
 for (let index = 0; index < 100; index++) {
   const root = path.join(state, "foreign-synthetic", `plugin-${index}`);
   admission.managedRoots.set(root, "installed");
@@ -311,7 +298,6 @@ for (const [name, relative] of Object.entries(entries)) {
   let fatal;
   const ready = Promise.withResolvers();
   const taskReady = Promise.withResolvers();
-  // The handshake promises are awaited in order; observe early startup failures now.
   void taskReady.promise.catch(() => {});
   worker.on("error", (error) => {
     fatal = error;

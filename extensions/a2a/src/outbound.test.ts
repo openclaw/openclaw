@@ -89,7 +89,6 @@ afterEach(async () => {
     }
     expect(completedReleases).toBe(releases.length);
   } finally {
-    // Failed lifecycle assertions must still dispose the real guard timers.
     await Promise.all(releases.map(({ cleanup }) => cleanup())).finally(() => vi.restoreAllMocks());
   }
 });

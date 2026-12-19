@@ -186,7 +186,6 @@ describe("host parameter projection", () => {
           engineId,
           () => ({
             ...createPassthroughEngineMethods(),
-            // Display identity cannot exempt a plugin from its writable boundary.
             info: { id: "legacy", name: "Message owner", acceptedHostParams: [] },
             async assemble({ messages }) {
               consume(messages[0]!);
@@ -328,7 +327,6 @@ describe("host parameter projection", () => {
     } catch (error) {
       thrown = error;
     }
-    // Drain an accidental async rejection before asserting synchronous error identity.
     await returned?.catch(() => {});
     expect(thrown).toBe(syncFailure);
     expect(await listContextEngineQuarantines()).toEqual(quarantine);

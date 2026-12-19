@@ -158,7 +158,6 @@ export async function makeSigningFixture(
   const options = path.join(root, "options.json");
   const capture = path.join(app, "Contents/test-capture");
   const events = path.join(capture, "signing.jsonl");
-  // Read-only discovery must not mutate the input tree it is auditing.
   const files = path.join(root, "file.jsonl");
   const sealed = path.join(capture, "sealed");
   const swaps = path.join(capture, "swaps.jsonl");

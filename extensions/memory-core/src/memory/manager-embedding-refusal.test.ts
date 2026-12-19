@@ -9,7 +9,6 @@ const endpoint = (headers: unknown) => ({
 });
 
 describe("isSameMemoryEmbeddingEndpoint", () => {
-  // The native OpenAI adapter publishes [name, value] pairs; the generic adapter a record.
   it.each([
     ["pairs", [["x-tenant", "a"]], [["x-tenant", "b"]]],
     ["records", { "x-tenant": "a" }, { "x-tenant": "b" }],

@@ -7,6 +7,7 @@ import { prepareSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
 import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.async.js";
 import { getTextContent } from "./test-helpers/agent-tools-fs-helpers.js";
+import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
 const outsideText = "outside selected skill";
@@ -57,13 +58,7 @@ it.skipIf(process.platform === "win32")(
       workspaceDir,
       config: { plugins: { enabled: false }, tools: { fs: { workspaceOnly: true } } },
       skillsSnapshot: snapshot,
-      toolConstructionPlan: {
-        includeBaseCodingTools: true,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: false,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
     });
     const read = tools.find((tool) => tool.name === "read")!;
     const readText = async (file: string) =>
@@ -117,13 +112,7 @@ it.skipIf(process.platform === "win32")(
           }),
         ],
       },
-      toolConstructionPlan: {
-        includeBaseCodingTools: true,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: false,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
     });
     const aliasRead = aliasTools.find((tool) => tool.name === "read")!;
     const aliasPath = path.join(workspaceAlias, ".agents/skills/nested/guide.txt");

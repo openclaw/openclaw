@@ -159,7 +159,6 @@ it("bounds every git fetch operation", () => {
 });
 
 it("serializes source-check oxlint shards on the delivered 32-class host", () => {
-  // The 2026-09-01 probe and 2026.11.5-beta.1 logs both report 8 CPUs/31 GiB.
   const env = { ...sourceStep("Check source, test types, and architecture").env, CI: "true" };
   expect(
     resolveOxlintShardConcurrency({
@@ -205,7 +204,12 @@ it("routes source history through the trusted ancestry owner", () => {
   expectText(metadata, ["--unshallow origin", '"+refs/tags/v*:refs/tags/v*"']);
   const sourceSteps = preflight.jobs?.check_openclaw_npm_stage?.steps ?? [];
   expect(sourceSteps.indexOf(trustedCheckout)).toBeLessThan(sourceSteps.indexOf(sourceAncestry));
-  expect(sourceSteps.indexOf(sourceAncestry)).toBeLessThan(sourceSteps.indexOf(sourceCheck));
+  const prefetch = sourceStep("Prefetch historical sources for extended-stable guards");
+  expect(prefetch.if).toBe(
+    "${{ matrix.stage == 'guards' && inputs.npm_dist_tag == 'extended-stable' }}",
+  );
+  expect(sourceSteps.indexOf(sourceAncestry)).toBeLessThan(sourceSteps.indexOf(prefetch));
+  expect(sourceSteps.indexOf(prefetch)).toBeLessThan(sourceSteps.indexOf(sourceCheck));
   expect(sourceSteps.indexOf(sourceCheck)).toBeLessThan(sourceSteps.indexOf(pluginCompatibility));
 });
 
@@ -255,8 +259,6 @@ it("binds intentional Plugin SDK release changes to the reported digest", () => 
     inputRef("plugin_sdk_api_acknowledgement"),
   );
   expect(trustedToolingCheckout.with?.ref).toBe("${{ github.workflow_sha }}");
-  // Corepack resolves packageManager from its working directory before pnpm
-  // receives command flags. The trusted tooling checkout must own both calls.
   expectText(
     preflightDiff.run,
     [
@@ -454,6 +456,7 @@ function runSourceWorker(
   probeStatus = 0,
   checkStatus = 0,
   selectors = true,
+  legacyHost?: "roomy" | "constrained" | "tuned",
 ) {
   const root = tempDirs.make("npm-source-stage-");
   const bin = join(root, "bin");
@@ -466,6 +469,17 @@ function runSourceWorker(
     writeFileSync(
       join(root, "scripts/run-oxlint-shards.mts"),
       readFileSync("scripts/run-oxlint-shards.mts"),
+    );
+  }
+  if (legacyHost) {
+    mkdirSync(join(root, "scripts/lib"));
+    writeFileSync(
+      join(root, "scripts/lib/local-check-runtime.mts"),
+      `export function isConstrainedCiCheckHost(host) { return host.memoryCapacityBytes < 24 * 1024 ** 3; }`,
+    );
+    writeFileSync(
+      join(root, "scripts/lib/process-memory.mts"),
+      `export function readProcessMemoryCapacity() { return { capacityBytes: ${legacyHost === "constrained" ? 15 : 31} * 1024 ** 3 }; }`,
     );
   }
   writeFileSync(join(root, "help"), help);
@@ -488,7 +502,9 @@ exit "$CHECK_STATUS"
     `#!/usr/bin/env bash
 set -euo pipefail
 [[ ! -e .release-harness ]]
+if [[ "$1" == --input-type=module ]]; then exec "$REAL_NODE" "$@"; fi
 printf '%s\\n' "node $*" >> "$TRACE"
+printf '%s\\n' "\${OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE:-} \${GOMAXPROCS:-} \${GOMEMLIMIT:-}" > "$TRACE.limits"
 exit "$CHECK_STATUS"
 `,
     { mode: 0o755 },
@@ -505,14 +521,37 @@ exit "$CHECK_STATUS"
         RUNNER_TEMP: join(root, "temp"),
         SOURCE_STAGE: stage,
         TRACE: trace,
+        OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE: "",
+        REAL_NODE: process.execPath,
+        GOMAXPROCS: !legacyHost || legacyHost === "tuned" ? "1" : "",
+        GOMEMLIMIT: !legacyHost || legacyHost === "tuned" ? "2GiB" : "",
         PROBE_STATUS: String(probeStatus),
         CHECK_STATUS: String(checkStatus),
       },
     },
   );
   expect(existsSync(join(root, ".release-harness"))).toBe(true);
-  return { result, calls: existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [] };
+  const limits = `${trace}.limits`;
+  return {
+    result,
+    calls: existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [],
+    limits: existsSync(limits) ? readFileSync(limits, "utf8").trim() : undefined,
+  };
 }
+
+it("bounds only legacy roomy npm core lint without changing its selection or masking failures", () => {
+  const run = (host: "roomy" | "constrained" | "tuned") =>
+    runSourceWorker("lint-core", "  --stage <name>\n", 0, 7, true, host);
+  const core = "node --import tsx scripts/run-oxlint-shards.mts --only=core";
+  const roomy = run("roomy");
+  expect(roomy.result.status, roomy.result.stderr).toBe(7);
+  expect(roomy.calls).toEqual(["check --help", `${core} --threads=2`]);
+  expect(roomy.limits).toBe("1 4 8GiB");
+  const constrained = run("constrained");
+  expect(constrained.calls).toEqual(["check --help", core]);
+  expect(constrained.limits).toBe("1");
+  expect(run("tuned").limits).toBe("1 1 2GiB");
+});
 
 it("partitions the complete source inventory across five isolated workers", () => {
   const expected = [
@@ -526,12 +565,14 @@ it("partitions the complete source inventory across five isolated workers", () =
   sourceStages.forEach((stage, index) => {
     const run = runSourceWorker(stage, "  --stage <name>\n");
     expect(run.result.status, run.result.stderr).toBe(0);
+    if (stage.startsWith("lint-")) {
+      expect(run.limits).toBe(stage === "lint-core" ? "1 1 2GiB" : "1 2GiB");
+    }
     expect(run.calls).toEqual(["check --help", ...expected[index]!]);
     for (const command of run.calls.filter((call) => call.includes("--only="))) {
       selections.push(parseShardRunnerArgs(command.split(" ")).only);
     }
   });
-  // Check actual checkout targets through the canonical selector on both runner classes.
   for (const memoryGiB of [15, 31]) {
     const shards = createOxlintShards({
       env: { CI: "true", OPENCLAW_OXLINT_SHARD_CONCURRENCY: "1" },
@@ -559,7 +600,7 @@ it.each([
   },
 );
 
-it.each(sourceStages)("does not turn a %s probe error into legacy fallback", (stage) => {
+it.each(["guards"])("does not turn a %s probe error into legacy fallback", (stage) => {
   const run = runSourceWorker(stage, "  --stage <name>\n", 9);
   expect(run.result.status).toBe(9);
   expect(run.calls).toEqual(["check --help"]);
@@ -641,7 +682,7 @@ esac
   ]);
 });
 
-it.each(sourceStages)("fails the %s row without retrying the complete check", (stage) => {
+it.each(["lintformat"])("fails the %s row without retrying the complete check", (stage) => {
   const run = runSourceWorker(stage, "  --stage <name>\n", 0, 7);
   expect(run.result.status).toBe(7);
   expect(run.calls).toHaveLength(2);

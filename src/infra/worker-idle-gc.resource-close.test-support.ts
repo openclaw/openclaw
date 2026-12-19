@@ -8,7 +8,6 @@ const held = Buffer.alloc(64 * 1024 * 1024, 73);
 const heldRef = new WeakRef(held);
 const owner: { payload?: Buffer } = { payload: Buffer.alloc(64 * 1024 * 1024, 37) };
 const released = new WeakRef(owner.payload!);
-// Publish the live allocation in Bun's counters before exercising the real idle owner.
 await collectForRetentionCheck("queued-resource-payload", 1);
 
 let collectIdle: (() => void) | undefined;
@@ -71,7 +70,6 @@ await idle.promise;
 assert.equal(idleCount, 1);
 assert.ok(collectIdle, "Released resource payload must schedule idle collection");
 const control = new WeakRef({ unowned: true });
-// A native callback lets the completed resource-close frame release its references.
 await new Promise<void>((resolve) => {
   setImmediate(() => {
     collectIdle!();

@@ -288,7 +288,6 @@ describe("unavailable plugin migration owners", () => {
           }),
         ),
       );
-      // Startup is a reader; Doctor owns settlement of this shipped pending row.
       trackDoctorPreflightCache(await runStartupConfigPreflight({ gateway: true, observe: false }));
       expect(readDeferredPluginMigrations()).toHaveLength(3);
       for (let run = 0; run < 2; run++) {

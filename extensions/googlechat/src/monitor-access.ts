@@ -139,8 +139,6 @@ export async function applyGoogleChatInboundAccessPolicy(params: {
     });
     const entry = scope.matchKey ? entries[scope.matchKey] : undefined;
     const normalizedGroupName = normalizeLowercaseStringOrEmpty(groupName ?? "");
-    // Mutable display-name keys deliberately block wildcard selection when no stable id matches.
-    // The canonical scope owns exact/wildcard lookup; this monitor-only guard owns deprecation.
     const deprecatedNameMatch =
       !entry &&
       Boolean(

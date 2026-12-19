@@ -1,4 +1,3 @@
-// Loads plugin public runtime surfaces through documented entrypoints.
 import path from "node:path";
 import { resolveUserPath } from "../utils.js";
 import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "./bundled-dir.js";
@@ -13,7 +12,6 @@ import type { PluginOrigin } from "./plugin-origin.types.js";
 import { getPluginLoadedEntry } from "./plugin-runtime-artifact-binding.js";
 import { resolvePluginRuntimeRecord } from "./runtime-context.js";
 
-/** Normalizes a bundled public artifact subpath and rejects traversal/absolute paths. */
 function normalizeBundledPluginArtifactSubpath(artifactBasename: string): string {
   if (
     path.posix.isAbsolute(artifactBasename) ||
@@ -41,7 +39,6 @@ function normalizeBundledPluginArtifactSubpath(artifactBasename: string): string
   return normalized;
 }
 
-/** Normalizes a bundled plugin directory name and rejects path-like values. */
 function normalizeBundledPluginDirName(dirName: string): string {
   const normalized = dirName.trim();
   if (
@@ -57,8 +54,6 @@ function normalizeBundledPluginDirName(dirName: string): string {
   return normalized;
 }
 
-// Older Git updaters build the next release below lib/node_modules/openclaw.
-// Node cannot strip plugin TypeScript there, even through a release symlink.
 function resolveNodeModulesBuiltPublicSurface(pluginRoot: string, artifactBasename: string) {
   const physicalRoot = pluginCacheRealpathSync(pluginRoot);
   if (
@@ -78,7 +73,6 @@ function resolveNodeModulesBuiltPublicSurface(pluginRoot: string, artifactBasena
   return null;
 }
 
-/** Resolves a source-tree public surface artifact path for bundled plugin development. */
 export function resolveBundledPluginSourcePublicSurfacePath(params: {
   sourceRoot: string;
   dirName: string;
@@ -103,7 +97,6 @@ export function resolveBundledPluginSourcePublicSurfacePath(params: {
   return null;
 }
 
-/** Resolves a public surface artifact within one installed plugin root. */
 export function resolvePluginRootPublicSurfaceLocation(params: {
   pluginRoot: string;
   artifactBasename: string;
@@ -133,8 +126,6 @@ export function resolvePluginRootPublicSurfaceLocation(params: {
     throw new Error(`Plugin public surface entry must stay inside its plugin root: ${entrySource}`);
   }
   const sourceArtifacts = PUBLIC_SURFACE_SOURCE_EXTENSIONS.map((ext) => `${sourceBaseName}${ext}`);
-  // Sidecars share the registered entry's source/build family and captured membership;
-  // otherwise a stale build can split API state from the active source instance.
   const preferredArtifacts =
     entrySource && isTypeScriptPackageEntry(entrySource)
       ? sourceArtifacts.filter(isTypeScriptPackageEntry)
@@ -236,7 +227,6 @@ export function resolveRetainedDoctorPath(params: {
   if (!directory) {
     return null;
   }
-  // Host-retained Doctor contracts remain available after runtime externalization.
   for (const dist of ["dist", "dist-runtime"]) {
     const candidate = path.resolve(params.rootDir, dist, directory, `${dirName}.js`);
     if (pluginCacheExistsSync(candidate)) {
@@ -265,7 +255,6 @@ function resolveExplicitEnvBundledPluginsDir(env: NodeJS.ProcessEnv): string | u
     : undefined;
 }
 
-/** Resolves a bundled plugin public surface artifact across source, dist, and package layouts. */
 export function resolveBundledPluginPublicSurfacePath(params: {
   rootDir: string;
   dirName: string;

@@ -16,14 +16,16 @@ import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetim
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
 import { sessionFileWorkspaceMatches } from "./session-file-read-authority.js";
 import { prepareSessionFileReadPath } from "./session-file-read.js";
-import { resolveRepositoryWorkspaceAccess } from "./session-repository-workspace-access.js";
+import {
+  resolveSessionWorkspaceAccess,
+  type SessionWorkspaceAccess,
+} from "./session-repository-workspace-access.js";
 import { loadSessionTouchedFiles } from "./session-touched-files.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 import { resolveFileRoot, type LoadedSessionFiles } from "./workspace-files.js";
 
 async function loadSessionFileRoot(loaded: GatewaySessionEntryRead, messageEntryId?: string) {
   if (!loaded.entry?.sessionId || loaded.entry.repositoryWorkspaceId) {
-    // Repository identity comes from the session owner; its files have no Gateway root.
     const rootless = {
       source: loaded.entry?.repositoryWorkspaceId
         ? { workspaceId: loaded.entry.repositoryWorkspaceId, root: null, fileRoot: null }
@@ -60,10 +62,6 @@ async function loadSessionFileRoot(loaded: GatewaySessionEntryRead, messageEntry
   };
 }
 
-/**
- * Reuse file-route workspace precedence, excluding remote-owned roots.
- * Exec-node sessions can otherwise fall back to a local agent directory.
- */
 export async function prepareLocalSessionWorkspaceRoot(params: {
   sessionKey: string;
   agentId?: string;
@@ -82,7 +80,6 @@ export async function prepareLocalSessionWorkspaceRoot(params: {
   return workspace.root && !getAgentWorkspaceAccess(workspace.root) ? workspace : undefined;
 }
 
-/** Retain workspace authority independently of the evictable planning-row cache. */
 export async function withSessionFileRoot<T>(
   params: {
     sessionKey: string;
@@ -141,17 +138,52 @@ export async function loadSessionFiles(
   assertSourceCurrent: () => void,
   assertReaderCurrent: () => void,
   filePath?: string,
-  /** Existence checks resolve paths directly and skip folding the transcript's touched files. */
-  options: { touchedFiles?: boolean } = {},
+  options: { touchedFiles?: boolean; deviceActivity?: boolean } = {},
 ): Promise<
   LoadedSessionFiles & {
-    repository?: Awaited<ReturnType<typeof resolveRepositoryWorkspaceAccess>>;
+    repository?: SessionWorkspaceAccess;
     readPath?: Awaited<ReturnType<typeof prepareSessionFileReadPath>>;
   }
 > {
   const { storePath, entry, canonicalKey, agentId } = loaded;
   if (!entry?.sessionId || !storePath || !agentId) {
     return { files: [] };
+  }
+  const touchedFiles = async () => {
+    if (options.touchedFiles === false) {
+      return [];
+    }
+    const scope = {
+      agentId,
+      sessionEntry: entry,
+      sessionId: entry.sessionId,
+      sessionKey: canonicalKey,
+      storePath,
+    } satisfies SessionTranscriptReadScope;
+    const target = await resolveTranscriptReadTarget(scope);
+    const memory = captureSessionActorStorageOwner(scope, {
+      assertCurrent: assertSourceCurrent,
+      authorize() {},
+    });
+    const sourceIdentity = memory?.owner?.identity.incarnation;
+    const files = await loadSessionTouchedFiles(
+      toTranscriptReadScope(target),
+      `${agentId}\0${entry.sessionId}\0${target.storePath ?? ""}${sourceIdentity ? `\0${sourceIdentity}` : ""}`,
+    );
+    // oxlint-disable-next-line unicorn/no-array-sort -- The spread creates a fresh, private array.
+    return [...files.values()].sort((a, b) => {
+      if (a.kind !== b.kind) {
+        return a.kind === "modified" ? -1 : 1;
+      }
+      return a.path.localeCompare(b.path);
+    });
+  };
+  if (entry.deviceFolder) {
+    const files = options.deviceActivity ? await touchedFiles() : [];
+    return {
+      files,
+      repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),
+    };
   }
   const preparedPath = await prepareSessionFileReadPath({
     root: loaded.root,
@@ -166,50 +198,15 @@ export async function loadSessionFiles(
   if (preparedPath.path === null) {
     return { files: [], readPath: preparedPath };
   }
-  if (options.touchedFiles === false) {
-    return {
-      files: [],
-      repository: await resolveRepositoryWorkspaceAccess(loaded, context, assertSourceCurrent),
-      readPath: preparedPath,
-      readRoot: preparedPath.readRoot,
-      root: loaded.root,
-      fileRoot: loaded.fileRoot,
-      diffCwd: loaded.diffCwd,
-    };
-  }
-  const scope = {
-    agentId,
-    sessionEntry: entry,
-    sessionId: entry.sessionId,
-    sessionKey: canonicalKey,
-    storePath,
-  } satisfies SessionTranscriptReadScope;
-  const target = await resolveTranscriptReadTarget(scope);
-  // Entry-scoped reads without an explicit sessionFile always resolve to a canonical SQLite marker.
-  // Legacy transcript files are doctor-owned migration debt, not a runtime read path.
-  const memory = captureSessionActorStorageOwner(scope, {
-    assertCurrent: assertSourceCurrent,
-    authorize() {},
-  });
-  const sourceIdentity = memory?.owner?.identity.incarnation;
-  const files = await loadSessionTouchedFiles(
-    toTranscriptReadScope(target),
-    `${agentId}\0${entry.sessionId}\0${target.storePath ?? ""}${sourceIdentity ? `\0${sourceIdentity}` : ""}`,
-  );
+  const files = await touchedFiles();
   return {
-    repository: await resolveRepositoryWorkspaceAccess(loaded, context, assertSourceCurrent),
+    repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),
     readPath: preparedPath,
     readRoot: preparedPath.readRoot,
     root: loaded.root,
     fileRoot: loaded.fileRoot,
     diffCwd: loaded.diffCwd,
-    // oxlint-disable-next-line unicorn/no-array-sort -- The spread creates a fresh, private array.
-    files: [...files.values()].sort((a, b) => {
-      if (a.kind !== b.kind) {
-        return a.kind === "modified" ? -1 : 1;
-      }
-      return a.path.localeCompare(b.path);
-    }),
+    files,
   };
 }
 

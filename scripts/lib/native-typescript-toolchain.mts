@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-/** Native execution and its JavaScript API transport share one content identity. */
 export function nativeTypeScriptToolchainFiles(
   packageJson: string,
   admit: (file: string) => string,
@@ -12,7 +11,6 @@ export function nativeTypeScriptToolchainFiles(
   const require = createRequire(nativePackage);
   const nativeRoot = path.dirname(nativePackage);
   const executableResolver = admit(path.join(nativeRoot, "lib/getExePath.js"));
-  // Normalize the native launcher's Windows extended-length path spelling.
   const executable: string = require(executableResolver).default();
   const platformPackage = admit(
     require.resolve(`@typescript/typescript-${process.platform}-${process.arch}/package.json`),

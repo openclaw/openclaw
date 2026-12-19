@@ -1,4 +1,3 @@
-/** Timeout watchdogs for cron runner setup and execution phases. */
 import { raceWithTimeout } from "@openclaw/retry";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import type {
@@ -31,8 +30,6 @@ type CronAgentWatchdogState =
 
 type CronAgentPhaseWatchdogStage = "pre_execution" | "execution";
 
-// Phase ordering is not strictly monotonic during fallback attempts, so each
-// emitted phase is mapped to the watchdog bucket that should keep timing it.
 const CRON_AGENT_PHASE_WATCHDOG_STAGE = {
   runner_entered: "pre_execution",
   workspace: "pre_execution",
@@ -59,7 +56,6 @@ function readSetupCpuMs() {
   }
 }
 
-/** Tracks runner setup/execution progress and fires the owning timeout reason. */
 export function createCronAgentWatchdog(params: {
   executionKind?: "agent" | "isolated" | "command";
   deferUntilRunner: boolean;
@@ -68,8 +64,6 @@ export function createCronAgentWatchdog(params: {
 }) {
   let state: CronAgentWatchdogState = params.deferUntilRunner ? "waiting_for_runner" : "executing";
   let timeoutId: NodeJS.Timeout | undefined;
-  // The job budget is process-local, so it is measured on the monotonic clock:
-  // lane waits pause it with `remainingTimeoutMs` and `setTimeout` consumes it.
   let timeoutStartedAt = 0;
   let remainingTimeoutMs = params.jobTimeoutMs;
   let setupTimeoutId: NodeJS.Timeout | undefined;
@@ -77,12 +71,14 @@ export function createCronAgentWatchdog(params: {
   let preExecutionTimeoutId: NodeJS.Timeout | undefined;
   let activeExecution: CronAgentExecutionStarted | undefined;
   let waitingForLane = false;
+  let executionDeadlineExceeded = false;
 
-  const setTimedOut = (reason: string) => {
+  const setTimedOut = (reason: string, executionDeadline = false) => {
     if (state === "timed_out" || state === "disposed") {
       return;
     }
     state = "timed_out";
+    executionDeadlineExceeded = executionDeadline;
     params.triggerTimeout(reason);
   };
   const startTimeout = () => {
@@ -91,7 +87,14 @@ export function createCronAgentWatchdog(params: {
     }
     timeoutStartedAt = monotonicNow();
     timeoutId = setTimeout(() => {
-      setTimedOut(timeoutErrorMessage(activeExecution));
+      const phase = activeExecution?.phase;
+      setTimedOut(
+        timeoutErrorMessage(activeExecution),
+        state === "executing" &&
+          params.executionKind !== "command" &&
+          phase !== undefined &&
+          CRON_AGENT_PHASE_WATCHDOG_STAGE[phase] === "execution",
+      );
     }, remainingTimeoutMs);
   };
   const clearSetupTimeout = () => {
@@ -101,7 +104,6 @@ export function createCronAgentWatchdog(params: {
     clearTimeout(setupTimeoutId);
     setupTimeoutId = undefined;
   };
-  // Queue contention is not runner setup; admission must begin a fresh setup budget.
   const startSetupTimeout = () => {
     if (setupTimeoutId || state !== "waiting_for_runner" || waitingForLane) {
       return;
@@ -180,7 +182,6 @@ export function createCronAgentWatchdog(params: {
 
   return {
     start: () => {
-      // Bound silent setup and teardown stalls, but pause explicit capacity waits.
       startTimeout();
       if (params.deferUntilRunner) {
         startSetupTimeout();
@@ -230,8 +231,11 @@ export function createCronAgentWatchdog(params: {
       noteExecutionProgress(info);
     },
     activeExecution: () => activeExecution,
+    executionDeadlineExceeded: () => executionDeadlineExceeded,
     setupTimeoutMs: () => setupTimeoutMs,
     observedLaneWait: () => waitingForLane,
+    remainingTimeoutMs: () =>
+      Math.max(0, remainingTimeoutMs - (timeoutId ? monotonicNow() - timeoutStartedAt : 0)),
     dispose: () => {
       state = "disposed";
       if (timeoutId) {
@@ -243,7 +247,6 @@ export function createCronAgentWatchdog(params: {
   };
 }
 
-/** Joins timeout cleanup and command settlement without wedging the cron lane. */
 export async function settleTimedOutCronRun(
   state: CronServiceState,
   job: CronJob,

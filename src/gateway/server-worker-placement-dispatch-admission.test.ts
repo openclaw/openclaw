@@ -21,6 +21,7 @@ import {
   withGatewayWorkerSessionAdmission,
 } from "./server-worker-placement-dispatch-admission.js";
 import { commitPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
+import type { WorkerPlacementDispatchAdmission } from "./worker-environments/service-contract.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => setRuntimeConfigSnapshot({}));
@@ -47,7 +48,6 @@ async function makeSession(sessionId: string) {
 
 it("binds a workspace while retaining an admitted canonical session reader", async () => {
   const { identity, scope, target } = await makeSession("workspace");
-  // A warm native reader is retained by worker admission across workspace preparation.
   expect(loadSessionEntry(scope)?.sessionId).toBe(identity.sessionId);
   const sessionRoot = path.join(tempDirs.make("worker-root-"), identity.sessionId);
   await withGatewayWorkerSessionAdmission({ identity, target }, async (source) => {
@@ -63,6 +63,53 @@ it("binds a workspace while retaining an admitted canonical session reader", asy
     expect(source.assertCurrent().sessionId).toBe(identity.sessionId);
   });
   expect(loadSessionEntry(scope)).toMatchObject({ sessionRoot, spawnedCwd: sessionRoot });
+});
+
+it.each<
+  [
+    string,
+    Omit<Parameters<WorkerPlacementDispatchAdmission>[0], "sessionId" | "sessionKey" | "agentId">,
+    boolean,
+  ]
+>([
+  ["direct device", { deviceId: "node" }, false],
+  ["configured device", { profileId: "native" }, false],
+  ["configured mixed-case device", { profileId: "nativeCase" }, false],
+  [
+    "recorded device",
+    { profileId: "cloud", inheritedProfile: { providerId: "device", profileSnapshot: {} } },
+    false,
+  ],
+  ["device move", { target: { kind: "device", deviceId: "node" } }, false],
+  ["cloud worker", { profileId: "cloud" }, true],
+  ["Gateway move", { target: { kind: "gateway" } }, true],
+])("admits a required-sandbox placement on %s", async (_label, destination, allowed) => {
+  const { identity, scope, entry, target } = await makeSession("sandbox");
+  const requiredEntry = { ...entry, sandbox: "required" as const };
+  await replaceSessionEntry(scope, requiredEntry);
+  expect(loadSessionEntry(scope)?.sandbox).toBe("required");
+  setRuntimeConfigSnapshot({
+    cloudWorkers: {
+      profiles: {
+        native: { provider: "device" },
+        nativeCase: { provider: "Device" },
+        cloud: { provider: "fake" },
+      },
+    },
+  });
+  const admit = createGatewayWorkerDispatchAdmission(async () => ({
+    managedWorktrees: { findLiveByOwner: async () => undefined },
+    resolveGatewaySessionStoreTargetInWorker: async () => target,
+    resolveCanonicalSessionEntryFromStoreKeys: () => requiredEntry,
+  }));
+  const provision = vi.fn(async () => "started");
+  const operation = admit({ ...identity, ...destination }, provision);
+  if (allowed) {
+    await expect(operation).resolves.toBe("started");
+  } else {
+    await expect(operation).rejects.toThrow("This session requires a sandbox");
+  }
+  expect(provision).toHaveBeenCalledTimes(allowed ? 1 : 0);
 });
 
 it.each(["replacement", "database-close"] as const)(
@@ -106,7 +153,6 @@ it.each(["replacement", "database-close"] as const)(
         void closing.then(() => {
           closed = true;
         });
-        // Cross the close owner's scheduling boundary, not a timer or polling loop.
         await Promise.resolve();
         expect(closed).toBe(false);
       }
@@ -171,7 +217,6 @@ it.each<
         input,
         assertCurrent,
         async (result, owner) => {
-          // The UI can publish metadata while dispatch is acquiring its exact row.
           if (facts) {
             sessionChanges.emit({ ...scope, scope: "session-entry", facts });
           } else if (field === "transcript" || field === "unknown") {

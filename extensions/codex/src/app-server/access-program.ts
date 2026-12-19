@@ -4,10 +4,8 @@ import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerModel } from "./models.js";
 
-/** A local admission failure, not a failed model request or credential. */
 export class CodexAccessProgramUnavailableError extends Error {}
 
-/** Session override wins; an empty model setting leaves the native default unchanged. */
 export function resolveCodexCyberAccessProgram(
   params: CodexRunAttemptParams,
 ): "standard" | "daybreakBlue" | "daybreakRed" | undefined {

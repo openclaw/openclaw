@@ -80,17 +80,12 @@ export function resolveA2aOutboundPeer(
   const peerName = params.to.replace(/^a2a:/i, "").trim();
   const peer = account.config.peers?.[peerName];
   if (!peer?.url) {
-    // Both guards below depend only on loaded config, so no retry can succeed;
-    // the typed non-retryable rejection lets the delivery queue settle the send
-    // permanently instead of minting replay turns for a deterministic failure.
     throw new PlatformMessageNotDispatchedError(
       `peer ${peerName} has no url configured for outbound A2A`,
       { cause: undefined, retryable: false },
     );
   }
   if (account.unresolvedOutboundPeers.includes(peerName)) {
-    // Fail before any I/O: sending without the authored credential would deliver the
-    // message anonymously to a peer that was configured to require authentication.
     throw new PlatformMessageNotDispatchedError(
       `peer ${peerName} outboundToken reference did not resolve; set the variable and reload before sending`,
       { cause: undefined, retryable: false },
@@ -135,15 +130,12 @@ export async function requestA2aPeer(
   const signal = AbortSignal.timeout(A2A_OUTBOUND_TIMEOUT_MS);
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    // Peer URLs are operator config, but they still leave the Gateway: the shared
-    // guard keeps that egress on the same SSRF policy as every other plugin call.
     const { response, release } = await fetchWithSsrFGuard({
       url: peer.url,
       timeoutMs: A2A_OUTBOUND_TIMEOUT_MS,
       signal,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(peer.url),
       auditContext: params.method === "SendMessage" ? "a2a.outbound_send" : "a2a.outbound_read",
-      // A redirected A2A task could be delivered to an unintended agent.
       maxRedirects: 0,
       beforeRequest: params.assertCurrent,
       init: {
@@ -210,7 +202,6 @@ export async function requestA2aPeer(
 
       if (parsed.data.error) {
         if (attempt === 0 && [-32601, -32009].includes(parsed.data.error.code) && correlated) {
-          // A2A 0.3 peers expose slash-style compatibility methods.
           request.method = params.method === "SendMessage" ? "message/send" : "tasks/get";
           headers["A2A-Version"] = "0.3";
           request.params = params.legacyRpcParams ?? params.rpcParams;
@@ -230,7 +221,6 @@ export async function requestA2aPeer(
 
       return { result: parsed.data.result, correlated };
     } finally {
-      // Each attempt owns its guard lease, including before the compatibility retry.
       await release();
     }
   }

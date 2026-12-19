@@ -16,7 +16,7 @@ import type {
 import type { WorkspaceArtifactReadOperations } from "../gateway/worker-environments/workspace-result-inventory.js";
 import type { BufferedCommandOptions, BufferedCommandResult } from "../process/exec.js";
 import type { DiffReadTiming } from "./diff-read-timing.js";
-import type { GitCommandBytesResult, GitCommandOptions } from "./git-exec.js";
+import type { GitCommandBytesResult, GitCommandOptions, WorkspaceGitCommand } from "./git-exec.js";
 import type { GitReadOperations } from "./git-read-operations.js";
 
 export type GitWorkerOperations = Omit<
@@ -85,6 +85,7 @@ export type GitWorkerCommand = {
     type: K;
     input: GitWorkerOperations[K]["input"];
     filesystemRefs?: string;
+    workspaceGitBroker?: true;
     mutationAuthority?: SharedArrayBuffer;
     mutation?: {
       decision: SharedArrayBuffer;
@@ -99,7 +100,10 @@ export type GitWorkerResult = GitWorkerOperations[keyof GitWorkerOperations]["ou
 export type GitWorkerEffects = GitWorktreeEffects &
   WorkspaceManifestHostEffects &
   WorkspaceInventoryHostEffects & {
-    "git.temporary-directory": { input: Record<string, never>; output: string };
+    "git.temporary-directory": {
+      input: { workspace?: "patch" | "recovery" | "apply" };
+      output: string;
+    };
   };
 export type GitWorkerEffect = {
   [K in keyof GitWorkerEffects]: { type: K; input: GitWorkerEffects[K]["input"] };
@@ -107,6 +111,10 @@ export type GitWorkerEffect = {
 type GitWorkerTextOptions = Omit<GitCommandOptions, "signal" | "beforeRun">;
 type GitWorkerBufferOptions = Omit<BufferedCommandOptions, "signal">;
 export type GitWorkerGitCommands = {
+  "git.workspace": {
+    input: WorkspaceGitCommand;
+    output: { stdout: string; outputLimitExceeded?: true };
+  };
   "git.text": {
     input: { cwd: string; args: string[]; options: GitWorkerTextOptions };
     output: GitCommandBytesResult;
@@ -122,6 +130,7 @@ export type GitWorkerGitCommand = {
 export type GitWorkerHostRequest = GitWorkerGitCommand | GitWorkerEffect;
 export type GitWorkerHostBatch = { type: "git.batch"; input: { requests: GitWorkerHostRequest[] } };
 export const GIT_WORKER_HOST_BATCH_LIMIT = 16;
+export const WORKSPACE_GIT_INPUT_REFUSED = "workspace-git-input-refused";
 
 export type GitWorkerFailure = {
   name: string;

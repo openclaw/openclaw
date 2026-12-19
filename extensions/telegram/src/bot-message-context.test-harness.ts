@@ -1,4 +1,3 @@
-// Telegram plugin module implements bot message context harness behavior.
 import { createHash } from "node:crypto";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { recordInboundSession } from "openclaw/plugin-sdk/conversation-runtime";
@@ -35,7 +34,6 @@ type BuildTelegramMessageContextForTestParams = {
   options?: BuildTelegramMessageContextParams["options"];
   cfg?: Record<string, unknown>;
   accountId?: string;
-  /** Registered host builder, so ingress handoff binds the same way a live account does. */
   buildContext?: TelegramTestSessionRuntime["buildChannelInboundEventContext"];
   historyLimit?: number;
   botApi?: Record<string, unknown>;
@@ -80,7 +78,6 @@ export async function buildTelegramMessageContextForTest(
   params: BuildTelegramMessageContextForTestParams,
 ): Promise<TelegramMessageContext | null> {
   const { expect, vi } = await loadVitestModule();
-  // Standalone context tests need ingress authority; preserve a caller-owned runtime.
   if (!getOptionalTelegramRuntime()) {
     setTelegramPluginStateRuntimeForTests();
   }

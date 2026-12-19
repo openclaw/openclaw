@@ -13,7 +13,6 @@ import {
   type SessionTranscriptAccountingSnapshot,
 } from "./session-transcript-accounting.types.js";
 
-/** Complete resident context advances with the actor's committed transcript receipts. */
 export function readSessionTranscriptAccountingFromReplica(
   target: { path: string; sessionKey: string; sessionId: string },
   options: SessionTranscriptAccountingOptions,
@@ -54,6 +53,5 @@ export function readSessionTranscriptAccountingFromReplica(
     result,
     readSessionTranscriptAccountingTail(selected.toReversed(), options, tail.length),
   );
-  // The policy borrows trailing message bodies; callers own the returned snapshot.
   return structuredClone(result);
 }

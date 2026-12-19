@@ -174,8 +174,6 @@ describe("exact-state retirement admission and recovery", () => {
         },
       });
       if (kind === "file" || kind === "claim") {
-        // A newly authorized recovery may reconcile the original incarnation in
-        // place. It must retain late bytes rather than overlay the old capture.
         expect((await recovery).removedAt).toBeUndefined();
         expect(await readme(f.record.path)).toBe(
           kind === "file" ? "concurrent change\n" : "working\n",
@@ -630,7 +628,6 @@ describe("exact-state retirement admission and recovery", () => {
         .update(await fs.readFile(f.indexPath))
         .digest("hex");
       const result = await service.remove(f.request);
-      // Simulate interruption after the native move, before registry finalization.
       await git(repo, "worktree", "move", result.recoveryPath!, f.record.path);
       const bytes = await fs.readFile(shared);
       if (kind === "missing") {
@@ -733,7 +730,6 @@ describe("exact-state retirement admission and recovery", () => {
       const write = () => {
         attempted = true;
         try {
-          // The synthetic contender runs inside the synchronous expiry transaction.
           runOpenClawStateWriteTransaction(
             ({ db }) =>
               updateRegistryWorktreeInDatabase(db, {

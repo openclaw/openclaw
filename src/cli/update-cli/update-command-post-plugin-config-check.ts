@@ -46,8 +46,6 @@ export async function validatePostPluginConfigInFreshProcess(params: {
   } catch (error) {
     const result = isRecord(error) ? error : {};
     const cleanupUncertain = result.cleanup === "uncertain" || hasCommandProcessCleanupError(error);
-    // The CLI also emits valid:false for runtime exceptions. Only an ordinary
-    // completed failure with actual issues establishes invalid authored config.
     const issues =
       !cleanupUncertain &&
       isPlainCommandExitFailure({
@@ -79,8 +77,6 @@ export async function validatePostPluginConfigInFreshProcess(params: {
           if (typeof output !== "string" || !output.trim()) {
             return [];
           }
-          // Node may print a location or source frame before the actual error.
-          // Extract known public causes before single-line fact normalization loses them.
           const diagnostic = redactPublicSupportDiagnosticLine(output, {
             env: process.env,
             stateDir: resolveStateDir(),

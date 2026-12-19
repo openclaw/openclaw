@@ -188,7 +188,6 @@ describe("Solid model picker interop", () => {
     expect(trigger.disabled).toBe(true);
     expect(group()).toBeNull();
     container.append(document.createElement("span"));
-    // Deliver the registry mutation, then settle its consumers.
     await settle();
     expect(group()).toBeNull();
     setDisabled(false);

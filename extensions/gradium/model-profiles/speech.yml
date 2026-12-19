@@ -1,0 +1,23 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: gradium-speech
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/e1f89492d636fd20d8c35478dd0dde1ff07f7f51/src/tts/gradium-speech-payload.ts
+      revision: e1f89492d636fd20d8c35478dd0dde1ff07f7f51
+    - uri: https://github.com/openclaw/openclaw/blob/089f6d87ec763f6b450a23f743a031d20169165f/extensions/gradium/speech-provider.ts#L166
+      revision: 089f6d87ec763f6b450a23f743a031d20169165f
+    - uri: https://github.com/openclaw/openclaw/blob/089f6d87ec763f6b450a23f743a031d20169165f/extensions/clawrouter/speech-provider.ts#L252
+      revision: 089f6d87ec763f6b450a23f743a031d20169165f
+extends: openclaw/base
+appliesTo:
+  providers: [gradium]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: YTpq7expH9539ERJ
+        outputFormat: wav

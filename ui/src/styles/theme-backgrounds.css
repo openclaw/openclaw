@@ -1,6 +1,3 @@
-/* Each palette owns a light/dark artwork pair. Vite resolves local URLs for
-   root/subpath installs; separate assets keep inactive artwork out of startup
-   CSS. Imported palettes use quiet neutral artwork. */
 :root {
   --app-background-image: url("../assets/themes/claw-dark.webp?no-inline");
 }

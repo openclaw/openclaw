@@ -54,9 +54,7 @@ export async function observeSessionArchivePruning<T>(
             archivePruning: archivePruningLogFields(diagnostics),
           },
         );
-      } catch {
-        // Diagnostics cannot replace the pruning result or its original failure.
-      }
+      } catch {}
     }
   }
 }

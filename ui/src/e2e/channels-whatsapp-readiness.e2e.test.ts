@@ -156,8 +156,6 @@ suite.define(() => {
           },
         });
         const delayed = await gateway.deferNext("channels.status");
-        // An unconfigured channel has no detail probe: refresh the inventory, then
-        // open and dismiss its details while the original row is still available.
         await page.locator(".channels-refresh").first().click();
         await gateway.waitForRequest("channels.status", { after: delayed });
         await available.click();

@@ -1,4 +1,3 @@
-// A cold location lookup can try two monthly databases, each with a two-minute download budget.
 export const PRESENCE_QUERY_TIMEOUT_MS = 5 * 60_000;
 
 export const PRESENCE_TOOL_DESCRIPTION =
