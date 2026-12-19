@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
@@ -79,7 +78,13 @@ export async function commitConfirmedVisibleMessage(
   }
   const scope = pluginActionScope.getStore();
   const producer = scope?.producer ?? params.producer;
-  const agentId = producer?.agentId ?? resolveDefaultAgentId(params.config);
+  const agentId =
+    producer?.agentId ??
+    resolveAgentRoute({
+      cfg: params.config,
+      channel: params.channel,
+      accountId: params.accountId,
+    }).agentId;
   const storePath = resolveSessionStorePathCore(params.config.session?.store, { agentId });
   const toStoreKey = (requestKey: string) =>
     toAgentStoreSessionKey({ agentId, requestKey, mainKey: params.config.session?.mainKey });
