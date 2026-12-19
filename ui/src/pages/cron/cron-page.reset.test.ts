@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createApplicationConfigCapability } from "../../app/config.ts";
 import { createStore } from "../../components/sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "../../components/sidebar-attention-store.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
@@ -18,6 +19,11 @@ function click(selector: string) {
   button?.click();
 }
 
+const defaults = createApplicationConfigCapability({ resourceBasePath: "" }).current;
+const openclawIdEnabled = {
+  current: { ...defaults, openclawIdEnabled: true },
+  subscribe: () => () => undefined,
+};
 const restore = '[data-test-id="automation-reset-restore"]';
 const confirm = ".confirm-dialog button.primary";
 const review = '[data-test-id="automation-reset-jobs"]';
@@ -47,7 +53,7 @@ it("shares the owner review with attention, confirms the exact revisions and rep
     },
   });
   const { page, gateway } = mountCronPage(request);
-  const attention = createStore(gateway);
+  const attention = createStore(gateway, undefined, undefined, openclawIdEnabled);
   attention.activate(SidebarAttentionStoreOwner);
   try {
     await shown(review);
@@ -155,10 +161,10 @@ it("ignores a delayed list from a previous owner on the same client", async () =
   });
   const { gateway, page } = mountCronPage(request, { render: false });
   gateway.emitSnapshot({ selfUser: { id: "alice", name: "Alice" } });
-  const attention = createStore(gateway);
+  const attention = createStore(gateway, undefined, undefined, openclawIdEnabled);
   try {
     attention.activate(SidebarAttentionStoreOwner);
-    expect(list).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
     gateway.emitSnapshot({ selfUser: { id: "bob", name: "Bob" } });
     expect(list).toHaveBeenCalledTimes(2);
     stale.resolve({ jobs });
@@ -200,4 +206,27 @@ it("retries a failed read and reconciles an uncertain restore without repeating 
   });
   expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toHaveLength(1);
   expect(list).toHaveBeenCalledTimes(3);
+});
+
+it("leaves the reset review unloaded in attention while OpenClaw ID is off", async () => {
+  const list = vi.fn(() => ({ jobs }));
+  const request = cronRpc({
+    "cron.listSuspended": list,
+    "models.authStatus": () => ({ ts: 0, providers: [] }),
+  });
+  const { gateway, page } = mountCronPage(request, { render: false });
+  const attention = createStore(gateway);
+  try {
+    attention.activate(SidebarAttentionStoreOwner);
+    await page.settle();
+    expect(list).not.toHaveBeenCalled();
+    expect(
+      attention.entries.some(
+        (entry) => entry.type === "attention" && entry.kind === "automationReset",
+      ),
+    ).toBe(false);
+  } finally {
+    attention.dispose();
+    page.remove();
+  }
 });

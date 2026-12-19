@@ -17,7 +17,7 @@ import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
-import { automationRecovery } from "../lib/cron/reset-recovery.ts";
+import type { automationRecovery } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
@@ -133,6 +133,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
   #listChatOutboxAttention: typeof listChatOutboxAttention | null = null;
+  #automationRecovery: ReturnType<typeof automationRecovery> | null = null;
+  #automationRecoveryRequested = false;
   #disposed = false;
   #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
@@ -147,8 +149,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.loadedClient = null;
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
-      automationRecovery(sources.gateway).subscribe(onChange),
-      sources.config.subscribe(() => this.refreshOpenClawId()),
+      sources.config.subscribe(() => {
+        this.refreshOpenClawId();
+        this.#requestAutomationRecovery();
+      }),
       sources.gateway.subscribeEvents((event) => {
         if (event.event === "openclawId.people.changed") {
           this.refreshOpenClawId();
@@ -184,7 +188,34 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         }
       })
       .catch(() => {});
+    this.#requestAutomationRecovery();
     this.#synchronizeGateway();
+  }
+
+  #requestAutomationRecovery() {
+    if (
+      this.#automationRecoveryRequested ||
+      this.sources.config.current.openclawIdEnabled !== true
+    ) {
+      return;
+    }
+    this.#automationRecoveryRequested = true;
+    void this.#loadAutomationRecovery().catch(() => {
+      this.#automationRecoveryRequested = false;
+    });
+  }
+
+  async #loadAutomationRecovery() {
+    const { automationRecovery } = await import("../lib/cron/reset-recovery.ts");
+    if (this.#disposed) {
+      return;
+    }
+    const recovery = automationRecovery(this.sources.gateway);
+    this.#automationRecovery = recovery;
+    this.#stopSubscriptions.push(recovery.subscribe(this.onChange));
+    if (recovery.state.jobs.length) {
+      this.onChange();
+    }
   }
 
   get entries(): readonly SidebarInboxEntry[] {
@@ -354,7 +385,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         ];
       },
     );
-    const paused = automationRecovery(this.sources.gateway).state.jobs.length;
+    const paused = this.#automationRecovery?.state.jobs.length ?? 0;
     if (paused) {
       attention.push({
         type: "attention",
