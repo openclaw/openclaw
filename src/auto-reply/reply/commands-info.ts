@@ -23,12 +23,7 @@ import {
 } from "../status.js";
 import { buildThreadingToolContext } from "./agent-runner-utils.js";
 import { resolveChannelAccountId } from "./channel-context.js";
-import {
-  commandReply,
-  defineAuthorizedTextCommand,
-  matchCommandPrefix,
-  rejectUnauthorizedCommand,
-} from "./command-gates.js";
+import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import { buildExportSessionReply } from "./commands-export-session.js";
 import { buildExportTrajectoryCommandReply } from "./commands-export-trajectory.js";
 import { buildStatusPluginsReply, buildStatusReply } from "./commands-status.js";
@@ -115,117 +110,116 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
   },
 );
 
-export const handleToolsCommand: CommandHandler = async (params, allowTextCommands) => {
-  if (!allowTextCommands) {
-    return null;
-  }
-  const normalized = params.command.commandBodyNormalized;
-  let verbose;
-  if (normalized === "/tools" || normalized === "/tools compact") {
-    verbose = false;
-  } else if (normalized === "/tools verbose") {
-    verbose = true;
-  } else if (normalized.startsWith("/tools ")) {
-    return commandReply("Usage: /tools [compact|verbose]");
-  } else {
-    return null;
-  }
-  if (rejectUnauthorizedCommand(params, "/tools")) {
-    return { shouldContinue: false };
-  }
-  const model = params.model;
-  if (!model) {
-    return commandReply(NO_MODEL_CONFIGURED_MESSAGE);
-  }
+export const handleToolsCommand: CommandHandler = defineAuthorizedTextCommand(
+  {
+    label: "/tools",
+    match: (body) => matchCommandPrefix(body, "/tools"),
+  },
+  async (params, rawArgs) => {
+    let verbose: boolean;
+    if (rawArgs === "" || rawArgs === "compact") {
+      verbose = false;
+    } else if (rawArgs === "verbose") {
+      verbose = true;
+    } else {
+      return commandReply("Usage: /tools [compact|verbose]");
+    }
+    const model = params.model;
+    if (!model) {
+      return commandReply(NO_MODEL_CONFIGURED_MESSAGE);
+    }
 
-  try {
-    const effectiveAccountId = resolveChannelAccountId(params);
-    const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
-    const sessionBound = Boolean(params.sessionKey);
-    const threadingContext = buildThreadingToolContext({
-      sessionCtx: params.ctx,
-      config: params.cfg,
-      hasRepliedRef: undefined,
-    });
-    const inventoryModelContext = () => ({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      agentDir: sessionBound ? undefined : params.agentDir,
-      workspaceDir: params.workspaceDir,
-      modelProvider: params.provider,
-      modelId: model,
-    });
-    await using acquired =
-      await acquireEffectiveToolInventoryRuntimeModelContext(inventoryModelContext());
-    return await acquired.run(async (runtimeModelContext) => {
-      const gateway = getInProcessGatewayRequestContext(
-        readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx),
-      );
-      const agentRuntime = resolveEffectiveAgentRuntime({
-        cfg: params.cfg,
-        provider: params.provider,
-        modelId: model,
-        modelApi: runtimeModelContext.modelApi,
-        modelBaseUrl: runtimeModelContext.runtimeModel?.baseUrl,
-        agentScope: { kind: "prepared", agentId: params.agentId },
-        sessionKey: params.sessionKey,
-        sessionEntry: targetSessionEntry,
+    try {
+      const effectiveAccountId = resolveChannelAccountId(params);
+      const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
+      const sessionBound = Boolean(params.sessionKey);
+      const threadingContext = buildThreadingToolContext({
+        sessionCtx: params.ctx,
+        config: params.cfg,
+        hasRepliedRef: undefined,
       });
-      const githubPublicationAvailable =
-        sessionBound &&
-        gateway &&
-        !gateway.localEmbedded &&
-        agentHarnessExposesOpenClawTools(agentRuntime) &&
-        !(await readAcpSessionMetaForEntryAsync({
+      const inventoryModelContext = () => ({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        agentDir: sessionBound ? undefined : params.agentDir,
+        workspaceDir: params.workspaceDir,
+        modelProvider: params.provider,
+        modelId: model,
+      });
+      await using acquired =
+        await acquireEffectiveToolInventoryRuntimeModelContext(inventoryModelContext());
+      return await acquired.run(async (runtimeModelContext) => {
+        const gateway = getInProcessGatewayRequestContext(
+          readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx),
+        );
+        const agentRuntime = resolveEffectiveAgentRuntime({
           cfg: params.cfg,
-          sessionKey: params.sessionKey,
-          agentId: params.agentId,
-          entry: targetSessionEntry,
-        }))
-          ? true
-          : undefined;
-      const result = await resolveEffectiveToolInventory({
-        ...inventoryModelContext(),
-        sessionKey: params.sessionKey,
-        githubPublicationAvailable,
-        agentRuntime,
-        sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
-          cfg: params.cfg,
-          agentId: params.agentId,
+          provider: params.provider,
+          modelId: model,
+          modelApi: runtimeModelContext.modelApi,
+          modelBaseUrl: runtimeModelContext.runtimeModel?.baseUrl,
+          agentScope: { kind: "prepared", agentId: params.agentId },
           sessionKey: params.sessionKey,
           sessionEntry: targetSessionEntry,
-          context: gateway,
+        });
+        const githubPublicationAvailable =
+          sessionBound &&
+          gateway &&
+          !gateway.localEmbedded &&
+          agentHarnessExposesOpenClawTools(agentRuntime) &&
+          !(await readAcpSessionMetaForEntryAsync({
+            cfg: params.cfg,
+            sessionKey: params.sessionKey,
+            agentId: params.agentId,
+            entry: targetSessionEntry,
+          }))
+            ? true
+            : undefined;
+        const result = await resolveEffectiveToolInventory({
+          ...inventoryModelContext(),
+          sessionKey: params.sessionKey,
+          githubPublicationAvailable,
           agentRuntime,
-        }),
-        modelApi: runtimeModelContext.modelApi,
-        runtimeModel: runtimeModelContext.runtimeModel,
-        messageProvider: params.command.channel,
-        senderId: params.command.senderId,
-        senderName: params.ctx.SenderName,
-        senderUsername: params.ctx.SenderUsername,
-        senderE164: params.ctx.SenderE164,
-        accountId: effectiveAccountId,
-        currentChannelId: threadingContext.currentChannelId,
-        currentThreadTs:
-          params.ctx.MessageThreadId !== undefined ? String(params.ctx.MessageThreadId) : undefined,
-        currentMessageId: threadingContext.currentMessageId,
-        groupId: targetSessionEntry?.groupId ?? extractExplicitGroupId(params.ctx.From),
-        groupChannel:
-          targetSessionEntry?.groupChannel ?? params.ctx.GroupChannel ?? params.ctx.GroupSubject,
-        groupSpace: targetSessionEntry?.space ?? params.ctx.GroupSpace,
-        replyToMode: resolveReplyToMode(
-          params.cfg,
-          params.ctx.OriginatingChannel ?? params.ctx.Provider,
-          effectiveAccountId,
-          params.ctx.ChatType,
-        ),
+          sandboxToolPolicy: await resolveSessionToolPreviewSandboxPolicy({
+            cfg: params.cfg,
+            agentId: params.agentId,
+            sessionKey: params.sessionKey,
+            sessionEntry: targetSessionEntry,
+            context: gateway,
+            agentRuntime,
+          }),
+          modelApi: runtimeModelContext.modelApi,
+          runtimeModel: runtimeModelContext.runtimeModel,
+          messageProvider: params.command.channel,
+          senderId: params.command.senderId,
+          senderName: params.ctx.SenderName,
+          senderUsername: params.ctx.SenderUsername,
+          senderE164: params.ctx.SenderE164,
+          accountId: effectiveAccountId,
+          currentChannelId: threadingContext.currentChannelId,
+          currentThreadTs:
+            params.ctx.MessageThreadId !== undefined
+              ? String(params.ctx.MessageThreadId)
+              : undefined,
+          currentMessageId: threadingContext.currentMessageId,
+          groupId: targetSessionEntry?.groupId ?? extractExplicitGroupId(params.ctx.From),
+          groupChannel:
+            targetSessionEntry?.groupChannel ?? params.ctx.GroupChannel ?? params.ctx.GroupSubject,
+          groupSpace: targetSessionEntry?.space ?? params.ctx.GroupSpace,
+          replyToMode: resolveReplyToMode(
+            params.cfg,
+            params.ctx.OriginatingChannel ?? params.ctx.Provider,
+            effectiveAccountId,
+            params.ctx.ChatType,
+          ),
+        });
+        return commandReply(buildToolsMessage(result, { verbose }));
       });
-      return commandReply(buildToolsMessage(result, { verbose }));
-    });
-  } catch {
-    return commandReply("Couldn't load available tools right now. Try again in a moment.");
-  }
-};
+    } catch {
+      return commandReply("Couldn't load available tools right now. Try again in a moment.");
+    }
+  },
+);
 
 export const handleStatusCommand: CommandHandler = defineAuthorizedTextCommand(
   {
