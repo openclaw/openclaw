@@ -4,7 +4,6 @@ import type { TranscriptDisplayPosition } from "../../chat/transcript-display-po
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
@@ -19,6 +18,7 @@ import {
   readProjectionTranscriptPayload,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { findSessionTranscriptHeader } from "./session-entry-codec.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { readInheritedThrough } from "./transcript-header.js";
 import { transcriptPredicateSql } from "./transcript-payload.js";
@@ -73,15 +73,12 @@ export function positionTranscriptDisplayEvents<
       ])
       .limit(1),
   );
-  let header: unknown;
+  let header: ReturnType<typeof findSessionTranscriptHeader>;
   if (first) {
     if (first.header_type === "session" || first.header_valid === 0) {
-      const event: unknown = JSON.parse(
-        readProjectionTranscriptPayload(projection, first, first.seq),
-      );
-      if (asOptionalRecord(event)?.type === "session") {
-        header = event;
-      }
+      header = findSessionTranscriptHeader([
+        JSON.parse(readProjectionTranscriptPayload(projection, first, first.seq)),
+      ]);
     }
     // Every raw row is active only when the contiguous transcript has no header.
     // Use its actual first sequence: imported transcripts can start below zero.
@@ -89,26 +86,29 @@ export function positionTranscriptDisplayEvents<
       !projection.state.needsRebuild &&
       projection.state.activeEventCount === projection.state.indexedSeq - first.seq + 1;
     if (!header && !headerless) {
-      const candidates = transcript
-        .where("seq", ">", first.seq)
-        .where((eb) =>
-          eb.or([
-            eb(
-              transcriptPredicateSql(projection.database.db, "navigation_last_type"),
-              "=",
-              "session",
-            ),
-            eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
-          ]),
+      const candidates = transcript.where((eb) =>
+        eb.or([
+          eb(
+            transcriptPredicateSql(projection.database.db, "navigation_last_type"),
+            "=",
+            "session",
+          ),
+          eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
+        ]),
+      );
+      let after = first.seq;
+      while (!header) {
+        const row = executeSqliteQueryTakeFirstSync(
+          projection.database.db,
+          candidates.where("seq", ">", after).limit(1),
         );
-      for (const row of iterateSqliteQuerySync(projection.database.db, candidates)) {
-        const event: unknown = JSON.parse(
-          readProjectionTranscriptPayload(projection, row, row.seq),
-        );
-        if (asOptionalRecord(event)?.type === "session") {
-          header = event;
+        if (!row) {
           break;
         }
+        after = row.seq;
+        header = findSessionTranscriptHeader([
+          JSON.parse(readProjectionTranscriptPayload(projection, row, row.seq)),
+        ]);
       }
     }
   }

@@ -413,7 +413,7 @@ describe("gateway server chat", () => {
     });
   });
 
-  test.each(["NUL", "overdepth"])(
+  test.each(["NUL", "overdepth", "type-only", "type-only-after-prefix"])(
     "chat.history preserves imported inheritance after %s legacy rows",
     async (kind) => {
       await withMainSessionStore(async (dir) => {
@@ -423,55 +423,57 @@ describe("gateway server chat", () => {
           sessionKey: "agent:main:main",
           storePath: path.join(dir, "sessions.json"),
         };
+        const invalidHeader = { type: "session", inheritedThrough: ["local-answer"] };
+        const prefix =
+          kind === "type-only"
+            ? [invalidHeader]
+            : kind === "type-only-after-prefix"
+              ? [null, invalidHeader]
+              : [null];
         await seedUnindexedTranscriptForTest({
           ...scope,
           entry: { sessionId, updatedAt: Date.now() },
           events: [
-            { session_id: sessionId, seq: 0, event_json: "null", created_at: 0 },
+            ...prefix,
             {
-              session_id: sessionId,
-              seq: 1,
-              event_json: JSON.stringify({
-                type: "session",
-                version: 3,
-                id: sessionId,
-                inheritedThrough: ["legacy-answer"],
-              }),
-              created_at: 1,
+              type: "session",
+              version: 3,
+              id: sessionId,
+              inheritedThrough: ["legacy-answer"],
             },
             {
-              session_id: sessionId,
-              seq: 2,
-              event_json: JSON.stringify({
-                type: "message",
-                id: "legacy-answer",
-                parentId: null,
-                message: assistantContent("Readable imported history", 1),
-              }),
-              created_at: 2,
+              type: "message",
+              id: "legacy-answer",
+              parentId: null,
+              message: assistantContent("Readable imported history", 1),
             },
             {
-              session_id: sessionId,
-              seq: 3,
-              event_json: JSON.stringify({
-                type: "message",
-                id: "local-answer",
-                parentId: "legacy-answer",
-                message: assistantContent("Local answer", 2),
-              }),
-              created_at: 3,
+              type: "message",
+              id: "local-answer",
+              parentId: "legacy-answer",
+              message: assistantContent("Local answer", 2),
             },
-          ],
+          ].map((event, seq) => ({
+            session_id: sessionId,
+            seq,
+            event_json: JSON.stringify(event),
+            created_at: seq,
+          })),
         });
         // Preserve imported bytes that the normal transcript writer would reject.
-        runOpenClawAgentWriteTransaction(
-          ({ db }) => {
-            db.prepare(
-              "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
-            ).run(kind === "NUL" ? "null\0" : "[".repeat(1001) + "0" + "]".repeat(1001), sessionId);
-          },
-          toDatabaseOptions(resolveSqliteScope(scope)),
-        );
+        if (kind === "NUL" || kind === "overdepth") {
+          runOpenClawAgentWriteTransaction(
+            ({ db }) => {
+              db.prepare(
+                "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
+              ).run(
+                kind === "NUL" ? "null\0" : "[".repeat(1001) + "0" + "]".repeat(1001),
+                sessionId,
+              );
+            },
+            toDatabaseOptions(resolveSqliteScope(scope)),
+          );
+        }
 
         const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
           sessionKey: "main",
@@ -483,9 +485,12 @@ describe("gateway server chat", () => {
         ]);
         expect(history.payload?.messages).toMatchObject([
           {
-            __openclaw: { id: "legacy-answer", transcriptPosition: { rawSeq: 2, inherited: true } },
+            __openclaw: {
+              id: "legacy-answer",
+              transcriptPosition: { rawSeq: prefix.length + 1, inherited: true },
+            },
           },
-          { __openclaw: { id: "local-answer", transcriptPosition: { rawSeq: 3 } } },
+          { __openclaw: { id: "local-answer", transcriptPosition: { rawSeq: prefix.length + 2 } } },
         ]);
         expect(history.payload?.messages[1]).not.toHaveProperty(
           "__openclaw.transcriptPosition.inherited",
