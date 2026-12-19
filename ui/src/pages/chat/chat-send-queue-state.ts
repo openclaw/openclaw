@@ -11,6 +11,7 @@ import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts"
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
+  getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
@@ -72,7 +73,9 @@ export function resolveQueuedChatLeaf(
   if (options?.expectedLeafEntryId !== undefined) {
     return options.expectedLeafEntryId;
   }
-  return (item.routingSessionKey !== undefined || options?.routingSessionKey !== undefined) &&
+  return (item.retryLifecycleRevision !== undefined ||
+    item.routingSessionKey !== undefined ||
+    options?.routingSessionKey !== undefined) &&
     visibleDeliverySessionMatches(
       host,
       { sessionKey: item.sessionKey ?? host.sessionKey, agentId: item.agentId },
@@ -116,7 +119,7 @@ export function waitForQueuedChatHistory(
     !retryRead &&
     !host.chatLoading &&
     !isInitialChatHistoryUnavailable(host) &&
-    (item.retryLifecycleRevision === undefined || Boolean(getAcceptedChatHistorySession(host)));
+    (item.retryLifecycleRevision === undefined || Boolean(getAcceptedChatRetryTarget(host)));
   if (historyReady && !options?.queueModePendingHistory) {
     return undefined;
   }

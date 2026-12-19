@@ -4330,6 +4330,88 @@ describe("handleSendChat", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps Retry on an empty conversation through a settings wait (created: %s)",
+    async (created) => {
+      const settings = createDeferred<boolean>();
+      const host = makeChatHost({
+        chatQueue: [
+          queuedMessage("retry", "First turn", { sendRunId: "original", sendState: "failed" }),
+        ],
+        pendingSettingsPatches: { "agent:main": settings.promise },
+        requestHandlers: {
+          "chat.startup": { messages: [] },
+          "chat.history": created ? retryHistory("new", "Next turn") : { messages: [] },
+          "chat.send": (params: unknown) => sendAck(params, "first turn", "started"),
+        },
+      });
+      admitHostQueueItems(host);
+      await loadChatHistory(host, startupOptions);
+      expect(getChatHistoryLoadState(host)).toMatchObject({ phase: "committed", sessionId: null });
+      const retry = retryQueuedChatMessage(host, "retry", { source: "user" });
+      try {
+        await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+        await loadChatHistory(host, { deferBranches: true });
+      } finally {
+        settings.resolve(true);
+        await retry;
+      }
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(created ? 0 : 1);
+      if (created) {
+        expectItems(host.chatQueue, { sendState: "failed", text: "First turn" });
+        expect(host.chatError).toContain("conversation changed");
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "checks a previously empty target after reload in another chat (created: %s)",
+    async (created) => {
+      const first = makeChatHost({
+        chatQueue: [
+          queuedMessage("earlier", "Queued first", {
+            sessionKey: "agent:main",
+            sendState: "held",
+            sendRunId: "older",
+          }),
+          queuedMessage("retry", "First turn", {
+            sessionKey: "agent:main",
+            sendRunId: "original",
+            sendState: "failed",
+          }),
+        ],
+        requestHandlers: { "chat.startup": { messages: [] } },
+      });
+      admitHostQueueItems(first);
+      await loadChatHistory(first, startupOptions);
+      await retryQueuedChatMessage(first, "retry", { source: "user" });
+      const key = expectDefined(first.chatQueue.at(-1)?.sendRunId, "pending first turn");
+      removeQueuedMessage(first, "earlier", { discard: true });
+      reloadChatDocumentStorage([]);
+      const restored = makeChatHost({
+        sessionKey: "agent:main:other",
+        currentSessionId: "another-chat",
+        requestHandlers: {
+          "chat.history": created ? retryHistory("new", "Next turn") : { messages: [] },
+          "chat.send": (params: unknown) => sendAck(params, "background first turn", "started"),
+        },
+      });
+      await resumeStoredChatOutboxes(restored);
+      expect(requestCalls(first.request, "chat.send")).toHaveLength(0);
+      expect(requestCalls(restored.request, "chat.send")).toHaveLength(created ? 0 : 1);
+      if (created) {
+        expectItems(listStoredChatOutboxes(restored)[0]?.queue, {
+          sendState: "failed",
+          text: "First turn",
+        });
+      } else {
+        const sent = findRequestPayload(restored.request, "chat.send", "first turn");
+        expect(sent).toMatchObject({ sessionKey: "agent:main", idempotencyKey: key });
+        expect(sent).not.toHaveProperty("sessionId");
+      }
+    },
+  );
+
   it("keeps a rejected send bound when startup confirms the conversation is absent", async () => {
     const host = makeChatHost({
       chatMessage: "Keep the draft",
@@ -4394,12 +4476,17 @@ describe("handleSendChat", () => {
     });
     onTestFinished(chatOutboxOwner(restored).subscribe(restored));
     await resumeStoredChatOutboxes(restored);
+    expect(requestCalls(first.request, "chat.send")).toHaveLength(1);
+    expect(requestCalls(restored.request, "chat.send")).toHaveLength(reset ? 0 : 1);
     if (reset) {
       expect(send).toHaveBeenCalledOnce();
       expectItems(restored.chatQueue, { sendState: "held", sendRunId: key });
     } else {
       expect(send).toHaveBeenCalledTimes(2);
-      expect(send.mock.calls[1]?.[0]).toMatchObject({ idempotencyKey: key });
+      expect(send.mock.calls[1]?.[0]).toMatchObject({
+        idempotencyKey: key,
+        expectedLeafEntryId: "new-leaf",
+      });
     }
   });
 

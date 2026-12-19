@@ -32,7 +32,6 @@ import {
   type StoredChatOutboxReadiness,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
@@ -107,7 +106,7 @@ export async function retryChatDelivery(
   host: ChatHost,
   item: ChatQueueItem,
   review: {
-    session: ChatHistoryResult["sessionInfo"];
+    target: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision"> | undefined;
     sessionId: ChatHost["currentSessionId"];
     required: boolean;
     loading: boolean;
@@ -123,22 +122,19 @@ export async function retryChatDelivery(
     item.sendState === "held" && item.retryLifecycleRevision !== undefined;
   const manualRetry =
     userInitiated && !item.localCommandName && (isFailedChatInput(item) || confirmingHeldRetry);
-  const reviewed =
+  const needsReview =
     manualRetry &&
-    (review.session ||
+    (review.target !== undefined ||
       review.required ||
       review.loading ||
       host.chatLoading ||
-      item.retryLifecycleRevision !== undefined)
-      ? {
-          sessionId:
-            review.session?.sessionId ??
-            (!review.required && (item.offlineTarget || !item.sendRunId)
-              ? (review.sessionId ?? undefined)
-              : undefined),
-          retryLifecycleRevision: review.session?.lifecycleRevision ?? null,
-        }
-      : undefined;
+      item.retryLifecycleRevision !== undefined);
+  const reviewed = needsReview
+    ? (review.target ??
+      (!review.required && (item.offlineTarget || !item.sendRunId) && review.sessionId
+        ? { sessionId: review.sessionId, retryLifecycleRevision: null }
+        : undefined))
+    : undefined;
   if (host.chatLoading && (manualRetry || (retriesFailedDelivery && item.offlineTarget))) {
     const ready = await waitForQueuedChatHistory(host, item, host.sessionKey);
     if (!ready || ready === "storage-failed") {
@@ -160,7 +156,10 @@ export async function retryChatDelivery(
     return;
   }
   if (
-    (reviewed && !reviewedChatRetryMatches(host, reviewed)) ||
+    (needsReview &&
+      (!reviewed ||
+        (item.sessionId && !reviewed.sessionId) ||
+        !reviewedChatRetryMatches(host, reviewed))) ||
     ((confirmingHeldRetry || item.queueMode === "steer") &&
       item.sessionId &&
       item.sessionId !== review.sessionId) ||
@@ -283,9 +282,6 @@ export async function retryChatDelivery(
     return;
   }
   await drain;
-  if (!host.chatRunId) {
-    void flushChatQueueForEvent(host);
-  }
 }
 
 export async function reconcileStoredChatOutboxHead(
@@ -374,7 +370,7 @@ export async function reconcileStoredChatOutboxHead(
       typeof described.hasActiveRun === "boolean"
         ? described
         : undefined;
-    const history: Pick<ChatHistoryResult, "sessionInfo" | "sessionId"> = verified
+    const history: ChatHistoryResult = verified
       ? { sessionInfo: verified, sessionId: verified.sessionId }
       : await client.request<ChatHistoryResult>(
           "chat.history",
@@ -403,11 +399,13 @@ export async function reconcileStoredChatOutboxHead(
       row?.sessionId ??
       history.sessionId ??
       (item.offlineTarget && ownsRecovery() && keysMatch(row?.key, route) ? sessionId : undefined);
+    const emptyRetry = reviewedRetry && !item.sessionId;
     if (
-      item.sessionId &&
-      (item.sessionId !== targetSessionId ||
-        (reviewedRetry &&
-          (!row || (row.lifecycleRevision ?? null) !== item.retryLifecycleRevision)))
+      (emptyRetry && (targetSessionId || row || history.messages?.length !== 0)) ||
+      (item.sessionId &&
+        (item.sessionId !== targetSessionId ||
+          (reviewedRetry &&
+            (!row || (row.lifecycleRevision ?? null) !== item.retryLifecycleRevision))))
     ) {
       const error = "The conversation changed. Review this message before retrying.";
       const retained = updateQueuedMessage(host, item.id, (entry) => ({
@@ -427,7 +425,7 @@ export async function reconcileStoredChatOutboxHead(
       return "blocked";
     }
     const backgroundRetryLeaf = reviewedRetry ? (row?.activeLeafEntryId ?? null) : undefined;
-    if (backgroundRetryLeaf !== undefined && !chatOutboxRequiresIdle(item)) {
+    if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current, backgroundRetryLeaf };
     }
     if (!row || row.hasActiveRun === true || isSessionRunStateActive(row)) {

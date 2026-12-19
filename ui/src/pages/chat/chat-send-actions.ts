@@ -15,7 +15,7 @@ import {
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
-  getAcceptedChatHistorySession,
+  getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
@@ -278,12 +278,10 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
   const { sessions, sessionKey } = host;
   const history = getChatHistoryLoadState(host);
   const review = {
-    session: getAcceptedChatHistorySession(host),
+    target: history.phase === "failed" ? undefined : getAcceptedChatRetryTarget(host),
     sessionId: host.currentSessionId,
     required:
-      host.chatMessages.length > 0 ||
-      history.phase === "failed" ||
-      (history.phase === "committed" && Boolean(host.currentSessionId || item.sessionId)),
+      host.chatMessages.length > 0 || history.phase === "failed" || history.phase === "committed",
     loading: host.chatLoading,
   };
   const [{ retryChatDelivery }] = await retryControlUiImport(() =>

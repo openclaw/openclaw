@@ -253,11 +253,14 @@ export function normalizeStoredQueueItem(
     }
   }
   const sessionId = normalizeOptionalString(entry.sessionId);
+  if (
+    entry.retryLifecycleRevision === null ||
+    (sessionId && typeof entry.retryLifecycleRevision === "string")
+  ) {
+    item.retryLifecycleRevision = entry.retryLifecycleRevision;
+  }
   if (sessionId) {
     item.sessionId = sessionId;
-    if (entry.retryLifecycleRevision === null || typeof entry.retryLifecycleRevision === "string") {
-      item.retryLifecycleRevision = entry.retryLifecycleRevision;
-    }
     if (entry.offlineTarget === "captured" || entry.offlineTarget === "guarded") {
       item.offlineTarget = entry.offlineTarget;
     }

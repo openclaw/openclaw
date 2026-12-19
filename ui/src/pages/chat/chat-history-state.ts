@@ -312,15 +312,29 @@ export function getAcceptedChatHistorySession(state: ChatState) {
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
 }
 
+export function getAcceptedChatRetryTarget(host: ChatState) {
+  const session = getAcceptedChatHistorySession(host);
+  if (
+    !session &&
+    (host.currentSessionId || host.chatMessages.length || !isChatSessionProvenAbsent(host))
+  ) {
+    return undefined;
+  }
+  return {
+    sessionId: session?.sessionId,
+    retryLifecycleRevision: session?.lifecycleRevision ?? null,
+  };
+}
+
 export function reviewedChatRetryMatches(
   host: ChatState,
   item: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
 ): boolean {
-  const current = getAcceptedChatHistorySession(host);
+  const current = getAcceptedChatRetryTarget(host);
   return (
     current !== undefined &&
     current.sessionId === item.sessionId &&
-    (current.lifecycleRevision ?? null) === item.retryLifecycleRevision &&
+    current.retryLifecycleRevision === item.retryLifecycleRevision &&
     getChatHistoryLoadState(host).phase !== "failed"
   );
 }
