@@ -366,6 +366,59 @@ it("includes older tool work only while the entire 1M handoff fits in 64 KB", ()
   expect(toolIds(3, 18_000)).toEqual(["call-1", "call-2"]);
 });
 
+it("restores a long result only when it fits without displacing another tool pair", () => {
+  const history = [
+    userTurn("Prepare a release."),
+    reply(A, "plan ".repeat(5_000)),
+    userTurn("Correction: publish to staging only."),
+    reply(A, "Checking", "check"),
+    toolResult("check", "ok ".repeat(1_000)),
+    reply(A, "Publishing", "deploy"),
+    toolResult("deploy", "log ".repeat(1_250) + "Published to staging: build 42"),
+    reply(A, "Done."),
+  ];
+  const handoff = (maxBytes: number) =>
+    selectNativeSwitchHistory({
+      messages: history,
+      route: B,
+      sessionKey: "agent:main:test",
+      historyTool: false,
+      maxBytes,
+    })!.messages.slice(1);
+  const tight = handoff(8_000);
+  expect(tight.slice(0, 5)).toEqual([history[0], ...history.slice(2, 6)]);
+  expect(tight[5]).toMatchObject({
+    role: "toolResult",
+    toolCallId: "deploy",
+    content: [{ text: expect.stringContaining("tool result elided") }],
+  });
+  expect(handoff(12_000)).toEqual([history[0], ...history.slice(2)]);
+});
+
+it("restores the newest result first without expanding older work past 64 KB", () => {
+  const history = [
+    userTurn("Check both builds."),
+    reply(A, "First", "first"),
+    toolResult("first", "a".repeat(34_000)),
+    reply(A, "Second", "second"),
+    toolResult("second", "b".repeat(34_000)),
+    reply(A, "Checked."),
+  ];
+  const view = selectNativeSwitchHistory({
+    messages: history,
+    route: "anthropic/other",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+  })!;
+  expect(view.record?.omitted).toBe(0);
+  expect(view.messages[3]).toMatchObject({
+    toolCallId: "first",
+    content: [{ text: expect.stringContaining("sessions_history") }],
+  });
+  expect(view.messages[5]).toEqual(history[4]);
+});
+
 it("never splits a tool call from its result", () => {
   const history = Array.from({ length: 12 }, (_, index) => [
     userTurn(`run ${index}`),

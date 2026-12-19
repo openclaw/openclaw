@@ -22,7 +22,7 @@ import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
 const HANDOFF_WINDOW_SHARE = 0.08;
 const OLDER_TOOL_WORK_VIEW_BYTES = 64_000;
-/** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
+/** Longer tool-result bodies start as stubs; sessions_history returns the same prefix. */
 const TOOL_RESULT_STUB_CHARS = 4_000;
 const MAX_POINTER_IDS = 8;
 
@@ -161,14 +161,12 @@ export function resolveHandoffMaxBytes(params: {
 
 const SCHEDULER_NOTICE_ITEM_ROLE = "schedulerNotice";
 
-type HandoffItem<T> = {
-  value: T;
+type HandoffItem = {
+  messages: AgentMessage[];
   role: string;
   bytes: number;
-  /** Messages in this unit, for the pointer's counts; 1 when omitted. */
-  count?: number;
   /** Lookup ids of its messages, oldest first. */
-  ids?: readonly string[];
+  ids?: string[];
   /** Holds a tool result: packed after the conversation, so it cannot crowd it out. */
   toolWork?: true;
 };
@@ -422,7 +420,7 @@ function handoffMessageBytes(message: AgentMessage): number {
 }
 
 /**
- * A tool-result body over 4,000 chars becomes a stub; the turn stays. The recovery hint names
+ * A tool-result body over 4,000 chars starts as a stub; the turn stays. The recovery hint names
  * sessions_history only when this run has it.
  */
 function stubHandoffToolResult<M extends { role: string; content?: unknown }>(
@@ -481,18 +479,16 @@ function renderPointer(
 
 /**
  * Deterministic intact-item packing; never slices a message and never calls a model.
- * Pins, in order, the summary (a compaction summary within the transcript limit always, any
- * other summary only when it fits, else omitted whole), the
- * first user turn (the original goal), the latest user and assistant turns and the latest tool
- * work, then adds the conversation newest to oldest and only then older tool work, skipping
- * items that do not fit. Tool output is the bulk of a long agentic history; packing it last keeps
- * what the user and the model said. The pointer is reserved outside the
- * history: an allowance too small for any history still delivers it.
+ * Pins the summary, first user turn, latest user and assistant turns and latest tool work.
+ * User messages, replies and older tool work follow, newest first in each group. Full tool
+ * results use only the space left after packing the groups.
  */
-function selectHandoff<T>(input: {
+function selectHandoff(input: {
   /** Oldest first; each item a whole unit that never splits a tool call from its results. */
-  items: readonly HandoffItem<T>[];
-  summary?: HandoffItem<T>;
+  items: readonly HandoffItem[];
+  summary?: HandoffItem;
+  fullResults: ReadonlyMap<AgentMessage, AgentMessage>;
+  measure: (message: AgentMessage) => number;
   /**
    * The compaction's own rewrite of the history is kept even over the cap while it and the
    * pointer fit this transcript limit; undefined packs it like any other item.
@@ -501,10 +497,10 @@ function selectHandoff<T>(input: {
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
-}): { values: T[]; pointer?: string; omitted: number } {
-  const { items, summary, pointer } = input;
-  const countOf = (item: HandoffItem<T>) => item.count ?? 1;
-  const total = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
+}): { messages: AgentMessage[]; pointer?: string; omitted: number } {
+  const { items, summary, fullResults, measure } = input;
+  const pointer = { ...input.pointer, elided: fullResults.size > 0 };
+  const total = items.reduce((sum, item) => sum + item.messages.length, summary ? 1 : 0);
   const pointerBytes = (text: string) => Buffer.byteLength(text) + 1;
   // The widest pointer: nothing included (the count widened to any included number), newest
   // ids listed. An allowance it does not fit gets the pointer without ids, and an allowance
@@ -520,11 +516,11 @@ function selectHandoff<T>(input: {
   const idLimit = fitsPointer && fits(allIds.slice(-MAX_POINTER_IDS)) ? MAX_POINTER_IDS : 0;
   const pointerIds = idLimit ? allIds.slice(-idLimit) : [];
   let bytes = fitsPointer ? input.maxBytes - widest(pointerIds) : -1;
-  const take = (item: HandoffItem<T>) => {
-    if (item.bytes > bytes) {
+  const take = (size: number) => {
+    if (size > bytes) {
       return false;
     }
-    bytes -= item.bytes;
+    bytes -= size;
     return true;
   };
   const keepSummary =
@@ -533,10 +529,10 @@ function selectHandoff<T>(input: {
     (input.pinSummaryWithin !== undefined &&
     summary.bytes + input.maxBytes - bytes <= input.pinSummaryWithin
       ? ((bytes -= summary.bytes), true)
-      : take(summary));
+      : take(summary.bytes));
   const selected = new Set<number>();
   const add = (index: number) => {
-    if (index >= 0 && !selected.has(index) && take(items[index]!)) {
+    if (index >= 0 && !selected.has(index) && take(items[index]!.bytes)) {
       selected.add(index);
     }
   };
@@ -544,36 +540,52 @@ function selectHandoff<T>(input: {
   add(items.findLastIndex((item) => item.role === "user"));
   add(items.findLastIndex((item) => item.role === "assistant"));
   add(items.findLastIndex((item) => item.toolWork));
-  for (const toolWork of [false, true]) {
-    if (toolWork) {
-      bytes -= Math.max(0, input.maxBytes - OLDER_TOOL_WORK_VIEW_BYTES);
-    }
-    if (bytes <= 0) {
-      break;
-    }
+  const fill = (matches: (item: HandoffItem) => boolean) => {
     for (let index = items.length - 1; index >= 0; index--) {
-      if (Boolean(items[index]!.toolWork) === toolWork) {
+      if (bytes <= 0) {
+        break;
+      }
+      if (matches(items[index]!)) {
         add(index);
       }
     }
+  };
+  fill((item) => !item.toolWork && item.role === "user");
+  fill((item) => !item.toolWork && item.role !== "user");
+  const conversationBytesLeft = bytes;
+  const beforeOlderTools = selected.size;
+  bytes -= Math.max(0, input.maxBytes - OLDER_TOOL_WORK_VIEW_BYTES);
+  fill((item) => Boolean(item.toolWork));
+  if (selected.size === beforeOlderTools) {
+    bytes = conversationBytesLeft;
   }
-  const values = [
-    ...(keepSummary && summary ? [summary.value] : []),
-    ...items.filter((_, index) => selected.has(index)).map((item) => item.value),
+  const messages = [
+    ...(keepSummary && summary ? summary.messages : []),
+    ...items.flatMap((item, index) => (selected.has(index) ? item.messages : [])),
   ];
-  const included = items.reduce(
-    (sum, item, index) => sum + (selected.has(index) ? countOf(item) : 0),
-    keepSummary ? 1 : 0,
-  );
+  let elided = false;
+  for (let index = messages.length - 1; fullResults.size > 0 && index >= 0; index--) {
+    const stub = messages[index]!;
+    const full = fullResults.get(stub);
+    if (!full) {
+      continue;
+    }
+    if (take(measure(full) - measure(stub))) {
+      messages[index] = full;
+    } else {
+      elided = true;
+    }
+  }
+  const included = messages.length;
   const omitted = total - included;
   const omittedIds = items.flatMap((item, index) => (selected.has(index) ? [] : (item.ids ?? [])));
   return {
-    values,
+    messages,
     omitted,
     pointer: !fitsPointer
       ? undefined
       : renderPointer(
-          pointer,
+          { ...pointer, elided },
           included,
           total,
           pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
@@ -1051,37 +1063,36 @@ export function selectSwitchView(params: {
     const sourceStart = kept >= 0 ? kept : first;
     // Whole groups: a user row with its late attachments, or a reply with the tool results and
     // rows that follow it; a group also runs on until every call in it has its result.
-    const items: HandoffItem<AgentMessage[]>[] = [];
-    let elided = false;
+    const items: HandoffItem[] = [];
+    const fullResults = new Map<AgentMessage, AgentMessage>();
     for (let index = sourceStart; index < historyEnd; index++) {
-      const message = messages[index]!;
-      const group = items.at(-1);
-      const id = params.entryId(message);
-      const elidedResult = stubHandoffToolResult(message, id, historyTool);
-      elided ||= elidedResult !== message;
-      const stubbed = withoutContextUsage(elidedResult);
-      const answersNotice = group?.role === SCHEDULER_NOTICE_ITEM_ROLE && message.role === "user";
-      if (group && (answersNotice || !startsItem(message, index))) {
-        if (answersNotice) {
-          group.role = "user";
-        }
-        group.value.push(stubbed);
-        group.bytes += measure(stubbed);
-        group.count = (group.count ?? 1) + 1;
-        group.ids = id ? [...(group.ids ?? []), id] : group.ids;
-        if (message.role === "toolResult") {
-          group.toolWork = true;
-        }
-        continue;
+      const message = withoutContextUsage(messages[index]!);
+      let group = items.at(-1);
+      if (group?.role === SCHEDULER_NOTICE_ITEM_ROLE && message.role === "user") {
+        group.role = "user";
+      } else if (!group || startsItem(message, index)) {
+        group = {
+          messages: [],
+          role: isSchedulerNoticeContextMessage(message)
+            ? SCHEDULER_NOTICE_ITEM_ROLE
+            : message.role,
+          bytes: 0,
+        };
+        items.push(group);
       }
-      items.push({
-        value: [stubbed],
-        // A quoted scheduler notice travels with the reply after it and never takes a user pin.
-        role: isSchedulerNoticeContextMessage(message) ? SCHEDULER_NOTICE_ITEM_ROLE : message.role,
-        bytes: measure(stubbed),
-        ids: id ? [id] : [],
-        ...(message.role === "toolResult" ? { toolWork: true as const } : {}),
-      });
+      const id = params.entryId(messages[index]!);
+      if (id) {
+        (group.ids ??= []).push(id);
+      }
+      const stubbed = stubHandoffToolResult(message, id, historyTool);
+      if (stubbed !== message) {
+        fullResults.set(stubbed, message);
+      }
+      if (message.role === "toolResult") {
+        group.toolWork = true;
+      }
+      group.messages.push(stubbed);
+      group.bytes += measure(stubbed);
     }
     const replacing = checkpoint !== undefined && sourceStart > first;
     const summaryMessage: AgentMessage | undefined = replacing
@@ -1095,7 +1106,7 @@ export function selectSwitchView(params: {
         ? messages[0]!
         : undefined;
     const summary = summaryMessage && {
-      value: [summaryMessage],
+      messages: [summaryMessage],
       role: "compactionSummary",
       bytes: measure(summaryMessage),
     };
@@ -1104,12 +1115,12 @@ export function selectSwitchView(params: {
       summary,
       pinSummaryWithin: replacing ? undefined : (params.transcriptMaxBytes ?? Infinity),
       maxBytes,
-      pointer: { ...pointerFacts, historyTool, elided, previousModel },
+      fullResults,
+      measure,
+      pointer: { ...pointerFacts, historyTool, previousModel },
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.
-    return replacing && !selection.values.some((value) => value.includes(summaryMessage!))
-      ? undefined
-      : selection;
+    return replacing && !selection.messages.includes(summaryMessage!) ? undefined : selection;
   };
   const checkpoint = params.checkpoint?.();
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
@@ -1118,7 +1129,7 @@ export function selectSwitchView(params: {
   return {
     messages: [
       ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
-      ...selection.values.flat(),
+      ...selection.messages,
       ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
       ...messages.slice(pendingStart),
     ],

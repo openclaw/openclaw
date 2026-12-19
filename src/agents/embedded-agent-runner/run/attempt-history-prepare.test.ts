@@ -1250,6 +1250,12 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
   const defaultRun = await runCase();
   expect(defaultRun.handoffRecord?.omitted).toBeGreaterThan(0);
   expect(JSON.stringify(defaultRun.sent[0])).toContain("[OpenClaw context handoff]");
+  const wire = convertResponsesMessages(
+    model,
+    { messages: convertToLlm(defaultRun.sent) },
+    new Set(),
+  );
+  expect(JSON.stringify(wire).match(/turn \d+/g)).toEqual(["turn 0", "turn 1", "turn 2", "turn 3"]);
 
   const raisedRun = await runCase({ maxBytes: "256kb" });
   expect(raisedRun.handoffRecord).toBeUndefined();
