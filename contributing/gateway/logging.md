@@ -1175,9 +1175,14 @@ its slot. No additional server polling is performed.
 
 Prompt-cache drop warnings include `requestGapMs` (start-to-start time since the
 session's previous request), `responseId`, `sessionId`, and `promptTokens` when
-reported by the provider. The previous/current wire summaries include the
-requested `serviceTier` so tier switches can be distinguished from cache loss
-on an unchanged route.
+reported by the provider. When an intervening request had no cache usage, they
+also include `baselineGapMs` (start-to-start time since the request that set the
+compared cache baseline). A `systemPrompt`, `systemPromptSuffix`, or `tools`
+change that follows a declared rebuild or tool repin ends with
+`(declared rebuild)` or `(declared repin)` unless an unexplained change of the
+same kind also occurred since the compared baseline. The previous/current wire
+summaries include the requested `serviceTier` so tier switches can be
+distinguished from cache loss on an unchanged route.
 Drops classified as `unattributed` use `debug`; attributed drops remain warnings.
 `providerPrefix` compares final encoded request segments against the last request
 with usable cache-read usage: system instructions, tools, history messages, and

@@ -6,7 +6,7 @@ import {
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import type { ContextEnginePromptCacheObservationChange as PromptCacheChange } from "../../context-engine/types.js";
+import type { ContextEnginePromptCacheObservationChange } from "../../context-engine/types.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import type { Message } from "../../llm/types.js";
 import type { NormalizedUsage } from "../usage.js";
@@ -32,7 +32,7 @@ import type { ProviderPromptState } from "./provider-prompt-state.js";
 type PromptHistoryRewriteReason = "compaction" | "pruning";
 type PromptCacheIdentity = { sessionId: string; promptCacheKey?: string; sessionKey?: string };
 
-export type { PromptCacheChange };
+export type PromptCacheChange = ContextEnginePromptCacheObservationChange & { declared?: true };
 
 type PromptCacheToolDescriptor = {
   readonly name?: string;
@@ -70,6 +70,7 @@ type PromptCacheTracker = {
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
   requestCacheKeyPresent?: boolean;
   requestedAt: number;
+  lastMeasuredRequestedAt?: number;
   pendingChanges: PromptCacheChange[] | null;
   unmeasuredChanges?: PromptCacheChange[] | null;
   toolPinChanged?: boolean;
@@ -336,6 +337,15 @@ export function beginPromptCacheObservation(
   }
   const immediate = (previous && diffSnapshots(previous.snapshot, snapshot)) || [];
   const declaredRewrite = Boolean(previous?.declaredRewrites?.size);
+  for (const change of immediate) {
+    if (
+      (change.code === "tools" && previous?.toolPinChanged) ||
+      ((change.code === "systemPrompt" || change.code === "systemPromptSuffix") &&
+        previous?.systemPromptRebuilt)
+    ) {
+      change.declared = true;
+    }
+  }
   const changes = previous
     ? [
         ...(previous.unmeasuredChanges?.filter(
@@ -363,7 +373,17 @@ export function beginPromptCacheObservation(
   if (violation) {
     changes.push(violation);
   }
-  const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
+  const merged = new Map<string, PromptCacheChange>();
+  for (const change of changes) {
+    const kept = merged.get(change.code);
+    merged.set(
+      change.code,
+      kept && !kept.declared && change.declared
+        ? { code: change.code, detail: change.detail }
+        : change,
+    );
+  }
+  const pendingChanges = [...merged.values()];
   const tracker: PromptCacheTracker = {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey?.trim(),
@@ -376,6 +396,7 @@ export function beginPromptCacheObservation(
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
+    lastMeasuredRequestedAt: previous?.lastMeasuredRequestedAt,
     pendingChanges: pendingChanges.length > 0 ? pendingChanges : null,
   };
   trackers.delete(key);
@@ -390,11 +411,10 @@ export function beginPromptCacheObservation(
   }
   const prefixChanges = restarted
     ? []
-    : immediate.filter(({ code }) =>
-        code === "tools"
-          ? !previous?.toolPinChanged
-          : (code === "systemPrompt" || code === "systemPromptSuffix") &&
-            !previous?.systemPromptRebuilt,
+    : immediate.filter(
+        ({ code, declared }) =>
+          !declared &&
+          (code === "tools" || code === "systemPrompt" || code === "systemPromptSuffix"),
       );
   if (process.env.OPENCLAW_PROMPT_CACHE_ASSERT === "1" && (violation || prefixChanges.length)) {
     const detail = [violation, ...prefixChanges]
@@ -423,6 +443,10 @@ export function beginPromptCacheObservation(
     previousCacheRead: previous?.lastCacheRead ?? null,
     previousCacheWrite: previous?.lastCacheWrite,
     requestGapMs: previous ? Math.max(0, requestedAt - previous.requestedAt) : undefined,
+    ...(previous?.lastMeasuredRequestedAt !== undefined &&
+    previous.lastMeasuredRequestedAt !== previous.requestedAt
+      ? { baselineGapMs: Math.max(0, requestedAt - previous.lastMeasuredRequestedAt) }
+      : {}),
   };
 }
 
@@ -473,24 +497,34 @@ export function recordAggregateTruncation(params: PromptCacheIdentity): void {
   tracker.pendingChanges = changes;
 }
 
+function withDeclaredLabel(change: PromptCacheChange, detail = change.detail): PromptCacheChange {
+  const next = change.declared
+    ? `${detail} (declared ${change.code === "tools" ? "repin" : "rebuild"})`
+    : detail;
+  return next === change.detail ? change : { ...change, detail: next };
+}
+
 function describeDropFacts(
   changes: PromptCacheChange[] | null,
   previous: PromptCacheSnapshot | undefined,
   next: PromptCacheSnapshot,
 ): PromptCacheChange[] | null {
-  if (!previous || !changes) {
+  if (!changes) {
     return changes;
   }
   return changes.map((change) => {
     const facts: string[] = [];
-    if (change.code === "systemPromptSuffix") {
+    if (previous && change.code === "systemPromptSuffix") {
       const beforeSource = promptFactSources.get(previous);
       const afterSource = promptFactSources.get(next);
       if (beforeSource === undefined || afterSource === undefined) {
-        return { ...change, detail: `${change.detail}; facts: unavailable (source size bound)` };
+        return withDeclaredLabel(
+          change,
+          `${change.detail}; facts: unavailable (source size bound)`,
+        );
       }
       facts.push(...describePromptCacheSectionChanges(beforeSource, afterSource));
-    } else if (change.code === "tools") {
+    } else if (previous && change.code === "tools") {
       for (const [index, tool] of next.tools.entries()) {
         const prior = previous.tools.find((candidate) => candidate.name === tool.name);
         if (!prior || prior.descriptionDigest === tool.descriptionDigest) {
@@ -518,12 +552,10 @@ function describeDropFacts(
         }
       }
     }
-    return facts.length
-      ? {
-          ...change,
-          detail: `${change.detail}; facts: ${facts.slice(0, MAX_NAMED_SECTION_CHANGES).join(", ")}${facts.length > MAX_NAMED_SECTION_CHANGES ? ", remaining" : ""}`,
-        }
-      : change;
+    const detail = facts.length
+      ? `${change.detail}; facts: ${facts.slice(0, MAX_NAMED_SECTION_CHANGES).join(", ")}${facts.length > MAX_NAMED_SECTION_CHANGES ? ", remaining" : ""}`
+      : change.detail;
+    return withDeclaredLabel(change, detail);
   });
 }
 
@@ -573,6 +605,7 @@ export function completePromptCacheObservation(
       : reusable;
   tracker.lastCacheReadSnapshot = tracker.snapshot;
   tracker.lastProviderPrompt = params.providerPrompt;
+  tracker.lastMeasuredRequestedAt = tracker.requestedAt;
 
   if (previousReusable == null || previousReusable <= 0) {
     return null;
