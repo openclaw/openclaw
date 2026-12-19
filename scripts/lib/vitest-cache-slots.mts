@@ -131,6 +131,7 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
     await lock?.release().catch(() => {});
     return run(spec);
   }
+  // Rejections retain exclusion: losing cache reuse is safer than assuming no child survived.
   const result = await run(assigned);
   if (result.groupJoined) {
     try {

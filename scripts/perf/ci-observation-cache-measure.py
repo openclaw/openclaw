@@ -25,6 +25,14 @@ if (not args.isolated_workspace or sys.platform != "linux"
 
 source = Path(__file__).resolve().parents[2]
 output = args.output.resolve()
+config = "test/vitest/vitest.unit-fast.config.ts"
+cache_subdir = subprocess.check_output([args.node, "--input-type=module", "--eval",
+    "import { VITEST_OBSERVATION_CACHE_SUBDIR } from './scripts/lib/ci-test-observation-paths.mts'; "
+    "process.stdout.write(VITEST_OBSERVATION_CACHE_SUBDIR);"], cwd=source, text=True)
+vite_directory = source / cache_subdir / hashlib.sha256(config.encode()).hexdigest()
+if any(output.is_relative_to(directory) for directory in
+       [source / "node_modules/.vite", vite_directory]):
+    parser.error("Output must be outside the Vite cache reset directories")
 output.mkdir(parents=True)
 cache_reporter = output / "cache-directory-reporter.mjs"
 cache_reporter.write_text("""
@@ -36,7 +44,6 @@ export default class {
   }
 }
 """)
-config = "test/vitest/vitest.unit-fast.config.ts"
 files = [
     "src/channels/progress-draft-lines.test.ts",
     "src/channels/progress-draft-diffstat.test.ts",
@@ -66,10 +73,6 @@ clone = f"""
 import {{ clonePersistentCacheSlots }} from {json.dumps((source / 'scripts/ci-run-node-test-shard.mts').as_uri())};
 if (clonePersistentCacheSlots(process.argv[1], 2, 'node') !== 1) throw new Error('Missing seed slot');
 """
-cache_subdir = subprocess.check_output([args.node, "--input-type=module", "--eval",
-    "import { VITEST_OBSERVATION_CACHE_SUBDIR } from './scripts/lib/ci-test-observation-paths.mts'; "
-    "process.stdout.write(VITEST_OBSERVATION_CACHE_SUBDIR);"], cwd=source, text=True)
-vite_directory = source / cache_subdir / hashlib.sha256(config.encode()).hexdigest()
 
 
 def discard_producer_vite_cache(mode):

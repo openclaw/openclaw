@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -318,5 +319,34 @@ for (const name of ["seed", "first", "second"]) {
       { cwd: spec.cwd, encoding: "utf8", timeout: 20_000 },
     );
     expect(result.status, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`).toBe(0);
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "rejects benchmark output inside either cache before writing or resetting it",
+  () => {
+    const root = workspace("vitest-benchmark-output-");
+    const script = "scripts/perf/ci-observation-cache-measure.py";
+    const declaration = "scripts/lib/ci-test-observation-paths.mts";
+    for (const file of [script, declaration]) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.copyFileSync(new URL(`../../${file}`, import.meta.url), path.join(root, file));
+    }
+    const key = createHash("sha256").update("test/vitest/vitest.unit-fast.config.ts").digest("hex");
+    for (const directory of ["node_modules/.vite", `.cache/vitest/observations/${key}`]) {
+      const cache = path.join(root, directory);
+      fs.mkdirSync(cache, { recursive: true });
+      fs.writeFileSync(path.join(cache, "retained"), "existing cache");
+      const output = path.join(cache, "proof");
+      const result = spawnSync(
+        "python3",
+        [script, "--node", process.execPath, "--isolated-workspace", "--output", output],
+        { cwd: root, encoding: "utf8", timeout: 15_000 },
+      );
+      expect(result.status, result.stderr).toBe(2);
+      expect(result.stderr).toContain("Output must be outside the Vite cache reset directories");
+      expect(fs.existsSync(output)).toBe(false);
+      expect(fs.readFileSync(path.join(cache, "retained"), "utf8")).toBe("existing cache");
+    }
   },
 );
