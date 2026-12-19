@@ -172,9 +172,9 @@ export async function prepareUpdate(params: {
   const fail = async (reason: string, message: string, output = "") => {
     const text = stripAnsi(output).trim();
     const cause = /^.{0,20}?\w{0,40}Error\b(?:.|\n(?!\s+at )){0,300}/mu.exec(text)?.[0] ?? "";
-    const kept = sliceUtf16Safe(text, -UPDATE_RUN_TEXT_LIMIT);
-    const lead = kept.includes(cause) ? "" : `${cause}\n…\n`;
-    const detail = lead + sliceUtf16Safe(kept, lead.length).replace(lead ? /^[^\n]*\n/u : /^/u, "");
+    const lead = text.slice(-UPDATE_RUN_TEXT_LIMIT).includes(cause) ? "" : `${cause}\n…\n`;
+    const tail = sliceUtf16Safe(text, lead.length - UPDATE_RUN_TEXT_LIMIT);
+    const detail = lead + (`\n${text}`.endsWith(`\n${tail}`) ? tail : tail.replace(/^.*\n/u, ""));
     const skipped = reason === "cancelled" || reason === "downgrade-confirmation-required";
     const record = await finishRun({
       status: skipped ? "skipped" : "failed",

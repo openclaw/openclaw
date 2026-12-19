@@ -320,6 +320,41 @@ process.exit(result.status ?? 1);
   });
 
   it.each([
+    { header: "", pad: 0 },
+    { header: "", pad: 1 },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 0 },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 1 },
+  ])(
+    "keeps only whole lines at the tail cut (header=$header, pad=$pad)",
+    async ({ header, pad }) => {
+      const output = `${header}${"x\\n".repeat(550)}src/broken.ts:1:30 bad${"!".repeat(pad)}\\n`;
+      const { checkout } = await repository(`process.stderr.write('${output}'); process.exit(42);`);
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("GIT_COMMIT", "");
+      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        await runReleaseUpdateCli({
+          json: false,
+          restart: false,
+          runningRoot: checkout,
+          storedChannel: "dev",
+        });
+        const { lastRun } = await getUpdateRunStatusAsync();
+        const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail ?? "";
+        expect(detail.startsWith(header ? "Error: boom\n…\nx\n" : "x\n")).toBe(true);
+        expect(detail.length).toBeGreaterThanOrEqual(1023);
+        expect(detail).toContain("src/broken.ts:1:30 bad");
+      } finally {
+        process.exitCode = undefined;
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
+
+  it.each([
     { version: "2026.11.6", state: undefined, agent: undefined, maintained: true },
     {
       version: "2026.11.6",
