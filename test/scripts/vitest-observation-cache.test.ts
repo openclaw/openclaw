@@ -89,8 +89,45 @@ it.skipIf(process.platform === "win32")(
       );
       return { groupJoined: true };
     });
+    expect(fs.existsSync(directory)).toBe(false);
     expect(visitInAnotherProcess(spec)).toBe(directory);
     expect(fs.existsSync(path.join(directory, "dependencies.json"))).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "protects active records from overlapping pruning and removes joined captures",
+  () => {
+    const root = fs.realpathSync(temporary.make("vitest-observation-maintenance-"));
+    const pruner = new URL("../../scripts/ci-run-node-test-shard.mts", import.meta.url).href;
+    const result = spawnSync(
+      process.execPath,
+      createNodeEvalArgs(`
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createVitestCacheSlots } from ${JSON.stringify(owner)};
+import { pruneFsModuleCache } from ${JSON.stringify(pruner)};
+let directory;
+await createVitestCacheSlots()({
+  config: "vitest.config.ts", watchMode: false,
+  env: { OPENCLAW_VITEST_OBSERVATION_DIR: path.resolve("capture") },
+  cacheAssignment: { kind: "scheduler", root: path.resolve(".artifacts/transforms") },
+}, async ({ env }) => {
+  directory = env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR;
+  fs.writeFileSync(path.join(directory, "dependencies.json"), "active record");
+  fs.writeFileSync(".artifacts/old-transform", "old");
+  assert.equal(pruneFsModuleCache(path.resolve(".artifacts"), 0).removedFiles, 1);
+  assert.equal(fs.readFileSync(path.join(directory, "dependencies.json"), "utf8"), "active record");
+  assert.ok(fs.existsSync(directory + ".lock"));
+  return { groupJoined: true };
+});
+assert.ok(!fs.existsSync(directory), "joined capture must remove native records");
+assert.ok(!fs.existsSync(directory + ".lock"));
+`),
+      { cwd: root, encoding: "utf8", timeout: 15_000 },
+    );
+    expect(result.status, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`).toBe(0);
   },
 );
 

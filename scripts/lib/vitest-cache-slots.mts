@@ -32,6 +32,10 @@ export function resolveVitestCacheRoot(env: NodeJS.ProcessEnv, cwd = process.cwd
   );
 }
 
+export function resolveVitestObservationCacheRoot(cwd = process.cwd()) {
+  return path.join(findRepoRoot(cwd) ?? cwd, ".artifacts", "vitest-observation-cache");
+}
+
 export function resolveVitestCacheSlotPath(
   root: string,
   config: string,
@@ -53,9 +57,7 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   }
   const cachePath = path.resolve(spec.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!);
   const directory = path.join(
-    findRepoRoot(process.cwd()) ?? process.cwd(),
-    ".artifacts",
-    "vitest-observation-cache",
+    resolveVitestObservationCacheRoot(),
     createHash("sha256").update(cachePath).digest("hex"),
   );
   let lock: FileLockHandle | undefined;
@@ -87,6 +89,11 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
     env: { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: directory },
   });
   if (result.groupJoined) {
+    try {
+      rmSync(directory, { recursive: true, force: true });
+    } catch {
+      console.warn("[vitest] completed observation cache could not be removed");
+    }
     await lock.release().catch(() => {
       console.warn("[vitest] observation cache ownership retained; future captures use isolation");
     });

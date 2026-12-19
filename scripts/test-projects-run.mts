@@ -502,6 +502,9 @@ export async function runTestProjects(
       const cliArgs = spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1);
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
       spec.fsModuleCache = execution?.options.fsModuleCache;
+      if (execution?.options.fsModuleCachePath !== undefined) {
+        spec.cacheAssignment = { kind: "caller" };
+      }
       if (!execution) {
         spec.preflightPnpmArgs = null;
       }

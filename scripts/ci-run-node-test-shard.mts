@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -30,6 +30,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isConstrainedCiCheckHost, isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
 import { parsePositiveInt, readPositiveEnvInt } from "./lib/numeric-options.mjs";
+import { resolveVitestObservationCacheRoot } from "./lib/vitest-cache-slots.mts";
 import { isCiLikeEnv, shouldContinueVitestFailures } from "./lib/vitest-local-scheduling.mts";
 import {
   VITEST_INFRASTRUCTURE_EXIT_CODE,
@@ -285,7 +286,18 @@ export function pruneFsModuleCache(root: string, maxBytes = FS_MODULE_CACHE_MAX_
 
   const files: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
   let totalBytes = 0;
+  const observationRoot = resolveVitestObservationCacheRoot();
   const visit = (directory: string) => {
+    // A configured cache root may contain active observation leases and records.
+    const observationRelative = relative(observationRoot, resolve(directory));
+    if (
+      observationRelative === "" ||
+      (observationRelative !== ".." &&
+        !observationRelative.startsWith(`..${sep}`) &&
+        !isAbsolute(observationRelative))
+    ) {
+      return;
+    }
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const filePath = join(directory, entry.name);
       if (entry.isDirectory()) {
