@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { raceWithTimeout } from "@openclaw/retry";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -8,6 +9,7 @@ import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
 import type { CronJob } from "../types.js";
+import { CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS } from "./active-run-cancellation.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
@@ -55,6 +57,26 @@ export async function finalizeCompletedCronRunOutcomes(
   if (!outcomes.length) {
     return [];
   }
+  const receiptSettlements = outcomes.map(({ executionSettlement, jobId, runReceipt }) => {
+    if (!executionSettlement || !runReceipt) {
+      return undefined;
+    }
+    let expired = false;
+    return raceWithTimeout(
+      executionSettlement
+        .catch(() => undefined)
+        .then(() => {
+          if (expired) {
+            state.deps.log.info({ jobId }, "cron: execution settled after settlement grace");
+          }
+        }),
+      CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS,
+      () => {
+        expired = true;
+      },
+      { ref: false },
+    );
+  });
   const context =
     outcomes.find((outcome) => outcome.runReceiptContext)?.runReceiptContext ??
     captureOpenClawStateWorkerContext();
@@ -120,11 +142,12 @@ export async function finalizeCompletedCronRunOutcomes(
       });
       committedSuccessfully = true;
       for (const [index, outcome] of outcomes.entries()) {
-        if (!outcome.executionSettlement || !outcome.runReceipt) {
+        const receiptSettlement = receiptSettlements[index];
+        if (!receiptSettlement) {
           continue;
         }
         const settlement = trackAsyncWork(async () => {
-          await Promise.allSettled([outcome.executionSettlement]);
+          await receiptSettlement;
           const receiptInput = {
             ...input,
             snapshot: {

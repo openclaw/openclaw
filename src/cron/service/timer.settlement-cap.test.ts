@@ -6,9 +6,11 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { requestActiveCronJobCancellation } from "../active-jobs.js";
 import { saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
 import type { CronJobExecutionResult } from "../types.js";
+import { locked } from "./locked.js";
 import { stop } from "./ops-lifecycle.js";
 import { waitForCronJobRun } from "./run-queue.js";
 import type { CronServiceDeps } from "./state.js";
@@ -104,3 +106,52 @@ it("releases an execution receipt as soon as execution settles before grace", as
     await timer;
   }
 });
+
+it.each([false, true])(
+  "releases the receipt after grace with known effects (cancel: %s)",
+  async (cancel) => {
+    const f = await fixture();
+    const timer = onTimer(f.state);
+    const release = createDeferred();
+    const writeDelayMs = 30_000;
+    try {
+      await f.started.promise;
+      f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
+      const write = locked(f.state, () => release.promise);
+      if (cancel) {
+        requestActiveCronJobCancellation(f.job.id, "synthetic cancellation");
+      }
+      await vi.advanceTimersByTimeAsync((cancel ? 0 : 1_000) + writeDelayMs);
+      expect(f.finished()).toHaveLength(0);
+      release.resolve();
+      await write;
+      await timer;
+      expect(f.finished()).toHaveLength(1);
+      expect(f.sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
+        "may have made changes",
+      );
+      await vi.advanceTimersByTimeAsync(SETTLEMENT_GRACE_MS - writeDelayMs - 1);
+      expect(f.receipt()).toBeDefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(f.receipt()).toBeUndefined());
+      f.execution.resolve(done);
+      await vi.waitFor(() =>
+        expect(f.log.info).toHaveBeenCalledWith(
+          { jobId: f.job.id },
+          "cron: execution settled after settlement grace",
+        ),
+      );
+      expect(f.finished()).toHaveLength(1);
+      expect(f.current().state.nextRunAtMs).toBe(SCHEDULED_AT + 300_000);
+      await vi.advanceTimersByTimeAsync(SCHEDULED_AT + 300_000 - Date.now());
+      await onTimer(f.state);
+      expect(f.runner).toHaveBeenCalledTimes(2);
+      expect(f.current().state.lastStatus).toBe("ok");
+      expect(f.sendCronFailureAlert).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await f.cleanup();
+      await timer;
+    }
+  },
+);
