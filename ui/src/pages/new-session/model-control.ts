@@ -457,8 +457,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.restoringPreference ||
       state.status !== "ready" ||
       state.retired ||
-      state.displayOnly ||
-      state.refreshFailed
+      state.displayOnly
     ) {
       return false;
     }

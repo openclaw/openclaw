@@ -337,6 +337,32 @@ suite.define(() => {
     }),
   );
   it.each(["chat", "new"] as const)(
+    "keeps recording in %s when an unrelated provider fails to refresh",
+    (route) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        await openDictation(page, {
+          ...recordingScenario,
+          route,
+          methodResponses: {
+            "models.list": {
+              models: recordingScenario.models,
+              refreshFailed: true,
+              providerOutcomes: [
+                { provider: "demo", status: "ready" },
+                { provider: "other", status: "unavailable" },
+              ],
+            },
+          },
+        });
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe("Record audio");
+        await selectChatModel(page, "demo/plain");
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(route === "new" ? "Dictate" : "Dictation");
+      }),
+  );
+  it.each(["chat", "new"] as const)(
     "dictates into the %s draft after switching away from an audio model",
     (route) =>
       suite.withPage(

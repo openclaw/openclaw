@@ -136,7 +136,6 @@ export function renderChatComposerView(
       model.modelSettingsPending ||
       !catalogState?.hasSnapshot ||
       catalogState.status !== "ready" ||
-      catalogState.refreshFailed ||
       session?.deviceFolder ||
       isCloudWorkerPlacementState(session?.placement?.state)
     ) {
