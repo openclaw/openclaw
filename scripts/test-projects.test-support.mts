@@ -137,7 +137,6 @@ import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest
 import {
   appendVitestFileFilters,
   collectVitestFileFilters,
-  getVitestSubcommand,
   getVitestSubcommandIndex,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
