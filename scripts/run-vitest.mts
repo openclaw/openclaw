@@ -1181,38 +1181,36 @@ export async function runVitest(
       return;
     }
   }
-  const workers =
-    sourceMode || hasNonRunVitestSubcommand(vitestArgs)
-      ? undefined
-      : createVitestWorkerRun(
-          resolveVitestProcessEnv(invocationEnv),
-          getVitestWorkerDescriptor(),
-          selectVitestWorkerPreset(
-            Boolean(
-              (canonicalSelection &&
-                (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" ||
-                  relativeConfig === "test/vitest/vitest.extension-browser.config.ts" ||
-                  shouldUseRuntimeOnlyVitestWorkers(
-                    relativeConfig,
-                    vitestArgs,
-                    invocationEnv,
-                    execution?.options.testNamePattern,
-                  ))) ||
-              (canonicalRootRun &&
-                relativeConfig === "test/vitest/vitest.ui-e2e-prebuilt.config.ts"),
-            ),
-            Boolean(
-              canonicalSelection &&
-              shouldUseToolingOnlyVitestWorkers(
-                relativeConfig,
-                vitestArgs,
-                invocationEnv,
-                execution?.options.testNamePattern,
-              ),
-            ),
-            getVitestWorkerDescriptor()?.preset,
+  const workers = sourceMode
+    ? undefined
+    : createVitestWorkerRun(
+        resolveVitestProcessEnv(invocationEnv),
+        getVitestWorkerDescriptor(),
+        selectVitestWorkerPreset(
+          Boolean(
+            (canonicalSelection &&
+              (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" ||
+                relativeConfig === "test/vitest/vitest.extension-browser.config.ts" ||
+                shouldUseRuntimeOnlyVitestWorkers(
+                  relativeConfig,
+                  vitestArgs,
+                  invocationEnv,
+                  execution?.options.testNamePattern,
+                ))) ||
+            (canonicalRootRun && relativeConfig === "test/vitest/vitest.ui-e2e-prebuilt.config.ts"),
           ),
-        );
+          Boolean(
+            canonicalSelection &&
+            shouldUseToolingOnlyVitestWorkers(
+              relativeConfig,
+              vitestArgs,
+              invocationEnv,
+              execution?.options.testNamePattern,
+            ),
+          ),
+          getVitestWorkerDescriptor()?.preset,
+        ),
+      );
   const withCacheSlot = createVitestCacheSlots();
   let interrupted: NodeJS.Signals | undefined;
   let preparingWorkers = false;
