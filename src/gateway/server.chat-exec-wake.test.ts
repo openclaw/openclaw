@@ -251,6 +251,8 @@ for (const failure of ["connection", "billing", "empty"] as const) {
           expect(original).toHaveProperty("endedAt", expect.any(Number));
           if (failure === "empty") {
             expect(original).toHaveProperty("terminalReply.disposition", "empty");
+          } else {
+            expect(connectionFailures).toBeGreaterThan(0);
           }
           if (failure !== "billing") {
             await expect
@@ -265,7 +267,6 @@ for (const failure of ["connection", "billing", "empty"] as const) {
               ),
             ).toBe(false);
           } else {
-            expect(connectionFailures).toBeGreaterThan(0);
             expect(billingFailures).toBeGreaterThan(0);
             await expect
               .poll(() => failureFrames.filter((frame) => frame.runId === accepted.runId).length)
