@@ -64,25 +64,27 @@ export async function readGitInstallationFiles(
           ? paths
           : null;
       }),
-    )
-      .then((probes) => {
-        const [config, attributes] = probes.map((probe) => {
-          if (probe.status === "rejected") {
-            throw probe.reason;
-          }
-          return probe.value;
-        });
-        return config && attributes ? { revision: key, config, attributes } : null;
-      })
-      .catch((error: unknown) => {
-        if (gitInstallationFiles?.key === key) {
-          gitInstallationFiles = undefined;
+    ).then((probes) => {
+      const [config, attributes] = probes.map((probe) => {
+        if (probe.status === "rejected") {
+          throw probe.reason;
         }
-        throw error;
+        return probe.value;
       });
+      return config && attributes ? { revision: key, config, attributes } : null;
+    });
     gitInstallationFiles = { key, promise };
   }
-  return await gitInstallationFiles.promise;
+  const entry = gitInstallationFiles;
+  let files: GitInstallationFiles | null = null;
+  try {
+    files = await entry.promise;
+    return files;
+  } finally {
+    if (!files && gitInstallationFiles === entry) {
+      gitInstallationFiles = undefined;
+    }
+  }
 }
 
 export async function readCheckoutDiffRevision(

@@ -1383,34 +1383,51 @@ describe("loadSessionDiff", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "invalidates cached diffs when the Git installation's system configuration appears",
+    "recovers diff and PR revisions after a Git config error and tracks new system settings",
     async () => {
       const realGit = resolveExecutablePath("git", { cwd: repoRoot, useCache: false })!;
       const installation = tempDir("openclaw-git-installation-");
       const config = path.join(installation, "system.config");
+      const globalConfig = path.join(installation, "global.config");
       const excludes = path.join(installation, "system.ignore");
       const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       fs.writeFileSync(
         path.join(installation, "git"),
         `#!/bin/sh
-if [ "$1" = "-C" ]; then
-  cd "$2" || exit 1
-  shift 2
-fi
-if [ "$1" = "var" ] && [ "$2" = "GIT_CONFIG_SYSTEM" ]; then
-  printf '%s\\n' ${quote(config)}
-else
-  PATH=${quote(process.env.PATH ?? "")} GIT_CONFIG_SYSTEM=${quote(config)} exec ${quote(realGit)} "$@"
-fi
+export PATH=${quote(process.env.PATH ?? "")} GIT_CONFIG_SYSTEM=${quote(config)}
+case " $* " in
+  *" var GIT_CONFIG_SYSTEM ")
+    ${quote(realGit)} -C ${quote(repoRoot)} config --list >/dev/null || exit $?
+    printf '%s\\n' "$GIT_CONFIG_SYSTEM"
+    ;;
+  *" var GIT_ATTR_SYSTEM ") exit 1 ;;
+  *) exec ${quote(realGit)} "$@" ;;
+esac
 `,
         { mode: 0o755 },
       );
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      vi.stubEnv("GIT_CEILING_DIRECTORIES", undefined);
+      vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", undefined);
+      vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
       vi.stubEnv("GIT_CONFIG_SYSTEM", undefined);
       vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
       vi.stubEnv("PATH", `${installation}${path.delimiter}${process.env.PATH ?? ""}`);
       await drainGlobalSingletonLifecycleState("restart");
       seedRepo({ "tracked.txt": "base\n" });
+      const revisions = () =>
+        Promise.all(
+          (["diff", "context"] as const).map((scope) =>
+            runGitWorkerOperation({ type: "checkout.revision", input: { root: repoRoot, scope } }),
+          ),
+        );
+      fs.writeFileSync(globalConfig, "[broken\n");
+      expect(await revisions()).toEqual([null, null]);
+      fs.writeFileSync(globalConfig, "");
+      const recovered = await revisions();
+      expect(recovered).toMatchObject([{ key: expect.any(String) }, { key: expect.any(String) }]);
+      const reads = vi.spyOn(worktreeGit, "runGitBytes");
+      expect(await revisions()).toEqual(recovered);
+      expect(reads.mock.calls.some(([, args]) => args.includes("var"))).toBe(false);
       write("system-ignored.txt", "new\n");
       expect(filePaths(await readDiff())).toContain("system-ignored.txt");
       fs.writeFileSync(excludes, "system-ignored.txt\n");
