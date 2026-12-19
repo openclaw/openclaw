@@ -743,16 +743,22 @@ async function applySessionDiffBaseline(params: {
   if (visible.length === 0) {
     return diff;
   }
+  const canUseBranchDescriptor = (file: BaselineCandidate) =>
+    isTrackedEdit(file) ||
+    (file.status === "renamed" &&
+      file.oldPath !== undefined &&
+      !baseline.truncated &&
+      !fingerprints.has(file.oldPath));
   const base = params.branchBase?.base;
   const descriptors =
     params.scope === "uncommitted" &&
     differsFromHead(base, params.checkout.head) &&
-    visible.some(isTrackedEdit)
+    visible.some(canUseBranchDescriptor)
       ? await readBaselineDescriptors(diff.root, base)
       : undefined;
   const current = await fingerprintBaselineCandidates({
     candidates: visible.map((file) =>
-      isTrackedEdit(file) ? (descriptors?.get(file.path) ?? file) : file,
+      canUseBranchDescriptor(file) ? (descriptors?.get(file.path) ?? file) : file,
     ),
     root: diff.root,
     existing: { checkout: params.checkout, fingerprints },

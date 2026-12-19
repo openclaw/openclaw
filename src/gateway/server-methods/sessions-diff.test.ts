@@ -556,6 +556,40 @@ describe("loadSessionDiff", () => {
     }
   });
 
+  it("distinguishes earlier and later renames of branch-added files in Uncommitted", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    seedRepo({ "first.txt": "same file across renames\n" });
+    repoGit("checkout", "-qb", "task");
+    repoGit("mv", "first.txt", "middle.txt");
+    write("source.txt", "staged copy\n");
+    commitFiles("topic");
+    repoGit("mv", "middle.txt", "last.txt");
+    write("duplicate.txt", "staged copy\n");
+    repoGit("add", "duplicate.txt");
+    const complete = await baseline();
+    expect(filePaths(complete)).toEqual(["duplicate.txt", "last.txt", "source.txt"]);
+    fs.linkSync(path.join(repoRoot, "source.txt"), path.join(tempDir("earlier-"), "source.txt"));
+    const partial = await baseline();
+    expect(partial).toMatchObject({
+      truncated: true,
+      files: [{ path: "duplicate.txt" }, { path: "last.txt" }],
+    });
+    repoGit("rm", "-q", "source.txt");
+    const later = { path: "duplicate.txt", status: "renamed", oldPath: "source.txt" };
+    for (const summaryOnly of [false, true]) {
+      mockSession(repoRoot, { sessionDiffBaseline: complete });
+      expect.soft((await readDiff({ scope: "all", summaryOnly })).files).toEqual([]);
+      expect
+        .soft((await readDiff({ scope: "uncommitted", summaryOnly })).files)
+        .toMatchObject([later]);
+      mockSession(repoRoot, { sessionDiffBaseline: partial });
+      expect
+        .soft((await readDiff({ scope: "uncommitted", summaryOnly })).files)
+        .toContainEqual(expect.objectContaining(later));
+    }
+  });
+
   it("keeps new renames visible and filters pre-session restorations to the managed base", async () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
@@ -574,6 +608,7 @@ describe("loadSessionDiff", () => {
       const baseCommit = revision();
       repoGit("checkout", "-qb", "task");
       write("upstream.txt", "two\n");
+      write("branch.txt", "content added on the task branch\n");
       commitFiles("topic");
       await seedManagedReview(
         worktree,
@@ -584,6 +619,7 @@ describe("loadSessionDiff", () => {
       write("upstream.txt", "one\n");
       write("copy.txt", "original\n");
       repoGit("add", "copy.txt");
+      repoGit("mv", "branch.txt", "moved.txt");
       const fresh = await captureSessionDiffBaseline({
         cwd: repoRoot,
         workspaceRoot: repoRoot,
@@ -593,14 +629,21 @@ describe("loadSessionDiff", () => {
       const saved = await baseline();
       expect.soft(fresh).toMatchObject({
         version: 1,
-        files: [{ path: "copy.txt" }, { path: "upstream.txt" }],
+        files: [{ path: "copy.txt" }, { path: "moved.txt" }, { path: "upstream.txt" }],
       });
       expect(saved).toMatchObject({
         version: 1,
-        files: [{ path: "copy.txt" }, { path: "old.txt" }, { path: "upstream.txt" }],
+        files: [
+          { path: "copy.txt" },
+          { path: "moved.txt" },
+          { path: "old.txt" },
+          { path: "upstream.txt" },
+        ],
       });
       const checkChanges = async (
-        expected: { path: string; status: string; oldPath?: string }[],
+        expected: (
+          scope: "all" | "uncommitted",
+        ) => { path: string; status: string; oldPath?: string }[],
       ) => {
         for (const sessionDiffBaseline of [fresh, saved]) {
           mockSession(repoRoot, { worktree, sessionDiffBaseline });
@@ -609,16 +652,20 @@ describe("loadSessionDiff", () => {
               const result = await readDiff({ scope, summaryOnly });
               expect
                 .soft(result)
-                .toMatchObject({ root: repoRoot, baseRef: baseCommit, files: expected });
+                .toMatchObject({ root: repoRoot, baseRef: baseCommit, files: expected(scope) });
             }
           }
         }
       };
-      await checkChanges([]);
+      await checkChanges(() => []);
       repoGit("rm", "-q", "old.txt");
+      append("moved.txt", "later edit\n");
       write("upstream.txt", "three\n");
-      await checkChanges([
+      await checkChanges((scope) => [
         { path: "copy.txt", status: "renamed", oldPath: "old.txt" },
+        scope === "all"
+          ? { path: "moved.txt", status: "added" }
+          : { path: "moved.txt", status: "renamed", oldPath: "branch.txt" },
         { path: "upstream.txt", status: "modified" },
       ]);
     } finally {

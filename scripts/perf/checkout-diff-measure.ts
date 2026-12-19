@@ -255,6 +255,7 @@ if (values.boundary === "owner" || values.boundary === "revision") {
   const originalGitUrl = `${gitUrl}?benchmark-original`;
   const wrapperUrl = "openclaw-benchmark:git-observer";
   const fsWrapperUrl = "openclaw-benchmark:fs-observer";
+  const fsPromisesWrapperUrl = "openclaw-benchmark:fs-promises-observer";
   const contextWrapperUrl = "openclaw-benchmark:revision-context";
   channel("openclaw.benchmark.diff-filesystem").subscribe((name) => {
     filesystemCounts[name as keyof typeof filesystemCounts]++;
@@ -269,12 +270,13 @@ if (values.boundary === "owner" || values.boundary === "revision") {
   registerHooks({
     resolve(specifier, context, nextResolve) {
       if (
-        context.parentURL === ownerUrl ||
-        (revisionBoundary && context.parentURL === checkoutUrl)
+        specifier === "node:fs" &&
+        (context.parentURL === checkoutUrl || (revisionBoundary && context.parentURL === ownerUrl))
       ) {
-        if (specifier === (revisionBoundary ? "node:fs" : "node:fs/promises")) {
-          return { url: fsWrapperUrl, shortCircuit: true };
-        }
+        return { url: fsWrapperUrl, shortCircuit: true };
+      }
+      if (!revisionBoundary && context.parentURL === ownerUrl && specifier === "node:fs/promises") {
+        return { url: fsPromisesWrapperUrl, shortCircuit: true };
       }
       if (context.parentURL === statusOwnerUrl && specifier.endsWith("/git-worker-context.js")) {
         return { url: contextWrapperUrl, shortCircuit: true };
@@ -316,12 +318,13 @@ if (values.boundary === "owner" || values.boundary === "revision") {
           `,
         };
       }
-      if (url === fsWrapperUrl) {
+      if (url === fsWrapperUrl || url === fsPromisesWrapperUrl) {
         return {
           format: "module",
           shortCircuit: true,
-          source: revisionBoundary
-            ? `
+          source:
+            url === fsWrapperUrl
+              ? `
             import fs from "node:fs";
             import { channel } from "node:diagnostics_channel";
             const observed = channel("openclaw.benchmark.diff-filesystem");
@@ -343,7 +346,7 @@ if (values.boundary === "owner" || values.boundary === "revision") {
               },
             };
           `
-            : `
+              : `
             import fs from "node:fs/promises";
             import { channel } from "node:diagnostics_channel";
             const observe = (name, args) => {
