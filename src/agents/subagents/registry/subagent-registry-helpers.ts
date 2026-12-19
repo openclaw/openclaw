@@ -3,6 +3,7 @@ import { DEFAULT_SUBAGENT_ARCHIVE_AFTER_MINUTES } from "../../../config/agent-li
 import { getRuntimeConfig } from "../../../config/config.js";
 import { sqliteSessionEntriesEqual } from "../../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import { applySessionEntryExactReplacements } from "../../../config/sessions/session-accessor.sqlite-replacement-projection.js";
+import { SqliteSessionWriteSupersededError } from "../../../config/sessions/session-accessor.sqlite-scope.js";
 import type {
   SessionEntryCurrentCheck,
   SessionEntryCurrentFacts,
@@ -102,7 +103,9 @@ export async function persistSubagentSessionTiming(
     options?.settledQueuedCancellation?.storePath ??
     configuredStorePath;
   const mutationScopes = new Set([configuredStorePath, storePath]);
-  const refused = new Error("Subagent timing owner changed before commit");
+  const refused = new SqliteSessionWriteSupersededError(
+    "Subagent timing owner changed before commit",
+  );
   const assertGenerationCurrent = () => {
     if (options?.isCurrentGeneration?.() === false) {
       throw refused;

@@ -24,6 +24,7 @@ import {
   runExclusiveSqliteSessionWrite,
   resolveSqliteReadScope,
   prepareSqliteTranscriptReadScope,
+  SqliteSessionWriteSupersededError,
 } from "./session-accessor.sqlite-scope.js";
 import { observeSessionArchivePruning } from "./session-history-archive-pruning-diagnostics.js";
 
@@ -51,12 +52,15 @@ function writer(env: NodeJS.ProcessEnv, agentId = "main") {
   ) => runExclusiveSqliteSessionWrite({ agentId, env }, run, operation, diagnostics, kind);
 }
 
-async function withFileLog(run: (env: NodeJS.ProcessEnv) => Promise<void>) {
+async function withFileLog(
+  run: (env: NodeJS.ProcessEnv) => Promise<void>,
+  level: "info" | "warn" = "warn",
+) {
   return withOpenClawTestState(
     { scenario: "minimal", env: { OPENCLAW_TEST_FILE_LOG: "1" } },
     async (state) => {
       const logPath = state.path("sqlite-write.log");
-      logging.setLoggerOverride({ level: "warn", file: logPath });
+      logging.setLoggerOverride({ level, file: logPath });
       try {
         await run(state.env);
         await logging.flushLogger();
@@ -71,6 +75,41 @@ async function withFileLog(run: (env: NodeJS.ProcessEnv) => Promise<void>) {
     },
   );
 }
+
+test("records superseded writes as cancelled without a failure warning", async () => {
+  const failure = new SqliteSessionWriteSupersededError("synthetic retired owner");
+  const events: unknown[] = [];
+  const diagnostics = channel("openclaw.session.write");
+  const collect = (event: unknown) => events.push(event);
+  diagnostics.subscribe(collect);
+  try {
+    const { content, record } = await withFileLog(async (env) => {
+      await expect(
+        writer(env)(async () => {
+          throw failure;
+        }, "session.entry-replacements"),
+      ).rejects.toBe(failure);
+    }, "info");
+    const details = record["1"];
+    assert.ok(isRecord(details));
+    expect(record["2"]).toBe("SQLite session write superseded");
+    expect(details).toMatchObject({
+      operation: "session.entry-replacements",
+      outcome: "cancelled",
+      reason: "SQLITE_SESSION_WRITE_SUPERSEDED",
+    });
+    expect(content).not.toContain("SQLite session write failed");
+    expect(content).not.toContain("synthetic retired owner");
+    expect(events).toEqual([
+      expect.objectContaining({
+        operation: "session.entry-replacements",
+        outcome: "cancelled",
+      }),
+    ]);
+  } finally {
+    diagnostics.unsubscribe(collect);
+  }
+});
 
 test.each([undefined, "agent:main:dashboard:incognito-root"])(
   "keeps an explicit incognito root outside the ambient root (key: %s)",
