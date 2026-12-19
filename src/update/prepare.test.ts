@@ -293,10 +293,17 @@ process.exit(result.status ?? 1);
       expect(argv.filter((command) => command.endsWith(":package.json"))).toHaveLength(1);
       expect(argv.filter((command) => command.includes("--batch-check"))).toEqual([]);
       const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail;
+      expect(detail).toMatch(
+        /^\s*ERROR {2}Error: Build failed with 1 error:\n\n\[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30\n…\n/u,
+      );
       expect(detail).toContain("fixture build failed");
       expect(detail).not.toContain("\x1b");
       expect(detail?.length).toBeLessThanOrEqual(1024);
-      expect(error).toHaveBeenCalledWith(expect.stringContaining("fixture build failed"));
+      expect(error).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /\nUpdate failed while preparing the update\. Build failed with 1 error: \[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30 \[PARSE_ERROR\] fixture build failed(?: \[ELIFECYCLE\][^\n]*)?\nNext: The new version could not be built\. No new version was activated\./u,
+        ),
+      );
       expect(process.exitCode).toBe(1);
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
       expect((await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout).toBe(
@@ -308,6 +315,47 @@ process.exit(result.status ?? 1);
       closeOpenClawStateDatabaseForTest();
     }
   });
+
+  it.each([
+    { header: "", pad: 0, long: false },
+    { header: "", pad: 1, long: false },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 0, long: false },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 1, long: false },
+    { header: "", pad: 0, long: true },
+  ])(
+    "keeps only whole short lines at the tail cut (header=$header, pad=$pad, long=$long)",
+    async ({ header, pad, long }) => {
+      const body = long ? `${"y".repeat(1500)} ` : "x\\n".repeat(550);
+      const output = `${header}${body}src/broken.ts:1:30 bad${"!".repeat(pad)}\\n`;
+      const { checkout } = await repository(
+        `process.stderr.write('${output}'); process.exit(42);`,
+        ">=1",
+        true,
+      );
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("GIT_COMMIT", "");
+      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        await runReleaseUpdateCli({
+          json: false,
+          restart: false,
+          runningRoot: checkout,
+          storedChannel: "dev",
+        });
+        const { lastRun } = await getUpdateRunStatusAsync();
+        const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail ?? "";
+        expect(detail.startsWith(header ? "Error: boom\n…\nx\n" : long ? "yyy" : "x\n")).toBe(true);
+        expect(detail.length).toBeGreaterThanOrEqual(1023);
+        expect(detail).toContain("src/broken.ts:1:30 bad");
+      } finally {
+        process.exitCode = undefined;
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
 
   it.each([
     { version: "2026.11.6", state: undefined, agent: undefined, maintained: true },

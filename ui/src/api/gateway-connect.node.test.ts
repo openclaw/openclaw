@@ -9,6 +9,11 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import * as nodes from "../lib/nodes/index.ts";
 import {
+  gatewayErrorFrame,
+  gatewayEventFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
+import {
   challengeConnect,
   startConnect,
   useHandshakeHarness,
@@ -31,12 +36,9 @@ async function acceptConnect(
   { ws, connectFrame }: Awaited<ReturnType<typeof startConnect>>,
   auth: { role: string; scopes: string[] },
 ) {
-  ws.emitMessage({
-    type: "res",
-    id: connectFrame.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION, auth },
-  });
+  ws.emitMessage(
+    gatewaySuccessFrame(connectFrame.id, { type: "hello-ok", protocol: PROTOCOL_VERSION, auth }),
+  );
   await vi.advanceTimersByTimeAsync(0);
 }
 
@@ -54,16 +56,13 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       client = createClient({ onHello });
       const first = await startConnect(client);
       const held = client.request("sessions.list").catch(() => undefined);
-      first.ws.emitMessage({
-        type: "res",
-        id: first.connectFrame.id,
-        ok: true,
-        payload: {
+      first.ws.emitMessage(
+        gatewaySuccessFrame(first.connectFrame.id, {
           type: "hello-ok",
           protocol: PROTOCOL_VERSION,
           features: { methods: ["sessions.list"], events: [], catalogRevision: "a".repeat(43) },
-        },
-      });
+        }),
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(onHello).toHaveReturnedWith(1);
       expect(first.ws.sent.map((frame) => JSON.parse(frame).method)).toEqual([
@@ -101,11 +100,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const cap = "hello-feature-catalog-v1";
       expect(first.connectFrame.params.caps).toContain(cap);
       await vi.dynamicImportSettled();
-      first.ws.emitMessage({
-        type: "res",
-        id: first.connectFrame.id,
-        ok: true,
-        payload: {
+      first.ws.emitMessage(
+        gatewaySuccessFrame(first.connectFrame.id, {
           type: "hello-ok",
           protocol: PROTOCOL_VERSION,
           features: {
@@ -114,8 +110,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
             catalogRevision: "a".repeat(43),
             catalogUnchanged: true,
           },
-        },
-      });
+        }),
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(onHello).not.toHaveBeenCalled();
       first.ws.emitClose(4008, "connect failed");
@@ -166,19 +162,16 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       catalog: NonNullable<GatewayBrowserClient["hello"]>["features"],
       maxPayload: number,
     ) => {
-      connection.ws.emitMessage({
-        type: "res",
-        id: connection.connectFrame.id,
-        ok: true,
-        payload: {
+      connection.ws.emitMessage(
+        gatewaySuccessFrame(connection.connectFrame.id, {
           type: "hello-ok",
           protocol: PROTOCOL_VERSION,
           auth,
           features: catalog,
           snapshot: { authMode: "token" },
           policy: { maxPayload },
-        },
-      });
+        }),
+      );
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
     };
@@ -314,16 +307,13 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       createClient({ token: "shared-auth-token" }),
     );
 
-    ws1.emitMessage({
-      type: "res",
-      id: connect.id,
-      ok: false,
-      error: {
+    ws1.emitMessage(
+      gatewayErrorFrame(connect.id, {
         code: "INVALID_REQUEST",
         message: "Versions differ",
         details,
-      },
-    });
+      }),
+    );
     await vi.waitFor(() => expect(ws1.readyState).toBe(3), { interval: 1, timeout: 50 });
     ws1.emitClose(4008, "connect failed");
 
@@ -391,11 +381,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const { ws, connectFrame } = await startConnect(client);
       const deviceId = connectFrame.params.device?.id;
       expect(deviceId).toBe("waiting-browser");
-      ws.emitMessage({
-        type: "res",
-        id: connectFrame.id,
-        ok: false,
-        error: {
+      ws.emitMessage(
+        gatewayErrorFrame(connectFrame.id, {
           code: "NOT_PAIRED",
           message: "pairing required",
           details: {
@@ -406,8 +393,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
             ...(decision !== "expired" ? { tickIntervalMs: 30_000 } : {}),
             pauseReconnect: false,
           },
-        },
-      });
+        }),
+      );
       await vi.advanceTimersByTimeAsync(30_000);
       if (decision !== "expired") {
         ws.emitMessage({ type: "event", event: "tick", payload: { ts: Date.now() } });
@@ -426,11 +413,14 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       }
 
       const resolve = (requestId: string, resolvedDeviceId = deviceId) =>
-        ws.emitMessage({
-          type: "event",
-          event: "device.pair.resolved",
-          payload: { requestId, deviceId: resolvedDeviceId, decision, ts: Date.now() },
-        });
+        ws.emitMessage(
+          gatewayEventFrame("device.pair.resolved", {
+            requestId,
+            deviceId: resolvedDeviceId,
+            decision,
+            ts: Date.now(),
+          }),
+        );
       resolve("another-request");
       resolve("request-first", "another-device");
       expect(ws.readyState).toBe(1);

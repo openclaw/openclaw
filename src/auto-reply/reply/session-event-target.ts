@@ -17,6 +17,7 @@ import {
 import { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 import {
   getGatewayToolCallerIdentity,
+  resolveGatewayToolOperatorSelection,
   resolveGatewayToolCallerSteerEligible,
   resolveGatewayToolCallerSteerNarrowed,
   prepareGatewayToolCallerAssertion,
@@ -31,8 +32,13 @@ import {
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
 import { admitScheduledRequesterGrant } from "../../gateway/operator-admission.js";
-import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
+import type {
+  QueuedOperatorRecoverySource,
+  RestartRecoveryOperatorSource,
+} from "../../gateway/operator-run-recovery-source.codec.js";
+import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import {
+  restoreGatewayQueuedOperatorRecovery,
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
 } from "../../gateway/operator-run-recovery.js";
@@ -76,6 +82,10 @@ const targetScopes = resolveGlobalSingleton(
         env?: NodeJS.ProcessEnv;
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
+        queuedRequester?: {
+          source: QueuedOperatorRecoverySource;
+          liveAuthority: AdmittedRunOperatorAuthority;
+        };
         permissionCeiling?: SessionPermissionMode;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
@@ -254,6 +264,21 @@ export async function captureSessionEventTargetForHost(
         (binding) => binding.status === "active",
       );
     assertCaptureCurrent();
+    const requesterAuthority =
+      !operatorAuthority &&
+      !options.operatorSource &&
+      !options.scheduledRequester &&
+      callerAgentMatches
+        ? resolveGatewayToolOperatorSelection().operatorAuthority
+        : undefined;
+    const queuedRequester = requesterAuthority
+      ? {
+          source: captureQueuedOperatorRecoverySource(requesterAuthority) ?? {
+            kind: "unavailable" as const,
+          },
+          liveAuthority: requesterAuthority,
+        }
+      : undefined;
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
@@ -312,6 +337,7 @@ export async function captureSessionEventTargetForHost(
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
+      queuedRequester,
       permissionCeiling: options.permissionCeiling,
       scheduledOrigin,
       producingRunModel,
@@ -346,6 +372,9 @@ export async function captureSessionEventTargetForHost(
         : {}),
       deletion,
     });
+    if (queuedRequester) {
+      bindGatewayContextResolver(target, caller?.gatewayContextResolver);
+    }
     return target;
   } finally {
     preparedCaller?.release();
@@ -437,14 +466,21 @@ export async function prepareSessionEventTargetForHost(
       target.sessionId = current.sessionId;
       target.lifecycleRevision = current.lifecycleRevision;
     }
-    if (scope?.operatorSource) {
+    if (scope?.operatorSource || scope?.queuedRequester) {
       const context = getInProcessGatewayRequestContext(getGatewayContextResolver(target));
       if (!context) {
         throw new GatewayOperatorAccessUnavailableError();
       }
-      restored = await restoreScheduledAutomationOperator({
+      const restore = scope.operatorSource
+        ? restoreScheduledAutomationOperator
+        : restoreGatewayQueuedOperatorRecovery;
+      restored = await restore({
         agentId: target.agentId,
-        source: { kind: "gateway", snapshot: scope.operatorSource.snapshot },
+        source: scope.operatorSource
+          ? { kind: "gateway", snapshot: scope.operatorSource.snapshot }
+          : scope.queuedRequester?.source,
+        liveAuthority: scope.queuedRequester?.liveAuthority,
+        requiredQueuedStartScope: target.requiredQueuedStartScope,
         context,
         assertCurrent: assertAcceptance,
       });
@@ -660,6 +696,8 @@ export function combineSessionEventTargetsForHost(
       target.lifecycleRevision !== first.lifecycleRevision ||
       target.chatType !== first.chatType ||
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
+      targetScopes.get(target)?.queuedRequester?.liveAuthority !==
+        targetScopes.get(first)?.queuedRequester?.liveAuthority ||
       targetScopes.get(target)?.permissionCeiling !== targetScopes.get(first)?.permissionCeiling ||
       readSessionEventTargetOperatorAuthority(target) !==
         readSessionEventTargetOperatorAuthority(first) ||

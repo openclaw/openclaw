@@ -10,11 +10,10 @@ import {
   setDiscordAudioOutputStatus,
 } from "./audio-worker-protocol.js";
 import { DiscordOpusEncodeStream, createRealtimePcmToDiscordConverter } from "./audio.js";
-import { resolveDiscordOutputAudioDelta } from "./output-activity.js";
-import {
-  DISCORD_REALTIME_PLAYBACK_IDLE_MS,
-  type DiscordRealtimePlayer,
-  type DiscordRealtimePlayerRequest,
+import { hasDiscordOutputIdleSilence, resolveDiscordOutputAudioDelta } from "./output-activity.js";
+import type {
+  DiscordRealtimePlayer,
+  DiscordRealtimePlayerRequest,
 } from "./realtime-player.runtime.js";
 import { loadDiscordVoiceSdk } from "./sdk-runtime.js";
 
@@ -41,8 +40,6 @@ export class DiscordRealtimeOutput {
   private drainHandler: (() => void) | undefined;
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private startupTimer: ReturnType<typeof setTimeout> | undefined;
-  private silenceTimer: ReturnType<typeof setTimeout> | undefined;
-  private silentSince: number | undefined;
   private closed = false;
   private failed = false;
 
@@ -80,10 +77,6 @@ export class DiscordRealtimeOutput {
     );
   }
 
-  private hasUnplayedAudibleAudio(): boolean {
-    return !this.closed && this.playedPcmBytes < this.lastAudiblePcmEndBytes;
-  }
-
   markPlayback(acknowledge: () => void): void {
     if (!this.closed) {
       this.playbackMarks.push({ endBytes: this.activity.snapshot().sinkAudioBytes, acknowledge });
@@ -98,12 +91,16 @@ export class DiscordRealtimeOutput {
       resolveDiscordOutputAudioDelta(this.activity.snapshot(), sourcePcm.length),
     );
     if (audible) {
-      this.clearTimer("silenceTimer");
-      this.silentSince = undefined;
       this.lastAudiblePcmEndBytes = this.activity.snapshot().sinkAudioBytes;
     }
     this.writeConverted(this.converter.process(sourcePcm));
-    this.scheduleSilenceRetirement();
+    if (
+      this.params.continuous &&
+      hasDiscordOutputIdleSilence(this.activity.snapshot(), this.lastAudiblePcmEndBytes)
+    ) {
+      this.finish("continuous-idle", true);
+      return;
+    }
     if (this.params.continuous) {
       this.enqueuePlayback();
     }
@@ -140,7 +137,6 @@ export class DiscordRealtimeOutput {
       return;
     }
     this.publishRetiring();
-    this.clearTimer("silenceTimer");
     if (playBuffered) {
       this.writeConverted(this.converter.flush());
     }
@@ -177,7 +173,6 @@ export class DiscordRealtimeOutput {
       playbackRetirement && this.playbackMarks.some((mark) => mark.endBytes > this.playedPcmBytes);
     this.closed = true;
     setDiscordAudioOutputStatus(this.params.clock, DiscordAudioOutputStatus.Closed);
-    this.clearTimer("silenceTimer");
     this.clearTimer("startupTimer");
     this.playbackMarks = [];
     this.clearTimer("watchdog");
@@ -320,7 +315,6 @@ export class DiscordRealtimeOutput {
           if (remaining > 0 && remaining <= DISCORD_RAW_PCM_FRAME_BYTES) {
             this.writeConverted(this.converter.drain());
           }
-          this.scheduleSilenceRetirement();
         }
       } catch (error) {
         opusStream.destroy(error instanceof Error ? error : new Error(formatErrorMessage(error)));
@@ -349,38 +343,7 @@ export class DiscordRealtimeOutput {
     }
   }
 
-  private scheduleSilenceRetirement(): void {
-    const activity = this.activity.snapshot();
-    if (
-      !this.params.continuous ||
-      this.closed ||
-      activity.streamEnding ||
-      !activity.playbackStarted ||
-      this.hasUnplayedAudibleAudio()
-    ) {
-      return;
-    }
-    this.silentSince ??= performance.now();
-    if (activity.sinkAudioBytes <= this.lastAudiblePcmEndBytes || this.silenceTimer) {
-      return;
-    }
-    this.silenceTimer = setTimeout(
-      () => {
-        this.silenceTimer = undefined;
-        if (
-          !this.closed &&
-          !this.activity.snapshot().streamEnding &&
-          !this.hasUnplayedAudibleAudio()
-        ) {
-          this.finish("continuous-idle", true);
-        }
-      },
-      Math.max(0, DISCORD_REALTIME_PLAYBACK_IDLE_MS - (performance.now() - this.silentSince)),
-    );
-    this.silenceTimer.unref();
-  }
-
-  private clearTimer(timer: "silenceTimer" | "startupTimer" | "watchdog"): void {
+  private clearTimer(timer: "startupTimer" | "watchdog"): void {
     clearTimeout(this[timer]);
     this[timer] = undefined;
   }

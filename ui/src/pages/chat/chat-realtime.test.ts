@@ -6,6 +6,7 @@ import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings, saveSettings } from "../../app/settings.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   attachChatRealtimePageActions,
@@ -167,17 +168,15 @@ it.each([false, true])(
       realtimeTalkCameraDevices: [{ deviceId: "old-camera", label: "Old camera" }],
     });
     for (const listener of listeners) {
-      listener({
-        type: "event",
-        event: "talk.voice.change",
-        payload: {
+      listener(
+        gatewayEventFrame("talk.voice.change", {
           sessionKey: "main",
           voiceSessionId: "voice-1",
           voice: "spruce",
           changeId: "change-1",
           phase: "requested",
-        },
-      });
+        }),
+      );
     }
     await vi.waitFor(() => expect(creates).toBe(2));
     expect(state.sessionKey).toBe("main");

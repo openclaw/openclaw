@@ -1242,6 +1242,15 @@ describe("test-projects build admission", () => {
   const avatarTarget = "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts";
   const mockUiTarget = "ui/src/e2e/chat-code-block-fences.e2e.test.ts";
 
+  it("builds missing Control UI assets without rebuilding the prebuilt QA Gateway", async () => {
+    vi.stubEnv("OPENCLAW_E2E_USE_PREBUILT_DIST", "1");
+    commands.uiAssets.mockReturnValueOnce({ kind: "missing-index", indexPath: null });
+    await start(["ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts"]);
+    await expectPassed();
+    expect(preparationArgs()).toEqual([uiBuildArgs]);
+    expect(commands.uiAssets).toHaveBeenCalledTimes(2);
+  });
+
   it("prepares Doctor UI assets without resolving the real-Gateway catalog", async () => {
     const inventory = vi.spyOn(uiPathInventory, "getUiE2eRealGatewayTestFiles");
     expect(
@@ -1459,7 +1468,9 @@ describe("test-projects build admission", () => {
         env: expect.objectContaining({ OPENCLAW_BUILD_PRIVATE_QA: "1" }),
       });
     }
-    expect(commands.uiAssets).toHaveBeenCalledTimes(build ? 1 : 0);
+    expect(commands.uiAssets).toHaveBeenCalledTimes(
+      build || flag === "OPENCLAW_E2E_USE_PREBUILT_DIST" ? 1 : 0,
+    );
     expect(
       commands.prepare.mock.calls.some(([command]) => command.args[0] === "scripts/ui.js"),
     ).toBe(false);

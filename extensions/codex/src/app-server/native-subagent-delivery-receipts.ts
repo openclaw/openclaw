@@ -1,6 +1,7 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { codexNativeSubagentRunId } from "./native-subagent-assignment.js";
 import type { CodexNativeSubagentNotification } from "./native-subagent-notification.js";
+import { hasGenericRunId } from "./native-subagent-pending-assignments.js";
 
 type ReceiptParent = Readonly<{
   parentThreadId: string;
@@ -271,32 +272,28 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
     }
     const order = new Map<ReceiptPosition, number>();
-    const saved = assignments.map(
-      ({ runId, childThreadId, agentPaths, nativeTurnId, canRestoreAlone }, index) => {
-        const position: ReceiptPosition = previous.get(runId) ?? {
-          runId,
-          paths: new Set([childThreadId]),
-        };
-        if (nativeTurnId) {
-          position.canRestoreAlone ||= canRestoreAlone;
-          position.canonicalRunId = codexNativeSubagentRunId(childThreadId, nativeTurnId);
-          position.unboundChild = undefined;
-        } else if (runId === codexNativeSubagentRunId(childThreadId)) {
-          position.unboundChild = childThreadId;
-        }
-        for (const path of agentPaths ?? []) {
-          position.paths.add(path);
-        }
-        const row = assignments[index]!;
-        const previousClaim =
-          position.saved?.nativeTurnId === nativeTurnId
-            ? position.saved?.successorClaim
-            : undefined;
-        position.saved = { ...row, successorClaim: row.successorClaim ?? previousClaim };
-        order.set(position, index);
-        return { runId, position };
-      },
-    );
+    const saved = assignments.map((row, index) => {
+      const { runId, childThreadId, nativeTurnId } = row;
+      const position: ReceiptPosition = previous.get(runId) ?? {
+        runId,
+        paths: new Set([childThreadId]),
+      };
+      if (nativeTurnId) {
+        position.canRestoreAlone ||= row.canRestoreAlone;
+        position.canonicalRunId = codexNativeSubagentRunId(childThreadId, nativeTurnId);
+        position.unboundChild = undefined;
+      } else if (hasGenericRunId(row)) {
+        position.unboundChild = childThreadId;
+      }
+      for (const path of row.agentPaths ?? []) {
+        position.paths.add(path);
+      }
+      const previousClaim =
+        position.saved?.nativeTurnId === nativeTurnId ? position.saved?.successorClaim : undefined;
+      position.saved = { ...row, successorClaim: row.successorClaim ?? previousClaim };
+      order.set(position, index);
+      return { runId, position };
+    });
 
     const next = new Map<string, ReceiptPosition>();
     let cursor = 0;
