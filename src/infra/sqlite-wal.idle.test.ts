@@ -294,30 +294,37 @@ describe("idle WAL checkpoint ticks", () => {
     }
   });
 
-  it("allows a fresh yield after a sibling completes the previous checkpoint", async () => {
-    const clock = sqliteSchedulerClock();
-    const { writer, sibling, databasePath } = fixture();
-    const peer = maintain(sibling, { databasePath, checkpointIntervalMs: 0 });
-    const { counts } = countCheckpoints(writer);
-    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('first')");
-    await clock.advanceBy(10_000);
-    expect(counts.checkpoint).toBe(0);
-    sibling.exec("COMMIT");
-    peer.maintainPeriodic?.(tick);
-    expect(peer.health?.state).toBe("complete");
-
-    sibling.exec("INSERT INTO events VALUES ('next')");
-    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('second')");
-    await clock.advanceBy(10_000);
-    expect(counts.checkpoint).toBe(0);
-    sibling.exec("COMMIT; BEGIN IMMEDIATE; INSERT INTO events VALUES ('third')");
-    try {
+  it.each(["passive", "explicit", "reclaim"])(
+    "allows a fresh yield after a sibling completes a %s checkpoint",
+    async (mode) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, sibling, databasePath } = fixture();
+      const peer = maintain(sibling, { databasePath, checkpointIntervalMs: 0 });
+      const { counts } = countCheckpoints(writer);
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('first')");
       await clock.advanceBy(10_000);
-      expect(counts.checkpoint).toBe(1);
-    } finally {
-      sibling.exec("ROLLBACK");
-    }
-  });
+      expect(counts.checkpoint).toBe(0);
+      sibling.exec("COMMIT");
+      if (mode === "explicit") {
+        expect(peer.checkpoint()).toBe(true);
+      } else {
+        peer.maintainPeriodic?.(mode === "reclaim" ? { ...tick, maxPages: 1 } : tick);
+      }
+      expect(peer.health?.state).toBe("complete");
+
+      sibling.exec("INSERT INTO events VALUES ('next')");
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('second')");
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      sibling.exec("COMMIT; BEGIN IMMEDIATE; INSERT INTO events VALUES ('third')");
+      try {
+        await clock.advanceBy(10_000);
+        expect(counts.checkpoint).toBe(1);
+      } finally {
+        sibling.exec("ROLLBACK");
+      }
+    },
+  );
 
   it("rechecks a sibling's deadline when an already queued tick is admitted", async () => {
     const clock = sqliteSchedulerClock();

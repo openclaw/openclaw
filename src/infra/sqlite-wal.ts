@@ -123,10 +123,11 @@ const log = createSubsystemLogger("infra/sqlite-wal");
 const maintenanceScheduler = new GatewayScheduler();
 let nextMaintenanceId = 0;
 
-// Both values belong to the database admission and expire with it.
+// Checkpoint state belongs to the database admission and expires with it.
 const COMPLETED_REVISION = 0;
 const NEXT_PASSIVE_TICK_MS = 1;
-const CHECKPOINT_STATE_BYTES = 2 * BigInt64Array.BYTES_PER_ELEMENT;
+const CHECKPOINT_COUNT = 2;
+const CHECKPOINT_STATE_BYTES = 3 * BigInt64Array.BYTES_PER_ELEMENT;
 const checkpointStateKey: SqliteDatabaseAdmissionKey<SharedArrayBuffer> = {
   name: "sqlite-wal-checkpoint-state",
   read: (value) =>
@@ -368,7 +369,18 @@ function configureSqliteWalMaintenanceInternal(
     options,
     DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES,
   );
-  const runCheckpoint = checkpointOwner.checkpoint;
+  const runCheckpoint: typeof checkpointOwner.checkpoint = (mode, checkpointOptions) => {
+    const completed = checkpointOwner.checkpoint(mode, checkpointOptions);
+    if (completed) {
+      // Explicit and reclamation checkpoints also end a wait. They do not certify
+      // that a particular write revision is clean for idle tick suppression.
+      const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { existingOnly: true });
+      if (shared) {
+        Atomics.add(new BigInt64Array(shared), CHECKPOINT_COUNT, 1n);
+      }
+    }
+    return completed;
+  };
 
   const runMaintenance = (operation: () => boolean): boolean => {
     if (invalidated || inspectingSidecars) {
@@ -422,7 +434,7 @@ function configureSqliteWalMaintenanceInternal(
   let nextPageBudget = 0;
   let completedTickRevision: number | undefined;
   let localTickDeadline = 0;
-  let yieldedAfterCompletion: number | undefined;
+  let yielded: { revision: number; checkpoints: bigint } | undefined;
   const deadline = (state: BigInt64Array | undefined) =>
     Math.max(localTickDeadline, state ? Number(Atomics.load(state, NEXT_PASSIVE_TICK_MS)) : 0);
   const maintainPeriodic = (
@@ -443,12 +455,12 @@ function configureSqliteWalMaintenanceInternal(
     const writeRevision = checkpointOnly ? readSqliteDatabaseWriteRevision(db) : undefined;
     const sharedState =
       writeRevision === undefined ? undefined : sharedCheckpointState(db, writeRevision);
-    const sharedCompletion = sharedState
-      ? Number(Atomics.load(sharedState, COMPLETED_REVISION))
-      : undefined;
+    const completedBySibling =
+      sharedState !== undefined &&
+      Number(Atomics.load(sharedState, COMPLETED_REVISION)) === writeRevision;
     if (
       writeRevision !== undefined &&
-      (sharedCompletion === writeRevision ||
+      (completedBySibling ||
         (writeRevision === completedTickRevision && checkpointOwner.health?.state === "complete"))
     ) {
       return {
@@ -465,19 +477,22 @@ function configureSqliteWalMaintenanceInternal(
         return { reclaimedPages: 0 };
       }
       // A passive checkpoint can still block this worker on I/O during a sibling commit.
-      // A new write cannot postpone the retry. A completed checkpoint starts a new window.
+      // Retry at the next tick unless a checkpoint completed and new work arrived.
       if (
-        sharedCompletion !== undefined &&
-        yieldedAfterCompletion !== sharedCompletion &&
+        scheduledState &&
+        writeRevision !== undefined &&
+        yielded?.revision !== writeRevision &&
         readSqliteDatabaseWriteRevision(db, { requireSettled: true }) === undefined
       ) {
-        yieldedAfterCompletion = sharedCompletion;
-        return { reclaimedPages: 0 };
+        const checkpoints = Atomics.load(scheduledState, CHECKPOINT_COUNT);
+        if (yielded?.checkpoints !== checkpoints) {
+          yielded = { revision: writeRevision, checkpoints };
+          return { reclaimedPages: 0 };
+        }
       }
-      yieldedAfterCompletion = undefined;
+      yielded = undefined;
     }
-    const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
-      checkpointOwner.checkpoint(mode, { quiet });
+    const runTickCheckpoint = (mode: SqliteWalCheckpointMode) => runCheckpoint(mode, { quiet });
     const completed = runMaintenance(() => {
       let checkpointed: boolean;
       let startedAt: number | undefined;
