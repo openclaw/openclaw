@@ -152,6 +152,7 @@ export function resolveInterruptedShellNoticeRoute(
 export async function recordInterruptedShellNotice(
   params: InterruptedShellTarget & {
     text: string;
+    onUnresolved?: (count: number) => void;
     deliver?: (
       route: NonNullable<PendingSessionShellCalls["notice"]>,
       idempotencyKey: string,
@@ -165,6 +166,7 @@ export async function recordInterruptedShellNotice(
     return false;
   }
   const pending = checked.pendingShellCalls;
+  params.onUnresolved?.(pending.calls.length);
   const { runId } = pending;
   const expected = { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision };
   const scope = sha256Base64Url(

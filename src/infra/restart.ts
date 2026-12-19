@@ -139,7 +139,6 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
                 `${label} timeout after ${Math.round(elapsedMs)}ms pending=${checkFailed || pending === undefined ? "unknown" : pending}; forcing restart`,
               ),
             onCheckError: (err) => {
-              deferred = true;
               if (!checkFailed) {
                 checkFailed = true;
                 restartLog.warn(

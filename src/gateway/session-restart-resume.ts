@@ -901,7 +901,7 @@ async function resumeRestartStore(
               throw error;
             }
             if (pendingShell) {
-              await pauseInterruptedShellTurn({
+              const paused = await pauseInterruptedShellTurn({
                 target: { ...target, agentId, sessionKey },
                 entry,
                 marker,
@@ -910,7 +910,13 @@ async function resumeRestartStore(
                   requesterSignal?.throwIfAborted();
                 },
                 transcriptOnly: admissionStage !== "session-event",
+                onUnresolved: (count) => {
+                  pendingShellCalls = count;
+                },
               });
+              if (!paused) {
+                pendingShellCalls = undefined;
+              }
             }
             failed = true;
             await recordRestartResumeFailure({

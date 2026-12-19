@@ -82,42 +82,47 @@ const restartConfig = () => ({
   commands: { ownerAllowFrom: ["discord:111"] },
 });
 
-it("logs pendingShellCalls in startup restart-resume outcome and summary only when unresolved shell calls remain", ({
+it("logs pendingShellCalls for resumed and early admission-failed turns, summing per agent without leaking call ids", ({
   signal,
 }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = restartConfig();
     setRuntimeConfigSnapshot(cfg);
-    const shellTarget = { agentId: "main", sessionKey: "agent:main:shell-interrupted" };
-    const cleanTarget = { agentId: "main", sessionKey: "agent:main:clean-resumed" };
-    const runId = "interrupted";
-    replaceSessionEntrySync(shellTarget, {
-      sessionId: "shell",
-      updatedAt: 1,
-      activeWriterRunId: runId,
-    });
-    await applySessionEntryOperation(shellTarget, {
-      kind: "fields",
-      patch: { resumeAfterRestart: { sourceRunId: runId, operatorSource: recordedRestartSource } },
-    });
-    for (const callId of ["private-one", "private-two"]) {
-      await applySessionEntryOperation(shellTarget, {
-        kind: "shell-call",
-        runId,
-        call: { callId, key: callId },
+    const seed = async (
+      sessionKey: string,
+      sessionId: string,
+      sourceRunId: string,
+      senderId: string,
+      callIds: string[],
+    ) => {
+      const target = { agentId: "main", sessionKey };
+      replaceSessionEntrySync(target, { sessionId, updatedAt: 1, activeWriterRunId: sourceRunId });
+      await applySessionEntryOperation(target, {
+        kind: "fields",
+        patch: {
+          resumeAfterRestart: {
+            sourceRunId,
+            operatorSource: {
+              kind: "channel-owner",
+              sender: { channelId: "discord", accountId: "default", senderId },
+            },
+          },
+        },
       });
-    }
-    replaceSessionEntrySync(cleanTarget, {
-      sessionId: "clean",
-      updatedAt: 1,
-      activeWriterRunId: "clean-run",
-    });
-    await applySessionEntryOperation(cleanTarget, {
-      kind: "fields",
-      patch: {
-        resumeAfterRestart: { sourceRunId: "clean-run", operatorSource: recordedRestartSource },
-      },
-    });
+      for (const callId of callIds) {
+        await applySessionEntryOperation(target, {
+          kind: "shell-call",
+          runId: sourceRunId,
+          call: { callId, key: callId },
+        });
+      }
+    };
+    await seed("agent:main:shell-resumed", "shell-1", "run-1", "111", [
+      "private-one",
+      "private-two",
+    ]);
+    await seed("agent:main:shell-refused", "shell-2", "run-2", "999", ["private-three"]);
+    await seed("agent:main:clean-resumed", "clean-1", "run-3", "111", []);
     const { resume } = spyOnResumeSources("resume-shell");
     const logs = createDiagnosticLogRecordCapture();
     setLoggerOverride({ level: "info", consoleLevel: "silent" });
@@ -131,13 +136,40 @@ it("logs pendingShellCalls in startup restart-resume outcome and summary only wh
       const messages = logs.records
         .map((r) => r.message)
         .filter((m) => m.startsWith("startup restart resume"));
-      expect(messages).toContainEqual(
-        expect.stringMatching(/outcome: .*"outcome":"resumed","pendingShellCalls":2/),
+      const outcomes = messages
+        .filter((m) => m.startsWith("startup restart resume outcome: "))
+        .map((m) => JSON.parse(m.slice("startup restart resume outcome: ".length)));
+      const summaries = messages
+        .filter((m) => m.startsWith("startup restart resume: "))
+        .flatMap((m) => JSON.parse(m.slice("startup restart resume: ".length)));
+      expect(outcomes).toEqual(
+        expect.arrayContaining([
+          {
+            agentId: "main",
+            sessionKey: "agent:main:shell-resumed",
+            outcome: "resumed",
+            pendingShellCalls: 2,
+          },
+          {
+            agentId: "main",
+            sessionKey: "agent:main:shell-refused",
+            outcome: "skipped",
+            reason: "admission-failed",
+            pendingShellCalls: 1,
+          },
+          { agentId: "main", sessionKey: "agent:main:clean-resumed", outcome: "resumed" },
+        ]),
       );
-      expect(messages).toContainEqual(expect.stringMatching(/outcome: .*"outcome":"resumed"}$/));
-      expect(messages).toContainEqual(
-        expect.stringMatching(/resume: .*"resumed":2.*"pendingShellCalls":2/),
-      );
+      expect(summaries).toEqual([
+        {
+          agentId: "main",
+          resumed: 2,
+          parked: 0,
+          skipped: 1,
+          reasons: { "admission-failed": 1 },
+          pendingShellCalls: 3,
+        },
+      ]);
       expect(messages.join("\n")).not.toContain("private-");
     } finally {
       resume.mockRestore();

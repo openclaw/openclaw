@@ -13,6 +13,7 @@ export async function pauseInterruptedShellTurn(params: {
   marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
   assertCurrent: () => void;
   transcriptOnly?: boolean;
+  onUnresolved?: (count: number) => void;
 }): Promise<boolean> {
   return recordInterruptedShellNotice({
     ...params,
