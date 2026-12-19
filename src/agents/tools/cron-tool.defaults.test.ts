@@ -114,3 +114,39 @@ it("does not grant a configured default outside the creator's executable surface
   ).rejects.toThrow('Requested automation tool "read" cannot be carried');
   expect(callGatewayMock).not.toHaveBeenCalled();
 });
+
+it.each(["add", "update"] as const)(
+  "names an unavailable native tool on %s without complete MCP capture",
+  async (action) => {
+    await expect(
+      executeCron(
+        { action, id: "routine", job: job(["read", "exec", "process"]) },
+        {
+          creatorToolAllowlist: [
+            { name: "read" },
+            {
+              name: "exec",
+              aliasName: "gateway_exec",
+              execTarget: { host: "gateway", ask: "always" },
+            },
+          ],
+          creatorToolAllowlistCaptureRef: {},
+        },
+      ),
+    ).rejects.toThrow('Requested automation tool "process" cannot be carried');
+    expect(callGatewayMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { tools: undefined, requested: ["process"] },
+  { tools: ["read"], requested: ["read", "notes__read"] },
+])("still requires creator authority for $requested", async ({ tools, requested }) => {
+  await expect(
+    executeCron(
+      { action: "add", job: job(requested) },
+      { creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: {} },
+    ),
+  ).rejects.toThrow("Configured MCP authority is unavailable");
+  expect(callGatewayMock).not.toHaveBeenCalled();
+});
