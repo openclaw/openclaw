@@ -115,7 +115,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 - [Agent send CLI](/tools/agent-send)
 - [Terminal UI](/web/tui)
 - [Browser control](/tools/browser)
-- [Browser (Linux troubleshooting)](/tools/browser-linux-troubleshooting)
+- [Browser (Linux troubleshooting)](/tools/browser/troubleshooting#linux)
 - [Polls](/cli/message)
 
 ## Nodes, media, voice

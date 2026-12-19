@@ -332,7 +332,11 @@ describe("direct node run", () => {
       callGatewayToolMock.mockResolvedValueOnce({ payload: { stdout: "partial" } });
     }
     const result = await dispatchNodeSystemRun(createDirectNodeRun());
-    expect(result.details).toMatchObject({ status: "failed", reason: "outcome-unknown" });
+    expect(result.details).toMatchObject({
+      status: "failed",
+      reason: "outcome-unknown",
+      nodeId: "node-1",
+    });
     expect(result.content).toEqual([
       expect.objectContaining({
         text: expect.stringContaining(

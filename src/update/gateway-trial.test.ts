@@ -1183,7 +1183,7 @@ it.each([undefined, true, false])(
     if (failed) {
       expect(pluginStep?.detail).toContain('Plugin "broken" requires capability consent.');
       expect(pluginStep?.detail).toContain("command with --accept-capabilities");
-      expect(summary).toContain("Failed step: plugins.");
+      expect(summary).toContain("Plugin maintenance didn't finish.");
       expect(summary).toContain("Run `openclaw plugins update broken` to retry.");
     } else if (acceptCapabilities === false) {
       expect(pluginStep?.detail).toContain("changed after the installation batch");

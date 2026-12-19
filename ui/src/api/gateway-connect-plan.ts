@@ -5,6 +5,7 @@ import {
   buildDeviceAuthPayload,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
+  LONG_OPERATION_RECEIPTS,
   resolveGatewayConnectScopes,
   resolveModelCatalogConnect,
   selectGatewayConnectAuth,
@@ -117,28 +118,22 @@ export async function deriveLegacyV4RecoveryScope(material: string | undefined):
   }
 }
 
-export function selectBrowserGatewayConnectAuth(
+function selectBrowserGatewayConnectAuth(
   opts: GatewayBrowserConnectOptions,
-  params: { role: string; deviceId: string },
-  remoteIngress: boolean,
+  deviceId: string,
   pendingDeviceTokenRetry: boolean,
 ): GatewayConnectAuthSelection {
-  if (remoteIngress) {
-    return {};
-  }
   const storedEntry = loadDeviceAuthToken({
-    deviceId: params.deviceId,
+    deviceId,
     gatewayUrl: opts.url,
-    role: params.role,
+    role: CONTROL_UI_OPERATOR_ROLE,
   });
   const storedScopes = storedEntry?.scopes ?? [];
-  const storedTokenCanRead =
-    params.role !== CONTROL_UI_OPERATOR_ROLE ||
-    roleScopesAllow({
-      role: params.role,
-      requestedScopes: ["operator.sessions.read"],
-      allowedScopes: storedScopes,
-    });
+  const storedTokenCanRead = roleScopesAllow({
+    role: CONTROL_UI_OPERATOR_ROLE,
+    requestedScopes: ["operator.sessions.read"],
+    allowedScopes: storedScopes,
+  });
   return selectGatewayConnectAuth({
     token: opts.token,
     bootstrapToken: opts.bootstrapToken,
@@ -153,20 +148,22 @@ export function selectBrowserGatewayConnectAuth(
 
 export async function buildBrowserGatewayConnectPlan({
   opts,
-  connectNonce,
-  connectChallengeTs,
+  nonce: connectNonce,
+  challengeTs: connectChallengeTs,
   generation,
   serverCapabilities,
-  nativeSignal,
-  selectAuth,
+  signal: nativeSignal,
+  remoteIngress,
+  pendingDeviceTokenRetry,
 }: {
   opts: GatewayBrowserConnectOptions;
-  connectNonce: string | null;
-  connectChallengeTs: number | null | undefined;
+  nonce: string | null;
+  challengeTs: number | null | undefined;
   generation: number;
   serverCapabilities: readonly string[];
-  nativeSignal: AbortSignal;
-  selectAuth: (input: { role: string; deviceId: string }) => GatewayConnectAuthSelection;
+  signal: AbortSignal;
+  remoteIngress: boolean;
+  pendingDeviceTokenRetry: boolean;
 }): Promise<ConnectPlan> {
   const role = CONTROL_UI_OPERATOR_ROLE;
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
@@ -214,7 +211,9 @@ export async function buildBrowserGatewayConnectPlan({
   };
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
   if (deviceIdentity) {
-    selectedAuth = selectAuth({ role, deviceId: deviceIdentity.deviceId });
+    selectedAuth = remoteIngress
+      ? {}
+      : selectBrowserGatewayConnectAuth(opts, deviceIdentity.deviceId, pendingDeviceTokenRetry);
   }
   if (!nativeAuth) {
     selectedAuth.authPassword ??= selectedAuth.authToken;
@@ -308,6 +307,7 @@ export async function buildBrowserGatewayConnectPlan({
           "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
+          LONG_OPERATION_RECEIPTS,
           OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
           "question-form-message",
           "question-requester-session",

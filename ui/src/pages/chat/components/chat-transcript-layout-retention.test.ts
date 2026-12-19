@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { collectGarbageForTest } from "../../../test-helpers/garbage-collection.ts";
 import {
   cacheChatSessionSnapshot,
@@ -13,18 +13,13 @@ import {
   scheduledCallbacks,
 } from "./chat-transcript-layout.test-support.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  threadProps,
-} from "./chat-transcript.test-support.ts";
+import { threadProps, useTranscriptDom } from "./chat-transcript.test-support.ts";
 
 function hasLiveTarget(reference: WeakRef<object>): boolean {
   return reference.deref() !== undefined;
 }
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 describe("transcript layout lifetime", () => {
   it.each(phases)("releases a disconnected virtualizer during its $label", async (phase) => {

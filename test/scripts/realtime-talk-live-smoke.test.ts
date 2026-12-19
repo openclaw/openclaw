@@ -14,6 +14,7 @@ const browser = vi.hoisted(() => ({
 
 vi.mock("playwright", () => ({
   chromium: {
+    executablePath: () => "/missing/managed/chromium",
     launch: async () => ({
       close: browser.close,
       newPage: async () => ({ evaluate: browser.googleEvaluate, close: async () => {} }),

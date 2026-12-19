@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { probeSqliteNativeClose } from "./bun-sqlite-close-probe.js";
 
 vi.hoisted(() => vi.resetModules());
@@ -43,10 +44,7 @@ beforeEach(() => {
   state.warn.mockClear();
   vi.spyOn(process, "emitWarning").mockImplementation(state.warn);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 async function start(stuck: boolean) {
   const join = createDeferredCore<number>();

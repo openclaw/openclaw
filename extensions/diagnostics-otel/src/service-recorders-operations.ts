@@ -10,6 +10,7 @@ import {
   assignOtelContentAttr,
   normalizeOtelErrorMessage,
 } from "./service-content-normalization.js";
+import { CONTROL_UI_TELEMETRY_EXPORT_METHOD } from "./service-control-ui-relay.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
@@ -133,17 +134,40 @@ export function createOperationsRecorders(
       if (!parentContext) {
         return;
       }
+      const attrs: Record<string, string | number> = {
+        "db.system.name": "sqlite",
+        "openclaw.sqlite.kind": evt.kind === "sqlite_writer" ? "writer" : "read",
+        "openclaw.sqlite.request_class": evt.requestClass,
+      };
+      const timing = evt.timing;
+      if (timing) {
+        const between = (start?: number, end?: number) =>
+          start === undefined || end === undefined
+            ? undefined
+            : Math.round(Math.max(0, end - start) * 10) / 10;
+        assignOptionalNumberAttrs(attrs, "openclaw.sqlite.", {
+          queue_wait_ms: between(timing.enqueued, timing.dispatched),
+          delivery_ms: between(timing.posted, timing.received),
+          admission_wait_ms: timing.admissionWaitMs,
+          lock_wait_ms: timing.lockWaitMs,
+          execute_ms: between(timing.executeStarted, timing.executeFinished),
+          commit_ms: timing.commitMs,
+          native_commit_ms: timing.nativeCommitMs,
+          wal_checkpoint_ms: timing.walCheckpointMs,
+          wal_checkpoint_overlap_ms: timing.walCheckpointOverlapMs,
+        });
+      }
+      if (evt.lockHolderOperation) {
+        attrs["openclaw.sqlite.lock_holder_operation"] = normalizeDiagnosticValue(
+          evt.lockHolderOperation,
+        );
+      }
       runtime
-        .spanWithDuration(
-          "openclaw.sqlite.request",
-          {
-            "db.system.name": "sqlite",
-            "openclaw.sqlite.kind": evt.kind === "sqlite_writer" ? "writer" : "read",
-            "openclaw.sqlite.request_class": evt.requestClass,
-          },
-          evt.durationMs,
-          { endTimeMs: evt.ts, parentContext, kind: SpanKind.CLIENT },
-        )
+        .spanWithDuration("openclaw.sqlite.request", attrs, evt.durationMs, {
+          endTimeMs: evt.ts,
+          parentContext,
+          kind: SpanKind.CLIENT,
+        })
         .end(evt.ts);
     },
     "gateway.rpc"(evt, metadata) {
@@ -151,10 +175,12 @@ export function createOperationsRecorders(
         return;
       }
       const attrs = { "openclaw.gateway.rpc.method": evt.method };
+      // Relayed browser telemetry keeps its metrics but adds no Gateway spans for exported batches.
+      const traced = runtime.tracesEnabled && evt.method !== CONTROL_UI_TELEMETRY_EXPORT_METHOD;
       if (evt.phase === "received") {
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
         const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-        if (runtime.tracesEnabled && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
+        if (traced && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
           dispatchSpans.start(
             traceContext,
             runtime.spanWithDuration("openclaw.gateway.rpc.dispatch", attrs, undefined, {
@@ -193,7 +219,7 @@ export function createOperationsRecorders(
           }
           break;
       }
-      if (!runtime.tracesEnabled) {
+      if (!traced) {
         return;
       }
       const spanAttrs = {

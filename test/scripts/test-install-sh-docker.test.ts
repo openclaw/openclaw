@@ -465,7 +465,7 @@ function extractInstallSmokePackHelper(name: string, nextName: string) {
   return extractBetween(SCRIPT_PATH, `${name}() {`, `\n\n${nextName}() {`);
 }
 
-function runInstallSmokePackHelpers(packJson: unknown) {
+function runInstallSmokePackHelpers(packJson: unknown, budgetBytes?: number) {
   const root = tempDirs.make("openclaw-install-pack-helper-");
   const packJsonPath = join(root, "pack.json");
   writeFileSync(packJsonPath, JSON.stringify(packJson), "utf8");
@@ -475,11 +475,16 @@ function runInstallSmokePackHelpers(packJson: unknown) {
     HARNESS_ROOT: process.cwd(),
     GITHUB_ACTIONS: "false",
   };
+  delete env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES;
+  if (budgetBytes !== undefined) {
+    env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES = String(budgetBytes);
+  }
   const result = runBash(
     `set -euo pipefail
 ${extractInstallSmokePackHelper("normalize_npm_pack_json_file", "run_install_smoke_container")}
+${extractInstallSmokePackHelper("assert_pack_unpacked_size_budget", "print_pack_delta_audit")}
 normalize_npm_pack_json_file "$PACK_JSON_PATH"
-`,
+assert_pack_unpacked_size_budget "fixture" "$PACK_JSON_PATH"`,
     env,
   );
   return {
@@ -1079,11 +1084,20 @@ printf 'status=%s\\n' "$status"
     );
   });
 
-  it("normalizes npm 12 pack output without tsx", () => {
+  it("normalizes npm 12 pack output and enforces the budget without tsx", () => {
     const pack = { filename: "openclaw-2026.8.1.tgz", unpackedSize: 100, version: "2026.8.1" };
-    const packed = runInstallSmokePackHelpers({ openclaw: pack });
-    expect(packed.result).toMatchObject({ status: 0, stderr: "" });
-    expect(packed.normalized).toEqual([pack]);
+    const withinBudget = runInstallSmokePackHelpers({ openclaw: pack });
+    expect(withinBudget.result).toMatchObject({ status: 0, stderr: "" });
+    expect(withinBudget.normalized).toEqual([pack]);
+
+    const oversized = runInstallSmokePackHelpers(
+      [{ name: "ignored" }, { filename: "candidate.tgz", unpackedSize: 101 }],
+      100,
+    );
+    expect(oversized.result.status).not.toBe(0);
+    expect(oversized.result.stderr).toContain(
+      "candidate.tgz unpackedSize 101 bytes (0.0 MiB) exceeds budget 100 bytes",
+    );
   });
 
   it("rejects path-like npm pack tarball filenames in update smoke metadata", () => {

@@ -1,6 +1,9 @@
-import { isGoogleGemini3ThinkingLevelModel } from "@openclaw/ai/internal/google-model-family";
-import { googleFlashSupportsMinimalThinking } from "@openclaw/ai/transports";
-import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
+import { isGoogleThinkingLevelModel } from "@openclaw/ai/internal/google-model-family";
+import {
+  googleModelSupportsMinimalThinking,
+  googleSupportsXHighThinking,
+} from "@openclaw/ai/transports";
+import type { ModelThinkingLevel, ThinkingLevelMap } from "@openclaw/llm-core/types";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
@@ -26,14 +29,22 @@ export function resolveGoogleGemini3ThinkingLevel(params: {
   modelId?: string;
   thinkingLevel?: GoogleThinkingInputLevel;
   thinkingBudget?: number;
+  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
 }): GoogleThinkingLevel | undefined {
   if (typeof params.modelId !== "string") {
     return undefined;
   }
-  if (!isGoogleGemini3ThinkingLevelModel(params.modelId)) {
+  if (
+    !isGoogleThinkingLevelModel({ id: params.modelId, thinkingLevelMap: params.thinkingLevelMap })
+  ) {
     return undefined;
   }
-  const minimalLevel = googleFlashSupportsMinimalThinking(params.modelId) ? "MINIMAL" : "LOW";
+  const minimalLevel = googleModelSupportsMinimalThinking({
+    id: params.modelId,
+    thinkingLevelMap: params.thinkingLevelMap,
+  })
+    ? "MINIMAL"
+    : "LOW";
   switch (params.thinkingLevel) {
     case "off":
     case "minimal":
@@ -129,6 +140,8 @@ export function sanitizeGoogleThinkingPayload(params: {
   payload: unknown;
   modelId?: string;
   thinkingLevel?: GoogleThinkingInputLevel;
+  /** Catalog row map; `xhigh: "xhigh"` keeps xhigh/max at Google's XHIGH. */
+  thinkingLevelMap?: ThinkingLevelMap | null;
 }): void {
   if (!params.payload || typeof params.payload !== "object") {
     return;
@@ -194,16 +207,24 @@ export function sanitizeGoogleThinkingPayload(params: {
       continue;
     }
 
-    if (typeof modelId === "string" && isGoogleGemini3ThinkingLevelModel(modelId)) {
+    if (
+      typeof modelId === "string" &&
+      isGoogleThinkingLevelModel({ id: modelId, thinkingLevelMap: params.thinkingLevelMap })
+    ) {
       delete thinkingConfigObj.thinkingBudget;
       if (thinkingLevel === "adaptive") {
         delete thinkingConfigObj.thinkingLevel;
       } else {
-        const mappedLevel = resolveGoogleGemini3ThinkingLevel({
-          modelId,
-          thinkingLevel,
-          thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
-        });
+        const mappedLevel =
+          (thinkingLevel === "xhigh" || thinkingLevel === "max") &&
+          googleSupportsXHighThinking(params)
+            ? "XHIGH"
+            : resolveGoogleGemini3ThinkingLevel({
+                modelId,
+                thinkingLevel,
+                thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
+                thinkingLevelMap: params.thinkingLevelMap,
+              });
         if (mappedLevel) {
           thinkingConfigObj.thinkingLevel = mappedLevel;
         }

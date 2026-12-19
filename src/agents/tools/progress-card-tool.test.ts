@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as gateway from "./in-process-gateway.js";
 import { createProgressCardTool } from "./progress-card-tool.js";
+import { resolveProgressCardVisibleInChat } from "./progress-card-visibility.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -135,5 +136,131 @@ describe("progress_card tool", () => {
     });
     expect(tool.parameters).not.toHaveProperty("properties.agentId");
     expect(tool.parameters).not.toHaveProperty("properties.sessionKey");
+  });
+
+  it("reports internal-only storage when progress cards are not visible in chat", async () => {
+    const steps = [
+      { step: "Build", status: "in_progress" as const },
+      { step: "Verify", status: "pending" as const },
+    ];
+    vi.spyOn(gateway, "callInProcessGatewayTool")
+      .mockResolvedValueOnce({
+        card: {
+          sessionKey: "agent:main:main",
+          markdown: "Running build",
+          steps,
+          revision: 1,
+          updatedAt: 1,
+        },
+      })
+      .mockResolvedValueOnce({
+        card: {
+          sessionKey: "agent:main:main",
+          markdown: "Waiting on build",
+          revision: 2,
+          updatedAt: 2,
+        },
+      })
+      .mockResolvedValueOnce({ card: null });
+    const tool = createProgressCardTool({
+      agentSessionKey: "agent:main:main",
+      visibleInChat: false,
+    });
+
+    const planned = await tool.execute("call-1", { markdown: "Running build", plan: steps });
+    expect(planned.details).toEqual({
+      revision: 1,
+      steps: { completed: 0, total: 2 },
+      visibleInChat: false,
+    });
+    expect(planned.content[0]).toEqual({
+      type: "text",
+      text: expect.stringContaining("Progress card saved internally (rev 1, 0/2 done)"),
+    });
+    expect(planned.content[0]).toEqual({
+      type: "text",
+      text: expect.stringContaining("not visible in this chat surface"),
+    });
+
+    const note = await tool.execute("call-2", { markdown: "Waiting on build" });
+    expect(note.details).toEqual({ revision: 2, steps: null, visibleInChat: false });
+    const noteReceipt = note.content[0];
+    expect(noteReceipt?.type === "text" && JSON.parse(noteReceipt.text)).toMatchObject({
+      revision: 2,
+      steps: null,
+      visibleInChat: false,
+      next: expect.stringContaining("not visible in this chat surface"),
+    });
+
+    const cleared = await tool.execute("call-3", {});
+    expect(cleared.details).toEqual({ revision: null, steps: null });
+    expect(cleared.content[0]).toEqual({ type: "text", text: "Progress card cleared" });
+  });
+
+  it.each([
+    {
+      name: "internal webchat channel",
+      params: { channel: "webchat", explicitVisibleInChat: false },
+      expected: true,
+    },
+    {
+      name: "telegram with streaming.mode off",
+      params: {
+        channel: "telegram",
+        config: { channels: { telegram: { streaming: { mode: "off" as const } } } },
+        explicitVisibleInChat: true,
+      },
+      expected: false,
+    },
+    {
+      name: "telegram account streaming.mode off overriding channel progress",
+      params: {
+        channel: "telegram",
+        accountId: "bot-a",
+        config: {
+          channels: {
+            telegram: {
+              streaming: { mode: "progress" as const },
+              accounts: { "bot-a": { streaming: { mode: "off" as const } } },
+            },
+          },
+        },
+        explicitVisibleInChat: true,
+      },
+      expected: false,
+    },
+    {
+      name: "telegram account streaming.mode progress overriding channel off",
+      params: {
+        channel: "telegram",
+        accountId: "bot-a",
+        config: {
+          channels: {
+            telegram: {
+              streaming: { mode: "off" as const },
+              accounts: { "bot-a": { streaming: { mode: "progress" as const } } },
+            },
+          },
+        },
+        explicitVisibleInChat: true,
+      },
+      expected: true,
+    },
+    {
+      name: "external non-progress channel with no live plan handler",
+      params: { channel: "whatsapp", explicitVisibleInChat: false },
+      expected: false,
+    },
+    {
+      name: "external channel exec completion wake",
+      params: {
+        channel: "telegram",
+        config: { channels: { telegram: { streaming: { mode: "progress" as const } } } },
+        inputProvenance: { kind: "internal_system" as const, sourceTool: "exec" },
+      },
+      expected: false,
+    },
+  ])("resolves chat visibility for $name", ({ params, expected }) => {
+    expect(resolveProgressCardVisibleInChat(params)).toBe(expected);
   });
 });

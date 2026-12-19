@@ -228,6 +228,22 @@ it("keeps a fallback's pending turn and completed tool call verbatim and stable"
   expect(sticky.messages.slice(0, fallback.messages.length)).toEqual(fallback.messages);
 });
 
+it("records the prompt of the failed model's tool call as the size a fallback replaced", () => {
+  const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  Object.assign(history.at(-1)!, { usage: { input: 42_000 } });
+  const pending = [
+    userTurn("PENDING: deploy once"),
+    Object.assign(reply(A, "deploying", "call-1"), { usage: { input: 80_000 } }),
+    toolResult("call-1", "deployed"),
+  ];
+  const messages = [...history, ...pending];
+  const fallback = viewOf(messages, B, history.length)!;
+  expect(fallback.record).toMatchObject({ previousModel: A, promptTokensBefore: 80_000 });
+  // A retry of the request keeps the size from before B's first reply.
+  const retry = [...messages, Object.assign(reply(B, "failed"), { usage: { input: 24_100 } })];
+  expect(viewOf(retry, B, history.length)?.record?.promptTokensBefore).toBe(80_000);
+});
+
 it("keeps a fallback turn whole on later turns when the user steered after a tool result", () => {
   const history = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
   // The user steers while A's tool runs; A then fails and B takes the admitted turn.
@@ -552,6 +568,13 @@ it("keeps the whole history on later turns of a model whose run was served it", 
   // A switch to another model is still bounded, and records its view for its later turns.
   const switched = viewOf(pending, "openai/other", onB.length)!;
   expect(switched.record).toMatchObject({ previousModel: B });
+  // It records the prompt the last reply sent, the size the view replaced.
+  const last = { ...onB.at(-1)!, usage: { input: 42_000 } } as AgentMessage;
+  const sized = [...onB.slice(0, -1), last, userTurn("question 43")];
+  expect(viewOf(sized, "openai/other", onB.length)?.record).toMatchObject({
+    previousModel: B,
+    promptTokensBefore: 42_000,
+  });
   expect(viewOf([...pending, reply("openai/other", "answer 42")], "openai/other")).toBeDefined();
 });
 
@@ -636,7 +659,11 @@ describe("idle return", () => {
     const first = idleView([...history, returning], history.length, cold)!;
     expect(first).toMatchObject({ switched: false, idle: true });
     expect(first.omitted).toBeGreaterThan(0);
-    expect(first.record).toEqual({ omitted: first.omitted, idle: true });
+    expect(first.record).toEqual({
+      omitted: first.omitted,
+      idle: true,
+      promptTokensBefore: 160_000,
+    });
     expect(JSON.stringify(first.messages[0])).not.toContain("Previous:");
     expect(first.messages.at(-1)).toBe(returning);
 
