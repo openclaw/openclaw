@@ -394,6 +394,47 @@ it.each([false, true])("projects cooldown only when unavailable (%s)", async (av
   expect(evaluateEntry).toHaveBeenCalledTimes(hostEvaluations);
 });
 
+it.each([
+  { id: "gemini-2.5-flash", api: undefined, plan: false, recording: true },
+  { id: "gemini-2.5-flash", api: "google-interactions", plan: false, recording: true },
+  { id: "gemini-2.5-flash", api: "google-generative-ai", plan: false, recording: false },
+  { id: "gemini-3.5-flash-lite", api: "google-generative-ai", plan: true, recording: true },
+  { id: "gemini-3.5-flash-lite", api: "google-generative-ai", plan: false, recording: false },
+] as const)(
+  "uses the selected Gemini route for $id with $api (plan: $plan)",
+  async ({ id, api, plan, recording }) => {
+    const provider = "google";
+    const baseUrl = "https://generativelanguage.googleapis.com/v1beta";
+    const context = createModelsListTestContext({
+      cfg: { models: { providers: { google: { api, baseUrl, models: [] } } } },
+      catalog: [
+        {
+          provider,
+          id,
+          name: "Gemini",
+          api: api ?? "google-generative-ai",
+          baseUrl,
+          input: ["text", "image", "video"],
+        },
+      ],
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({
+        "google:key": { type: "api_key", provider, key: "fixture" },
+        ...(plan ? { "google:plan": { ...oauth("google"), provider } } : {}),
+      }),
+    });
+    const response = await requestModelsList(context, { agentId: "main", provider });
+    const result = response.mock.calls[0]?.[1];
+    expect(result).toMatchObject({ models: [{ provider, id, available: true }] });
+    const acceptsAudio = { models: [{ input: expect.arrayContaining(["audio"]) }] };
+    if (recording) {
+      expect(result).toMatchObject(acceptsAudio);
+    } else {
+      expect(result).not.toMatchObject(acceptsAudio);
+    }
+  },
+);
+
 it("publishes discovered audio inputs in models.list without widening runtime inputs", async () => {
   const provider = "clawrouter";
   const id = "openai/fixture";
@@ -447,6 +488,10 @@ it("publishes discovered audio inputs in models.list without widening runtime in
       "clawrouter:default": { type: "api_key", provider, key: "fixture" },
     }),
     catalogDiagnostics: { providerOutcomes: [{ provider, status: "ready" }] },
+  });
+  const picker = await requestModelsList(context, { agentId: "main", provider });
+  expect(picker.mock.calls[0]?.[1]).toMatchObject({
+    models: [{ provider, id, input: ["text", "image", "audio"] }],
   });
   const respond = await requestModelsList(context, {
     agentId: "main",

@@ -60,20 +60,18 @@ function resolveCatalogTriggerStatus(
 }
 
 type ModelControlsViewProps = ChatModelControlsProps & {
+  readSelection?: ReturnType<typeof createChatModelSelection>;
   showEffort?: boolean;
   initialDefaultsPending?: boolean;
 };
 
-function createChatModelControls(props: ModelControlsViewProps): Accessor<{
-  model: ChatModelPickerParams;
-  effort: ChatEffortPickerParams;
-  showEffort: boolean;
-}> {
-  const catalogEntries = createMemo(() => props.modelCatalog);
+export function createChatModelSelection(readModel: Accessor<ChatModelControlsProps>) {
+  const catalogEntries = createMemo(() => readModel().modelCatalog);
   const catalogIndex = createMemo(() => prepareChatModelCatalog(catalogEntries()));
   const selectCatalog = createMemo(() => prepareChatModelSelectCatalog(catalogEntries()));
   const selectionInputs = createMemo(
     () => {
+      const props = readModel();
       const state = props.modelCatalogState;
       const session = props.selectedSession;
       const defaults = props.sessionsResult?.defaults;
@@ -111,7 +109,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     },
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
-  const selection = createMemo(() => {
+  return createMemo(() => {
     const [
       policy,
       retired,
@@ -362,7 +360,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
             currentOverride || defaultModel ? triggerRuntime : null,
           );
     return {
-      catalog,
+      runtimeEntry: resolveModelRuntimeEntry(selectedEntry, triggerRuntime),
       policy,
       retired,
       uninitialized,
@@ -379,15 +377,23 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         brandedLabel && selectedEntry && (!modelSelectionLocked || currentOverride)
           ? resolveChatModelPickerLabel(selectedEntry, brandedLabel, triggerRuntime)
           : undefined,
-      triggerRuntime,
     };
   });
+}
+
+function createChatModelControls(props: ModelControlsViewProps): Accessor<{
+  model: ChatModelPickerParams;
+  effort: ChatEffortPickerParams;
+  showEffort: boolean;
+}> {
+  const localSelection = createMemo(() => createChatModelSelection(() => props), { lazy: true });
+  const selection = () => (props.readSelection ?? localSelection())();
   const fastModeInputs = createMemo(
     () => {
       const target = props.fastModeTarget ?? props.selectedSession;
       const defaults = props.sessionsResult?.defaults;
       return [
-        catalogEntries(),
+        props.modelCatalog,
         selection().currentOverride,
         target?.model,
         target?.modelProvider,
@@ -437,7 +443,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
   });
   return createMemo(() => {
     const {
-      catalog,
+      runtimeEntry,
       policy,
       retired,
       uninitialized,
@@ -451,7 +457,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       sessionModelPinned,
       committedModelLabel,
       triggerBrandedLabel,
-      triggerRuntime,
     } = selection();
     const catalogState = props.modelCatalogState;
     const setupRequired =
@@ -526,13 +531,9 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const selectedContextWindow =
       contextWindowOwner?.contextWindow ?? contextWindowOwner?.contextWindowDefault ?? "";
     const defaultContextWindow = contextWindowOwner?.contextWindowDefault;
-    const accessProgramModel = resolveModelRuntimeEntry(
-      catalog.entry(currentOverride || defaultModel),
-      triggerRuntime,
-    );
     const effectiveAccessProgram =
       !retired && !uninitialized && !modelSettingsPending
-        ? accessProgramModel?.cyberAccessProgramDefault
+        ? runtimeEntry?.cyberAccessProgramDefault
         : undefined;
     const accessPrograms =
       props.connected &&
@@ -541,7 +542,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       !retired &&
       !uninitialized &&
       !modelSettingsPending
-        ? accessProgramModel?.availableAccessPrograms?.cyber
+        ? runtimeEntry?.availableAccessPrograms?.cyber
         : undefined;
     const daybreak = resolveDaybreakAccessProgram(
       accessPrograms,

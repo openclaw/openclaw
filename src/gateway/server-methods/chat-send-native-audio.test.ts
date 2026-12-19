@@ -16,6 +16,11 @@ import {
   prepareAttachmentFixture,
 } from "./chat-send-attachments.test-support.js";
 import { normalizeChatSendRequest } from "./chat-send-request.js";
+import { buildModelsListResult } from "./models-list-result.js";
+import {
+  createModelsListTestContext,
+  modelAuthStore,
+} from "./models-list-result.openai-routes.test-support.js";
 import { resolveSessionCreateInitialTurn } from "./session-create-initial-turn.js";
 
 it.each(
@@ -283,6 +288,114 @@ it.each([
         undefined,
         expect.objectContaining({ message: expect.stringContaining(reason) }),
       );
+    });
+  },
+);
+
+it.each([
+  { id: "gemini-2.5-flash", plan: false, pinKey: false, accepted: true },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: false, accepted: true },
+  { id: "gemini-3.5-flash-lite", plan: false, pinKey: false, accepted: false },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false },
+])(
+  "checks the selected Gemini account for a retained recording on $id (plan: $plan, pin key: $pinKey)",
+  async ({ id, plan, pinKey, accepted }) => {
+    await withOpenClawTestState({ label: "gemini-recording" }, async (state) => {
+      const params = attachmentParams("gemini-recording", "clip.wav", wav);
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const cfg = enabledConfig(state, { mode: "off" });
+      const model = {
+        provider: "google",
+        id,
+        name: "Gemini",
+        api: "google-generative-ai" as const,
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        input: ["text" as const, "image" as const],
+      };
+      if (id === "gemini-3.5-flash-lite") {
+        cfg.models = {
+          providers: { google: { api: model.api, baseUrl: model.baseUrl, models: [] } },
+        };
+      }
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: [model],
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({
+          "google:key": { type: "api_key", provider: "google", key: "fixture" },
+          ...(plan
+            ? {
+                "google:plan": {
+                  type: "oauth" as const,
+                  provider: "google",
+                  access: "fixture",
+                  refresh: "fixture",
+                  expires: Date.now() + 30 * 60_000,
+                },
+              }
+            : {}),
+        }),
+      });
+      const { result, respond } = await prepareAttachmentFixture({
+        params,
+        session: {
+          cfg,
+          resolvedSessionModel: { provider: model.provider, model: model.id },
+          entry: {
+            providerOverride: "google",
+            modelOverride: id,
+            ...(pinKey
+              ? { authProfileOverride: "google:key", authProfileOverrideSource: "user" as const }
+              : {}),
+          },
+        },
+        abortCleanup: () => {},
+        context: {
+          ...context,
+          logGateway: createSubsystemLogger("test/native-audio"),
+          readChatMetadata: async (readScope) => ({
+            swarmEnabled: false,
+            ...(await buildModelsListResult({
+              source: { kind: "gateway", context },
+              agentId: readScope.agentId,
+              readScope,
+              params: { view: "configured" },
+            })),
+          }),
+        },
+      });
+      if (!accepted) {
+        expect(result.ok).toBe(false);
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("accepts audio input") }),
+        );
+        return;
+      }
+      expect(respond).not.toHaveBeenCalled();
+      assert(result.ok);
+      const input = resolveAttemptProviderInput({ ...model, api: "google-interactions" }, cfg);
+      const replay = await materializeProviderContext({
+        workspaceDir: state.workspaceDir,
+        supportsNativeAudio: input?.includes("audio"),
+        context: {
+          messages: [
+            buildPersistedUserTurnMessage({
+              text: "listen",
+              media: result.value.mediaPathOffloads,
+            }),
+            { role: "user", content: "again", timestamp: 2 },
+          ],
+        },
+      });
+      expect(replay.messages[0]?.content).toContainEqual({
+        type: "audio",
+        data: wav.toString("base64"),
+        mimeType: "audio/wav",
+      });
+      expect(resolveAttemptProviderInput(model, cfg)).toBeUndefined();
     });
   },
 );

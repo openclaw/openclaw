@@ -4,6 +4,7 @@ import {
   normalizeConfig,
   resolveFastModeSupport,
   resolveModelRoutes,
+  supportsNativeAudioInput,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -31,6 +32,25 @@ function thinking(modelId: string) {
 }
 
 describe("google provider policy public artifact", () => {
+  it("only offers recording for Gemini text models on AI Studio Interactions", () => {
+    const gemini = {
+      provider: "google",
+      modelId: "gemini-2.5-flash",
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    };
+    expect(supportsNativeAudioInput(gemini)).toBe(true);
+    for (const override of [
+      { provider: "google-vertex" },
+      { modelId: "gemma-4-26b-a4b-it" },
+      { modelId: "gemini-2.5-flash-image" },
+      { api: "google-generative-ai" },
+      { baseUrl: "https://proxy.example.test/v1beta" },
+    ]) {
+      expect(supportsNativeAudioInput({ ...gemini, ...override })).toBe(false);
+    }
+  });
+
   it("normalizes Google provider config without loading the full provider plugin", () => {
     const providerConfig = {
       baseUrl: "https://generativelanguage.googleapis.com",

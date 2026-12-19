@@ -38,6 +38,7 @@ import {
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
   resolveDraftModelControls,
+  resolveDraftSelectionTarget,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
@@ -437,17 +438,40 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     });
   }
 
+  private selectionTarget() {
+    return {
+      model: this.effectiveModel,
+      agentRuntime: this.agentRuntime,
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      ...this.metadataState,
+    };
+  }
+
+  supportsAudioInput(): boolean {
+    const state = this.metadataState;
+    if (
+      !this.ownsMetadata() ||
+      !this.pendingAgent ||
+      this.initialModelPending ||
+      this.restoringPreference ||
+      state.status !== "ready" ||
+      state.retired ||
+      state.displayOnly
+    ) {
+      return false;
+    }
+    const entry = resolveDraftSelectionTarget(this.selectionTarget())?.entry;
+    return entry?.available !== false && entry?.input?.includes("audio") === true;
+  }
+
   accessProgramForSubmission(): CyberAccessProgram | undefined {
     if (!this.ownsMetadata() || this.metadataState.status !== "ready") {
       return this.cyberAccessProgram;
     }
     return resolveDraftAccessProgram({
-      model: this.effectiveModel,
-      agentRuntime: this.agentRuntime,
-      agent: this.pendingAgent,
-      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      ...this.selectionTarget(),
       requested: this.cyberAccessProgram,
-      ...this.metadataState,
     });
   }
 

@@ -595,14 +595,16 @@ function ChatAudioPlayerContent(
             <div class="chat-audio-player__timeline">
               <Seek />
             </div>
-            <button
-              type="button"
-              class="chat-audio-player__volume"
-              aria-label={t(state.muted ? "chat.mediaPlayer.unmute" : "chat.mediaPlayer.mute")}
-              onClick={toggleMuted}
-            >
-              <Icon name={state.muted ? "volumeX" : "volume2"} />
-            </button>
+            <Show when={!props.recording}>
+              <button
+                type="button"
+                class="chat-audio-player__volume"
+                aria-label={t(state.muted ? "chat.mediaPlayer.unmute" : "chat.mediaPlayer.mute")}
+                onClick={toggleMuted}
+              >
+                <Icon name={state.muted ? "volumeX" : "volume2"} />
+              </button>
+            </Show>
           </div>
         </Show>
         <Show when={props.recording && props.caption}>
@@ -619,7 +621,7 @@ function ChatAudioPlayerContent(
         <audio
           class="chat-audio-player__media"
           preload="metadata"
-          muted={state.muted}
+          muted={!props.recording && state.muted}
           ref={setMedia}
           onLoadedMetadata={(event) => {
             const media = event.currentTarget;

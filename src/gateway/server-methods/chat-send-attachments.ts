@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
+import { findModelCatalogEntry, findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -83,10 +83,9 @@ export async function prepareChatSendAttachments(params: {
       );
     }
     if (normalizedAttachments.length > 0) {
-      const deviceFolder = Boolean(
-        (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
-          ?.deviceFolder,
-      );
+      const sessionEntry =
+        admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry;
+      const deviceFolder = Boolean(sessionEntry?.deviceFolder);
       const prepareAttachmentsStartedAtMs = performance.now();
       await measureDiagnosticsTimelineSpan(
         "gateway.chat_send.prepare_attachments",
@@ -140,14 +139,33 @@ export async function prepareChatSendAttachments(params: {
               provider: resolvedSessionModel.provider,
               modelId: resolvedSessionModel.model,
             });
-            if (
-              model?.api !== "openai-responses" ||
-              (!model.input?.includes("audio") &&
+            if (model?.api === "openai-responses") {
+              if (
+                !model.input?.includes("audio") &&
                 !snapshot?.acceptedDiscoveryOrigins?.some(
                   ({ provider }) => provider === model.provider,
-                ))
-            ) {
-              throw new Error(unsupported);
+                )
+              ) {
+                throw new Error(unsupported);
+              }
+            } else {
+              const { models } = await context.readChatMetadata({
+                agentId,
+                sessionKey: session.sessionKey,
+                sessionEntry,
+                includeModels: true,
+                requesterProfileId: params.client?.authenticatedUserProfile?.profileId,
+                assertCurrent: assertInputCurrent,
+              });
+              assertInputCurrent();
+              const selected = findModelInCatalog(
+                models ?? [],
+                resolvedSessionModel.provider,
+                resolvedSessionModel.model,
+              );
+              if (!selected?.input?.includes("audio") || selected.available === false) {
+                throw new Error(unsupported);
+              }
             }
             for (const index of recordings) {
               const ref = offloadedRefs.find((entry) => entry.sourceIndex === index);
