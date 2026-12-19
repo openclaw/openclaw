@@ -10,6 +10,9 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { readStoredClaw } from "./claw-store.js";
 import { checkDeviceTokenPeer } from "./device-token-binding.js";
 import { createOpenClawIdService } from "./service.js";
@@ -35,6 +38,39 @@ function service(stateDir: string, settings: GatewayOpenClawIdConfig) {
     getStateDir: () => stateDir,
     log: { warn: vi.fn(), info: vi.fn() },
   });
+}
+
+async function expectUnavailableStatus(
+  owner: ReturnType<typeof service>,
+  settings: GatewayOpenClawIdConfig,
+  status: { state: "unconfigured"; missing: string[] } | { state: "failed"; reason: string },
+) {
+  const method = "openclawId.status";
+  const context = createContext([], () => ({ gateway: { openclawId: settings } }));
+  for (const openclawIdPeerKey of [undefined, `iroh:${"ab".repeat(32)}`]) {
+    const respond = vi.fn();
+    await openclawIdHandlers[method]!({
+      req: { type: "req", id: "status", method, params: {} },
+      params: {},
+      client: {
+        connect: gatewayConnect(["operator.read"]),
+        internal: { isLocalClient: true, openclawIdPeerKey },
+      },
+      context: { ...context, openclawIdService: owner },
+      isWebchatConnect: () => false,
+      respond,
+    });
+    expect(respond).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({
+        status,
+        link: { version: 2, linked: false },
+        owner: false,
+        connection: { kind: "none" },
+      }),
+    );
+    expect(respond.mock.calls[0]![1]).not.toHaveProperty("ownerDeviceCount");
+  }
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -69,7 +105,8 @@ it("keeps the original unversioned v1 response and does not initialize v2 keys",
 });
 
 it("does not fall back to v1 when v2 settings are incomplete", async ({ state }) => {
-  const owner = service(state.stateDir, { protocol: "v2", enabled: true });
+  const settings = { protocol: "v2", enabled: true } as const;
+  const owner = service(state.stateDir, settings);
   try {
     await owner.loadTokenBindings();
     await owner.resumeResetSuspension();
@@ -77,7 +114,7 @@ it("does not fall back to v1 when v2 settings are incomplete", async ({ state })
       await checkDeviceTokenPeer({ deviceId: "local", role: "operator", peerKey: undefined }),
     ).toEqual({ ok: true });
     await owner.reconcileRuntimePolicy();
-    expect(owner.status()).toMatchObject({
+    await expectUnavailableStatus(owner, settings, {
       state: "unconfigured",
       missing: ["issuerUrl", "discoveryUrl", "loaderDomain", "relayUrl"],
     });
@@ -200,6 +237,11 @@ it("requires local sign-in and account confirmation for the exact binding before
     expect(
       await checkDeviceTokenPeer({ deviceId: "local", role: "operator", peerKey: undefined }),
     ).toEqual({ ok: true });
+    await owner.reconcileRuntimePolicy();
+    await expectUnavailableStatus(owner, v2, {
+      state: "failed",
+      reason: "OpenClaw ID v2 endpoint key refused: keys_missing",
+    });
     await expect(owner.liveAuthority()).rejects.toThrow("keys_missing");
     await expect(fs.stat(endpoint)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
