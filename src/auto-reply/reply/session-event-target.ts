@@ -1,3 +1,4 @@
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import {
   assertAdmittedRunOperatorAuthority,
@@ -25,6 +26,7 @@ import {
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { isSessionDeliveryGenerationUnavailableError } from "../../config/sessions/session-delivery-generation-errors.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -48,6 +50,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { channelRouteDedupeKey, stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
@@ -459,6 +462,15 @@ export async function prepareSessionEventTargetForHost(
       lease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }), {
         env,
         ...(target.sessionId ? {} : { absent: true }),
+      }).catch((error: unknown) => {
+        if (
+          options.recoveringScriptWake &&
+          isSessionDeliveryGenerationUnavailableError(error) &&
+          classifyGatewayStorageFailure(error) === "unavailable"
+        ) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        throw error;
       });
       prepared?.assertCurrent();
       assertAcceptance();
@@ -511,8 +523,11 @@ export async function prepareSessionEventTargetForHost(
             throw error;
           }
           if (
-            error instanceof OperatorRefusalError &&
-            error.refusal === "access-check-unavailable"
+            (error instanceof OperatorRefusalError &&
+              error.refusal === "access-check-unavailable") ||
+            (requester.kind === "channel" &&
+              error instanceof WorkerTaskError &&
+              error.code === "overloaded")
           ) {
             throw new GatewayOperatorAccessUnavailableError();
           }

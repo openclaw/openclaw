@@ -8,7 +8,7 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import * as sessionEventContext from "../auto-reply/reply/session-event-context.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import {
   listSessionPendingInputs,
   readSessionPendingInput,
@@ -17,6 +17,7 @@ import { findTranscriptEvent } from "../config/sessions/session-transcript-match
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { CronService } from "../cron/service.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -30,6 +31,7 @@ it.for([false, true])(
   { timeout: 165_000 },
   async (humanFirst, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("queued-input-restart"), async () => {
+      const { readSessionEntryReadOnlyInWorker } = entryReads;
       const parent = "agent:main:dashboard:queued-restart";
       const target = { agentId: "main", sessionKey: `${parent}:thread:42` };
       const deliveryContext = { channel: "discord", to: "channel:123" };
@@ -46,6 +48,8 @@ it.for([false, true])(
       let unavailableAttempts = 0;
       let scriptJobId: string | undefined;
       let transientReads = 0;
+      let generationRefused = false;
+      // oxlint-disable-next-line typescript/unbound-method -- The spy passes its receiver via call.
       const readJob = CronService.prototype.readJob;
       using jobReads = vi.spyOn(CronService.prototype, "readJob").mockImplementation(function (
         this: CronService,
@@ -58,6 +62,27 @@ it.for([false, true])(
           );
         }
         return readJob.call(this, id);
+      });
+      const readEntries = entryReads.withSessionEntriesFromStoresInWorker;
+      using generationReads = vi.spyOn(entryReads, "withSessionEntriesFromStoresInWorker");
+      generationReads.mockImplementation((inputs, consume, options) => {
+        if (
+          !humanFirst &&
+          transientReads > 0 &&
+          !generationRefused &&
+          inputs.some(
+            (input) =>
+              input.projection === "sharing" &&
+              input.includeAuthorization &&
+              input.sessionKeys?.includes(target.sessionKey),
+          )
+        ) {
+          generationRefused = true;
+          return Promise.reject(
+            new SqliteWorkerError("generation read not entered", "unavailable"),
+          );
+        }
+        return readEntries(inputs, consume, options);
       });
       using stageWake = vi.spyOn(sessionEventContext, "stageSessionEventInput");
       const assertRequesterAvailable = () => {
@@ -212,6 +237,15 @@ it.for([false, true])(
           ).toBeGreaterThanOrEqual(11);
           expect(transientReads).toBe(1);
           expect(jobReads).toHaveBeenCalledWith(job.id);
+          expect(generationRefused).toBe(!humanFirst);
+          if (!humanFirst) {
+            expect(
+              await readSessionPendingInput(
+                { ...target, sessionId: entry.sessionId },
+                queuedWake.id,
+              ),
+            ).toMatchObject({ id: queuedWake.id, runId: queuedWake.runId, state: "queued" });
+          }
           requesterAvailable = true;
           await expect(
             withinTest(recovered.promise, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
