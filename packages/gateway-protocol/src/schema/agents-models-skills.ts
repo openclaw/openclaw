@@ -525,6 +525,7 @@ export const GitHubIdentityFactsSchema = closedObject({
     Type.Literal("refreshing"),
     Type.Literal("failed"),
   ]),
+  refreshRetryEligible: Type.Optional(Type.Boolean()),
   oauthScopes: Type.Array(Type.String({ minLength: 1, maxLength: 128, pattern: "\\S" }), {
     maxItems: 32,
   }),

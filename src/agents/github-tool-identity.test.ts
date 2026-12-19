@@ -248,6 +248,32 @@ describe("GitHub tool identity", () => {
     },
   );
 
+  it("projects refresh retry eligibility from the retained claim", async () => {
+    await writeProfile(profilePath(), "managed-token");
+    run.mockImplementation(async () => commandResult());
+    const record = {
+      profileId,
+      accessExpiresAtMs: Date.now() + 60_000,
+      refreshExpiresAtMs: Date.now() + 60_000,
+      scopes: ["repo"],
+      refreshFailure: "failed",
+    };
+    oauthMocks.inspect.mockReturnValue({ state: "valid", record });
+    const config = { tools: { github: { profileId, kind: "oauth" as const } } };
+
+    const fenced = await statusFor(config);
+    expect(fenced.effective.refreshState).toBe("failed");
+    expect(fenced.effective.refreshRetryEligible).toBe(true);
+
+    oauthMocks.inspect.mockReturnValue({
+      state: "valid",
+      record: { ...record, refreshClaim: "6f1a4f2c-2f3e-4a5b-8c7d-9e0f1a2b3c4d" },
+    });
+    const retained = await statusFor(config);
+    expect(retained.effective.refreshState).toBe("failed");
+    expect(retained.effective.refreshRetryEligible).toBe(false);
+  });
+
   it("reports a GitHub rate limit without exposing command diagnostics", async () => {
     vi.mocked(fetch).mockResolvedValue(
       new Response("private diagnostics", {
