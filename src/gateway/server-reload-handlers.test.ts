@@ -116,6 +116,7 @@ import { installWatcherMock } from "./config-reload.watcher.test-support.js";
 import { applyHookMappings, commitHookTransformMappingReload } from "./hooks-mapping.js";
 import { createChannelManager } from "./server-channels.js";
 import { createLazyGatewayCronState } from "./server-cron-lazy.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   GatewayConfigReloadSupersededError,
   type GatewayPluginReloadResult,
@@ -1685,7 +1686,8 @@ describe("gateway hot reload model state", () => {
         );
         expect(await readFile(markerPath, "utf8")).toBe("run\n");
 
-        const resolveGatewayContext = vi.fn(() => undefined);
+        const gatewayContext = createContext([], () => config);
+        const resolveGatewayContext = vi.fn(() => gatewayContext);
         const handlers = createGatewayReloadHandlers({
           scheduler,
           resolveGatewayContext,

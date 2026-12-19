@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import { waitForAgentJob } from "./agent-job.js";
 
 const HARD_TIMEOUT_PHASES = ["preflight", "provider", "post_turn"] as const;
@@ -63,10 +64,7 @@ describe("waitForAgentJob timeout fallback", () => {
     vi.useFakeTimers();
   });
 
-  afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  });
+  afterEach(clearAndRestoreTimers);
 
   it("includes a slow restored-completion read in the wait deadline", async () => {
     const seen = vi.fn();

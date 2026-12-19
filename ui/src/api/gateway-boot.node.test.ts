@@ -1,6 +1,10 @@
 /** @vitest-environment node */
 import { PROTOCOL_VERSION } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
 import { EarlyGateway, takeEarlyGatewaySubscription } from "./gateway-boot.ts";
 import { challengeConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { wsInstances } from "./gateway-socket.test-support.ts";
@@ -31,17 +35,14 @@ async function acceptHello(
   auth?: GatewayHelloOk["auth"],
   features?: GatewayHelloOk["features"],
 ) {
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, {
       type: "hello-ok",
       protocol: PROTOCOL_VERSION,
       ...(auth ? { auth } : {}),
       ...(features ? { features } : {}),
-    },
-  });
+    }),
+  );
   await vi.dynamicImportSettled();
   await vi.waitFor(() => expect(socket.sent.join("\n")).toContain('"sessions.messages.subscribe"'));
   const subscription = socket.sent
@@ -56,12 +57,12 @@ it("hands off one connection, initial history, and ordered events without loss o
   const { socket } = connection;
   const subscription = await acceptHello(connection);
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 1, seq: 1 });
-  socket.emitMessage({
-    type: "res",
-    id: subscription.id,
-    ok: true,
-    payload: { key, initialHistory: { ok: true, payload: { messages: ["snapshot"] } } },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(subscription.id, {
+      key,
+      initialHistory: { ok: true, payload: { messages: ["snapshot"] } },
+    }),
+  );
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 2, seq: 2 });
   await vi.advanceTimersByTimeAsync(0);
 
@@ -101,12 +102,12 @@ it("keeps live delivery when the pane needs a different initial history request"
   const connection = await handshake();
   const { socket } = connection;
   const subscribe = await acceptHello(connection);
-  socket.emitMessage({
-    type: "res",
-    id: subscribe.id,
-    ok: true,
-    payload: { key, initialHistory: { ok: true, payload: { messages: ["old snapshot"] } } },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(subscribe.id, {
+      key,
+      initialHistory: { ok: true, payload: { messages: ["old snapshot"] } },
+    }),
+  );
   socket.emitMessage({ type: "event", event: "boot-proof", payload: 1, seq: 1 });
   await vi.advanceTimersByTimeAsync(0);
   const onEvent = vi.fn();
@@ -131,12 +132,12 @@ it.each([false, true])(
       connection,
       approvals ? { role: "operator", scopes: ["operator.approvals"] } : undefined,
     );
-    socket.emitMessage({
-      type: "res",
-      id: initial.id,
-      ok: true,
-      payload: { key, initialHistory: { ok: true, payload: { messages: ["early snapshot"] } } },
-    });
+    socket.emitMessage(
+      gatewaySuccessFrame(initial.id, {
+        key,
+        initialHistory: { ok: true, payload: { messages: ["early snapshot"] } },
+      }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(boot.adopt(options)).toBe(boot.client);
     const pending = takeEarlyGatewaySubscription(boot.client, key, {
@@ -153,12 +154,12 @@ it.each([false, true])(
       includeLiveToolOutput: true,
       ...(approvals ? { includeApprovals: true } : {}),
     });
-    socket.emitMessage({
-      type: "res",
-      id: upgrade.id,
-      ok: true,
-      payload: { key, ...(approvals ? { approvalReplay: { exec: ["current-approval"] } } : {}) },
-    });
+    socket.emitMessage(
+      gatewaySuccessFrame(upgrade.id, {
+        key,
+        ...(approvals ? { approvalReplay: { exec: ["current-approval"] } } : {}),
+      }),
+    );
     const subscription = await pending;
     expect(subscription?.includeLiveToolOutput).toBe(true);
     if (approvals) {
@@ -180,16 +181,13 @@ it("prepares authorized approval replay on the same observer before the pane att
     scopes: ["operator.approvals"],
   });
   expect(initial.params.includeApprovals).toBe(true);
-  socket.emitMessage({
-    type: "res",
-    id: initial.id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(initial.id, {
       key,
       initialHistory: { ok: true, payload: { messages: ["snapshot"] } },
       approvalReplay: { exec: ["pending-approval"] },
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   expect(boot.adopt(options)).toBe(boot.client);
   const result = await takeEarlyGatewaySubscription(boot.client, key, {
@@ -214,12 +212,12 @@ it("leaves the foreground handoff available to unrelated narration consumers", a
     await takeEarlyGatewaySubscription(boot.client, "agent:main:other", { mode: "narration" }),
   ).toBeNull();
   expect(await takeEarlyGatewaySubscription(boot.client, key, { mode: "narration" })).toBeNull();
-  socket.emitMessage({
-    type: "res",
-    id: initial.id,
-    ok: true,
-    payload: { key, initialHistory: { ok: true, payload: { messages: ["snapshot"] } } },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(initial.id, {
+      key,
+      initialHistory: { ok: true, payload: { messages: ["snapshot"] } },
+    }),
+  );
   const result = await takeEarlyGatewaySubscription(boot.client, key, { initialHistory });
   expect(result?.initialHistory).toEqual({ ok: true, payload: { messages: ["snapshot"] } });
   expect(wsInstances).toHaveLength(1);
@@ -236,16 +234,13 @@ it("counts approval replay against the retained byte bound", async () => {
     role: "operator",
     scopes: ["operator.approvals"],
   });
-  socket.emitMessage({
-    type: "res",
-    id: request().id,
-    ok: true,
-    payload: {
+  socket.emitMessage(
+    gatewaySuccessFrame(request().id, {
       key,
       initialHistory: { ok: true, payload: { messages: [] } },
       approvalReplay: { oversized: "x".repeat(1024 * 1024) },
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   expect(boot.adopt(options)).toBeNull();
   expect(socket.readyState).toBe(3);
@@ -260,12 +255,9 @@ it.each(["route", "timeout", "overflow"])(
     } else if (reason === "timeout") {
       await vi.advanceTimersByTimeAsync(10_000);
     } else {
-      socket.emitMessage({
-        type: "res",
-        id: connect.id,
-        ok: true,
-        payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-      });
+      socket.emitMessage(
+        gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+      );
       for (let index = 1; index <= 257; index++) {
         socket.emitMessage({ type: "event", event: "boot-proof", payload: index, seq: index });
       }
@@ -277,12 +269,13 @@ it.each(["route", "timeout", "overflow"])(
 
 it("hands rejected authentication to the login owner without repeating connect", async () => {
   const { socket, connect } = await handshake();
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: false,
-    error: { code: "UNAUTHORIZED", message: "rejected", details: { code: "AUTH_TOKEN_MISMATCH" } },
-  });
+  socket.emitMessage(
+    gatewayErrorFrame(connect.id, {
+      code: "UNAUTHORIZED",
+      message: "rejected",
+      details: { code: "AUTH_TOKEN_MISMATCH" },
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   const onHello = vi.fn();
   const onClose = vi.fn();
@@ -300,12 +293,13 @@ it.each([false, true])(
   "preserves retryable admission before attachment (retry first: %s)",
   async (retryFirst) => {
     const { socket, connect } = await handshake();
-    socket.emitMessage({
-      type: "res",
-      id: connect.id,
-      ok: false,
-      error: { code: "UNAVAILABLE", message: "temporarily unavailable", retryable: true },
-    });
+    socket.emitMessage(
+      gatewayErrorFrame(connect.id, {
+        code: "UNAVAILABLE",
+        message: "temporarily unavailable",
+        retryable: true,
+      }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     const onHello = vi.fn();
     const onClose = vi.fn();
@@ -326,12 +320,9 @@ it.each([false, true])(
     await vi.advanceTimersByTimeAsync(1_000);
     expect(wsInstances).toHaveLength(2);
     const retry = await handshake();
-    retry.socket.emitMessage({
-      type: "res",
-      id: retry.connect.id,
-      ok: true,
-      payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-    });
+    retry.socket.emitMessage(
+      gatewaySuccessFrame(retry.connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+    );
     retry.socket.emitMessage({ type: "event", event: "boot-proof", payload: "retry", seq: 1 });
     await vi.advanceTimersByTimeAsync(0);
     if (retryFirst) {
@@ -347,12 +338,9 @@ it.each([false, true])(
 
 it("drops buffered events on reconnect and leaves recovery with the protocol owner", async () => {
   const { socket, connect } = await handshake();
-  socket.emitMessage({
-    type: "res",
-    id: connect.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-  });
+  socket.emitMessage(
+    gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+  );
   socket.emitMessage({ type: "event", event: "boot-proof", payload: "retired", seq: 1 });
   const onEvent = vi.fn();
   const onClose = vi.fn();
@@ -409,12 +397,9 @@ it("does not admit history after retirement while its runtime is loading", async
     boot.client.stop();
     boot = new deferred.EarlyGateway(options, key, initialHistory, href);
     const { socket, connect } = await handshake();
-    socket.emitMessage({
-      type: "res",
-      id: connect.id,
-      ok: true,
-      payload: { type: "hello-ok", protocol: PROTOCOL_VERSION },
-    });
+    socket.emitMessage(
+      gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: PROTOCOL_VERSION }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     vi.stubGlobal("location", { href: `${href}-other` });
     expect(boot.adopt(options)).toBeNull();

@@ -2,14 +2,23 @@ import type { ManagedWorktreeGcReceipt, ManagedWorktreeGcResult } from "./types.
 
 export function formatWorktreeGcResult(
   result: ManagedWorktreeGcResult | ManagedWorktreeGcReceipt,
+  target: "cli" | "health" = "cli",
 ): string {
   const outcome = "state" in result && result.state !== "completed" ? result.state : result.outcome;
   const limits =
     result.limitsSatisfied === null ? "unknown" : result.limitsSatisfied ? "satisfied" : "exceeded";
-  const shown = result.issues
-    .map((issue) => `${issue.id ?? issue.stage}: ${issue.reason}`)
-    .join("; ");
-  const omitted = result.issueCount - result.issues.length;
+  const sample =
+    target === "health" && result.issues.find((issue) => retainedCreationIssues.has(issue));
+  const issues = sample
+    ? result.issues.filter((issue) => issue === sample || !retainedCreationIssues.has(issue))
+    : result.issues;
+  const shown = issues.map((issue) => `${issue.id ?? issue.stage}: ${issue.reason}`).join("; ");
+  const omitted = result.issueCount - issues.length;
+  const paths = result.retiredCheckoutPaths;
+  const preserved =
+    target === "health" && paths.length > 1
+      ? [`preserved ${paths.length} checkout paths, first: ${paths[0]}`]
+      : paths.map((path) => `preserved checkout: ${path}`);
   const backlog = result.retiredCheckoutBacklog;
   const pressure = result.removalPressure;
   return (
@@ -19,7 +28,7 @@ export function formatWorktreeGcResult(
       `retired ${result.orphansRetired} orphan records`,
       backlog &&
         `${backlog.directoriesComplete ? "" : "at least "}${backlog.directories} retired checkout directories and ${backlog.bytesComplete ? "" : "at least "}${backlog.bytes} apparent bytes at sweep start`,
-      ...result.retiredCheckoutPaths.map((checkoutPath) => `preserved checkout: ${checkoutPath}`),
+      ...preserved,
       `pruned ${result.snapshotsPruned} snapshots`,
       result.scratch &&
         `scratch (24 h): removed ${result.scratch.entriesRemoved} entries / ${result.scratch.bytesRemoved} bytes, skipped-live ${result.scratch.skippedLive}, deferred ${result.scratch.deferred}`,

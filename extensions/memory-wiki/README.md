@@ -41,7 +41,6 @@ Put config under `plugins.entries.memory-wiki.config`:
   bridge: {
     enabled: false,
     readMemoryArtifacts: true,
-    indexDreamReports: true,
     indexDailyNotes: true,
     indexMemoryRoot: true,
     followMemoryEvents: true,

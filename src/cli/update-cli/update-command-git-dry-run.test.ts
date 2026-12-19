@@ -221,7 +221,7 @@ it.each([
   ["explicit dev", false, "dev", "raw"],
   ["local pin", false, null, "raw"],
   ["blank sha", true, null, "blank"],
-] as const)("inspects --sha (%s)", async (name, shouldRestart, requestedChannel, mode) => {
+] as const)("inspects --sha (%s)", async (_name, shouldRestart, requestedChannel, mode) => {
   const { checkout, source } = createGitFixture(tempDirs.make("git-sha-preview-"));
   commitFile(source, "package.json", '{"name":"openclaw","engines":{"node":">=999.0.0"}}');
   const pinned = git(source, "rev-parse", "HEAD");
@@ -253,7 +253,7 @@ it.each([
     refuseUpdate: () => Promise.reject(new Error("preview attempted mutation")),
   });
   const blank = mode === "blank";
-  expect(preview?.gitPin).toBe(name === "explicit dev" || blank ? undefined : pinned);
+  expect(preview?.gitPin).toBe(blank ? undefined : pinned);
   expect(preview?.preflightNotes.join("\n")).toContain(
     blank ? "Git target metadata is unavailable" : ">=999.0.0",
   );

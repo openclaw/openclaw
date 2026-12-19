@@ -25,7 +25,7 @@ import { listXaiTtsVoices, xaiTTS, xaiTTSStream } from "./tts.js";
 async function resolveXaiSpeechSynthesisRequest(
   req: Pick<
     SpeechSynthesisRequest,
-    "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+    "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
   > & { target?: SpeechSynthesisTarget },
   forcedResponseFormat?: XaiSpeechResponseFormat,
 ) {
@@ -43,6 +43,7 @@ async function resolveXaiSpeechSynthesisRequest(
     responseFormat:
       forcedResponseFormat ?? resolveXaiSpeechResponseFormat(req.target, config.responseFormat),
     timeoutMs: req.timeoutMs,
+    signal: req.signal,
     maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "audio"),
   };
 }

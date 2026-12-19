@@ -2,7 +2,7 @@ import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
 const enMemoryWikiPanel = {
-  dreaming: {
+  memoryWikiPanel: {
     wiki: {
       previewFallbackTitle: "Wiki page",
       close: "Close",

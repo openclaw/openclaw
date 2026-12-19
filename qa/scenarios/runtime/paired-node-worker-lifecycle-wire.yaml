@@ -5,6 +5,8 @@ scenario:
   surface: gateway
   category: gateway.nodes-and-remote-capabilities
   coverage:
+    primary:
+      - gateway.paired-worker-offline-retry
     secondary:
       - gateway.node-inventory
       - gateway.session-apis-session-status
@@ -28,4 +30,4 @@ scenario:
   execution:
     kind: vitest
     path: test/e2e/qa-lab/runtime/paired-node-worker-lifecycle-wire.e2e.test.ts
-    summary: Start a real isolated Gateway, pair a signed node host, then prove bundle repair, offline retry, physical capacity recovery, role-removal fencing, and local-session isolation over the real worker wire.
+    summary: Start a real isolated Gateway, pair a signed node host, then prove bundle repair, offline retry after reconnect, role-removal fencing, and local-session isolation over the real worker wire.

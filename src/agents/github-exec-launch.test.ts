@@ -45,7 +45,7 @@ async function profileAt(root: string, host: string, token?: string) {
   }
   return profile;
 }
-async function run(argv: string[], home: string, options: SpawnOptions = {}) {
+async function run(argv: string[], home: string, options: SpawnOptions) {
   const child = spawn(argv[0]!, argv.slice(1), {
     cwd: home,
     stdio: ["ignore", "pipe", "pipe"],
