@@ -15,10 +15,12 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getProviderEnvVarsCore } from "../../secrets/provider-env-vars.js";
 import { resolveModelRefOverride } from "../../shared/model-ref-override.js";
 import { resolveCommandConfigWithSecrets } from "../command-config-resolution.js";
+import { formatCliCommand } from "../command-format.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
@@ -54,7 +56,16 @@ export function resolveCapabilityProviderAgentId(
   if (rawAgentId !== undefined && !requestedAgentId) {
     throwExpectedCliError("--agent must not be blank");
   }
-  const agentId = resolveAgentOperationAgentId(cfg, requestedAgentId, {
+  if (requestedAgentId !== undefined) {
+    const normalized = normalizeAgentIdStrict(requestedAgentId);
+    if (!normalized.ok) {
+      throwExpectedCliError(
+        `Invalid --agent id. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
+      );
+    }
+    return resolveConfiguredAgentId(cfg, normalized.value);
+  }
+  const agentId = resolveAgentOperationAgentId(cfg, undefined, {
     surface,
     hint: "Pass --agent <id> or set agents.defaults.systemAgent.agentId.",
   });

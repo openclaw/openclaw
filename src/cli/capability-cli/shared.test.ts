@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
-import { parseOptionalTimeoutMs, requireProviderModelOverride } from "./shared.js";
+import {
+  parseOptionalTimeoutMs,
+  requireProviderModelOverride,
+  resolveCapabilityProviderAgentId,
+} from "./shared.js";
 
 describe("capability CLI model overrides", () => {
   it.each([undefined, "", " \t"])("keeps a blank override %j absent", (raw) => {
@@ -19,6 +24,38 @@ describe("capability CLI model overrides", () => {
       provider: "provider ",
       model: " model/revision",
     });
+  });
+});
+
+describe("capability CLI provider agent selection", () => {
+  const config: OpenClawConfig = {
+    agents: { ownership: "explicit", entries: { main: {}, support: {} } },
+  };
+
+  it("keeps a configured explicit agent", () => {
+    expect(resolveCapabilityProviderAgentId(config, "support")).toBe("support");
+  });
+
+  it.each(["客服", "---", "🚀"])(
+    "rejects the unrepresentable --agent %j instead of inspecting main",
+    (agent) => {
+      expect(() => resolveCapabilityProviderAgentId(config, agent)).toThrow(ExpectedCliError);
+      expect(() => resolveCapabilityProviderAgentId(config, agent)).toThrow(
+        "Invalid --agent id. Run openclaw agents list to see configured agents.",
+      );
+    },
+  );
+
+  it("still reports an unknown but representable agent id", () => {
+    expect(() => resolveCapabilityProviderAgentId(config, "ghost")).toThrow(
+      'Unknown agent id "ghost". Run openclaw agents list to see configured agents.',
+    );
+  });
+
+  it("falls back to the ambient owner when no agent is requested", () => {
+    expect(resolveCapabilityProviderAgentId({ agents: { entries: { main: {} } } }, undefined)).toBe(
+      "main",
+    );
   });
 });
 
