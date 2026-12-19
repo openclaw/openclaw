@@ -9,7 +9,10 @@ import {
   TransportItemType,
 } from "@grafana/faro-web-sdk";
 import { TracingInstrumentation } from "@grafana/faro-web-tracing";
-import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import {
+  GatewayPayloadLimitError,
+  GatewayProtocolRequestError,
+} from "@openclaw/gateway-client/browser";
 import { type ChatReplyStage, setGatewayRequestTracer } from "../api/gateway-request-trace.ts";
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -290,33 +293,44 @@ class GatewayRelayTransport extends BaseTransport {
       return;
     }
     this.#flushing = true;
+    let combine = true;
     try {
       // The batch in flight leaves the queue, so overflow evicts only unsent batches.
       for (let batch = this.#queue.shift(); batch !== undefined; batch = this.#queue.shift()) {
-        if (batch.every((item) => item.type !== TransportItemType.TRACE)) {
+        const batches = [batch];
+        let count = batch.length;
+        const type = batch[0]?.type;
+        if (
+          combine &&
+          type !== TransportItemType.TRACE &&
+          batch.every((item) => item.type === type)
+        ) {
           const meta = JSON.stringify(batch[0]?.meta);
           for (
             let next = this.#queue[0];
             next &&
-            batch.length + next.length <= MAX_BATCHED_ITEMS &&
-            next.every(
-              (item) => item.type !== TransportItemType.TRACE && JSON.stringify(item.meta) === meta,
-            );
+            count + next.length <= MAX_BATCHED_ITEMS &&
+            next.every((item) => item.type === type && JSON.stringify(item.meta) === meta);
             next = this.#queue[0]
           ) {
             this.#queue.shift();
-            batch.push(...next);
+            batches.push(next);
+            count += next.length;
           }
         }
-        this.#queuedItems -= batch.length;
+        this.#queuedItems -= count;
         try {
-          await client.request(BROWSER_TELEMETRY_EXPORT_METHOD, getTransportBody(batch));
+          await client.request(BROWSER_TELEMETRY_EXPORT_METHOD, getTransportBody(batches.flat()));
         } catch (error) {
           if (!(error instanceof GatewayProtocolRequestError) || error.retryable) {
             // Disconnects and retryable refusals keep the records for the next connection.
             if (!this.#disabled) {
-              this.#queue.unshift(batch);
-              this.#queuedItems += batch.length;
+              this.#queue.unshift(...batches);
+              this.#queuedItems += count;
+            }
+            if (error instanceof GatewayPayloadLimitError && batches.length > 1) {
+              combine = false;
+              continue;
             }
             return;
           }
