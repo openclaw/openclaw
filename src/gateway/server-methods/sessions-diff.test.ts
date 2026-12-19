@@ -622,12 +622,101 @@ describe("loadSessionDiff", () => {
             expect.soft((await readDiff({ scope, summaryOnly })).files).toMatchObject(edited);
           }
         }
+        if (restored) {
+          write("new.txt", "one\n");
+          write("old.txt", "one\n");
+          mockSession(repoRoot, { worktree: managed, sessionDiffBaseline: await baseline() });
+          for (const summaryOnly of [false, true]) {
+            expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
+              files: [],
+              additions: 0,
+              deletions: 0,
+            });
+          }
+        }
       } finally {
         await closeOpenClawStateDatabaseAsync();
         await drainGlobalSingletonLifecycleState("restart");
       }
     },
   );
+
+  it("matches a saved chained rename and both records of a file removed from the index", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    await drainGlobalSingletonLifecycleState("restart");
+    const stateRoot = tempDir("openclaw-review-chain-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+    try {
+      openOpenClawStateDatabase();
+      seedRepo({ "first.txt": "original source\n", "notes.txt": "earlier\n" });
+      repoGit("checkout", "-qb", "task");
+      repoGit("mv", "first.txt", "middle.txt");
+      commitFiles("rename on branch");
+      const baseCommit = revision();
+      repoGit("rm", "-q", "--cached", "notes.txt");
+      write("last.txt", "original source\n");
+      repoGit("add", "last.txt");
+      const capture = () =>
+        captureSessionDiffBaseline({
+          cwd: repoRoot,
+          workspaceRoot: repoRoot,
+          baseCommit,
+          sessionId: "s1",
+        });
+      const copies = [await baseline(), await capture()];
+      repoGit("rm", "-q", "middle.txt");
+      const moves = [await baseline(), await capture()];
+      const worktree = { id: randomUUID(), repoRoot, branch: "task" };
+      await seedManagedReview(
+        worktree,
+        { sessionKey: "agent:main:s1", sessionId: "s1" },
+        stateRoot,
+        baseCommit,
+      );
+      const rename = { path: "last.txt", status: "renamed", oldPath: "middle.txt" };
+      const check = async (
+        baselines: typeof moves,
+        files: Array<{ path: string; status: string; oldPath?: string; untracked?: boolean }>,
+        additions: number,
+      ) => {
+        for (const sessionDiffBaseline of baselines) {
+          mockSession(repoRoot, { worktree, sessionDiffBaseline });
+          for (const scope of ["all", "uncommitted"] as const) {
+            for (const summaryOnly of [false, true]) {
+              expect.soft(await readDiff({ scope, summaryOnly })).toMatchObject({
+                baseRef: baseCommit,
+                files,
+                additions,
+                deletions: 0,
+              });
+            }
+          }
+        }
+      };
+      await check(copies, [rename], 0);
+      await check(moves, [], 0);
+      append("last.txt", "x\n");
+      append("notes.txt", "x\n");
+      await check(moves, [rename, { path: "notes.txt", status: "added", untracked: true }], 3);
+      write("last.txt", "original source\n");
+      write("notes.txt", "earlier\n");
+      await check(moves, [], 0);
+      write("middle.txt", "original source\n");
+      const retained = [await baseline(), await capture()];
+      const untracked = { path: "middle.txt", status: "added", untracked: true };
+      await check(copies, [rename, untracked], 1);
+      await check(retained, [], 0);
+      append("middle.txt", "y\n");
+      await check([retained[0]], [rename, untracked], 2);
+      await check([retained[1]], [untracked], 2);
+      write("middle.txt", "original source\n");
+      await check(retained, [], 0);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      await drainGlobalSingletonLifecycleState("restart");
+    }
+  });
 
   it("distinguishes earlier and later renames of branch-added files in Uncommitted", async () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
