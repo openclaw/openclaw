@@ -295,10 +295,12 @@ afterEach(() => {
 });
 
 describe("scripts/ci-run-node-test-shard.mts", () => {
-  it.each([["list"], ["--r", ".", "list", "--filesOnly"]])(
+  it.each([{ args: ["list"] }, { args: ["--r", ".", "list", "--filesOnly"] }])(
     "rejects native discovery before CI preparation: %j",
-    async (args) => {
-      const prepare = vi.spyOn(buildPrerequisites, "prepareE2eVitestRuntime");
+    async ({ args }) => {
+      const prepare = vi
+        .spyOn(buildPrerequisites, "prepareE2eVitestRuntime")
+        .mockRejectedValue(new Error("unexpected build"));
       const runChild = vi.fn().mockResolvedValue(0);
       await expect(
         runPlans(targetPlans([gatewayE2e]), {
