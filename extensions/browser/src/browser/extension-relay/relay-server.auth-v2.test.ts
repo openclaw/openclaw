@@ -290,10 +290,20 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
 
   it("does not keep a one-shot process alive while it listens", async () => {
     const script = `
+      const phase = (name) => console.error("[frv-relay]", name, Date.now(), Math.round(process.uptime()*1000), process.cpuUsage());
+      phase("preload-complete");
       const { startExtensionRelayServer } = await import(${JSON.stringify(new URL("./relay-server.ts", import.meta.url).href)});
+      phase("import-complete");
       const handle = await startExtensionRelayServer({ port: 0, token: ${JSON.stringify(KEY)}, allowLegacyAuth: false });
+      phase("listen-complete");
       process.stdout.write(String(handle.port) + "\\n");
     `;
+    console.error(
+      "[frv-relay] spawn",
+      Date.now(),
+      process.versions.node,
+      process.versions.bun ?? "node",
+    );
     const child = spawn(
       process.execPath,
       ["--import", path.resolve("scripts/tsx.mjs"), "--input-type=module", "-e", script],
@@ -309,6 +319,10 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     // exit within the existing 30s test budget. The child writes only the bound port.
     let output = "";
     let watchdog: NodeJS.Timeout | undefined;
+    child.once("exit", (code, signal) =>
+      console.error("[frv-relay] exit", Date.now(), code, signal),
+    );
+    child.once("close", () => console.error("[frv-relay] close", Date.now()));
     const closed = once(child, "close"); // Includes stdout drain on an immediate exit.
     const timedOut = new Promise<never>((_, reject) => {
       watchdog = setTimeout(
@@ -318,6 +332,7 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
       child.stdout.on("data", (chunk: Buffer) => {
         output += chunk.toString();
         if (/^[1-9]\d*\n$/.test(output)) {
+          console.error("[frv-relay] port-received", Date.now());
           clearTimeout(watchdog);
           watchdog = setTimeout(
             () => reject(new Error("relay still running 3s after listen")),
