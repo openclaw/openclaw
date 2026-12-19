@@ -265,7 +265,7 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
   lancedb: "this agent’s saved memories",
   "daily-notes":
     "notes in memory/ and the configured memory folders, including daily and reset notes",
-  sessions: "past conversations selected for memory search",
+  sessions: "past conversations enabled for memory search or recall",
 };
 
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {

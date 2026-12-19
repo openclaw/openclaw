@@ -66,13 +66,13 @@ Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
 runs in a new conversation for each agent, using its default model. Existing
 import conversations keep their model settings. Each agent reads its own
 `MEMORY.md` and notes from its memory folders, including daily and reset notes.
-The switch also learns from past conversations enabled in Memory search.
+The switch also learns from past conversations enabled for Memory search or **Remember across conversations**.
 Changing the selected agent while the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
 Each import goes to the agent's configured Knowledge store. If agents share a
 store, they can see memories copied into it.
 
-Done means every selected note was verified as imported or reviewed with nothing to save.
-If a note cannot be read or confirmed, the import stays incomplete.
+Done means every selected note and past conversation was imported or reviewed with nothing to save.
+If a selected source cannot be read or confirmed, the import stays incomplete.
 
 If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and any facts already imported stay in place.
