@@ -49,6 +49,7 @@ import {
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import type { ResetScheduler } from "./client-trust.js";
+import { registrationForRun } from "./exclusive-registration.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
   deleteEndedInvitePlaceholders,
@@ -57,6 +58,8 @@ import {
   type InviteRegistrationResult,
 } from "./invite-profile.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
+import { recordLiveActivity, expireLivePeers, nextLiveExpiry } from "./live-activity.js";
+import { createLiveMembership } from "./live-membership.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
@@ -78,6 +81,7 @@ import { createNodeInviteOperations } from "./node-invites.js";
 import { createRebindOperations } from "./rebind-operations.js";
 import { clientResetImpact, resetImpact } from "./remote-access-inventory.js";
 import { createTokenBindingOperations, type DeviceTokenRef } from "./token-binding-operations.js";
+import { sameAuthority } from "./tunnel-principal.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 import { createUnlinkOperations } from "./unlink-operations.js";
 
@@ -125,6 +129,7 @@ export function createOpenClawIdAuthority(
   onMemberAccessReduced?: (profileId: string) => Promise<void>,
   resetScheduler?: () => ResetScheduler | undefined,
 ) {
+  const held = registrationForRun(store.clientRecovery);
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
   let record: StoredClaw | undefined;
   let loading: Promise<StoredClaw | undefined> | undefined;
@@ -295,6 +300,32 @@ export function createOpenClawIdAuthority(
     }
   };
 
+  function currentV2Peer(peerKey: string): OpenClawIdTunnelPrincipal | undefined {
+    const trust = record?.client_trust;
+    if (!trust || trust.pendingReset) {
+      return undefined;
+    }
+    const { clawId, generation } = trust.binding;
+    const lineage = (grantId: string) => ({ v: 2 as const, clawId, generation, grantId });
+    const node = trust.nodes?.find((n) => n.peerKey === peerKey);
+    if (node) {
+      return { kind: "node", peerKey, authority: lineage(node.grantId) };
+    }
+    const subject = trust.subjects.find((s) => s.devices.some((d) => d.peerKey === peerKey));
+    if (!subject) {
+      return undefined;
+    }
+    const { accountId, grantId } = subject.registration;
+    return subject.member
+      ? {
+          kind: "member",
+          peerKey,
+          accountId,
+          role: subject.member.role,
+          authority: lineage(grantId),
+        }
+      : { kind: "owner", peerKey, authority: lineage(grantId) };
+  }
   const currentPeer = (peerKey: string): OpenClawIdTunnelPrincipal | undefined => {
     if (!isIrohEndpointKey(peerKey)) {
       return undefined;
@@ -368,10 +399,20 @@ export function createOpenClawIdAuthority(
         }
         record = undefined;
         notifyListeners(peopleListeners, undefined);
+        await deleteEndedInvitePlaceholders(current, undefined, profiles);
         return true;
       });
     },
 
+    liveMembership: createLiveMembership({
+      serialize,
+      load,
+      commit,
+      profiles,
+      current: () => record,
+      source: store.clientRecovery,
+      onReduced: onMemberAccessReduced,
+    }),
     clientRecovery: createClientRecoveryOperations({
       serialize,
       load,
@@ -426,6 +467,7 @@ export function createOpenClawIdAuthority(
       };
     },
 
+    currentV2Peer,
     memberProfiles: profiles.read,
     memberBrowserRequest: createBrowserRequestHandler({ serialize, load, commit }),
     inviteProfiles: profiles.inviteProfiles,
@@ -714,6 +756,26 @@ export function createOpenClawIdAuthority(
     recordSeen(peerKey: string): Promise<void> {
       return serialize(async () => {
         const current = await load();
+        if (
+          current?.client_trust &&
+          !current.client_trust.pendingReset &&
+          isIrohEndpointKey(peerKey)
+        ) {
+          const trust = current.client_trust;
+          const live = held(trust.binding);
+          if (!live) {
+            return;
+          }
+          const updated = recordLiveActivity(trust, peerKey, nowSeconds());
+          if (updated) {
+            await commit({ ...current, client_trust: updated }, () => {
+              if (!live()) {
+                throw new Error("OpenClaw ID registration changed");
+              }
+            });
+          }
+          return;
+        }
         if (!current?.authority || !isIrohEndpointKey(peerKey)) {
           return;
         }
@@ -727,6 +789,22 @@ export function createOpenClawIdAuthority(
     dropInactive(windows: Partial<InactivityWindows> = {}): Promise<IrohEndpointKey[]> {
       return serialize(async () => {
         const current = await load();
+        if (current?.client_trust && !current.client_trust.pendingReset) {
+          const trust = current.client_trust;
+          const live = held(trust.binding);
+          if (!live) {
+            return [];
+          }
+          const updated = await expireLivePeers(trust, withDefaults(windows), nowSeconds());
+          if (updated) {
+            await commit({ ...current, client_trust: updated }, () => {
+              if (!live()) {
+                throw new Error("OpenClaw ID registration changed");
+              }
+            });
+          }
+          return [];
+        }
         const dropped = current?.authority
           ? dropInactive(current.authority, nowSeconds(), withDefaults(windows))
           : null;
@@ -742,12 +820,13 @@ export function createOpenClawIdAuthority(
       peerKey: string;
       authority: NonNullable<Extract<OpenClawIdTunnelPrincipal, { kind: "node" }>["authority"]>;
     }): boolean {
-      const current = currentPeer(source.peerKey);
+      const current = record?.client_trust
+        ? currentV2Peer(source.peerKey)
+        : currentPeer(source.peerKey);
       return (
         current?.kind === "node" &&
-        current.authority?.clawId === source.authority.clawId &&
-        current.authority.rootPub === source.authority.rootPub &&
-        current.authority.listedSeq === source.authority.listedSeq
+        current.authority !== undefined &&
+        sameAuthority(current.authority, source.authority)
       );
     },
 
@@ -764,7 +843,14 @@ export function createOpenClawIdAuthority(
     },
 
     async nextOwnerExpiry(windows: Partial<InactivityWindows> = {}): Promise<number | undefined> {
-      const state = (await load())?.authority;
+      const current = await load();
+      const trust = current?.client_trust;
+      if (trust) {
+        return !trust.pendingReset && held(trust.binding)
+          ? nextLiveExpiry(trust, withDefaults(windows))
+          : undefined;
+      }
+      const state = current?.authority;
       if (!state) {
         return undefined;
       }
