@@ -441,15 +441,15 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   live={props.update.updateRunLive}
                   restartScheduled={restartScheduled()}
                 />
-                <Show when={state.kind === "running"}>
-                  <p class="updates-card__note">
-                    {isReleaseUpdateRun(state.run) && state.run.before.version
+                <p class="updates-card__note">
+                  {state.kind === "restarting"
+                    ? t("updates.dialog.restarting")
+                    : isReleaseUpdateRun(state.run) && state.run.before.version
                       ? t("updates.history.now.leavePageRollback", {
                           version: state.run.before.version,
                         })
                       : t("updates.history.now.leavePage")}
-                  </p>
-                </Show>
+                </p>
                 <Show
                   when={
                     schedule()?.campaign && schedule()!.campaign!.id !== state.run.origin.campaignId

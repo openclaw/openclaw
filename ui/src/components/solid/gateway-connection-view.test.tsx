@@ -43,7 +43,7 @@ function renderRetry(
   ));
   expect(view.getByRole("heading", { name: title })).toBeDefined();
   expect(view.queryAllByRole("button")).toHaveLength(0);
-  return view.getByRole("status").textContent;
+  return view.container.textContent;
 }
 
 it("does not offer manual retry when an automatic retry is scheduled", () => {
@@ -51,7 +51,7 @@ it("does not offer manual retry when an automatic retry is scheduled", () => {
     { kind: "offline", retryPending: false, reconnectAt: Date.now() + 1000 },
     "Still connecting",
   );
-  expect(text).toBe("Still connecting");
+  expect(text).toContain("The Gateway hasn’t answered yet. Retrying automatically.");
 });
 
 it("describes an active attempt instead of offering an unavailable retry", () => {

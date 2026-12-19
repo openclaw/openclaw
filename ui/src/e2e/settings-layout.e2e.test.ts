@@ -65,7 +65,7 @@ suite.define(() => {
         const settingsResponses: Response[] = [];
         const stopCapturing: Array<() => void> = [];
         const settingsOnlyCopy = [
-          "Sign in with your account or add an API key.",
+          "Connect providers and choose the models your agents use.",
           "Find saved accounts or set up a local model for {agent}. This changes only this agent’s model, not the defaults for other agents.",
         ];
         for (const pathname of ["new", "chat", "settings/model-providers"]) {
@@ -206,9 +206,7 @@ suite.define(() => {
         const workspace = page.locator(".settings-workspace").last();
         const contentSurface = workspace.locator(contentSelector);
         await Promise.all([
-          route === "plugin-settings"
-            ? page.locator(".topbar-page-title", { hasText: "Plugins" }).waitFor()
-            : header.waitFor(),
+          header.waitFor(),
           title.waitFor(),
           workspace.waitFor(),
           contentSurface.waitFor(),
@@ -419,6 +417,9 @@ suite.define(() => {
         routeId: "communications",
       });
 
+      expect(await page.locator(".page-subtitle").textContent()).toBe(
+        "Messages, text-to-speech, and meeting capture settings.",
+      );
       expect(await page.locator(".config-sections-hub-tabs").count()).toBe(1);
       expect(
         (await page.locator(".config-sections-hub-tabs .hub-tab").allTextContents()).map((label) =>

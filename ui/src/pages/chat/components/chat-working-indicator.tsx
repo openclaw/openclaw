@@ -32,7 +32,7 @@ type ChatWorkingIndicatorOptions = {
   sessionLinks?: HandoffSessionLinks;
   runningSubagents?: number;
   onOpenSubagents?: () => void;
-  startupLabel?: string | null;
+  startupLabel?: string;
   retryAt?: number;
   outputTokens?: number | null;
   presentation?: "standalone" | "continuation";
@@ -50,8 +50,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   });
   const waitingApproval = () => props.options.waitingApproval === true;
   const waitingSubagents = () => Boolean(props.options.waitingSubagents);
-  const working = () =>
-    !waitingApproval() && !waitingSubagents() && props.options.startupLabel === undefined;
+  const working = () => !waitingApproval() && !waitingSubagents() && !props.options.startupLabel;
   const continuation = () => props.options.presentation === "continuation";
   const indicator = () =>
     props.options.workingIndicator ??
@@ -60,9 +59,6 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
         ? "dots"
         : "claw"
       : props.branding.workingIndicator);
-  const hideLabel = () =>
-    (!waitingApproval() && props.options.startupLabel === null) ||
-    (working() && !continuation() && indicator() !== "none");
   const runningSubagents = () => props.options.runningSubagents ?? 0;
   const runningLabel = () =>
     runningSubagents() === 1
@@ -127,7 +123,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
         <span class="chat-working-indicator__status">
           <span
             class={{
-              "sr-only": hideLabel(),
+              "sr-only": working() && !continuation() && indicator() !== "none",
             }}
           >
             <Show
@@ -140,7 +136,7 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
           <Show
             when={props.options.outputTokens !== null && props.options.outputTokens !== undefined}
           >
-            <Show when={!hideLabel()}>
+            <Show when={!working() || continuation() || indicator() === "none"}>
               <span aria-hidden="true">·</span>
             </Show>
             <span class="chat-working-indicator__tokens">

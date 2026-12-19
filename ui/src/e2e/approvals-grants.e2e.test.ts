@@ -173,15 +173,6 @@ suite.define(() => {
         expect(clipped).toBe(false);
 
         const second = rows.nth(1);
-        const footnoteAligned = await page.evaluate(() => {
-          const info = document.querySelector(".data-table-pagination__info")!;
-          const request = document.querySelector(".approval-log__request")!;
-          return (
-            getComputedStyle(info).textAlign === "start" &&
-            Math.abs(info.getBoundingClientRect().left - request.getBoundingClientRect().left) < 1
-          );
-        });
-        expect(footnoteAligned).toBe(true);
         const firstTop = await rows.first().evaluate((row) => row.getBoundingClientRect().top);
         await rows.first().getByRole("button").click();
         await expect

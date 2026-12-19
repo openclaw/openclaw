@@ -115,7 +115,11 @@ export function AgentChannels(
   const entries = createMemo(() => resolveChannelEntries(params.readState().channelsSnapshot));
   return (
     <>
-      {renderAgentContextSection(params.context, params.onSelectPanel)}
+      {renderAgentContextSection(
+        params.context,
+        t("agents.context.configurationSubtitle"),
+        params.onSelectPanel,
+      )}
       <ChannelReadBoundary
         read={params.readState().channelsRead}
         retainedError={params.readState().channelsError}
@@ -134,6 +138,7 @@ export function AgentChannels(
       </ChannelReadBoundary>
       <SettingsSection
         title={t("agents.channels.title")}
+        description={t("agents.channels.subtitle")}
         actions={
           <ChannelReadBoundary
             read={params.readState().channelsRead}

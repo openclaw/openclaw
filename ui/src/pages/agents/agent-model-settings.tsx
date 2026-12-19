@@ -196,7 +196,11 @@ export function AgentModelSettings(props: Props) {
   const utilityFallback = fallbacks("utilityModel");
   const picker = () => ({ disabled: disabled(), onOpen: props.onModelCatalogOpen });
   return (
-    <SettingsSection title={t("agents.overview.modelSelection")} notice={props.notice}>
+    <SettingsSection
+      title={t("agents.overview.modelSelection")}
+      description={t("agents.overview.modelSelectionHelp")}
+      notice={props.notice}
+    >
       <ModelSettingsRows
         scope="agent"
         model={primaryEntry()}

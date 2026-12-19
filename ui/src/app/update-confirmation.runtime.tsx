@@ -134,9 +134,11 @@ export async function confirmAndStartUpdateRuntime(
           }
         : {
             confirmLabel: t("updates.confirm.action"),
-            message: formatUpdateTargetLabel(updateSchedule, updateAvailable)
-              ? ""
-              : t("updates.confirm.noKnownUpdateMessage"),
+            message: t(
+              formatUpdateTargetLabel(updateSchedule, updateAvailable)
+                ? "updates.confirm.message"
+                : "updates.confirm.noKnownUpdateMessage",
+            ),
             title: t("updates.confirm.title"),
           };
 
@@ -156,7 +158,7 @@ export async function confirmAndStartUpdateRuntime(
             ? current.message
             : current.kind === "working"
               ? t(disconnected ? "updates.dialog.reconnecting" : "updates.dialog.starting")
-              : [route.message, t("updates.confirm.impact")].filter(Boolean).join(" ");
+              : `${route.message} ${t("updates.confirm.impact")}`;
       return {
         route,
         details,

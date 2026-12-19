@@ -1,10 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { titleForRoute, type NavigationRouteId } from "../../app-navigation.ts";
+import { subtitleForRoute, titleForRoute, type NavigationRouteId } from "../../app-navigation.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { HubTabs } from "./hub-tabs.tsx";
 import { LearnMoreLink } from "./settings-ui.tsx";
+
+registerRouteSubtitlesEnglish();
 
 type HubPageHeaderTabs<T extends NavigationRouteId> = {
   id: string;
@@ -39,9 +42,15 @@ export function HubPageHeader<T extends NavigationRouteId>(props: HubPageHeaderP
         <div class="hub-page-header__title">
           <h1 class="page-title">{props.title ?? titleForRoute(props.active, t)}</h1>
           <div class="page-subtitle">
-            {props.subtitle}
-            {props.subtitle && props.docsUrl ? " " : null}
-            <Show when={props.docsUrl}>{(url) => <LearnMoreLink url={url()} />}</Show>
+            {props.subtitle ?? subtitleForRoute(props.active, t)}
+            <Show when={props.docsUrl}>
+              {(url) => (
+                <>
+                  {" "}
+                  <LearnMoreLink url={url()} />
+                </>
+              )}
+            </Show>
           </div>
         </div>
         <Show when={props.tabs}>

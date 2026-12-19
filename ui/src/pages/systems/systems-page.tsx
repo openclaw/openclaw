@@ -177,7 +177,12 @@ function SystemsWorkspace(props: {
       return t("systems.offlineGateway");
     }
     if (overview()) {
-      return "";
+      return (
+        <span class="systems-subtitle">
+          <i class="systems-dot" data-status="available" aria-hidden="true" />
+          {t("systems.liveHint")}
+        </span>
+      );
     }
     const selected = row();
     if (!selected) {

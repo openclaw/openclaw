@@ -88,7 +88,7 @@ it("keeps target metadata cold and loads Settings English when search opens", as
   const configView = en.configView;
   const updates = en.updates;
   const campaign = (updates as Record<string, unknown>).campaign;
-  const sharedKeys = ["configView.adminRequired", "updates.confirm.impact"];
+  const sharedKeys = ["configView.adminRequired", "updates.confirm.message"];
   const sharedCopy = sharedKeys.map((key) => runtime.t(key));
   const lazyKeys = [
     "configView.autoSaveSaving",

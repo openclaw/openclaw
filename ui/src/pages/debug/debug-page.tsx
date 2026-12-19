@@ -375,6 +375,7 @@ export function DebugPage() {
         </Section>
         <Section
           title={t("debug.lanes.title")}
+          description={t("debug.lanes.subtitle")}
           actions={
             <button class="btn" onClick={() => requestDebugOverlayToggle()}>
               <Show when={!isNativeEmbedHost()} fallback={t("debug.overlay.open")}>
@@ -409,7 +410,7 @@ export function DebugPage() {
             </table>
           </div>
         </Section>
-        <Section title={t("debug.manualRpcTitle")}>
+        <Section title={t("debug.manualRpcTitle")} description={t("debug.manualRpcSubtitle")}>
           <Row
             info
             title={t("debug.method")}
@@ -508,7 +509,7 @@ export function DebugPage() {
             </div>
           </Show>
         </Section>
-        <Section title={t("debug.modelsTitle")}>
+        <Section title={t("debug.modelsTitle")} description={t("debug.modelsSubtitle")}>
           <div
             ref={(element) => {
               modelsRow = element;
@@ -519,7 +520,7 @@ export function DebugPage() {
             <CodeBlock title={t("debug.modelsTitle")} value={read("data").models} />
           </div>
         </Section>
-        <Section title={t("debug.eventLogTitle")}>
+        <Section title={t("debug.eventLogTitle")} description={t("debug.eventLogSubtitle")}>
           <For
             each={events.read().entries}
             fallback={<SettingsEmpty message={t("debug.noEvents")} />}

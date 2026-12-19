@@ -6,7 +6,7 @@ import type {
 import { createEffect, createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import { GATEWAY_EVENT_DEVICE_PAIR_CHANGED } from "../../../../src/gateway/events.js";
 import type { PresenceEntry } from "../../api/types.ts";
-import { titleForRoute } from "../../app-navigation.ts";
+import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
 import {
   hasOperatorAdminAccess,
@@ -727,7 +727,12 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
             <Icon name="plus" /> {t("devices.pairing.button")}
           </button>
         }
-        subtitle={<LearnMoreLink url={"https://docs.openclaw.ai/nodes"} />}
+        subtitle={
+          <>
+            {subtitleForRoute("devices", t)}{" "}
+            <LearnMoreLink url={"https://docs.openclaw.ai/nodes"} />
+          </>
+        }
       />
       <SettingsWorkspace>
         <DevicesView

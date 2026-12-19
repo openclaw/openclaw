@@ -16,7 +16,7 @@ import {
 } from "solid-js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/index.ts";
 import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
-import { titleForRoute } from "../../app-navigation.ts";
+import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ScopeUpgradeOwner } from "../../app/device-scope-upgrade-owner.runtime.ts";
 import { ScopeUpgradeActions, scopeUpgradeText } from "../../components/scope-upgrade-actions.tsx";
@@ -41,6 +41,7 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { GitHubConnections } from "../../features/github-connections/github-connections.tsx";
 import { registerModelAccountsEnglish } from "../../i18n/locales/en-model-accounts.ts";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import "../../components/solid/viewer-facepile.tsx";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -61,6 +62,8 @@ import { ProfileAttribution } from "./profile-attribution.tsx";
 import { userProfileAvatarUrl } from "./profile-avatar-url.ts";
 import { ProfileHero } from "./profile-hero.tsx";
 import { type IdentityChange, ProfileState } from "./profile-state.ts";
+
+registerRouteSubtitlesEnglish();
 
 registerEnglishCatalog(registerModelAccountsEnglish);
 registerEnglishCatalog(registerProfileEnglish);
@@ -517,7 +520,11 @@ export function ProfilePage(route: { routeData?: string | null }) {
     <openclaw-profile-page ref={(element) => (host = element)}>
       <SettingsPageHeader
         title={titleForRoute("profile")}
-        subtitle={<LearnMoreLink url={PROFILE_DOCS_URL} />}
+        subtitle={
+          <>
+            {subtitleForRoute("profile")} <LearnMoreLink url={PROFILE_DOCS_URL} />
+          </>
+        }
         actions={
           <Show when={view().connected}>
             <RefreshButton

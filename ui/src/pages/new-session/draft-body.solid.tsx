@@ -48,13 +48,21 @@ export type NewSessionBodyProps = {
   pendingMessage: ReturnType<typeof buildLocalUserMessage>;
   userId?: string | null;
   submitting: boolean;
-  statusLabel?: string | null;
+  statusLabel?: string;
   completion?: { label: string; onOpen?: () => void; disabled?: boolean };
   showDraft?: boolean;
   inChat?: boolean;
   renderDraft: () => JSX.Element;
   onOpenImage: (item: ImageLightboxItem) => void;
 };
+
+function newSessionAnnouncement(
+  props: Pick<NewSessionBodyProps, "pendingMessage" | "completion" | "statusLabel">,
+) {
+  return props.pendingMessage
+    ? (props.completion?.label ?? props.statusLabel ?? t("newSession.starting"))
+    : undefined;
+}
 
 export function DraftError(props: { message: string; action?: DraftAction }) {
   return (
@@ -94,9 +102,7 @@ export function NewSessionBody(props: NewSessionBodyProps) {
   return (
     <>
       <div class="sr-only" role="status" aria-live="polite">
-        {props.pendingMessage
-          ? (props.completion?.label ?? props.statusLabel ?? t("newSession.starting"))
-          : undefined}
+        {newSessionAnnouncement(props)}
       </div>
       <div
         ref={scrollRef}
@@ -148,7 +154,9 @@ export function NewSessionBody(props: NewSessionBodyProps) {
                       </div>
                       <div class="chat-group-footer" />
                     </div>
-                    <span class="session-run-spinner" aria-hidden="true" />
+                    <div class="new-session-page__starting-status" role="status">
+                      {newSessionAnnouncement(props)}
+                    </div>
                   </div>
                 }
               >

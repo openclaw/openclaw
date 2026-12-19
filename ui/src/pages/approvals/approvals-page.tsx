@@ -26,6 +26,7 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createCompactMsFormatter, createMsFormatter } from "../../lib/format.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -37,6 +38,7 @@ import { HistoryRow } from "./approval-history-row.tsx";
 import { GrantRow } from "./standing-grant-row.tsx";
 
 registerEnglishCatalog(registerApprovalsEnglish);
+registerEnglishCatalog(registerRouteSubtitlesEnglish);
 
 const APPROVAL_HISTORY_PAGE_SIZE = 50;
 
@@ -403,7 +405,11 @@ export function ApprovalsPage() {
     <openclaw-approvals-page>
       <SettingsPageHeader
         title={t("tabs.approvals")}
-        subtitle={<LearnMoreLink url={APPROVALS_DOCS_URL} />}
+        subtitle={
+          <>
+            {t("subtitles.approvals")} <LearnMoreLink url={APPROVALS_DOCS_URL} />
+          </>
+        }
       />
       <SettingsWorkspace>
         <SettingsPage wide>
@@ -486,12 +492,9 @@ export function ApprovalsPage() {
                       </For>
                     </ul>
                   )}
-                  <div class="data-table-pagination">
-                    <div class="data-table-pagination__info">
-                      {historyItems()?.length ? t("approvalHistory.retention") : undefined}
-                    </div>
-                    <div class="data-table-pagination__controls">
-                      {view().nextCursor ? (
+                  {view().nextCursor ? (
+                    <div class="data-table-pagination">
+                      <div class="data-table-pagination__controls">
                         <button
                           disabled={!view().connected || loadingMore()}
                           onClick={() => void loadPage(false)}
@@ -502,9 +505,9 @@ export function ApprovalsPage() {
                               : "approvalHistory.loadMore",
                           )}
                         </button>
-                      ) : null}
+                      </div>
                     </div>
-                  </div>
+                  ) : null}
                 </Loading>
               </SettingsSection>
             </>

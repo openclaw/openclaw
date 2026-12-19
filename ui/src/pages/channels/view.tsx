@@ -219,7 +219,10 @@ export function ChannelsView(props: ChannelsProps) {
             </For>
           )}
         </SettingsSection>
-        <SettingsSection title={t("channels.hub.addTitle")}>
+        <SettingsSection
+          title={t("channels.hub.addTitle")}
+          description={t("channels.hub.addSubtitle")}
+        >
           {!props.canAdmin && props.channels.connected ? (
             <InlineAlert tone="info" role="note">
               {t("channels.hub.adminRequired")}

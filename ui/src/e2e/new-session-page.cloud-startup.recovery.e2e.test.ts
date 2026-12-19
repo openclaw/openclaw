@@ -506,7 +506,7 @@ suite.define(() => {
       await pollLocatorText(pendingPrompt).toContain(message);
       await pollLocatorText(
         page.locator(".new-session-page__starting .chat-working-indicator"),
-      ).toMatch(/\d+s/u);
+      ).toContain("Starting");
       expect(await composer.count()).toBe(0);
       await expect
         .poll(() => readRecovery(page))

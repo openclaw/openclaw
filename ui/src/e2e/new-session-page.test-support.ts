@@ -207,7 +207,7 @@ export async function expectPendingSessionPlacementStartupBeforeRuntime(
   expect(page.url()).toContain(controlUiSessionPath(sessionKey));
   const startupStatus = page.locator('.chat-thread .chat-working-indicator[role="status"]');
   await pollCount(startupStatus).toBe(1);
-  await pollLocatorText(startupStatus.locator(".chat-working-indicator__elapsed")).toMatch(/\d+s/u);
+  await pollLocatorText(startupStatus).toContain("Provisioning environment");
   expect(await page.locator(".chat-cloud-startup, .agent-chat__composer-status-band").count()).toBe(
     0,
   );

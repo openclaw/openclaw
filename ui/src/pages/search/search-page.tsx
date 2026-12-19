@@ -37,6 +37,7 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
 import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
@@ -76,6 +77,8 @@ import {
 } from "./search-results.tsx";
 import "./search-page.css";
 import { AdvancedSearchSettings, SearchProviderRow } from "./search-setup.tsx";
+
+registerRouteSubtitlesEnglish();
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -484,7 +487,7 @@ export function SearchPage() {
 
   return (
     <openclaw-search-page>
-      <SettingsPageHeader title={t("tabs.search")} />
+      <SettingsPageHeader title={t("tabs.search")} subtitle={t("subtitles.search")} />
       <SettingsWorkspace>
         <SettingsPage>
           {!gateway.connected ? <SettingsEmpty message={t("searchPage.offline")} /> : undefined}

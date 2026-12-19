@@ -132,7 +132,7 @@ function PendingSessionCreateContent(
         ? t("connection.reconnecting")
         : creatingAgent
           ? t("agentChip.creatingAgent")
-          : (chatStartupStatusLabel(null, startup) ?? null);
+          : (chatStartupStatusLabel(null, startup) ?? t("newSession.starting"));
     const noAction = () => {};
     return {
       submitting,

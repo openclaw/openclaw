@@ -429,10 +429,12 @@ export function AgentFiles(
         description={
           list() ? (
             <>
-              {t("agents.files.workspace")}:
+              {t("agents.files.coreFilesSubtitle")} {t("agents.files.workspace")}:
               <code class="agent-files-workspace">{list()?.workspace}</code>
             </>
-          ) : undefined
+          ) : (
+            t("agents.files.coreFilesSubtitle")
+          )
         }
         actions={
           <RefreshButton

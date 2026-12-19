@@ -158,7 +158,9 @@ async function expectPendingNewSession(page: Page, message: string) {
   const submittedPrompt = startup.locator(".chat-group.user");
   await expect.poll(() => submittedPrompt.isVisible()).toBe(true);
   await pollLocatorText(submittedPrompt).toContain(message);
-  await pollLocatorText(startup.locator('.chat-working-indicator[role="status"]')).toMatch(/\d+s/u);
+  await pollLocatorText(startup.locator('.chat-working-indicator[role="status"]')).toContain(
+    "Starting",
+  );
   expect(await messageInput(page).isVisible()).toBe(false);
 }
 

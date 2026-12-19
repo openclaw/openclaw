@@ -493,6 +493,7 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
   return (
     <SettingsSection
       title={t("memoryImport.title")}
+      description={t("memoryImport.subtitle")}
       actions={
         <RefreshButton
           label={t("common.refresh")}

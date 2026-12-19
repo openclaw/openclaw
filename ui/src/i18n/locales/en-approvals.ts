@@ -119,7 +119,7 @@ const enApprovals = {
   standingGrants: {
     title: "Standing grants",
     description:
-      "Choose Always allow to approve that exact command for future automation runs. Revoke it to require approval again.",
+      "Always allow on an automation approval creates a standing grant for that exact command. Revoking it makes the next occurrence ask again.",
     historyTitle: "Approval history",
     empty: "No standing grants yet.",
     stateUntilRevoked: "Until revoked",
@@ -137,7 +137,6 @@ const enApprovals = {
     loadingMore: "Loading…",
     loadMore: "Load more",
     empty: "No resolved approvals in the last 30 days.",
-    retention: "Approval history is a rolling 30-day window.",
     offline: "Reconnect to load approval history.",
     invalidResponse: "Couldn’t load approval history. Try again.",
     unknown: "Unknown",

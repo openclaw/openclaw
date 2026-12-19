@@ -67,6 +67,8 @@ const enMemoryImport = {
       checkImportedMemory: "Check this agent’s imported memory files before making more changes.",
     },
     title: "Import agent memory",
+    subtitle:
+      "Review Codex consolidated memory and Claude Code auto-memory before copying it into OpenClaw.",
     agent: "Destination agent",
     chooseAgent: "Choose an agent",
     replaceExisting: "Replace existing files",
@@ -74,7 +76,7 @@ const enMemoryImport = {
     backfill: {
       title: "From past sessions",
       subtitle:
-        "Import only trusted excerpts. Search can find them only if your memory provider indexes workspace files.",
+        "Import trusted excerpts into workspace files without changing your conversations. Search finds them only if your memory provider indexes these files.",
       dateRange: "Session date range",
       dateRangeHint: "Leave both dates blank to scan the full available range.",
       from: "From",

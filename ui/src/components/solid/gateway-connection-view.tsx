@@ -53,14 +53,10 @@ export function GatewayConnectionView(props: {
     >
       <div class="gateway-connection-view__body">
         <GatewayMascot pose={pose()} />
-        <div role="status">
-          <h1 id="gateway-connection-title">{t("connection.workspace." + state() + ".title")}</h1>
-          <Show when={["offline", "reload", "paused", "pausing", "restoring"].includes(state())}>
-            <p class="gateway-connection-view__description">
-              {t("connection.workspace." + state() + ".description")}
-            </p>
-          </Show>
-        </div>
+        <h1 id="gateway-connection-title">{t("connection.workspace." + state() + ".title")}</h1>
+        <p class="gateway-connection-view__description" role="status" aria-live="polite">
+          {t("connection.workspace." + state() + ".description")}
+        </p>
         <div class="gateway-connection-view__actions">
           <Show when={canRetry()}>
             <button class="btn primary" type="button" onClick={() => props.onRetry()}>

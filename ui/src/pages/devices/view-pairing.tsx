@@ -198,13 +198,15 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
   const description = () =>
     ssh()
       ? t("devices.ssh.description")
-      : props.lifecycle.phase === "success"
-        ? t("devices.pairing.pairedTitle")
-        : props.lifecycle.phase === "delivery-uncertain"
-          ? t("devices.pairing.deliveryUncertainTitle")
-          : props.lifecycle.phase === "expired"
-            ? t("devices.pairing.expiredTitle")
-            : "";
+      : t(
+          props.lifecycle.phase === "success"
+            ? "devices.pairing.pairedTitle"
+            : props.lifecycle.phase === "delivery-uncertain"
+              ? "devices.pairing.deliveryUncertainTitle"
+              : props.lifecycle.phase === "expired"
+                ? "devices.pairing.expiredTitle"
+                : "devices.pairing.subtitle",
+        );
   const isNodeSetup = () => props.lifecycle.access === "node";
   const needsSecureAccess = () => {
     const current = error();
@@ -288,7 +290,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                 }}
               />
             </Show>
-            <Show when={ssh()}>
+            <Show when={!outcome()}>
               <div class="oc-dialog__description">
                 <p>{description()}</p>
               </div>

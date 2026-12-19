@@ -45,6 +45,8 @@ const enActivity = {
     },
     runInspector: {
       mode: "Run inspector",
+      intro:
+        "Durable Gateway-backed identity evidence for one run. Reloading this page queries the Gateway again.",
       bestEffortWarning:
         "This record may be incomplete. A missing entry doesn’t prove that an action never happened.",
       evidenceStateLabel: "Evidence state: {state}",

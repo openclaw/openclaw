@@ -131,7 +131,11 @@ export function AgentCron(
   };
   return (
     <>
-      {renderAgentContextSection(params.context, params.onSelectPanel)}
+      {renderAgentContextSection(
+        params.context,
+        t("agents.context.schedulingSubtitle"),
+        params.onSelectPanel,
+      )}
       <CronReadBoundary read={params.read().status} reportError>
         {() => undefined}
       </CronReadBoundary>
@@ -149,6 +153,7 @@ export function AgentCron(
       </Show>
       <SettingsSection
         title={t("agents.cronPanel.schedulerTitle")}
+        description={t("agents.cronPanel.schedulerSubtitle")}
         actions={
           <CronReadBoundary read={params.read().refresh}>
             {(pending) => (
@@ -203,7 +208,10 @@ export function AgentCron(
           )}
         </For>
       </SettingsSection>
-      <SettingsSection title={t("agents.cronPanel.agentJobsTitle")}>
+      <SettingsSection
+        title={t("agents.cronPanel.agentJobsTitle")}
+        description={t("agents.cronPanel.agentJobsSubtitle")}
+      >
         <CronReadBoundary read={params.read().jobs} reportError errorRole="alert">
           {(pending) =>
             pending && params.readState().cronJobsSnapshotRevision === null ? (

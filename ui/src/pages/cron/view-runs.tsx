@@ -494,11 +494,11 @@ export function RunsSection(
                 ? t("cron.runs.emptyConditionTitle")
                 : t("cron.runs.emptyTitle")}
             </div>
-            <Show when={props.conditionActivity || props.emptyHint}>
+            <Show when={props.conditionActivity || props.showJobName || props.emptyHint}>
               <div class="cron-empty-state__copy">
                 {props.conditionActivity
                   ? conditionEmptyHint(props.conditionActivity)
-                  : props.emptyHint}
+                  : (props.emptyHint ?? t("cron.runs.emptyHint"))}
               </div>
             </Show>
           </div>

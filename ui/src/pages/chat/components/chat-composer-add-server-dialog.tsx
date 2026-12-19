@@ -24,6 +24,7 @@ export function ComposerAddServerDialog(props: {
       <openclaw-modal-dialog
         prop:initialFocus={() => nameInput}
         label={t("chat.composer.menu.addMcpServerTitle")}
+        description={t("chat.composer.menu.addMcpServerDescription")}
         onModal-cancel={(event) => {
           if (props.busy) {
             event.preventDefault();
@@ -34,7 +35,10 @@ export function ComposerAddServerDialog(props: {
       >
         <div class="exec-approval-card mcp-server-dialog">
           <div class="exec-approval-header">
-            <div class="exec-approval-title">{t("chat.composer.menu.addMcpServerTitle")}</div>
+            <div>
+              <div class="exec-approval-title">{t("chat.composer.menu.addMcpServerTitle")}</div>
+              <div class="exec-approval-sub">{t("chat.composer.menu.addMcpServerDescription")}</div>
+            </div>
           </div>
           <div class="mcp-server-dialog__scope">
             <span>{t("chat.composer.menu.scopeLabel")}</span>

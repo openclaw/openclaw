@@ -8,7 +8,7 @@ const enMeetings = {
     inProgress: "In progress",
     liveCapture: "Live capture",
     liveSummaryHint: "Summary so far",
-    liveRetrying: "Updates are delayed.",
+    liveRetrying: "Updates are delayed. Retrying automatically.",
     waitingForSpeech: "Waiting for speech…",
     noSpeech: "No speech captured",
     listLabel: "Meetings by day",

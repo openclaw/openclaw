@@ -47,6 +47,7 @@ const catalog = {
         manageSkills: "Manage skills",
         addMcpServer: "Add MCP server",
         addMcpServerTitle: "Add MCP server",
+        addMcpServerDescription: "Configure the server and choose where it’s enabled.",
         scopeLabel: "Availability",
         scopeSession: "This session",
         scopeEverywhere: "Everywhere",

@@ -711,6 +711,7 @@ export function LogsView(props: LogsProps) {
     <>
       <SettingsPageHeader
         title={t("tabs.logs")}
+        subtitle={t("gatewayLogs.subtitle")}
         actions={
           <Show when={!phone()}>
             <Loading
