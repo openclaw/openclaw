@@ -262,9 +262,17 @@ export function createDiscordMessageDispatcher(
                       turnAdoptionLifecycle: {
                         ...admissionLifecycle,
                         onAdopted: async () => {
-                          await admissionLifecycle.onAdopted();
                           adopted = true;
                           detach();
+                          try {
+                            await admissionLifecycle.onAdopted();
+                          } catch (error) {
+                            adopted = false;
+                            if (processAbortSignal?.aborted) {
+                              abortTurn();
+                            }
+                            throw error;
+                          }
                         },
                       },
                     });
@@ -279,9 +287,11 @@ export function createDiscordMessageDispatcher(
                   if (processAbortSignal?.aborted) {
                     void processing?.catch((err: unknown) => {
                       if (adopted) {
-                        params.runtime.error(
-                          danger(`discord adopted message run failed: ${String(err)}`),
-                        );
+                        try {
+                          params.runtime.error(
+                            danger(`discord adopted message run failed: ${String(err)}`),
+                          );
+                        } catch {}
                       }
                     });
                     await ingress.cancel();

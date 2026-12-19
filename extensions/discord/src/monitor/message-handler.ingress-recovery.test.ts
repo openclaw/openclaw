@@ -197,58 +197,96 @@ it.each(["dispatch", "buffer", "preflight", "queued", "returns", "throws"] as co
 );
 
 describe("Discord durable ingress settlement", () => {
+  async function withAdoptedTurn(
+    id: string,
+    opts: {
+      pauseComplete?: boolean;
+      failAfterRelease?: boolean;
+      onError?: (...args: unknown[]) => void;
+    },
+    run: (ctx: {
+      queue: Parameters<Parameters<typeof withQueue>[0]>[0];
+      account: AbortController;
+      handler: ReturnType<typeof createHandler>;
+      gate: ReturnType<typeof barrier>;
+      completeGate: ReturnType<typeof barrier>;
+      signal: () => AbortSignal | undefined;
+    }) => Promise<void>,
+  ) {
+    await withQueue(async (queue) => {
+      const account = new AbortController();
+      const gate = barrier();
+      const completeGate = barrier();
+      if (opts.pauseComplete) {
+        const originalComplete = queue.complete.bind(queue);
+        queue.complete = async (...args) => {
+          const pendingComplete = originalComplete(...args);
+          await completeGate.wait();
+          return await pendingComplete;
+        };
+      }
+      let signal: AbortSignal | undefined;
+      prepareQueuedContext();
+      processMessage.mockImplementation(async (ctx) => {
+        signal = ctx.abortSignal;
+        await ctx.turnAdoptionLifecycle.onAdopted();
+        await gate.wait();
+        if (opts.failAfterRelease) {
+          throw new Error("late delivery failure");
+        }
+      });
+      const handlerParams = createDiscordHandlerParams({ abortSignal: account.signal });
+      if (opts.onError) {
+        handlerParams.runtime = { ...handlerParams.runtime, error: opts.onError };
+      }
+      const handler = createHandler({ queue, handlerParams });
+      try {
+        await handler(payload(id).rawMessage, {} as never);
+        await (opts.pauseComplete ? completeGate.entered : gate.entered);
+        await run({ queue, account, handler, gate, completeGate, signal: () => signal });
+      } finally {
+        completeGate.release();
+        gate.release();
+        await handler.deactivate();
+      }
+    });
+  }
+
   it.each(["account", "dispatcher"] as const)(
     "keeps an adopted turn live on %s stop",
     async (stop) => {
-      await withQueue(async (queue) => {
-        const account = new AbortController();
-        const gate = barrier();
-        let signal: AbortSignal | undefined;
-        prepareQueuedContext();
-        processMessage.mockImplementation(async (ctx) => {
-          await ctx.turnAdoptionLifecycle.onAdopted();
-          signal = ctx.abortSignal;
-          await gate.wait();
-        });
-        const handler = createHandler({
-          queue,
-          handlerParams: createDiscordHandlerParams({ abortSignal: account.signal }),
-        });
-        try {
-          await handler(payload("adopted").rawMessage, {} as never);
-          await gate.entered;
-          await expectRecord(queue, "adopted", { kind: "completed" });
-          if (stop === "account") {
-            account.abort();
-          } else {
-            await handler.deactivate();
-          }
-          expect(signal?.aborted).toBe(false);
-        } finally {
-          gate.release();
+      await withAdoptedTurn("adopted", {}, async ({ queue, account, handler, signal }) => {
+        await expectRecord(queue, "adopted", { kind: "completed" });
+        if (stop === "account") {
+          account.abort();
+        } else {
           await handler.deactivate();
         }
+        expect(signal()?.aborted).toBe(false);
       });
     },
   );
 
-  it("logs instead of leaking an unhandled rejection if a detached adopted turn later fails", async () => {
-    await withQueue(async (queue) => {
-      const account = new AbortController();
-      const gate = barrier();
-      const runtimeError = vi.fn();
-      prepareQueuedContext();
-      processMessage.mockImplementation(async (ctx) => {
-        await ctx.turnAdoptionLifecycle.onAdopted();
-        await gate.wait();
-        throw new Error("late delivery failure");
-      });
-      const handlerParams = createDiscordHandlerParams({ abortSignal: account.signal });
-      handlerParams.runtime = { ...handlerParams.runtime, error: runtimeError };
-      const handler = createHandler({ queue, handlerParams });
-      try {
-        await handler(payload("adopted-fail").rawMessage, {} as never);
+  it("keeps a turn live when channel stop lands during adoption completion", async () => {
+    await withAdoptedTurn(
+      "adopting",
+      { pauseComplete: true },
+      async ({ queue, account, gate, completeGate, signal }) => {
+        account.abort();
+        completeGate.release();
         await gate.entered;
+        expect(signal()?.aborted).toBe(false);
+        await expectRecord(queue, "adopting", { kind: "completed" });
+      },
+    );
+  });
+
+  it("logs late failure of a detached adopted turn after channel stop", async () => {
+    const runtimeError = vi.fn();
+    await withAdoptedTurn(
+      "adopted-fail",
+      { failAfterRelease: true, onError: runtimeError },
+      async ({ account, gate }) => {
         account.abort();
         gate.release();
         await vi.waitFor(() => {
@@ -256,11 +294,8 @@ describe("Discord durable ingress settlement", () => {
             expect.stringContaining("late delivery failure"),
           );
         });
-      } finally {
-        gate.release();
-        await handler.deactivate();
-      }
-    });
+      },
+    );
   });
 
   it("serves a live native mention before the remaining ambient recovery backlog", async () => {
