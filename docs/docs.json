@@ -2709,6 +2709,7 @@
                       "automation/cron-jobs/payloads",
                       "automation/cron-jobs/delivery",
                       "automation/cron-jobs/managing-jobs",
+                      "automation/cron-jobs/authority",
                       "automation/cron-jobs/webhooks",
                       "automation/cron-jobs/gmail",
                       "automation/cron-jobs/troubleshooting"
