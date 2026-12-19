@@ -703,15 +703,15 @@ does not mean its edited contents were imported. Unsafe source paths and failed 
 
 ## Multimodal memory
 
-Index images and audio alongside Markdown with an embedding model that embeds
+Index images, audio, and PDFs alongside Markdown with an embedding model that embeds
 them, such as Gemini Embedding 2:
 
-| Key                       | Type       | Default    | Description                            |
-| ------------------------- | ---------- | ---------- | -------------------------------------- |
-| `multimodal.enabled`      | `boolean`  | `false`    | Enable multimodal indexing             |
-| `multimodal.allowPartial` | `boolean`  | `false`    | Skip unsupported media modalities      |
-| `multimodal.modalities`   | `string[]` | --         | `["image"]`, `["audio"]`, or `["all"]` |
-| `multimodal.maxFileBytes` | `number`   | `10485760` | Max file size for indexing (10 MiB)    |
+| Key                       | Type       | Default    | Description                         |
+| ------------------------- | ---------- | ---------- | ----------------------------------- |
+| `multimodal.enabled`      | `boolean`  | `false`    | Enable multimodal indexing          |
+| `multimodal.allowPartial` | `boolean`  | `false`    | Skip unsupported media modalities   |
+| `multimodal.modalities`   | `string[]` | --         | `image`, `audio`, `pdf`, or `all`   |
+| `multimodal.maxFileBytes` | `number`   | `10485760` | Max file size for indexing (10 MiB) |
 
 <Note>
 Only applies to files in `extraPaths`. Default memory roots stay Markdown-only. `fallback` must be `"none"`.
@@ -726,12 +726,16 @@ subset, or only Markdown if the model supports no media. `openclaw memory status
 shows unsupported modalities under **Skipped media**. Rebuilding then removes
 their entries from the index, not the original files.
 
-`gemini-embedding-2` (and its legacy preview identifier) embeds images and audio.
+`gemini-embedding-2` (and its legacy preview identifier) embeds images, audio, and PDFs.
+Omitting modalities or choosing `["all"]` keeps the original image and audio
+selection. To include PDFs, use `["image", "audio", "pdf"]` or `["pdf"]` for
+documents alone. Each PDF is sent to the provider as one file. Split documents
+longer than six pages before indexing to stay within Gemini's PDF limit.
 Other providers are treated as text-only unless their plugin declares media support.
 
 Supported formats: `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.heic`, `.heif`
 (images); `.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.m2a`, `.aac`, `.flac`
-(audio). The provider may reject formats it does not accept.
+(audio); `.pdf` (documents). The provider may reject formats it does not accept.
 
 ---
 
