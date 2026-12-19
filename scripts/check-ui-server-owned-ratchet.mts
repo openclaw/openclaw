@@ -14,7 +14,12 @@ const BASELINE_HEADER = [
   "# Format: repo-relative path, tab, positive count. Zero-count files are omitted.",
   "",
 ].join("\n");
-const PATHSPECS = [":(glob)ui/src/**/*.ts", ":(glob)ui/src/**/*.tsx"];
+// Chat reads transcript rows; other pages read their own protocol records (cron runs report
+// provider usage names as real fields).
+const PATHSPECS = ["ui/src/pages/chat", "ui/src/lib/chat"].flatMap((dir) => [
+  `:(glob)${dir}/**/*.ts`,
+  `:(glob)${dir}/**/*.tsx`,
+]);
 const EXCLUDE = [
   "**/*.test.ts",
   "**/*.test.tsx",

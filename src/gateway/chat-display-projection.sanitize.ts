@@ -526,17 +526,23 @@ export function sanitizeChatHistoryMessage(
       entry.role === "assistant"
         ? sanitizeNumericMetadata(entry[field], field === "usage" ? USAGE_FIELDS : COST_FIELDS)
         : undefined;
-    // Replies saved without a context marker still report their prompt size. Legacy CLI usage
-    // without a marker is cumulative, so it has none.
     const raw = readObjectRecord(entry[field]);
-    if (field === "usage" && sanitized && raw?.contextUsage === undefined && entry.api !== "cli") {
-      const normalized = normalizeUsage(raw);
+    const normalized = field === "usage" && sanitized ? normalizeUsage(raw) : undefined;
+    if (sanitized && normalized) {
+      // Clients read canonical counters only, whatever names the provider saved.
+      for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+        if (normalized[key] !== undefined) {
+          sanitized[key] = normalized[key];
+        }
+      }
+      // Replies saved without a context marker still report their prompt size. Legacy CLI usage
+      // without a marker is cumulative, so it has none.
       const promptTokens = derivePromptTokens(normalized);
-      if (promptTokens !== undefined) {
+      if (promptTokens !== undefined && raw?.contextUsage === undefined && entry.api !== "cli") {
         sanitized.contextUsage = {
           state: "available",
           promptTokens,
-          totalTokens: promptTokens + (normalized?.output ?? 0),
+          totalTokens: promptTokens + (normalized.output ?? 0),
         };
       }
     }
