@@ -345,6 +345,7 @@ export function handleDesktopObserveUpgrade(
     });
     ws.once("error", () => closeBoth(1011, "desktop observer failed", "browser-error"));
     desktopSocket.once("close", () => closeBoth(1000, "desktop stream closed", "stream-close"));
+    desktopSocket.once("end", () => closeBoth(1000, "desktop stream closed", "stream-close"));
     desktopSocket.once("error", () =>
       closeBoth(
         1011,
