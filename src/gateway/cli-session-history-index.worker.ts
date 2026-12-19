@@ -25,12 +25,12 @@ import {
 import {
   decodeIndexedHistoryText,
   readCliHistoryCoverageUsers,
-  readCoveredCliAggregateIds,
+  readCoveredCliAggregates,
 } from "./cli-session-history-index.coverage.js";
 import {
   cliAssistantAggregateOwnsCanonicalAttachments,
+  cliHistoryCoverageAggregate,
   createCliAssistantCoverage,
-  isCliAssistantAggregateMessage,
   isNativeToolResultMessage,
 } from "./cli-session-history.merge-aggregates.js";
 
@@ -49,7 +49,7 @@ type HistoryDatabase = {
   messages: HistoryRow;
   imports: HistoryRow;
   floors: { role: string; text: string; minimum_order: number };
-  coverage_aggregates: { message_id: number };
+  coverage_aggregates: { message_id: number; abort: string | null };
   coverage_segments: { import_id: number; turn: number };
 };
 
@@ -95,21 +95,23 @@ export class CliSessionHistoryIndex {
       CREATE INDEX message_identity ON messages(message_id);
       CREATE INDEX local_sequence ON messages(local_seq);
       CREATE UNIQUE INDEX history_ordinal ON messages(ordinal);
-      CREATE TABLE coverage_aggregates (message_id INTEGER PRIMARY KEY);
+      CREATE TABLE coverage_aggregates (message_id INTEGER PRIMARY KEY, abort TEXT);
       CREATE TABLE coverage_segments (import_id INTEGER PRIMARY KEY, turn INTEGER NOT NULL);
       CREATE INDEX coverage_segment_turn ON coverage_segments(turn, import_id);`);
     enableNodeSqliteKyselyStatementCache(this.database);
     this.insertMessage = this.createInserter("messages");
     this.insertImport = this.createInserter("imports");
-    this.insertCoverageAggregate = prepareSqliteQuerySync<{ messageId: number }>(
-      this.database,
-      (parameter) =>
-        this.db
-          .insertInto("coverage_aggregates")
-          .values({
-            message_id: parameter((row) => row.messageId),
-          })
-          .onConflict((conflict) => conflict.column("message_id").doNothing()),
+    this.insertCoverageAggregate = prepareSqliteQuerySync<{
+      messageId: number;
+      abort: string | null;
+    }>(this.database, (parameter) =>
+      this.db
+        .insertInto("coverage_aggregates")
+        .values({
+          message_id: parameter((row) => row.messageId),
+          abort: parameter((row) => row.abort),
+        })
+        .onConflict((conflict) => conflict.column("message_id").doNothing()),
     );
     this.insertCoverageSegment = prepareSqliteQuerySync<{ importId: number; turn: number }>(
       this.database,
@@ -208,7 +210,7 @@ export class CliSessionHistoryIndex {
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
     for (let offset = 0; offset < messages.length; offset += INDEX_INSERT_BATCH_ROWS) {
-      let aggregateIds: number[] | undefined;
+      let aggregates: Array<{ messageId: number; abort: string | null }> | undefined;
       const rows = messages
         .slice(offset, offset + INDEX_INSERT_BATCH_ROWS)
         .map(({ message, seq }) => {
@@ -216,11 +218,12 @@ export class CliSessionHistoryIndex {
           const id = seq - 1;
           this.nextLocal = Math.max(this.nextLocal, id + 1);
           const row = createCliHistoryRow(message, id, seq);
-          if (
-            isCliAssistantAggregateMessage(message, row.role ?? undefined) &&
-            !cliAssistantAggregateOwnsCanonicalAttachments(message)
-          ) {
-            (aggregateIds ??= []).push(id);
+          const aggregate = cliHistoryCoverageAggregate(message, row.role ?? undefined);
+          if (aggregate && !cliAssistantAggregateOwnsCanonicalAttachments(message)) {
+            (aggregates ??= []).push({
+              messageId: id,
+              abort: aggregate.abort ? JSON.stringify(aggregate.abort) : null,
+            });
           }
           return row;
         });
@@ -228,9 +231,9 @@ export class CliSessionHistoryIndex {
         for (const row of rows) {
           this.insertMessage(row);
         }
-        if (aggregateIds) {
-          for (const id of aggregateIds) {
-            this.insertCoverageAggregate({ messageId: id });
+        if (aggregates) {
+          for (const aggregate of aggregates) {
+            this.insertCoverageAggregate(aggregate);
           }
           this.hasAggregates = true;
         }
@@ -486,9 +489,12 @@ export class CliSessionHistoryIndex {
       this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),
     ).rows;
     if (this.hasAggregates) {
-      const droppedAggregates = readCoveredCliAggregateIds(this.database);
-      if (droppedAggregates.size > 0) {
-        selected = selected.filter((row) => !droppedAggregates.has(row.id));
+      const covered = readCoveredCliAggregates(this.database);
+      if (covered.droppedIds.size > 0) {
+        selected = selected.filter((row) => !covered.droppedIds.has(row.id));
+      }
+      for (const transfer of covered.abortTransfers) {
+        this.transferAbortMarker(transfer.importId, transfer.abort);
       }
     }
     const order = this.expanded ? orderCliHistoryRows(selected) : selected;
@@ -501,6 +507,35 @@ export class CliSessionHistoryIndex {
       });
     }
     this.count = order.length;
+  }
+
+  private transferAbortMarker(importId: number, abort: string): void {
+    const row = executeSqliteQueryTakeFirstSync(
+      this.database,
+      this.db.selectFrom("imports").select("payload").where("id", "=", importId),
+    );
+    if (!row?.payload) {
+      return;
+    }
+    const payload = asOptionalRecord(JSON.parse(row.payload));
+    if (!payload || payload.openclawAbort !== undefined) {
+      return;
+    }
+    const updated = JSON.stringify({ ...payload, openclawAbort: JSON.parse(abort) });
+    const bytes = Buffer.byteLength(updated, "utf8");
+    runSqliteImmediateTransactionSync(this.database, () => {
+      executeSqliteQuerySync(
+        this.database,
+        this.db
+          .updateTable("imports")
+          .set({ payload: updated, bytes })
+          .where("id", "=", importId),
+      );
+      executeSqliteQuerySync(
+        this.database,
+        this.db.updateTable("messages").set({ bytes }).where("import_ref", "=", importId),
+      );
+    });
   }
 
   get importedCount(): number {

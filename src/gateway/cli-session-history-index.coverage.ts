@@ -21,7 +21,7 @@ type CoverageTextRow = {
 type CoverageDatabase = {
   messages: CoverageTextRow;
   imports: { id: number; text: string | null };
-  coverage_aggregates: { message_id: number };
+  coverage_aggregates: { message_id: number; abort: string | null };
   coverage_segments: { import_id: number; turn: number };
 };
 
@@ -102,7 +102,10 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
   return users;
 }
 
-export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> {
+export function readCoveredCliAggregates(database: DatabaseSync): {
+  droppedIds: Set<number>;
+  abortTransfers: Array<{ importId: number; abort: string }>;
+} {
   const db = getNodeSqliteKysely<CoverageDatabase>(database);
   const userIds = executeSqliteQuerySync(
     database,
@@ -113,16 +116,20 @@ export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> 
       .where("role", "=", "user")
       .orderBy("id"),
   ).rows.map((row) => row.id);
-  const aggregateIds = executeSqliteQuerySync(
+  const aggregateRows = executeSqliteQuerySync(
     database,
-    db.selectFrom("coverage_aggregates").select("message_id").orderBy("message_id"),
-  ).rows.map((row) => row.message_id);
+    db.selectFrom("coverage_aggregates").select(["message_id", "abort"]).orderBy("message_id"),
+  ).rows;
+  const aggregateIds = aggregateRows.map((row) => row.message_id);
+  const abortByAggregateId = new Map(
+    aggregateRows.flatMap((row) => (row.abort ? [[row.message_id, row.abort] as const] : [])),
+  );
   const segmentRows = executeSqliteQuerySync(
     database,
     db.selectFrom("coverage_segments").select(["import_id", "turn"]).orderBy("import_id"),
   ).rows;
   if (aggregateIds.length === 0 || segmentRows.length === 0) {
-    return new Set();
+    return { droppedIds: new Set(), abortTransfers: [] };
   }
   const segmentsByTurn = new Map<number, number[]>();
   for (const row of segmentRows) {
@@ -147,6 +154,7 @@ export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> 
     }
   }
   const dropped = new Set<number>();
+  const abortTransfers: Array<{ importId: number; abort: string }> = [];
   const turns = [...aggregatesByTurn.keys()];
   for (let offset = 0; offset < turns.length; offset += COVERAGE_TURN_BATCH) {
     const batch = turns.slice(offset, offset + COVERAGE_TURN_BATCH);
@@ -157,16 +165,21 @@ export function readCoveredCliAggregateIds(database: DatabaseSync): Set<number> 
     for (const turn of batch) {
       const aggregates = (aggregatesByTurn.get(turn) ?? []).flatMap((id) => {
         const text = aggregateTexts.get(id);
-        return text ? [{ id, text }] : [];
+        return text ? [{ id, text, aborted: abortByAggregateId.has(id) }] : [];
       });
       const segments = (segmentsByTurn.get(turn) ?? []).flatMap((id) => {
         const text = segmentTexts.get(id);
-        return text ? [{ text }] : [];
+        return text ? [{ id, text }] : [];
       });
-      for (const id of droppedCoveredAggregateIds({ aggregates, segments })) {
-        dropped.add(id);
+      for (const covered of droppedCoveredAggregateIds({ aggregates, segments })) {
+        dropped.add(covered.id);
+        const abort = abortByAggregateId.get(covered.id);
+        const importId = covered.coveredSegmentIds.at(-1);
+        if (abort && importId !== undefined) {
+          abortTransfers.push({ importId, abort });
+        }
       }
     }
   }
-  return dropped;
+  return { droppedIds: dropped, abortTransfers };
 }

@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isToolResultBlock } from "../chat/tool-content.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   hasAssistantDisplayableNonTextContent,
   hasTranscriptMediaFacts,
@@ -58,15 +59,30 @@ function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
   };
 }
 
-export function isCliAssistantAggregateMessage(
+export type CliHistoryCoverageAggregate = {
+  aborted: boolean;
+  abort?: Record<string, unknown>;
+};
+
+export function cliHistoryCoverageAggregate(
   message: unknown,
   role: string | undefined,
-): boolean {
+): CliHistoryCoverageAggregate | undefined {
   const record = asOptionalRecord(message);
+  if (role !== "assistant" || !record) {
+    return undefined;
+  }
   const key =
-    normalizeOptionalString(record?.idempotencyKey) ??
-    normalizeOptionalString(asOptionalRecord(record?.["__openclaw"])?.idempotencyKey);
-  return role === "assistant" && key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX) === true;
+    normalizeOptionalString(record.idempotencyKey) ??
+    normalizeOptionalString(asOptionalRecord(record["__openclaw"])?.idempotencyKey);
+  if (key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX)) {
+    return { aborted: false };
+  }
+  const abort = asOptionalRecord(record.openclawAbort);
+  if (abort?.aborted === true && key?.endsWith(":assistant")) {
+    return { aborted: true, abort };
+  }
+  return undefined;
 }
 
 export function cliAssistantAggregateOwnsCanonicalAttachments(message: unknown): boolean {
@@ -250,21 +266,33 @@ type ImportedCoverageNote = {
 };
 
 export function droppedCoveredAggregateIds(params: {
-  aggregates: ReadonlyArray<{ id: number; text: string }>;
-  segments: ReadonlyArray<CliAssistantSegment>;
-}): number[] {
+  aggregates: ReadonlyArray<{ id: number; text: string; aborted?: boolean }>;
+  segments: ReadonlyArray<CliAssistantSegment & { id?: number }>;
+}): Array<{ id: number; coveredSegmentIds: number[] }> {
   if (params.aggregates.length === 0 || params.segments.length === 0) {
     return [];
   }
   const consumed = new Set<CliAssistantSegment>();
-  const dropped: number[] = [];
+  const dropped: Array<{ id: number; coveredSegmentIds: number[] }> = [];
   for (const aggregate of params.aggregates) {
-    const run = findCoveringSegmentRun(aggregate.text, params.segments, consumed);
+    const text =
+      aggregate.aborted && aggregate.text.endsWith(STOPPED_PARTIAL_MODEL_TAG)
+        ? aggregate.text.slice(0, -STOPPED_PARTIAL_MODEL_TAG.length).trimEnd()
+        : aggregate.text;
+    if (!text) {
+      continue;
+    }
+    const run = findCoveringSegmentRun(text, params.segments, consumed);
     if (run) {
       for (const segment of run) {
         consumed.add(segment);
       }
-      dropped.push(aggregate.id);
+      dropped.push({
+        id: aggregate.id,
+        coveredSegmentIds: run.flatMap((segment) =>
+          segment.id === undefined ? [] : [segment.id],
+        ),
+      });
     }
   }
   return dropped;
