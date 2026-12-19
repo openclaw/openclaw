@@ -18,10 +18,7 @@ test(
   "mixed housekeeping cannot starve eligible installation eviction",
   { skip: process.platform === "win32" },
   async (t) => {
-    assert.equal(
-      Object.keys(process.env).some((key) => key.startsWith("OPENCLAW_PR_")),
-      false,
-    );
+    assert.equal(process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION, undefined);
     // openclaw-temp-dir: allow dependency-free fixture with exact cleanup.
     const root = realpathSync(
       mkdtempSync(join(tmpdir(), `openclaw-pr-anchor-v3.${process.pid}.budget-`)),

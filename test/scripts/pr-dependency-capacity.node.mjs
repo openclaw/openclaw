@@ -351,10 +351,30 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
           db.prepare(
             "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
           ).run(detached, entries[0], ...identity(requested));
+          for (let index = 5; index < 8; index++) {
+            const path = join(cache, `retired-${index}`);
+            mkdirSync(path, { mode: 0o700 });
+            retired.push(path);
+            db.prepare(
+              "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+            ).run(path, (200 + index).toString(16).padStart(64, "0"), ...identity(path));
+          }
         } finally {
           db.close();
         }
       });
+      const blocked = runBootstrap([]);
+      assert.equal(blocked.status, 1);
+      assert.match(blocked.stderr, /installation ledger differs; retain installation/);
+      assert.equal(
+        retired.filter(existsSync).length,
+        0,
+        "drain four selected retirements before refusing the unfinished hold",
+      );
+      assert.deepEqual(identity(requested), before);
+      assert.equal(existsSync(oldOnly), true);
+      assert.equal(existsSync(detached), false);
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
       succeeded(runBootstrap([floor, floor]), "same-key interrupted detach recovery");
       assert.equal(existsSync(oldOnly), false);
       assert.equal(existsSync(detached), false);

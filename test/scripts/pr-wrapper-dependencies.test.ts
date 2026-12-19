@@ -934,7 +934,7 @@ closeSync(fd);
     "reuses an older frozen install through collection and supervised dispatch at low capacity",
     () => {
       const fixture = makeFrozenDependencyFixture({
-        dispatchBody: 'printf "frozen reuse dispatch\\n"',
+        dispatchBody: 'printf "frozen reuse dispatch\\n";',
       });
       const { calls } = fixture;
       const before = fixture.gitText(["rev-parse", "HEAD"], fixture.tooling);
@@ -984,10 +984,10 @@ closeSync(fd);
                 ).run(
                   path,
                   (100 + index).toString(16).padStart(64, "0"),
-                  stat.dev,
-                  stat.ino,
-                  stat.uid,
-                  stat.mode,
+                  stat.dev!,
+                  stat.ino!,
+                  stat.uid!,
+                  stat.mode!,
                 );
               }
             } finally {

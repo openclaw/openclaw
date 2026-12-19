@@ -1294,17 +1294,19 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
   const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
-  let retired = [];
-  const held = withDependencyCacheLock(cache, (lock) => {
+  const { held, retired, holdError } = withDependencyCacheLock(cache, (lock) => {
+    let retired = [];
     if (collectionPending) {
       try { retired = collectUnusedDependencyCaches(lock, entry); }
       catch (error) { warnCollection(error); }
     }
-    return holdDependencyCache(lock, entry, anchor);
+    try { return { held: holdDependencyCache(lock, entry, anchor), retired }; }
+    catch (holdError) { return { held: false, retired, holdError }; }
   });
   try {
     for (const path of retired) rmSync(path, { recursive: true, force: true });
   } catch (error) { warnCollection(error); }
+  if (holdError) throw holdError;
   const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
     if (holdDependencyCache(lock, entry, anchor)) return;
     assertDependencyInstallSpace(cache);
