@@ -245,3 +245,58 @@ it.each([true, false])("resets a changed sliced export (rendered pages: %s)", as
     }
   });
 });
+
+it("skips SQLite automation result mirrors during ingestion and keeps them in exports", async () => {
+  await withOpenClawTestState({ label: "session-memory-entry-automation" }, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    const events = [
+      userEvent("question", "Morning check-in."),
+      { type: "message", id: "answer", message: { role: "assistant", content: "Good morning!" } },
+      {
+        type: "message",
+        id: "cron-mirror",
+        message: {
+          role: "assistant",
+          content: "Cron digest delivered.",
+          provider: "openclaw",
+          model: "automation-result",
+          openclawAutomation: { kind: "cron", jobId: "daily-digest", runId: "cron:daily-digest:1" },
+        },
+      },
+      {
+        type: "message",
+        id: "subagent-mirror",
+        message: {
+          role: "assistant",
+          content: "Subagent finished task.",
+          openclawAutomation: { kind: "subagent-completion" },
+        },
+      },
+    ];
+    const ingestion = scopeFor(storePath, "automation-ingestion");
+    const exported = scopeFor(storePath, "automation-export");
+    for (const scope of [ingestion, exported]) {
+      replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+      expect(replaceTranscriptEventsSync(scope, events)).toBe(true);
+    }
+
+    const [ingested, plain] = await collectSessionMemoryEntries([
+      { absPath: ingestion.sessionKey, options: { ...ingestion, forIngestion: true } },
+      { absPath: exported.sessionKey, options: exported },
+    ]);
+
+    expect(ingested).toMatchObject(
+      contentEntry("User: Morning check-in.\nAssistant: Good morning!"),
+    );
+    expect(plain).toMatchObject(
+      contentEntry(
+        [
+          "User: Morning check-in.",
+          "Assistant: Good morning!",
+          "Assistant: Cron digest delivered.",
+          "Assistant: Subagent finished task.",
+        ].join("\n"),
+      ),
+    );
+  });
+});

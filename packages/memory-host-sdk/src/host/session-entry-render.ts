@@ -458,7 +458,8 @@ export async function renderSessionEntry(
         inputProvenance.sourceTool === "exec") ||
       generatedByDreamingNarrative ||
       generatedByCronRun ||
-      ("display" in message && message.display === false)
+      ("display" in message && message.display === false) ||
+      (opts.forIngestion && asOptionalRecord(message.openclawAutomation) !== undefined)
     ) {
       await flushPage(false);
       continue;

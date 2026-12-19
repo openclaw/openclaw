@@ -245,4 +245,64 @@ describe("session transcript provenance", () => {
     expect(entry?.content).toBe("Assistant: I can see the photo.");
     expect(entry?.lineMap).toStrictEqual([4]);
   });
+
+  it("skips openclawAutomation messages during ingestion while keeping non-ingestion export unchanged", async () => {
+    const filePath = await writeTranscript("automation-provenance.jsonl", [
+      {
+        type: "message",
+        message: { role: "user", content: "Morning check-in." },
+      },
+      {
+        type: "message",
+        message: { role: "assistant", content: "Good morning! How can I help?" },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: "Cron digest delivered.",
+          openclawAutomation: { kind: "cron", jobId: "daily-digest", runId: "run-1" },
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: "Subagent finished task.",
+          openclawAutomation: { kind: "subagent-completion" },
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: "Background session note.",
+          openclawAutomation: { kind: "session", sessionKey: "agent:main:bg:1" },
+        },
+      },
+    ]);
+
+    const ingestionEntry = await buildSessionEntry(filePath, {
+      sessionKind: "interactive",
+      forIngestion: true,
+    });
+    expect(ingestionEntry?.content).toBe(
+      "User: Morning check-in.\nAssistant: Good morning! How can I help?",
+    );
+    expect(ingestionEntry?.lineMap).toStrictEqual([1, 2]);
+
+    const exportEntry = await buildSessionEntry(filePath, {
+      sessionKind: "interactive",
+    });
+    expect(exportEntry?.content).toBe(
+      [
+        "User: Morning check-in.",
+        "Assistant: Good morning! How can I help?",
+        "Assistant: Cron digest delivered.",
+        "Assistant: Subagent finished task.",
+        "Assistant: Background session note.",
+      ].join("\n"),
+    );
+    expect(exportEntry?.lineMap).toStrictEqual([1, 2, 3, 4, 5]);
+  });
 });
