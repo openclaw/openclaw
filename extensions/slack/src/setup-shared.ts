@@ -22,7 +22,7 @@ export function buildSlackAllowFromPrompt() {
       "- U12345678",
       "- @alice",
       t("wizard.slack.multipleEntries"),
-      t("wizard.channels.docs", { link: formatDocsLink("/slack", "slack") }),
+      t("wizard.channels.docs", { link: formatDocsLink("/channels/slack", "slack") }),
     ],
     message: t("wizard.slack.allowFromPrompt"),
     placeholder: "@alice, U12345678",
@@ -133,7 +133,7 @@ export function buildSlackSetupLines(): string[] {
     "5) Enable Event Subscriptions for message, App Home, and Agent View events",
     "6) App Home -> enable the Home tab, Messages tab for DMs, and Agent View",
     "Tip: Socket Mode can use SLACK_BOT_TOKEN + SLACK_APP_TOKEN in your env.",
-    `Docs: ${formatDocsLink("/slack", "slack")}`,
+    `Docs: ${formatDocsLink("/channels/slack", "slack")}`,
   ];
 }
 

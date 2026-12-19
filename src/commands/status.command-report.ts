@@ -334,8 +334,8 @@ export async function buildStatusCommandReportLines(
   const usageLines = params.usageLines;
   const updateHint = formatUpdateAvailableHint(params.surface.update);
   const footerLines = [
-    "FAQ: https://docs.openclaw.ai/faq",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "FAQ: https://docs.openclaw.ai/help/faq",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
     "Support: https://community.openclaw.ai/",
     ...(updateHint ? ["", theme.warn(updateHint)] : []),
     "Next steps:",

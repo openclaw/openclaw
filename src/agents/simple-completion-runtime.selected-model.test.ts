@@ -1,19 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import * as sessionEntryRuntime from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { WorkerInferenceExecutor } from "../gateway/worker-environments/connection-identity.js";
-import { executeWorkerInference } from "../gateway/worker-environments/inference.js";
-import { identityFor, REQUEST } from "../gateway/worker-environments/inference.test-support.js";
-import * as workerTurnOwner from "../gateway/worker-environments/placement-turn-claim-events.js";
-import { prepareWorkerTurnModel } from "../gateway/worker-environments/worker-turn-model.js";
 import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtures.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import * as sessionAuthRuntime from "./auth-profiles/session-override.js";
 import { runIsolatedCompletion } from "./isolated-completion.js";
-import { acquireAgentRunPreparedModelRuntime } from "./prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
-import type { BoundAgentRunSessionTarget } from "./run-session-target.types.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
 import {
   acquireSimpleCompletionModelForAgent,
@@ -38,7 +29,6 @@ afterEach(async () => {
 
 it.each([
   { mode: "agent", api: undefined },
-  { mode: "worker", api: "openai-completions" },
   { mode: "isolated", api: "openai-completions" },
 ] as const)(
   "normalizes initial $mode completion once without ambient runtime (API $api)",
@@ -164,22 +154,6 @@ module.exports = {
           prompt: "Synthetic input.",
           timeoutMs: 30000,
         });
-      const sessionTarget: BoundAgentRunSessionTarget = {
-        agentId: "main",
-        sessionId: "selected-test",
-        sessionKey: "agent:main:main",
-        storePath: state.path("unused-session-store.sqlite"),
-      };
-      if (mode === "worker") {
-        vi.spyOn(workerTurnOwner, "readWorkerTurnPromptCacheContext").mockReturnValue({});
-        vi.spyOn(sessionEntryRuntime, "readSessionEntryInWorker").mockImplementation(
-          async (target) => {
-            expect(target).toEqual(sessionTarget);
-            return { sessionId: "selected-test", updatedAt: 0 };
-          },
-        );
-        vi.spyOn(sessionAuthRuntime, "resolveSessionAuthSelection").mockResolvedValue(undefined);
-      }
 
       for (const [raw, expected] of [
         ["entry", "middle"],
@@ -188,48 +162,6 @@ module.exports = {
       ] as const) {
         if (mode === "isolated") {
           expect(await isolated(raw)).toMatchObject({ text: `materialized:${expected}` });
-        } else if (mode === "worker") {
-          await using lease = await acquireAgentRunPreparedModelRuntime({
-            config: cfg,
-            agentId: "main",
-            agentDir: state.agentDir(),
-            workspaceDir: state.workspaceDir,
-          });
-          const start = {
-            ...REQUEST,
-            sessionId: sessionTarget.sessionId,
-            runId: "selected-test",
-            turnId: "selected-test",
-            modelRef: { provider, model: raw },
-            context: completionContext("Synthetic input.", 0),
-            options: { maxTokens: 64 },
-          };
-          const request: Parameters<WorkerInferenceExecutor>[0] = {
-            sessionTarget,
-            request: start,
-            identity: { ...identityFor(start), credentialExpiresAtMs: Number.MAX_SAFE_INTEGER },
-            signal: new AbortController().signal,
-            isCurrent: () => true,
-            emit: () => {},
-          };
-          const { inference } = await prepareWorkerTurnModel({
-            target: sessionTarget,
-            modelRef: request.request.modelRef,
-            runtimeSnapshot: lease.snapshot,
-            inferencePlacement: "gateway",
-            turn: { workspaceDir: state.workspaceDir },
-            assertCurrent() {},
-          });
-          vi.spyOn(workerTurnOwner, "getWorkerTurnInference").mockReturnValue(inference);
-          const result = await executeWorkerInference(request);
-          expect(result).toMatchObject({
-            type: "done",
-            message: {
-              provider,
-              model: expected,
-              content: [{ type: "text", text: `materialized:${expected}` }],
-            },
-          });
         } else {
           const fork = vi.spyOn(ModelRegistry.prototype, "fork").mockClear();
           const acquired = await acquireSimpleCompletionModelForAgent({

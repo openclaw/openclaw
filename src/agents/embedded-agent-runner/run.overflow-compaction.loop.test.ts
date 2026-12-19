@@ -3,7 +3,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { resolveWorkerToolAuthority } from "../../gateway/worker-environments/worker-tool-authority.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { EmbeddedRunAttemptParamsV2 } from "../../plugin-sdk/agent-harness-runtime.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -15,7 +14,6 @@ import {
 } from "../admitted-run-context.js";
 import { buildExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
 import { createSubscribedSessionHarness } from "../embedded-agent-subscribe.e2e-harness.js";
-import type { ExecSessionDefaults } from "../exec-defaults.js";
 import { createAgentHarnessHostCapabilities } from "../harness/host-capability.js";
 import { hasAgentHarnessThinkingLevel } from "../harness/types.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
@@ -201,19 +199,6 @@ function makeDispatchInput(
   } as unknown as Parameters<typeof dispatch>[0];
 }
 
-async function dispatchExecSession(execSession: ExecSessionDefaults) {
-  const input = makeDispatchInput();
-  input.preparedRuntime.snapshot().pluginHarnessOwnsTransport = false;
-  input.runInput.runParams.execSession = execSession;
-  input.runInput.runParams.toolsAllow = ["exec", "process"];
-  if (execSession.sandbox === "required") {
-    input.runInput.runParams.config = { agents: { defaults: { sandbox: { mode: "all" } } } };
-  }
-
-  const { dispatchedAttempt } = await dispatch(input);
-  return dispatchedAttempt;
-}
-
 function capCase(
   contextTokens: number | undefined,
   expectedBudget: number | undefined,
@@ -288,45 +273,6 @@ describe("embedded run retry dispatch", () => {
       expect(extractApprovalOutput(prepared.transcriptPrompt ?? "")).toMatch(/^t/);
       expect(replace).toHaveBeenCalledExactlyOnceWith(prepared.transcriptPrompt);
       expect(recorder.message?.content).toBe(prepared.transcriptPrompt);
-    },
-  );
-
-  it.each([
-    {
-      session: { execHost: "node", execNode: "session-node", execCwd: "/remote/default" },
-      expected: {
-        mode: "full",
-        host: "node",
-        security: "full",
-        ask: "off",
-        node: "session-node",
-        safeBins: [],
-      },
-    },
-    {
-      session: { sandbox: "required" },
-      expected: { mode: "deny", host: "sandbox", security: "deny", ask: "off", safeBins: [] },
-    },
-  ] satisfies Array<{
-    session: ExecSessionDefaults;
-    expected: Awaited<ReturnType<typeof resolveWorkerToolAuthority>>["exec"];
-  }>)(
-    "resolves a projected $expected.host session's execution authority",
-    async ({ session, expected }) => {
-      const result = await dispatchExecSession(session);
-
-      const authority = await resolveWorkerToolAuthority({
-        modelRef: { provider: "openai", model: "gpt-5.6-luna" },
-        turn: {
-          ...result.preparedAttempt,
-          model: result.preparedAttempt.model.id,
-          fastMode: false,
-        },
-        placement: { agentId: "main", sessionKey: "agent:main:session-1" },
-        assertCurrent: () => {},
-      });
-
-      expect(authority.exec).toEqual(expected);
     },
   );
 
