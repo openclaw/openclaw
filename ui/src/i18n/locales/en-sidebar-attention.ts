@@ -32,6 +32,21 @@ const enSidebarAttention = {
       mentions: "Mentions",
       system: "System",
     },
+    gatewayHealth: {
+      nodeTitle: "Gateway Node.js security patch",
+      nodeDetail: "Running Node.js {version} · Upgrade recommended",
+      nodeRecommendation: "Running {version} · Recommended {recommended}+",
+      pluginsTitle: "Gateway plugin problems",
+      pluginsDetail: "Some plugins failed or are unavailable",
+      pluginsFact:
+        "Check which plugins failed to load, stopped working, or could not be verified. Some features may be unavailable.",
+      investigate: "Investigate",
+      repair: "Guide me through a fix",
+      investigateQuestion:
+        "Investigate this Gateway alert using read-only checks. Verify the current state on the Gateway host, explain the impact and recommend next steps. Do not make changes or restart anything.\n{facts}",
+      repairQuestion:
+        "Guide me through fixing this Gateway alert. Verify the current state and installation method on the Gateway host first. Explain the safest steps and how to verify recovery. Ask for explicit approval before making any changes or restarting anything.\n{facts}",
+    },
     scriptOffer: "Can run as a script without the model",
     scriptOfferSavings: "Can run as a script and save about {count} tokens per run",
     promptOffer: "Has suggested instructions from its daily review",

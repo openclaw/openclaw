@@ -21,7 +21,7 @@ type SidebarInboxEntryBase<
 
 export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   type: "attention";
-  kind: Exclude<SidebarAttentionKind, "outbox">;
+  kind: Exclude<SidebarAttentionKind, "outbox"> | "nodeSecurity" | "pluginHealth";
   icon: IconName;
   label: string;
   detail: string;
@@ -30,6 +30,7 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
+    | { kind: "gatewayHealth"; facts: string[]; canAsk: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdBrowserApproval"; remote: boolean; label: string };
   inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };

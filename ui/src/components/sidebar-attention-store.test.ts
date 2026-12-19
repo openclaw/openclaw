@@ -128,6 +128,113 @@ describe("sidebar attention source publication", () => {
     vi.unstubAllGlobals();
   });
 
+  function runtimeGateway(read: () => unknown, role = "operator.admin") {
+    const request = respond({
+      "system.info": read,
+      "cron.list": () => cronPage(),
+      "models.authStatus": () => emptyAuth(),
+    });
+    const harness = gateway(request, true);
+    const connect = (scope = role, methods = ["system.info", "openclaw.chat"]) =>
+      harness.update({
+        phase: "connected",
+        hello: {
+          ...harness.gateway.snapshot.hello!,
+          auth: { role: "operator", scopes: [scope] },
+          features: { methods, events: ["health"] },
+        },
+      });
+    connect();
+    const attention = activate(harness);
+    return { ...harness, connect, attention, request };
+  }
+
+  it("reports the running Node security patch once without an update and waits for a verified fix", async () => {
+    let nodeVersion = "v26.15.0";
+    const harness = runtimeGateway(() => ({ nodeVersion }));
+    await waitLabels("Gateway Node.js security patch");
+    expect(harness.attention.entries[0]).toMatchObject({
+      category: "system",
+      requiresAction: true,
+      dismissal: null,
+      detail: "Running v26.15.0 · Recommended 26.15.1+",
+      action: { facts: [expect.stringContaining("26.15.1")] },
+    });
+    repeatEvent(() => harness.emitEvent("health", { ok: true }));
+    harness.update({ sessionKey: "other" });
+    await settleRefresh();
+    expect(harness.request.mock.calls.filter(([name]) => name === "system.info")).toHaveLength(1);
+    nodeVersion = "unknown";
+    harness.connect();
+    await settleRefresh();
+    expectLabels("Gateway Node.js security patch");
+    nodeVersion = "v26.15.1";
+    harness.connect();
+    await waitLabels();
+  });
+
+  it("defers hidden checks and keeps a known risk when a reconnect check fails", async () => {
+    vi.useFakeTimers();
+    const visibility = visibilityControl();
+    visibility("hidden");
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ nodeVersion: "v24.23.0" })
+      .mockRejectedValueOnce(new Error("temporarily offline"))
+      .mockResolvedValue({ nodeVersion: "v24.24.0" });
+    const harness = runtimeGateway(read);
+    expect(read).not.toHaveBeenCalled();
+    visibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expectLabels("Gateway Node.js security patch");
+    harness.update({ phase: "reconnecting", hello: null });
+    harness.connect("operator.admin", ["system.info"]);
+    await vi.advanceTimersByTimeAsync(0);
+    repeatEvent(() => harness.emitEvent("health", { ok: true }));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(harness.attention.entries[0]).toMatchObject({
+      action: { canAsk: false },
+      detail: expect.stringContaining("24.24.0"),
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    harness.emitEvent("health", { ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(3);
+    expectLabels();
+  });
+
+  it("isolates Gateway health by admin access and rejects late results after revocation", async () => {
+    const late = pending({ nodeVersion: "v24.23.0" });
+    const harness = runtimeGateway(() => late.promise, "operator.read");
+    await settleRefresh();
+    expect(harness.request.mock.calls.some(([name]) => name === "system.info")).toBe(false);
+    harness.connect("operator.admin");
+    await waitForFast(() =>
+      expect(harness.request.mock.calls.some(([name]) => name === "system.info")).toBe(true),
+    );
+    harness.connect("operator.read");
+    late.resolve({ nodeVersion: "v24.23.0" });
+    harness.emitEvent("health", { plugins: { errors: [{ id: "plugin" }] } });
+    await settleRefresh();
+    expectLabels();
+  });
+
+  it("coalesces actionable plugin health events without relaying plugin errors and clears independently", async () => {
+    const harness = runtimeGateway(() => ({ nodeVersion: "v24.23.0" }));
+    await waitLabels("Gateway Node.js security patch");
+    repeatEvent(() =>
+      harness.emitEvent("health", {
+        plugins: { errors: [{ id: "plugin", error: "private diagnostics" }], unavailable: [] },
+      }),
+    );
+    expect(sidebarInboxTabCounts(harness.attention.entries).system).toBe(2);
+    expect(JSON.stringify(harness.attention.entries)).not.toContain("private diagnostics");
+    harness.emitEvent("health", { plugins: { loaded: ["plugin"], errors: [] } });
+    expectLabels("Gateway Node.js security patch");
+    harness.connect("operator.read");
+    expectLabels();
+  });
+
   it("keeps health attention across a same-client blip but clears it for another identity", async () => {
     vi.useFakeTimers();
     const refreshed = deferred<CompactCronPage>();
