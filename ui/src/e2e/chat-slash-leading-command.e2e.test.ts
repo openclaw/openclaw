@@ -35,6 +35,7 @@ const prompt =
 async function openComposer(page: Page) {
   const gateway = await installMockGateway(page, {
     deferredMethods: ["chat.send"],
+    operatorScopes: ["operator.admin", "operator.read", "operator.write"],
     methodResponses: {
       "chat.startup": {
         messages: [],
@@ -43,6 +44,15 @@ async function openComposer(page: Page) {
         thinkingLevel: null,
       },
       "commands.list": { commands },
+      "environments.list": {
+        environments: ["Cedar Lab", "Pine"].map((label) => ({
+          type: "node",
+          id: "node:ssh:" + encodeURIComponent(label),
+          label,
+          status: "available",
+          capabilities: ["ssh", ...(label === "Cedar Lab" ? ["system.run"] : [])],
+        })),
+      },
     },
   });
   await page.goto(`${suite.server.baseUrl}chat`);
@@ -65,6 +75,28 @@ suite.define(() => {
       );
     }
   };
+
+  it("inserts an allowed SSH machine without sending or binding the session", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const { gateway, composer } = await openComposer(page);
+      await composer.fill("/devices ");
+      const choices = page.getByRole("listbox", { name: "Command arguments" });
+      await choices.getByRole("option", { name: "Cedar Lab" }).waitFor();
+      expect(await choices.getByRole("option").count()).toBe(1);
+      expect((await gateway.waitForRequest("environments.list")).params).toMatchObject({
+        agentId: "main",
+      });
+      await composer.press("Enter");
+      await expect.poll(() => composer.inputValue()).toBe("SSH machine “Cedar Lab” ");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await composer.pressSequentially("check disk space");
+      await composer.press("Enter");
+      expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+        message: "SSH machine “Cedar Lab” check disk space",
+      });
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+    });
+  });
 
   it.each([
     "Please explain /goal prompt",

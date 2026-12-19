@@ -1,6 +1,8 @@
 import { createStore } from "solid-js";
+import type { EnvironmentSummary } from "../../../../../packages/gateway-protocol/src/schema/environments.ts";
 import type { ChatSendShortcut } from "../../../app/settings.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
+import { t } from "../../../i18n/index.ts";
 import {
   SLASH_COMMANDS,
   executesInlineImmediately,
@@ -55,6 +57,7 @@ export type SlashMenuState = {
 };
 
 export type SlashMenuHost = SkillMenuHost & {
+  deviceEnvironments?: () => Promise<readonly EnvironmentSummary[]>;
   resolveArgOptions: (command: SlashCommandDef) => string[];
   runCommand: () => void;
   canRun: (inline: boolean, command?: SlashCommandDef, args?: string) => boolean;
@@ -106,6 +109,8 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
 }
 
 export function createSlashMenu() {
+  let deviceLookup: Promise<readonly EnvironmentSummary[]> | undefined;
+  let deviceCommand: SlashCommandDef | undefined;
   let refreshPending = false;
   let refreshGeneration = 0;
   const [presentation, setState] = createStore<SlashMenuState>({
@@ -127,6 +132,8 @@ export function createSlashMenu() {
 
   function resetSlashMenuState(state: SlashMenuState): void {
     cancelSkillPick(state);
+    deviceLookup = undefined;
+    deviceCommand = undefined;
     state.slashMenuOpen = false;
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
@@ -138,6 +145,7 @@ export function createSlashMenu() {
 
   function closeSlashMenuIfNeeded(state: SlashMenuState): void {
     if (
+      deviceLookup ||
       state.slashMenuOpen ||
       state.slashMenuMode !== "command" ||
       state.slashMenuCommand !== null ||
@@ -188,13 +196,47 @@ export function createSlashMenu() {
         setState((draft) => {
           if (
             (!draft.slashMenuOpen && !draft.slashMenuCompletion) ||
-            (draft.slashMenuMode === "args" && draft.slashMenuCompletion?.inline)
+            (draft.slashMenuMode === "args" && draft.slashMenuCompletion)
           ) {
             return;
           }
           updateSlashMenu(host.getDraft(), draft, host, { skipSlashIntent: true });
         });
       });
+  }
+
+  async function requestDeviceCommand(
+    host: SlashMenuHost,
+    lookup: Promise<readonly EnvironmentSummary[]>,
+  ) {
+    deviceLookup = lookup;
+    const environments = await lookup.catch(() => []);
+    if (deviceLookup !== lookup) {
+      return;
+    }
+    const names = environments.flatMap((env) =>
+      env.id.startsWith("node:ssh:") &&
+      env.label &&
+      env.status === "available" &&
+      env.capabilities?.includes("system.run")
+        ? [env.label]
+        : [],
+    );
+    if (names.length) {
+      deviceCommand = {
+        key: "sshDevices",
+        name: "devices",
+        icon: "monitor",
+        category: "tools",
+        description: t("chat.commands.devicesDescription"),
+        argOptions: names,
+      };
+      setState((draft) => {
+        if (draft.slashMenuMode === "command") {
+          updateSlashMenu(host.getDraft(), draft, host, { skipSlashIntent: true });
+        }
+      });
+    }
   }
 
   function updateSlashMenu(
@@ -225,7 +267,21 @@ export function createSlashMenu() {
     const textarea = host.getTextarea();
     const caret = textarea?.selectionStart ?? value.length;
     const completion = findInlineSlashCompletion(value, caret);
-    const argMatch = value.match(/^\/(\S+)\s(.*)$/);
+    const deviceArgs =
+      !completion && host.deviceEnvironments
+        ? value.slice(0, caret).match(/(?<!\S)\/(devices) ([^/\n]*)$/iu)
+        : null;
+    if (
+      !deviceLookup &&
+      host.deviceEnvironments &&
+      (deviceArgs ||
+        (completion &&
+          !completion.skillOnly &&
+          "devices".startsWith(completion.query.toLowerCase())))
+    ) {
+      void requestDeviceCommand(host, host.deviceEnvironments());
+    }
+    const argMatch = deviceArgs ?? value.match(/^\/(\S+)\s(.*)$/);
     const selectionIncludesArgs =
       completion && !completion.inline && (textarea?.selectionEnd ?? caret) > completion.end;
     if (argMatch && (!completion || selectionIncludesArgs)) {
@@ -234,9 +290,12 @@ export function createSlashMenu() {
       }
       const cmdName = argMatch[1]!.toLowerCase();
       const argFilter = argMatch[2]!.toLowerCase();
-      const cmd = SLASH_COMMANDS.find(
-        (entry) => entry.name === cmdName && (host.commandFilter?.(entry) ?? true),
-      );
+      const cmd =
+        deviceArgs && deviceCommand
+          ? deviceCommand
+          : SLASH_COMMANDS.find(
+              (entry) => entry.name === cmdName && (host.commandFilter?.(entry) ?? true),
+            );
       const argOptions = cmd ? host.resolveArgOptions(cmd) : [];
       if (cmd && argOptions.length > 0) {
         const filtered = argFilter
@@ -244,9 +303,22 @@ export function createSlashMenu() {
           : argOptions;
         if (filtered.length > 0) {
           openSlashArgumentMenu(state, cmd, filtered, value);
-          state.slashMenuCompletion = null;
+          state.slashMenuCompletion =
+            deviceArgs && cmd === deviceCommand
+              ? {
+                  query: cmdName,
+                  start: deviceArgs.index!,
+                  end: caret,
+                  inline: deviceArgs.index !== 0,
+                }
+              : null;
           return;
         }
+      }
+      if (deviceArgs && deviceLookup) {
+        state.slashMenuOpen = false;
+        state.slashMenuMode = "command";
+        return;
       }
       closeSlashMenuIfNeeded(state);
       return;
@@ -261,11 +333,15 @@ export function createSlashMenu() {
     }
     const items = getSlashCommandCompletions(completion.query, {
       inlineOnly: completion.inline,
+      deviceCommand,
       allowImmediateInlineCommands: !completion.skillOnly,
     }).filter(
       (command) =>
         (host.commandFilter?.(command) ?? true) &&
-        (!completion.inline || command.source === "skill" || host.canRun(true, command)),
+        (!completion.inline ||
+          command.key === "sshDevices" ||
+          command.source === "skill" ||
+          host.canRun(true, command)),
     );
     const previousCompletion = state.slashMenuCompletion;
     const selectedCommand =
@@ -383,6 +459,17 @@ export function createSlashMenu() {
   ): void {
     const completion = state.slashMenuCompletion;
     cancelSkillPick(state);
+    if (cmd.key === "sshDevices" && completion && cmd.argOptions) {
+      replaceSlashToken("/devices", completion, host);
+      const draft = host.getDraft();
+      state.slashMenuCompletion = {
+        ...completion,
+        query: cmd.name,
+        end: completion.start + "/devices".length,
+      };
+      openSlashArgumentMenu(state, cmd, cmd.argOptions, draft);
+      return;
+    }
     const leadingArgs =
       completion && !completion.inline ? host.getDraft().slice(completion.end).trim() : "";
     if (host.activateComposerMode?.(cmd, completion?.inline === true, leadingArgs || undefined)) {
@@ -475,6 +562,11 @@ export function createSlashMenu() {
     run: boolean,
   ): void {
     const { slashMenuCommand: command, slashMenuCompletion: completion } = state;
+    if (command?.key === "sshDevices" && completion) {
+      resetSlashMenuState(state);
+      replaceSlashToken(t("chat.commands.sshMachine", { name: arg }), completion, host);
+      return;
+    }
     if (
       command?.source !== "skill" &&
       !host.canRun(completion?.inline === true, command ?? undefined, arg)
@@ -579,6 +671,8 @@ export function createSlashMenu() {
         }
       }),
     dispose: () => {
+      deviceLookup = undefined;
+      deviceCommand = undefined;
       refreshGeneration += 1;
       refreshPending = false;
       presentation.pendingSkillPick?.abort();

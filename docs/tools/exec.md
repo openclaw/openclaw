@@ -310,7 +310,7 @@ Everyone on the same Gateway shares the [saved SSH machines](/nodes/node-exec#ss
 
 To restrict an agent, open **Settings → Agents**, choose the agent, then open **Tools → SSH machines**. **All saved machines** includes future additions. With **Selected only**, choose the allowed machines; leave them all off to allow none.
 
-Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. An admin can also select Lab in **New session**; the chat and workspace stay on the Gateway. SSH runs foreground commands only, without `env` overrides or `pty`.
+Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. In the Control UI, admins can [add an SSH machine to a request](/nodes/node-exec#ssh-machines) with `/devices`. SSH runs foreground commands only, without `env` overrides or `pty`.
 
 Your exec approval settings apply. In `full` mode, ordinary SSH commands run without a prompt. In `ask` and `auto` modes, a person must approve each SSH command, and saved allowlist entries don't authorize it. OpenClaw checks the destination and the agent's access again before connecting.
 

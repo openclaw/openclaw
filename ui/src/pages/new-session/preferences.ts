@@ -203,6 +203,9 @@ function normalizeWhere(value: unknown): NewSessionWhere | undefined {
     return { kind: value.kind };
   }
   const id = normalizeOptionalString(value.id);
+  if (value.kind === "device" && id?.startsWith("ssh:")) {
+    return { kind: "local" };
+  }
   return id && (value.kind === "device" || value.kind === "cloud")
     ? { kind: value.kind, id }
     : undefined;

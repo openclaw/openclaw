@@ -416,6 +416,7 @@ export function getSlashCommandCompletions(
   filter: string,
   options?: {
     inlineOnly?: boolean;
+    deviceCommand?: SlashCommandDef;
     allowImmediateInlineCommands?: boolean;
   },
 ): SlashCommandDef[] {
@@ -427,6 +428,9 @@ export function getSlashCommandCompletions(
           (executesInlineImmediately(command) && options.allowImmediateInlineCommands !== false),
       )
     : SLASH_COMMANDS;
+  if (options?.deviceCommand && options.allowImmediateInlineCommands !== false) {
+    commands = [...commands, options.deviceCommand];
+  }
   commands = lower
     ? commands.filter(
         (command) => getSlashCommandRelevance(command, lower) < NON_MATCHING_COMMAND_RANK,

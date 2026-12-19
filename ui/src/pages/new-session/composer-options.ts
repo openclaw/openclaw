@@ -8,6 +8,7 @@ import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
 import type { ChatComposerCapabilityMenuSource } from "../chat/components/chat-composer-plus-menu.types.ts";
 import type { SidebarContent } from "../chat/components/chat-sidebar-content-types.ts";
 import type { NewSessionAttachmentDraft } from "./attachment-draft.ts";
+import type { DraftEnvironment } from "./discovery.ts";
 import type { NewSessionModelControl } from "./model-control.ts";
 
 export type NewSessionComposerOptions = {
@@ -18,6 +19,7 @@ export type NewSessionComposerOptions = {
   context: ApplicationContext | undefined;
   draftOwnerKey: string;
   commandProjectId?: string;
+  deviceEnvironments?: () => Promise<readonly DraftEnvironment[]>;
   isCatalogTarget: boolean;
   canSubmit: boolean;
   message: string;

@@ -6,6 +6,7 @@ import {
   createControlUiE2eContextOptions,
   tooltipTitleText,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { bounds } from "./new-session-page.scenario.test-support.ts";
 import {
   pollText,
   pollEnabled,
@@ -85,7 +86,7 @@ suite.define(() => {
               .map(([id, label, available, authorized]) =>
                 deviceEnvironment(`node:${id}`, label, {
                   workerSlots: { total: 2, available },
-                  capabilities: [command],
+                  capabilities: [command, "system.run"],
                   invocableCommands: authorized ? [command] : [],
                   requiredNodeCommand: {
                     command,
@@ -132,7 +133,7 @@ suite.define(() => {
       await pollEnabled(device).toBe(true);
       await pollDisabled(restrictedDevice).toBe(true);
       const ssh = where.locator('[data-value="device:ssh:Cedar"]');
-      expect(await ssh.isEnabled()).toBe(true);
+      expect(await ssh.count()).toBe(0);
       await expect
         .poll(async () =>
           (await gateway.getRequests("environments.list")).map((request) => request.params),
@@ -157,6 +158,21 @@ suite.define(() => {
       await pollDisabled(device).toBe(true);
       await pollEnabled(restrictedDevice).toBe(true);
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
+      await page.setViewportSize({ width: 400, height: 900 });
+      await page.reload();
+      const composer = page.locator(".new-session-page__composer textarea");
+      await composer.fill("Check disk space on /devices");
+      await page.getByRole("option", { name: /\/devices/ }).click();
+      const choices = page.getByRole("listbox", { name: "Command arguments" });
+      const machine = choices.getByRole("option", { name: "Cedar", exact: true });
+      await machine.waitFor();
+      expect(await choices.getByRole("option").count()).toBe(1);
+      const menu = await bounds(choices);
+      expect(menu.y + menu.height).toBeLessThanOrEqual((await bounds(composer)).y);
+      await machine.click();
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe("Check disk space on SSH machine “Cedar” ");
     });
   });
 
@@ -211,9 +227,7 @@ suite.define(() => {
       expect(await row("alpha-device").isEnabled()).toBe(true);
       const details = (id: string) =>
         row(id).locator("xpath=ancestor::openclaw-tooltip[1]").locator('[slot="content"]');
-      const ssh = row("ssh:Cedar");
-      expect(await ssh.isDisabled()).toBe(true);
-      expect(await tooltipTitleText(ssh)).toContain("Ask an admin to allow the required command");
+      expect(await row("ssh:Cedar").count()).toBe(0);
       await row("alpha-device").hover();
       await pollText(details("alpha-device")).toContain("macOS");
       expect(await details("alpha-device").textContent()).toContain("2 of 4 session slots in use");
