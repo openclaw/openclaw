@@ -693,7 +693,7 @@ describe("history guard compaction at the request boundary", () => {
   });
 
   it.each([false, true, "summary-only"] as const)(
-    "reports an omitted active slice after an oversized tool result (prior checkpoint: %s)",
+    "recovers the full active slice before summarizing an oversized tool result (prior checkpoint: %s)",
     async (priorCheckpoint) => {
       const { scope, writer } = await stored();
       const selectedModel = { ...guardModel, id: "retained-reasoning-model", reasoning: true };
@@ -757,6 +757,9 @@ describe("history guard compaction at the request boundary", () => {
         provider: selectedModel.provider,
         modelId: selectedModel.id,
       });
+      if (priorCheckpoint === "summary-only") {
+        await manager.reloadPersistedTranscriptAsync();
+      }
       replies = ["summary"];
       await expect(f.prepareRequest(100)).rejects.toMatchObject({
         name: "RequestBoundaryCompactedSignal",
@@ -765,8 +768,10 @@ describe("history guard compaction at the request boundary", () => {
         priorCheckpoint ? "Preserve earlier history." : "rolling history marker 0",
       );
       expect(completedCompactions(f.events)).toMatchObject([
-        { reason: "history_guard", outcome: { historyDropped: true, qualityDegraded: true } },
+        { reason: "history_guard", outcome: { status: "completed" } },
       ]);
+      expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.historyDropped");
+      expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
       expect(JSON.stringify(requests)).toContain("large result");
       const savedState = (await SessionManager.openAsync(scope)).buildSessionContext();
       expect(savedState.thinkingLevel).toBe("high");
@@ -780,7 +785,8 @@ describe("history guard compaction at the request boundary", () => {
         "stored compaction checkpoint",
       );
       expect(checkpoint.firstKeptEntryId).toBe(checkpoint.id);
-      expect(checkpoint.details).toMatchObject({ historyDropped: true, qualityDegraded: true });
+      expect(checkpoint.details).not.toHaveProperty("historyDropped");
+      expect(checkpoint.details).not.toHaveProperty("qualityDegraded");
       expect(reopened.buildSessionContext().thinkingLevel).toBe("high");
       expect(reopened.buildSessionContext().model).toEqual({
         provider: selectedModel.provider,
