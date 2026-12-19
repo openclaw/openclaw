@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { retainSandboxContainerUsage } from "../agents/sandbox/container-usage.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
@@ -123,6 +123,75 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 const config = { agents: { entries: { main: { workspace: "/fixture/project" } } } };
+
+const tempCaptures = [
+  `openclaw-plugin-captures-${"a".repeat(32)}-worker`,
+  "openclaw-plugin-build-worker",
+  "openclaw-model-catalog-worker",
+];
+const stateEntries = [
+  ...tempCaptures,
+  "plugin-captures",
+  "agent-cli",
+  "agent-git",
+  "agent-github",
+  "openclaw",
+  ...(process.getuid ? [`openclaw-${process.getuid()}`] : []),
+  "node-workspace-transfer",
+  "skill-uploads",
+];
+
+it.each([
+  { overlap: "default state", keep: stateEntries },
+  { overlap: "symlinked state", keep: stateEntries },
+  { overlap: "host temp", keep: tempCaptures },
+  { overlap: "neither", keep: [] },
+])("expires only disposable workspace scratch overlapping $overlap", async ({ overlap, keep }) => {
+  const tempDirs = createTrackedTempDirs();
+  onTestFinished(() => tempDirs.cleanup());
+  const home = await fs.realpath(await tempDirs.make("scratch-home-"));
+  const scratch = path.join(home, ".openclaw/tmp");
+  await fs.mkdir(scratch, { recursive: true });
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("OPENCLAW_HOME", undefined);
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  const state = path.join(home, "other-state");
+  vi.stubEnv("OPENCLAW_STATE_DIR", overlap === "default state" ? undefined : state);
+  if (overlap === "symlinked state") {
+    await fs.symlink(path.join(home, ".openclaw"), state, "junction");
+  }
+  if (overlap === "host temp") {
+    for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+      vi.stubEnv(key, scratch);
+    }
+  }
+  const now = Date.now();
+  const expired = new Date(now - SCRATCH_TTL_MS - 1_000);
+  for (const name of [...stateEntries, "ordinary", "openclaw-plugin-captures-invalid-build"]) {
+    const dir = path.join(scratch, name);
+    await fs.mkdir(dir);
+    const file = path.join(dir, "proof");
+    await fs.writeFile(file, "proof");
+    await fs.utimes(file, expired, expired);
+    await fs.utimes(dir, expired, expired);
+  }
+
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace: home } } },
+  });
+  onTestFinished(prepared.release);
+  const cursor: ScratchCleanupCursor = {};
+  onTestFinished(() => closeScratchCleanupCursor(cursor));
+  const result = await cleanScratch({
+    targets: prepared.targets.filter((target) => target.root === home),
+    now,
+    cursor,
+    assertCurrent() {},
+    pause: async () => {},
+  });
+  expect(result).toMatchObject({ skippedLive: 0, deferred: 0, errors: [] });
+  expect((await fs.readdir(scratch)).toSorted()).toEqual(keep.toSorted());
+});
 
 it.each(["shared", "attachment", "library"])(
   "expires %s sandbox scratch only after queued work settles",

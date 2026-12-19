@@ -18,7 +18,9 @@ import {
   captureWorktreeRegistryAuthority,
   captureWorktreeRunEndContext,
 } from "../agents/worktrees/run-end-lifecycle.js";
+import { resolveGatewayLockDir } from "../config/paths.js";
 import { readResolvedSessionStoreTargetsInWorker } from "../config/sessions/session-accessor.entry-read-runtime.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
@@ -27,7 +29,15 @@ import {
 } from "../infra/agent-run-registry.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { resolveUserPath } from "../infra/home-dir.js";
+import { GATEWAY_AGENT_SHIM_DIR_NAMES } from "../infra/openclaw-cli-shim.js";
+import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
+import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { ScratchCleanupTarget } from "../infra/scratch-cleanup.js";
+import {
+  isLegacyPluginSourceCaptureName,
+  resolvePluginSourceCaptureFallbackPrefixAsync,
+  resolvePluginSourceCapturesDirectory,
+} from "../plugins/plugin-source-capture-path.js";
 import { listProjectRegistry } from "../projects/project-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
@@ -97,6 +107,49 @@ function currentLocalRunSessions(cfg: OpenClawConfig) {
     }
   }
   return { keys, sourcePaths, needsBinding, unboundSince, unboundPaths, startedAtByKey };
+}
+
+function normalizeScratchPath(value: string): string {
+  if (process.platform === "win32") {
+    return normalizeWindowsPathForComparison(value);
+  }
+  return process.platform === "darwin" ? value.toLowerCase() : value;
+}
+
+async function scratchDirectoryIdentity(directory: string): Promise<string> {
+  return normalizeScratchPath(await resolveIdentityPathViaExistingAncestor(directory));
+}
+
+async function protectRuntimeScratchEntries(targets: ScratchCleanupTarget[], hostTmp: string) {
+  const stateDir = resolveStateDir();
+  const [stateTmpReal, hostTmpReal, fallbackPrefix] = await Promise.all([
+    scratchDirectoryIdentity(path.join(stateDir, "tmp")),
+    scratchDirectoryIdentity(hostTmp),
+    resolvePluginSourceCaptureFallbackPrefixAsync(stateDir),
+  ]);
+  const stateEntries = new Set([
+    path.basename(resolvePluginSourceCapturesDirectory(stateDir)),
+    ...GATEWAY_AGENT_SHIM_DIR_NAMES,
+    path.basename(resolveGatewayLockDir(stateDir)),
+    "openclaw",
+    "node-workspace-transfer",
+    "skill-uploads",
+  ]);
+  for (const target of targets) {
+    const scratch = await scratchDirectoryIdentity(path.join(target.root, ".openclaw", "tmp"));
+    if (scratch !== stateTmpReal && scratch !== hostTmpReal) {
+      continue;
+    }
+    target.isProtectedEntry = (entry) => {
+      const name = normalizeScratchPath(entry);
+      return (
+        (scratch === stateTmpReal && stateEntries.has(name)) ||
+        name.startsWith(fallbackPrefix) ||
+        /^openclaw-plugin-captures-[a-f0-9]{32}-/iu.test(name) ||
+        isLegacyPluginSourceCaptureName(name)
+      );
+    };
+  }
 }
 
 export async function prepareScratchMaintenanceTargets(
@@ -374,7 +427,9 @@ export async function prepareScratchMaintenanceTargets(
       prepare,
       isLive: () => isLive(root, ids),
     }));
-    targets.push({ root: os.tmpdir(), kind: "coverage", isLive: () => false });
+    const hostTmp = os.tmpdir();
+    await protectRuntimeScratchEntries(targets, hostTmp);
+    targets.push({ root: hostTmp, kind: "coverage", isLive: () => false });
     return { targets, release };
   } catch (error) {
     release();

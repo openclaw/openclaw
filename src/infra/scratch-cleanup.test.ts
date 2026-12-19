@@ -71,6 +71,29 @@ it("expires only entries whose newest file is older than 24 hours, retaining bou
   }
 });
 
+it("skips protected checkout entries without inspecting their children and expires ordinary scratch", async () => {
+  const f = await fixture();
+  const protectedFile = await f.file(".openclaw/tmp/runtime/nested/proof");
+  const expired = await f.file(".openclaw/tmp/expired");
+  f.target.isProtectedEntry = (name) => name === "runtime";
+
+  expect(await f.run()).toMatchObject({ scanned: 2, entriesRemoved: 1, errors: [] });
+  expect(await fs.readFile(protectedFile, "utf8")).toBe("proof");
+  await expect(fs.stat(expired)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("drops a pending checkout candidate that became protected between passes", async () => {
+  const f = await fixture();
+  const file = await f.file(".openclaw/tmp/runtime/proof");
+  f.cursor.root = f.root;
+  f.cursor.kind = "checkout";
+  f.cursor.pending = path.join(".openclaw/tmp", "runtime");
+  f.target.isProtectedEntry = (name) => name === "runtime";
+
+  expect(await f.run()).toMatchObject({ entriesRemoved: 0, errors: [] });
+  expect(await fs.readFile(file, "utf8")).toBe("proof");
+});
+
 it("retains a replacement entry when identity changes after expiry inspection", async () => {
   const f = await fixture();
   const directory = path.dirname(await f.file(".openclaw/tmp/expired/proof"));

@@ -21,11 +21,13 @@ import { WorkerTaskPool } from "./worker-task-pool.js";
 const MAX_TOP_LEVEL_ENTRIES = 256;
 const MAX_TOP_LEVEL_NAMES = 4096;
 const DELETE_BATCH_DELAY_MS = 100;
+const CHECKOUT_SCRATCH_DIR = path.join(".openclaw", "tmp");
 
 export type ScratchCleanupTarget = {
   root: string;
   kind: "checkout" | "coverage";
   isLive: () => boolean;
+  isProtectedEntry?: (name: string) => boolean;
   prepare?: () => Promise<void>;
 };
 
@@ -140,7 +142,7 @@ export async function cleanScratch(params: {
           throw new Error("scratch root uses a symlink; entry retained");
         }
         cursor.entries = cursor.filesystem.entries(
-          target.kind === "checkout" ? ".openclaw/tmp" : ".",
+          target.kind === "checkout" ? CHECKOUT_SCRATCH_DIR : ".",
           { order: "filesystem", symlinks: "reject" },
         );
       }
@@ -270,6 +272,16 @@ export async function cleanScratch(params: {
         let relativePath = cursor.pending;
         let stat: Awaited<ReturnType<Root["stat"]>>;
         if (relativePath !== undefined) {
+          const name = path.basename(relativePath);
+          if (
+            target.kind === "checkout" &&
+            path.dirname(relativePath) === CHECKOUT_SCRATCH_DIR &&
+            !name.startsWith(".reclaim-") &&
+            target.isProtectedEntry?.(name)
+          ) {
+            delete cursor.pending;
+            continue;
+          }
           try {
             stat = await root.stat(relativePath);
           } catch (error) {
@@ -287,6 +299,10 @@ export async function cleanScratch(params: {
             break;
           }
           names++;
+          if (target.kind === "checkout" && target.isProtectedEntry?.(next.value.name)) {
+            await countInspection();
+            continue;
+          }
           if (
             target.kind === "coverage" &&
             (!next.value.isDirectory || !/^node-coverage-.+/u.test(next.value.name))
@@ -295,7 +311,7 @@ export async function cleanScratch(params: {
             continue;
           }
           relativePath = path.join(
-            target.kind === "checkout" ? ".openclaw/tmp" : ".",
+            target.kind === "checkout" ? CHECKOUT_SCRATCH_DIR : ".",
             next.value.name,
           );
           stat = next.value;
