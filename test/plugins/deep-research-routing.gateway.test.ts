@@ -1,7 +1,6 @@
 import "../../src/test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../src/agents/admitted-run-context.js";
@@ -45,7 +44,6 @@ import { createOperatorClient } from "../../src/gateway/server-plugin-in-process
 import { loadGatewayPlugins } from "../../src/gateway/server-plugins.js";
 import { bindSessionRowProjection } from "../../src/gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../src/gateway/session-row-projection.js";
-import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -53,7 +51,6 @@ import {
 } from "../../src/plugin-sdk/plugin-test-api.js";
 import * as pluginStateWorker from "../../src/plugin-state/plugin-state-worker-client.js";
 import { createPluginRuntimeCapabilityLease } from "../../src/plugins/capability-lease.js";
-import { prepareCompiledSdkHost } from "../../src/plugins/compiled-sdk-host.test-support.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -84,10 +81,7 @@ import { setCanonicalUserProfileRole } from "../../src/state/user-profile-writes
 import { requestUrl } from "../../src/test-helpers/http.js";
 import { mockPinnedHostnameResolution } from "../../src/test-helpers/ssrf.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
-import {
-  claudeResearchCliSource,
-  writeClaudeCliFixturePackage,
-} from "../helpers/claude-cli-native-spawn-proof.js";
+import { prepareClaudeResearchCliFixture } from "../helpers/claude-cli-native-spawn-proof.js";
 import { isProcessAlive, waitForPidFile } from "../helpers/process-wait.js";
 import { awaitGateBeforeSettlement } from "../helpers/promise.js";
 
@@ -134,36 +128,15 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
       const logPath = state.path("native-requests.jsonl");
       const blockPath = state.path("block-search");
       const pidPath = state.path("blocked-search.pid");
-      let nativeSdkRoot: string | undefined;
       if (native) {
-        const sdkDir = state.path("compiled-sdk");
-        await fs.mkdir(sdkDir, { recursive: true });
-        nativeSdkRoot = prepareCompiledSdkHost(
-          [
-            {
-              ...runtimeProcessEntrypoints.serviceChildGroupAnchor,
-              root: fileURLToPath(new URL("../../", import.meta.url)),
-            },
-          ],
-          { mode: "link" },
-        )(() => sdkDir);
-        assert.ok(nativeSdkRoot, "Native CLI fixture requires prepared compiled SDK artifacts");
-        state.envVars.OPENCLAW_DEV_SOURCE_ROOT = nativeSdkRoot;
-        const fixture = await writeClaudeCliFixturePackage(
-          state.path("native-cli"),
-          claudeResearchCliSource({
-            logPath,
-            sourceUrl,
-            sourceText,
-            blockPath,
-            pidPath,
-            vetoQuery: "blocked native follow-up",
-          }),
-        );
-        state.envVars.PATH = [path.dirname(fixture.command), process.env.PATH]
-          .filter(Boolean)
-          .join(path.delimiter);
-        state.applyEnv();
+        await prepareClaudeResearchCliFixture(state, {
+          logPath,
+          sourceUrl,
+          sourceText,
+          blockPath,
+          pidPath,
+          vetoQuery: "blocked native follow-up",
+        });
         cfg = {
           ...cfg,
           agents: {

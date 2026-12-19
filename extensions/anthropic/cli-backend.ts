@@ -31,6 +31,7 @@ import {
   resolveClaudeCliThinkingEnv,
 } from "./cli-shared.js";
 import { appendClaudeCliToolNamingGuidance } from "./cli-tool-naming.js";
+import { readClaudeWebSearchResults } from "./cli-web-search-output.js";
 
 type ClaudeCliAuthCredential =
   | { type: "oauth"; access: string; expires: number }
@@ -321,6 +322,7 @@ export function buildAnthropicCliBackend(
         ? Promise.all([supportProbe, classifier]).then(([, isOAuthToken]) => prepare(isOAuthToken))
         : prepare();
     },
+    parseNativeWebSearchResults: readClaudeWebSearchResults,
     parseJsonlEvent: parseClaudeCliJsonlEvent,
     classifyErrorCode: classifyClaudeCliErrorCode,
     parseJsonlLifecycleEvent: parseClaudeCliJsonlLifecycleEvent,

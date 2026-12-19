@@ -1,8 +1,11 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { hasErrnoCode } from "../../src/infra/errno.js";
 import { runUtf8CommandWithTimeout } from "../../src/process/exec.js";
+import type { OpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
 import { createOpenClawTestInstance } from "./openclaw-test-instance.js";
 
 const CLAUDE_CLI_FIXTURE_VERSION = "2.1.299";
@@ -297,20 +300,41 @@ export async function writeClaudeCliFixturePackage(
   };
 }
 
-export function claudeResearchCliSource(fixture: {
-  logPath: string;
-  sourceUrl: string;
-  sourceText: string;
-  blockPath: string;
-  pidPath: string;
-  vetoQuery?: string;
-  authProfile?: { id: string; token: string };
-}) {
-  return (
+export async function prepareClaudeResearchCliFixture(
+  state: OpenClawTestState,
+  fixture: {
+    logPath: string;
+    sourceUrl: string;
+    sourceText: string;
+    blockPath: string;
+    pidPath: string;
+    vetoQuery?: string;
+    authProfile?: { id: string; token: string };
+  },
+) {
+  const { prepareCompiledSdkHost } =
+    await import("../../src/plugins/compiled-sdk-host.test-support.js");
+  const { runtimeProcessEntrypoints } =
+    await import("../../src/infra/runtime-process-entrypoints.js");
+  const sdkDir = state.path("compiled-sdk");
+  await fs.mkdir(sdkDir, { recursive: true });
+  const sdkRoot = prepareCompiledSdkHost(
+    [
+      {
+        ...runtimeProcessEntrypoints.serviceChildGroupAnchor,
+        root: fileURLToPath(new URL("../../", import.meta.url)),
+      },
+    ],
+    { mode: "link" },
+  )(() => sdkDir);
+  assert.ok(sdkRoot, "Native CLI fixture requires prepared compiled SDK artifacts");
+  state.envVars.OPENCLAW_DEV_SOURCE_ROOT = sdkRoot;
+  const prepared = await writeClaudeCliFixturePackage(
+    state.path("native-cli"),
     "const fixture = " +
-    JSON.stringify(fixture) +
-    "\n" +
-    String.raw`
+      JSON.stringify(fixture) +
+      "\n" +
+      String.raw`
 const fs = require("node:fs");
 const { createInterface } = require("node:readline");
 const argv = process.argv.slice(2);
@@ -411,6 +435,10 @@ if (inputFormat === "stream-json") {
   process.stdin.on("data", chunk => { plainInput += chunk; });
   process.stdin.on("end", () => respondToPrompt(plainInput));
 }
-`
+`,
   );
+  state.envVars.PATH = [path.dirname(prepared.command), process.env.PATH]
+    .filter(Boolean)
+    .join(path.delimiter);
+  state.applyEnv();
 }

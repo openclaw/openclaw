@@ -2,7 +2,6 @@ import "../../src/test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../src/agents/admitted-run-context.js";
@@ -33,10 +32,8 @@ import { createOperatorClient } from "../../src/gateway/server-plugin-in-process
 import { loadGatewayPlugins } from "../../src/gateway/server-plugins.js";
 import { bindSessionRowProjection } from "../../src/gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../src/gateway/session-row-projection.js";
-import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.js";
 import { createPluginStateKeyedStoreV2ForTests } from "../../src/plugin-sdk/plugin-state-test-runtime.js";
 import * as stateWriter from "../../src/plugin-state/plugin-state-worker-client.js";
-import { prepareCompiledSdkHost } from "../../src/plugins/compiled-sdk-host.test-support.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -67,10 +64,7 @@ import {
   createTestGatewayScheduler,
 } from "../../src/test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
-import {
-  claudeResearchCliSource,
-  writeClaudeCliFixturePackage,
-} from "../helpers/claude-cli-native-spawn-proof.js";
+import { prepareClaudeResearchCliFixture } from "../helpers/claude-cli-native-spawn-proof.js";
 import {
   interruptPendingResearchCapture,
   prepareResearchRecoveryConfig,
@@ -159,36 +153,15 @@ it.each([
         ? "https://example.test/research-recovery-river"
         : "https://example.org/research-recovery-river";
       const sourceText = "The river restoration was completed in 2025.";
-      let nativeSdkRoot: string | undefined;
       if (native) {
-        const sdkDir = state.path("compiled-sdk");
-        await fs.mkdir(sdkDir, { recursive: true });
-        nativeSdkRoot = prepareCompiledSdkHost(
-          [
-            {
-              ...runtimeProcessEntrypoints.serviceChildGroupAnchor,
-              root: fileURLToPath(new URL("../../", import.meta.url)),
-            },
-          ],
-          { mode: "link" },
-        )(() => sdkDir);
-        assert.ok(nativeSdkRoot, "Native CLI fixture requires prepared compiled SDK artifacts");
-        state.envVars.OPENCLAW_DEV_SOURCE_ROOT = nativeSdkRoot;
-        const fixture = await writeClaudeCliFixturePackage(
-          state.path("native-cli"),
-          claudeResearchCliSource({
-            logPath,
-            sourceUrl,
-            sourceText,
-            blockPath: state.path("unused-block"),
-            pidPath: state.path("unused-pid"),
-            authProfile: { id: "anthropic:resumed", token: "synthetic-resume-token" },
-          }),
-        );
-        state.envVars.PATH = [path.dirname(fixture.command), process.env.PATH]
-          .filter(Boolean)
-          .join(path.delimiter);
-        state.applyEnv();
+        await prepareClaudeResearchCliFixture(state, {
+          logPath,
+          sourceUrl,
+          sourceText,
+          blockPath: state.path("unused-block"),
+          pidPath: state.path("unused-pid"),
+          authProfile: { id: "anthropic:resumed", token: "synthetic-resume-token" },
+        });
         cfg = {
           ...cfg,
           tools: {

@@ -32,6 +32,7 @@ export type ResolvedCliBackend = Pick<
   | "encodeInput"
   | "validateExecution"
   | "resolveModelId"
+  | "parseNativeWebSearchResults"
   | "parseJsonlEvent"
   | "classifyErrorCode"
   | "parseJsonlLifecycleEvent"
@@ -304,6 +305,7 @@ export function resolveCliBackendConfig(
     encodeInput: backend.encodeInput,
     validateExecution: backend.validateExecution,
     resolveModelId: backend.resolveModelId,
+    parseNativeWebSearchResults: backend.parseNativeWebSearchResults,
     parseJsonlEvent: backend.parseJsonlEvent,
     classifyErrorCode: backend.classifyErrorCode,
     parseJsonlLifecycleEvent: backend.parseJsonlLifecycleEvent,

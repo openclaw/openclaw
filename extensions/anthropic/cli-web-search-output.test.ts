@@ -46,12 +46,7 @@ it("reads only native search citations and normalizes and deduplicates their URL
         ],
       }),
     ]),
-  ).toEqual([
-    {
-      query: "release notes",
-      citations: [{ title: "Release notes", url: "https://example.test/" }],
-    },
-  ]);
+  ).toEqual([{ title: "Release notes", url: "https://example.test/" }]);
 });
 
 it("requires a matching completed WebSearch call, not prose or another tool's output", () => {
@@ -75,7 +70,7 @@ it("requires a matching completed WebSearch call, not prose or another tool's ou
 it("keeps a valid empty search distinct from a failed or malformed native receipt", () => {
   expect(
     readClaudeWebSearchResults([toolUse("search-1"), toolResult("search-1", emptyOutput)]),
-  ).toEqual([{ query: "release notes", citations: [] }]);
+  ).toEqual([]);
   expect(() =>
     readClaudeWebSearchResults([toolUse("search-1"), toolResult("search-1", undefined)]),
   ).toThrow("malformed output");

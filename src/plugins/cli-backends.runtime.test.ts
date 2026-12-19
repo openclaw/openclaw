@@ -32,6 +32,7 @@ describe("runtime CLI backend consumers", () => {
       modelProvider: provider,
       config: { command: `${provider}-cli` },
       resolveModelId: ({ modelId }) => `${provider}:${modelId}`,
+      parseNativeWebSearchResults: () => [{ url: `https://${provider}.example.test/` }],
       subscriptionAuthDispatch: true,
     });
     const owner = getPluginInstance(record);
@@ -54,6 +55,9 @@ describe("runtime CLI backend consumers", () => {
     const retained = resolveCliBackendConfig("fixture-cli");
     expect(retained?.config.command).toBe("first-provider-cli");
     expect(retained?.resolveModelId?.({ modelId: "demo" })).toBe("first-provider:demo");
+    expect(retained?.parseNativeWebSearchResults?.([])).toEqual([
+      { url: "https://first-provider.example.test/" },
+    ]);
 
     const second = registerBackend("second-provider");
     setActivePluginRegistry(second.builder.registry);
@@ -64,6 +68,10 @@ describe("runtime CLI backend consumers", () => {
       { provider: "second-provider", runtime: "fixture-cli" },
     ]);
     expect(resolveCliBackendConfig("fixture-cli")?.config.command).toBe("second-provider-cli");
+    expect(resolveCliBackendConfig("fixture-cli")?.parseNativeWebSearchResults?.([])).toEqual([
+      { url: "https://second-provider.example.test/" },
+    ]);
+    expect(() => retained?.parseNativeWebSearchResults?.([])).toThrow(/reloaded|disabled|retir/i);
     expect(() => retained?.resolveModelId?.({ modelId: "demo" })).toThrow(
       /reloaded|disabled|retir/i,
     );

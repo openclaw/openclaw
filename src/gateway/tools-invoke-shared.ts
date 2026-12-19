@@ -505,8 +505,7 @@ async function invokeGatewayToolWithSignal(
     turnSourceThreadId: params.agentThreadId,
   };
   const nativeSelection =
-    toolName === "web_search" &&
-    (internalRpc || params.cfg.tools?.web?.search?.provider?.trim().toLowerCase() === "claude-cli")
+    toolName === "web_search" && internalRpc
       ? (await import("../web-search/native-runtime.js")).resolveNativeWebSearchSelection({
           config: params.cfg,
           agentId: selectedAgentId,
@@ -519,7 +518,6 @@ async function invokeGatewayToolWithSignal(
     ? createWebSearchTool({
         config: params.cfg,
         agentDir: resolveAgentDir(params.cfg, selectedAgentId),
-        providerId: "claude-cli",
         nativeSearch: { selection: nativeSelection, preparedSession: loadedSession },
         hookContext,
         enabled: sessionEntry?.toolOverrides?.webSearch !== false,

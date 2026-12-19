@@ -19,7 +19,6 @@ export type GatewayRequestAuthorityV1 = Readonly<{
 }>;
 
 export type PluginRuntimeGatewayRequestScope = {
-  runPreparedNativeWebSearch?: (prompt: string) => Promise<readonly unknown[]>;
   sessionSendCompletionOwner?: {
     pluginId: string;
     requesterSessionKey: unknown;

@@ -63,7 +63,6 @@ import {
   registerClaudeSessionDiscovery,
 } from "./session-catalog-registration.js";
 import { fetchAnthropicUsage, resolveAnthropicUsageAuth } from "./usage.js";
-import { createClaudeCliWebSearchProvider } from "./web-search-provider.js";
 
 const loadAuthRuntime = createLazyRuntimeModule(() => import("./auth.runtime.js"));
 const loadStreamRuntime = createLazyRuntimeModule(() => import("./stream-wrappers.js"));
@@ -577,7 +576,6 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     warn: (message) => api.logger.warn?.(message),
   });
   api.registerCliBackend(buildAnthropicCliBackend(version));
-  api.registerWebSearchProvider(createClaudeCliWebSearchProvider());
   setLearnedFastModeUnsupported(
     createFastModeUnsupportedModels({
       openStore: () =>

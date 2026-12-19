@@ -2,7 +2,7 @@ import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-co
 
 function readClaudeWebSearchOutput(
   value: unknown,
-): { query: string; citations: Array<{ url: string; title?: string }> } | undefined {
+): Array<{ url: string; title?: string }> | undefined {
   if (
     !isRecord(value) ||
     typeof value.query !== "string" ||
@@ -44,7 +44,7 @@ function readClaudeWebSearchOutput(
       citations.set(url.href, { url: url.href, ...(title ? { title } : {}) });
     }
   }
-  return { query: value.query.trim(), citations: [...citations.values()] };
+  return [...citations.values()];
 }
 
 export function readClaudeWebSearchResults(records: readonly unknown[]) {
@@ -98,5 +98,5 @@ export function readClaudeWebSearchResults(records: readonly unknown[]) {
   if (searches.length === 0) {
     throw new Error("Claude CLI native search completed without a WebSearch result.");
   }
-  return searches;
+  return searches.flat();
 }

@@ -205,5 +205,16 @@ AI CLI backend such as `claude-cli` or `my-cli`.
   native tools for runtime caps such as cron `toolsAllow` and blocks execution when
   the declared enforcement path is incomplete.
 
+- Optional `parseNativeWebSearchResults(records)` synchronously decodes bounded
+  native records into a readonly array of candidate sources `{ url, title? }`.
+  It is pure: no execution, configuration, model, account, permission inputs, or
+  callbacks. Correlate successful native search receipts; reject failed,
+  malformed, or missing receipts instead of promoting assistant prose to sources.
+  A successful empty search returns an empty array.
+  The host owns admission, record bounds, cancellation, and fully awaited cleanup
+  before decoding. Decoder calls retain the selected plugin's normal lifetime checks.
+  This hook does not register a selectable Search provider or change ordinary
+  JSONL parsing or tool-free completions. Anthropic uses it for internal CLI search.
+
 For an end-to-end authoring guide, see
 [CLI backend plugins](/plugins/cli-backend-plugins).

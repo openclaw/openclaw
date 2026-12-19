@@ -194,7 +194,8 @@ it.each([
 });
 
 describe("resolveClaudeCliExecutionArgs", () => {
-  it("isolates native search while preserving configured denials", () => {
+  it("isolates native search and fallback models while preserving configured denials", () => {
+    const fallbackArgs = ["--fallback-model", "fallback-model", "--fallback-model=other-model"];
     const args = executionArgs({
       controlOperation: "web-search",
       executionMode: "agent",
@@ -208,6 +209,7 @@ describe("resolveClaudeCliExecutionArgs", () => {
           "--disallowed-tools=WebFetch",
         ),
         '--settings={"disableAllHooks":false}',
+        ...fallbackArgs,
       ],
     });
     expect(args[args.indexOf("--tools") + 1]).toBe("WebSearch");
@@ -242,25 +244,12 @@ describe("resolveClaudeCliExecutionArgs", () => {
       "--chrome",
       "Bash,Read",
       "--allowedTools",
+      ...fallbackArgs,
     ]) {
       expect(args).not.toContain(removed);
     }
-  });
-
-  it("removes fallback models only from native-search execution", () => {
-    const fallbackArgs = ["--fallback-model", "fallback-model", "--fallback-model=other-model"];
-    const baseArgs = ["-p", ...fallbackArgs];
-    const searchArgs = executionArgs({
-      controlOperation: "web-search",
-      executionMode: "agent",
-      toolAvailability: { native: ["WebSearch"], openClaw: [] },
-      baseArgs,
-    });
-    for (const arg of fallbackArgs) {
-      expect(searchArgs).not.toContain(arg);
-    }
     for (const executionMode of ["agent", "side-question"] as const) {
-      expect(executionArgs({ executionMode, baseArgs })).toEqual(
+      expect(executionArgs({ executionMode, baseArgs: ["-p", ...fallbackArgs] })).toEqual(
         expect.arrayContaining(fallbackArgs),
       );
     }

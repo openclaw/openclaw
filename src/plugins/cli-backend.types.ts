@@ -433,6 +433,9 @@ type CliBackendPluginBase = {
     config?: OpenClawConfig;
     agentId: string;
   }) => readonly string[];
+  parseNativeWebSearchResults?: (
+    records: readonly unknown[],
+  ) => readonly { url: string; title?: string }[];
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   classifyErrorCode?: (message: string) => string | undefined;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
