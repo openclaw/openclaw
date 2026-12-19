@@ -21,6 +21,7 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../agents/harness/registry.js";
+import { resetStickySessionFallbacksForTest } from "../agents/model-fallback-sticky.test-support.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -524,6 +525,76 @@ describe("Goal chat admission and continuation", () => {
       );
     },
   );
+
+  it.each([false, true])("keeps a sticky backup through refresh (refused=%s)", async (refused) => {
+    const primary = "anthropic/claude-sonnet-4-6";
+    const backup = "openai/gpt-4o";
+    const previous = testState.agentConfig;
+    onTestFinished(() => {
+      testState.agentConfig = previous;
+      resetStickySessionFallbacksForTest();
+    });
+    testState.agentConfig = { model: { primary, fallbacks: [backup] } };
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const routes: string[] = [];
+    runEmbeddedAgent.mockImplementation(async (params) => {
+      const { provider, model } = params;
+      if (!provider || !model) {
+        throw new Error("Missing model route");
+      }
+      routes.push(provider + "/" + model);
+      if (routes.length === 1) {
+        throw Object.assign(new Error("Rate limit exceeded"), { status: 429 });
+      }
+      const refresh = params.inputProvenance?.sourceTool === "progress_card_refresh";
+      if (refresh && refused) {
+        throw new AgentHarnessPreflightError("Restricted refresh");
+      }
+      await params.userTurnTranscriptRecorder?.persistApproved();
+      if (refresh) {
+        await progressCardStore.put(sessionKey, { markdown: "Checked" }, "main");
+      }
+      const result = goalAgentResult(sessionId, "Done");
+      Object.assign(result.meta.agentMeta, { provider, model });
+      return result;
+    });
+    const chat = async () => {
+      await rpc("chat.send", { sessionKey, message: "Continue", idempotencyKey: randomUUID() });
+      await waitForDispatchEnd();
+    };
+    await chat();
+    expect(routes).toEqual([primary, backup]);
+    const before = await readSessionEntryInWorker(scope());
+    expect(before?.providerOverride).toBeUndefined();
+    expect(before?.modelOverride).toBeUndefined();
+    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
+    const request = { sessionKey, idempotencyKey: randomUUID() };
+    const response = await rpc("progressCard.refresh", request);
+    expect(response.mock.calls[0]?.[1]).toMatchObject({ status: "accepted", revision: 1 });
+    await waitForDispatchEnd();
+    expect.soft(routes.slice(2)).toEqual([backup]);
+    expect
+      .soft(runEmbeddedAgent.mock.calls[2]?.[0].modelRoutingProvenance)
+      .toMatchObject({ requestedProvider: "openai", requestedModel: "gpt-4o", stage: "initial" });
+    if (refused) {
+      const retry = await rpc("progressCard.refresh", request);
+      expect(retry.mock.calls[0]?.[2]).toMatchObject({
+        details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
+      });
+    }
+    expect(await progressCardStore.get(sessionKey, "main")).toMatchObject(
+      refused ? { revision: 1, markdown: "Waiting" } : { revision: 2, markdown: "Checked" },
+    );
+    const after = await readSessionEntryInWorker(scope());
+    expect(after?.providerOverride).toBeUndefined();
+    expect(after?.modelOverride).toBeUndefined();
+    await chat();
+    expect(routes.slice(3)).toEqual([backup]);
+    expect(runEmbeddedAgent.mock.calls[3]?.[0].modelRoutingProvenance).toMatchObject({
+      stage: "fallback",
+      fallbackReason: "rate_limit",
+    });
+  });
 
   it("does not advance an idle goal when a progress refresh leaves the card unchanged", async () => {
     await createSessionGoal({ ...scope(), objective: "Finish the checklist" });
