@@ -87,11 +87,13 @@ export async function createBedrockEmbeddingProvider(
     family,
   });
 
-  const credentialDefaultProvider = createBedrockEmbeddingCredentialDefaultProvider();
+  const createEmbeddingCredentialDefaultProvider =
+    createBedrockEmbeddingCredentialDefaultProvider();
 
   const invoke = async (body: string, signal?: AbortSignal): Promise<Uint8Array | undefined> => {
+    signal?.throwIfAborted();
     const sdk = new BedrockRuntimeClient({
-      credentialDefaultProvider,
+      credentialDefaultProvider: createEmbeddingCredentialDefaultProvider(signal),
       region: client.region,
       endpoint: client.endpoint,
       useFipsEndpoint: client.useFipsEndpoint,

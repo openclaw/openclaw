@@ -3,7 +3,7 @@ import type {
   ListInferenceProfilesCommandInput,
 } from "@aws-sdk/client-bedrock";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
-import { bedrockCredentialDefaultProvider } from "./aws-credential-refresh.js";
+import { createBedrockCredentialDefaultProvider } from "./aws-credential-refresh.js";
 
 const BEDROCK_CONTROL_PLANE_REQUEST_TIMEOUT_MS = 30_000;
 
@@ -17,10 +17,10 @@ export async function loadBedrockControlPlaneSdk() {
     ListInferenceProfilesCommand,
   } = await import("@aws-sdk/client-bedrock");
   return {
-    createClient: (region?: string) =>
+    createClient: (region?: string, signal?: AbortSignal) =>
       new BedrockClient({
         ...(region ? { region } : {}),
-        credentialDefaultProvider: bedrockCredentialDefaultProvider,
+        credentialDefaultProvider: createBedrockCredentialDefaultProvider(signal),
       }),
     createGetInferenceProfileCommand: (input: GetInferenceProfileCommandInput) =>
       new GetInferenceProfileCommand(input),

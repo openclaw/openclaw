@@ -14,7 +14,7 @@ import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bedrockModel, streamEvents, stopEvent, userContext } from "./bedrock.test-support.js";
-import { loadBedrockControlPlaneSdk } from "./control-plane.js";
+import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
 import { createBedrockEmbeddingProvider, hasAwsCredentials } from "./embedding-provider.js";
 import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";
@@ -265,6 +265,7 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
     roleListRequests: number;
     credentialRequests: number;
     imdsV1RejectedRequests: number;
+    onImdsV1Rejected?: () => void;
   };
 
   type CapturedBedrockHttpRequest = {
@@ -432,7 +433,9 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
       if (req.headers["x-aws-ec2-metadata-token"] !== "synthetic-token") {
         state.imdsV1RejectedRequests += 1;
         res.writeHead(401);
-        res.end("Unauthorized");
+        res.end("Unauthorized", () => {
+          state.onImdsV1Rejected?.();
+        });
         return;
       }
       if (req.url === "/latest/meta-data/iam/security-credentials/") {
@@ -1271,5 +1274,220 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
     await expect(hasAwsCredentials({}, loader)).resolves.toBe(true);
     expect(loader).toHaveBeenCalledTimes(1);
     expect(observedInits).toEqual([{ ignoreCache: true }]);
+  });
+
+  it.each(["stream", "embedding", "control-plane"] as const)(
+    "stops IMDS credential retries during backoff when %s is canceled and lets subsequent requests recover",
+    async (surface) => {
+      await setupEmptyAwsEnv(`bedrock-cancel-backoff-${surface}-`);
+      const controller = new AbortController();
+      const reason = new Error(`cancelled ${surface} during IMDS backoff`);
+      let abortTimer: ReturnType<typeof setTimeout> | undefined;
+      const { state, handler } = createImdsV2Server({
+        failTokenAttempts: 1,
+        generation: "AFTER_CANCEL",
+        onImdsV1Rejected: () => {
+          if (state.imdsV1RejectedRequests === 1) {
+            abortTimer = setTimeout(() => controller.abort(reason), 25);
+          }
+        },
+      });
+      await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+        await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+          try {
+            if (surface === "stream") {
+              const result = await streamSimpleBedrock(
+                bedrockModel({ baseUrl, reasoning: false }),
+                userContext(),
+                { signal: controller.signal },
+              ).result();
+              expect(result.stopReason).toBe("aborted");
+            } else if (surface === "embedding") {
+              const { provider } = await createBedrockEmbeddingProvider({
+                config: {},
+                model: "",
+                remote: { baseUrl },
+              });
+              await expect(
+                provider.embedBatch(["chunk 1", "chunk 2", "chunk 3"], {
+                  signal: controller.signal,
+                }),
+              ).rejects.toBe(reason);
+            } else {
+              const controlRequests: CapturedBedrockHttpRequest[] = [];
+              await withAwsServer(
+                createBedrockControlPlaneHandler(controlRequests),
+                "AWS_ENDPOINT_URL_BEDROCK",
+                async () => {
+                  const sdk = await loadBedrockControlPlaneSdk();
+                  const client = sdk.createClient("us-east-1", controller.signal);
+                  try {
+                    await expect(
+                      runBedrockControlPlaneRequest({
+                        operation: "Bedrock ListFoundationModels",
+                        signal: controller.signal,
+                        send: (options) =>
+                          client.send(sdk.createListFoundationModelsCommand(), options),
+                      }),
+                    ).rejects.toBe(reason);
+                  } finally {
+                    client.destroy();
+                  }
+                  expect(controlRequests).toHaveLength(0);
+                },
+              );
+            }
+
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 240);
+            });
+            expect(state.tokenRequests).toBe(1);
+            expect(state.imdsV1RejectedRequests).toBe(1);
+            expect(state.credentialRequests).toBe(0);
+            expect(requests).toHaveLength(0);
+
+            const recovered = await streamSimpleBedrock(
+              bedrockModel({ baseUrl, reasoning: false }),
+              userContext(),
+            ).result();
+            expect(recovered.stopReason).toBe("stop");
+            expect(state.tokenRequests).toBe(2);
+            expect(state.credentialRequests).toBe(1);
+            expect(requests).toHaveLength(1);
+            expect(requests[0]?.authorization).toMatch(
+              /^AWS4-HMAC-SHA256 Credential=TEST_AFTER_CANCEL\//,
+            );
+          } finally {
+            if (abortTimer !== undefined) {
+              clearTimeout(abortTimer);
+            }
+          }
+        });
+      });
+    },
+  );
+
+  it("keeps shared EC2 IMDS recovery alive for a live peer when another caller cancels during backoff", async () => {
+    await setupEmptyAwsEnv("bedrock-cancel-shared-peer-");
+    const controllerA = new AbortController();
+    const controllerB = new AbortController();
+    const reason = new Error("peer A cancelled during IMDS backoff");
+    let abortTimer: ReturnType<typeof setTimeout> | undefined;
+    const { state, handler } = createImdsV2Server({
+      failTokenAttempts: 1,
+      tokenDelayMs: 60,
+      generation: "PEER_ALIVE",
+      onImdsV1Rejected: () => {
+        if (state.imdsV1RejectedRequests === 1) {
+          abortTimer = setTimeout(() => controllerA.abort(reason), 25);
+        }
+      },
+    });
+    await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const streamModel = bedrockModel({ baseUrl, reasoning: false });
+        try {
+          const turnA = streamSimpleBedrock(streamModel, userContext(), {
+            signal: controllerA.signal,
+          }).result();
+          const turnB = streamSimpleBedrock(streamModel, userContext(), {
+            signal: controllerB.signal,
+          }).result();
+
+          const resultA = await turnA;
+          expect(resultA.stopReason).toBe("aborted");
+          expect(state.tokenRequests).toBe(1);
+
+          const resultB = await turnB;
+          expect(resultB.stopReason).toBe("stop");
+          expect(state.tokenRequests).toBe(2);
+          expect(state.credentialRequests).toBe(1);
+          expect(requests).toHaveLength(1);
+          expect(requests[0]?.authorization).toMatch(
+            /^AWS4-HMAC-SHA256 Credential=TEST_PEER_ALIVE\//,
+          );
+        } finally {
+          if (abortTimer !== undefined) {
+            clearTimeout(abortTimer);
+          }
+        }
+      });
+    });
+  });
+
+  it("preserves live concurrent embedding work when another embedding batch on the same provider cancels", async () => {
+    await setupEmptyAwsEnv("bedrock-cancel-embed-peer-");
+    const controllerA = new AbortController();
+    const controllerB = new AbortController();
+    const reason = new Error("batch A cancelled during IMDS backoff");
+    let abortTimer: ReturnType<typeof setTimeout> | undefined;
+    const { state, handler } = createImdsV2Server({
+      failTokenAttempts: 1,
+      tokenDelayMs: 60,
+      generation: "EMBED_PEER",
+      onImdsV1Rejected: () => {
+        if (state.imdsV1RejectedRequests === 1) {
+          abortTimer = setTimeout(() => controllerA.abort(reason), 25);
+        }
+      },
+    });
+    await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const { provider } = await createBedrockEmbeddingProvider({
+          config: {},
+          model: "",
+          remote: { baseUrl },
+        });
+        try {
+          const canceledBatch = provider.embedBatch(["a", "b", "c"], {
+            signal: controllerA.signal,
+          });
+          const liveEmbed = provider.embed("live", { signal: controllerB.signal });
+
+          await expect(canceledBatch).rejects.toBe(reason);
+          expect(state.tokenRequests).toBe(1);
+
+          await expect(liveEmbed).resolves.toEqual([0.6, 0.8]);
+          expect(state.tokenRequests).toBe(2);
+          expect(state.credentialRequests).toBe(1);
+          expect(requests).toHaveLength(1);
+          expect(requests[0]?.authorization).toMatch(
+            /^AWS4-HMAC-SHA256 Credential=TEST_EMBED_PEER\//,
+          );
+        } finally {
+          if (abortTimer !== undefined) {
+            clearTimeout(abortTimer);
+          }
+        }
+      });
+    });
+  });
+
+  it("preserves the AWS SDK conflicting-source console.warn when AWS_PROFILE and static env keys are both set", async () => {
+    const { credentialsFile, configFile } = await awsFiles(
+      "bedrock-conflicting-source-warn-",
+      "[conflict]\naws_access_key_id = TEST_PROFILE_WINS\naws_secret_access_key = synthetic-profile-secret\n",
+    );
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_PROFILE", "conflict");
+    vi.stubEnv("AWS_ACCESS_KEY_ID", "TEST_ENV_IGNORED");
+    vi.stubEnv("AWS_SECRET_ACCESS_KEY", "synthetic-env-secret");
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+      const result = await streamSimpleBedrock(
+        bedrockModel({ baseUrl, reasoning: false }),
+        userContext(),
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.authorization).toMatch(
+        /^AWS4-HMAC-SHA256 Credential=TEST_PROFILE_WINS\//,
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Multiple credential sources detected"),
+      );
+    });
   });
 });

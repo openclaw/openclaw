@@ -17,13 +17,45 @@ type BedrockRetryPolicy = {
 };
 type CachedCredentialEntry = {
   credentials?: AwsCredentialIdentity;
-  inFlight: Map<string, Promise<AwsCredentialIdentity>>;
+  inFlight: Map<string, SharedFlight<AwsCredentialIdentity>>;
   nextRefreshAttemptAt?: number;
+};
+type SharedFlight<T> = {
+  readonly signal: AbortSignal;
+  join: (signal?: AbortSignal) => Promise<T>;
 };
 type ChainLink = "env" | "sso" | "ini" | "process" | "tokenFile" | "remote";
 type AttemptOutcome =
   | { ok: true; credentials: AwsCredentialIdentity; pureEc2Imds: boolean }
   | { ok: false; error: unknown; retryable: boolean };
+
+class NoOpLogger implements NonNullable<DefaultProviderInit["logger"]> {
+  readonly #onDebug: (...content: unknown[]) => void;
+  readonly #baseLogger?: DefaultProviderInit["logger"];
+
+  constructor(
+    onDebug: (...content: unknown[]) => void,
+    baseLogger?: DefaultProviderInit["logger"],
+  ) {
+    this.#onDebug = onDebug;
+    this.#baseLogger = baseLogger;
+  }
+
+  debug(...content: unknown[]): void {
+    this.#onDebug(...content);
+  }
+
+  info(...content: unknown[]): void {
+    this.#baseLogger?.info?.(...content);
+  }
+
+  warn(): void {}
+
+  error(...content: unknown[]): void {
+    this.#baseLogger?.error?.(...content);
+  }
+}
+Object.defineProperty(NoOpLogger, "name", { value: "NoOpLogger" });
 
 class JoinSharedImdsFlightError extends Error {
   readonly flight: Promise<AwsCredentialIdentity>;
@@ -33,6 +65,120 @@ class JoinSharedImdsFlightError extends Error {
     this.name = "JoinSharedImdsFlightError";
     this.flight = flight;
   }
+}
+
+function getAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) {
+    return signal.reason;
+  }
+  return Object.assign(
+    new Error(
+      typeof signal.reason === "string" && signal.reason.length > 0
+        ? signal.reason
+        : "Request was aborted",
+      signal.reason !== undefined ? { cause: signal.reason } : undefined,
+    ),
+    { name: "AbortError" },
+  );
+}
+
+async function raceWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return await promise;
+  }
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    throw getAbortError(signal);
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      void promise.catch(() => {});
+      reject(getAbortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+function sleepWithAbortSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    return new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  }
+  if (signal.aborted) {
+    return Promise.reject(getAbortError(signal));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(getAbortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function createSharedFlight<T>(
+  run: (flightSignal: AbortSignal) => Promise<T>,
+  onAbortAll?: () => void,
+): SharedFlight<T> {
+  const controller = new AbortController();
+  let activeWaiters = 0;
+  let settled = false;
+  const promise = Promise.resolve()
+    .then(() => run(controller.signal))
+    .finally(() => {
+      settled = true;
+    });
+  void promise.catch(() => {});
+
+  return {
+    signal: controller.signal,
+    join(signal?: AbortSignal): Promise<T> {
+      if (signal?.aborted) {
+        return Promise.reject(getAbortError(signal));
+      }
+      activeWaiters += 1;
+      let released = false;
+      let onAbort: (() => void) | undefined;
+      const releaseWaiter = () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        if (signal && onAbort) {
+          signal.removeEventListener("abort", onAbort);
+        }
+        activeWaiters -= 1;
+      };
+      if (!signal) {
+        return promise.finally(releaseWaiter);
+      }
+      const abortPromise = new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          releaseWaiter();
+          if (!settled && activeWaiters === 0 && !controller.signal.aborted) {
+            onAbortAll?.();
+            controller.abort(getAbortError(signal));
+          }
+          reject(getAbortError(signal));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      return Promise.race([promise, abortPromise]).finally(releaseWaiter);
+    },
+  };
 }
 
 const REFRESH_WINDOW_MS = 5 * 60_000;
@@ -226,75 +372,83 @@ function createSdkChainObserver(
   let reachedEc2Imds = false;
   let imdsTokenFallback = false;
 
-  const logger: NonNullable<DefaultProviderInit["logger"]> = {
-    debug: (...content: unknown[]) => {
-      baseLogger?.debug?.(...content);
-      const first = typeof content[0] === "string" ? content[0] : "";
-      const nextLink = CHAIN_LINK_BY_LOG[first];
-      if (nextLink) {
-        activeLink = nextLink;
-        if (nextLink === "ini") {
-          iniConfigured = false;
+  const onDebug = (...content: unknown[]) => {
+    baseLogger?.debug?.(...content);
+    const first = typeof content[0] === "string" ? content[0] : "";
+    const nextLink = CHAIN_LINK_BY_LOG[first];
+    if (nextLink) {
+      activeLink = nextLink;
+      if (nextLink === "ini") {
+        iniConfigured = false;
+      }
+      return;
+    }
+    if (first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata") {
+      reachedEc2Imds = true;
+      if (skipped.size === 5) {
+        const existingFlight = onEnterPureEc2Imds?.();
+        if (existingFlight) {
+          throw new JoinSharedImdsFlightError(existingFlight);
         }
+      }
+      onEnterEc2Imds();
+    } else if (
+      first === "AWS SDK Instance Metadata" &&
+      content[1] === "using v1 fallback (initial)"
+    ) {
+      imdsTokenFallback = true;
+    } else if (
+      (activeLink === undefined || activeLink === "env") &&
+      (first.includes("AWS_PROFILE is set, skipping fromEnv provider.") ||
+        first.includes("Unable to find environment variable credentials."))
+    ) {
+      skipped.add("env");
+    } else if (
+      activeLink === "sso" &&
+      first.includes("Skipping SSO provider in default chain (inputs do not include SSO fields).")
+    ) {
+      skipped.add("sso");
+    } else if (activeLink === "ini") {
+      if (first === "@aws-sdk/credential-provider-ini - fromIni") {
         return;
       }
-      if (first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata") {
-        reachedEc2Imds = true;
-        if (skipped.size === 5) {
-          const existingFlight = onEnterPureEc2Imds?.();
-          if (existingFlight) {
-            throw new JoinSharedImdsFlightError(existingFlight);
-          }
-        }
-        onEnterEc2Imds();
-      } else if (
-        first === "AWS SDK Instance Metadata" &&
-        content[1] === "using v1 fallback (initial)"
-      ) {
-        imdsTokenFallback = true;
-      } else if (
-        (activeLink === undefined || activeLink === "env") &&
-        (first.includes("AWS_PROFILE is set, skipping fromEnv provider.") ||
-          first.includes("Unable to find environment variable credentials."))
-      ) {
-        skipped.add("env");
-      } else if (
-        activeLink === "sso" &&
-        first.includes("Skipping SSO provider in default chain (inputs do not include SSO fields).")
-      ) {
-        skipped.add("sso");
-      } else if (activeLink === "ini") {
-        if (first === "@aws-sdk/credential-provider-ini - fromIni") {
-          return;
-        }
-        if (!iniConfigured && first.includes("Could not resolve credentials using profile:")) {
-          skipped.add("ini");
-        } else {
-          iniConfigured = true;
-        }
-      } else if (
-        activeLink === "process" &&
-        (first.includes("did not contain credential_process.") ||
-          first.includes("could not be found in shared credentials file."))
-      ) {
-        skipped.add("process");
-      } else if (
-        activeLink === "tokenFile" &&
-        first.includes("Web identity configuration not specified")
-      ) {
-        skipped.add("tokenFile");
+      if (!iniConfigured && first.includes("Could not resolve credentials using profile:")) {
+        skipped.add("ini");
+      } else {
+        iniConfigured = true;
       }
-    },
-    info: (...content: unknown[]) => {
-      baseLogger?.info?.(...content);
-    },
-    warn: (...content: unknown[]) => {
-      baseLogger?.warn?.(...content);
-    },
-    error: (...content: unknown[]) => {
-      baseLogger?.error?.(...content);
-    },
+    } else if (
+      activeLink === "process" &&
+      (first.includes("did not contain credential_process.") ||
+        first.includes("could not be found in shared credentials file."))
+    ) {
+      skipped.add("process");
+    } else if (
+      activeLink === "tokenFile" &&
+      first.includes("Web identity configuration not specified")
+    ) {
+      skipped.add("tokenFile");
+    }
   };
+
+  // Preserve AWS SDK's NoOpLogger detection so conflicting AWS_PROFILE + env key warnings still reach console.warn.
+  const logger: NonNullable<DefaultProviderInit["logger"]> =
+    !baseLogger ||
+    baseLogger.constructor?.name === "NoOpLogger" ||
+    typeof baseLogger.warn !== "function"
+      ? new NoOpLogger(onDebug, baseLogger)
+      : {
+          debug: onDebug,
+          info: (...content: unknown[]) => {
+            baseLogger.info?.(...content);
+          },
+          warn: (...content: unknown[]) => {
+            baseLogger.warn?.(...content);
+          },
+          error: (...content: unknown[]) => {
+            baseLogger.error?.(...content);
+          },
+        };
 
   return {
     logger,
@@ -309,18 +463,33 @@ async function runProviderAttempt(
   options: BedrockCredentialProviderOptions | undefined,
   timeout: number,
   remainingWindowMs: number,
+  signal?: AbortSignal,
   onEnterPureEc2Imds?: () => Promise<AwsCredentialIdentity> | undefined,
 ): Promise<AttemptOutcome> {
+  if (signal?.aborted) {
+    throw getAbortError(signal);
+  }
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   let imdsDeadlineExceeded = false;
-  let rejectDeadline: ((error: Error) => void) | undefined;
+  let rejectDeadline: ((error: unknown) => void) | undefined;
   const deadlinePromise = new Promise<never>((_resolve, reject) => {
     rejectDeadline = reject;
   });
+  const onAbort = signal
+    ? () => {
+        rejectDeadline?.(getAbortError(signal));
+      }
+    : undefined;
+  if (signal && onAbort) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   const observer = createSdkChainObserver(
     init.logger,
     () => {
+      if (signal?.aborted) {
+        throw getAbortError(signal);
+      }
       if (deadlineTimer !== undefined) {
         return;
       }
@@ -354,6 +523,9 @@ async function runProviderAttempt(
       pureEc2Imds: observer.isPureEc2Imds(),
     };
   } catch (error) {
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
     if (error instanceof JoinSharedImdsFlightError) {
       throw error;
     }
@@ -365,6 +537,9 @@ async function runProviderAttempt(
     if (deadlineTimer !== undefined) {
       clearTimeout(deadlineTimer);
     }
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 }
 
@@ -373,12 +548,16 @@ async function resolveDefaultProviderWithImdsRecovery(
   init: DefaultProviderInit,
   options: BedrockCredentialProviderOptions | undefined,
   policy: BedrockRetryPolicy,
+  signal?: AbortSignal,
   onEnterPureEc2Imds?: () => Promise<AwsCredentialIdentity> | undefined,
 ): Promise<{ credentials: AwsCredentialIdentity; pureEc2Imds: boolean }> {
   const startedAt = performance.now();
   const timeout = init.timeout ?? IMDS_TIMEOUT_MS;
   let lastError: unknown;
   for (let attempt = 0; attempt < policy.maxAttempts; attempt += 1) {
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
     const remainingWindowMs = Math.max(1, policy.maxWindowMs - (performance.now() - startedAt));
     const outcome = await runProviderAttempt(
       defaultProviderFn,
@@ -386,6 +565,7 @@ async function resolveDefaultProviderWithImdsRecovery(
       options,
       timeout,
       remainingWindowMs,
+      signal,
       onEnterPureEc2Imds,
     );
     if (outcome.ok) {
@@ -402,9 +582,7 @@ async function resolveDefaultProviderWithImdsRecovery(
     if (performance.now() - startedAt + delayMs + timeout > policy.maxWindowMs) {
       throw outcome.error;
     }
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, delayMs);
-    });
+    await sleepWithAbortSignal(delayMs, signal);
   }
   throw lastError;
 }
@@ -436,17 +614,36 @@ async function resolveSharedBedrockCredentials(
   options: BedrockCredentialProviderOptions | undefined,
   policy: BedrockRetryPolicy,
   loadCredentialProvider?: BedrockDefaultCredentialProviderLoader,
+  signal?: AbortSignal,
 ): Promise<AwsCredentialIdentity | null> {
-  const defaultProviderFn = await (loadCredentialProvider ?? loadDefaultProvider)();
+  if (signal?.aborted) {
+    throw getAbortError(signal);
+  }
+  const defaultProviderFn = await raceWithAbortSignal(
+    (loadCredentialProvider ?? loadDefaultProvider)(),
+    signal,
+  );
+  if (signal?.aborted) {
+    throw getAbortError(signal);
+  }
   if (!defaultProviderFn) {
     return null;
   }
   const explicitProfile =
     init.profile || options?.callerClientConfig?.profile || process.env.AWS_PROFILE || undefined;
   if (shouldBypassSharedImdsCache(init, explicitProfile)) {
-    return await defaultProviderFn({ ...init, ignoreCache: true })(options);
+    return await raceWithAbortSignal(
+      defaultProviderFn({ ...init, ignoreCache: true })(options),
+      signal,
+    );
   }
-  const key = await resolveImdsCacheKey(init, options, explicitProfile);
+  const key = await raceWithAbortSignal(
+    resolveImdsCacheKey(init, options, explicitProfile),
+    signal,
+  );
+  if (signal?.aborted) {
+    throw getAbortError(signal);
+  }
   const existing = sharedCredentialCache.get(key);
   const cached = existing?.credentials;
   const now = Date.now();
@@ -464,53 +661,77 @@ async function resolveSharedBedrockCredentials(
   const timeout = init.timeout ?? IMDS_TIMEOUT_MS;
   const maxRetries = init.maxRetries ?? 0;
   const inFlightKey = `${policy.name}:${policy.maxAttempts}:${policy.maxWindowMs}:${timeout}:${maxRetries}`;
-  let refreshPromise = existing?.inFlight.get(inFlightKey);
+  let refreshFlight = existing?.inFlight.get(inFlightKey);
+  if (refreshFlight?.signal.aborted) {
+    refreshFlight = undefined;
+  }
   let registeredEntry: CachedCredentialEntry | undefined;
-  if (refreshPromise === undefined) {
-    const activeRefresh: Promise<AwsCredentialIdentity> = Promise.resolve()
-      .then(() =>
-        resolveDefaultProviderWithImdsRecovery(defaultProviderFn, init, options, policy, () => {
-          const currentEntry = sharedCredentialCache.get(key);
-          const inFlight = currentEntry?.inFlight.get(inFlightKey);
-          if (inFlight && inFlight !== activeRefresh) {
-            return inFlight;
+  if (refreshFlight === undefined) {
+    const removeRegisteredFlight = () => {
+      if (registeredEntry) {
+        if (registeredEntry.inFlight.get(inFlightKey) === activeFlight) {
+          registeredEntry.inFlight.delete(inFlightKey);
+        }
+        pruneCacheEntryIfEmpty(key, registeredEntry);
+      }
+    };
+    const activeFlight: SharedFlight<AwsCredentialIdentity> = createSharedFlight(
+      async (flightSignal) => {
+        if (flightSignal.aborted) {
+          throw getAbortError(flightSignal);
+        }
+        try {
+          const { credentials, pureEc2Imds } = await resolveDefaultProviderWithImdsRecovery(
+            defaultProviderFn,
+            init,
+            options,
+            policy,
+            flightSignal,
+            () => {
+              if (flightSignal.aborted) {
+                throw getAbortError(flightSignal);
+              }
+              const currentEntry = sharedCredentialCache.get(key);
+              const inFlight = currentEntry?.inFlight.get(inFlightKey);
+              if (inFlight && inFlight !== activeFlight && !inFlight.signal.aborted) {
+                const joined = inFlight.join(flightSignal);
+                void joined.catch(() => {});
+                return joined;
+              }
+              const entry = currentEntry ?? getOrCreateCacheEntry(key);
+              entry.inFlight.set(inFlightKey, activeFlight);
+              registeredEntry = entry;
+              return undefined;
+            },
+          );
+          if (pureEc2Imds && isCacheableEc2ImdsCredential(credentials)) {
+            const entry = registeredEntry ?? getOrCreateCacheEntry(key);
+            entry.credentials = credentials;
+            entry.nextRefreshAttemptAt = undefined;
+          } else if (registeredEntry) {
+            registeredEntry.credentials = undefined;
+            registeredEntry.nextRefreshAttemptAt = undefined;
           }
-          const entry = currentEntry ?? getOrCreateCacheEntry(key);
-          entry.inFlight.set(inFlightKey, activeRefresh);
-          registeredEntry = entry;
-          return undefined;
-        }),
-      )
-      .then(({ credentials, pureEc2Imds }) => {
-        if (pureEc2Imds && isCacheableEc2ImdsCredential(credentials)) {
-          const entry = registeredEntry ?? getOrCreateCacheEntry(key);
-          entry.credentials = credentials;
-          entry.nextRefreshAttemptAt = undefined;
-        } else if (registeredEntry) {
-          registeredEntry.credentials = undefined;
-          registeredEntry.nextRefreshAttemptAt = undefined;
-        }
-        return credentials;
-      })
-      .catch((error: unknown) => {
-        if (error instanceof JoinSharedImdsFlightError) {
-          return error.flight;
-        }
-        throw error;
-      })
-      .finally(() => {
-        if (registeredEntry) {
-          if (registeredEntry.inFlight.get(inFlightKey) === activeRefresh) {
-            registeredEntry.inFlight.delete(inFlightKey);
+          return credentials;
+        } catch (error: unknown) {
+          if (error instanceof JoinSharedImdsFlightError) {
+            return await error.flight;
           }
-          pruneCacheEntryIfEmpty(key, registeredEntry);
+          throw error;
+        } finally {
+          removeRegisteredFlight();
         }
-      });
-    refreshPromise = activeRefresh;
+      },
+      removeRegisteredFlight,
+    );
+    refreshFlight = activeFlight;
   }
   try {
-    return await refreshPromise;
+    return await refreshFlight.join(signal);
   } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
     const entry = registeredEntry ?? sharedCredentialCache.get(key);
     const current = entry?.credentials;
     const currentNow = Date.now();
@@ -534,9 +755,13 @@ function createClientCredentialDefaultProvider(
   resolveRuntime?: (
     options: BedrockCredentialProviderOptions | undefined,
   ) => Promise<AwsCredentialIdentity | null>,
+  signal?: AbortSignal,
 ) {
   let clientCredentials: AwsCredentialIdentity | undefined;
   return async (options?: BedrockCredentialProviderOptions): Promise<AwsCredentialIdentity> => {
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
     if (
       options?.forceRefresh !== true &&
       clientCredentials &&
@@ -546,7 +771,13 @@ function createClientCredentialDefaultProvider(
     }
     const credentials = resolveRuntime
       ? await resolveRuntime(options)
-      : await resolveSharedBedrockCredentials(init, options, RUNTIME_RETRY_POLICY);
+      : await resolveSharedBedrockCredentials(
+          init,
+          options,
+          RUNTIME_RETRY_POLICY,
+          undefined,
+          signal,
+        );
     if (!credentials) {
       throw new Error("@aws-sdk/credential-provider-node is unavailable");
     }
@@ -559,25 +790,56 @@ export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
   return createClientCredentialDefaultProvider(init);
 }
 
-export function createBedrockEmbeddingCredentialDefaultProvider(): typeof bedrockCredentialDefaultProvider {
-  const inFlight = new Map<string, Promise<AwsCredentialIdentity | null>>();
+export function createBedrockCredentialDefaultProvider(
+  signal?: AbortSignal,
+): typeof bedrockCredentialDefaultProvider {
+  if (!signal) {
+    return bedrockCredentialDefaultProvider;
+  }
   return (init: DefaultProviderInit) =>
-    createClientCredentialDefaultProvider(init, (options) => {
-      const flightKey = options?.forceRefresh === true ? "force" : "default";
-      let pending = inFlight.get(flightKey);
-      if (pending === undefined) {
-        const active = resolveSharedBedrockCredentials(init, options, RUNTIME_RETRY_POLICY).finally(
-          () => {
+    createClientCredentialDefaultProvider(init, undefined, signal);
+}
+
+export function createBedrockEmbeddingCredentialDefaultProvider(): (
+  signal?: AbortSignal,
+) => typeof bedrockCredentialDefaultProvider {
+  const inFlight = new Map<string, SharedFlight<AwsCredentialIdentity | null>>();
+  return (signal?: AbortSignal) => (init: DefaultProviderInit) =>
+    createClientCredentialDefaultProvider(
+      init,
+      (options) => {
+        if (signal?.aborted) {
+          return Promise.reject(getAbortError(signal));
+        }
+        const flightKey = options?.forceRefresh === true ? "force" : "default";
+        let pending = inFlight.get(flightKey);
+        if (pending?.signal.aborted) {
+          pending = undefined;
+        }
+        if (pending === undefined) {
+          const removePending = () => {
             if (inFlight.get(flightKey) === active) {
               inFlight.delete(flightKey);
             }
-          },
-        );
-        inFlight.set(flightKey, active);
-        pending = active;
-      }
-      return pending;
-    });
+          };
+          const active: SharedFlight<AwsCredentialIdentity | null> = createSharedFlight(
+            (flightSignal) =>
+              resolveSharedBedrockCredentials(
+                init,
+                options,
+                RUNTIME_RETRY_POLICY,
+                undefined,
+                flightSignal,
+              ).finally(removePending),
+            removePending,
+          );
+          inFlight.set(flightKey, active);
+          pending = active;
+        }
+        return pending.join(signal);
+      },
+      signal,
+    );
 }
 
 export function probeBedrockAwsCredentials(
@@ -588,12 +850,13 @@ export function probeBedrockAwsCredentials(
 
 export function resolveBedrockRuntimeAuth(
   bearerToken?: string,
+  signal?: AbortSignal,
 ): Pick<
   BedrockRuntimeClientConfig,
   "credentialDefaultProvider" | "credentials" | "token" | "authSchemePreference"
 > {
   const config: ReturnType<typeof resolveBedrockRuntimeAuth> = {
-    credentialDefaultProvider: bedrockCredentialDefaultProvider,
+    credentialDefaultProvider: createBedrockCredentialDefaultProvider(signal),
   };
   if (process.env.AWS_BEDROCK_SKIP_AUTH === "1") {
     if (process.versions?.node || process.versions?.bun) {
