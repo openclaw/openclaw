@@ -52,6 +52,9 @@ export async function executePortableResearch(
     signal?.throwIfAborted();
     context.assertInvocationCurrent();
   };
+  if (nativeWebSearch && request.requiredAuthMode) {
+    throw new Error("OAuth-only research is not supported with native Claude search.");
+  }
   const invoke = async (name: string, args: Record<string, unknown>, workSignal: AbortSignal) => {
     assertCurrent();
     const response = parseValue(

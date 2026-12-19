@@ -95,7 +95,9 @@ conversation's current model, runtime, and account selection and recheck its
 search permission for each query, including after recovery.
 `requiredAuthMode: "oauth"` instead selects the host's `direct-provider` route and
 requires OAuth through the existing auth owner; it never silently falls back to an
-API key. This feature does not implement a Codex research RPC or a private ChatGPT
+API key. OAuth-only research with native Claude search is refused because that
+route cannot enforce the credential-mode constraint. This feature does not
+implement a Codex research RPC or a private ChatGPT
 OAuth client. Codex API-key, Codex OAuth, and ChatGPT plan-usage/token-sharing
 qualification are separate.
 
@@ -134,7 +136,10 @@ reads return the same saved report, so there is no independently retried deliver
 All exploration branches share the model/search/fetch counters. Defaults are
 8 model calls, 6 searches, 12 fetches, 2 parallel fetches, and a 180-second global
 deadline starting when an execution slot is admitted. Maximums are 30, 20, 40, 4, and 900 seconds. Native-search completions count toward the model-call budget and
-token totals when usage is reported. Each evidence-model response requests at most
+token totals when usage is reported. Native searches leave two model calls for
+extraction and audit; candidates already found are still fetched when search stops
+at that limit. Failed inference with unreported usage marks token totals incomplete.
+Each evidence-model response requests at most
 4,096 output tokens. Token totals are observed, not a hard token or dollar cap. Model calls, including the evidence audit, can use the job's remaining time
 and stop at the same global deadline. Search and fetch use the originating
 session's normal tool policy.

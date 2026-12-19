@@ -219,29 +219,37 @@ export async function runPortableResearch(
     signal.throwIfAborted();
     io.assertCurrent();
   };
-  const admit = (kind: "modelCalls" | "searches" | "fetches") => {
+  const admit = (kind: "modelCalls" | "searches" | "fetches", reserved = 0) => {
     current();
-    if (usage[kind] >= budget[kind]) {
-      throw new BudgetReached(`${kind} budget exhausted`);
+    if (usage[kind] >= budget[kind] - reserved) {
+      throw new BudgetReached(
+        reserved
+          ? "Remaining modelCalls budget is reserved for extraction and audit."
+          : `${kind} budget exhausted`,
+      );
     }
     usage[kind]++;
   };
   let retainedBytes = 0;
-  const modelCall = async <T extends { tokens?: number }>(work: () => Promise<T>): Promise<T> => {
-    admit("modelCalls");
+  const modelCall = async <T extends { tokens?: number }>(
+    work: () => Promise<T>,
+    reserved = 0,
+  ): Promise<T> => {
+    admit("modelCalls", reserved);
     let result: T;
     try {
       result = await work();
     } catch {
+      usage.tokensComplete = false;
       current();
       throw new ModelUnavailable("The model did not produce a complete response.");
     }
-    current();
     if (result.tokens === undefined) {
       usage.tokensComplete = false;
     } else {
       usage.reportedTokens += result.tokens;
     }
+    current();
     return result;
   };
   const model = async (prompt: string) => {
@@ -351,13 +359,14 @@ export async function runPortableResearch(
       seenQueries.add(query);
       admit("searches");
       try {
-        const hits = await io.search(query, signal, modelCall);
+        const hits = await io.search(query, signal, (work) => modelCall(work, 2));
         current();
         urls.push(...hits.map((hit) => hit.url));
       } catch (error) {
         current();
         if (error instanceof BudgetReached) {
-          throw error;
+          gaps.push(error.message);
+          break;
         }
         gaps.push(`Search unavailable: ${query}`);
       }
