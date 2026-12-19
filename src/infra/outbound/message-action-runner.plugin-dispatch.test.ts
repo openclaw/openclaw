@@ -477,9 +477,12 @@ describe("runMessageAction plugin dispatch", () => {
     expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])(
+  it.each([
+    [true, /Omit both --apply and --dry-run to preview/],
+    [false, /supported thread directory/],
+  ] as const)(
     "rejects imports on channels without a thread directory (dryRun=%s)",
-    async (dryRun) => {
+    async (dryRun, error) => {
       const channel = "threadchat";
       const handleAction = vi.fn(async () => jsonResult({ ok: true }));
       setTestPlugin(
@@ -500,7 +503,7 @@ describe("runMessageAction plugin dispatch", () => {
           conversationReadOrigin: "direct-operator",
           threadImport: { apply: false, entries: [{ id: "12" }] },
         }),
-      ).rejects.toThrow(/supported thread directory/);
+      ).rejects.toThrow(error);
       expect(handleAction).not.toHaveBeenCalled();
       expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
     },
