@@ -37,7 +37,10 @@ import {
 } from "../../system-agent/inference-error.js";
 import { buildNewAgentWelcome } from "../../system-agent/new-agent-welcome.js";
 import { buildOnboardingWelcome } from "../../system-agent/onboarding-welcome.js";
-import { parseSystemAgentConfigCommand } from "../../system-agent/operations-parse.js";
+import {
+  parseSystemAgentConfigCommand,
+  parseSystemAgentOnboardRecommendationsCommand,
+} from "../../system-agent/operations-parse.js";
 import {
   createSystemAgentTranscriptStore,
   readTranscriptTailAsync,
@@ -466,7 +469,9 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           });
         };
         const exactConfig =
-          params.message !== undefined && parseSystemAgentConfigCommand(params.message) !== null;
+          params.message !== undefined &&
+          (parseSystemAgentConfigCommand(params.message) !== null ||
+            parseSystemAgentOnboardRecommendationsCommand(params.message) !== null);
         const inference = exactConfig || workerSession ? undefined : await verifyInference();
         if (inference && !inference.ok) {
           reject(

@@ -637,6 +637,34 @@ export async function executeSystemAgentOperation(
       }
       return { applied: false, exitsInteractive: true };
     }
+    case "onboard-recommendations":
+    case "onboard-recommendations-acknowledge": {
+      const requester = opts.requesterAgentId?.trim();
+      if (
+        requester &&
+        operation.agentId &&
+        normalizeAgentId(operation.agentId) !== normalizeAgentId(requester)
+      ) {
+        runtime.error(
+          `Not run: delegated requests can only use agent ${requester}'s onboarding recommendations.`,
+        );
+        return { applied: false };
+      }
+      const agent = operation.agentId ?? requester;
+      const commands = await import("../commands/onboard-recommendations.js");
+      if (operation.kind === "onboard-recommendations") {
+        await commands.onboardRecommendationsCommand(
+          { ...(operation.json ? { json: true } : {}), ...(agent ? { agent } : {}) },
+          runtime,
+        );
+        return { applied: false };
+      }
+      await commands.acknowledgeOnboardRecommendationsCommand(
+        { ...(operation.retry ? { retry: operation.retry } : {}), ...(agent ? { agent } : {}) },
+        runtime,
+      );
+      return { applied: false };
+    }
     case "set-default-model":
       return await executeSetDefaultModel(operation, runtime, opts);
     default:

@@ -44,6 +44,8 @@ export type SystemAgentOperation =
       secret?: string;
     }
   | { kind: "setup"; workspace?: string; model?: string; agentName?: string }
+  | { kind: "onboard-recommendations"; json?: boolean; agentId?: string }
+  | { kind: "onboard-recommendations-acknowledge"; retry?: string[]; agentId?: string }
   | SystemAgentNavigationOperation
   | { kind: "channel-list" }
   | { kind: "channel-info"; channel: string }
