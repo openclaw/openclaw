@@ -410,9 +410,9 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         guard let configuration, let device = self.environment.store.pendingRecovery(),
               device.discoveryOrigin == configuration.discoveryOrigin
         else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
-        let token = try await self.environment.signIn(true)
+        let tokens = try await self.environment.signIn(true)
         let discovery = self.discovery(configuration)
-        let session = try await discovery.createSession(idToken: token)
+        let session = try await discovery.createSession(idToken: tokens.idToken, refreshToken: tokens.refreshToken)
         try Task.checkCancellation()
         guard self.environment.store.pendingRecovery() == device else { throw CancellationError() }
         do {
@@ -471,7 +471,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         let session = try await self.discovery(configuration)
             .createSession(idToken: tokens.idToken, refreshToken: tokens.refreshToken)
         self.session = session
-        self.idToken = idToken
+        self.idToken = tokens.idToken
         if let step = await self.resumeJoin(session: session) {
             self.environment.saveSession(session)
             return step
