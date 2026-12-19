@@ -87,6 +87,9 @@ type VitestRunSpec = BaseVitestRunSpec & {
   workerRun?: VitestWorkerRun;
   cliLaunch?: VitestCliLaunch;
   cacheAssignment?: VitestCacheAssignment;
+  fsModuleCache?: boolean;
+  recordDependencies?: boolean;
+  nonRunCommand?: boolean;
 };
 type VitestCommandOutcome = Awaited<ReturnType<typeof runPnpmSpecCommand>>;
 
@@ -289,14 +292,27 @@ async function runVitestSpecs(
     run: async (spec, index) => {
       let result: Awaited<ReturnType<typeof runLoggedVitestSpec>>;
       try {
-        result = await withCacheSlot(spec, (assigned) =>
-          runLoggedVitestSpec(assigned, reports, (outcome) => {
+        result = await withCacheSlot(spec, (assigned) => {
+          if (termination.signal) {
+            cleanupVitestRunSpec(assigned);
+            const code = signalExitCode(termination.signal);
+            termination.exitCode = mergeVitestExitCodes(termination.exitCode, code);
+            return Promise.resolve({
+              code,
+              signal: termination.signal,
+              exitedNormally: false,
+              noOutputTimedOut: false,
+              groupJoined: true,
+              timing: null,
+            });
+          }
+          return runLoggedVitestSpec(assigned, reports, (outcome) => {
             termination.exitCode = mergeVitestExitCodes(termination.exitCode, outcome.code);
             if (!outcome.noOutputTimedOut) {
               termination.signal ??= outcome.signal;
             }
-          }),
-        );
+          });
+        });
       } catch (error) {
         stopScheduling = true;
         throw error;
@@ -353,7 +369,7 @@ export async function runTestProjects(
     return;
   }
   const baseEnv = resolveVitestProcessEnv(env);
-  const { targetArgs, forwardedArgs } = parseTestProjectsArgs(args, process.cwd());
+  const { targetArgs, forwardedArgs, nonTargetArgs } = parseTestProjectsArgs(args, process.cwd());
   const unmatchedExplicitTargets = findUnmatchedExplicitTestTargets(args, process.cwd());
   if (unmatchedExplicitTargets.length > 0) {
     for (const unmatched of unmatchedExplicitTargets) {
@@ -500,6 +516,12 @@ export async function runTestProjects(
     const admitted = runSpecs.map((spec) => {
       const cliArgs = spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1);
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
+      spec.fsModuleCache = execution?.options.fsModuleCache;
+      spec.recordDependencies = execution?.options.experimental?.recordDependencies;
+      spec.nonRunCommand = hasNonRunVitestSubcommand(nonTargetArgs);
+      if (!execution || execution.options.fsModuleCachePath !== undefined) {
+        spec.cacheAssignment = { kind: "caller" };
+      }
       if (!execution) {
         spec.preflightPnpmArgs = null;
       }

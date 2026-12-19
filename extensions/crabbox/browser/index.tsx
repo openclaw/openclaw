@@ -108,7 +108,7 @@ function Console(props: {
     view().inventory.profiles.length > 0;
 
   async function discover() {
-    if (!host.connection.canAdmin || !target.sessionKey) {
+    if ((!host.connection.canAdmin && !host.connection.canWrite) || !target.sessionKey) {
       return;
     }
     try {

@@ -20,6 +20,7 @@ import {
 } from "./lib/auto-reply-test-plan.mts";
 import { resolveExtensionTestConfig } from "./lib/extension-test-plan.mts";
 import { createGatewayServerTestTargetChunks } from "./lib/gateway-server-test-plan.mts";
+import { signalExitCode } from "./lib/managed-child-process.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
@@ -1252,10 +1253,13 @@ export async function runVitest(
           config: config ?? "",
           env: spawnEnv,
           watchMode: sourceMode,
+          fsModuleCache: execution?.options.fsModuleCache,
+          recordDependencies: execution?.options.experimental?.recordDependencies,
+          nonRunCommand: hasNonRunVitestSubcommand(guardedVitestArgs),
           ...(!sourceMode &&
           config &&
           !spawnEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.trim() &&
-          !hasVitestOption(guardedVitestArgs, "--fsModuleCachePath")
+          execution?.options.fsModuleCachePath === undefined
             ? {
                 cacheAssignment: {
                   kind: "scheduler" as const,
@@ -1265,6 +1269,9 @@ export async function runVitest(
             : {}),
         },
         async ({ env: cacheEnv }) => {
+          if (interrupted) {
+            return { code: signalExitCode(interrupted), signal: interrupted, groupJoined: true };
+          }
           const handle = spawnWatchedVitestProcess({
             workerRun: workers,
             pnpmArgs: [

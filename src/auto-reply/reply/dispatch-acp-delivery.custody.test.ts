@@ -132,7 +132,7 @@ describe("ACP routed delivery custody", () => {
 
   it.each([{ routed: false, audio: true }])(
     "retains directive-only block provenance for TTS (routed=$routed, audio=$audio)",
-    async ({ routed, audio }) => {
+    async ({ routed }) => {
       const dispatcher = createReplyDispatcher({
         deliver: async () => ({ visibleReplySent: true }),
       });
@@ -146,12 +146,10 @@ describe("ACP routed delivery custody", () => {
         coordinator.deliver("block", { text: generated }, { skipTts: true }),
       ).resolves.toBe(false);
       await expect(coordinator.recoverBlockText()).resolves.toBe(false);
-      const fallback = audio
-        ? markReplyPayloadAsTtsSupplement(
-            { mediaUrl: "https://example.test/spoken.ogg" },
-            "Spoken.",
-          )
-        : { text: "Spoken." };
+      const fallback = markReplyPayloadAsTtsSupplement(
+        { mediaUrl: "https://example.test/spoken.ogg" },
+        "Spoken.",
+      );
       await coordinator.deliver("final", fallback, {
         skipTts: true,
         transcriptSource: { kind: "blocks" },
