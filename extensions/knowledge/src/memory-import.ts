@@ -199,7 +199,7 @@ export async function importMemory(context: MemoryImportContext): Promise<Memory
     );
     summary.saved += result.saved;
     summary.alreadyKnown += result.alreadyKnown;
-    if (!result.completed.includes("lancedb")) {
+    if (result.completed[0] !== "lancedb") {
       summary.unfinished++;
     }
   }

@@ -4,7 +4,7 @@ import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { MEMORY_IMPORT_TOOL, runAutomaticMemoryImport } from "../automatic-memory-import.js";
 import { buildEmbeddedAgentHookContext } from "../embedded-agent-runner/run/agent-hook-context.js";
 import { resolvePromptBuildHookResult } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
-import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-grant.js";
+import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
 import type { EmbeddedRunAttemptResult } from "../embedded-agent-runner/run/types.js";
 import { isAutomaticMemoryImport } from "../knowledge-scribe-scope.js";
@@ -96,13 +96,16 @@ export async function runHarnessAutomaticMemoryImport(
   if (text === undefined) {
     throw new Error("Memory import lost its automatic selection.");
   }
-  const assistant = buildAssistantMessage({
-    model: params.model,
-    content: [{ type: "text", text }],
-    stopReason: "stop",
-    usage: buildUsageWithNoCost({}),
-  });
   const idempotencyKey = `memory-import:${params.runId}`;
+  const assistant = {
+    ...buildAssistantMessage({
+      model: params.model,
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      usage: buildUsageWithNoCost({}),
+    }),
+    idempotencyKey,
+  };
   let terminalAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
   if (params.sessionManager) {
     const manager = params.sessionManager;
@@ -110,15 +113,25 @@ export async function runHarnessAutomaticMemoryImport(
       params.abortSignal?.throwIfAborted();
       host.assertActive();
       const message = runAgentHarnessBeforeMessageWriteHook({
-        message: { ...assistant, idempotencyKey },
+        message: assistant,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
       });
-      if (message) {
-        await manager.appendMessageAsync(message);
-        manager.flushPendingPersistence();
+      if (!message || message.role !== "assistant") {
+        throw new Error(
+          "Memory import finished, but its report could not be saved in this conversation.",
+        );
       }
+      const persisted = { ...message, idempotencyKey };
+      const saved = await manager.appendMessageWithTranscriptAnchorAsync(persisted);
+      if (!saved.entryId) {
+        throw new Error(
+          "Memory import finished, but its report could not be saved in this conversation.",
+        );
+      }
+      terminalAnchor = saved.anchor;
+      manager.flushPendingPersistence();
     });
   } else {
     const saved = await appendExactAssistantMessageToSessionTranscript({
@@ -164,5 +177,7 @@ export async function runHarnessAutomaticMemoryImport(
     messagingToolSentTargets: [],
     cloudCodeAssistFormatError: false,
     modelIterations: 0,
+    replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
   };
 }
