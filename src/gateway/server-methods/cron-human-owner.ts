@@ -3,6 +3,10 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
+import {
+  CronJobConfigRevisionConflictError,
+  resolveCronJobConfigRevision,
+} from "../../cron/config-revision.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -131,30 +135,60 @@ export function canHumanManageCronJob(
   );
 }
 
+export class CronPermissionRefusal extends OperatorRefusalError {}
+
+function sharedAcceptanceRefusal() {
+  return new CronPermissionRefusal("automation-shared-acceptance-required", {
+    action: "accept this transfer",
+  });
+}
+
 export function assertHumanCronJobAccess(
   client: GatewayClient | null | undefined,
   job: CronStoredJob,
   accepting?: string,
 ): void {
   if (!canHumanManageCronJob(client, job, accepting)) {
+    if (accepting === GATEWAY_OWNER_PROFILE_ID && job.pendingOwnerProfileId === accepting) {
+      throw sharedAcceptanceRefusal();
+    }
     throw new TypeError(
       "Only the automation's human owner or an administrator can change or run it.",
     );
   }
 }
 
-export class CronPermissionRefusal extends OperatorRefusalError {}
-
 export async function assertSharedOwnerAssignment(
   client: GatewayClient | null,
   job: CronStoredJob,
   patch: CronJobPatch,
   cfg: OpenClawConfig,
+  acceptanceRevision?: string,
 ): Promise<void> {
   if (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID) {
+    if (acceptanceRevision) {
+      const actual = resolveCronJobConfigRevision(job);
+      if (actual !== acceptanceRevision) {
+        throw new CronJobConfigRevisionConflictError(acceptanceRevision, actual);
+      }
+      throw sharedAcceptanceRefusal();
+    }
     throw new TypeError("Use the current transfer offer to accept this automation.");
   }
-  if (job.enabled) {
+  if (job.enabled && acceptanceRevision) {
+    throw new TypeError(
+      "Refresh the automation and accept the current transfer offer. To assign without an offer, save its full settings.",
+    );
+  }
+  if (
+    !job.enabled &&
+    (job.payload.kind !== "agentTurn" || (patch.payload && patch.payload.kind !== "agentTurn"))
+  ) {
+    throw new TypeError(
+      "Only paused agent turns can be assigned to Shared owner this way. Select an available personal profile.",
+    );
+  }
+  if (job.enabled || client?.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID) {
     if (!isOpenClawIdEnabled(cfg.gateway?.openclawId)) {
       throw new TypeError(
         "OpenClaw ID is disabled. Select an available personal profile instead of Shared owner.",
@@ -167,16 +201,8 @@ export async function assertSharedOwnerAssignment(
     }
     return;
   }
-  if (client?.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID) {
-    return;
-  }
   if (job.pendingOwnerProfileId) {
     throw new TypeError("Ask the current owner to cancel the pending transfer offer first.");
-  }
-  if (job.payload.kind !== "agentTurn") {
-    throw new TypeError(
-      "Only paused agent turns can be assigned to Shared owner this way. Select an available personal profile.",
-    );
   }
   if (patch.payload?.kind !== "agentTurn" || patch.payload.message === undefined) {
     throw new TypeError(

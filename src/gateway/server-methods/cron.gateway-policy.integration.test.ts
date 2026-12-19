@@ -1277,6 +1277,87 @@ it("checks OpenClaw ID before offering an active job to Shared owner and permits
   });
 });
 
+it("checks paused Shared destinations at read and commit without requiring the sender to take ownership", async () => {
+  await withSharedOwner(async ({ cron, context, invoke, readJobs, source }) => {
+    const alice = createOperatorClient({ profileName: "alice", scopes: ["operator.write"] });
+    const id = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
+    const job = await cron.add(jobInput, {
+      createdActor: { type: "human", source: "profile", id },
+      operatorSource: source,
+    });
+    const transfer = () =>
+      invoke(
+        "cron.update",
+        {
+          id: job.id,
+          patch: { ownerProfileId: "gateway-owner" },
+        },
+        undefined,
+        undefined,
+        alice,
+      );
+    const before = await readJobs();
+    const converted = await invoke(
+      "cron.update",
+      {
+        id: job.id,
+        patch: {
+          ownerProfileId: "gateway-owner",
+          sessionTarget: "main",
+          payload: { kind: "systemEvent", text: "Fixture" },
+        },
+      },
+      undefined,
+      undefined,
+      alice,
+    );
+    expectDenied(converted, "available personal profile");
+    const update = cron.updateWithPrecondition.bind(cron);
+    const locked = vi.spyOn(cron, "updateWithPrecondition");
+    const config = vi.spyOn(context, "getRuntimeConfig");
+    locked.mockImplementationOnce((...args) => {
+      config.mockReturnValue({});
+      return update(...args);
+    });
+    expectDenied(await transfer(), "OpenClaw ID is disabled");
+    expectDenied(await transfer(), "available personal profile");
+    expect(locked).toHaveBeenCalledOnce();
+    expect(await readJobs()).toEqual(before);
+    config.mockRestore();
+    const accountId = "linked-owner";
+    await linkCanonicalOpenClawIdUserProfile({
+      profileId: id,
+      accountId,
+      email: "alice@example.test",
+    });
+    locked.mockImplementationOnce((...args) => {
+      setOpenClawIdOwnerAccountResolver(() => accountId);
+      return update(...args);
+    });
+    try {
+      expectDenied(await transfer(), "linked profile");
+      expectDenied(await transfer(), "linked profile");
+      expect(locked).toHaveBeenCalledTimes(2);
+      expect(await readJobs()).toEqual(before);
+    } finally {
+      setOpenClawIdOwnerAccountResolver(undefined);
+    }
+    const result = await transfer();
+    expect(result[0], result[2]?.message).toBe(true);
+    const saved = expectDefined((await readJobs()).jobs[0], "transferred");
+    expect(saved).toMatchObject({
+      id: job.id,
+      ownerProfileId: "gateway-owner",
+      enabled: false,
+      ownerTransferPending: true,
+      schedule: job.schedule,
+    });
+    expect(saved.operatorSource).toBeUndefined();
+    expect(saved.pendingOwnerProfileId).toBeUndefined();
+    expect(saved.state.nextRunAtMs).toBeUndefined();
+  });
+});
+
 it("directs paused system event assignments to an available personal profile", async () => {
   await withSharedOwner(async ({ admin, tokenAdmin, cron, invoke, rpc, readJobs }) => {
     const alice = createOperatorClient({ profileName: "alice", scopes: ["operator.write"] });
@@ -1298,7 +1379,17 @@ it("directs paused system event assignments to an available personal profile", a
     const request = { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job) };
     const full = { name: job.name, enabled: false, payload: job.payload };
     const before = await readJobs();
-    for (const client of [tokenAdmin, admin]) {
+    expectDenied(
+      await invoke(
+        "cron.update",
+        { id: job.id, patch: { ownerProfileId: "gateway-owner" } },
+        undefined,
+        undefined,
+        alice,
+      ),
+      "available personal profile",
+    );
+    for (const client of [alice, tokenAdmin, admin]) {
       for (const fields of [full, {}]) {
         const params = { ...request, patch: { ...fields, ownerProfileId: "gateway-owner" } };
         const reply = await invoke("cron.update", params, undefined, undefined, client);
@@ -1540,9 +1631,9 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
           patch: { ...destination, name: job.name, payload: job.payload, enabled: true },
         };
         await expect(rpc(writer, request)).rejects.toThrow();
-        await expect(rpc(tokenAdmin, request)).rejects.toThrow();
         if (mode === "save") {
           const before = await readJobs();
+          await expect(rpc(tokenAdmin, request)).rejects.toThrow("save its full settings");
           const denied = await invoke("cron.update", full, undefined, undefined, tokenAdmin);
           expectDenied(denied, "OpenClaw ID owner");
           expect(denied[2]?.message).toContain("Select an available personal profile");
@@ -1566,6 +1657,21 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
           );
           await expect(rpc(admin, full)).resolves.toMatchObject({ enabled: false, ...destination });
         } else {
+          const before = await readJobs();
+          const denied = await invoke("cron.update", request, undefined, undefined, tokenAdmin);
+          expectDenied(denied, "OpenClaw ID owner");
+          expect(denied[2]?.message).toContain("Ask the current owner to cancel the offer");
+          expect(denied[2]?.code).toBe("FORBIDDEN");
+          expect(readOperatorRefusalCause(denied[2]?.message)).toBe(
+            "automation-shared-acceptance-required",
+          );
+          await expect(
+            rpc(tokenAdmin, { ...request, expectedConfigRevision: "changed" }),
+          ).rejects.toMatchObject({
+            gatewayCode: "INVALID_REQUEST",
+            details: { code: "CRON_JOB_CHANGED" },
+          });
+          expect(await readJobs()).toEqual(before);
           await expect(
             rpc(admin, { ...request, expectedConfigRevision: "changed" }),
           ).rejects.toThrow();
@@ -1574,6 +1680,7 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
           if (mode === "admin") {
             await edit({ ownerProfileId: aliceId });
             await expect(rpc(admin, request)).rejects.toThrow("transfer offer");
+            await expect(rpc(tokenAdmin, request)).rejects.toThrow("transfer offer");
             expect(saved().pendingOwnerProfileId).toBeUndefined();
             await rpc(admin, full);
             const update = cron.updateWithPrecondition.bind(cron);
@@ -1581,7 +1688,10 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
               setOpenClawIdTunnelPrincipalLookup(undefined);
               return update(...args);
             });
-            await expect(rpc(admin, request)).rejects.toThrow();
+            await expect(rpc(admin, request)).rejects.toMatchObject({
+              gatewayCode: "FORBIDDEN",
+              message: denied[2]?.message,
+            });
             expect(saved()).toMatchObject({
               ownerProfileId: aliceId,
               pendingOwnerProfileId: "gateway-owner",
@@ -1603,7 +1713,8 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
               expect(resolveCronJobConfigRevision(saved())).toBe(revision);
             };
             await edit({ ownerProfileId: aliceId });
-            await expect(rpc(admin, request)).rejects.toThrow();
+            await expect(rpc(admin, request)).rejects.toThrow("save its full settings");
+            await expect(rpc(tokenAdmin, request)).rejects.toThrow("save its full settings");
             await renewOffer();
             const update = cron.updateWithPrecondition.bind(cron);
             vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {

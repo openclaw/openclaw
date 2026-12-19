@@ -145,6 +145,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       readGatewayRequestMutationAuthority(request);
     sessionMutationCommitGuard();
     const respondUpdateError = (error: unknown) => {
+      if (error instanceof CronJobConfigRevisionConflictError) {
+        respondCronJobConfigRevisionConflict(respond, error);
+        return;
+      }
       if (error instanceof CronPermissionRefusal) {
         respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
         return;
@@ -358,17 +362,13 @@ export const cronHandlers: GatewayRequestHandlers = {
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
       if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
-        if (
-          jobToUpdate.enabled &&
-          assigningSharedOwner &&
-          singleField &&
-          candidate.expectedConfigRevision
-        ) {
-          throw new TypeError(
-            "Refresh the automation and accept the current transfer offer. To assign without an offer, save its full settings.",
-          );
-        }
-        await assertSharedOwnerAssignment(client, jobToUpdate, patch, context.getRuntimeConfig());
+        await assertSharedOwnerAssignment(
+          client,
+          jobToUpdate,
+          patch,
+          context.getRuntimeConfig(),
+          assigningSharedOwner && singleField ? candidate.expectedConfigRevision : undefined,
+        );
       }
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
       assertOwnerSelectionCurrent?.();
@@ -832,12 +832,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      if (err instanceof CronJobConfigRevisionConflictError) {
-        respondCronJobConfigRevisionConflict(respond, err);
-        return;
-      }
       if (
         !(err instanceof TypeError) &&
+        !(err instanceof CronJobConfigRevisionConflictError) &&
         !(err instanceof CronPermissionRefusal) &&
         !(err instanceof RangeError) &&
         !isCronInvalidRequestError(err)

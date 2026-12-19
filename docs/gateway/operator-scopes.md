@@ -97,9 +97,9 @@ The current owner can cancel it. When the recipient selects **Accept and use
 my account**, the automation keeps its next scheduled run and does not run
 immediately.
 
-To offer an active automation to **Shared owner**, the Gateway must have
-OpenClaw ID enabled. If it's disabled, select an available personal profile.
-To accept, the recipient must connect as the OpenClaw ID owner
+To transfer an automation to **Shared owner**, the Gateway must have OpenClaw ID
+enabled. If it's disabled, select an available personal profile.
+To accept an offer, the recipient must connect as the OpenClaw ID owner
 with administrator access and the Shared owner profile. A Gateway token or
 password alone cannot accept the offer. If the owner signs in with a linked
 personal profile, select that profile instead. For an existing offer, cancel
