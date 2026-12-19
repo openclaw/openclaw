@@ -196,7 +196,7 @@ export class StoragePublication extends StorageJournal {
         );
     if ("userExcerpt" in draft) {
       const matches = allowed.filter(
-        (r) => r.kind === "claim" && r.body.trim() === draft.previousExcerpt,
+        (r) => r.kind === "claim" && r.body === draft.previousExcerpt,
       );
       if (matches.length !== 1 || matches[0]?.id !== corrected?.id) {
         throw new Error(

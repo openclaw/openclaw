@@ -109,8 +109,8 @@ verbatim quotes, event dates and correction provenance. A confirmed author ident
 does not independently verify that author's factual claims.
 
 Changes go through these tools, not manual Markdown edits, browser forms, SQL,
-or separate “create then withdraw” calls. No additional approval ritual applies
-to an unambiguous user-authorized correction. Follow
+or separate “create then withdraw” calls. Require the confirmation above for
+plain claims. Other unambiguous user-authorized corrections need no extra reply. Follow
 [recovery](references/recovery.md) for retries and conflicts; a receipt in accepted/conflict state is not a completed repair.
 
 ## Inspect propagation and report honestly

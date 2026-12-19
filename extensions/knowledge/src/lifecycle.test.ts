@@ -303,6 +303,20 @@ it("serves only the corrected claim to a new memory reader while preserving the 
   }
 });
 
+it("does not discard a leading line break to match a saved statement", async () => {
+  const f = await foundation();
+  const previousExcerpt = "The workshop is on Friday.";
+  const userExcerpt = "The workshop is on Tuesday.";
+  const original = await f.service.create_claim(f.claim({ body: `\n${previousExcerpt}` }), f.owner);
+  const input = correction(f, original, {
+    replacement: { kind: "claim", previousExcerpt, userExcerpt },
+  });
+  await expect(
+    f.service.correct(input, withUserMessage(f.owner, `${previousExcerpt} → ${userExcerpt}`)),
+  ).rejects.toThrow(/one active claim/);
+  expect((await f.service.mutation({ requestId: input.requestId }, f.owner)).receipt).toBeNull();
+});
+
 it("leaves identical statements on separate claims unchanged even with one valid reference", async () => {
   const f = await foundation();
   const previousExcerpt = "The workshop is on Friday.";
