@@ -2581,6 +2581,24 @@ describe("ci workflow guards", () => {
       },
     );
 
+    it.each(["pending", "running"])(
+      "keeps newer %s PR CI when an older run retries the same head",
+      (state) => {
+        const scheduler = admissionDriver();
+        const current = scheduler.admit(event(2));
+        if (state === "running") {
+          scheduler.start(current);
+        }
+        const retry = scheduler.admit(event(1, { runAttempt: 2 }));
+        expect(current.state).toBe(state);
+        scheduler.start(retry);
+        expect(retry.eligibleJobs).toEqual(guardedJobs);
+        scheduler.start(current);
+        expect(current.state).toBe("running");
+        expect(current.eligibleJobs).toEqual(guardedJobs);
+      },
+    );
+
     it("isolates manual dispatches on the same target from each other and PR CI", () => {
       const scheduler = admissionDriver();
       const ready = scheduler.admit(event(1));
