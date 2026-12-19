@@ -300,7 +300,9 @@ export function finishChatDeliveryAdmission(
       current.agentId,
     ) ||
     chatOutboxOwner(host).admissions.has(scope) ||
-    (options?.routingSessionKey && !routeVisible(current.agentId)) ||
+    (options?.routingSessionKey &&
+      !options.verifyBackgroundRetry &&
+      !routeVisible(current.agentId)) ||
     (!sendsDuringActiveRun &&
       (!current.sendAttempts || options?.retryAbortedAttempt) &&
       routeVisible(current.agentId) &&

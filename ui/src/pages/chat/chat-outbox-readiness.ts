@@ -18,11 +18,7 @@ import {
   visibleStoredSessionMatches,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import {
-  areStoredUiSessionKeysEquivalent,
-  areUiSessionKeysEquivalent,
-  isUiGlobalSessionKey,
-} from "../../lib/sessions/session-key.ts";
+import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
@@ -33,6 +29,7 @@ import {
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
+import { chatOutboxDeliveryTarget } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   chatOutboxRequiresIdle,
@@ -318,16 +315,9 @@ export async function reconcileStoredChatOutboxHead(
   if (!ownerIsCurrent()) {
     return "stop";
   }
-  const route = item.routingSessionKey ?? outbox.sessionKey;
-  const matches =
-    item.routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
-  const keysMatch =
-    item.routingSessionKey === undefined
-      ? areStoredUiSessionKeysEquivalent
-      : areUiSessionKeysEquivalent;
+  const { route, reviewedRetry, matches, keysMatch } = chatOutboxDeliveryTarget(outbox, item);
   const holdReason =
     item.routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
-  const reviewedRetry = item.retryLifecycleRevision !== undefined;
   const rejectionState = queuedChatRejectionState(item);
   const runId = host.chatRunId;
   const runGeneration = host.chatRunLifecycleGeneration;
