@@ -1,6 +1,9 @@
 services:
   openclaw-host-locality:
     image: ${OPENCLAW_IMAGE:-openclaw:local}
+    depends_on:
+      openclaw-gateway:
+        condition: service_started
     network_mode: host
     user: "1000:1000"
     read_only: true
@@ -19,10 +22,6 @@ services:
   openclaw-gateway:
     image: ${OPENCLAW_IMAGE:-openclaw:local}
     build: .
-    depends_on:
-      openclaw-host-locality:
-        condition: service_started
-        required: false
     env_file:
       - path: .env
         required: false
