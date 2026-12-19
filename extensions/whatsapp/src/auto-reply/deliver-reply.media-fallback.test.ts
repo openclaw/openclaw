@@ -10,8 +10,11 @@ import {
 
 vi.mock("openclaw/plugin-sdk/web-media", () => ({ loadWebMedia: vi.fn() }));
 
-function attemptReply(sendMedia: WhatsAppReplyTransportContext["sendMedia"]) {
-  const offline = new PlatformMessageNotDispatchedError("No active socket", { cause: new Error() });
+function attemptReply(sendMedia: WhatsAppReplyTransportContext["sendMedia"], retryable = true) {
+  const offline = new PlatformMessageNotDispatchedError("No active socket", {
+    cause: new Error(),
+    retryable,
+  });
   const reply = vi.fn().mockRejectedValue(offline);
   const msg = createTestWebInboundMessage({ platform: { sendMedia, reply } });
   const delivery = deliverWebReply({
@@ -25,12 +28,38 @@ function attemptReply(sendMedia: WhatsAppReplyTransportContext["sendMedia"]) {
   return { delivery, reply, offline };
 }
 
-it("preserves an unconfirmed media send when the text fallback cannot dispatch", async () => {
+function loadImage() {
   vi.mocked(loadWebMedia).mockResolvedValueOnce({
     buffer: Buffer.from("image"),
     contentType: "image/jpeg",
     kind: "image",
   });
+}
+
+it.each([
+  { media: true, fallback: true, retryable: true },
+  { media: false, fallback: true, retryable: false },
+  { media: true, fallback: false, retryable: false },
+])(
+  "keeps the reply undispatched with retry flags media=$media and fallback=$fallback",
+  async ({ media, fallback, retryable }) => {
+    loadImage();
+    const upload = new PlatformMessageNotDispatchedError("Upload failed", {
+      cause: new Error(),
+      retryable: media,
+    });
+    const sendMedia = vi.fn().mockRejectedValue(upload);
+    const { delivery, reply } = attemptReply(sendMedia, fallback);
+
+    await expect(delivery).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+    await expect(delivery).rejects.toMatchObject({ retryable });
+    expect(sendMedia).toHaveBeenCalledOnce();
+    expect(reply).toHaveBeenCalledOnce();
+  },
+);
+
+it("preserves an unconfirmed media send when the text fallback cannot dispatch", async () => {
+  loadImage();
   const disconnect = new Error("Connection closed during send");
   const sendMedia = vi.fn().mockRejectedValue(disconnect);
   const { delivery, reply, offline } = attemptReply(sendMedia);

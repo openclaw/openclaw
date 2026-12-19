@@ -1,5 +1,6 @@
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import {
   buildOutboundMediaLoadOptions,
   resolveFfmpegBin,
@@ -216,11 +217,21 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
         if (mediaStep !== "uploading" || isChannelPartialDeliveryError(fallbackError)) {
           throw fallbackError;
         }
-        throw new AggregateError(
+        const failure = new AggregateError(
           [error, fallbackError],
           "WhatsApp media and text fallback failed",
           { cause: fallbackError },
         );
+        if (
+          error instanceof PlatformMessageNotDispatchedError &&
+          fallbackError instanceof PlatformMessageNotDispatchedError
+        ) {
+          throw new PlatformMessageNotDispatchedError(failure.message, {
+            cause: failure,
+            retryable: error.retryable && fallbackError.retryable,
+          });
+        }
+        throw failure;
       }
       whatsappOutboundLog.warn(
         isFirst
