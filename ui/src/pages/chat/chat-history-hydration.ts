@@ -254,17 +254,19 @@ export async function hydrateChatHistory(
     const run = runResponse.inFlightRun;
     let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
     let openingCursor: string | undefined;
-    if (run) {
-      const progress =
-        run.events?.length === 0 ? undefined : await import("./chat-history-progress.ts");
-      const { prepareHistoryStream } = progress ?? (await import("./chat-history-live-stream.ts"));
+    if (run?.events?.length === 0) {
+      const { prepareHistoryStream } = await import("./chat-history-live-stream.ts");
+      applyStream = prepareHistoryStream(run, runResponse.messages);
+    } else if (run) {
+      const { prepareHistoryStream, needsNativeToolHistory } =
+        await import("./chat-history-progress.ts");
       applyStream = await prepareHistoryStream(run, runResponse.messages);
       if (
         !requests.acceptedHistory &&
         !isHistoryCursor(response) &&
         !response.windowReset &&
         response.olderCursor &&
-        progress?.needsNativeToolHistory(run, response.messages)
+        needsNativeToolHistory(run, response.messages)
       ) {
         openingCursor = response.olderCursor;
       }
