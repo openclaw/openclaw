@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -9,6 +19,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
+import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../agents/harness/registry.js";
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
@@ -20,6 +31,7 @@ import {
   loadTranscriptEventsSync,
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
@@ -339,6 +351,179 @@ describe("Goal chat admission and continuation", () => {
       sessionKey = key;
     },
   });
+
+  it.each([
+    { queued: false, refused: false },
+    { queued: true, refused: false },
+    { queued: false, refused: true },
+    { queued: true, refused: true },
+    { queued: false, refused: false, source: "auto" },
+    { queued: true, refused: false, source: "user" },
+    { queued: false, refused: false, source: "legacy" },
+  ] as const)(
+    "keeps progress refresh on its route (queued=$queued, refused=$refused, source=$source)",
+    async (scenario) => {
+      const { queued, refused } = scenario;
+      const source = "source" in scenario ? scenario.source : undefined;
+      const native = "acp-opencode";
+      const primary = native + "/selected";
+      const backup = "openai/gpt-4o";
+      const previous = testState.agentConfig;
+      onTestFinished(() => {
+        testState.agentConfig = previous;
+      });
+      registerAgentHarness({
+        id: native,
+        label: "OpenCode",
+        executionEnvironment: "host-only",
+        conversationToolPolicyNativeTools: ["browser"],
+        supports: ({ provider }) =>
+          provider === native
+            ? { supported: true }
+            : { supported: false, reason: "Other provider" },
+        runAttempt: async () => {
+          throw new Error("Unexpected native provider call");
+        },
+      });
+      testState.agentConfig = {
+        model: { primary, fallbacks: [backup] },
+        models: { [primary]: { agentRuntime: { id: native } }, [backup]: {} },
+      };
+      const registry = getTestPluginRegistry();
+      registry.agentHarnesses.push({
+        pluginId: "acpx",
+        source: "fixture",
+        harness: getRegisteredAgentHarness(native)!.harness,
+      });
+      const sync = vi
+        .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle")
+        .mockReturnValue(registry);
+      const asyncLoader = vi
+        .spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandleAsync")
+        .mockResolvedValue(registry);
+      onTestFinished(() => {
+        sync.mockRestore();
+        asyncLoader.mockRestore();
+      });
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+      const selection: Partial<InternalSessionEntry> = {
+        providerOverride: source ? "openai" : native,
+        modelOverride: source ? "gpt-4o" : "selected",
+        modelOverrideSource: source === "legacy" ? "auto" : (source ?? "user"),
+        ...(source === "auto"
+          ? {
+              modelOverrideFallbackOriginProvider: native,
+              modelOverrideFallbackOriginModel: "selected",
+            }
+          : {
+              agentRuntimeOverride: source ? "openclaw" : native,
+              agentRuntimeOverrideSource: "user",
+            }),
+      };
+      if (refused || source) {
+        await patchSessionEntryCore(scope(), () => selection);
+      }
+      await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
+      const routes: string[] = [];
+      let preflight: unknown;
+      const refresh = { sessionKey, idempotencyKey: randomUUID() };
+      runEmbeddedAgent.mockImplementation(async (params) => {
+        const { provider, model } = params;
+        if (!provider || !model) {
+          throw new Error("Missing model route");
+        }
+        if (queued && runEmbeddedAgent.mock.calls.length === 1) {
+          modelStarted.resolve(undefined);
+          await modelRelease;
+        } else {
+          routes.push(provider + "/" + model);
+          if ((refused || source) && provider === native) {
+            if (preflight) {
+              throw preflight;
+            }
+            const runner = await import("../agents/embedded-agent-runner/run.js");
+            try {
+              return await runner.runEmbeddedAgent(params);
+            } catch (error) {
+              preflight = error;
+              throw error;
+            }
+          }
+        }
+        await params.userTurnTranscriptRecorder?.persistApproved();
+        if (!refused && params.inputProvenance?.sourceTool === "progress_card_refresh") {
+          await progressCardStore.put(sessionKey, { markdown: "Checked" }, "main");
+        }
+        const reply = goalAgentResult(sessionId, "Done");
+        return {
+          ...reply,
+          meta: { ...reply.meta, agentMeta: { ...reply.meta.agentMeta, provider, model } },
+        };
+      });
+      const request = async () => {
+        const response = await rpc("progressCard.refresh", refresh);
+        expect(response.mock.calls[0]?.[1]).toMatchObject({ status: "accepted", revision: 1 });
+      };
+      if (queued) {
+        await withHeldModel(async () => {
+          await rpc("chat.send", { sessionKey, message: "Work", idempotencyKey: randomUUID() });
+          await waitForModelRun();
+          await request();
+          expect(routes).toEqual([]);
+        });
+      } else {
+        await request();
+      }
+      expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+      const retry = await rpc("progressCard.refresh", refresh);
+      await waitForDispatchEnd();
+      expect.soft(routes).toEqual([source ? backup : primary]);
+      const attempt = runEmbeddedAgent.mock.calls[queued ? 1 : 0]?.[0];
+      expect.soft(attempt?.modelSelectionLocked).toBe(true);
+      if (refused) {
+        expect.soft(attempt?.agentHarnessRuntimeOverride).toBe(native);
+        expect.soft(preflight).toBeInstanceOf(AgentHarnessPreflightError);
+        expect
+          .soft(preflight)
+          .toMatchObject({ message: expect.stringContaining("cannot block `browser`") });
+      }
+      if (source) {
+        expect.soft(await readSessionEntryInWorker(scope())).toMatchObject(selection);
+        expect.soft(attempt?.modelRoutingProvenance).toMatchObject({
+          requestedProvider: "openai",
+          requestedModel: "gpt-4o",
+          stage: "initial",
+        });
+      }
+      const card = await progressCardStore.get(sessionKey, "main");
+      if (!refused) {
+        expect(retry.mock.calls[0]?.[0]).toBe(true);
+        expect(card).toMatchObject({ revision: 2, markdown: "Checked" });
+        return;
+      }
+      expect(card).toMatchObject({ revision: 1, markdown: "Waiting" });
+      expect.soft(retry.mock.calls[0]?.[2]).toMatchObject({
+        details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
+        message: expect.stringContaining("Retry the refresh"),
+      });
+      const history = await rpc("chat.history", { sessionKey });
+      expect(history.mock.calls[0]?.[0]).toBe(true);
+      const entry = await readSessionEntryInWorker(scope());
+      expect.soft(entry).toMatchObject(selection);
+      expect.soft(entry?.fallbackNotice).toBeUndefined();
+      routes.length = 0;
+      await rpc("chat.send", {
+        sessionKey,
+        message: "Continue",
+        idempotencyKey: `progress-card-refresh:${randomUUID()}`,
+      });
+      await waitForDispatchEnd();
+      expect(routes).toEqual([primary, backup]);
+      expect(runEmbeddedAgent.mock.calls.at(-2)?.[0].agentHarnessRuntimeOverride).toBe(
+        selection.agentRuntimeOverride,
+      );
+    },
+  );
 
   it("does not advance an idle goal when a progress refresh leaves the card unchanged", async () => {
     await createSessionGoal({ ...scope(), objective: "Finish the checklist" });

@@ -37,11 +37,15 @@ import type {
 } from "./session-cost-usage-worker.types.js";
 import { readSqliteDatabaseScopedWriteTokenForPath } from "./sqlite-database-admission.js";
 
-type TranscriptStats = SessionTranscriptStats & { generation: string | null; cold: boolean };
+type TranscriptStats = SessionTranscriptStats & {
+  generation: string | null;
+  cold: boolean;
+  rewriteUpdatedAtMs?: number;
+};
 type StatsCheckpoint = Pick<
   UsageCostSqliteCheckpoint,
-  "eventCount" | "maxSeq" | "size" | "mtimeMs" | "generation"
->;
+  "eventCount" | "maxSeq" | "size" | "mtimeMs" | "generation" | "rewriteUpdatedAtMs"
+> & { appliedSeq?: number };
 type RollupInput = {
   row: SessionCostUsageRollupRow;
   body?: {
@@ -57,6 +61,7 @@ type CachedTranscriptStats = {
   sizeBytes: number;
   mtimeMs: number;
   generation: string | null;
+  rewriteUpdatedAtMs?: number;
   cold: boolean;
 };
 
@@ -80,6 +85,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
     {
       maxSeq: number | null;
       generation: string | null;
+      rewriteUpdatedAtMs: number | null;
       mtimeMs: number | null;
       coldCount: number | null;
       coldBytes: number | null;
@@ -97,6 +103,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
       .leftJoin("session_transcript_cold_archives as cold", "cold.session_id", "window.session_id")
       .select([
         "rewrite.generation",
+        "rewrite.updated_at as rewriteUpdatedAtMs",
         "window.transcript_updated_at as mtimeMs",
         "cold.event_count as coldCount",
         "cold.raw_bytes as coldBytes",
@@ -282,11 +289,17 @@ export function createUsageCostCollectionAccess(params: {
         const cached = cachedEntries[index];
         const mutation = mutations[index];
         const key = transcriptKey(marker);
-        if (checkpoint && mutation && matchesUsageCostSqliteMutation(checkpoint, mutation)) {
+        if (
+          checkpoint &&
+          mutation &&
+          (checkpoint.appliedSeq ?? checkpoint.maxSeq) === checkpoint.maxSeq &&
+          matchesUsageCostSqliteMutation(checkpoint, mutation)
+        ) {
           const facts: TranscriptStats = {
             eventCount: checkpoint.eventCount,
             maxSeq: checkpoint.maxSeq,
             sizeBytes: checkpoint.size,
+            rewriteUpdatedAtMs: checkpoint.rewriteUpdatedAtMs,
             lastMutationAtMs: mutation.mtimeMs,
             generation: mutation.generation,
             cold: mutation.cold,
@@ -296,6 +309,7 @@ export function createUsageCostCollectionAccess(params: {
               eventCount: facts.eventCount,
               maxSeq: facts.maxSeq,
               sizeBytes: facts.sizeBytes,
+              rewriteUpdatedAtMs: facts.rewriteUpdatedAtMs,
               mtimeMs: mutation.mtimeMs,
               generation: facts.generation,
               cold: facts.cold,
@@ -315,6 +329,7 @@ export function createUsageCostCollectionAccess(params: {
             eventCount: cached.eventCount,
             maxSeq: cached.maxSeq,
             sizeBytes: cached.sizeBytes,
+            rewriteUpdatedAtMs: cached.rewriteUpdatedAtMs,
             lastMutationAtMs: mutation.mtimeMs,
             generation: mutation.generation,
             cold: mutation.cold,
@@ -347,8 +362,12 @@ export function createUsageCostCollectionAccess(params: {
           const prefix =
             !cold &&
             checkpoint?.eventCount &&
-            (checkpoint.generation ?? null) === header.generation &&
+            header.generation !== null &&
+            checkpoint.generation === header.generation &&
+            Number.isSafeInteger(checkpoint.rewriteUpdatedAtMs) &&
+            checkpoint.rewriteUpdatedAtMs === header.rewriteUpdatedAtMs &&
             header.maxSeq !== null &&
+            (checkpoint.appliedSeq ?? checkpoint.maxSeq) <= header.maxSeq &&
             checkpoint.maxSeq < header.maxSeq
               ? checkpoint
               : undefined;
@@ -373,7 +392,12 @@ export function createUsageCostCollectionAccess(params: {
           }
           if (!cold) {
             const latest = await read((queries) => queries.header(marker.sessionId));
-            if (!latest || latest.generation !== header.generation || latest.coldCount !== null) {
+            if (
+              !latest ||
+              latest.generation !== header.generation ||
+              latest.rewriteUpdatedAtMs !== header.rewriteUpdatedAtMs ||
+              latest.coldCount !== null
+            ) {
               throw new Error("Chat history changed while reading usage statistics");
             }
           }
@@ -383,6 +407,7 @@ export function createUsageCostCollectionAccess(params: {
             maxSeq,
             lastMutationAtMs: header.mtimeMs ?? 0,
             generation: header.generation,
+            rewriteUpdatedAtMs: header.rewriteUpdatedAtMs ?? undefined,
             cold,
           };
           scanned.set(key, facts);
@@ -394,6 +419,7 @@ export function createUsageCostCollectionAccess(params: {
               sizeBytes,
               mtimeMs: header.mtimeMs,
               generation: header.generation,
+              rewriteUpdatedAtMs: header.rewriteUpdatedAtMs ?? undefined,
               cold,
             });
           }

@@ -94,6 +94,7 @@ import {
   setChannelSourceTurnId,
   shouldMintChannelSourceTurnId,
 } from "./source-turn-id.js";
+import { isReplyModelSelectionLocked } from "./stored-model-override.js";
 
 export async function executePreparedReplyRun(
   state: PreparedReplyRunAdmission,
@@ -217,6 +218,10 @@ export async function executePreparedReplyRun(
     provider: ingressProvider,
   });
   const inputProvenance = ctx.InputProvenance ?? sessionCtx.InputProvenance;
+  const modelSelectionLocked = isReplyModelSelectionLocked(
+    preparedSessionState.sessionEntry,
+    inputProvenance,
+  );
   const personalProfileId = opts?.scheduledAutomation
     ? undefined
     : resolveReplyPersonalCronProfileId(ctx, opts?.operatorAuthority);
@@ -232,7 +237,7 @@ export async function executePreparedReplyRun(
     !isRoomEvent &&
     !opts?.scheduledAutomation &&
     (!inputProvenance || inputProvenance.kind === "external_user") &&
-    preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
+    !modelSelectionLocked;
   const authority = opts?.operatorAuthority;
   // Channel command permission is not Settings access. Require a linked Gateway
   // admin in their own direct reply, and leave the Control UI's checks in place.
@@ -636,12 +641,12 @@ export async function executePreparedReplyRun(
       provider,
       model,
       requestedRouteResolution,
-      modelSelectionLocked: preparedSessionState.sessionEntry?.modelSelectionLocked === true,
+      modelSelectionLocked,
       hasSessionModelOverride: runHasSessionModelOverride,
       modelOverrideSource: runHasSessionModelOverride ? runModelOverrideSource : undefined,
       hasAutoFallbackProvenance: runHasAutoFallbackProvenance || undefined,
       subagentSpawnLineage: (preparedSessionState.sessionEntry?.spawnDepth ?? 0) > 0,
-      autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
+      autoFallbackPrimaryProbe: modelSelectionLocked ? undefined : params.autoFallbackPrimaryProbe,
       authProfileId,
       authProfileIdSource,
       thinkingCatalog,

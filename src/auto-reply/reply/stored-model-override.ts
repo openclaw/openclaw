@@ -4,7 +4,19 @@ import {
   resolveAutoFallbackPrimaryProbe,
 } from "../../agents/agent-scope.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  isProgressCardRefreshInputProvenance,
+  type InputProvenance,
+} from "../../sessions/input-provenance.js";
+import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { resolveStoredModelOverrideAsync } from "../../sessions/stored-model-overrides.js";
+
+export function isReplyModelSelectionLocked(
+  entry: SessionEntry | undefined,
+  provenance: InputProvenance | undefined,
+) {
+  return isModelSelectionLocked(entry) || isProgressCardRefreshInputProvenance(provenance);
+}
 
 export async function resolveReplyStoredModelSelection(params: {
   sessionEntry: SessionEntry;

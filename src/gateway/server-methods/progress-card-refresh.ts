@@ -99,23 +99,21 @@ export async function requestProgressCardRefresh(
       : card;
   readGatewayRequestMutationAuthority(invocation).assertCurrent();
   invocation.sessionMutationAuthorization?.assertCurrent();
+  const reason = asOptionalRecord(error?.details)?.reason;
   const terminalFailure =
+    reason === "chat-input-cancelled" ||
+    reason === "chat-input-failed" ||
     (result?.status === "completed" && (currentCard?.revision ?? 0) <= revision) ||
     result?.status === "error" ||
     result?.status === "timeout" ||
     result?.status === "aborted";
   if (!ok || terminalFailure) {
-    invocation.respond(
-      false,
-      undefined,
-      (terminalFailure ? undefined : error) ??
-        errorShape(
-          ErrorCodes.UNAVAILABLE,
-          REFRESH_FAILED,
-          terminalFailure ? { details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" } } : undefined,
-        ),
-      meta,
-    );
+    const failure = terminalFailure
+      ? errorShape(ErrorCodes.UNAVAILABLE, REFRESH_FAILED, {
+          details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
+        })
+      : (error ?? errorShape(ErrorCodes.UNAVAILABLE, REFRESH_FAILED));
+    invocation.respond(false, undefined, failure, meta);
     return;
   }
   const accepted = { runId, status: "accepted", revision };
