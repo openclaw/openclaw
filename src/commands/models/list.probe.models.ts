@@ -123,6 +123,33 @@ export async function isAudioOnlyProbeProfile(params: {
   if (!surface?.resolveModelRoutes || resolution?.kind === "indeterminate") {
     if (params.modelRoute) {
       observedRoutes = [{ api: params.modelRoute.api, baseUrl: params.modelRoute.baseUrl }];
+    } else if (!params.model && !surface?.resolveModelRoutes) {
+      const [
+        { prepareImplicitProviderStaticCatalog },
+        { resolvePreparedProviderStaticConfigs },
+        { resolvePluginMetadataSnapshot },
+      ] = await Promise.all([
+        import("../../agents/models-config.providers.implicit.js"),
+        import("../../plugins/provider-discovery.js"),
+        import("../../plugins/plugin-metadata-snapshot.js"),
+      ]);
+      const configs = resolvePreparedProviderStaticConfigs(
+        await prepareImplicitProviderStaticCatalog({
+          config: cfg,
+          workspaceDir: params.workspaceDir,
+          pluginMetadataSnapshot: resolvePluginMetadataSnapshot({
+            config: cfg,
+            workspaceDir: params.workspaceDir,
+          }),
+          providerDiscoveryProviderIds: [provider],
+          staticCatalogProviderIds: [provider],
+        }),
+      );
+      const route =
+        configs[provider] ?? configs[resolveProviderIdForAuth(provider, { config: cfg })];
+      if (route) {
+        observedRoutes = [{ api: route.api, baseUrl: route.baseUrl }];
+      }
     } else {
       const { loadManifestModelCatalog, overlayConfiguredModelCatalog } =
         await import("../../agents/model-catalog.js");
