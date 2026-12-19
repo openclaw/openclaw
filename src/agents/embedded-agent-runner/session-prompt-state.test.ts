@@ -3,7 +3,12 @@ import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { CodeModeConfig } from "../code-mode-config.types.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
@@ -16,6 +21,7 @@ import { canonicalizeSessionEntry } from "../sessions/session-manager-persistenc
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import * as promptPool from "../sessions/system-prompt-pool.js";
+import { wrapToolDefinition } from "../sessions/tools/tool-definition-wrapper.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
@@ -1118,6 +1124,38 @@ describe("session tool surface", () => {
     expect(fixture.state.pendingToolSurface).toBeUndefined();
     const read = cronTurn.find((entry) => entry.name === "read")!;
     expect(JSON.stringify((await read.execute("x", {})).content)).toContain("read ran");
+  });
+
+  it("refuses incompatible pinned calls until compaction exposes the current inputs", async () => {
+    const entries: SessionEntry[] = [];
+    const original = surface([tool("lookup")]);
+    await persist(entries);
+    const current = tool("lookup", "Updated help", {
+      type: "object",
+      properties: { lookup: { type: "integer" } },
+      required: ["lookup"],
+    });
+    const execute = vi.spyOn(current, "execute");
+    const call = async (lookup: string | number) => {
+      const [definition] = toToolDefinitions(surface([current], entries));
+      const { agent } = captureAgent([wrapToolDefinition(definition!)], {}, [
+        [{ ...makeCall("lookup"), arguments: { lookup } }],
+        [{ type: "text", text: "done" }],
+      ]);
+      await agent.prompt("Look up the item");
+      return agent.state.messages.find((message) => message.role === "toolResult");
+    };
+    fixture.reload();
+    expect(definitions(surface([current], entries))).toEqual(definitions(original));
+    const refused = await call("42");
+    expect(execute).not.toHaveBeenCalled();
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining("/compact") }],
+    });
+    entries.push(historyEntry("compaction", "compaction-1"));
+    await call(42);
+    expect(execute.mock.calls.map(([, args]) => args)).toEqual([{ lookup: 42 }]);
   });
 
   it("keeps pinned definitions when a later turn builds more tools", async () => {

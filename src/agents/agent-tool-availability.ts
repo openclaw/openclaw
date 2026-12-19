@@ -1,4 +1,9 @@
-import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { Check } from "typebox/value";
+import {
+  markToolExecutionNotStarted,
+  markToolExecutionRefused,
+  readToolExecutionRefusal,
+} from "./tool-effect-receipt.js";
 import { createToolExecutionMatcher } from "./tool-policy-shared.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { textResult } from "./tools/tool-results.js";
@@ -19,6 +24,7 @@ const availabilityBindings = new WeakMap<
   object,
   {
     binding?: AgentToolAvailabilityBinding;
+    liveParameters?: ToolDefinition["parameters"];
     executionDenied?: true;
     runPolicyDenied?: true;
   }
@@ -40,6 +46,24 @@ export function getAgentToolAvailabilityBinding(
 
 export function isAgentToolExecutionAvailable(tool: object): boolean {
   return availabilityBindings.get(tool)?.executionDenied !== true;
+}
+
+export function retainLiveToolParameters(
+  tool: ToolDefinition,
+  liveParameters: ToolDefinition["parameters"],
+): void {
+  availabilityBindings.set(tool, { liveParameters, ...availabilityBindings.get(tool) });
+}
+
+export function checkPinnedToolArguments(tool: AnyAgentTool, args: unknown): void {
+  const live = availabilityBindings.get(tool)?.liveParameters;
+  if (live && !isInertAgentToolGate(tool) && !Check(live, args)) {
+    throw markToolExecutionNotStarted(
+      new Error(
+        `${tool.name} did not run: its inputs have changed. Use /compact to refresh its definition.`,
+      ),
+    );
+  }
 }
 
 export function copyAgentToolAvailability<T extends object>(source: object, target: T): T {

@@ -13,7 +13,7 @@ import {
   safeToolNameCandidate,
   sanitizeNodeIdFragment,
 } from "../agent-bundle-mcp-names.js";
-import { gateAgentToolExecution } from "../agent-tool-availability.js";
+import { gateAgentToolExecution, retainLiveToolParameters } from "../agent-tool-availability.js";
 import {
   copyAgentToolMetadata,
   getAgentToolListingScope,
@@ -463,6 +463,14 @@ export function readSessionToolReservations(
   return reserved;
 }
 
+function bindPinnedTool(tool: AnyAgentTool, pinned: AnyAgentTool, parametersChanged: boolean) {
+  copyAgentToolMetadata(tool, pinned);
+  if (parametersChanged) {
+    retainLiveToolParameters(pinned, tool.parameters);
+  }
+  return pinned;
+}
+
 export function prepareSessionPublicationToolListing(
   params: ToolSurfaceInput & { refresh?: boolean },
 ): AnyAgentTool[] {
@@ -495,25 +503,22 @@ export function prepareSessionPublicationToolListing(
     };
   }
   const { scope: _scope, ...pin } = listing;
+  const parametersChanged = !sameToolParameters(pin.parameters, current.parameters);
   if (
     pin.description === current.description &&
     pin.label === current.label &&
     pin.async === current.async &&
     pin.catalogMode === current.catalogMode &&
-    sameToolParameters(pin.parameters, current.parameters)
+    !parametersChanged
   ) {
     return params.tools;
   }
-  return params.tools.map((tool) =>
-    tool === current
-      ? copyAgentToolMetadata(tool, {
-          ...tool,
-          ...pin,
-          async: pin.async,
-          catalogMode: pin.catalogMode,
-        })
-      : tool,
+  const pinned = bindPinnedTool(
+    current,
+    { ...current, ...pin, async: pin.async, catalogMode: pin.catalogMode },
+    parametersChanged,
   );
+  return params.tools.map((tool) => (tool === current ? pinned : tool));
 }
 
 const reportedToolDefinitionDrift = resolveGlobalSingleton(
@@ -521,9 +526,18 @@ const reportedToolDefinitionDrift = resolveGlobalSingleton(
   () => new Map<string, Set<string>>(),
 );
 
-function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): string[] {
+function reportToolDefinitionDrift(
+  pin: ToolDefinition,
+  tool: AnyAgentTool,
+  parametersChanged: boolean,
+  sessionId?: string,
+): void {
+  const reported = sessionId ? reportedToolDefinitionDrift.get(sessionId) : undefined;
+  if (pin.name === "computer" || reported?.has(pin.name)) {
+    return;
+  }
   const fields = pin.description === tool.description ? [] : ["description"];
-  if (!sameToolParameters(pin.parameters, tool.parameters)) {
+  if (parametersChanged) {
     const pinned = isRecord(pin.parameters) ? pin.parameters : {};
     const built = isRecord(tool.parameters) ? tool.parameters : {};
     const pinnedProperties = isRecord(pinned.properties) ? pinned.properties : {};
@@ -539,7 +553,14 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
         : ["parameters"]),
     );
   }
-  return fields;
+  log.info(
+    `[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=${pin.name} fields=${fields.join(",")}${sessionId ? ` sessionId=${sessionId}` : ""}`,
+  );
+  if (sessionId) {
+    reportedToolDefinitionDrift.delete(sessionId);
+    reportedToolDefinitionDrift.set(sessionId, (reported ?? new Set<string>()).add(pin.name));
+    pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
+  }
 }
 
 export function prepareSessionToolSurface(
@@ -556,34 +577,19 @@ export function prepareSessionToolSurface(
   const built = indexSessionTools(params.tools);
   const pending = pinned && known?.unresolvedToolNames && new Set(known.unresolvedToolNames);
   let recovered: ToolDefinition[] | undefined;
-  const reported = params.sessionId
-    ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
-    : new Set<string>();
-  const savedTools = pinned ?? [];
-  for (const [i, pin] of savedTools.entries()) {
-    const tool = built.get(pin.mcpIdentity ?? pin.name);
-    if (tool && pending?.has(pin.name) && pin.mcpIdentity === sessionToolMcpIdentity(tool)) {
-      (recovered ??= savedTools.slice())[i] = {
-        ...describeSessionToolDefinition(tool),
-        name: pin.name,
-      };
-      continue;
+  if (pinned && pending) {
+    for (const [i, pin] of pinned.entries()) {
+      if (!pending.has(pin.name)) {
+        continue;
+      }
+      const tool = built.get(pin.mcpIdentity ?? pin.name);
+      if (tool && pin.mcpIdentity === sessionToolMcpIdentity(tool)) {
+        (recovered ??= pinned.slice())[i] = {
+          ...describeSessionToolDefinition(tool),
+          name: pin.name,
+        };
+      }
     }
-    if (!tool || pin.name === "computer" || reported.has(pin.name)) {
-      continue;
-    }
-    const fields = describeToolDefinitionDrift(pin, tool);
-    if (fields.length > 0) {
-      reported.add(pin.name);
-      log.info(
-        `[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=${pin.name} fields=${fields.join(",")}${params.sessionId ? ` sessionId=${params.sessionId}` : ""}`,
-      );
-    }
-  }
-  if (params.sessionId && reported.size > 0) {
-    reportedToolDefinitionDrift.delete(params.sessionId);
-    reportedToolDefinitionDrift.set(params.sessionId, reported);
-    pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
   }
   let additions: AnyAgentTool[] | undefined;
   const legacy = pinned?.some((tool) => tool.mcpIdentity === undefined);
@@ -740,9 +746,14 @@ export function prepareSessionToolSurface(
   return pinned.map((pin) => {
     const tool = built.get(pin.mcpIdentity ?? pin.name);
     const { name, description, parameters, mcpIdentity } = pin;
-    return tool && mcpIdentity === sessionToolMcpIdentity(tool)
-      ? copyAgentToolMetadata(tool, { ...tool, name, description, parameters })
-      : refusePinnedTool(pin);
+    if (!tool || mcpIdentity !== sessionToolMcpIdentity(tool)) {
+      return refusePinnedTool(pin);
+    }
+    const parametersChanged = !sameToolParameters(parameters, tool.parameters);
+    if (parametersChanged || description !== tool.description) {
+      reportToolDefinitionDrift(pin, tool, parametersChanged, params.sessionId);
+    }
+    return bindPinnedTool(tool, { ...tool, name, description, parameters }, parametersChanged);
   });
 }
 

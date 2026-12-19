@@ -14,6 +14,7 @@ import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js
 import { logDebug, logError } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isPlainObject } from "../utils.js";
+import { checkPinnedToolArguments } from "./agent-tool-availability.js";
 import { runAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
@@ -162,6 +163,7 @@ export function toToolDefinitions(
         const [toolCallId, params, callSignal, onUpdate] = args;
         const signal = resolveAbortSignal(callSignal);
         signal?.throwIfAborted();
+        checkPinnedToolArguments(tool, params);
         runAgentToolSourceExecutionGuard(tool);
         const control = readInternalExecutionControl(args[4]);
         recordStructuredReplayTrustForToolCall(toolCallId, tool, hookContext?.runId);
@@ -241,6 +243,7 @@ export function toToolDefinitions(
     return attachInternalToolExecutionPreparer(definition, async (params) => {
       const signal = resolveAbortSignal(params.signal);
       signal?.throwIfAborted();
+      checkPinnedToolArguments(tool, params.args);
       recordStructuredReplayTrustForToolCall(params.toolCallId, tool, hookContext?.runId);
       const settle = (run: () => Promise<unknown>) =>
         executeAdaptedToolOperation({
