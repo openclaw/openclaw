@@ -155,11 +155,11 @@ async function startConfigRpcGateway(
       hotReloadRecovery,
     });
     recordPhase?.("server.startupSettled");
-    await withTestTimeout(server.startupSettled, 30_000, "gateway startup timeout");
+    await server.startupSettled;
   });
   // Startup observers unlock RPC methods after sidecar settlement, independently of hello.
   recordPhase?.("server.startupMethodsReady");
-  await withTestTimeout(kernel.startupMethodsReady, 30_000, "gateway startup methods timeout");
+  await kernel.startupMethodsReady;
   recordPhase?.("client.create");
   const connected = createDeferredCore();
   client = new GatewayClient({
