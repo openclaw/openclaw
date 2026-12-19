@@ -426,8 +426,9 @@ describe("request body too large (#194854)", () => {
         reason: "Nothing to compact (session too small)",
       }));
       input.contextEngine.compact = compact;
-      await expect(recoverEmbeddedRunOverflow({ ...input, ...rejected })).resolves.toEqual({
-        action: "none",
+      await expect(recoverEmbeddedRunOverflow({ ...input, ...rejected })).resolves.toMatchObject({
+        action: "surface",
+        kind: "context_overflow",
       });
       expect(compact).toHaveBeenCalledOnce();
     });
