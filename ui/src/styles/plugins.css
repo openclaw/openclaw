@@ -311,9 +311,8 @@
   border-radius: inherit;
 }
 
-.plugin-catalog-card:has(.plugin-catalog-card__primary-link:focus-visible) {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+.plugin-catalog-card__primary-link:focus-visible {
+  outline-offset: -2px;
 }
 
 .plugin-catalog-card__action {

@@ -17,6 +17,30 @@ const workspaceRow = (key: string, label: string, updatedAt: number, fields = {}
 const compactPage = (viewport: { width: number; height: number }) =>
   chatFixture(suite, { sessions: chatSessionListResponse().sessions }, { viewport });
 suite.define(() => {
+  it("keeps keyboard focus visible at the edges of the sidebar and hub tabs", async () => {
+    const { page } = await chatFixture(suite, {}, { viewport: { width: 1440, height: 900 } });
+    await page.goto(`${suite.server.baseUrl}worktrees`);
+    await page.keyboard.press("Tab");
+    for (const selector of [".hub-tab[active]", ".hub-tab", ".sidebar-resizer"]) {
+      const control = page.locator(selector).filter({ visible: true }).first();
+      await control.focus();
+      const ring = await control.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const width = style.outlineStyle === "none" ? 0 : Number.parseFloat(style.outlineWidth);
+        const offset = Number.parseFloat(style.outlineOffset);
+        const rect = element.getBoundingClientRect();
+        const clip = element.closest(".hub-tabs")?.getBoundingClientRect();
+        return {
+          width,
+          top: rect.top - width - offset,
+          boundary: clip?.top ?? 0,
+        };
+      });
+      expect(ring.width, selector).toBeGreaterThan(0);
+      expect(ring.top, selector).toBeGreaterThanOrEqual(ring.boundary);
+    }
+  });
+
   it.each([1000, 390])("lays out session identity at %i px", async (width) => {
     const { page } = await newChatPage(suite, {
       viewport: { height: 520, width },

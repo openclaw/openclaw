@@ -531,9 +531,9 @@ openclaw-appearance-background .settings-background-preview .session-background_
 
 .settings-section__help-button {
   display: inline-grid;
-  width: 16px;
-  height: 16px;
-  padding: 0;
+  width: 20px;
+  height: 20px;
+  padding: 2px;
   place-items: center;
   border: 0;
   background: transparent;
@@ -550,6 +550,10 @@ openclaw-appearance-background .settings-background-preview .session-background_
 
 .settings-section__help-button svg {
   stroke-width: var(--chrome-icon-stroke);
+}
+
+.settings-section__help-button:focus-visible {
+  outline-offset: -2px;
 }
 
 .settings-section__help-button:hover,

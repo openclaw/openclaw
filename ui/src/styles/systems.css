@@ -870,6 +870,10 @@ button.systems-card:hover {
   font-weight: 500;
   color: var(--muted);
 }
+.systems-machine:focus-visible {
+  outline-offset: -2px;
+}
+
 .systems-machine {
   display: flex;
   align-items: flex-start;
