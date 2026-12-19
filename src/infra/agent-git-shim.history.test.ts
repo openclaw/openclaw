@@ -357,11 +357,11 @@ it.skipIf(process.platform === "win32")("keeps filtered directory imports recove
     const { base, linked, invoke, requests } = await reader();
     const multiline = path.join(root, "directory\npeer");
     await fs.symlink(origin, multiline, "dir");
-    const bundle = path.join(root, "different.bundle");
+    const bundle = path.join(linked, "different.bundle");
     git(origin, ["bundle", "create", bundle, "main"]);
     const trailing = bundle + "\n";
     await fs.symlink(origin, trailing, "dir");
-    git(linked, ["remote", "add", "peer", trailing]);
+    git(linked, ["remote", "add", "peer", path.basename(trailing)]);
     const config = path.join(base, ".git", "config");
     const before = await fs.readFile(config);
     for (const [command, source] of [
@@ -382,6 +382,8 @@ it.skipIf(process.platform === "win32")("keeps filtered directory imports recove
     expect(fetched.code, fetched.stderr).toBe(0);
     expect(git(linked, ["rev-parse", "FETCH_HEAD"])).toBe(git(origin, ["rev-parse", "main"]));
     expect(git(linked, ["config", "--get", "remote.peer.promisor"])).toBe("true\n");
+    const stored = path.join(await fs.realpath(linked), path.basename(trailing));
+    expect(git(linked, ["config", "--get-all", "remote.peer.url"])).toBe(`${stored}\n`);
   }),
 );
 

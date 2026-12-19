@@ -424,6 +424,14 @@ remote.$remote.url "}
             raw_url=\${raw_url%%"
 "*} ;;
           esac
+          # The line-based config cache splits literal multiline URLs. Keep Git's
+          # expanded URL only when it matches the stored value, including newlines.
+          case $url in *"
+"*)
+            if "$git" "$@" config --local --fixed-value --get "remote.$remote.url" "$url" >/dev/null; then
+              raw_url=$url
+            fi ;;
+          esac
           "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$local_path" "$raw_url" || return 1
         fi
         for setting in promisor:true partialclonefilter:blob:none; do
