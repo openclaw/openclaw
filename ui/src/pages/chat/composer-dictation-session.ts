@@ -158,6 +158,16 @@ export function placeComposerDictation(
   };
 }
 
+export function isDictationAdmissionUnavailable(error: unknown): boolean {
+  const request = asOptionalObjectRecord(error);
+  const issue = asOptionalObjectRecord(asOptionalObjectRecord(request?.details)?.talkIssue);
+  return (
+    request?.gatewayCode === "UNAVAILABLE" &&
+    issue?.phase === "request" &&
+    issue.code === "realtime_unavailable"
+  );
+}
+
 export function describeDictationStartError(error: unknown): [string, "busy" | "start"] {
   const details = asOptionalObjectRecord(asOptionalObjectRecord(error)?.details);
   return details?.code === "TALK_SESSION_CAPACITY"

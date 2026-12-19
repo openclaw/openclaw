@@ -1,17 +1,19 @@
 // @vitest-environment jsdom
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createComponent } from "solid-js";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import * as toast from "../../lib/toast.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { renderComposerVoiceButtonSolid } from "./components/chat-composer-controls.tsx";
 import { ComposerDictationSession, placeComposerDictation } from "./composer-dictation-session.ts";
 import { ComposerDictationOwner } from "./composer-dictation.ts";
+import { ComposerMicrophoneOwner } from "./composer-microphone-picker.ts";
 import { MockDictationAudioContext, type MockAudioProcessor } from "./talk/input.test-support.ts";
 
 type GatewayListener = (event: GatewayEventFrame) => void;
@@ -135,6 +137,19 @@ function createHarness(overrides: Omit<Partial<ControllerOptions>, "client"> = {
   const controller = new ComposerDictationOwner(options);
   controllers.push(controller);
   return { controller, options, ...callbacks };
+}
+
+function runningChat() {
+  const picker = new ComposerMicrophoneOwner();
+  onTestFinished(() => picker.dispose());
+  const harness = createHarness({
+    sessionKey: "agent:main:first",
+    readDictationReady: picker.readDictationReady,
+    onOpenDictationSettings: vi.fn(),
+  });
+  const { client, sessionKey } = harness.options;
+  picker.syncCatalog(client, true, sessionKey, false);
+  return { ...harness, picker };
 }
 
 function createButtonHarness() {
@@ -833,6 +848,65 @@ describe("ComposerDictationOwner", () => {
     await vi.dynamicImportSettled();
     expect(request).not.toHaveBeenCalled();
     expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it.each(["stay", "switch"])("binds cold dictation to one running chat on %s", async (action) => {
+    const created = createDeferred<ReturnType<typeof sessionResult>>();
+    recordRequests(() => created.promise);
+    const { controller, options, picker, onCommit } = runningChat();
+    await startUntilSessionRequest(controller);
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "talk.session.create",
+      expect.objectContaining({ sessionKey: options.sessionKey }),
+    );
+    expect(getUserMedia).not.toHaveBeenCalled();
+    if (action === "switch") {
+      const sessionKey = "agent:other:next";
+      picker.syncCatalog(options.client, true, sessionKey, false);
+      controller.update({ ...options, sessionKey });
+    }
+    created.resolve(sessionResult());
+    if (action === "switch") {
+      await waitForFast(() => expectClosed("dictation-1", true));
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(onCommit).not.toHaveBeenCalled();
+      return;
+    }
+    await waitForFast(() => expect(processors).toHaveLength(1));
+    captureAudio();
+    await waitForFast(() => expectAppended());
+  });
+
+  it.each(["UNAVAILABLE", "FORBIDDEN"])("preserves cold dictation errors: %s", async (code) => {
+    const show = vi.spyOn(toast, "showToast");
+    const { controller, options, onError } = runningChat();
+    request.mockImplementation(async (method) => {
+      if (method === "talk.session.create") {
+        throw new GatewayProtocolRequestError({
+          code,
+          message: "Cannot start",
+          details:
+            code === "UNAVAILABLE"
+              ? { talkIssue: { code: "realtime_unavailable", phase: "request" } }
+              : undefined,
+        });
+      }
+      return { transcription: { ready: false } };
+    });
+    await startUntilSessionRequest(controller);
+    await waitForFast(() => expect(controller.active).toBe(false));
+    expect(getUserMedia).not.toHaveBeenCalled();
+    if (code === "FORBIDDEN") {
+      expect(request).toHaveBeenCalledOnce();
+      expect(onError).toHaveBeenCalledOnce();
+      expect(show).not.toHaveBeenCalled();
+      return;
+    }
+    expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: options.sessionKey });
+    expect(show).toHaveBeenCalledWith(
+      expect.objectContaining({ onAction: options.onOpenDictationSettings }),
+    );
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it("opens the microphone only after the Gateway admits the session", async () => {

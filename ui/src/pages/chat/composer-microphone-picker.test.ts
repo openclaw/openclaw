@@ -24,6 +24,36 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the other pane live and retries dictation for the current running chat", async () => {
+  const stale = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(catalog(true))
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(catalog(true));
+  const request = vi.fn((method: string) =>
+    method === "talk.config" ? Promise.resolve({}) : read(),
+  );
+  const client = connect(request, undefined, "agent:first:main");
+  const other = new ComposerMicrophoneOwner();
+  try {
+    other.syncCatalog(client, true, "agent:first:main");
+    picker.syncCatalog(client, false, "agent:first:main", false);
+    picker.syncCatalog(client, true, "agent:second:work", false);
+    stale.resolve(catalog(false));
+    await vi.waitFor(() => expect(other.realtimeStatus).toBe("ready"));
+    expectStatus("unknown");
+    expect(read).toHaveBeenCalledTimes(2);
+    await expect(picker.readDictationReady()).rejects.toThrow("offline");
+    await expect(picker.readDictationReady()).resolves.toBe(true);
+    expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "agent:second:work" });
+    expect(read).toHaveBeenCalledTimes(4);
+  } finally {
+    other.dispose();
+  }
+});
+
 it.each(["session", "dispose"] as const)(
   "retires stale catalog requests after %s",
   async (transition) => {
