@@ -30,6 +30,7 @@ export type LmstudioModelWire = {
   type?: "llm" | "embedding";
   key?: string;
   display_name?: string;
+  params_string?: string | null;
   max_context_length?: number;
   format?: "gguf" | "mlx" | null;
   variants?: unknown;
@@ -399,6 +400,30 @@ export function mapLmstudioWireModelsToConfig(
   return mapLmstudioWireModels(models, "config");
 }
 
+function parseLmstudioParameterCount(value: unknown): number | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  // The v1 list reports total size first. In "26B-A4B", 4B is only the
+  // active subset. A model key or a file size cannot supply this value.
+  const match = /^(\d+(?:\.\d+)?) *([KMBT])(?:-A(\d+(?:\.\d+)?)([KMBT]))?$/i.exec(value.trim());
+  if (!match?.[1] || !match[2]) {
+    return undefined;
+  }
+  const count = (size: string, unit: string) =>
+    asPositiveSafeInteger(
+      Math.round(Number(size) * 1000 ** ("KMBT".indexOf(unit.toUpperCase()) + 1)),
+    );
+  const total = count(match[1], match[2]);
+  if (total !== undefined && match[3] && match[4]) {
+    const active = count(match[3], match[4]);
+    if (active === undefined || active > total) {
+      return undefined;
+    }
+  }
+  return total;
+}
+
 /** Config persistence keeps plain names; runtime discovery adds state tags and usage compat. */
 export function mapLmstudioWireModels(
   models: LmstudioModelWire[],
@@ -410,8 +435,11 @@ export function mapLmstudioWireModels(
       if (!base) {
         return null;
       }
+      const parameterCount =
+        mode === "runtime" ? parseLmstudioParameterCount(entry.params_string) : undefined;
       return {
         id: base.id,
+        ...(parameterCount !== undefined ? { parameterCount } : {}),
         name: mode === "runtime" ? buildLmstudioModelName(base) : base.displayName,
         reasoning: base.reasoning,
         input: base.input,
