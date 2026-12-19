@@ -925,7 +925,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     "classifies native report admission: %s",
     ([, nativeArgs, kind], { expect }) => {
       const execution = parseVitestExecutionArgs(["run", ...nativeArgs], parseCLI);
-      expect(execution !== null).toBe(kind === "tests" || nativeArgs[0] === "--");
+      expect(execution !== null).toBe(kind === "tests");
       if (execution) {
         expect(execution.filter).toEqual([]);
       }
