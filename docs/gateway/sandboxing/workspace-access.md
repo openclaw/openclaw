@@ -48,10 +48,15 @@ an absolute alias can fail even when the saved file remains readable through an
 admitted workspace-relative reference. Reading never creates a sandbox or
 reconstructs an unavailable historical mapping.
 
-The Changes view requires an admitted project checkout. An unmanaged private
-sandbox remains available in Files, but Changes returns the existing `not_git`
-notice instead of running host Git against private sandbox metadata. Managed
-project and admitted host checkouts retain their existing diff behavior.
+Unmanaged private sandboxes support Files. Changes returns `not_git` without
+running host Git.
+
+Changes, baselines, and PR details follow symlinks to the nearest `.git` marker.
+Include the worktree root in the sandbox. Without a marker, pair `GIT_DIR` with
+`GIT_WORK_TREE` in the Gateway environment or repository-local `core.worktree`.
+Specify the absolute worktree root containing the session folder.
+
+In older sessions, deletions or renames may reappear in Changes until reset.
 
 ## Managed project workspaces
 

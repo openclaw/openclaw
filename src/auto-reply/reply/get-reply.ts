@@ -474,7 +474,7 @@ async function resolveReplyFromConfig(
     }
     const awaitSessionDiffBaseline = useFastTestBootstrap
       ? undefined
-      : baseline.start({ agentId, workspaceDir, sessionState }, traceGetReplyPhase);
+      : baseline.start({ cfg, agentId, workspaceDir, sessionState }, traceGetReplyPhase);
     const {
       sessionCtx,
       sessionEntry,

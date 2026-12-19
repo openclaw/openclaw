@@ -322,6 +322,7 @@ export function prepareSessionWorkspace(params: {
     .then(async () => {
       assertRunOwnership();
       await ensureSessionDiffBaseline({
+        cfg: session.cfg,
         agentId: session.agentId,
         cwd: entry.spawnedCwd!,
         entry,

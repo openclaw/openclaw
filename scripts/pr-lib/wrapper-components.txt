@@ -2163,6 +2163,7 @@ src/sessions/session-controller.target.ts
 src/sessions/session-diff-parser.ts
 src/sessions/session-diff-revisions.ts
 src/sessions/session-diff.runtime.ts
+src/sessions/session-git-checkout.ts
 src/sessions/session-key-utils.ts
 src/sessions/session-row-changes.ts
 src/sessions/session-state-events.ambient-read.ts

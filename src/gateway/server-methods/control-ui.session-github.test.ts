@@ -1,4 +1,6 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, expect, it, vi } from "vitest";
@@ -12,6 +14,7 @@ import {
   type FactoryGitHubProofVerdict,
 } from "../factory-github-proof.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { git, initRepo, seedManagedReview } from "./sessions-diff.test-support.js";
 
 const host = "engineering.ghe.com";
 const apiBaseUrl = "https://api.engineering.ghe.com";
@@ -26,6 +29,33 @@ const repo = { id: 404, fullName: "example/project" };
 const apiRepo = { id: repo.id, full_name: repo.fullName };
 const target = { owner: "example", repo: "project", number: 7 };
 const preview = { ...target, title: "Private session pull request" };
+const originUrl = `https://${host}/example/project`;
+const nextUrl = `https://${host}/example/other`;
+
+function prepareOriginSwitch(
+  root: string,
+  scenario: "switched-origin" | "included-origin" | "rewritten-origin",
+) {
+  initRepo(root);
+  git(root, "commit", "--allow-empty", "-qm", "initial");
+  const external = path.join(root, "external.config");
+  if (scenario === "included-origin") {
+    git(root, "config", "include.path", external);
+    const setOrigin = (value: string) =>
+      git(root, "config", "--file", external, "remote.origin.url", value);
+    setOrigin(originUrl);
+    return () => setOrigin(nextUrl);
+  }
+  git(root, "remote", "add", "origin", originUrl);
+  if (scenario === "rewritten-origin") {
+    vi.stubEnv("GIT_CONFIG_GLOBAL", external);
+    return () => git(root, "config", "--file", external, `url.${nextUrl}.insteadOf`, originUrl);
+  }
+  vi.stubEnv("GIT_CONFIG_COUNT", "1");
+  vi.stubEnv("GIT_CONFIG_KEY_0", "safe.directory");
+  vi.stubEnv("GIT_CONFIG_VALUE_0", root);
+  return () => git(root, "remote", "set-url", "origin", nextUrl);
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -35,6 +65,13 @@ afterEach(() => {
 it.each([
   "allowed",
   "multiple-repositories",
+  "switched-origin",
+  "included-origin",
+  "rewritten-origin",
+  "nested-workspace",
+  "node-workspace",
+  "managed-workspace",
+  "managed-with-node",
   "admission-denied",
   "foreign-repository",
   "foreign-host",
@@ -45,17 +82,33 @@ it.each([
 ] as const)(
   "reads Enterprise previews only through the current session and selected App (%s)",
   async (scenario) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ workspaceDir }) => {
       vi.stubEnv("FACTORY_AUTH_MODE", "github");
       vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "synthetic-broker-password");
-      const f = await createFixture("operator.read", true);
+      const f = await createFixture(
+        "operator.read",
+        true,
+        scenario === "nested-workspace" ? { sandbox: "required" } : {},
+      );
       try {
         linkEmail("github:engineering.ghe.com:50", f.profile.id);
         f.client.authenticatedFactoryGitHubAccountId = scenario === "actor-mismatch" ? 51 : 50;
         f.client.authenticatedUserId = `github:${host}:${f.client.authenticatedFactoryGitHubAccountId}`;
         f.client.internal = { ...f.client.internal, authenticatedOperator: true };
+        const managed = scenario === "managed-workspace" || scenario === "managed-with-node";
         setRuntimeConfigSnapshot({
           ...f.cfg,
+          agents:
+            scenario === "node-workspace" || managed
+              ? {
+                  defaults: {
+                    workspace: workspaceDir,
+                    sandbox: { mode: "all", workspaceAccess: "none" },
+                  },
+                }
+              : scenario === "nested-workspace"
+                ? { defaults: { sandbox: { workspaceAccess: "ro" } } }
+                : f.cfg.agents,
           gateway: { ...f.cfg.gateway, github: { host, apiBaseUrl } },
           tools: {
             github: {
@@ -78,17 +131,65 @@ it.each([
             },
           },
         });
-        const repository = await getSessionRepositoryWorkspaceStore().create({
-          agentId: "main",
-          sessionKey,
-          url: `https://${host}/example/project`,
-          branch: "synthetic",
-          assertCurrent() {},
-        });
-        await f.seed(sessionKey, f.profile.id, {
-          repositoryWorkspaceId: repository.workspaceId,
-          lifecycleRevision: "synthetic-lifecycle",
-        });
+        const lifecycleRevision = "synthetic-lifecycle";
+        let switchOrigin: (() => void) | undefined;
+        if (scenario === "node-workspace") {
+          switchOrigin = prepareOriginSwitch(workspaceDir, "switched-origin");
+          await f.seed(sessionKey, f.profile.id, {
+            execHost: "node",
+            execNode: "test-node",
+            execCwd: "/node/project",
+            spawnedCwd: undefined,
+            lifecycleRevision,
+          });
+        } else if (managed) {
+          switchOrigin = prepareOriginSwitch(workspaceDir, "switched-origin");
+          const spawnedCwd = path.join(workspaceDir, "nested");
+          mkdirSync(spawnedCwd);
+          const worktree = { id: randomUUID(), repoRoot: workspaceDir, branch: "main" };
+          await f.seed(sessionKey, f.profile.id, {
+            spawnedCwd,
+            lifecycleRevision,
+            worktree,
+            sessionRoot: workspaceDir,
+            ...(scenario === "managed-with-node" && { execHost: "gateway", execNode: "test-node" }),
+          });
+          await seedManagedReview(
+            worktree,
+            { sessionKey, sessionId: f.sessionId, lifecycleRevision },
+            workspaceDir,
+            git(workspaceDir, "rev-parse", "HEAD").trim(),
+          );
+        } else if (scenario === "nested-workspace") {
+          initRepo(workspaceDir);
+          git(workspaceDir, "commit", "--allow-empty", "-qm", "initial");
+          git(workspaceDir, "remote", "add", "origin", originUrl);
+          const spawnedCwd = path.join(workspaceDir, "nested");
+          mkdirSync(spawnedCwd);
+          await f.seed(sessionKey, f.profile.id, { spawnedCwd, lifecycleRevision });
+        } else if (
+          scenario === "switched-origin" ||
+          scenario === "included-origin" ||
+          scenario === "rewritten-origin"
+        ) {
+          switchOrigin = prepareOriginSwitch(workspaceDir, scenario);
+          const spawnedCwd =
+            scenario === "switched-origin" ? workspaceDir : path.join(workspaceDir, "nested");
+          mkdirSync(spawnedCwd, { recursive: true });
+          await f.seed(sessionKey, f.profile.id, { spawnedCwd, lifecycleRevision });
+        } else {
+          const repository = await getSessionRepositoryWorkspaceStore().create({
+            agentId: "main",
+            sessionKey,
+            url: originUrl,
+            branch: "synthetic",
+            assertCurrent() {},
+          });
+          await f.seed(sessionKey, f.profile.id, {
+            repositoryWorkspaceId: repository.workspaceId,
+            lifecycleRevision,
+          });
+        }
         const claims: FactoryGitHubProofVerdict[] = [];
         const requests: string[] = [];
         const fetcher = vi.fn<typeof fetch>(async (input, init) => {
@@ -183,14 +284,16 @@ it.each([
           agentId: "main",
         };
         const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { id: "private-preview", type: "req", method: "controlUi.githubPreview", params },
-          context: f.context,
-          client: f.client,
-          isWebchatConnect: () => false,
-          respond,
-        });
-        if (scenario === "allowed" || scenario === "multiple-repositories") {
+        const readPreview = () =>
+          handleGatewayRequest({
+            req: { id: "private-preview", type: "req", method: "controlUi.githubPreview", params },
+            context: f.context,
+            client: f.client,
+            isWebchatConnect: () => false,
+            respond,
+          });
+        await readPreview();
+        if (scenario === "allowed" || scenario === "multiple-repositories" || switchOrigin) {
           expect(respond).toHaveBeenCalledExactlyOnceWith(
             true,
             expect.objectContaining(preview),
@@ -211,9 +314,24 @@ it.each([
             },
           });
           expect(requests.at(-1)).toBe(`${apiBaseUrl}/installation/token`);
+          if (switchOrigin) {
+            switchOrigin();
+            expect(git(workspaceDir, "remote", "get-url", "origin").trim()).toBe(nextUrl);
+            respond.mockClear();
+            fetcher.mockClear();
+            await readPreview();
+            expect(respond.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+              [false, undefined],
+            ]);
+            expect(fetcher).not.toHaveBeenCalled();
+          }
         } else {
           expect(respond.mock.calls.map((args) => args.slice(0, 2))).toEqual([[false, undefined]]);
-          if (["foreign-repository", "foreign-host", "actor-mismatch"].includes(scenario)) {
+          if (
+            ["foreign-repository", "foreign-host", "actor-mismatch", "nested-workspace"].includes(
+              scenario,
+            )
+          ) {
             expect(fetcher).not.toHaveBeenCalled();
           }
           if (scenario === "admission-denied") {
