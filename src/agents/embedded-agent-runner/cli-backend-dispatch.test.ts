@@ -231,6 +231,12 @@ describe("runEmbeddedAgentViaCliBackendIfEligible gate", () => {
     expect(runCliAgent.mock.calls[0]?.[0]).toMatchObject({ provider: "claude-cli" });
   });
 
+  it("forwards Scribe tool bindings to the CLI run", async () => {
+    const toolBindings = { knowledge_scribe: "memory" };
+    expect(await runDispatch({ toolBindings })).toBeDefined();
+    expect(runCliAgent.mock.calls[0]?.[0]).toMatchObject({ toolBindings });
+  });
+
   it("dispatches when no credential mode resolves for the passthrough", async () => {
     resolveModelAuthMode.mockReturnValue(undefined);
     expect(await runDispatch()).toBeDefined();

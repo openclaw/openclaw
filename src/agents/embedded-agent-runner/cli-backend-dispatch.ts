@@ -287,6 +287,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       senderUsername: params.senderUsername,
       senderE164: params.senderE164,
       senderIsOwner: params.senderIsOwner,
+      toolBindings: params.toolBindings,
       inputProvenance: params.inputProvenance,
       bootstrapContextMode: params.bootstrapContextMode,
       bootstrapContextRunKind: params.bootstrapContextRunKind,
