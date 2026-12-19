@@ -1491,7 +1491,7 @@ describe("handleSendChat", () => {
     });
   });
 
-  it.each([false, true])(
+  it.each([false, true, "disconnect"] as const)(
     "keeps a parked Retry failed across reset (waiting on settings: %s)",
     async (late) => {
       const settings = createDeferred<boolean>();
@@ -1517,10 +1517,16 @@ describe("handleSendChat", () => {
         await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
       }
       host.gatewayWorkPaused = true;
+      if (late === "disconnect") {
+        host.connected = false;
+        host.connectionEpoch++;
+        markQueuedChatSendsWaitingForReconnect(host);
+      }
       settings.resolve(true);
       await (pending ?? retryQueuedChatMessage(host, "retry", { source: "user" }));
       expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
       expectItems(host.chatQueue, { sendState: "failed" });
+      host.connected = true;
       await loadChatHistory(host, { deferBranches: true });
       host.gatewayWorkPaused = false;
       await flushChatQueueForEvent(host);
@@ -4050,10 +4056,12 @@ describe("handleSendChat", () => {
   it.each([
     "foreground history",
     "history unavailable",
+    "next wake after outage",
     "history disconnect",
     "background attachment",
   ] as const)("confirms a lost-ack Retry after the last pending read (%s)", async (waiting) => {
     const background = waiting === "background attachment";
+    const outage = waiting === "history unavailable" || waiting === "next wake after outage";
     const history = createDeferred<ChatHistoryResult>();
     const { attachments } = createDeliveryAttachmentBatch();
     let reset = false;
@@ -4104,7 +4112,7 @@ describe("handleSendChat", () => {
         attachmentPayload: failed.attachmentPayload,
       });
     } else {
-      if (waiting === "history unavailable") {
+      if (outage) {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         onTestFinished(() => {
           vi.useRealTimers();
@@ -4122,7 +4130,7 @@ describe("handleSendChat", () => {
           markQueuedChatSendsWaitingForReconnect(host);
         }
       } finally {
-        if (waiting === "history unavailable") {
+        if (outage) {
           history.reject(
             new GatewayRequestError({
               code: "UNAVAILABLE",
@@ -4137,11 +4145,13 @@ describe("handleSendChat", () => {
         }
         await Promise.all([refresh, replay]);
       }
-      if (waiting === "history disconnect" || waiting === "history unavailable") {
+      if (waiting === "history disconnect" || outage) {
         expectItems(host.chatQueue, { sendState: "waiting-reconnect", sendRunId: key });
         retryHistoryRead = true;
         host.connected = true;
-        await loadChatHistory(host, { deferBranches: true });
+        if (waiting !== "next wake after outage") {
+          await loadChatHistory(host, { deferBranches: true });
+        }
         await resumeStoredChatOutboxes(host);
       }
       expect(send).toHaveBeenCalledTimes(3);

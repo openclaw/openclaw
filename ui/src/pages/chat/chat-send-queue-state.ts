@@ -92,7 +92,15 @@ export function waitForQueuedChatHistory(
   if (!host.connected || !host.client || !ownsTarget()) {
     return undefined;
   }
+  const history = getChatHistoryLoadState(host);
+  const retryRead =
+    item.retryLifecycleRevision !== undefined &&
+    item.sendAttempts &&
+    history.phase === "failed" &&
+    history.retryable &&
+    !history.startup;
   const historyReady =
+    !retryRead &&
     !host.chatLoading &&
     !isInitialChatHistoryUnavailable(host) &&
     (item.retryLifecycleRevision === undefined || Boolean(getAcceptedChatHistorySession(host)));
@@ -101,8 +109,7 @@ export function waitForQueuedChatHistory(
   }
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const sessions = host.sessions;
-  const history = getChatHistoryLoadState(host);
-  if (!historyReady && history.phase === "failed") {
+  if (!historyReady && history.phase === "failed" && !retryRead) {
     return Promise.resolve(null);
   }
   const loading = historyReady
@@ -372,6 +379,14 @@ export async function settleDeliverySettings(
       return barrierWriteFailed ? "storage-failed" : "pending";
     }
     if (checkRetry && !checkRetry()) {
+      const retained = readQueuedMessageById(host, item.id);
+      if (
+        retained?.sendState === "waiting-model" &&
+        sameQueuedDeliveryVersion(retained, current) &&
+        !setState("failed", item.sendError ?? INTERRUPTED_SETTINGS_WAIT_ERROR)
+      ) {
+        return reportStorageFailure();
+      }
       return barrierWriteFailed ? "storage-failed" : "failed";
     }
     if (!ready) {
