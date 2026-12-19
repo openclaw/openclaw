@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
@@ -12,6 +12,32 @@ import * as databaseApi from "./control-ui-database.runtime.ts";
 import * as scopes from "./outbox-store-scope.ts";
 
 const namespace = `native-composer-draft-store:${crypto.randomUUID()}`;
+
+it("reports a failed draft write and rolls it back when an index result is unreadable", async () => {
+  const scope = { gatewayOwner: namespace, recoveryScope: "unreadable", scopeKey: "new" };
+  const getAll = IDBIndex.prototype.getAll;
+  const read = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementationOnce(function (
+    this: IDBIndex,
+    ...args
+  ) {
+    const request = getAll.apply(this, args);
+    return Object.defineProperty(request, "result", {
+      get() {
+        throw new DOMException("Cannot inject key into script value", "UnknownError");
+      },
+    });
+  });
+  onTestFinished(() => read.mockRestore());
+
+  await expect(
+    draftApi.writeDurableComposerDraft(
+      scope,
+      { revision: 1, text: "First message", attachments: [] },
+      { expectedRevision: 0, writeId: "first" },
+    ),
+  ).resolves.toEqual({ status: "storage-failed" });
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toEqual({ status: "not-found" });
+});
 
 it("atomically consumes pending dictation with the draft across competing tabs", async () => {
   const scope = {
