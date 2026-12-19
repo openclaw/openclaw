@@ -151,6 +151,7 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
         const prepared = (p: ResolveParams["p"]) =>
           withPreparedSessionResolve({ client: null, projection, p }, (result) => result);
         try {
+          await expect(prepared({ key })).resolves.toEqual(resolved(key, "main"));
           const ambiguous = await prepared({ label: targetEntry.label });
           expect(ambiguous).toMatchObject({
             ok: false,
@@ -163,8 +164,16 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
           });
           for (const candidate of [key, replacementKey]) {
             expect(ambiguous).toHaveProperty("error.message", expect.stringContaining(candidate));
-            await expect(prepared({ key: candidate })).resolves.toEqual(resolved(candidate));
           }
+          // Discovery spans registered stores. An exact read requires current
+          // access facts from the configured store even for a known old key.
+          await expect(prepared({ key: replacementKey })).resolves.toEqual(
+            resolved(replacementKey, "main"),
+          );
+          await expect(prepared({ key })).resolves.toEqual({
+            ok: false,
+            error: { code: ErrorCodes.INVALID_REQUEST, message: `No session found: ${key}` },
+          });
           expect(lookupMock.mock.calls.length).toBeGreaterThan(1);
         } finally {
           projection.dispose();
@@ -405,7 +414,9 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
           ]),
         ),
       );
-      await expect(resolve(cfg, { label: "same-label" })).resolves.toEqual(resolved(liveKey));
+      await expect(resolve(cfg, { label: "same-label" })).resolves.toEqual(
+        resolved(liveKey, "main"),
+      );
       await expectInvalid(
         cfg,
         { sessionId: "deleted-collision" },
