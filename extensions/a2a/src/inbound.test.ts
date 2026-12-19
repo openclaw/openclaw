@@ -101,6 +101,7 @@ describe("A2A channel inbound dispatch", () => {
         BodyForAgent: fixture.params.text,
         CommandAuthorized: false,
         CommandInterpretationSuppressed: true,
+        ConversationLabel: "hermes: ctx-inbound",
       });
       const dispatcher = createReplyDispatcher(turn.dispatcherOptions);
       dispatcher.sendBlockReply({ text: "preview" });
