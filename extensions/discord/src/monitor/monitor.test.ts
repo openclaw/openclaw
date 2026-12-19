@@ -15,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { registerPluginInteractiveHandler } from "openclaw/plugin-sdk/plugin-runtime";
 import { getActivePluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDiscordComponentEntriesForTest } from "../components-registry.test-support.js";
 import type { DiscordInteractiveHandlerContext } from "../interactive-dispatch.js";
@@ -519,6 +520,52 @@ describe("discord component interactions", () => {
   ])("$title", async ({ guildId, interactionId, guildEntries }) => {
     await expectBlockedGuildButton({ guildId, interactionId, guildEntries });
   });
+
+  it.each(["stored", "already-terminal", "failed"] as const)(
+    "keeps a %s credential modal submission out of agent dispatch",
+    async (outcome) => {
+      const resolve = vi.spyOn(questionGatewayRuntime, "resolveSecret");
+      if (outcome === "failed") {
+        resolve.mockRejectedValueOnce(new Error("synthetic store failure"));
+      } else if (outcome === "already-terminal") {
+        resolve.mockResolvedValueOnce({ status: "already-terminal", reason: "already-terminal" });
+      } else {
+        resolve.mockResolvedValueOnce({ status: "stored", questionId: "ask_" + "a".repeat(32) });
+      }
+      try {
+        await registerEntries(
+          [],
+          [createModalEntry({ callbackData: "ocq-secret:ask_" + "a".repeat(32), reusable: false })],
+        );
+        const modal = createDiscordComponentModal(createComponentContext());
+        const { interaction, reply } = createModalInteraction({
+          userId: "123456789",
+          defer: vi.fn().mockResolvedValue(undefined),
+        });
+        await modal.run(interaction, { mid: "mdl_1" } as ComponentData);
+        expect(resolve).toHaveBeenCalledWith(
+          expect.objectContaining({
+            value: "Casey",
+            caller: expect.objectContaining({ channelId: "discord", senderId: "123456789" }),
+          }),
+        );
+        expect(reply).toHaveBeenCalledWith({
+          content:
+            outcome === "stored"
+              ? "Credential stored securely."
+              : outcome === "already-terminal"
+                ? "This credential request was already answered."
+                : "Could not store this credential. Request a new one and try again.",
+          ephemeral: true,
+        });
+        expect(dispatchReplyMock).not.toHaveBeenCalled();
+        expect(dispatchPluginInteractiveHandlerMock).not.toHaveBeenCalled();
+        expect(enqueueSystemEventMock).not.toHaveBeenCalled();
+      } finally {
+        resolve.mockRestore();
+      }
+    },
+  );
 
   async function runModalSubmission() {
     await registerEntries([], [createModalEntry({ reusable: false })]);

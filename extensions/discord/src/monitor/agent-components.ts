@@ -2,6 +2,7 @@ import { ComponentType } from "discord-api-types/v10";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
+import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import {
   parseDiscordComponentCustomIdForInteraction,
   parseDiscordModalCustomIdForInteraction,
@@ -282,6 +283,42 @@ export function createDiscordComponentModal(ctx: AgentComponentContext): Modal {
         return;
       }
       const { consumed, ...authorized } = resolved;
+
+      if (consumed.callbackData?.startsWith("ocq-secret:")) {
+        const questionId = consumed.callbackData.slice("ocq-secret:".length);
+        const secretField = consumed.fields.find((field) => field.type === "text");
+        const value = secretField
+          ? resolveModalFieldValues(secretField, interaction)[0]
+          : undefined;
+        if (!value) {
+          await interaction.reply({ content: "A credential is required.", ephemeral: true });
+          return;
+        }
+        await interaction.defer({ ephemeral: true });
+        let feedback = "Credential stored securely.";
+        try {
+          const result = await questionGatewayRuntime.resolveSecret({
+            cfg: ctx.cfg,
+            questionId,
+            value,
+            caller: {
+              channelId: "discord",
+              accountId: ctx.accountId,
+              senderId: interaction.userId,
+            },
+            clientDisplayName: `Discord credential modal (${ctx.accountId})`,
+          });
+          if (result.status === "denied") {
+            feedback = "Only the requester can submit this credential.";
+          } else if (result.status === "already-terminal") {
+            feedback = "This credential request was already answered.";
+          }
+        } catch {
+          feedback = "Could not store this credential. Request a new one and try again.";
+        }
+        await interaction.reply({ content: feedback, ephemeral: true });
+        return;
+      }
 
       if (consumed.callbackData) {
         const fields = consumed.fields.map((field) => ({

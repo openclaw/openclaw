@@ -116,14 +116,18 @@ iOS, macOS, and Android render the same card with a masked secret field.
 Control UI, TUI, and native app cards arrive through the existing Gateway connection
 and do not require `gateway.publicOrigin` or a public link.
 
-Chat channels never accept the value. On Telegram, Discord, and similar
-surfaces the request is delivered as a link to the Control UI prompt — typing
-a credential into a chat message is exactly what this flow exists to avoid, so
-a plain-text reply is not captured as an answer. Links require an enabled Control
+Discord requests offer an **Enter credential** button that opens a native modal.
+Submit the credential in that form, not as a message. The modal answer goes directly
+to the protected secret store; it is not dispatched as an agent message or returned
+to the model. Confirmation is ephemeral. Discord processes the form submission,
+and its text field is not a password-masked field. A public Control UI origin is
+not required for this native flow.
+
+Other chat channels deliver a link to the Control UI prompt. Plain-text chat
+replies are never captured as credential answers. Links require an enabled Control
 UI and a configured `gateway.publicOrigin`. Without a usable link, delivery
-reports a visible blocker, returns the same retry guidance to the agent, and
-cancels the pending request. Open a trusted Control UI or native app and retry,
-or ask the operator to configure the public origin.
+reports a visible blocker and cancels the pending request. Open a trusted Control
+UI or native app and retry, or ask the operator to configure the public origin.
 
 Creating a credential request requires `operator.admin` plus the agent's trusted,
 live runtime authority. A run ID or an administrator connection alone is not
