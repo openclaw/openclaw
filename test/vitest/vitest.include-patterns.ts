@@ -190,31 +190,32 @@ function intersectDirectoryTestPattern(
 }
 
 function intersectTestExtensions(pattern: string, constraint: string): string[] {
+  let selectedPattern = pattern;
   // A broader directory glob must retain the E2E owner's file kind.
   if (
     /\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(constraint) &&
-    !/\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(pattern)
+    !/\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(selectedPattern)
   ) {
-    const narrowed = pattern.replace(/(^|\/)\*\.test\./u, "$1*.e2e.test.");
-    if (narrowed === pattern) {
-      throw new Error(`cannot safely intersect E2E include path: ${pattern}`);
+    const narrowed = selectedPattern.replace(/(^|\/)\*\.test\./u, "$1*.e2e.test.");
+    if (narrowed === selectedPattern) {
+      throw new Error(`cannot safely intersect E2E include path: ${selectedPattern}`);
     }
-    pattern = narrowed;
+    selectedPattern = narrowed;
   }
-  const normalized = resolveNonBrowserTestPattern(pattern) ?? pattern;
+  const normalized = resolveNonBrowserTestPattern(selectedPattern) ?? selectedPattern;
   const suffix = /\.test\.(tsx?|\{ts,tsx\})$/u;
   const extension = normalized.match(suffix)?.[1];
   const allowed = (resolveNonBrowserTestPattern(constraint) ?? constraint).match(suffix)?.[1];
   if (!extension || !allowed || allowed === "{ts,tsx}" || extension === allowed) {
-    return [pattern];
+    return [selectedPattern];
   }
   if (extension !== "{ts,tsx}") {
     return [];
   }
   return [
-    resolveNonBrowserTestPattern(pattern)
-      ? pattern.slice(0, -nonBrowserTestBasenamePattern.length) + nonBrowserPattern(allowed)
-      : pattern.replace(suffix, `.test.${allowed}`),
+    resolveNonBrowserTestPattern(selectedPattern)
+      ? selectedPattern.slice(0, -nonBrowserTestBasenamePattern.length) + nonBrowserPattern(allowed)
+      : selectedPattern.replace(suffix, `.test.${allowed}`),
   ];
 }
 
