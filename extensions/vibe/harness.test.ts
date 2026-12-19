@@ -164,6 +164,23 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Vibe app-server harness", () => {
+  it("offers the signed-in model with its native thinking default instead of off", async () => {
+    const { harness } = setup();
+    const models = await harness.loadModelCatalog?.({
+      config: {},
+      agentId: "main",
+      agentDir: workspace,
+      workspaceDir: workspace,
+    });
+    expect(models).toMatchObject([
+      {
+        id: "mistral-5-0-nano",
+        reasoning: true,
+        compat: { thinkingLevels: ["low", "high", "max"], defaultThinkingLevel: "high" },
+      },
+    ]);
+  });
+
   it("verifies the signed-in model before the workspace exists without starting a session", async () => {
     const { harness, requests } = setup();
     const ctx = {
@@ -176,6 +193,9 @@ describe("Vibe app-server harness", () => {
     };
     await harness.verifySetup?.(ctx);
     await expect(harness.verifySetup?.({ ...ctx, modelId: "mistral-large-4-0" })).rejects.toThrow(
+      "not available",
+    );
+    await expect(harness.verifySetup?.({ ...ctx, modelId: "mistral-local" })).rejects.toThrow(
       "not available",
     );
     expect((await requests()).map((r) => r.method)).not.toContain("session/start");

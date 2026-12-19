@@ -29,59 +29,72 @@ export async function runVibeLogin(ctx: ProviderAuthContext): Promise<ProviderAu
   check();
   await mkdir(home, { recursive: true, mode: 0o700 });
   check();
-  const child = spawn(binary, [], {
-    cwd: home,
-    env: {
-      ...parent,
-      VIBE_HOME: home,
-      VIBE_TOKEN_STORE: "file",
-      VIBE_ENABLE_AUTO_UPDATE: "false",
-      VIBE_ENABLE_CONNECTORS: "false",
-    },
-    stdio: ["pipe", "pipe", "ignore"],
-  });
-  const reader = createInterface({ input: child.stdout });
-  const lines = reader[Symbol.asyncIterator]();
-  const close = () => {
-    reader.close();
-    child.kill("SIGKILL");
-  };
-  child.on("error", close);
-  child.stdin.on("error", close);
-  signal.addEventListener("abort", close, { once: true });
-  let id = 0;
-  async function request(method: string, params: object) {
+
+  type Request = (method: string, params: object) => Promise<Record<string, unknown>>;
+  async function withServer<T>(
+    run: (request: Request, init: Record<string, unknown>) => Promise<T>,
+  ) {
     check();
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
-    while (true) {
-      const line = await lines.next();
+    const child = spawn(binary, [], {
+      cwd: home,
+      env: {
+        ...parent,
+        VIBE_HOME: home,
+        VIBE_TOKEN_STORE: "file",
+        VIBE_ENABLE_AUTO_UPDATE: "false",
+        VIBE_ENABLE_CONNECTORS: "false",
+      },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const reader = createInterface({ input: child.stdout });
+    const lines = reader[Symbol.asyncIterator]();
+    const close = () => {
+      reader.close();
+      child.kill("SIGKILL");
+    };
+    child.on("error", close);
+    child.stdin.on("error", close);
+    signal.addEventListener("abort", close, { once: true });
+    let id = 0;
+    async function request(method: string, params: object) {
       check();
-      if (line.done) {
-        throw new Error(
-          "Vibe stopped during sign-in. Check that vibe-app-server is installed on the Gateway.",
-        );
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
+      while (true) {
+        const line = await lines.next();
+        check();
+        if (line.done) {
+          throw new Error(
+            "Vibe stopped during sign-in. Check that vibe-app-server is installed on the Gateway.",
+          );
+        }
+        const frame: unknown = JSON.parse(line.value);
+        if (!isRecord(frame) || frame.id !== id) {
+          continue;
+        }
+        if (!isRecord(frame.result)) {
+          throw new Error(
+            "Vibe could not complete browser sign-in. Check device login support and try again.",
+          );
+        }
+        return frame.result;
       }
-      const frame: unknown = JSON.parse(line.value);
-      if (!isRecord(frame) || frame.id !== id) {
-        continue;
+    }
+    try {
+      const init = await request("initialize", {
+        clientInfo: { name: "openclaw", version: "1", entrypoint: "programmatic" },
+        capabilities: {},
+      });
+      if (init.protocolVersion !== 1) {
+        throw new Error("Vibe sign-in requires app-server protocol 1.");
       }
-      if (!isRecord(frame.result)) {
-        throw new Error(
-          "Vibe could not complete browser sign-in. Check device login support and try again.",
-        );
-      }
-      return frame.result;
+      child.stdin.write('{"jsonrpc":"2.0","method":"initialized","params":{}}\n');
+      return await run(request, init);
+    } finally {
+      signal.removeEventListener("abort", close);
+      close();
     }
   }
-  try {
-    const init = await request("initialize", {
-      clientInfo: { name: "openclaw", version: "1", entrypoint: "programmatic" },
-      capabilities: {},
-    });
-    if (init.protocolVersion !== 1) {
-      throw new Error("Vibe sign-in requires app-server protocol 1.");
-    }
-    child.stdin.write('{"jsonrpc":"2.0","method":"initialized","params":{}}\n');
+  await withServer(async (request) => {
     const { attemptId, flow } = await request("setup/oidc-start", { flow: "device" });
     if (typeof attemptId !== "string" || flow !== "device") {
       throw new Error("Vibe did not start device sign-in.");
@@ -90,27 +103,7 @@ export async function runVibeLogin(ctx: ProviderAuthContext): Promise<ProviderAu
     while (true) {
       const result = await request("setup/oidc-poll", { attemptId });
       if (result.status === "completed" && presented && result.cliAuthMechanism === "oidc") {
-        const { config } = await request("config/read", {});
-        const model =
-          isRecord(config) && Array.isArray(config.models)
-            ? config.models.find(
-                (entry: unknown) =>
-                  isRecord(entry) &&
-                  !entry.requires &&
-                  !entry.missingApiKey &&
-                  typeof entry.alias === "string" &&
-                  entry.alias.startsWith("mistral-"),
-              )
-            : undefined;
-        if (!isRecord(model) || typeof model.alias !== "string") {
-          throw new Error("No Mistral model is available on this Vibe plan.");
-        }
-        return {
-          profiles: [],
-          defaultModel: `mistral/${model.alias}`,
-          agentRuntimeId: "vibe",
-          configPatch: { plugins: { entries: { vibe: { enabled: true } } } },
-        };
+        return;
       }
       if (result.status !== "waiting" && result.status !== "exchanging") {
         throw new Error("Mistral Vibe sign-in did not complete. Start sign-in again.");
@@ -132,8 +125,32 @@ export async function runVibeLogin(ctx: ProviderAuthContext): Promise<ProviderAu
       }
       await delay(500, undefined, { signal });
     }
-  } finally {
-    signal.removeEventListener("abort", close);
-    close();
-  }
+  });
+  return withServer(async (request, init) => {
+    if (init.cliAuthMechanism !== "oidc") {
+      throw new Error("Vibe did not retain the browser sign-in. Start sign-in again.");
+    }
+    const { config } = await request("config/read", {});
+    const model =
+      isRecord(config) && Array.isArray(config.models)
+        ? config.models.find(
+            (entry: unknown) =>
+              isRecord(entry) &&
+              (entry.source === "catalog" || entry.source === "admin") &&
+              !entry.requires &&
+              !entry.missingApiKey &&
+              typeof entry.alias === "string" &&
+              entry.alias.startsWith("mistral-"),
+          )
+        : undefined;
+    if (!isRecord(model) || typeof model.alias !== "string") {
+      throw new Error("No Mistral model is available on this Vibe plan.");
+    }
+    return {
+      profiles: [],
+      defaultModel: `mistral/${model.alias}`,
+      agentRuntimeId: "vibe",
+      configPatch: { plugins: { entries: { vibe: { enabled: true } } } },
+    };
+  });
 }

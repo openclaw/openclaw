@@ -175,8 +175,16 @@ async function handle(state, message) {
       return reply({
         config: {
           models: [
-            { alias: "mistral-large-4-0", requires: { kind: "higher_plan" } },
-            { alias: "mistral-5-0-nano", requires: null, missingApiKey: null },
+            { alias: "mistral-large-4-0", source: "catalog", requires: { kind: "higher_plan" } },
+            {
+              alias: "mistral-5-0-nano",
+              source: "catalog",
+              requires: null,
+              missingApiKey: null,
+              thinking: "high",
+              thinkingLevels: ["low", "high", "max"],
+            },
+            { alias: "mistral-local", source: "local" },
           ],
           activeModel: {
             alias: "mistral-large-4-0",

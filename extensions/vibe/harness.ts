@@ -96,6 +96,12 @@ function clip(text: string, max: number) {
   return truncateWithMarker(text, max, { marker: "...", reserve: 3, trimEnd: false });
 }
 
+function readThinkingLevels(model: Record<string, unknown> | undefined): string[] {
+  return Array.isArray(model?.thinkingLevels)
+    ? model.thinkingLevels.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
 function stringField(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -179,22 +185,32 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       const { config } = await server.channel.request("config/read", {}, signal);
       const models: unknown[] =
         isRecord(config) && Array.isArray(config.models) ? config.models : [];
-      return models.flatMap((model) =>
-        isRecord(model) &&
-        typeof model.alias === "string" &&
-        model.alias.startsWith("mistral-") &&
-        !model.requires &&
-        !model.missingApiKey
-          ? [
-              {
-                id: model.alias,
-                name: stringField(model.displayName) || model.alias,
-                provider: "mistral",
-                nativeRuntime: "vibe",
-              },
-            ]
-          : [],
-      );
+      return models.flatMap((model) => {
+        if (
+          !isRecord(model) ||
+          (model.source !== "catalog" && model.source !== "admin") ||
+          typeof model.alias !== "string" ||
+          !model.alias.startsWith("mistral-") ||
+          model.requires ||
+          model.missingApiKey
+        ) {
+          return [];
+        }
+        const thinkingLevels = readThinkingLevels(model);
+        const defaultThinkingLevel = stringField(model.thinking);
+        return [
+          {
+            id: model.alias,
+            name: stringField(model.displayName) || model.alias,
+            provider: "mistral",
+            nativeRuntime: "vibe",
+            reasoning: thinkingLevels.some((level) => level !== "off"),
+            ...(thinkingLevels.includes(defaultThinkingLevel)
+              ? { compat: { thinkingLevels, defaultThinkingLevel } }
+              : {}),
+          },
+        ];
+      });
     } finally {
       server.kill();
       await server.exited;
@@ -357,9 +373,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     const channel = open.server.channel;
     const { config } = await channel.request("config/read", { sessionId }, signal);
     const model = isRecord(config) && isRecord(config.activeModel) ? config.activeModel : undefined;
-    const levels = Array.isArray(model?.thinkingLevels)
-      ? model.thinkingLevels.filter((item): item is string => typeof item === "string")
-      : [];
+    const levels = readThinkingLevels(model);
     if (!levels.includes(level)) {
       const hint = levels.length ? `Choose ${levels.join(", ")}.` : "Use the openclaw runtime.";
       throw vibeRefusal(

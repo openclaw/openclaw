@@ -21,10 +21,10 @@ lines.on("line", line => {
   if (!id) return;
   if (process.env.VIBE_TOKEN_STORE !== "file" || process.env.VIBE_HOME !== process.cwd() || process.env.MISTRAL_API_KEY) process.exit(1);
   let result;
-  if (method === "initialize" && params.clientInfo.entrypoint === "programmatic") result={protocolVersion:1};
-  if (method === "config/read") result={config:{models:[
-    {alias:"mistral-large-4-0",requires:{kind:"higher_plan"}},
-    {alias:"mistral-5-0-nano",requires:null,missingApiKey:null}
+  if (method === "initialize" && params.clientInfo.entrypoint === "programmatic") result={protocolVersion:1,cliAuthMechanism:"oidc"};
+  if (method === "config/read") result={config:{models:polled ? [{alias:"mistral-large-4-0",source:"local"}] : [
+    {alias:"mistral-large-4-0",source:"catalog",requires:{kind:"higher_plan"}},
+    {alias:"mistral-5-0-nano",source:"catalog",requires:null,missingApiKey:null}
   ]}};
   if (method === "setup/oidc-start" && params.flow === "device") result={attemptId:"a",flow:"device"};
   if (method === "setup/oidc-poll" && params.attemptId === "a") {
@@ -48,7 +48,7 @@ lines.on("line", line => {
   return { ctx, env };
 }
 
-it("connects the Vibe runtime without importing a provider credential", async () => {
+it("selects a signed-in Vibe model instead of the login process's local fallback", async () => {
   const { ctx, env } = await fixture();
   expect(await runVibeLogin(ctx)).toMatchObject({
     profiles: [],
