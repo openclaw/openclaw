@@ -118,6 +118,7 @@ export async function executeFollowupTurn(params: {
   defaults: FollowupRunnerParams;
   onToolResult: (payload: ReplyPayload) => Promise<void>;
   onCompactionNoticePayload: (payload: ReplyPayload) => Promise<void>;
+  onExecRequestOwnersCaptured?: InternalGetReplyOptions["onExecRequestOwnersCaptured"];
 }): Promise<FollowupExecutionResult> {
   const { turn, defaults } = params;
   const sourceOpts = defaults.opts;
@@ -255,6 +256,7 @@ export async function executeFollowupTurn(params: {
     resolveReplyDelivery: turn.queued.runObservers?.resolveReplyDelivery,
     resolveReplyDeliveryFacts: turn.queued.runObservers?.resolveReplyDeliveryFacts,
     onDeliberateSilentTerminalReply: turn.queued.runObservers?.onDeliberateSilentTerminalReply,
+    onExecRequestOwnersCaptured: params.onExecRequestOwnersCaptured,
     commentaryPayloadsEnabled,
     runId: turn.runId,
     onBlockReply: undefined,
@@ -272,6 +274,7 @@ export async function executeFollowupTurn(params: {
             shouldEmitStructuredProgress(),
     ),
     onNarrationUpdate: wrap(sourceOpts?.onNarrationUpdate),
+    progressCardVisibleInChat: progressAllowed() ? sourceOpts?.progressCardVisibleInChat : false,
     onPlanUpdate: wrapVisibility(sourceOpts?.onPlanUpdate),
     onApprovalEvent: wrapVisibility(sourceOpts?.onApprovalEvent, shouldEmitStructuredProgress),
     onPatchSummary: wrapVisibility(sourceOpts?.onPatchSummary, shouldEmitStructuredProgress),

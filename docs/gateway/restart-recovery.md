@@ -109,7 +109,8 @@ and `sessions.github.options` use their own data owners' readiness. Startup retr
 in the Control UI back off from 500 milliseconds to eight seconds.
 
 The Gateway logs an outcome for each recovery candidate under `restart-resume`.
-The summary counts resumed, skipped, and parked sessions. A resumed outcome means
+The summary counts resumed, skipped, and parked sessions, and includes `pendingShellCalls`
+when interrupted shell calls remain unresolved at startup. A resumed outcome means
 the continuation input was accepted. A parked outcome identifies a surviving yield
 wake. Skipped outcomes distinguish a completed run, a superseded marker, and an
 interrupted run outside the legacy recovery rules. Markers resolvable from saved

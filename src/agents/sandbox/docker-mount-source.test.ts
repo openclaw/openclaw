@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unstubGlobalsAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer, PODMAN_SANDBOX_ENGINE } from "./container-engine.js";
 import {
   parseInspectedSandboxMounts,
@@ -66,10 +67,7 @@ beforeEach(() => {
     args[0] === "inspect" ? inspectContainer() : { stdout: identity, stderr: "", code: 0 },
   );
 });
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 describe("Docker source namespace", () => {
   it("proves a custom hostname on private cgroup v2 before accepting mounts, and shares the snapshot", async () => {

@@ -85,6 +85,7 @@ export type OpenClawSharedToolsOptions = {
   disableMessageTool?: boolean;
   swarmCollector?: boolean;
   swarmOutputSchema?: Record<string, unknown>;
+  progressCardVisibleInChat?: boolean;
   onProgressCardPlanSaved?: (unfinished: boolean) => void;
   onYield?: SessionsYieldCallback;
   claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
@@ -103,6 +104,7 @@ export type OpenClawToolsOptions = {
   githubPublicationPreview?: true;
   sandbox?: import("./sandbox/types.js").SandboxContext | null;
   abortSignal?: AbortSignal;
+  resolveSessionExec?: () => import("./agent-tools.types.js").AnyAgentTool | undefined;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
   sandboxSessionRenameOnly?: boolean;

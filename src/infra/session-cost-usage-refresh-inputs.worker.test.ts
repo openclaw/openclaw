@@ -14,72 +14,165 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createUsageTranscriptEntry } from "./session-cost-usage-fixtures.test-support.js";
 import { createUsageCostCollectionAccess } from "./session-cost-usage-refresh-inputs.worker.js";
 
+function createStatsFixture() {
+  const agentId = "main";
+  const sessionId = "usage-stats-agg-cache";
+  const database = openOpenClawAgentDatabase({ agentId });
+  const scope = resolveSqliteTranscriptScope({
+    agentId,
+    sessionId,
+    sessionKey: `agent:${agentId}:${sessionId}`,
+    storePath: database.path,
+  });
+
+  const initialEvents = [
+    { type: "session", version: CURRENT_SESSION_VERSION, id: sessionId },
+    ...Array.from({ length: 300 }, (_, index) => ({
+      ...createUsageTranscriptEntry(index + 1),
+      id: `msg-${index + 1}`,
+      parentId: index === 0 ? null : `msg-${index}`,
+    })),
+  ];
+
+  runOpenClawAgentWriteTransaction(
+    (owner) => {
+      writeSessionEntry(owner, scope.sessionKey, { sessionId, updatedAt: 1_000 });
+      appendTranscriptEventsInTransaction(owner, scope, initialEvents, {
+        scheduleProjectionReconcile: false,
+      });
+      owner.db
+        .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
+        .run(1_000, sessionId);
+    },
+    { agentId, path: database.path },
+  );
+
+  const expectedBytes = () => {
+    const rows = database.db
+      .prepare(
+        "SELECT COALESCE(event_utf8_bytes, octet_length(event_json)) AS bytes FROM transcript_events WHERE session_id = ? ORDER BY seq ASC",
+      )
+      .all(sessionId) as Array<{ bytes: number }>;
+    return rows.reduce((sum, row) => sum + row.bytes, 0) + Math.max(0, rows.length - 1);
+  };
+
+  const readOnlyScope = new OpenClawAgentDatabaseReadOnlyScope();
+  const targetDatabase = { agentId, path: database.path };
+  const marker = { agentId, sessionId, storePath: database.path };
+  const afterPage = vi.fn<() => void>();
+  const collection = createUsageCostCollectionAccess({
+    input: {
+      kind: "usage-cost",
+      databases: [targetDatabase],
+      stores: [{ agentId, storePath: database.path, database: targetDatabase }],
+      archiveStorePaths: [database.path],
+      location: {
+        agentId,
+        databasePath: database.path,
+        storePath: database.path,
+        env: process.env,
+      },
+      operation: { kind: "refresh", pricingFingerprint: "test" },
+    },
+    target: () => targetDatabase,
+    readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
+    yieldRead: async () => afterPage(),
+  });
+
+  return {
+    agentId,
+    sessionId,
+    database,
+    targetDatabase,
+    marker,
+    collection,
+    afterPage,
+    expectedBytes,
+    readOnlyScope,
+  };
+}
+
 describe("createUsageCostCollectionAccess readSqliteStats", () => {
+  it.each(["truncate", "rewrite", "continuous"])(
+    "restarts only the invalidated scan when pages change (%s)",
+    async (change) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const {
+          sessionId,
+          targetDatabase,
+          marker,
+          collection,
+          afterPage,
+          expectedBytes,
+          readOnlyScope,
+        } = createStatsFixture();
+        let generation = 0;
+        const rewrite = () => {
+          generation++;
+          runOpenClawAgentWriteTransaction(({ db }) => {
+            if (change === "truncate") {
+              db.prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq > 10").run(
+                sessionId,
+              );
+            }
+            const json = JSON.stringify(
+              createUsageTranscriptEntry(1, { content: "replaced during scan" }),
+            );
+            db.prepare(
+              "UPDATE transcript_events SET event_json = ?, event_zstd = NULL, event_utf8_bytes = ? WHERE session_id = ? AND seq = 1",
+            ).run(json, Buffer.byteLength(json), sessionId);
+            db.prepare(
+              "INSERT INTO transcript_rewrite_watermarks (session_id, generation, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET generation = excluded.generation, updated_at = excluded.updated_at",
+            ).run(sessionId, `rewrite-${generation}`, 2_000 + generation);
+            db.prepare(
+              "UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?",
+            ).run(2_000 + generation, sessionId);
+          }, targetDatabase);
+        };
+        try {
+          if (change === "continuous") {
+            afterPage.mockImplementation(rewrite);
+            await expect(collection.access.readSqliteStats([marker])).rejects.toThrow(
+              "Chat history changed while reading usage statistics",
+            );
+            expect(afterPage).toHaveBeenCalledTimes(6);
+            afterPage.mockReset();
+            const [recovered] = await collection.access.readSqliteStats([marker]);
+            expect(recovered?.sizeBytes).toBe(expectedBytes());
+            expect(afterPage).toHaveBeenCalledTimes(3);
+            return;
+          }
+          afterPage.mockImplementationOnce(rewrite);
+          const result = await collection.access.readSqliteStats([marker, marker]);
+          expect(result[0]).toMatchObject({
+            eventCount: change === "truncate" ? 11 : 301,
+            maxSeq: change === "truncate" ? 10 : 300,
+            sizeBytes: expectedBytes(),
+            lastMutationAtMs: 2_001,
+            generation: "rewrite-1",
+          });
+          expect(result[1]).toEqual(result[0]);
+          expect(await collection.access.readSqliteStats([marker])).toEqual([result[0]]);
+          expect(afterPage).toHaveBeenCalledTimes(change === "truncate" ? 2 : 6);
+        } finally {
+          readOnlyScope.close();
+        }
+      });
+    },
+  );
+
   it("aggregates in bounded 128-row SQL pages, caches unchanged scans, and recomputes after generation-preserving or generation-rotating rewrites", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const agentId = "main";
-      const sessionId = "usage-stats-agg-cache";
-      const database = openOpenClawAgentDatabase({ agentId });
-      const scope = resolveSqliteTranscriptScope({
+      const {
         agentId,
         sessionId,
-        sessionKey: `agent:${agentId}:${sessionId}`,
-        storePath: database.path,
-      });
-
-      const initialEvents = [
-        { type: "session", version: CURRENT_SESSION_VERSION, id: sessionId },
-        ...Array.from({ length: 300 }, (_, index) => ({
-          ...createUsageTranscriptEntry(index + 1),
-          id: `msg-${index + 1}`,
-          parentId: index === 0 ? null : `msg-${index}`,
-        })),
-      ];
-
-      runOpenClawAgentWriteTransaction(
-        (owner) => {
-          writeSessionEntry(owner, scope.sessionKey, { sessionId, updatedAt: 1_000 });
-          appendTranscriptEventsInTransaction(owner, scope, initialEvents, {
-            scheduleProjectionReconcile: false,
-          });
-          owner.db
-            .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
-            .run(1_000, sessionId);
-        },
-        { agentId, path: database.path },
-      );
-
-      const expectedBytes = () => {
-        const rows = database.db
-          .prepare(
-            "SELECT COALESCE(event_utf8_bytes, octet_length(event_json)) AS bytes FROM transcript_events WHERE session_id = ? ORDER BY seq ASC",
-          )
-          .all(sessionId) as Array<{ bytes: number }>;
-        return rows.reduce((sum, row) => sum + row.bytes, 0) + Math.max(0, rows.length - 1);
-      };
-
-      const readOnlyScope = new OpenClawAgentDatabaseReadOnlyScope();
-      const targetDatabase = { agentId, path: database.path };
-      const marker = { agentId, sessionId, storePath: database.path };
-      const collection = createUsageCostCollectionAccess({
-        input: {
-          kind: "usage-cost",
-          databases: [targetDatabase],
-          stores: [{ agentId, storePath: database.path, database: targetDatabase }],
-          archiveStorePaths: [database.path],
-          location: {
-            agentId,
-            databasePath: database.path,
-            storePath: database.path,
-            env: process.env,
-          },
-          operation: { kind: "refresh", pricingFingerprint: "test" },
-        },
-        target: () => targetDatabase,
-        readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
-        yieldRead: async () => {},
-      });
-
+        database,
+        targetDatabase,
+        marker,
+        collection,
+        expectedBytes,
+        readOnlyScope,
+      } = createStatsFixture();
       const rangeCalls: Array<{ afterSeq: unknown; maxSeq: unknown }> = [];
       // oxlint-disable-next-line typescript/unbound-method -- Preserves the native DatabaseSync receiver.
       const originalPrepare = DatabaseSync.prototype.prepare;

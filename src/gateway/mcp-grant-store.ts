@@ -78,6 +78,7 @@ export type McpLoopbackRequestContext = {
   clientCaps?: string[];
   gatewayUiCommandTarget?: import("./ui-command-target.types.js").GatewayUiCommandTarget;
   pinnedWidgetAuthoring?: boolean;
+  progressCardVisibleInChat?: boolean;
   currentChannelId?: string;
   nativeChannelId?: string;
   currentThreadTs?: string;

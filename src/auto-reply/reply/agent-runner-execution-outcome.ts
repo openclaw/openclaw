@@ -1,7 +1,18 @@
-import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import {
+  hasCommittedSourceReplyDeliveryEvidence,
+  hasCompletedSourceReplyDeliveryEvidence,
+} from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import {
+  isRequiredReplyExpectation,
+  isSyntheticSourceReplyTurn,
+} from "../../agents/reply-completion.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  captureCurrentExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
+  withExecRequestTurn,
+} from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -14,6 +25,7 @@ import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
+import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
@@ -135,6 +147,47 @@ function shouldCaptureCompletedLateExecResult(outcome: AgentTurnExecutionResult[
   );
 }
 
+function isInteractiveVisibleUserTurn(params: AgentTurnParams): boolean {
+  const { followupRun } = params;
+  const { run } = followupRun;
+  if (
+    run.silentExpected === true ||
+    run.scheduledAutomation !== undefined ||
+    run.internalEventExecution !== undefined ||
+    followupRun.currentInboundEventKind === "room_event" ||
+    isSyntheticSourceReplyTurn({
+      inputProvenance: run.inputProvenance,
+      scheduledAutomation: false,
+    })
+  ) {
+    return false;
+  }
+  return isRequiredReplyExpectation(
+    resolveFollowupReplyExpectation({
+      queued: followupRun,
+      config: run.config,
+      operation: params.replyOperation,
+    }),
+  );
+}
+
+function hasSettledInTurnVisibleDelivery(
+  params: AgentTurnParams,
+  result: AgentTurnExecutionResult,
+): boolean {
+  if (result.outcome.kind !== "settled") {
+    return false;
+  }
+  const { result: runResult, hasDirectlySentBlockReply } = result.outcome;
+  return (
+    hasDirectlySentBlockReply === true ||
+    params.blockReplyPipeline?.didStream() === true ||
+    hasCompletedSourceReplyDeliveryEvidence(runResult) ||
+    hasCommittedSourceReplyDeliveryEvidence(runResult) ||
+    runResult.didSendDeterministicApprovalPrompt === true
+  );
+}
+
 export async function runAgentTurnWithOutcome(
   params: AgentTurnParams,
   runId: string,
@@ -200,14 +253,25 @@ export async function runAgentTurnWithOutcome(
         continues: Boolean(eventExecution?.execRequestOwners?.length),
         abortSignal: params.replyOperation?.abortSignal ?? params.opts?.abortSignal,
       },
-      () =>
-        withVisibleWorkSessionReporter(
+      async () => {
+        const turnResult = await withVisibleWorkSessionReporter(
           {
             requesterSessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
             report: params.opts?.onVisibleWorkSessions,
           },
           run,
-        ),
+        );
+        const owners = captureCurrentExecRequestOwners();
+        if (hasSettledInTurnVisibleDelivery(params, turnResult)) {
+          setExecRequestOwnersUnansweredUserReply(owners, false);
+        } else if (turnResult.outcome.kind !== "aborted" && isInteractiveVisibleUserTurn(params)) {
+          setExecRequestOwnersUnansweredUserReply(owners, true);
+        }
+        if (owners?.length) {
+          params.opts?.onExecRequestOwnersCaptured?.(owners);
+        }
+        return turnResult;
+      },
     );
     if (completeLateExec && shouldCaptureCompletedLateExecResult(result.outcome)) {
       await completeLateExec();

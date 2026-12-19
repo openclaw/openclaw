@@ -493,6 +493,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         inboundEventKind: attempt.currentInboundEventKind,
         inputProvenance: attempt.inputProvenance,
         disableMessageTool: attempt.disableMessageTool,
+        progressCardVisibleInChat: attempt.progressCardVisibleInChat,
         retainUnavailableMessageTool: true,
         onMessageToolAvailability: (available) => {
           messageToolAvailable = available;

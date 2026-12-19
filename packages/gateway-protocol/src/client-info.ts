@@ -72,10 +72,12 @@ export const LONG_OPERATION_RECEIPTS = "long-operation-receipts-v1";
 export const OPTIONAL_AUTH_ACCOUNT_NAME_CAP = "optional-auth-account-name";
 
 export const GATEWAY_CLIENT_CAPS = {
+  HELLO_FEATURE_CATALOG: "hello-feature-catalog-v1",
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
   APPROVAL_REVIEW_EVIDENCE: "approval-review-evidence",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
+  CHAT_SEND_TIMING: "chat-send-timing",
   CHAT_VIDEO_UPLOAD: "chat-video-upload",
   CHAT_QUEUE_STATUS: "chat-queue-status",
   CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",

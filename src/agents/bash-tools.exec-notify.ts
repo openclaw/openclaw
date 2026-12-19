@@ -6,6 +6,7 @@ import {
 import type {
   SessionEventOptions,
   SessionEventOutcome,
+  SessionEventReceipt,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
@@ -180,7 +181,7 @@ export function openExecYieldResume(chat: ExecChat) {
 
 const EXEC_STALL_QUIET_MS = 15 * 60_000;
 const execStallDeadlines = new WeakMap<ProcessSession, NodeJS.Timeout>();
-const execStallNoticed = new WeakSet<ProcessSession>();
+const execStallNotices = new WeakMap<ProcessSession, SessionEventReceipt | null>();
 
 export function armExecStallNotice(session: ProcessSession, subagentSession: boolean) {
   const sessionKey = session.sessionKey?.trim();
@@ -195,7 +196,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
   const check = () => {
     execStallDeadlines.delete(session);
     if (
-      execStallNoticed.has(session) ||
+      execStallNotices.has(session) ||
       session.durable ||
       session.exitWakeAfterYield ||
       session.resumesYieldedRun !== undefined ||
@@ -210,7 +211,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
       return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
     }
-    execStallNoticed.add(session);
+    execStallNotices.set(session, null);
     notifyExecStall(session, sessionKey, quietMs);
   };
   schedule(EXEC_STALL_QUIET_MS);
@@ -234,9 +235,9 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
   ].join("\n");
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
-    void runOutsideAsyncWorkScope(() =>
-      runWithoutSessionActorStorage(() =>
-        enqueueSessionEvent(
+    runOutsideAsyncWorkScope(() =>
+      runWithoutSessionActorStorage(() => {
+        const notice = enqueueSessionEvent(
           text,
           withExecRequestOwners(
             {
@@ -251,14 +252,18 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
             },
             notificationOwners(session),
           ),
-        ).settled.then((outcome) => {
+          "individual",
+        );
+        execStallNotices.set(session, notice);
+        void notice.settled.then((outcome) => {
+          execStallNotices.set(session, null);
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
             );
           }
-        }),
-      ),
+        });
+      }),
     );
   } catch (error) {
     logWarn(
@@ -276,6 +281,15 @@ export async function maybeNotifyOnExit(
   const chat = processChat(session);
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
+  const stall = execStallNotices.get(session);
+  if (stall) {
+    execStallNotices.set(session, null);
+    try {
+      stall.cancel();
+    } catch {
+      logWarn("exec: could not withdraw a pending stall notice on command exit");
+    }
+  }
   const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
     return notifyOnExit(session, status, subagentSession, resolveGatewayContext);

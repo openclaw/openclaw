@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 
 const observer = vi.hoisted(() => ({
   heartbeat: new BigInt64Array(new SharedArrayBuffer(16)),
@@ -40,10 +41,7 @@ vi.mock("node:inspector/promises", async (original) => ({
     post = observer.post;
   },
 }));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it.each([false, true, null])(
   "recovers a continuous five-minute stall (inspector=%s)",

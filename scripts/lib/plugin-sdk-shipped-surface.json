@@ -1,5 +1,5 @@
 {
-  "commit": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+  "commit": "5a832c27afe8ceb5d5b6b5c215d6f2199bf7d7a8",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -661,7 +661,9 @@
       "parseExecApprovalCommandText",
       "resolveExecApprovalAllowedDecisions",
       "resolveExecApprovalCommandDisplay",
-      "resolveExecApprovalRequestAllowedDecisions"
+      "resolveExecApprovalRequestAllowedDecisions",
+      "resolveExecApprovalReviewUrl",
+      "truncateExecApprovalCommand"
     ],
     "approval-runtime": [
       "ApprovalRequestFilterInput",
@@ -2614,9 +2616,12 @@
       "writeQrPngTempFile"
     ],
     "media-store": [
+      "ChannelMediaLimit",
       "SavedMedia",
+      "formatChannelMediaLimitExceeded",
       "normalizeMediaReferenceForComparison",
       "readMediaBuffer",
+      "resolveChannelMediaLimit",
       "resolveMediaBufferPath",
       "saveMediaBuffer",
       "saveMediaSource",
@@ -3750,6 +3755,7 @@
       "resolveGroupSessionKey",
       "resolveSendPolicy",
       "resolveSessionKey",
+      "resolveSessionMaintenanceConfig",
       "resolveSessionResetPolicy",
       "resolveSessionResetType",
       "resolveSessionStoreBackupPaths",
@@ -4236,6 +4242,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.14",
+  "release": "v2026.12.15",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }
