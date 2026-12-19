@@ -342,15 +342,29 @@ function shouldRetryCdpHandshakeError(err: unknown): boolean {
   );
 }
 
+function withoutCdpUrlQuery(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.search) {
+      return undefined;
+    }
+    parsed.search = "";
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 export async function withCdpSocket<T>(
   wsUrl: string,
   fn: (send: CdpSendFn) => Promise<T>,
   opts?: CdpSocketOptions,
 ): Promise<T> {
   const maxHandshakeRetries = opts?.handshakeRetries ?? 2;
+  let connectionUrl = wsUrl;
   for (let attempt = 0; ; attempt += 1) {
     opts?.signal?.throwIfAborted();
-    const ws = openCdpWebSocket(wsUrl, opts);
+    const ws = openCdpWebSocket(connectionUrl, opts);
     const { send, closeWithError } = createCdpSender(ws, opts);
 
     const openPromise = new Promise<void>((resolve, reject) => {
@@ -373,6 +387,11 @@ export async function withCdpSocket<T>(
       } catch (err) {
         closeWithError(toStringifiedError(err));
         opts?.signal?.throwIfAborted();
+        const fallbackUrl = attempt === 0 ? withoutCdpUrlQuery(connectionUrl) : undefined;
+        if (fallbackUrl) {
+          connectionUrl = fallbackUrl;
+          continue;
+        }
         if (attempt >= maxHandshakeRetries || !shouldRetryCdpHandshakeError(err)) {
           throw err;
         }
