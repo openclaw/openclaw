@@ -49,6 +49,7 @@ export const publicationSourceToolingPaths = new Set([
   "packages/normalization-core/src/utf16-slice.ts",
   "packages/ai/src/internal/retry-after.ts",
   "packages/ai/src/utils/retryable-network-errors.ts",
+  "packages/retry/src/core.ts",
   "packages/retry/src/index.ts",
   "src/infra/clawhub-retry.ts",
   "src/infra/map-size.ts",

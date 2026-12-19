@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { transformSync } from "esbuild";
+import { buildSync } from "esbuild";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { requireNodeTool, stripNodeTypeScriptTypes } from "../../test/helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -16,12 +16,14 @@ beforeAll(async () => {
     /from "(\.\.?\/[^"\n]+)"/g,
     'from "./dependencies.mjs"',
   );
-  const retry = transformSync(await read("packages/retry/src/index.ts"), {
-    loader: "ts",
+  buildSync({
+    entryPoints: ["packages/retry/src/index.ts"],
+    bundle: true,
+    platform: "node",
     target: "esnext",
     format: "esm",
-  }).code;
-  await fs.writeFile(path.join(directory, "retry.mjs"), retry);
+    outfile: path.join(directory, "retry.mjs"),
+  });
   const sleep = stripNodeTypeScriptTypes(await read("src/utils/sleep.ts")).replace(
     /from "([^"\n]+)"/g,
     (_match, specifier: string) =>
