@@ -1064,12 +1064,15 @@ it.each(["pending", "failed"] as const)(
     host.sessionKey = other;
     host.currentSessionId = "other";
     const replacement = syncSelectedSessionMessageSubscription(host, { force: true });
-    if (phase === "pending") {
-      original.resolve({ key });
+    try {
+      expect(await replacement).toBe(false);
+      await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    } finally {
+      if (phase === "pending") {
+        original.resolve({ key });
+      }
+      await Promise.all([initial, replay]);
     }
-    await Promise.all([initial, replay]);
-    expect(await replacement).toBe(false);
-    await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
     expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([sent]);
     expect(host.chatRunId).toBeNull();
   },

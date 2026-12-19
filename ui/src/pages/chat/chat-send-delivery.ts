@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { loadStreamingMarkdown } from "../../components/markdown-live-loader.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
@@ -85,7 +86,15 @@ export async function sendQueuedChatMessage(
       visibleDeliverySessionMatches(host, target, route, options?.routingSessionKey);
     while (requests.subscriptionReady && visible()) {
       const subscription = requests.subscriptionReady;
-      const ready = await subscription;
+      const signal = requests.subscriptionRetry?.signal;
+      const ready = await racePromiseWithAbortSignal(subscription, signal).catch(
+        (error: unknown) => {
+          if (signal?.aborted) {
+            return false;
+          }
+          throw error;
+        },
+      );
       if (!connectionIsCurrent()) {
         return "pending";
       }
