@@ -1427,8 +1427,9 @@ export async function removeConfigCredentialsAndSessions(
     if (credentials && isUnsafeRemovalTarget(credentials.entry, cleanup.env)) {
       throw new Error(`Refusing to remove unsafe path: ${shortenHomeInString(cleanup.oauthDir)}`);
     }
-    const inventory = await prepareResetInventory(cleanup.cfg, cleanup.env);
+    let inventory;
     if (credentials) {
+      inventory = await prepareResetInventory(cleanup.cfg, cleanup.env);
       await checkResetCredentials(credentials, cleanup.workspaceDirs, [
         resolveOpenClawStateSqlitePath(cleanup.env),
         ...retainedAgentPaths,
@@ -1439,6 +1440,7 @@ export async function removeConfigCredentialsAndSessions(
     }
     if (!skipped.some((db) => db.kind === "state")) {
       try {
+        inventory ??= await prepareResetInventory(cleanup.cfg, cleanup.env);
         await removeAgentSessionStores(inventory, runtime, dryRun, skippedPaths);
       } catch (error) {
         runtime.error(`Failed to reset session history: ${String(error)}`);
@@ -1455,6 +1457,7 @@ export async function removeConfigCredentialsAndSessions(
               continue;
             }
             await assertSelectedCleanupEntryCurrent(credentials);
+            assertCleanupEntryOutsideLocks(credentials.entry, target, lockPaths);
             entry = credentials.entry;
           } else {
             entry = (await resolveLinkedCleanupEntry(target, lockPaths))?.entry ?? target;
