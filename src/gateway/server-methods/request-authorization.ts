@@ -118,6 +118,18 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     preparationSignal?.throwIfAborted();
   }
   params.markSessionSubscribePhase?.("accessFacts");
+  const unavailableDuringStartup = () =>
+    errorShape(ErrorCodes.UNAVAILABLE, `${params.method} unavailable during gateway startup`, {
+      retryable: true,
+      retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
+      details: { ...gatewayStartupUnavailableDetails(), method: params.method },
+    });
+  if (
+    params.context.unavailableGatewayMethods?.size &&
+    !params.methodRegistry.getHandler(params.method)
+  ) {
+    return { error: unavailableDuringStartup() };
+  }
   // SAFETY: The host-owned method registry carries the PluginRegistry selected for dispatch.
   const pluginRegistry = params.methodRegistry.pluginRegistry as PluginRegistry | undefined;
   const scopeAuthorization = withPluginRuntimeRegistryScope(pluginRegistry, () =>
@@ -151,12 +163,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       ),
     };
   }
-  const unavailableDuringStartup = () =>
-    errorShape(ErrorCodes.UNAVAILABLE, `${params.method} unavailable during gateway startup`, {
-      retryable: true,
-      retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
-      details: { ...gatewayStartupUnavailableDetails(), method: params.method },
-    });
   const startupError = (pending = params.context.unavailableGatewayMethods?.has(params.method)) => {
     if (!pending) {
       return null;
