@@ -316,6 +316,7 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "extensions/telegram/src/bot-native-commands.registry.test.ts",
   "extensions/telegram/src/bot.media.stickers-and-fragments.test.ts",
   "extensions/telegram/src/channel.gateway.test.ts",
+  "extensions/telegram/src/message-cache.lifecycle.test.ts",
   "extensions/telegram/src/message-cache.retained.test.ts",
   "extensions/telegram/src/message-cache.test.ts",
   "extensions/telegram/src/monitor.test.ts",

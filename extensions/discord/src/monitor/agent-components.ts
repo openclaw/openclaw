@@ -44,18 +44,25 @@ import type {
 
 const loadComponentsRuntime = createLazyRuntimeModule(() => import("../components.js"));
 
+const retryReply = "This action is temporarily unavailable. Please try again.";
+
 async function resolveAuthorizedComponentEntry<
   T extends { allowedUsers?: string[]; reusable?: boolean },
 >(
   params: Omit<Parameters<typeof resolveAuthorizedComponentInteraction>[0], "allowedUsers"> & {
-    entry?: T;
-    resolve: (consume: boolean) => Promise<T | null>;
+    resolve: (consume: boolean) => Promise<T | null | undefined>;
     expiredReply: string;
+    failureReply: string;
   },
 ) {
-  const entry = params.entry ?? (await params.resolve(false));
-  if (!entry) {
-    await replyUnavailableComponentInteraction(params.interaction, params.expiredReply);
+  const replyMissing = (result: null | undefined) =>
+    replyUnavailableComponentInteraction(
+      params.interaction,
+      result === undefined ? params.failureReply : params.expiredReply,
+    );
+  const entry = await params.resolve(false);
+  if (entry == null) {
+    await replyMissing(entry);
     return null;
   }
   const authorized = await resolveAuthorizedComponentInteraction({
@@ -66,8 +73,8 @@ async function resolveAuthorizedComponentEntry<
     return null;
   }
   const consumed = await params.resolve(!entry.reusable);
-  if (!consumed) {
-    await replyUnavailableComponentInteraction(params.interaction, params.expiredReply);
+  if (consumed == null) {
+    await replyMissing(consumed);
     return null;
   }
   return { ...authorized, consumed };
@@ -98,6 +105,7 @@ async function handleDiscordComponentEvent(params: {
     ...params,
     unauthorizedReply: `You are not authorized to use this ${params.componentLabel}.`,
     expiredReply: "This component has expired.",
+    failureReply: retryReply,
     resolve: (consume) =>
       resolveDiscordComponentEntryWithPersistence({
         id: parsed.componentId,
@@ -197,7 +205,10 @@ async function handleDiscordModalTrigger(params: {
     consume: false,
   });
   if (!entry || entry.kind !== "modal-trigger") {
-    await replyUnavailableComponentInteraction(params.interaction, "This button has expired.");
+    await replyUnavailableComponentInteraction(
+      params.interaction,
+      entry === undefined ? retryReply : "This button has expired.",
+    );
     return;
   }
 
@@ -210,30 +221,33 @@ async function handleDiscordModalTrigger(params: {
     return;
   }
 
-  const resolved = await resolveAuthorizedComponentEntry({
+  const authorized = await resolveAuthorizedComponentInteraction({
     ...params,
-    entry,
+    allowedUsers: entry.allowedUsers,
     componentLabel: "form",
     unauthorizedReply: "You are not authorized to use this form.",
-    expiredReply: "This form has expired.",
-    resolve: (consume) =>
-      resolveDiscordComponentEntryWithPersistence({
-        id: parsed.componentId,
-        consume,
-      }),
   });
-  if (!resolved) {
+  if (!authorized) {
     return;
   }
-  const { consumed } = resolved;
 
-  const resolvedModalId = consumed.modalId ?? modalId;
-  const modalEntry = await resolveDiscordModalEntryWithPersistence({
-    id: resolvedModalId,
-    consume: false,
-  });
+  const modalEntry = await resolveDiscordModalEntryWithPersistence({ id: modalId, consume: false });
   if (!modalEntry) {
-    await replyUnavailableComponentInteraction(params.interaction, "This form has expired.");
+    await replyUnavailableComponentInteraction(
+      params.interaction,
+      modalEntry === undefined ? retryReply : "This form has expired.",
+    );
+    return;
+  }
+  const trigger = await resolveDiscordComponentEntryWithPersistence({
+    id: parsed.componentId,
+    consume: !entry.reusable,
+  });
+  if (!trigger) {
+    await replyUnavailableComponentInteraction(
+      params.interaction,
+      trigger === undefined ? retryReply : "This button has expired.",
+    );
     return;
   }
 
@@ -272,6 +286,7 @@ export function createDiscordComponentModal(ctx: AgentComponentContext): Modal {
         componentLabel: "form",
         unauthorizedReply: "You are not authorized to use this form.",
         expiredReply: "This form has expired.",
+        failureReply: "This form could not be submitted. Request a new form and try again.",
         resolve: (consume) =>
           resolveDiscordModalEntryWithPersistence({
             id: modalId,

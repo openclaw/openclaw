@@ -314,7 +314,7 @@ available for failed-open and process-exit cleanup.
 
     `openChannelIngressDrain(...)` runs the shared worker over that queue (or creates one). It handles stale-claim recovery, one claim at a time per lane, completion at adoption or on dispatch return, retry and dead-letter, optional pre-adoption supersede, and a claim-to-adoption stall timeout. Connect it to reply generation with `turnAdoptionLifecycle` (via `bindIngressLifecycleToReplyOptions` from `plugin-sdk/channel-outbound`). The channel plugin handles enqueueing, lane keys, non-retryable classification, and supersede authorization. On shutdown, the drain waits for completion, release, and failure writes already in progress; a failed write is reported and the claim is kept.
 
-    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, `openChannelIngressDrain`, and the older `openKeyedStore` and `openSyncKeyedStore` are available to every loaded plugin, including workspace plugins, `plugins.load.paths`, and linked installs. Each handle is bound to the calling plugin's namespace.
+    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, `openChannelIngressDrain`, and the older `openKeyedStore` and `openSyncKeyedStore` are available to every loaded plugin, including workspace plugins, `plugins.load.paths`, and linked installs. Each handle is bound to the calling plugin's namespace. Retired keyed and Blob handles and openers reject new work, including queued operations awaiting admission. Admitted work settles before later successor writes; database, action and session checks apply.
 
     `plugins inspect` and startup warnings still report trust information. Trust is required for hook agent turns and Gateway scope elevation; see [Plugin runtime trust refused](/tools/plugin#plugin-runtime-trust-refused).
 
@@ -403,8 +403,8 @@ Create a separate store view per action; do not keep one caller's authority on a
 shared service. On the older `PluginStateKeyedStore<T>`, this capability is the
 optional `withCurrent` method; refuse when an action needs it and it is absent.
 
-`observe` and a comparison conflict return data without writing, and also
-require current authority.
+`observe` and comparison conflicts return data without writing, requiring current
+action authority. Plugin replacement alone does not discard admitted results.
 
 A refusal before commit rolls back the write. Once a write is committed, later
 revocation does not undo it; recheck authority before the next external effect.

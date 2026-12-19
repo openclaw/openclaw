@@ -33,6 +33,8 @@ export async function capturePluginStateNativeBindingFacts(
   const identity = () => context.admission.identity.key;
   const scope = { pluginId: options.pluginId, namespace: options.namespace, key };
   const assertPublicationCurrent = () => {
+    store.assertPluginActive?.();
+    store.assertCurrent?.();
     if (assertValueCurrent) {
       assertPluginStatePublicationPreserves(identity(), scope, assertValueCurrent);
     } else {
@@ -76,6 +78,7 @@ export async function capturePluginStateNativeBindingFacts(
       ...scope,
       env: options.env,
       context,
+      assertPluginActive: store.assertPluginActive,
       assertActive: store.assertCurrent,
       sessionEntryCurrent: store.sessionEntryCurrent,
     });
@@ -111,7 +114,6 @@ export async function capturePluginStateNativeBindingFacts(
         }
         if (authority) {
           assertPublicationCurrent();
-          store.assertCurrent?.();
         }
         (context.assertPublicationCurrent ?? context.admission.assertCurrent)();
         const value =

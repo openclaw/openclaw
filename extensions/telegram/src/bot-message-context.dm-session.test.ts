@@ -19,6 +19,7 @@ import {
   createPluginRecord,
   getActivePluginRegistry,
   initializeGlobalHookRunner,
+  loadPluginInstanceForTest,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
@@ -414,18 +415,30 @@ describe("Telegram recorded session destinations", () => {
       .spyOn(replyRuntime, "generateConversationLabel")
       .mockResolvedValue("Invoice review");
     onTestFinished(() => label.mockRestore());
-    const bot = await createBot(false, true, cfg, true);
-    const topic = { message_thread_id: 77, is_topic_message: true };
-    await receive(
-      bot,
-      serviceMessage({
-        ...topic,
-        forum_topic_created: { name: "Review an i...", icon_color: 7322096 },
-      }),
-    );
-    await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
-    await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
-    expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(1);
+    const instance = await loadPluginInstanceForTest({
+      pluginId: "telegram",
+      config: { plugins: { allow: ["telegram"], entries: { telegram: { enabled: true } } } },
+    });
+    try {
+      const bot = await instance.run(() => createBot(false, true, cfg, true));
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      await instance.run(() =>
+        receive(
+          bot,
+          serviceMessage({
+            ...topic,
+            forum_topic_created: { name: "Review an i...", icon_color: 7322096 },
+          }),
+        ),
+      );
+      await instance.run(() =>
+        receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic }),
+      );
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(1);
+    } finally {
+      await instance.dispose();
+    }
   });
 
   it("learns reply topic names and restores them after plugin-state reopen", async () => {

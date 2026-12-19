@@ -27,6 +27,7 @@ type SentMessagePersistentStore = PluginStateKeyedStore<PersistedSentMessage>;
 type SentMessageBucket = {
   store: SentMessageStore;
   nextCleanupAt: number;
+  hydration?: Promise<void>;
 };
 
 type SentMessageState = {
@@ -56,22 +57,19 @@ function cleanupExpired(
   }
 }
 
-async function readPersistedSentMessages(scopeKey: string): Promise<SentMessageStore> {
+async function readPersistedSentMessages(scopeKey: string, store: SentMessageStore): Promise<void> {
   const now = Date.now();
-  const store: SentMessageStore = new Map();
-  try {
-    for (const entry of await openSentMessageStore().entries()) {
-      if (entry.value.scopeKey !== scopeKey || now - entry.value.timestamp > TTL_MS) {
-        continue;
-      }
-      const messages = store.get(entry.value.chatId) ?? new Map<string, number>();
-      store.set(entry.value.chatId, messages);
-      messages.set(entry.value.messageId, entry.value.timestamp);
+  for (const entry of await openSentMessageStore().entries()) {
+    if (entry.value.scopeKey !== scopeKey || now - entry.value.timestamp > TTL_MS) {
+      continue;
     }
-  } catch (error) {
-    logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
+    const messages = store.get(entry.value.chatId) ?? new Map<string, number>();
+    store.set(entry.value.chatId, messages);
+    messages.set(
+      entry.value.messageId,
+      Math.max(messages.get(entry.value.messageId) ?? 0, entry.value.timestamp),
+    );
   }
-  return store;
 }
 
 type SentMessageOwner = { accountId?: string; agentId?: string };
@@ -93,14 +91,24 @@ function getSentMessageBucket(scopeKey: string): Promise<SentMessageBucket> {
   const state = resolveGlobalSingleton<SentMessageState>(TELEGRAM_SENT_MESSAGES_STATE_KEY, () => ({
     bucketsByScope: new Map(),
   }));
+  const hydrate = async (bucket: SentMessageBucket) => {
+    bucket.hydration ??= readPersistedSentMessages(scopeKey, bucket.store).catch(
+      (error: unknown) => {
+        bucket.hydration = undefined;
+        logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
+      },
+    );
+    await bucket.hydration;
+    return bucket;
+  };
   const existing = state.bucketsByScope.get(scopeKey);
   if (existing) {
-    return existing;
+    return existing.then(hydrate);
   }
-  const bucket = readPersistedSentMessages(scopeKey).then((store) => ({
-    store,
+  const bucket = hydrate({
+    store: new Map(),
     nextCleanupAt: Date.now() + CLEANUP_INTERVAL_MS,
-  }));
+  });
   state.bucketsByScope.set(scopeKey, bucket);
   return bucket;
 }

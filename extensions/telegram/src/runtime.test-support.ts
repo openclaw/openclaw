@@ -2,14 +2,22 @@ import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { TelegramRuntime } from "./runtime.types.js";
 
 const TELEGRAM_ACCOUNT_THROTTLERS_KEY = Symbol.for("openclaw.telegram.accountThrottlers");
-const TELEGRAM_MESSAGE_CACHE_BUCKETS_KEY = Symbol.for("openclaw.telegram.messageCacheBuckets");
 const TELEGRAM_POLLING_LEASES_KEY = Symbol.for("openclaw.telegram.pollingLeases");
 const TELEGRAM_SENT_MESSAGES_STATE_KEY = Symbol.for("openclaw.telegramSentMessagesState");
-const TELEGRAM_TOPIC_NAME_CACHE_STATE_KEY = Symbol.for("openclaw.telegramTopicNameCacheState");
 
 const { clearRuntime } = createPluginRuntimeStore<TelegramRuntime>({
   pluginId: "telegram",
   errorMessage: "Telegram runtime not initialized",
+});
+
+const { clearRuntime: clearTopicNameCache } = createPluginRuntimeStore<unknown>({
+  key: "openclaw.telegramTopicNameCacheState",
+  errorMessage: "Telegram topic-name cache not initialized",
+});
+
+const { clearRuntime: clearMessageCache } = createPluginRuntimeStore<unknown>({
+  key: "openclaw.telegram.messageCacheBuckets",
+  errorMessage: "Telegram message cache not initialized",
 });
 
 function clearMapState(key: symbol): void {
@@ -29,7 +37,7 @@ export function resetTelegramAccountThrottlersForTest(): void {
 }
 
 export function resetTelegramMessageCacheForTest(): void {
-  clearMapState(TELEGRAM_MESSAGE_CACHE_BUCKETS_KEY);
+  clearMessageCache();
 }
 
 export function resetTelegramPollingLeasesForTest(): void {
@@ -45,6 +53,5 @@ export function resetTelegramSentMessageCacheForTest(): void {
 }
 
 export function resetTelegramTopicNameCacheForTest(): void {
-  const globalRecord = globalThis as Record<PropertyKey, unknown>;
-  delete globalRecord[TELEGRAM_TOPIC_NAME_CACHE_STATE_KEY];
+  clearTopicNameCache();
 }

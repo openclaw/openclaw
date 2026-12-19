@@ -1,5 +1,6 @@
 import { defineBundledChannelEntry } from "openclaw/plugin-sdk/channel-entry-contract";
 import { registerTelegramMiniApp } from "./miniapp-api.js";
+import { setTelegramBackgroundContext } from "./runtime-setter-api.js";
 import { registerTelegramWidgetPresenter } from "./widget-api.js";
 
 export default defineBundledChannelEntry({
@@ -22,6 +23,9 @@ export default defineBundledChannelEntry({
   accountInspect: {
     specifier: "./account-inspect-api.js",
     exportName: "inspectTelegramReadOnlyAccount",
+  },
+  registerCapabilities: (api) => {
+    setTelegramBackgroundContext(api.lifecycle.runInBackgroundContext);
   },
   registerFull: (api) => {
     registerTelegramMiniApp(api);

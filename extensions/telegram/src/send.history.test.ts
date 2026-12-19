@@ -517,18 +517,30 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
     expect(await wasSentByBot(123, 2, cfg)).toBe(true);
   });
 
-  it("keeps ownership best-effort when its backing store is unavailable", async () => {
+  it("recovers stored ownership after an unavailable read without losing live records", async () => {
+    await recordSentMessage(123, 1, cfg);
+    resetTelegramSentMessageCacheForTest();
+    let unavailable = true;
     mockStore((store) => ({
       ...store,
       entries: async () => {
-        throw new Error("read unavailable");
+        if (unavailable) {
+          throw new Error("read unavailable");
+        }
+        return store.entries();
       },
-      register: async () => {
-        throw new Error("write unavailable");
+      register: async (...args) => {
+        if (unavailable) {
+          throw new Error("write unavailable");
+        }
+        await store.register(...args);
       },
     }));
-    await recordSentMessage(123, 1, cfg);
+    await recordSentMessage(123, 2, cfg);
+    expect(await wasSentByBot(123, 2, cfg)).toBe(true);
+    unavailable = false;
     expect(await wasSentByBot(123, 1, cfg)).toBe(true);
+    expect(await wasSentByBot(123, 2, cfg)).toBe(true);
   });
 
   it("rehydrates ownership across module and database restarts without crossing account or store scopes", async () => {

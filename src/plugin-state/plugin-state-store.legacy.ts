@@ -36,11 +36,13 @@ export function createSyncKeyedStoreForPluginId<T>(
   options: OpenKeyedStoreOptions,
   warn = true,
   warningPluginId?: string,
+  assertActive?: () => void,
 ): Required<PluginStateSyncKeyedStore<T>> {
+  assertActive?.();
   requireBoundedOptions(options);
   return createSyncKeyedStore<T>(
     prepareKeyedStoreOptions(pluginId, options),
-    undefined,
+    assertActive,
     warn ? "PluginStateSyncKeyedStore" : undefined,
     warningPluginId,
   );
@@ -52,10 +54,12 @@ export function createSyncKeyedStore<T>(
   assertActive?: () => void,
   legacyContract?: "PluginStateKeyedStore" | "PluginStateSyncKeyedStore",
   warningPluginId?: string,
+  assertCurrent?: () => void,
 ): Required<PluginStateSyncKeyedStore<T>> {
   const scope = { pluginId, namespace, env };
   const writeScope = { ...scope, maxEntries, overflowPolicy };
   const warnLegacyUse = (method: string, replacement = `openKeyedStoreV2().${method}()`) => {
+    assertActive?.();
     if (legacyContract) {
       warnPluginSdkDeprecation({
         pluginId: warningPluginId,
@@ -87,7 +91,6 @@ export function createSyncKeyedStore<T>(
     /** @deprecated Use openKeyedStoreV2().observe() and compareAndApply(); final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
     update(key, updateValue, opts) {
       warnLegacyUse("update", "openKeyedStoreV2().observe() and compareAndApply()");
-      assertActive?.();
       if (isRetainedPluginStateNamespace(namespace) && opts?.ttlMs !== undefined) {
         throw invalidInput("Retained plugin state does not accept a TTL.");
       }
@@ -98,25 +101,26 @@ export function createSyncKeyedStore<T>(
         updateValueJson: (current) => {
           // SAFETY: This namespace stores the updater's caller-selected JSON type.
           const next = updateValue(current as T | undefined);
-          assertActive?.();
-          return next === undefined
-            ? undefined
-            : prepareRegisterParams(normalizedKey, next, defaultTtlMs, opts, namespace);
+          const prepared =
+            next === undefined
+              ? undefined
+              : prepareRegisterParams(normalizedKey, next, defaultTtlMs, opts, namespace);
+          assertCurrent?.();
+          return prepared;
         },
       });
     },
     /** @deprecated Use openKeyedStoreV2().observe() and compareAndApply(); final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
     deleteIf(key, predicate) {
       warnLegacyUse("deleteIf", "openKeyedStoreV2().observe() and compareAndApply()");
-      assertActive?.();
       return pluginStateDeleteIf({
         ...scope,
         key: validateKey(key, "delete"),
         predicate: (current) => {
           // SAFETY: The predicate receives this namespace's caller-selected JSON type.
-          const result = predicate(current as T);
-          assertActive?.();
-          return result;
+          const shouldDelete = predicate(current as T);
+          assertCurrent?.();
+          return shouldDelete;
         },
       });
     },

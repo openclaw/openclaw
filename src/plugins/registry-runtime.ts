@@ -8,11 +8,7 @@ import {
   createPluginBlobStore,
   type OpenBlobStoreOptions,
 } from "../plugin-state/plugin-blob-store.js";
-import {
-  createPluginStateKeyedStore,
-  createPluginStateRuntimeStores,
-  type OpenAsyncKeyedStoreOptions,
-} from "../plugin-state/plugin-state-store.js";
+import { createPluginStateRuntimeStores } from "../plugin-state/plugin-state-store.js";
 import { createLazyRuntimeSurface } from "../shared/lazy-runtime.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { capturePluginStateOperationModuleSource } from "./plugin-state-operation-source.js";
@@ -119,6 +115,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
       }
       return resolvePluginRuntime(owner);
     };
+    const runtimeInactive = () => new Error(`Plugin "${pluginId}" runtime is no longer active.`);
     const assertRuntimeCurrent = () => {
       if (
         !capturePluginLifecycleAuthority(currentRegistry(), record, {
@@ -127,7 +124,18 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           admittedRuntime: true,
         })?.()
       ) {
-        throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
+        throw runtimeInactive();
+      }
+    };
+    const assertStateRuntimeCurrent = () => {
+      if (
+        !capturePluginLifecycleAuthority(currentRegistry(), record, {
+          scopedRuntime: registryParams.activateGlobalSideEffects === false,
+          registration: true,
+          currentRegistry: true,
+        })?.()
+      ) {
+        throw runtimeInactive();
       }
     };
     const evaluateDecision = async <Evaluation, Outcome>(
@@ -231,29 +239,14 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           const baseState = getRuntimeProperty();
           return {
             ...baseState,
-            openBlobStore: <TMetadata>(options: OpenBlobStoreOptions) => {
-              return createPluginBlobStore<TMetadata>(pluginId, options);
-            },
-            ...createPluginStateRuntimeStores(pluginId, assertRuntimeCurrent, () =>
+            openBlobStore: <TMetadata>(options: OpenBlobStoreOptions) =>
+              createPluginBlobStore<TMetadata>(pluginId, options, assertStateRuntimeCurrent),
+            ...createPluginStateRuntimeStores(pluginId, assertStateRuntimeCurrent, () =>
               capturePluginStateOperationModuleSource(
                 getPluginInstance(record),
-                assertRuntimeCurrent,
+                assertStateRuntimeCurrent,
               ),
             ),
-            openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) => {
-              if (options.retention === "retained") {
-                assertRuntimeCurrent();
-              }
-              return createPluginStateKeyedStore<T>(
-                record.id,
-                options,
-                assertRuntimeCurrent,
-                capturePluginStateOperationModuleSource(
-                  getPluginInstance(record),
-                  assertRuntimeCurrent,
-                ),
-              );
-            },
             openChannelIngressQueue: <TPayload, TMetadata = unknown, TCompletedMetadata = unknown>(
               options?: Omit<Parameters<typeof createChannelIngressQueue>[0], "channelId">,
             ) => {

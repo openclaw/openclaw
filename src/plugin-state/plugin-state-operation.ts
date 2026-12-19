@@ -117,6 +117,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
     if (!binding) {
       throw invalidInput("Plugin state operations require host-owned stores.");
     }
+    binding.assertPluginActive?.();
     binding.assertCurrent?.();
     return binding;
   };
@@ -173,7 +174,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         },
       }
     : undefined;
-  const assertActive = () => {
+  const assertActionCurrent = () => {
     for (const captured of contexts.values()) {
       captured.admission.assertCurrent();
     }
@@ -181,6 +182,15 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
       binding.assertCurrent?.();
     }
     authority?.assertCurrent();
+  };
+  const assertPluginActive = () => {
+    for (const binding of allBindings) {
+      binding.assertPluginActive?.();
+    }
+  };
+  const assertActive = () => {
+    assertPluginActive();
+    assertActionCurrent();
   };
   const select = (indices: readonly number[]) =>
     [...new Set(indices)].map((index) => {
@@ -246,7 +256,8 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         const result = await executePluginStateOperationInWorker(
           {
             context,
-            assertActive,
+            assertPluginActive,
+            assertActive: assertActionCurrent,
             sessionEntryCurrent,
             ...handler,
             stores: bindings.map(({ options: { env: _env, ...scope } }) => scope),
@@ -272,7 +283,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         preparedEmptyShortcut ||= result.emptyShortcut === true;
         validUntil = result.validUntil;
         if (writes.length === 0) {
-          assertActive();
+          assertActionCurrent();
         }
         const receipt = {
           // SAFETY: The registered handler owns this discriminated operation's output contract.

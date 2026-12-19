@@ -1,5 +1,6 @@
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { vi } from "vitest";
+import { installDiscordRegistryStoresForTest } from "../components-registry.test-support.js";
 import { setDiscordRuntime } from "../runtime.js";
 
 type UnknownFn = (...args: unknown[]) => unknown;
@@ -106,6 +107,7 @@ export function resetDiscordComponentRuntimeMocks() {
     conversationId: "user:123456789",
   };
   setDiscordRuntime(createPluginRuntimeMock());
+  installDiscordRegistryStoresForTest();
   dispatchPluginInteractiveHandlerMock.mockReset().mockResolvedValue({
     matched: false,
     handled: false,
