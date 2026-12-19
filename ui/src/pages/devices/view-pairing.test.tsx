@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
+import { fireEvent } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { setConfigSnapshot } from "../../lib/config/config-state-model.ts";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import {
   closeDevicePairSetup,
   createDevicePairSetupState,
@@ -12,7 +15,9 @@ import {
 import { createWaitingNodePairSetup } from "../../test-helpers/devices-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { clientFor, gatewaySnapshot } from "./devices-page.test-support.tsx";
 import { DevicePairSetup, type DevicePairSetupProps } from "./view-pairing.tsx";
 
 function Pairing(props: Partial<DevicePairSetupProps> & Pick<DevicePairSetupProps, "lifecycle">) {
@@ -44,6 +49,56 @@ const expectEnabled = (view: PairingView) =>
   );
 
 describe("device pairing dialog", () => {
+  it("keeps SSH details after verification fails", async () => {
+    const snapshot = gatewaySnapshot(
+      clientFor().client,
+      true,
+      ["config.patch"],
+      ["operator.admin"],
+    );
+    const gateway = createApplicationGateway(snapshot);
+    const config = createRuntimeConfigCapability(gateway.gateway);
+    onTestFinished(() => config.dispose());
+    const verification = createDeferred<boolean>();
+    vi.spyOn(config, "patchFromSnapshot").mockReturnValue(verification.promise);
+    const view = mountSolid(() => (
+      <Pairing lifecycle={{ phase: "selection", access: "full" }} sshConfig={config} />
+    ));
+    view.getByRole("radio", { name: "Use SSH" }).click();
+    flush();
+    const fields = [
+      [view.getByRole("textbox", { name: "Machine name" }), "Lab"],
+      [view.getByRole("textbox", { name: "Host name or IP address" }), "lab.example.com"],
+      [view.getByRole("spinbutton", { name: "Port" }), "2222"],
+      [view.getByRole("textbox", { name: "SSH username" }), "operator"],
+    ] as const;
+    for (const [field, value] of fields) {
+      fireEvent.input(field, { target: { value } });
+    }
+    flush();
+    const pair = view.getByRole("radio", { name: "Pair a device" });
+    pair.click();
+    flush();
+    expect(view.queryByRole("textbox", { name: "Machine name" })).toBeNull();
+    view.getByRole("radio", { name: "Use SSH" }).click();
+    flush();
+    expect(view.getByRole("textbox", { name: "Machine name" })).toHaveProperty("value", "Lab");
+    const save = view.getByRole("button", { name: "Verify and save" });
+    expect(save).toHaveProperty("disabled", true);
+    setConfigSnapshot(config.state, { valid: true, config: {} });
+    gateway.publish(snapshot);
+    await waitForSolid(() => expect(save).toHaveProperty("disabled", false));
+    save.click();
+    flush();
+    expect(pair).toHaveProperty("disabled", true);
+    verification.reject(new Error("SSH check failed"));
+    await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+    expect(pair).toHaveProperty("disabled", false);
+    for (const [field, value] of fields) {
+      expect(field).toHaveProperty("value", value);
+    }
+  });
+
   it("checks the existing setup status and retires the pending read on close", async () => {
     const status = createDeferred<{
       completion: { setupId: string; access: "full"; deviceName: string };

@@ -19,10 +19,6 @@ import { findSubagentSpawnReceipt } from "../src/gateway/server.subagent-stop-se
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
-import {
-  readSqliteCleanCloseSeal,
-  type SqliteCleanCloseSealRefusal,
-} from "../src/infra/sqlite-clean-close-seal.js";
 import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.js";
@@ -2244,18 +2240,14 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           expect(markerSummary, shutdownLogs).toBeGreaterThan(-1);
           expect(closingDatabases, shutdownLogs).toBeGreaterThan(markerSummary);
           expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(closingDatabases);
-          let sealRefusal: SqliteCleanCloseSealRefusal | undefined;
-          const cleanCloseSeal = readSqliteCleanCloseSeal(
-            sessionStore,
-            await stat(sessionStore, { bigint: true }),
-            (reason) => {
-              sealRefusal = reason;
-            },
+          const walBytes = await stat(`${sessionStore}-wal`).then(
+            (wal) => wal.size,
+            () => 0,
           );
           expect(
-            cleanCloseSeal,
-            `Expected a valid clean-close seal for ${sessionStore}; mode=${mode}; cycle=${cycle}; refusal=${sealRefusal ?? "none"}\n${shutdownLogs}`,
-          ).toBeDefined();
+            walBytes,
+            `Expected an empty WAL after close for ${sessionStore}; mode=${mode}; cycle=${cycle}\n${shutdownLogs}`,
+          ).toBe(0);
           expect(shutdownLogs).not.toMatch(
             /shutdown failed in|agent-databases resources remain after grace/,
           );

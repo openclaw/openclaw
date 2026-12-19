@@ -333,6 +333,7 @@ export type CronServiceDeps = {
 export type CronFailureRepairRequest = {
   jobId: string;
   repairId: string;
+  onAccepted?: () => void;
   timeoutMs: number;
   agentId?: string;
   sessionKey: string;

@@ -37,7 +37,10 @@ import * as stateRead from "../../state/openclaw-state-read-operation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../state/openclaw-state-worker-store.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
+import {
+  decodeLocalWorkspaceTree,
+  prepareLocalWorkspaceSourcePathSet,
+} from "./local-workspace-cas.js";
 import {
   readLocalWorkspaceSweepCandidates,
   readLocalWorkspaceTree,
@@ -482,7 +485,10 @@ it("cancels an accepted manifest read when the workspace lease ends", async () =
 
 it("releases the state reader with captured manifest facts before filesystem discovery", async () => {
   const worktreeId = randomUUID();
-  const fixture = localWorkspaceProjectionFixture(worktreeId, root);
+  const fixture = {
+    ...localWorkspaceProjectionFixture(worktreeId, root),
+    source_paths_json: JSON.stringify(["src/retained.ts"]),
+  };
   await withLocalWorkspaceStore({ worktreeId, env }, (store) => store.create(fixture));
   const action = {
     kind: "scan" as const,
@@ -497,7 +503,14 @@ it("releases the state reader with captured manifest facts before filesystem dis
   assert(result);
   expect(deserialize(zstdDecompressSync(result.snapshot))).toEqual([
     {
-      row: expect.objectContaining({ revision: 0, projection_path: fixture.projection_path }),
+      row: expect.objectContaining({
+        revision: 0,
+        projection_path: fixture.projection_path,
+        source_paths_json: "[]",
+      }),
+      sourcePathsZstd: new Uint8Array(
+        prepareLocalWorkspaceSourcePathSet(fixture.source_paths_json).compressed,
+      ),
       records: [],
     },
     action,

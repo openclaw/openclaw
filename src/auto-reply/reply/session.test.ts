@@ -1483,6 +1483,36 @@ describe("initSessionState reset policy", () => {
     expect(result.sessionId).toBe(sessionId);
   });
 
+  it("keeps the main conversation when a stopped reply is saved after cancellation", async () => {
+    const storePath = await makeStorePath("openclaw-stopped-reply-");
+    const sessionKey = "agent:main:main";
+    const sessionId = "stopped-session";
+    const lifecycleRevision = "before-stop";
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId,
+        lifecycleRevision,
+        updatedAt: Date.now(),
+        status: "killed",
+        abortedLastRun: true,
+      },
+    });
+    await appendTranscriptMessage(
+      { agentId: "main", storePath, sessionKey, sessionId },
+      { message: { role: "assistant", content: "Partial reply", stopReason: "aborted" } },
+    );
+
+    const result = await initSessionState({
+      ctx: { Body: "Continue here", SessionKey: sessionKey, Provider: "webchat" },
+      cfg: { session: { store: storePath } },
+    });
+
+    expect(result.isNewSession).toBe(false);
+    expect(result.sessionEntry.lifecycleRevision).toBe(lifecycleRevision);
+    expect(result.sessionEntry.status).toBeUndefined();
+    expect(result.sessionEntry.abortedLastRun).toBeUndefined();
+  });
+
   it.each([
     {
       name: "non-main terminal rows ignore later transcript mutations",

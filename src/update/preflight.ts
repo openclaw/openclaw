@@ -110,7 +110,7 @@ export async function preflight(params: {
     const ancestor = await existingAncestor(params.prefix);
     reason = "unsupported-install";
     const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
-    if (env.IN_NIX_SHELL || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
+    if (env.OPENCLAW_NIX_MODE === "1" || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
     if (/(?:^|[\\/])(?:Cellar|Homebrew)[\\/]/u.test(realInstallPath)) {
