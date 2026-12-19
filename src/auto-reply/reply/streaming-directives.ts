@@ -42,7 +42,7 @@ export const splitTrailingDirective = (
 
   const mediaLineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
   const lastLine = text.slice(mediaLineStart);
-  if (/^\s*MEDIA:/i.test(lastLine) || /^[\t ]*(MEDIA|MEDI|MED|ME|M)$/i.test(lastLine)) {
+  if (/^[\t ]*(?:[*_]{1,2}|`+[ \t]*)?(?:MEDIA:|(?:MEDIA|MEDI|MED|ME|M)$)/i.test(lastLine)) {
     bufferStart = Math.min(bufferStart, mediaLineStart);
   }
 

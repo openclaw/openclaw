@@ -17,6 +17,41 @@ import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
 const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
 
+function mediaDirectiveLine(
+  line: string,
+  offset: number,
+  region: ReturnType<typeof findCodeRegions>[number] | undefined,
+): string | undefined {
+  const trimmed = line.trim();
+  const start = offset + line.length - line.trimStart().length;
+  if (region && region.start <= start && start < region.end) {
+    if (region.block || region.start !== start || region.end !== start + trimmed.length) {
+      return undefined;
+    }
+    const width = trimmed.search(/[^`]/u);
+    const content = trimmed.slice(width, -width).trim();
+    return /^MEDIA:/i.test(content) ? content : undefined;
+  }
+  if (/^MEDIA:/i.test(trimmed)) {
+    return line;
+  }
+  const marker = /^(\*{1,2}|_{1,2})MEDIA:/i.exec(trimmed)?.[1];
+  if (!marker) {
+    return undefined;
+  }
+  if (!trimmed.endsWith(marker)) {
+    return undefined;
+  }
+  const inner = trimmed.slice(marker.length, -marker.length);
+  if (/\s$/.test(inner) || inner.endsWith(marker.charAt(0))) {
+    return undefined;
+  }
+  const closesEarly = marker.startsWith("_")
+    ? (marker === "__" ? /__(?![_\p{L}\p{N}])/u : /_(?![_\p{L}\p{N}])/u).test(inner)
+    : inner.includes(marker);
+  return closesEarly ? undefined : inner;
+}
+
 const RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE =
   /^(?:https?:\/\/|data:(?:image|audio|video)\/|file:|~|\/|[a-z]:[\\/])/iu;
 
@@ -403,8 +438,7 @@ export function splitMediaOutput(
     }
   };
 
-  const codeBlocks = findCodeRegions(trimmedRaw).filter((region) => region.block);
-
+  const codeRegions = findCodeRegions(trimmedRaw);
   const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
   const keptLines: string[] = [];
   let keptSeparator = "";
@@ -424,12 +458,18 @@ export function splitMediaOutput(
   let inlineMediaIndex = 0;
 
   let lineOffset = 0;
-  let codeBlockIndex = 0;
+  let regionIndex = 0;
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
     let line = expectDefined(lines[lineIndex], "media output line");
     lineSeparator = lines[lineIndex + 1] ?? "";
     let lineEnd = lineOffset + line.length;
-    const isMediaDirective = extractMediaDirectives && /^\s*MEDIA:/i.test(line);
+    let region = codeRegions[regionIndex];
+    while (region && lineOffset >= region.end) {
+      region = codeRegions[++regionIndex];
+    }
+    const directive = extractMediaDirectives
+      ? mediaDirectiveLine(line, lineOffset, region)
+      : undefined;
     const lineMedia: InlineMediaMatch[] = [];
     for (; inlineMediaIndex < inlineMedia.length; inlineMediaIndex += 1) {
       const match = expectDefined(inlineMedia[inlineMediaIndex], "Markdown image span");
@@ -437,7 +477,7 @@ export function splitMediaOutput(
         break;
       }
       if (
-        !isMediaDirective &&
+        !directive &&
         match.start >= lineOffset &&
         match.end > lineEnd &&
         match.end - lineOffset <= MAX_MARKDOWN_IMAGE_LINE_LENGTH &&
@@ -469,19 +509,14 @@ export function splitMediaOutput(
         });
       }
     }
-    let codeBlock = codeBlocks[codeBlockIndex];
-    while (codeBlock && lineOffset >= codeBlock.end) {
-      codeBlockIndex += 1;
-      codeBlock = codeBlocks[codeBlockIndex];
-    }
-    if ((codeBlock && lineEnd > codeBlock.start) || (!isMediaDirective && lineMedia.length === 0)) {
+    if ((region?.block && lineEnd > region.start) || (!directive && lineMedia.length === 0)) {
       keepLine(line);
       pushTextSegment(line);
       lineOffset += line.length + lineSeparator.length;
       continue;
     }
 
-    if (!isMediaDirective) {
+    if (!directive) {
       const preserveTrailingWhitespace = options.preserveTrailingWhitespace;
       const segmentPieces: string[] = [];
       const visiblePieces: string[] = [];
@@ -556,7 +591,7 @@ export function splitMediaOutput(
       continue;
     }
 
-    const match = MEDIA_TOKEN_RE.exec(line);
+    const match = MEDIA_TOKEN_RE.exec(directive);
     if (!match) {
       keepLine(line);
       pushTextSegment(line);

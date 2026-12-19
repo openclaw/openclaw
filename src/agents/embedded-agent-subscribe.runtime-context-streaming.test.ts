@@ -50,6 +50,12 @@ it.each([
   },
   30_000,
 );
+it.each([1, 7, 80])("does not flash a wrapped MEDIA path at %i-character deltas", async (size) => {
+  const text = "Video\n**MEDIA:deliveries/clip.mp4**\nLearned";
+  expect(await stream(text, size, (part) => expect(part).not.toContain("MEDIA:"))).toBe(
+    "Video\nLearned",
+  );
+});
 it("still scrubs a complete runtime-context block", async () => {
   const text = [
     "Visible intro.",
