@@ -11,7 +11,12 @@ import {
   validateCronRunsParams as runs,
   validateCronUpdateParams as isUpdate,
 } from "./index.js";
-import { CronAddParamsSchema, CronAddResultSchema, CronJobSchema } from "./schema/cron.js";
+import {
+  CronAddParamsSchema,
+  CronAddResultSchema,
+  CronDeclarativeAddResultSchema,
+  CronJobSchema,
+} from "./schema/cron.js";
 
 const minimalAddParams = {
   name: "daily-summary",
@@ -121,6 +126,26 @@ describe("cron protocol validators", () => {
     expect(Value.Check(CronJobSchema, { ...jobWithState(), canManage: false })).toBe(true);
     checkAdd({ canManage: true }).toBe(false);
     checkUpdate({ canManage: true }).toBe(false);
+  });
+
+  it("keeps transfer eligibility on full reads and out of mutations and add results", () => {
+    const nested = CronDeclarativeAddResultSchema.properties.job;
+    expect(CronJobSchema.properties).toEqual({
+      ...nested.properties,
+      canAcceptTransfer: CronJobSchema.properties.canAcceptTransfer,
+    });
+    expect(CronJobSchema.required).toEqual(nested.required);
+    const offer = { ...jobWithState(), pendingOwnerProfileId: "gateway-owner" };
+    expect(Value.Check(CronJobSchema, offer)).toBe(true);
+    expect(Value.Check(CronJobSchema, { ...offer, canAcceptTransfer: "yes" })).toBe(false);
+    for (const canAcceptTransfer of [true, false]) {
+      const job = { ...offer, canAcceptTransfer };
+      expect(Value.Check(CronJobSchema, job)).toBe(true);
+      expect(Value.Check(CronAddResultSchema, job)).toBe(false);
+      expect(Value.Check(CronAddResultSchema, { created: true, job })).toBe(false);
+      checkAdd({ canAcceptTransfer }).toBe(false);
+      checkUpdate({ canAcceptTransfer }).toBe(false);
+    }
   });
 
   it("reports auto-disable state without accepting it in writable patches", () => {

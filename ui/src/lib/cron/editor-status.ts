@@ -74,16 +74,24 @@ export async function loadCronStatus(
         (fresh) => {
           if (ownsSelectedJob() && fresh.id === selectedJob.id) {
             selectedJob.state = fresh.state;
-            if (fresh.configRevision !== selectedJob.configRevision) {
+            if (
+              fresh.configRevision !== selectedJob.configRevision ||
+              fresh.ownerProfileId !== selectedJob.ownerProfileId
+            ) {
               opts?.onDefinitionChanged?.(fresh);
+              if (ownsSelectedJob() && selectedJob.canAcceptTransfer) {
+                state.cronEditingJob = { ...selectedJob, canAcceptTransfer: false };
+              }
             } else if (
               fresh.configRevision &&
               (fresh.canManage !== selectedJob.canManage ||
+                fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
                 fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId)
             ) {
               state.cronEditingJob = {
                 ...selectedJob,
                 canManage: fresh.canManage,
+                canAcceptTransfer: fresh.canAcceptTransfer,
                 pendingOwnerProfileId: fresh.pendingOwnerProfileId,
               };
             }

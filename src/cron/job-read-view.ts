@@ -61,11 +61,13 @@ export function cronJobDefinitionFromReadView(
   view: Partial<ReturnType<typeof cronJobReadView>> & {
     effectiveAgentId?: string | null;
     canManage?: boolean;
+    canAcceptTransfer?: boolean;
   },
 ) {
   const {
     effectiveAgentId: _effectiveAgentId,
     canManage: _canManage,
+    canAcceptTransfer: _canAcceptTransfer,
     configRevision: _configRevision,
     reauthorizationRequired: _reauthorizationRequired,
     streamExecutionHost: _streamExecutionHost,

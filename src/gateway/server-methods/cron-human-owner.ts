@@ -122,6 +122,27 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
 
 export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
 
+export function cronViewerAccess(
+  human: HumanCronAccess,
+  view: Record<string, unknown>,
+  job?: CronStoredJob,
+) {
+  const current =
+    job && job.id === view.id && job.ownerProfileId === view.ownerProfileId ? job : undefined;
+  const canManage = Boolean(current && human.canManage(current));
+  if (view.pendingOwnerProfileId !== GATEWAY_OWNER_PROFILE_ID) {
+    return { canManage };
+  }
+  return {
+    canManage,
+    canAcceptTransfer: Boolean(
+      current?.ownerProfileId &&
+      human.transferRecipient(current) === view.pendingOwnerProfileId &&
+      resolveCronJobConfigRevision(current) === view.configRevision,
+    ),
+  };
+}
+
 export function assertHumanCronJobAccess(
   human: HumanCronAccess,
   job: CronStoredJob,

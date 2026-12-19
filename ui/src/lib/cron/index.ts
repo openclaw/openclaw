@@ -228,7 +228,11 @@ export async function acceptCronHandoff(state: CronState, job: CronJob, receiver
       if (state.cronForm === form && !state.cronFormEdited) {
         startCronEdit(state, saved);
       } else if (state.cronFormEdited) {
-        state.cronEditingJob = { ...job, pendingOwnerProfileId: saved.pendingOwnerProfileId };
+        state.cronEditingJob = {
+          ...job,
+          pendingOwnerProfileId: saved.pendingOwnerProfileId,
+          canAcceptTransfer: undefined,
+        };
         if (
           saved.ownerProfileId !== job.ownerProfileId ||
           saved.configRevision !== job.configRevision

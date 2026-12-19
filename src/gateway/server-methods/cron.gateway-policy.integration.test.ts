@@ -24,6 +24,7 @@ import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
+import { cronJobDefinitionFromReadView, cronJobReadView } from "../../cron/job-read-view.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
@@ -58,6 +59,7 @@ import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { cronListShareKey } from "../methods/read-share-keys.js";
 import { setOpenClawIdOwnerAccountResolver } from "../openclaw-id/owner-account.js";
 import {
+  guardBrowserChannel,
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
@@ -1679,6 +1681,116 @@ it("directs a Shared owner offer to the linked profile before creating a pending
   });
 });
 
+async function sharedCronList(
+  context: ReturnType<typeof createPolicyFixture>["context"],
+  client: GatewayClient,
+  previews: boolean,
+) {
+  const respond = vi.fn<RespondFn>();
+  const params = { includeDisabled: true, includeDeliveryPreviews: previews };
+  await dispatchSharedRead(
+    expectDefined(cronHandlers["cron.list"], "list"),
+    {
+      req: { type: "req", method: "cron.list", id: "read" },
+      params,
+      client,
+      context,
+      respond,
+      isWebchatConnect: () => false,
+    },
+    { shareKey: cronListShareKey, shareMaxAgeMs: 5000, shareInvalidationEvents: ["cron"] },
+    () => {},
+  );
+  return respond.mock.calls[0]?.[1];
+}
+
+it("projects a pending Shared offer for the current browser after each cached read", async () => {
+  const browser: OpenClawIdTunnelPrincipal = {
+    ...principal,
+    authority: { v: 2, clawId: "schedule", generation: "current", grantId: "active" },
+  };
+  let connected = true;
+  guardBrowserChannel(browser, () => connected);
+  await withSharedOwner(
+    async ({ admin, tokenAdmin, writer, cron, context, invoke, readJobs }) => {
+      setOpenClawIdTunnelPrincipalLookup(() => undefined);
+      const sender = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+      const job = createCronJob({
+        ...jobInput,
+        enabled: true,
+        ownerProfileId: expectDefined(sender.authenticatedUserProfile, "sender").profileId,
+        pendingOwnerProfileId: "gateway-owner",
+        state: { nextRunAtMs: 1893452400000 },
+      });
+      await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+      await cron.status();
+      const before = await readJobs();
+      const current = expectDefined(cron.getJob(job.id), "offer");
+      const configRevision = resolveCronJobConfigRevision(current);
+      const list = vi.spyOn(cron, "listPage");
+      const read = async (client: GatewayClient, canAcceptTransfer: boolean) => {
+        const expected = { id: job.id, configRevision, canAcceptTransfer };
+        const page = await sharedCronList(context, client, false);
+        expect(page).toMatchObject({ jobs: [expected] });
+        const get = await invoke("cron.get", { id: job.id }, undefined, undefined, client);
+        expect(get[1]).toMatchObject(expected);
+        if (client === tokenAdmin || client === admin) {
+          expect(get[1]).toMatchObject({ canManage: true });
+        }
+      };
+      await read(admin, true);
+      await read(
+        {
+          ...admin,
+          connId: "other-browser",
+          internal: { ...admin.internal, openclawIdPrincipal: undefined },
+        },
+        false,
+      );
+      connected = false;
+      await read(admin, false);
+      expect(list).toHaveBeenCalledOnce();
+      connected = true;
+      const loaded = vi.spyOn(cron, "getLoadedJobs");
+      const lookup = vi.spyOn(cron, "getJob");
+      for (const changed of [
+        { ...current, ownerProfileId: "another" },
+        { ...current, pendingOwnerProfileId: undefined },
+        { ...current, name: "New revision" },
+      ]) {
+        loaded.mockReturnValueOnce([changed]);
+        expect(await sharedCronList(context, admin, false)).toMatchObject({
+          jobs: [{ canAcceptTransfer: false }],
+        });
+        lookup.mockReturnValueOnce(changed);
+        const stale = await invoke("cron.get", { id: job.id }, undefined, undefined, admin);
+        expect(stale[1]).toMatchObject({ canAcceptTransfer: false });
+      }
+      await read(admin, true);
+      expect(list).toHaveBeenCalledOnce();
+      await read(tokenAdmin, false);
+      await read(writer, false);
+      const indirect = await invoke("cron.get", { id: job.id });
+      expect(indirect[1]).toMatchObject({ id: job.id });
+      expect(indirect[1]).not.toHaveProperty("canAcceptTransfer");
+      const compact = await invoke("cron.list", { compact: true }, undefined, undefined, admin);
+      expect(compact[1]).toMatchObject({ jobs: [{ id: job.id }] });
+      expect(compact[1]).not.toHaveProperty("jobs.0.canAcceptTransfer");
+      const definition = cronJobDefinitionFromReadView({
+        ...cronJobReadView(current),
+        canManage: true,
+        canAcceptTransfer: true,
+      });
+      expect(definition).not.toHaveProperty("canAcceptTransfer");
+      expect(resolveCronJobConfigRevision(current)).toBe(configRevision);
+      expect(current).not.toHaveProperty("canAcceptTransfer");
+      expect(await readJobs()).toEqual(before);
+    },
+    0,
+    browser,
+  );
+});
+
 it("projects management for each viewer after sharing the full automation list", async () => {
   await withSharedOwner(async ({ writer, shared, source, cron, context, invoke, readJobs }) => {
     const job = await cron.add(jobInput, {
@@ -1689,27 +1801,14 @@ it("projects management for each viewer after sharing the full automation list",
     for (const previews of [true, false]) {
       const clients = previews ? [writer, shared] : [shared, writer];
       for (const client of clients) {
-        const respond = vi.fn<RespondFn>();
-        const params = { includeDisabled: true, includeDeliveryPreviews: previews };
-        await dispatchSharedRead(
-          expectDefined(cronHandlers["cron.list"], "list"),
-          {
-            req: { type: "req", method: "cron.list", id: "read" },
-            params,
-            client,
-            context,
-            respond,
-            isWebchatConnect: () => false,
-          },
-          { shareKey: cronListShareKey, shareMaxAgeMs: 5000, shareInvalidationEvents: ["cron"] },
-          () => {},
-        );
         const expected = { id: job.id, canManage: client === writer };
-        const page = respond.mock.calls[0]?.[1];
+        const page = await sharedCronList(context, client, previews);
         expect(page).toMatchObject({ jobs: [expected] });
         expect(page).not.toHaveProperty("jobs.0.operatorSource");
+        expect(page).not.toHaveProperty("jobs.0.canAcceptTransfer");
         const get = await invoke("cron.get", { id: job.id }, undefined, undefined, client);
         expect(get[1]).toMatchObject(expected);
+        expect(get[1]).not.toHaveProperty("canAcceptTransfer");
       }
     }
     expect(list).toHaveBeenCalledTimes(2);

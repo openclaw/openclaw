@@ -110,6 +110,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       !scope ||
       sharedOwner !== undefined ||
       job?.pendingOwnerProfileId !== GATEWAY_OWNER_PROFILE_ID ||
+      job.canAcceptTransfer !== undefined ||
       !canCreateCron() ||
       context().gateway.snapshot.selfUser?.identity?.id !== GATEWAY_OWNER_PROFILE_ID
     ) {
@@ -207,9 +208,14 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       if (changed) {
         invalidateCronMutation(cron);
         sharedOwner = undefined;
-        cron.cronJobs = cron.cronJobs.map((job) => ({ ...job, canManage: undefined }));
+        const retireViewer = (job: CronJob) => ({
+          ...job,
+          canManage: undefined,
+          canAcceptTransfer: job.canAcceptTransfer === undefined ? undefined : false,
+        });
+        cron.cronJobs = cron.cronJobs.map(retireViewer);
         if (cron.cronEditingJob) {
-          cron.cronEditingJob = { ...cron.cronEditingJob, canManage: undefined };
+          cron.cronEditingJob = retireViewer(cron.cronEditingJob);
         }
       }
       if (first || presentationChanged || cron.client !== snapshot.client) {
@@ -833,7 +839,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     canManageJob,
     canCreateCron,
     get sharedOwnerVerificationUnavailable() {
-      return sharedOwner === "unavailable";
+      return cron.cronEditingJob?.canAcceptTransfer === undefined && sharedOwner === "unavailable";
     },
     cronModelCatalog: presentation.modelCatalog,
     resolveModelAgentId,

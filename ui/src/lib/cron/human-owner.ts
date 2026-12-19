@@ -56,7 +56,8 @@ export function canAcceptCronTransfer(
   return (
     identity.id === pending &&
     (pending === GATEWAY_OWNER_PROFILE_ID
-      ? verifiedSharedOwner && readGatewayOperatorAccess(gateway.snapshot).canAdmin
+      ? (job.canAcceptTransfer ?? verifiedSharedOwner) &&
+        readGatewayOperatorAccess(gateway.snapshot).canAdmin
       : operatorScopeSatisfied("operator.write", gateway.snapshot.hello?.auth?.scopes ?? []))
   );
 }

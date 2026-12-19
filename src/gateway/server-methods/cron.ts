@@ -74,6 +74,7 @@ import {
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
   captureHumanCronAccess,
+  cronViewerAccess,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
@@ -122,15 +123,17 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.get": scopedCronJobHandler(
     "cron.get",
     validateCronGetParams,
-    ({ respond, client }, { human, job }) =>
-      respond(
-        true,
-        {
-          ...cronJobReadView(job),
-          ...(isDirectGatewayUserClient(client) ? { canManage: human.canManage(job) } : {}),
-        },
-        undefined,
-      ),
+    ({ respond, client, context }, { human, job }) => {
+      const view = cronJobReadView(job);
+      if (isDirectGatewayUserClient(client)) {
+        const current =
+          job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID
+            ? context.cron.getJob(job.id)
+            : job;
+        Object.assign(view, cronViewerAccess(human, view, current));
+      }
+      respond(true, view, undefined);
+    },
     {
       allowCurrentJob: true,
       checkVisibility: true,

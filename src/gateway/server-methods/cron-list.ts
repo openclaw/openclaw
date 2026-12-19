@@ -13,7 +13,7 @@ import {
   readCronCallerScope,
 } from "./cron-caller-scope.js";
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
-import { captureHumanCronAccess } from "./cron-human-owner.js";
+import { captureHumanCronAccess, cronViewerAccess } from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
 import { projectCronListJobs } from "./cron-list-projection.js";
@@ -90,20 +90,23 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           if (typeof view?.id !== "string") {
             return row;
           }
-          const result = { ...view, canManage: false };
+          const result = { ...view };
           visible.set(view.id, result);
           return result;
         });
         const human = captureHumanCronAccess(client);
         for (const job of context.cron.getLoadedJobs() ?? []) {
           const view = visible.get(job.id);
-          if (view && job.ownerProfileId === view.ownerProfileId) {
-            view.canManage = human.canManage(job);
+          if (view) {
+            Object.assign(view, cronViewerAccess(human, view, job));
             visible.delete(job.id);
           }
           if (!visible.size) {
             break;
           }
+        }
+        for (const view of visible.values()) {
+          Object.assign(view, cronViewerAccess(human, view));
         }
         response[1] = { ...page, jobs };
         respondToCaller(...response);

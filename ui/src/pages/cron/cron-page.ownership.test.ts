@@ -210,13 +210,16 @@ it.each(["off-page", "denied", "missing", "viewer changed"])(
   },
 );
 
-it.each(["local", "owner", "member", "unavailable", "sender", "linked"])(
+it.each(["local", "owner", "member", "unavailable", "sender", "linked", "v2", "denied"])(
   "offers the correct pending Shared owner action to the %s viewer",
   async (kind) => {
     const job = scheduledJob("weekly", {
       ownerProfileId: "alex",
       pendingOwnerProfileId: "gateway-owner",
       configRevision: "offered",
+      ...(kind === "v2" || kind === "denied"
+        ? { canManage: true, canAcceptTransfer: kind === "v2" }
+        : {}),
     });
     const request = cronRpc({
       "cron.list": () => cronListResponse([job]),
@@ -227,8 +230,8 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked"])(
         }
         return {
           channel: kind === "local" ? "local_operator" : "tunnel",
-          owner: kind !== "member",
-          connection: { kind },
+          owner: kind !== "member" && kind !== "v2",
+          connection: { kind: kind === "denied" ? "owner" : kind === "v2" ? "none" : kind },
         };
       },
       "cron.update": () => ({ ...job, pendingOwnerProfileId: undefined }),
@@ -240,6 +243,9 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked"])(
     page.selectJob(job);
     await page.settle();
     const banner = page.querySelector('[data-test-id="cron-transfer-pending"]')?.textContent;
+    if (kind === "v2" || kind === "denied") {
+      expect(request.mock.calls.some(([method]) => method === "openclawId.status")).toBe(false);
+    }
     if (kind === "unavailable") {
       expect(banner).toContain("Couldn’t verify your OpenClaw ID");
       expect(banner).not.toContain("connect as the OpenClaw ID owner");
@@ -249,7 +255,7 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked"])(
     }
     const button = () =>
       page.querySelector<HTMLButtonElement>('[data-test-id="cron-accept-transfer"]');
-    if (sender || kind === "owner") {
+    if (sender || kind === "owner" || kind === "v2") {
       await waitForCronPage(() =>
         expect(button()?.textContent).toContain(
           sender ? "Cancel transfer" : "Accept and use my account",
@@ -268,6 +274,45 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked"])(
     }
   },
 );
+
+it("refreshes Shared eligibility at the same revision and retires it on reconnect", async () => {
+  const offer = scheduledJob("weekly", {
+    ownerProfileId: "alex",
+    pendingOwnerProfileId: "gateway-owner",
+    configRevision: "offered",
+    canManage: true,
+    canAcceptTransfer: true,
+  });
+  let current = offer;
+  const next = Promise.withResolvers<CronJob>();
+  let reconnecting = false;
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([current]),
+    "cron.get": () => (reconnecting ? next.promise : current),
+    "openclawId.status": () => ({ channel: "tunnel", owner: true, connection: { kind: "owner" } }),
+  });
+  const { gateway, page } = mountOwner(request, "gateway-owner", ["operator.admin"]);
+  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+  page.selectJob(offer);
+  const accept = () => page.querySelector('[data-test-id="cron-accept-transfer"]');
+  await waitForCronPage(() => expect(accept()).not.toBeNull());
+  current = { ...offer, canAcceptTransfer: false };
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(accept()).toBeNull());
+  current = offer;
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(accept()).not.toBeNull());
+  reconnecting = true;
+  current = { ...offer, canAcceptTransfer: false };
+  gateway.emitSnapshot({ phase: "stopped", hello: null });
+  gateway.emitSnapshot({ phase: "connected", hello: operatorHello(["operator.admin"]) });
+  await page.settle();
+  expect(accept()).toBeNull();
+  next.resolve(current);
+  await page.settle();
+  expect(accept()).toBeNull();
+  expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+});
 
 it.each(["alex", "gateway-owner", "sam"])(
   "protects a draft before %s acts on a newly arrived offer",
