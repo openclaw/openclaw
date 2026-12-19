@@ -533,15 +533,18 @@ it.each(["Cancel goal entry", "Save goal"])(
 );
 
 it.each([
-  { failure: "read", action: "Cancel goal entry" },
-  { failure: "hydration", action: "Save goal" },
+  { failure: "read", action: "Cancel goal entry", replacement: false },
+  { failure: "hydration", action: "Save goal", replacement: false },
+  { failure: "hydration", action: "Save goal", replacement: true },
+  { failure: "hydration", action: "Cancel goal entry", replacement: true },
 ])(
-  "recovers original bytes after a failed $failure before $action",
-  async ({ failure, action }) => {
+  "recovers original bytes after a failed $failure before $action (peer replacement: $replacement)",
+  async ({ failure, action, replacement }) => {
     installOutboxBrowserStorage();
     vi.stubGlobal("sessionStorage", createStorageMock());
     const goal = createSessionGoalFixture("goal", "Review deployment");
     const submit = vi.fn(async () => true);
+    const read = draftStore.readDurableComposerDraft;
     const open = async () => {
       const mounted = mountOwnedComposer({
         currentSessionId: "session",
@@ -593,12 +596,40 @@ it.each([
     }
     const reloaded = await open();
     expect(reloaded.state.chatError).toContain("Couldn’t access your saved messages.");
+    const held = createDeferred<Awaited<ReturnType<typeof read>>>();
+    onTestFinished(() => held.resolve({ status: "storage-failed" }));
+    if (replacement) {
+      vi.spyOn(draftStore, "readDurableComposerDraft").mockReturnValueOnce(held.promise);
+    }
     findComposerButton(reloaded.view.container, action).click();
+    if (replacement) {
+      const saved = await read(scope);
+      if (saved.status !== "found") {
+        throw new Error("Missing saved goal draft");
+      }
+      expect(
+        await draftStore.writeDurableComposerDraft(
+          scope,
+          {
+            ...saved.draft,
+            revision: nextDraftRevision(saved.draft.revision),
+            text: "Peer objective",
+          },
+          { expectedRevision: saved.draft.revision, writeId: "peer-objective" },
+        ),
+      ).toMatchObject({ status: "persisted" });
+      held.resolve(await read(scope));
+      await reloaded.owner.composerPersistence.restoring;
+      await waitForSolid(() => expect(reloaded.state.chatMessage).toBe("Peer objective"));
+      expect(reloaded.state.chatGoalDraftMode).toMatchObject({ action: "edit", goalId: goal.id });
+      expect(submit).not.toHaveBeenCalled();
+      findComposerButton(reloaded.view.container, "Cancel goal entry").click();
+    }
     await waitForSolid(() => expect(reloaded.state.chatGoalDraftMode).toBeNull());
     expect(reloaded.state.chatMessage).toBe("Keep the original draft");
     expect(reloaded.state.chatError).toBeNull();
     expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
-    expect(submit).toHaveBeenCalledTimes(action === "Save goal" ? 1 : 0);
+    expect(submit).toHaveBeenCalledTimes(action === "Save goal" && !replacement ? 1 : 0);
     reloaded.owner.composerPersistence.persistNow();
     await vi.waitFor(async () =>
       expect(await draftStore.readDurableComposerDraft(scope)).toMatchObject({
@@ -616,71 +647,98 @@ it.each([
   },
 );
 
-it("waits for ordinary draft files before Edit goal without losing newer typing", async () => {
-  installOutboxBrowserStorage();
-  vi.stubGlobal("sessionStorage", createStorageMock());
-  const goal = createSessionGoalFixture("goal", "Review deployment");
-  const mounted = mountOwnedComposer({
-    currentSessionId: "session",
-    selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
-    onGoalAction: vi.fn(),
-    onGoalSubmit: vi.fn(async () => true),
-  });
-  mounted.state.connected = true;
-  mounted.view.update(mounted.owner.attachmentInputProps(mounted.state));
-  const persistence = mounted.owner.composerPersistence;
-  await draftStore.writeDurableComposerDraft(
-    persistence.durableScope!,
-    {
-      revision: 1,
-      text: "Original draft",
-      attachmentVersion: 'attachments:["original"]',
-      attachments: [
-        {
-          draftId: "original",
-          blob: new Blob(["original"], { type: "text/plain" }),
-          mimeType: "text/plain",
-          fileName: "original.txt",
-        },
-      ],
-    },
-    { expectedRevision: 0, writeId: "stored" },
-  );
-  persistChatComposerState(mounted.state, mounted.state.sessionKey, {
-    draft: "Original draft",
-    draftRevision: 1,
-    attachmentVersion: 'attachments:["original"]',
-  });
-  const read = draftStore.readDurableComposerDraft;
-  const held = createDeferred<Awaited<ReturnType<typeof read>>>();
-  const stored = await read(persistence.durableScope!);
-  vi.spyOn(draftStore, "readDurableComposerDraft").mockReturnValueOnce(held.promise);
-  onTestFinished(() => held.resolve(stored));
-  persistence.restore();
-  persistence.start();
-  mounted.input("New typing");
-  findComposerButton(mounted.view.container, "Edit goal").click();
-  expect(mounted.state.chatGoalDraftMode).toBeNull();
-  expect(mounted.view.textarea().readOnly).toBe(false);
-  held.resolve(stored);
-  await waitForSolid(() => expect(mounted.state.chatGoalDraftMode?.action).toBe("edit"));
-  findComposerButton(mounted.view.container, "Cancel goal entry").click();
-  await waitForSolid(() => expect(mounted.state.chatGoalDraftMode).toBeNull());
-  expect(mounted.state.chatMessage).toBe("New typing");
-  expect(mounted.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
-    "data:text/plain;base64,b3JpZ2luYWw=",
-  ]);
-  persistence.persistNow();
-  await vi.waitFor(async () =>
-    expect(await read(persistence.durableScope!)).toMatchObject({
-      status: "found",
-      draft: {
-        text: "New typing",
-        attachments: [expect.objectContaining({ fileName: "original.txt" })],
+it.each(["ordinary typing", "new goal", "deleted goal command"])(
+  "waits for ordinary draft files before Edit goal without losing newer intent: %s",
+  async (intent) => {
+    installOutboxBrowserStorage();
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const goal = createSessionGoalFixture("goal", "Review deployment");
+    const mounted = mountOwnedComposer({
+      currentSessionId: "session",
+      selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+      onGoalAction: vi.fn(),
+      onGoalSubmit: vi.fn(async () => true),
+    });
+    mounted.state.connected = true;
+    mounted.view.update(mounted.owner.attachmentInputProps(mounted.state));
+    const persistence = mounted.owner.composerPersistence;
+    await draftStore.writeDurableComposerDraft(
+      persistence.durableScope!,
+      {
+        revision: 1,
+        text: "Original draft",
+        attachmentVersion: 'attachments:["original"]',
+        attachments: [
+          {
+            draftId: "original",
+            blob: new Blob(["original"], { type: "text/plain" }),
+            mimeType: "text/plain",
+            fileName: "original.txt",
+          },
+        ],
       },
-    }),
-  );
-});
+      { expectedRevision: 0, writeId: "stored" },
+    );
+    persistChatComposerState(mounted.state, mounted.state.sessionKey, {
+      draft: "Original draft",
+      draftRevision: 1,
+      attachmentVersion: 'attachments:["original"]',
+    });
+    const read = draftStore.readDurableComposerDraft;
+    const held = createDeferred<Awaited<ReturnType<typeof read>>>();
+    const stored = await read(persistence.durableScope!);
+    vi.spyOn(draftStore, "readDurableComposerDraft").mockReturnValueOnce(held.promise);
+    onTestFinished(() => held.resolve(stored));
+    persistence.restore();
+    persistence.start();
+    mounted.input("New typing");
+    findComposerButton(mounted.view.container, "Edit goal").click();
+    expect(mounted.state.chatGoalDraftMode).toBeNull();
+    expect(mounted.view.textarea().readOnly).toBe(false);
+    if (intent !== "ordinary typing") {
+      mounted.input("/goal Different objective");
+      expect(mounted.state.chatGoalDraftMode).toMatchObject({ action: "start", fromCommand: true });
+      if (intent === "deleted goal command") {
+        mounted.input("");
+        expect(mounted.state.chatGoalDraftMode).toBeNull();
+        expect(mounted.view.textarea().value).toBe("/goal ");
+      }
+    }
+    held.resolve(stored);
+    await waitForSolid(() => expect(mounted.state.chatAttachments).toHaveLength(1));
+    if (intent === "ordinary typing") {
+      await waitForSolid(() => expect(mounted.state.chatGoalDraftMode?.action).toBe("edit"));
+      findComposerButton(mounted.view.container, "Cancel goal entry").click();
+      await waitForSolid(() => expect(mounted.state.chatGoalDraftMode).toBeNull());
+    } else if (intent === "new goal") {
+      expect(mounted.state.chatGoalDraftMode).toMatchObject({ action: "start", fromCommand: true });
+    } else {
+      expect(mounted.state.chatGoalDraftMode).toBeNull();
+    }
+    const expectedText =
+      intent === "ordinary typing"
+        ? "New typing"
+        : intent === "new goal"
+          ? "Different objective"
+          : "/goal ";
+    expect(mounted.state.chatMessage).toBe(expectedText);
+    expect(mounted.view.textarea().value).toBe(expectedText);
+    expect(mounted.view.textarea()).toBe(document.activeElement);
+    expect(mounted.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+      "data:text/plain;base64,b3JpZ2luYWw=",
+    ]);
+    persistence.persistNow();
+    await vi.waitFor(async () =>
+      expect(await read(persistence.durableScope!)).toMatchObject({
+        status: "found",
+        draft: {
+          text: expectedText,
+          attachments: [expect.objectContaining({ fileName: "original.txt" })],
+        },
+      }),
+    );
+  },
+);
 
 it.each(["Cancel goal entry", "Save goal"])(
   "keeps one legacy original after a peer conflict, %s, autosave and reload",

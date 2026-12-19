@@ -133,13 +133,16 @@ export class ChatComposerPersistence {
 
   readonly #getState: () => DurableChatComposerPersistenceState | undefined;
   readonly #onRestored: () => void;
+  readonly #subscribeDraft: (listener: () => void) => () => void;
 
   constructor(
     getState: () => DurableChatComposerPersistenceState | undefined,
     onRestored: () => void = () => {},
+    subscribeDraft: (listener: () => void) => () => void = () => () => {},
   ) {
     this.#getState = getState;
     this.#onRestored = onRestored;
+    this.#subscribeDraft = subscribeDraft;
   }
 
   get active(): boolean {
@@ -177,24 +180,40 @@ export class ChatComposerPersistence {
       return false;
     }
     const owner = captureChatComposerOwner(state);
+    const mode = draftMetadata(undefined, state.chatGoalDraftMode ?? null);
+    const objective = state.chatGoalDraftMode ? state.chatMessage : undefined;
+    const matchesIntent = () =>
+      draftMetadata(undefined, state.chatGoalDraftMode ?? null) === mode &&
+      (objective === undefined || state.chatMessage === objective);
+    let continuation = action;
+    const unsubscribe = this.#subscribeDraft(() => {
+      if (!matchesIntent()) {
+        continuation = () => {};
+      }
+    });
     if (this.#durablePersistence.restoreStatus === "failed") {
       this.#durablePersistence.resetRestoreScope();
       this.#synchronizeDurablePersistence();
     }
     void (async () => {
-      let restoring: Promise<void>;
-      do {
-        restoring = this.restoring;
-        await restoring;
-      } while (restoring !== this.restoring);
-      if (
-        this.#ready &&
-        this.#getState() === state &&
-        isChatComposerOwnerCurrent(state, owner) &&
-        this.durableScope?.scopeKey === scope.scopeKey &&
-        this.#durablePersistence.restoreStatus === "ready"
-      ) {
-        action();
+      try {
+        let restoring: Promise<void>;
+        do {
+          restoring = this.restoring;
+          await restoring;
+        } while (restoring !== this.restoring);
+        if (
+          this.#ready &&
+          this.#getState() === state &&
+          isChatComposerOwnerCurrent(state, owner) &&
+          this.durableScope?.scopeKey === scope.scopeKey &&
+          this.#durablePersistence.restoreStatus === "ready" &&
+          matchesIntent()
+        ) {
+          continuation();
+        }
+      } finally {
+        unsubscribe();
       }
     })();
     return false;
