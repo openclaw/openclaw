@@ -330,6 +330,8 @@ it.each([
   { prompted: true, saveFailure: "before" },
   { prompted: true, saveFailure: "after" },
 ])("replays Pi migration ($prompted, save: $saveFailure)", async ({ prompted, saveFailure }) => {
+  const modelId = prompted && saveFailure === "none" ? "initial" : "selected";
+  let continueAfterRestart: (() => Promise<void>) | undefined;
   await fs.writeFile(path.join(state.workspaceDir, "AGENTS.md"), "BOOTSTRAP-RULES\n");
   const previousCommand = "C:\\adapters\\PI-ACP.BAT";
   const { consumeAcpTurnStream } = await vi.importActual<
@@ -346,7 +348,7 @@ it.each([
     }[];
   } = { checkpoints: [] };
   try {
-    await resumeAfterInterruptedRequest(
+    const replay = await resumeAfterInterruptedRequest(
       [
         ...(prompted
           ? [
@@ -480,11 +482,30 @@ it.each([
             status: await runtime.getStatus({ handle: reloaded }),
           });
         }
-        return { runtime, agent: "pi", command, modelId: "selected" };
+        if (modelId === "initial") {
+          continueAfterRestart = async () => {
+            expect(await options.sessionStore.load(handle.acpxRecordId!)).toMatchObject({
+              acpSessionId: handle.backendSessionId,
+              acpx: { session_options: { model: modelId } },
+            });
+            const before = JSON.parse(await fs.readFile(nativeHistoryPath, "utf8"));
+            await runtime.shutdown();
+            runtime = create();
+            const reloaded = await runtime.ensureSession(target);
+            expect(reloaded.acpxRecordId).toBe(handle.acpxRecordId);
+            expect(await promptJson(runtime, reloaded, "CONTINUED Pi question")).toMatchObject({
+              sessionId: handle.backendSessionId,
+              currentModelId: modelId,
+              history: [...before.history, "CONTINUED Pi question"],
+            });
+          };
+        }
+        return { runtime, agent: "pi", command, modelId };
       },
     );
+    expect(replay.terminal).toEqual({ kind: "ok" });
     const received = JSON.parse(await fs.readFile(nativeHistoryPath, "utf8"));
-    expect(received.currentModelId).toBe("selected");
+    expect(received.currentModelId).toBe(modelId);
     expect(received.history).toHaveLength(prompted ? 2 : 1);
     if (prompted) {
       expect(received.history[0]).toBe("ORIGINAL Pi question");
@@ -505,6 +526,10 @@ it.each([
         models: { currentModelId: "selected" },
       });
       expect(checkpoint.status.lastRequestId).toBeUndefined();
+    }
+    if (modelId === "initial") {
+      assert(continueAfterRestart);
+      await continueAfterRestart();
     }
   } finally {
     for (const runtime of runtimes) {
@@ -543,7 +568,10 @@ it.skipIf(process.platform === "win32")(
         agent: "pi",
         agentRegistry: registry,
         cwd: state.workspaceDir,
-        agentProcessEnv: { HOME: currentHome, PI_CODING_AGENT_DIR: path.join(currentHome, "agent") },
+        agentProcessEnv: {
+          HOME: currentHome,
+          PI_CODING_AGENT_DIR: path.join(currentHome, "agent"),
+        },
       });
       let originalHistory: Buffer | undefined;
       let historyPath = "";

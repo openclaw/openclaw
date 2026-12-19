@@ -2222,6 +2222,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
 
 describe("runAcpHarnessAttempt thinking level", () => {
   function effortRuntime(values?: string[]) {
+    let currentLevel = values?.includes("high") ? "high" : "low";
     const effort = (currentValue: string) => ({
       configOptions: values
         ? [
@@ -2238,13 +2239,19 @@ describe("runAcpHarnessAttempt thinking level", () => {
     return Object.assign(makeRuntime(), {
       getStatus: vi.fn(async () => ({
         models: { currentModelId: "test-model" },
-        details: effort("low"),
+        details: effort(currentLevel),
       })),
-      setConfigOption: vi.fn(async ({ value }: { value: string }) => effort(value)),
+      setModel: vi.fn(async () => {
+        currentLevel = "low";
+      }),
+      setConfigOption: vi.fn(async ({ value }: { value: string }) => {
+        currentLevel = value;
+        return effort(currentLevel);
+      }),
     });
   }
 
-  it("applies the requested level on any agent that advertises thought_level", async () => {
+  it("applies the requested level after same-model selection reconciles configuration", async () => {
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
     const runtime = effortRuntime(["low", "high"]);
     const result = await runAttempt(makeInput({ requestedThinkLevel: "high" }), runtime);

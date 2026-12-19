@@ -905,10 +905,7 @@ export async function runAcpHarnessAttempt(params: {
         `${params.label} does not advertise mistral/${input.modelId}. Refresh models and choose an advertised model.`,
       );
     }
-    const modelChanged = status.models?.currentModelId !== nativeModelId;
-    if (modelChanged) {
-      await runtime.setModel({ handle, model: nativeModelId, signal, assertActive });
-    }
+    await runtime.setModel({ handle, model: nativeModelId, signal, assertActive });
     assertActive();
     const compat = asOptionalRecord(input.model.compat);
     const catalogDefault = compat?.defaultThinkingLevel;
@@ -920,7 +917,7 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     const effort = input.requestedThinkLevel ?? inheritedEffort;
     if (effort !== undefined) {
-      const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
+      const selected = await runtime.getStatus({ handle, signal });
       assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
       const levels = selected.models?.currentModelId === nativeModelId ? option?.values : undefined;

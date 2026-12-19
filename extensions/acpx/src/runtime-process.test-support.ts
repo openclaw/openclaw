@@ -170,11 +170,14 @@ export function packagedPiCli(providerError: string) {
   console.log("0.80.10");
   process.exit(0);
 }
-Promise.all([import("node:fs"), import("node:path"), import("node:crypto"), import("node:readline")])
-  .then(([fs, path, { randomUUID }, { createInterface }]) => {
+Promise.all([import("node:fs"), import("node:path"), import("node:crypto"), import("node:readline"), import("node:os")])
+  .then(([fs, path, { randomUUID }, { createInterface }, { homedir }]) => {
     const model = { provider: "example", id: "test-model", name: "Test model", reasoning: false };
     const sessionId = randomUUID();
-    const directory = path.join(process.env.PI_CODING_AGENT_DIR, "sessions");
+    const directory = path.join(
+      process.env.PI_CODING_AGENT_DIR || path.join(homedir(), ".pi", "agent"),
+      "sessions"
+    );
     const state = {
       sessionId, sessionFile: path.join(directory, sessionId + ".jsonl"),
       model, thinkingLevel: "off", isStreaming: false, isCompacting: false
@@ -183,6 +186,16 @@ Promise.all([import("node:fs"), import("node:path"), import("node:crypto"), impo
     const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
     createInterface({ input: process.stdin }).on("line", (line) => {
       const request = JSON.parse(line);
+      if (request.type === "set_model") {
+        if (request.provider !== model.provider || request.modelId !== model.id) {
+          send({ type: "response", id: request.id, command: request.type, success: false,
+            error: "Unknown model: " + request.provider + "/" + request.modelId });
+          return;
+        }
+        state.model = model;
+        send({ type: "response", id: request.id, command: request.type, success: true, data: model });
+        return;
+      }
       const data = {
         get_state: state, get_available_models: { models: [model] },
         get_commands: { commands: [] }, get_messages: { messages }
