@@ -3288,6 +3288,74 @@ describe("Telegram registered action authority and input contracts", () => {
     }
   });
 
+  it.each(["prior checkpoint", "different bot", "different endpoint", "new address"])(
+    "rebuilds verified private addresses after a %s without repeating the FYI",
+    async (change) => {
+      const telegram = cfg.channels!.telegram!;
+      telegram.botToken = "123456:original";
+      const input = {
+        cfg,
+        agentId: "main",
+        accountId: "default",
+        parent: "456",
+        ...directoryContext,
+      };
+      const view = { operatorId: "operator-a" };
+      const scope = () => resolveTelegramTopicNameCacheScope({ cfg, accountId: input.accountId });
+      const list = () => prepareTelegramThreadListing(input);
+      const first = scope();
+      await updateTopicMetadata(input.parent, 77, { name: "Initial" }, first);
+      const page = await list();
+      expect(page.entries.map(({ name }) => name)).toEqual(["Initial"]);
+      expect(await page.notice?.(view)).toContain("known Telegram topics");
+      await acknowledgeTelegramThreadNotice({ ...input, ...view });
+      if (change === "prior checkpoint") {
+        const store = resolveStorePath(cfg.session?.store, { agentId: input.agentId });
+        await openTelegramTopicProgress().register(
+          sha256Hex(
+            `backfill.v1\0${first.accountScope}\0${input.parent}\0${input.agentId}\0${store}`,
+          ),
+          true,
+        );
+      } else {
+        await page.onRegistered?.();
+        telegram.botToken = "123456:rotated";
+        expect((await list()).entries).toEqual([]);
+        if (change === "different bot") {
+          telegram.botToken = "654321:replacement";
+        } else if (change === "different endpoint") {
+          telegram.apiRoot += "/test";
+        }
+        await updateTopicMetadata(
+          input.parent,
+          change === "new address" ? 78 : 77,
+          { name: "Current" },
+          scope(),
+        );
+      }
+      resetTelegramTopicNameCacheForTest();
+      const refreshed = await list();
+      expect(refreshed.threadOwnerId).toBe(String(scope().botUserId) + "." + endpointId());
+      const initial = { kind: "user", id: "456:topic:77", name: "Initial" };
+      const current = { kind: "user", id: "456:topic:77", name: "Current" };
+      const expected =
+        change === "prior checkpoint"
+          ? [initial]
+          : change === "new address"
+            ? [initial, { ...current, id: "456:topic:78" }]
+            : [current];
+      expect(refreshed.entries.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(expected);
+      expect(await refreshed.notice?.(view)).toBeUndefined();
+      await refreshed.onRegistered?.();
+      resetTelegramTopicNameCacheForTest();
+      const later = await list();
+      expect(later.entries).toEqual([]);
+      expect(later.onRegistered).toBeUndefined();
+      expect(await later.notice?.(view)).toBeUndefined();
+      expect(requests).toEqual([]);
+    },
+  );
+
   it("keeps private backfill independent across accounts sharing a store and chat", async () => {
     cfg.channels!.telegram!.accounts = {
       work: { botToken: "123456:work" },
@@ -3306,11 +3374,19 @@ describe("Telegram registered action authority and input contracts", () => {
       const page = await prepareTelegramThreadListing(request);
       expect(page.entries.map(({ name }) => name)).toEqual([accountId]);
       await page.onRegistered?.();
-      // The pre-upgrade key must still describe this account's completed backfill.
       const key = sha256Hex(
-        `backfill.v1\0${scope.accountScope}\0${input.parent}\0${input.agentId}\0${store}`,
+        JSON.stringify([
+          "backfill",
+          scope.accountScope,
+          input.parent,
+          input.agentId,
+          store,
+          page.threadOwnerId,
+        ]),
       );
-      expect.soft(await openTelegramTopicProgress().lookup(key)).toBe(true);
+      expect
+        .soft(await openTelegramTopicProgress().lookup(key))
+        .toEqual({ registeredTopics: sha256Hex("77") });
       resetTelegramTopicNameCacheForTest();
       expect((await prepareTelegramThreadListing(request)).entries).toEqual([]);
     }
