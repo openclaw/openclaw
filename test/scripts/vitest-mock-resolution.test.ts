@@ -266,6 +266,47 @@ it.each([
   },
 );
 
+it("recovers a shared resolved virtual mock from another importer", async () => {
+  const root = tempDirs.make("vitest-virtual-", import.meta.dirname);
+  async function install(name: string): Promise<{
+    register: () => void;
+    clear: () => void;
+    load: () => Promise<{ name: string }>;
+  }> {
+    const file = path.join(root, `${name}.ts`);
+    fs.writeFileSync(
+      file,
+      `import { vi } from "vitest";
+         const id = "virtual:shared";
+         export const register = () => { vi.doMock(id, () => ({ name: ${JSON.stringify(name)} })); };
+         export const clear = () => { vi.doUnmock(id); };
+         export const load = async () => await vi.importMock(id);`,
+    );
+    return import(file);
+  }
+  const first = await install("first");
+  const second = await install("second");
+  const failure = new Error("shared mock registration failed");
+  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
+  resolver.mockResolvedValue({
+    id: "virtual:shared",
+    url: "/@id/virtual:shared",
+    file: "virtual:shared",
+    external: "virtual:shared",
+  });
+  resolver.mockRejectedValueOnce(failure);
+  first.register();
+  try {
+    await expect(__vitest_mocker__.resolveMocks()).rejects.toBe(failure);
+    second.register();
+    await expect(__vitest_mocker__.resolveMocks()).resolves.toBeUndefined();
+    await expect(second.load()).resolves.toMatchObject({ name: "second" });
+  } finally {
+    first.clear();
+    await __vitest_mocker__.resolveMocks();
+  }
+});
+
 it.each([
   { relative: false, failedFirst: true, missingSecond: false },
   { relative: false, failedFirst: false, missingSecond: false },
