@@ -13,7 +13,10 @@ import {
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
-import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
+import {
+  createCompactionRequestBudget,
+  estimateCompactedRequestTokens,
+} from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
@@ -404,18 +407,30 @@ export async function runEmbeddedAttemptPromptPhase(
             )
           : undefined,
       );
-      if (preparedStreamRuntime.history.explicitChatFork) {
-        const history = boundForkWorkingContext(
-          activeSession.messages,
-          compactionRequestBudget,
-          Math.min(
-            attempt.model.maxTokens,
-            resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
-          ),
-          promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
-        );
+      const { explicitChatFork, handoffStubs } = preparedStreamRuntime.history;
+      if (explicitChatFork || handoffStubs) {
+        const projected = promptContext.projectHistoryForCurrentPrompt(activeSession.messages);
+        let history = activeSession.messages;
+        if (handoffStubs) {
+          if (
+            estimateCompactedRequestTokens(projected, compactionRequestBudget) >
+            compactionRequestBudget.contextWindow - compactionRequestBudget.reserveTokens
+          ) {
+            history = history.map((message) => handoffStubs.get(message) ?? message);
+          }
+        } else {
+          history = boundForkWorkingContext(
+            history,
+            compactionRequestBudget,
+            Math.min(
+              attempt.model.maxTokens,
+              resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
+            ),
+            projected,
+          );
+        }
         if (history !== activeSession.messages) {
-          forkHistoryBounded = true;
+          forkHistoryBounded = Boolean(explicitChatFork);
           activeSession.agent.state.messages = history;
           sessionRuntimeState.prePromptMessageCount = history.length;
           promptContext.hookMessagesForCurrentPrompt = promptContext.projectHistoryForCurrentPrompt(

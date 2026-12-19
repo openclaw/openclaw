@@ -21,10 +21,7 @@ import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
-import {
-  prepareHarnessContextEnginePrompt,
-  resolveAssemblyHistoryTokenBudget,
-} from "../../harness/context-engine-lifecycle.js";
+import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
   type ContextHandoffRecord,
   mayUseSwitchView,
@@ -62,7 +59,6 @@ import { buildAfterTurnRuntimeContext } from "./attempt-prompt-helpers.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
 import { projectCopiedForkMessages } from "./fork-working-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { estimateToolSchemaTokenPressure } from "./preemptive-compaction.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
@@ -141,29 +137,13 @@ export async function prepareEmbeddedAttemptHistory(
   let projectedHistory = false;
   // The switch view this request opens its route's run with, which its replies record.
   let handoffRecord: ContextHandoffRecord | undefined;
+  let handoffStubs: ReadonlyMap<AgentMessage, AgentMessage> | undefined;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
     setActiveSessionSystemPrompt(nextSystemPrompt);
   };
 
-  const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
-  const buildPromptBudget = () => ({
-    contextTokens:
-      attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
-    reserveTokens: settingsManager.getCompactionReserveTokens(),
-    systemPrompt: systemPromptText,
-    inputTokens:
-      activeTurn &&
-      !(
-        activeContextEngine?.info.ownsCompaction &&
-        activeContextEngine.info.activeTurnProjection === "tool-results"
-      )
-        ? estimateVariableRequestTokens(activeTurn, "")
-        : undefined,
-    prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
-  });
-  let promptBudget: ReturnType<typeof buildPromptBudget> | undefined;
   if (isRawModelRun) {
     activeSession.agent.reset();
     setSystemPrompt("");
@@ -486,15 +466,6 @@ export async function prepareEmbeddedAttemptHistory(
           maxActiveTranscriptBytes: transcriptMaxBytes,
         }),
         transcriptMaxBytes,
-        historyTokenBudget: () => {
-          const available = resolveAssemblyHistoryTokenBudget({
-            ...attempt,
-            promptBudget: (promptBudget ??= buildPromptBudget()),
-          });
-          return available === undefined
-            ? undefined
-            : available - estimateToolSchemaTokenPressure(activeSession.agent.state.tools);
-        },
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
@@ -527,6 +498,7 @@ export async function prepareEmbeddedAttemptHistory(
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;
         handoffRecord = cacheReadFork ? undefined : view.record;
+        handoffStubs = view.handoffStubs;
         // No user notice: the view's pointer lets the model read omitted turns itself.
         if (view.switched) {
           log.info(
@@ -549,6 +521,7 @@ export async function prepareEmbeddedAttemptHistory(
     }
   }
 
+  const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
@@ -561,7 +534,21 @@ export async function prepareEmbeddedAttemptHistory(
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
     memoryProjectKey: attempt.preparedModelRuntime?.projectKey ?? undefined,
-    promptBudget: promptBudget ?? buildPromptBudget(),
+    promptBudget: {
+      contextTokens:
+        attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
+      reserveTokens: settingsManager.getCompactionReserveTokens(),
+      systemPrompt: systemPromptText,
+      inputTokens:
+        activeTurn &&
+        !(
+          activeContextEngine?.info.ownsCompaction &&
+          activeContextEngine.info.activeTurnProjection === "tool-results"
+        )
+          ? estimateVariableRequestTokens(activeTurn, "")
+          : undefined,
+      prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
+    },
     ...(activeContextEngine
       ? {
           runtimeContext: buildAfterTurnRuntimeContext({
@@ -601,5 +588,6 @@ export async function prepareEmbeddedAttemptHistory(
     ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
     ...(projectedHistory ? { projectedHistory: true as const } : {}),
     ...(handoffRecord ? { handoffRecord } : {}),
+    ...(handoffStubs ? { handoffStubs } : {}),
   };
 }

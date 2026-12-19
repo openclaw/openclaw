@@ -86,6 +86,48 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  it.each([
+    { tokens: 3_500, pendingImageCount: 0, toolChars: 0, full: true },
+    { tokens: 3_500, pendingImageCount: 1, toolChars: 0, full: false },
+    { tokens: 1_000, pendingImageCount: 0, toolChars: 0, full: false },
+    { tokens: 3_000, pendingImageCount: 0, toolChars: 5_000, full: false },
+  ])(
+    "fits handoff results around $pendingImageCount images and $toolChars tool characters in $tokens tokens",
+    async ({ tokens, pendingImageCount, toolChars, full }) => {
+      const { input, promptState } = createFixture({ pendingImageCount });
+      const { activeSession } = input.prepared.sessionRuntime.agentSession;
+      const goal = { role: "user" as const, content: "Check staging only.", timestamp: 1 };
+      const receipt = {
+        role: "toolResult" as const,
+        toolCallId: "build",
+        toolName: "read",
+        content: [{ type: "text" as const, text: "x".repeat(5_000) }],
+        isError: false,
+        timestamp: 2,
+      };
+      const stub = {
+        ...receipt,
+        content: [{ type: "text" as const, text: "[tool result elided]" }],
+      };
+      activeSession.agent.state.messages = [goal, receipt];
+      input.preparedStreamRuntime.history.handoffStubs = new Map([[receipt, stub]]);
+      if (toolChars) {
+        Object.assign(activeSession.agent.state, {
+          tools: [{ name: "read", description: "x".repeat(toolChars), parameters: {} }],
+        });
+      }
+      mocks.preparePromptContext.mockReturnValue({
+        ...mocks.preparePromptContext(),
+        contextTokenBudget: tokens,
+        hookMessagesForCurrentPrompt: activeSession.messages,
+        projectHistoryForCurrentPrompt: (messages: typeof activeSession.messages) => messages,
+      });
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      expect(activeSession.messages).toEqual([goal, full ? receipt : stub]);
+    },
+  );
+
   it("installs automatic request-boundary compaction on an enabled user turn", async () => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
     input.prepared.sessionRuntime.agentSession.compactionEnabled = true;

@@ -1212,14 +1212,12 @@ it("keeps earlier history that fits beside the projected read on a compaction re
 });
 
 it.each([
-  { limit: 8_000, historyTokens: 60_000, followUp: false, restore: false },
-  { limit: 10_000, historyTokens: 60_000, followUp: false, restore: true },
-  { limit: 10_000, historyTokens: 60_000, followUp: true, restore: false },
-  { limit: 10_000, historyTokens: 1_000, followUp: false, restore: false },
-  { limit: 10_000, historyTokens: 3_000, followUp: false, restore: false, toolChars: 5_000 },
+  { limit: 8_000, followUp: false, restore: false },
+  { limit: 10_000, followUp: false, restore: true },
+  { limit: 10_000, followUp: true, restore: false },
 ])(
-  "preserves corrections with $limit transcript bytes, $historyTokens history tokens and follow-up=$followUp",
-  async ({ limit, historyTokens, followUp, restore, toolChars }) => {
+  "preserves corrections with $limit transcript bytes and follow-up=$followUp",
+  async ({ limit, followUp, restore }) => {
     const { input, messages, agent, assertActive } = createFixture();
     mocks.readEntry.mockResolvedValue(undefined);
     using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
@@ -1264,9 +1262,7 @@ it.each([
     Object.assign(input.attempt, {
       replayCurrentTranscript: true,
       userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
-      contextTokenBudget:
-        input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() +
-        historyTokens,
+      contextTokenBudget: 64_000,
       config: {
         ...input.attempt.config,
         agents: {
@@ -1282,12 +1278,7 @@ it.each([
       capabilityToolNames: new Set(["read"]),
       replayAllowedToolNames: new Set(["read"]),
     });
-    if (toolChars) {
-      Object.assign(agent.state, {
-        tools: [{ name: "read", description: "x".repeat(toolChars), parameters: {} }],
-      });
-    }
-    await prepareEmbeddedAttemptHistory(input, assertActive);
+    const prepared = await prepareEmbeddedAttemptHistory(input, assertActive);
     const sent = agent.state.messages;
     expect(sent.slice(1, 3)).toEqual([goal, correction]);
     const results = sent.filter((row) => row.role === "toolResult");
@@ -1298,6 +1289,7 @@ it.each([
         text: restore ? "b".repeat(5_600) : expect.stringContaining("tool result elided"),
       },
     ]);
+    expect(prepared.handoffStubs?.has(results[1]!) ?? false).toBe(restore);
     expect(sent.at(-1)).toEqual(pending);
   },
 );

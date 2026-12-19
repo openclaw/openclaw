@@ -17,7 +17,6 @@ import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
-import { estimateMessageTokenPressure, SAFETY_MARGIN } from "../sessions/context-token-pressure.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
@@ -583,20 +582,15 @@ function restoreHandoffResults(input: {
   measure: (message: AgentMessage) => number;
   bytes: number;
   transcriptMaxBytes?: number;
-  historyTokenBudget?: number;
-}): boolean {
+}) {
   const { history, fullResults, measure } = input;
-  let bytes = input.bytes;
+  const stubs = new Map<AgentMessage, AgentMessage>();
   const serialized = (message: AgentMessage) => Buffer.byteLength(JSON.stringify(message)) + 1;
-  const remaining = (cap: number | undefined, cost: (message: AgentMessage) => number) =>
-    cap === undefined ? Infinity : history.reduce((left, message) => left - cost(message), cap);
-  let transcriptLeft = remaining(input.transcriptMaxBytes, serialized) - 2;
-  let tokensLeft = remaining(
-    input.historyTokenBudget === undefined
-      ? undefined
-      : Math.floor(input.historyTokenBudget / SAFETY_MARGIN),
-    estimateMessageTokenPressure,
-  );
+  let transcriptLeft =
+    input.transcriptMaxBytes === undefined
+      ? Infinity
+      : history.reduce((left, message) => left - serialized(message), input.transcriptMaxBytes - 2);
+  let bytes = input.bytes;
   let elided = false;
   for (let index = history.length - 1; index >= 0; index--) {
     const stub = history[index]!;
@@ -605,25 +599,17 @@ function restoreHandoffResults(input: {
       continue;
     }
     const extra = measure(full) - measure(stub);
-    if (extra > bytes) {
-      elided = true;
-      continue;
-    }
-    const serializedDelta = transcriptLeft === Infinity ? 0 : serialized(full) - serialized(stub);
-    const tokenDelta =
-      tokensLeft === Infinity
-        ? 0
-        : estimateMessageTokenPressure(full) - estimateMessageTokenPressure(stub);
-    if (serializedDelta > transcriptLeft || tokenDelta > tokensLeft) {
+    const delta = transcriptLeft === Infinity ? 0 : serialized(full) - serialized(stub);
+    if (extra > bytes || delta > transcriptLeft) {
       elided = true;
       continue;
     }
     bytes -= extra;
-    transcriptLeft -= serializedDelta;
-    tokensLeft -= tokenDelta;
+    transcriptLeft -= delta;
+    stubs.set(full, stub);
     history[index] = full;
   }
-  return elided;
+  return { elided, stubs };
 }
 
 /**
@@ -722,7 +708,6 @@ export function selectSwitchView(params: {
   maxBytes: number;
   /** The configured active-transcript limit; a compaction summary over it cannot be kept. */
   transcriptMaxBytes?: number;
-  historyTokenBudget?: () => number | undefined;
   /** Send time of this request when this route has not answered in the current run. */
   now: number;
   /** This route's prompt-cache lifetime as of the given history, or undefined for none. */
@@ -749,6 +734,7 @@ export function selectSwitchView(params: {
       messages: AgentMessage[];
       omitted: number;
       switched: boolean;
+      handoffStubs?: ReadonlyMap<AgentMessage, AgentMessage>;
       /** The view opened a cold return of the same route rather than a switch. */
       idle?: true;
       /** On a switch, what the request's replies record so the run's later turns keep the view. */
@@ -1165,21 +1151,23 @@ export function selectSwitchView(params: {
     ...selection.messages,
     ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
   ];
+  let handoffStubs: ReadonlyMap<AgentMessage, AgentMessage> | undefined;
   if (selection.fullResults.size) {
-    const elided = restoreHandoffResults({
+    const { elided, stubs } = restoreHandoffResults({
       history,
       fullResults: selection.fullResults,
       measure,
       bytes: selection.bytes,
       transcriptMaxBytes: params.transcriptMaxBytes,
-      historyTokenBudget: params.historyTokenBudget?.(),
     });
+    handoffStubs = stubs.size ? stubs : undefined;
     if (!elided && pointer && !selection.omitted && historyTool) {
       history[0] = pointerMessage(selection.notice(false)!);
     }
   }
   return {
     messages: [...history, ...messages.slice(pendingStart)],
+    ...(handoffStubs ? { handoffStubs } : {}),
     omitted: selection.omitted,
     switched,
     ...(idle ? { idle: true as const } : {}),
