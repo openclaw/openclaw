@@ -377,44 +377,53 @@ describe("update command admission with fresh state", () => {
     },
   );
 
+  const unsafeDefinition =
+    'SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service file "/u/50-x.conf" is group/world-writable.';
   it.each([
-    'SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service file "/u/50-x.conf" is group/world-writable.',
-    undefined,
-  ])("previews the first release service definition refusal %s", async (definitionRefusal) => {
-    writeFreshJson(path.join(fixture.root, "package.json"), {
-      name: "openclaw",
-      version: "2026.9.1",
-    });
-    const inspect = vi.mocked(databaseContext.inspectUpdateDatabaseContexts);
-    const inspectFresh = inspect.getMockImplementation()!;
-    inspect.mockImplementation(async (params) => ({
-      ...(await inspectFresh(params)),
-      service: {
-        stopped: false,
-        running: false,
-        inspected: true,
-        runtimeInspected: true,
-        serviceUpdateVerdict: {
-          kind: "owned",
-          root: fixture.root,
-          fingerprint: "fixture",
-          refreshDefinition: !definitionRefusal,
-          ...(definitionRefusal ? { definitionRefusal } : {}),
-        },
-      },
-    }));
-
-    await updateCommand({ dryRun: true, json: true, yes: true });
-
-    const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
-    if (definitionRefusal) {
-      preview.toMatchObject({
-        failures: [{ reason: "service-definition", message: definitionRefusal }],
+    [undefined, "package", unsafeDefinition, true],
+    [undefined, "package", undefined, false],
+    ["dev", "package", unsafeDefinition, true],
+    ["dev", "checkout", unsafeDefinition, false],
+  ] as const)(
+    "previews a %s release service definition refusal for the %s service: %s",
+    async (channel, owner, definitionRefusal, refused) => {
+      writeFreshJson(path.join(fixture.root, "package.json"), {
+        name: "openclaw",
+        version: "2026.9.1",
       });
-    } else {
-      preview.not.toHaveProperty("failures");
-    }
-  });
+      const checkout = path.join(fixture.root, "missing-checkout");
+      vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+      const inspect = vi.mocked(databaseContext.inspectUpdateDatabaseContexts);
+      const inspectFresh = inspect.getMockImplementation()!;
+      inspect.mockImplementation(async (params) => ({
+        ...(await inspectFresh(params)),
+        service: {
+          stopped: false,
+          running: false,
+          inspected: true,
+          runtimeInspected: true,
+          serviceUpdateVerdict: {
+            kind: "owned",
+            root: owner === "checkout" ? checkout : params.roots[0]!,
+            fingerprint: "fixture",
+            refreshDefinition: !definitionRefusal,
+            ...(definitionRefusal ? { definitionRefusal } : {}),
+          },
+        },
+      }));
+
+      await updateCommand({ channel, dryRun: true, json: true, yes: true });
+
+      const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
+      if (refused) {
+        preview.toMatchObject({
+          failures: [{ reason: "service-definition", message: definitionRefusal }],
+        });
+      } else {
+        preview.not.toHaveProperty("failures");
+      }
+    },
+  );
 
   it("previews managed Git release preparation and launcher forwarding for a source checkout", async () => {
     const base = dirs.make("update-git-preview-");

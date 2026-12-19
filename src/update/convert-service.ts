@@ -18,10 +18,8 @@ import { resolveGatewayService } from "../daemon/service.js";
 import { createNullWriter } from "../shared/null-writer.js";
 import { activeManagedNodePatch } from "./managed-node.js";
 
-export const isSystemServiceSource = (source?: string) =>
-  /^\/(?:Library\/LaunchDaemons|etc\/systemd|usr\/lib\/systemd|lib\/systemd)\//.test(
-    source?.replaceAll("\\", "/") ?? "",
-  );
+export const isSystemServiceSource = (source = "") =>
+  /^\/(?:Library\/LaunchDaemons|etc\/systemd|usr\/lib\/systemd|lib\/systemd)\//.test(source);
 
 export async function stageReleaseService(params: {
   runningRoot: string;

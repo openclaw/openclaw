@@ -191,7 +191,12 @@ export async function previewUpdateCommand(params: {
       prepared.installKind === "package" &&
       target.updateInstallKind === "package";
     const verdict = preflight.service?.serviceUpdateVerdict;
-    if (releaseConversion && verdict?.kind === "owned" && verdict.definitionRefusal) {
+    if (
+      releaseConversion &&
+      verdict?.kind === "owned" &&
+      verdict.root === target.root &&
+      verdict.definitionRefusal
+    ) {
       reportRefusal({ reason: "service-definition", message: verdict.definitionRefusal });
     }
     const actions: string[] = [];
