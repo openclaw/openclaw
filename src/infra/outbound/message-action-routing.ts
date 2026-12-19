@@ -165,6 +165,7 @@ export async function prepareMessageRoute(params: {
     fallbackChannel:
       action === "read" && requestedChannel ? undefined : input.toolContext?.currentChannelProvider,
     agentId,
+    action,
   });
   const { channel, plugin: channelPlugin } = selection;
   actionParams.channel = channel;
