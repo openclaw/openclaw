@@ -88,7 +88,7 @@ extension NodeAppModel {
 
     /// Selectable agents to draw: the live roster, or the last known one until `agents.list` answers.
     var displayAgents: [AgentSummary] {
-        guard self.gatewayAgents.isEmpty else { return self.gatewayAgents.filter(\.isSelectableAgent) }
+        if let agents = self.selectableGatewayAgents { return agents }
         return self.cachedAgentIdentities.agents.map { agent in
             AgentSummary(
                 id: agent.agentID,

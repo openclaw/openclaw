@@ -459,6 +459,7 @@ struct RootSearchScreen: View {
             label()
         }
         .buttonStyle(.plain)
+        .disabled(target == .newChat && !self.appModel.canStartNewChat)
         .accessibilityLabel(Text(verbatim: title))
     }
 

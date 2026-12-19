@@ -607,14 +607,26 @@ final class NodeAppModel {
         UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
     })
     var gatewayDefaultAgentId: String?
-    var gatewayAgents: [AgentSummary] = []
+    private var gatewayAgentRoster: [AgentSummary]?
+    private var gatewayAgentRosterLoadFailed = false
+    private(set) var isRetryingGatewayAgentRoster = false
+
+    var showsGatewayAgentRosterRetry: Bool {
+        self.operatorConnected && self.gatewayAgentRoster == nil && self.gatewayAgentRosterLoadFailed
+    }
+
+    var gatewayAgents: [AgentSummary] {
+        get { self.gatewayAgentRoster ?? [] }
+        set { self.gatewayAgentRoster = newValue }
+    }
+
+    var selectableGatewayAgents: [AgentSummary]? {
+        self.gatewayAgentRoster?.filter(\.isSelectableAgent)
+    }
+
     var openChatRequestID: Int = 0
     @ObservationIgnored private var consumedOpenChatRequestID: Int = 0
     private(set) var pendingLiveVoiceStart = false
-    var newChatRequestID: Int = 0
-    // RootTabs has one chat destination; keep its acknowledgement here so recreating
-    // that destination cannot replay a request that the prior view already handled.
-    @ObservationIgnored private var consumedNewChatRequestID: Int = 0
     var dashboardNavigationRequestID: Int = 0
     @ObservationIgnored private var consumedDashboardNavigationRequestID: Int = 0
     var gatewaySetupRequestID: Int = 0
@@ -729,7 +741,7 @@ final class NodeAppModel {
     /// Primary "node" connection: used for device capabilities and node.invoke requests.
     private let nodeGateway = GatewayNodeSession()
     // Secondary "operator" connection: used for chat/talk/config/voicewake requests.
-    private let operatorGateway = GatewayNodeSession()
+    private let operatorGateway: GatewayNodeSession
     private var nodeGatewayTask: Task<Void, Never>?
     @ObservationIgnored private var nodeApprovalTask: Task<Void, Never>?
     @ObservationIgnored private var nodeHostStatsTask: Task<Void, Never>?
@@ -1545,6 +1557,7 @@ final class NodeAppModel {
         talkMode: TalkModeManager = TalkModeManager(),
         voiceNoteRecorder: OpenClawVoiceNoteRecorder = OpenClawVoiceNoteRecorder(),
         audioAdmissionInitiallyAllowed: Bool = true,
+        operatorGateway: GatewayNodeSession = GatewayNodeSession(),
         restoringSavedGatewayRoute: Bool = false,
         mediaAuthorizationProvider: @escaping @MainActor () -> MediaAuthorizationSnapshot = { .current() })
     {
@@ -1574,6 +1587,7 @@ final class NodeAppModel {
         self.watchMessagingService = watchMessagingService
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
+        self.operatorGateway = operatorGateway
         // Apply committed registry changes before another UI action can resolve chat ownership.
         let center = NotificationCenter.default
         let registryChanged = GatewaySettingsStore.gatewayRegistryDidChange
@@ -2213,12 +2227,17 @@ final class NodeAppModel {
     }
 
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
+        let generation = self.operatorAuthorityGeneration
+        guard let sourceGatewayID = self.chatTranscriptCacheGatewayID else { return }
+        func isCurrent() -> Bool {
+            shouldApply() && !Task.isCancelled && self.operatorConnected &&
+                self.operatorAuthorityGeneration == generation &&
+                GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
+        }
+        let sourceStore = await self.prepareChatOfflineStore()
+        guard let sourceRoute = await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID),
+              isCurrent() else { return }
         do {
-            guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
-                  let sourceStore = await self.prepareChatOfflineStore(),
-                  GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID),
-                  let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
-            else { return }
             let request = OpenClawChatGatewayRequests.agentsList(timeoutMs: 8000)
             let res = try await operatorGateway.request(
                 request,
@@ -2228,21 +2247,32 @@ final class NodeAppModel {
                 scope: decoded.scope.value as? String,
                 mainSessionKey: decoded.mainkey,
                 defaultAgentID: decoded.defaultid)
-            guard shouldApply(),
-                  GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
-            else { return }
+            guard await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute,
+                  isCurrent() else { return }
             self.gatewayDefaultAgentId = decoded.defaultid
-            self.gatewayAgents = decoded.agents
             self.gatewaySessionScope = decoded.scope.value as? String
             self.applyMainSessionKey(decoded.mainkey)
 
-            self.retireSelectedAgentIfRemoved(from: decoded.agents)
-            self.synchronizeTalkSessionKey()
-            if let routingIdentity {
+            self.applyGatewayAgentRoster(decoded.agents)
+            if let routingIdentity, let sourceStore,
+               GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID)
+            {
                 await sourceStore.storeSessionRoutingIdentity(routingIdentity)
             }
         } catch {
-            // Best-effort only.
+            guard await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute,
+                  isCurrent(), self.gatewayAgentRoster == nil else { return }
+            self.gatewayAgentRosterLoadFailed = true
+        }
+    }
+
+    func retryGatewayAgentRoster() async {
+        guard self.showsGatewayAgentRosterRetry, !self.isRetryingGatewayAgentRoster else { return }
+        let generation = self.operatorAuthorityGeneration
+        self.isRetryingGatewayAgentRoster = true
+        await self.refreshAgentsFromGateway()
+        if self.operatorAuthorityGeneration == generation {
+            self.isRetryingGatewayAgentRoster = false
         }
     }
 
@@ -2268,7 +2298,20 @@ final class NodeAppModel {
         await self.refreshAgentsFromGateway(shouldApply: isCurrent)
     }
 
-    func retireSelectedAgentIfRemoved(from agents: [AgentSummary]) {
+    func applyGatewayAgentRoster(_ agents: [AgentSummary]) {
+        self.gatewayAgents = agents
+        self.gatewayAgentRosterLoadFailed = false
+        self.retireSelectedAgentIfRemoved(from: agents)
+        if let draft = self.chatPresentation.viewModel, draft.isNewChatDraft,
+           draft.sessionKey == self.focusedChatSessionKey,
+           !self.isSelectableChatDraft(sessionKey: draft.sessionKey)
+        {
+            self.focusChatSession(nil)
+        }
+        self.synchronizeTalkSessionKey()
+    }
+
+    private func retireSelectedAgentIfRemoved(from agents: [AgentSummary]) {
         let selected = (self.selectedAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !selected.isEmpty,
               !agents.contains(where: { $0.id == selected && $0.isSelectableAgent })
@@ -2276,7 +2319,7 @@ final class NodeAppModel {
         self.setSelectedAgentId(nil)
     }
 
-    func setSelectedAgentId(_ agentId: String?) {
+    func setSelectedAgentId(_ agentId: String?, preservingFocusedChatSession: Bool = false) {
         let trimmed = (agentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let nextSelectedAgentId = trimmed.isEmpty ? nil : trimmed
         let currentSelectedAgentId = self.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2294,9 +2337,11 @@ final class NodeAppModel {
                 agentId: self.selectedAgentId)
         }
         if selectedAgentChanged {
-            self.focusedChatSessionKey = nil
-            if let stableID {
-                GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
+            if !preservingFocusedChatSession {
+                self.focusedChatSessionKey = nil
+                if let stableID {
+                    GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
+                }
             }
             self.shareDeliveryChannel = nil
             self.shareDeliveryTo = nil
@@ -3706,9 +3751,9 @@ extension NodeAppModel {
 extension NodeAppModel {
     var mainSessionKey: String {
         let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey)
-        let agentId = (selectedAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultId = (gatewayDefaultAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if agentId.isEmpty || (!defaultId.isEmpty && agentId == defaultId) { return base }
+        guard let agentId = self.activeAgentID,
+              agentId != Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        else { return base }
         return SessionKey.makeAgentSessionKey(agentId: agentId, baseKey: base)
     }
 
@@ -3783,17 +3828,92 @@ extension NodeAppModel {
         }
     }
 
-    func requestNewChat() {
-        self.newChatRequestID &+= 1
+    var canStartNewChat: Bool {
+        self.isOperatorGatewayConnected && self.gatewayAgentRoster != nil && self.activeAgentID != nil
     }
 
-    func consumeNewChatRequest(_ requestID: Int) -> Bool {
-        guard requestID != 0,
-              requestID == self.newChatRequestID,
-              requestID != self.consumedNewChatRequestID
+    func isSelectableChatDraft(sessionKey: String) -> Bool {
+        guard let agents = self.selectableGatewayAgents else { return !self.isOperatorGatewayConnected }
+        let agentID = OpenClawChatSessionKey.agentID(from: sessionKey)
+        return agents.contains { $0.id == agentID }
+    }
+
+    @discardableResult
+    func startNewChatDraft(
+        in viewModel: OpenClawChatViewModel,
+        selecting agentID: String? = nil,
+        focusComposer: Bool = false,
+        quoting excerpt: OpenClawChatReplyTarget? = nil,
+        onRefused: (String) -> Void = { _ in },
+        onAccepted: () -> Void = {}) -> Bool
+    {
+        guard let target = agentID ?? self.activeAgentID,
+              self.selectableGatewayAgents?.contains(where: { $0.id == target }) == true
         else { return false }
-        self.consumedNewChatRequestID = requestID
+        let isRestartingSameDraft = agentID == nil && viewModel.isNewChatDraft &&
+            OpenClawChatSessionKey.agentID(from: viewModel.sessionKey) == target
+        guard viewModel.startNewChatDraft(
+            agentID: isRestartingSameDraft ? nil : target,
+            focusComposer: focusComposer,
+            quoting: excerpt,
+            onRefused: onRefused,
+            onAccepted: onAccepted)
+        else { return false }
+        if let agentID {
+            self.setSelectedAgentId(agentID, preservingFocusedChatSession: true)
+        }
         return true
+    }
+
+    @discardableResult
+    func requestNewChat(from source: OpenClawChatViewModel? = nil, onAccepted: () -> Void = {}) -> Bool {
+        guard self.canStartNewChat else {
+            return self.refuseNewChat(self.newChatUnavailableMessage)
+        }
+        if source == nil {
+            self.chatPresentation.sync(appModel: self)
+        }
+        guard let viewModel = self.chatPresentation.viewModel,
+              source == nil || (source === viewModel && viewModel.sessionKey == self.chatSessionKey),
+              self.chatPresentation.isCurrent(appModel: self)
+        else {
+            return self.refuseNewChat(String(localized: "Chat changed. Try again in the current chat."))
+        }
+        var refusal: String?
+        guard self.startNewChatDraft(
+            in: viewModel,
+            focusComposer: UIDevice.current.userInterfaceIdiom == .phone,
+            onRefused: { refusal = $0 },
+            onAccepted: onAccepted)
+        else {
+            return self.refuseNewChat(refusal ?? String(
+                localized: "Draft unavailable. Try again in the current chat."))
+        }
+        self.chatPresentation.sync(appModel: self)
+        return true
+    }
+
+    private var newChatUnavailableMessage: String {
+        if !self.isOperatorGatewayConnected {
+            return String(localized: "Gateway disconnected. Reconnect and try again.")
+        }
+        if self.showsGatewayAgentRosterRetry, !self.isRetryingGatewayAgentRoster {
+            return String(
+                format: String(
+                    localized: "Can’t load agents. Tap “%@” in the sidebar.",
+                    comment: "%@ is the Try again button in the sidebar that reloads the agent list."),
+                String(localized: "Try again"))
+        }
+        if self.gatewayAgentRoster == nil {
+            return String(localized: "Agents are loading. Try again shortly.")
+        }
+        return String(
+            localized: "No agents available. Ask your admin for access.")
+    }
+
+    private func refuseNewChat(_ message: String) -> Bool {
+        self.toasts.post(OpenClawToast(message, systemImage: "exclamationmark.bubble", kind: .warning))
+        return false
     }
 
     func consumeDashboardNavigationRequest(_ requestID: Int) -> Bool {
@@ -3838,7 +3958,7 @@ extension NodeAppModel {
         if let sessionAgentId = OpenClawChatSessionKey.agentID(from: chatSessionKey) {
             return sessionAgentId
         }
-        return self.selectedOrDefaultAgentId
+        return self.bareChatAgentID ?? ""
     }
 
     /// Verified routing owner for sends. Unlike `chatAgentId`, this has no
@@ -3848,7 +3968,15 @@ extension NodeAppModel {
         if let sessionAgentId = OpenClawChatSessionKey.agentID(from: chatSessionKey) {
             return sessionAgentId.lowercased()
         }
-        return Self.trimmedOrNil(self.selectedOrDefaultAgentId)?.lowercased()
+        return self.bareChatAgentID?.lowercased()
+    }
+
+    private var bareChatAgentID: String? {
+        if let agents = self.selectableGatewayAgents, self.focusedChatSessionKey != nil {
+            let selected = Self.trimmedOrNil(self.selectedAgentId)
+            return agents.first { $0.id == selected }?.id ?? Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        }
+        return self.activeAgentID
     }
 
     var chatSessionRoutingContract: String? {
@@ -3885,11 +4013,16 @@ extension NodeAppModel {
     }
 
     var activeAgentName: String {
-        self.agentDisplayName(for: self.selectedOrDefaultAgentId)
+        self.agentDisplayName(for: self.activeAgentID ?? "")
     }
 
-    private var selectedOrDefaultAgentId: String {
-        Self.trimmedOrNil(self.selectedAgentId) ?? Self.trimmedOrNil(self.gatewayDefaultAgentId) ?? ""
+    var activeAgentID: String? {
+        let selected = Self.trimmedOrNil(self.selectedAgentId)
+        let canonicalDefault = Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        guard let agents = self.selectableGatewayAgents else { return selected ?? canonicalDefault }
+        return agents.first { $0.id == selected }?.id
+            ?? agents.first { $0.id == canonicalDefault }?.id
+            ?? agents.first?.id
     }
 
     func agentDisplayName(for agentId: String) -> String {
@@ -4267,7 +4400,8 @@ extension NodeAppModel {
         self.gatewaySessionScope = nil
         self.gatewayAccentColorHex = nil
         self.gatewayDefaultAgentId = nil
-        self.gatewayAgents = []
+        self.gatewayAgentRoster = nil
+        self.gatewayAgentRosterLoadFailed = false
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
         // while initial connects and target changes must not inherit another route.
@@ -5609,6 +5743,8 @@ extension NodeAppModel {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
+        self.gatewayAgentRosterLoadFailed = false
+        self.isRetryingGatewayAgentRoster = false
         if let current {
             if case .probe = self.pendingForegroundRecovery?.step { self.pendingForegroundRecovery = nil }
             if self.savedDrafts?.profile != current.profileID { self.savedDrafts = nil }

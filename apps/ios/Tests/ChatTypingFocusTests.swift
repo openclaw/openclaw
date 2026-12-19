@@ -400,6 +400,63 @@ final class ChatTypingFocusTests: XCTestCase {
         }
     }
 
+    func testQuotedDraftFocusesReplacementAgentEditor() throws {
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive })
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let appModel = NodeAppModel()
+        appModel.enterScreenshotFixtureMode()
+        appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-quote-account")
+        appModel.gatewayDefaultAgentId = "writer"
+        appModel.applyGatewayAgentRoster([.init(id: "reviewer", name: "Reviewer")])
+        let sourceKey = "agent:writer:shared-quote"
+        appModel.openChat(sessionKey: sourceKey)
+        let owner = appModel.chatPresentation
+        owner.sync(appModel: appModel)
+        let source = try XCTUnwrap(owner.viewModel)
+        defer {
+            owner.viewModel?.detachTransport()
+            appModel.focusChatSession(nil)
+        }
+        let gatewayController = GatewayConnectionController(appModel: appModel, startDiscovery: false)
+        let controller = UIHostingController(rootView: ChatTypingRenderedOwner()
+            .environment(AppAppearanceModel())
+            .environment(appModel)
+            .environment(appModel.voiceWake)
+            .environment(gatewayController))
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.endEditing(true)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKeyAndVisible()
+        }
+        ChatTypingMainRunLoop.settle { Self.composer(in: controller.view) != nil }
+        let oldEditor = try XCTUnwrap(Self.composer(in: controller.view))
+        let oldPresentation = owner.presentationID
+        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "Quoted source", senderLabel: "Writer")
+
+        XCTAssertTrue(owner.startQuotedNewChat(
+            in: source, quoting: excerpt, appModel: appModel, focusReplacementComposer: true))
+
+        let draft = try XCTUnwrap(owner.viewModel)
+        XCTAssertNotEqual(owner.presentationID, oldPresentation)
+        XCTAssertEqual(draft.activeAgentId, "reviewer")
+        XCTAssertEqual(draft.replyTarget, excerpt)
+        XCTAssertTrue(draft.attachments.isEmpty)
+        ChatTypingMainRunLoop.settle {
+            guard let editor = Self.composer(in: controller.view) else { return false }
+            return editor !== oldEditor && editor.isFirstResponder
+        }
+        XCTAssertFalse(owner.startQuotedNewChat(
+            in: source, quoting: excerpt, appModel: appModel, focusReplacementComposer: true))
+        XCTAssertTrue(owner.viewModel === draft)
+    }
+
     private static func checkTyping(changesAccount: Bool) throws {
         let scene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -408,6 +465,8 @@ final class ChatTypingFocusTests: XCTestCase {
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let appModel = NodeAppModel()
         appModel.enterScreenshotFixtureMode()
+        let agents = appModel.gatewayAgents
+        appModel.gatewayAgents = []
         appModel.gatewayDefaultAgentId = nil
         appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-first-account")
         let owner = appModel.chatPresentation
@@ -463,6 +522,7 @@ final class ChatTypingFocusTests: XCTestCase {
         }
 
         appModel.gatewayDefaultAgentId = "main"
+        appModel.gatewayAgents = agents
         if changesAccount {
             appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-second-account")
         }

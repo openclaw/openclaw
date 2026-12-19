@@ -182,7 +182,10 @@ final class IOSChatViewModelOwner {
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.statusStrip.toasts = appModel.toasts
-        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.openNewChat = { [weak appModel, weak viewModel] onAccepted in
+            guard let appModel, let viewModel else { return false }
+            return appModel.requestNewChat(from: viewModel, onAccepted: onAccepted)
+        }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
@@ -217,6 +220,27 @@ final class IOSChatViewModelOwner {
                 self.sync(appModel: appModel)
             }
         }
+    }
+
+    func startQuotedNewChat(
+        in model: OpenClawChatViewModel,
+        quoting excerpt: OpenClawChatReplyTarget,
+        appModel: NodeAppModel,
+        focusReplacementComposer: Bool) -> Bool
+    {
+        guard self.viewModel === model,
+              self.isCurrent(appModel: appModel),
+              model.sessionKey == appModel.chatSessionKey,
+              appModel.canStartNewChat
+        else { return false }
+        let changesAgent = Self.transportAgentID(appModel.activeAgentID) != self.transportAgentID
+        guard appModel.startNewChatDraft(
+            in: model,
+            focusComposer: changesAgent && focusReplacementComposer,
+            quoting: excerpt)
+        else { return false }
+        if changesAgent { self.sync(appModel: appModel) }
+        return true
     }
 
     func composerModelResolver() -> @MainActor () -> OpenClawChatViewModel? {

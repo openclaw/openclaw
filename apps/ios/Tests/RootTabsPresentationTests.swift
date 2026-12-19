@@ -1,10 +1,10 @@
-import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 struct RootTabsPresentationTests {
@@ -92,17 +92,107 @@ struct RootTabsPresentationTests {
         #expect(RootSidebar.gatewayName(serverName: nil, remoteAddress: "\n") == "Connection")
     }
 
-    @Test func `new chat request is consumed once by the active chat owner`() {
+    @Test func `slash new rejected after submission preserves the source composer`() async throws {
         let appModel = NodeAppModel()
+        appModel.enterScreenshotFixtureMode()
+        let owner = appModel.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            appModel.focusChatSession(nil)
+        }
+        appModel.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        let sourceKey = "agent:main:slash-new-test"
+        appModel.openChat(sessionKey: sourceKey)
+        owner.sync(appModel: appModel)
+        let chat = try #require(owner.viewModel)
+        await chat.composerDraftSync.load?.value
+        chat.input = " /new "
+        let send = try #require(chat.send())
 
-        appModel.requestNewChat()
-        let firstRequestID = appModel.newChatRequestID
-        #expect(appModel.consumeNewChatRequest(firstRequestID))
-        #expect(!appModel.consumeNewChatRequest(firstRequestID))
+        appModel.applyGatewayAgentRoster([])
+        await send.value
 
-        appModel.requestNewChat()
-        #expect(!appModel.consumeNewChatRequest(firstRequestID))
-        #expect(appModel.consumeNewChatRequest(appModel.newChatRequestID))
+        #expect(appModel.chatSessionKey == sourceKey)
+        #expect(chat.input == " /new ")
+        #expect(appModel.toasts.current?.toast.text ==
+            "No agents available. Ask your admin for access.")
+
+        appModel.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        #expect(appModel.chatSessionKey == sourceKey)
+        #expect(chat.input == " /new ")
+        await chat.send()?.value
+        #expect(owner.viewModel?.isNewChatDraft == true)
+        #expect(owner.viewModel?.input == "")
+        #expect(appModel.chatSessionKey != sourceKey)
+    }
+
+    @Test func `new chat blocked by an attachment preserves the composer and explains recovery`() async throws {
+        let appModel = NodeAppModel()
+        appModel.enterScreenshotFixtureMode()
+        let owner = appModel.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            appModel.focusChatSession(nil)
+        }
+        appModel.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        let sourceKey = "agent:main:attachment-refusal-test"
+        appModel.openChat(sessionKey: sourceKey)
+        owner.sync(appModel: appModel)
+        let chat = try #require(owner.viewModel)
+        await chat.composerDraftSync.load?.value
+        let attachment = OpenClawPendingAttachment(
+            url: nil, data: Data([1]), fileName: "test.pdf", mimeType: "application/pdf", preview: nil)
+        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "A quote", senderLabel: "Main")
+        chat.input = "File caption"
+        chat.replyTarget = excerpt
+        chat.attachments = [attachment]
+        var accepted = false
+
+        #expect(!appModel.requestNewChat(from: chat) { accepted = true })
+
+        #expect(!accepted)
+        #expect(owner.viewModel === chat)
+        #expect(appModel.chatSessionKey == sourceKey)
+        #expect(chat.input == "File caption")
+        #expect(chat.replyTarget == excerpt)
+        #expect(chat.attachments.map(\.id) == [attachment.id])
+        #expect(appModel.toasts.current?.toast.text ==
+            "Remove attachments or wait for delivery to resolve before starting a new chat")
+    }
+
+    @Test func `new chat explains a creation in progress or a stale source without accepting`() async throws {
+        let appModel = NodeAppModel()
+        appModel.enterScreenshotFixtureMode()
+        let owner = appModel.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            appModel.focusChatSession(nil)
+        }
+        appModel.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        let sourceKey = "agent:main:in-progress-refusal-test"
+        appModel.openChat(sessionKey: sourceKey)
+        owner.sync(appModel: appModel)
+        let chat = try #require(owner.viewModel)
+        await chat.composerDraftSync.load?.value
+        chat.input = "Unsent message"
+        var accepted = false
+
+        chat.isCreatingSession = true
+        #expect(!appModel.requestNewChat(from: chat) { accepted = true })
+        #expect(appModel.toasts.current?.toast.text == "Creating a chat. Wait, then try again.")
+        #expect(appModel.chatSessionKey == sourceKey)
+        #expect(chat.input == "Unsent message")
+        chat.isCreatingSession = false
+
+        chat.retireQuestionAuthority()
+        let currentKey = "agent:main:current-refusal-test"
+        appModel.openChat(sessionKey: currentKey)
+        owner.sync(appModel: appModel)
+        try #require(owner.viewModel !== chat)
+        #expect(!appModel.requestNewChat(from: chat) { accepted = true })
+        #expect(appModel.toasts.current?.toast.text == "Chat changed. Try again in the current chat.")
+        #expect(appModel.chatSessionKey == currentKey)
+        #expect(!accepted)
     }
 
     @Test func `session roster loads every gateway page beyond the former thousand-row ceiling`() async throws {
