@@ -42,6 +42,7 @@ struct OpenClawActivityPresentation: Equatable {
 
     enum LineStyle: Equatable {
         case current
+        case question
         /// The step before or after the current one, faded.
         case context
         /// Out-of-date or muted state, in secondary color.
@@ -130,7 +131,7 @@ struct OpenClawActivityPresentation: Equatable {
             self.minimalTone = .amber
             let text = state.line ?? String(localized: "Question for you")
             self.islandLines = [Line(text: text, indicator: .need, style: .current)]
-            self.lockLines = self.islandLines
+            self.lockLines = [Line(text: text, indicator: .need, style: .question)]
             let options = state.questionID == nil ? [] : state.questionOptions ?? []
             self.actions = options.count == 2
                 ? options.enumerated().map { .option(number: $0.offset + 1, label: $0.element) }
