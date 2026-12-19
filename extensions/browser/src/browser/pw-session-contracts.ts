@@ -27,7 +27,6 @@ export type BrowserNetworkRequest = {
   failureText?: string;
 };
 
-/** Internal document provenance; stripped when observations leave the browser owner. */
 export type BrowserObservationSource = readonly string[];
 
 export type ObservedEntry<T> = T & { observationSource?: BrowserObservationSource };
@@ -79,7 +78,6 @@ export type PendingObservedDialog = ObservedEntry<BrowserObservedDialogRecord> &
 export type ArmedDialogResponse = {
   accept: boolean;
   promptText?: string;
-  /** Process-local elapsed deadline, independent of wall-clock corrections. */
   expiresAtMonotonicMs: number;
   timer?: ReturnType<typeof setTimeout>;
 };
@@ -87,14 +85,12 @@ export type ArmedDialogResponse = {
 export type ConnectedBrowser = {
   browser: Browser;
   engine?: BrowserEngineId;
-  /** Read from the browser's launch command line; headless contexts refuse modal passkey requests. */
   headless?: boolean;
   onDisconnected?: () => void;
 };
 
 export type ActionDownloadCapture = {
   beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
-  /** Monotonic reading (`performance.now()`), never comparable with wall-clock timestamps. */
   lastEventAtMs?: number;
   pending: Array<Promise<BrowserDownloadResult>>;
   waiters: Array<() => void>;
@@ -113,7 +109,6 @@ export type PageState = {
   recentDialogs: ObservedEntry<BrowserObservedDialogRecord>[];
   armedDialogResponse?: ArmedDialogResponse;
   dialogAbortControllers: Set<AbortController>;
-  /** Persistent session and queue for page-scoped emulation overrides. */
   emulation?: {
     session?: Promise<CDPSession>;
     transitionTail?: Promise<void>;
@@ -121,17 +116,10 @@ export type PageState = {
     metricsOwner?: { session: CDPSession; viewport: { width: number; height: number } };
     touch?: { session: CDPSession; enabled: boolean };
   };
-  /**
-   * Role-based refs from the last role snapshot (e.g. e1/e2).
-   * Mode "role" refs are generated from ariaSnapshot and resolved via getByRole.
-   * Mode "aria" refs are Playwright aria-ref ids and resolved via `aria-ref=...`.
-   */
   roleRefs?: Record<string, { role: string; name?: string; nth?: number; domMarker?: boolean }>;
   roleRefsMode?: "role" | "aria";
   roleRefsFrame?: Frame;
-  /** Target-cache entry owned by the current role refs. */
   roleRefsTargetKey?: string;
-  /** Navigation observed before target discovery invalidates the eventual cache entry. */
   roleRefsInvalidated?: boolean;
 };
 
@@ -157,7 +145,6 @@ export const OBSERVED_DIALOG_TIMEOUT_MS = 120_000;
 
 export type PlaywrightConnectionRetirement = {
   readonly retired: boolean;
-  /** Capture handles created by already-admitted work before cleanup begins. */
   refresh?: () => boolean;
   close: () => Promise<void>;
 };

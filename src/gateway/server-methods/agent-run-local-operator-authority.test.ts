@@ -54,7 +54,6 @@ function createClient(
   } as unknown as GatewayClient;
 }
 
-// The admitted grant of a socket with these connect scopes; transport facts never change it.
 const grantFor = (client: GatewayClient | null | undefined) =>
   decideTurnGrant(client?.connect.scopes ?? []);
 

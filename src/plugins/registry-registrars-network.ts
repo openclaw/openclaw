@@ -109,7 +109,6 @@ function adaptPluginGatewayMethodHandler(
   captureCurrent: () => (() => boolean) | undefined,
 ): GatewayRequestHandler {
   return async (opts) => {
-    // Preserve the real context identity; these accessors expose no mutable state.
     Object.defineProperties(opts.context, REMOVED_SESSION_CONTEXT_CAPABILITIES);
     let responded = false;
     const respond: RespondFn = (ok, payload, error, meta) => {
@@ -130,8 +129,6 @@ function adaptPluginGatewayMethodHandler(
         ? opts.client
         : undefined;
     const invoke = () => handler({ ...opts, respond, assertHandlerCurrent });
-    // A declared authenticated-request contract composes RPCs with the exact
-    // admitted client, never a synthetic identity or inherited unrelated grant.
     try {
       const result = scope
         ? await withPluginGatewayRequestAuthority(
@@ -379,9 +376,6 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
     });
     if (existingIndex >= 0) {
       const existing = registry.mcpServerConnectionResolvers[existingIndex];
-      // Resolver ownership is an authorization boundary: connection identity
-      // must not depend on plugin load order. First registration wins; a
-      // duplicate from another plugin is rejected, not silently replaced.
       if (existing && existing.pluginId !== record.id) {
         reportRegistrationError(
           record,
@@ -479,14 +473,12 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
       getPluginInstance(record)?.admitFactory(plugin.agentTools, "tool");
     }
     const metadata = {
-      // Normalization copied the input; teardown must retain its registration owner.
       plugin: wrapCurrentPluginInstance(plugin),
       pluginName: record.name,
       origin: record.origin,
       source: record.source,
       rootDir: record.rootDir,
     };
-    // Bind the selected registration; unchanged instances can move to a new registry.
     const captureReadAuthority = () => {
       const currentRegistry = getPluginRecordRegistry(registry, record);
       const entry = currentRegistry.channels.find((candidate) => candidate.plugin.id === id);

@@ -1,18 +1,3 @@
-/**
- * Synthetic trajectory-owner proof; no Gateway, model calls, or database writes.
- * Includes metadata building plus recorder capture with 40 plugins and 10 skills.
- * persistedHash covers exact sink bytes with only clocks and event sequences normalized.
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/trajectory-attempt-metadata-measure.ts --mode timing --iterations 2000
- * Repeat with --mode allocation; alternate five base/candidate passes per mode.
- * Base: set OPENCLAW_BENCH_BASELINE_DIR to an absolute repository-relative source
- * overlay and add --import ./scripts/perf/worker-retained-heap-preload.ts after tsx.
- * Both arms use the same fixture and dependency tree. Compare outputHash before
- * interpreting metrics. Only capture timestamps are normalized; argv/env are fixed.
- * Timing CPU/GC is untraced; allocation sampling includes already-collected objects.
- * Acceptance: identical output, fewer repeated projections, and reduced CPU/allocation.
- * Report absolute GC deltas; short owner runs do not establish Gateway tail latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -49,7 +34,6 @@ const iterations = parseStrictIntegerOption({
   label: "--iterations",
 });
 assert(iterations <= 100_000, "Use at most 100000 iterations");
-// Capture the exact serialized persistence handoff; only SQLite is excluded.
 const sinkUrl = `data:text/javascript,${encodeURIComponent(`
 let line;
 export const readLine = () => line;

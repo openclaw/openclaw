@@ -1,4 +1,3 @@
-/** Apply captured values to caller-owned environment keys, including absent values. */
 export function applyProcessEnvKeys(keys: Iterable<string>, values: NodeJS.ProcessEnv): void {
   for (const key of keys) {
     const value = values[key];
@@ -10,7 +9,6 @@ export function applyProcessEnvKeys(keys: Iterable<string>, values: NodeJS.Proce
   }
 }
 
-/** Read one environment value using the same Windows key precedence as child_process. */
 export function resolveEnvironmentValue(
   env: NodeJS.ProcessEnv | undefined,
   name: string,
@@ -29,7 +27,6 @@ export function resolveEnvironmentValue(
   return key === undefined ? undefined : env[key];
 }
 
-/** Merge child environments while preserving Node's platform-specific key semantics. */
 export function mergeProcessEnv(
   sources: ReadonlyArray<NodeJS.ProcessEnv | undefined>,
   platform: NodeJS.Platform = process.platform,
@@ -41,8 +38,6 @@ export function mergeProcessEnv(
       continue;
     }
     const keys = Object.keys(source);
-    // Node keeps the lexicographically first case-insensitive duplicate from each
-    // Windows env object. Later source objects still own override precedence.
     const sourceKeys = new Set<string>();
     for (const key of platform === "win32" ? keys.toSorted() : keys) {
       const normalizedKey = platform === "win32" ? key.toUpperCase() : undefined;
@@ -62,7 +57,6 @@ export function mergeProcessEnv(
         delete merged[key];
       } else {
         merged[key] = value;
-        // Only own keys participate in Windows override matching.
         if (normalizedKey !== undefined && Object.hasOwn(merged, key)) {
           mergedKeys.set(normalizedKey, key);
         }
@@ -73,8 +67,6 @@ export function mergeProcessEnv(
   return merged;
 }
 
-// Native diagnostics need executable/account/temp routing, not the application's environment.
-// Windows names are uppercase here; selection preserves the winning source spelling below.
 const DIAGNOSTIC_PROCESS_ENV_KEYS = new Set([
   "PATH",
   "Path",
@@ -100,7 +92,6 @@ const DIAGNOSTIC_PROCESS_ENV_KEYS = new Set([
   "LC_NAME",
   "LC_PAPER",
   "LC_TELEPHONE",
-  // Windows bootstrap, DLL resolution, and native profile directories.
   "SYSTEMROOT",
   "WINDIR",
   "COMSPEC",
@@ -121,16 +112,13 @@ const DIAGNOSTIC_PROCESS_ENV_KEYS = new Set([
   "COMMONPROGRAMFILES",
   "COMMONPROGRAMFILES(X86)",
   "COMMONPROGRAMW6432",
-  // PowerShell reads this caller-selected module cache location during startup.
   "PSMODULEANALYSISCACHEPATH",
 ]);
 
-/** Project only native port/process diagnostic context; never mutate the parent environment. */
 export function resolveDiagnosticProcessEnv(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
-  // Merge first so an undefined lexically-first Windows duplicate still masks later spellings.
   return Object.fromEntries(
     Object.entries(mergeProcessEnv([env], platform)).filter(([key]) =>
       DIAGNOSTIC_PROCESS_ENV_KEYS.has(platform === "win32" ? key.toUpperCase() : key),

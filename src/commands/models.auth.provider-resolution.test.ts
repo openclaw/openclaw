@@ -23,12 +23,13 @@ import type {
 } from "../plugins/types.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { resolveRequestedLoginProviderOrThrow } from "./models/auth-context.js";
 import { tryImportProviderCredential } from "./models/auth-credential-import.js";
-import { resolveRequestedLoginProviderOrThrow, runModelsAuthLoginFlowCore } from "./models/auth.js";
+import { runModelsAuthLoginFlowCore } from "./models/auth.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
-function makeProvider(params: { id: string; label?: string; aliases?: string[] }): ProviderPlugin {
-  return { ...params, label: params.label ?? params.id, auth: [] };
+function makeProvider(params: { id: string; aliases?: string[] }): ProviderPlugin {
+  return { ...params, label: params.id, auth: [] };
 }
 
 function credentialPlan(items: MigrationItem[], providerId = "fixture"): MigrationPlan {
@@ -418,7 +419,6 @@ it.each([
     }
     const savedConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
     if (selection.startsWith("access")) {
-      // Saved credentials add the provider wildcard; plugin defaults cannot widen restrictions.
       if (selection.startsWith("access-legacy")) {
         expect(savedConfig.agents.defaults.models).toEqual({
           "existing-model": {},

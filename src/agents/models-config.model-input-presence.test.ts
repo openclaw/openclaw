@@ -199,7 +199,6 @@ it.each<[string, Partial<Cost> | undefined, Cost, boolean?, Partial<Cost>?]>([
     };
     const expectedModels = [{ ...configuredModel, cost: expected }, model("discovered-only")];
     if (independent) {
-      // Missing top-level runtime state makes this an independent supplied config.
       setRuntimeConfigSnapshot({ ...cfg, gateway: { mode: "local" } }, sourceConfigForSecrets);
       await withOpenClawTestState({ label: "independent-model-cost" }, async (state) => {
         const plan = await planOpenClawModelsJsonSourceWithInput(cfg, state.agentDir(), {
@@ -230,7 +229,6 @@ it.each<[string, Partial<Cost> | undefined, Cost, boolean?, Partial<Cost>?]>([
         pluginMetadataSnapshot,
       }),
     );
-    // Workers retain the captured pair after losing the parent's process-local snapshot.
     clearRuntimeConfigSnapshot();
     const plan = await planWrite({
       ...options,

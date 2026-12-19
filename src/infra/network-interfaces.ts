@@ -11,14 +11,12 @@ type ExternalNetworkInterfaceAddress = {
 function normalizeNetworkInterfaceFamily(
   family: string | number | undefined,
 ): NetworkInterfaceFamily | undefined {
-  // Node versions and test fixtures can expose family as either string or number.
   if (family === "IPv4" || family === 4) {
     return "IPv4";
   }
   return family === "IPv6" || family === 6 ? "IPv6" : undefined;
 }
 
-/** Best-effort interface read that returns undefined when OS inspection fails. */
 export function safeNetworkInterfaces(
   networkInterfaces: () => NetworkInterfacesSnapshot = os.networkInterfaces,
 ): NetworkInterfacesSnapshot | undefined {
@@ -54,7 +52,6 @@ export function listExternalInterfaceAddresses(
   return addresses;
 }
 
-/** Picks a matching external address, honoring preferred interface names first. */
 export function pickMatchingExternalInterfaceAddress(
   snapshot: NetworkInterfacesSnapshot | undefined,
   params: {

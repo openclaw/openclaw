@@ -53,13 +53,6 @@ export type TerminalIntentHost = {
   clearTimeout: () => void;
 };
 
-/**
- * One terminal intent queue per document. Panels come and go — a session route
- * mounts the side-panel terminal beside the shell's bottom-dock instance — but
- * the queue, its persisted copy, and the reconnect fence must not: two owners
- * over one storage key drop each other's intents and run the same open twice.
- * Hosts bind while connected; the most recent binding executes.
- */
 export function createTerminalIntentQueue(persistent = true) {
   let ownedActions: QueuedTerminalAction[] = [];
   let ownedRefreshPending = false;
@@ -70,17 +63,11 @@ export function createTerminalIntentQueue(persistent = true) {
   let ownedFenceHost: TerminalIntentHost | null = null;
   let ownedFenceGeneration = 0;
   let ownedTimeoutHost: TerminalIntentHost | null = null;
-  /**
-   * Mirrors the persisted record whenever no panel is bound, so a document with
-   * its terminals unmounted resumes exactly like a freshly loaded one.
-   */
   function rehydrate(): void {
     if (!persistent || ownedActions.some((action) => action.kind === "handoff")) {
       return;
     }
     const persisted = loadPersistedTerminalActions();
-    // Explicit user work supersedes a generic reconnect restore. Otherwise the
-    // restored shell would open first and obscure the action the operator chose.
     const admitted = persisted.some((action) => action.kind !== "restore")
       ? persisted.filter((action) => action.kind !== "restore")
       : persisted;
@@ -97,8 +84,6 @@ export function createTerminalIntentQueue(persistent = true) {
           if (action.kind !== "handoff") {
             return [action];
           }
-          // Only live PTYs can be restored after a document reload. Diagnostic
-          // emulators belong to this document and never become dead attach intents.
           const tab = action.tab;
           return tab.status === "exited"
             ? []
@@ -118,7 +103,6 @@ export function createTerminalIntentQueue(persistent = true) {
     return ownedHosts.at(-1) ?? null;
   }
 
-  // Every bound panel derives handoff availability from this shared queue.
   function publishHosts(): void {
     for (const host of ownedHosts) {
       host.publish();
@@ -161,8 +145,6 @@ export function createTerminalIntentQueue(persistent = true) {
       }
       const generation = host.currentGeneration();
       if (tab.status === "exited") {
-        // Publish ownership synchronously: closing the destination must never
-        // dispose a view both as a pending handoff and as an adopted tab.
         retireAction(action);
         host.present(tab);
       } else if (
@@ -187,8 +169,6 @@ export function createTerminalIntentQueue(persistent = true) {
       return host.open(undefined, action.agentId, cancelIntent);
     }
     const userClosedTab = await host.reattach(action.kind === "restore" ? cancelIntent : undefined);
-    // A second panel mounting mid-flight must not strand this action: the host
-    // that started it is still connected, so it finishes what it began.
     if (!canRun(host)) {
       return false;
     }
@@ -208,7 +188,6 @@ export function createTerminalIntentQueue(persistent = true) {
 
   function clearRefreshFailure(): void {
     if (ownedRefreshTimedOut) {
-      // The panel that surfaced the timeout owns the text that clears it.
       ownedTimeoutHost?.clearTimeout();
       ownedTimeoutHost = null;
       ownedRefreshTimedOut = false;
@@ -259,7 +238,6 @@ export function createTerminalIntentQueue(persistent = true) {
     },
     releaseHost(host: TerminalIntentHost): void {
       ownedHosts = ownedHosts.filter((bound) => bound !== host);
-      // A fence outlives its opener only as a deadlock: nothing else can release it.
       if (ownedFenceHost === host) {
         api.resetLifecycle(host);
       }
@@ -292,7 +270,6 @@ export function createTerminalIntentQueue(persistent = true) {
         if (generation !== host.currentGeneration() || !isConnected()) {
           return;
         }
-        // Retained streams recover under the fence before queued work uses their connection.
         await resume?.();
         if (generation === host.currentGeneration() && isConnected()) {
           releaseRefreshFence(host);
@@ -315,8 +292,6 @@ export function createTerminalIntentQueue(persistent = true) {
         publishHosts();
       }
     },
-    // Only the panel that opened the fence may drop it; another panel disposing
-    // its tabs must not unblock a refresh it knows nothing about.
     resetLifecycle(host: TerminalIntentHost): void {
       if (ownedFenceHost !== null && ownedFenceHost !== host) {
         return;
@@ -338,7 +313,6 @@ export function createTerminalIntentQueue(persistent = true) {
         !source.tabs.some((tab) => tab.status === "connecting")
       );
     },
-    /** Transfers view ownership before the destination binds, active tab last. */
     queueHandoff(
       source: Pick<TerminalPanelSessionState, "tabs" | "activeId" | "error">,
       client: TerminalGatewayClient | null,
@@ -360,7 +334,6 @@ export function createTerminalIntentQueue(persistent = true) {
       if (hadActions !== ownedActions.length > 0) {
         publishHosts();
       }
-      // The queue owns retained emulators; only live views follow source teardown.
       return source.tabs.filter((tab) => tab.status !== "exited");
     },
     async queue(
@@ -386,9 +359,6 @@ export function createTerminalIntentQueue(persistent = true) {
           publishHosts();
         }
       }
-      // A session-route intent is persisted before its embedded panel mounts.
-      // The shell's bottom-only panel must not claim it in that gap; the next
-      // host binding drains it from the canonical document queue.
       if (options.deferUntilHostChange) {
         return;
       }
@@ -430,8 +400,6 @@ export function createTerminalIntentQueue(persistent = true) {
         }
       }
     },
-    // Closing a terminal drops the intents queued for it, but only the panel the
-    // operator is actually looking at may do that to the shared queue.
     cancel(host: TerminalIntentHost): void {
       if (readHost() !== host) {
         return;
@@ -456,14 +424,8 @@ export function createTerminalIntentQueue(persistent = true) {
   return api;
 }
 
-/** Document-scoped owner; panels bind to it, they do not own copies. */
 export const terminalIntentQueue = createTerminalIntentQueue();
 
-/**
- * The durable intent a toggle implies, if any. Observers record it here rather
- * than handing the raw event to a panel that may not be mounted yet: a reload
- * between the request and that mount would otherwise lose it with no trace.
- */
 export function terminalToggleIntent(
   event: Event,
   fallbackAgentId: string | null,

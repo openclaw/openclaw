@@ -1,8 +1,3 @@
-/**
- * Provider auth alias resolution.
- * Maps deprecated and plugin-defined provider IDs to canonical credential
- * providers, with trusted workspace plugin handling and snapshot-owned metadata.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -20,13 +15,11 @@ import type {
   PluginProviderAuthAliasCandidate,
 } from "../plugins/plugin-metadata-snapshot.types.js";
 
-/** Inputs that control plugin metadata and trust scope for auth alias lookup. */
 export type ProviderAuthAliasLookupParams = {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   includeUntrustedWorkspacePlugins?: boolean;
-  /** Stored credentials keep their provider realm when a model route changes endpoint. */
   storedCredential?: boolean;
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins"> & {
     owners?: Pick<PluginMetadataSnapshot["owners"], "providerAuthAliases">;
@@ -89,7 +82,6 @@ function matchesProviderAuthEndpoint(
   return baseUrl !== undefined && candidate.baseUrls.includes(baseUrl);
 }
 
-/** A migration guard cannot select a credential realm without the route's endpoint. */
 export function hasUnresolvedProviderAuthEndpoint(
   provider: string,
   params?: ProviderAuthAliasLookupParams,
@@ -108,7 +100,6 @@ export function hasUnresolvedProviderAuthEndpoint(
   );
 }
 
-/** Limit missing-endpoint ambiguity to realms an eligible alias can actually select. */
 export function couldResolveProviderIdForAuth(
   provider: string,
   target: string,
@@ -135,7 +126,6 @@ export function couldResolveProviderIdForAuth(
   return false;
 }
 
-/** Resolve canonical auth provider aliases from plugin metadata. */
 export function resolveProviderAuthAliasMap(
   params?: ProviderAuthAliasLookupParams,
 ): Record<string, string> {
@@ -158,14 +148,12 @@ export function resolveProviderAuthAliasMap(
     }
   }
   const aliases: Record<string, string> = Object.create(null) as Record<string, string>;
-  // A later winning owner must not move a key inserted by an earlier eligible owner.
   for (const { alias, target } of selected.toSorted((left, right) => left.order - right.order)) {
     aliases[alias] = target;
   }
   return aliases;
 }
 
-/** Resolve the provider ID that should be used for credential lookup. */
 export function resolveProviderIdForAuth(
   provider: string,
   params?: ProviderAuthAliasLookupParams,
@@ -175,7 +163,6 @@ export function resolveProviderIdForAuth(
     return normalized;
   }
   const candidates = resolveProviderAuthAliasCandidates(params).get(normalized);
-  // Package facts are stable; workspace trust follows the current call's config.
   return (
     candidates?.find(
       (candidate) =>

@@ -19,7 +19,6 @@ export type AuditWriterRequest =
   | { type: "record-execution-decision"; receipt: DecisionReceiptV1 }
   | { type: "record-execution-decision-work"; work: ExecutionDecisionWork };
 
-/** Retry retains the FIFO suffix for contention or an unacknowledged idempotent batch. */
 export type AuditWriterResult =
   | { status: "settled"; deleted?: number; error?: string }
   | { status: "retry" };

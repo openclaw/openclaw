@@ -39,7 +39,6 @@ it("does not recommend rebuilding a host-owned payload with checkout metadata", 
 it("warns when the built commit differs from the checkout commit", async () => {
   const root = await makeCheckout({ built: BUILT, head: HEAD });
 
-  // Drift is advisory; an error severity would fail otherwise healthy Doctor runs.
   const findings = await collectStaleRuntimeBuildFindings({ root, env: {} });
   expect(findings).toEqual([
     expect.objectContaining({

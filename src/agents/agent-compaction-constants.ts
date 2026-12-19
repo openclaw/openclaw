@@ -1,7 +1,5 @@
-// Reserve summary/housekeeping headroom without letting it dominate small model windows.
 const MAX_COMPACTION_RESERVE_RATIO = 0.25;
 
-/** Caps compaction headroom so prompts retain at least three quarters of the model window. */
 export function resolveEffectiveCompactionReserveTokens(params: {
   contextTokenBudget: number;
   reserveTokens: number;

@@ -92,7 +92,6 @@ it("shares mobile layout only for earlier-message actions and preserves updates"
       { key: "second", message: { ...message, content: "Second message", timestamp: 1001 } },
     ],
   });
-  // AgentRunFrame always owns assistant chrome around its representative messages.
   const frame = mountSolid(() => (
     <MessageGroup
       group={{ ...group, role: "assistant" }}
@@ -178,7 +177,12 @@ it.each([false, true])(
       role: "assistant",
       content: "First answer.",
       timestamp: 1000,
-      usage: { input: 100, output: 20, cost: { total: 1 } },
+      usage: {
+        input: 100,
+        output: 20,
+        cost: { total: 1 },
+        contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+      },
     };
     const group = createMessageGroup(first, "assistant", {
       messages: [
@@ -217,7 +221,6 @@ it.each([
   ["ends with its answer", true],
   ["is still working", false],
 ])("gives progress before tool calls no reply actions when an unframed group %s", (_, answered) => {
-  // Claude, Gemini and other providers mark progress only with a `toolUse` stop, not a phase.
   const progress = (text: string, timestamp: number) => ({
     role: "assistant",
     content: [
@@ -456,7 +459,6 @@ it("keeps frame stream options narrow and live through replacement and first-bub
 
 it("paints every right-side user turn with the viewer accent and only peers with identity hues", () => {
   const profile = (id: string) => ({ id, name: id, identity: { type: "profile" as const, id } });
-  // [sender, viewer profile, peer]; without a viewer profile every user turn is the viewer's.
   for (const [sender, userId, peer] of [
     [profile("viewer"), "viewer", false],
     [profile("peer"), "viewer", true],
@@ -775,7 +777,6 @@ it("mounts only selected tool replacements and keeps their context, projection, 
     expect(mountedSignal?.aborted).toBe(true);
     expect(dispose).toHaveBeenCalledOnce();
     expect(reportError).not.toHaveBeenCalled();
-    // Replacing the application owner retires subscriptions from the parked tree.
     selected = replacement;
     for (const listener of listeners) {
       listener();

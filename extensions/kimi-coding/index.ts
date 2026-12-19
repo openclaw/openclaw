@@ -72,7 +72,7 @@ export default defineSingleProviderPluginEntry({
           explicitProviderKey === undefined
             ? undefined
             : ctx.config.models?.providers?.[explicitProviderKey];
-        const builtInProvider = buildKimiCodingProvider();
+        const builtInProvider = buildKimiCodingProvider(ctx.manifestModelDefaults);
         const explicitBaseUrl = normalizeOptionalString(explicitProvider?.baseUrl) ?? "";
         const explicitHeaders = isRecord(explicitProvider?.headers)
           ? explicitProvider.headers
@@ -112,8 +112,6 @@ export default defineSingleProviderPluginEntry({
     normalizeResolvedModel: ({ model }) => {
       const normalizedId = normalizeKimiCodingModelId(model.id);
       if (isKimiK3ModelId(normalizedId)) {
-        // Session setup clamps before the stream wrapper can map the selected effort, and
-        // hosted catalog rows such as K3.1 do not carry the bundled K3 map.
         return {
           ...model,
           id: normalizedId,

@@ -1,4 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/pg-footprint.ts --mode seed|run --root <new-internal-root>
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -314,7 +313,6 @@ if (values.mode === "seed") {
         continue;
       }
       const script = event.script?.replaceAll("\\", "/") ?? "";
-      // These are the fixture's native process owners, not an observed count ceiling.
       const kind =
         event.pid === child.pid
           ? "gateway"
@@ -356,7 +354,6 @@ if (values.mode === "seed") {
       processRoot.physicalServices++;
     }
     for (const processRoot of roots.values()) {
-      // A prestarted schema/broker child may never open PG; any PG-using process owns four.
       if (
         (processRoot.kind === "gateway" || processRoot.physicalServices !== 0) &&
         processRoot.physicalServices !== 4
@@ -372,7 +369,6 @@ if (values.mode === "seed") {
     poolTopology.checked = true;
   };
   const sample = async (label: string) => {
-    // RSS is measured in the unprofiled run; profiling uses thread exit artifacts.
     if (values.profile) {
       return;
     }

@@ -307,8 +307,6 @@ it("reuses the captured incumbent principal while validating interleaved callers
   ] as const) {
     principal.mockClear();
     expect(await owner.projectAsync(caller, route)).toBe(expected);
-    // One arriving caller check plus two live fingerprint evaluations; the incumbent
-    // principal was already captured by this owner and needs no fourth derivation.
     expect(principal).toHaveBeenCalledTimes(3);
   }
   await expect(alice.projectAsync({ ...overlay, senderId: "bob" }, route)).rejects.toThrow(

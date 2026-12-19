@@ -88,7 +88,7 @@ it("uses current placement and preference retry controls after their branches ch
         ? {
             requiredProfile: {
               id: "dedicated",
-              ...(available ? { providerId: "device", inference: "worker" } : {}),
+              ...(available ? { providerId: "device" } : {}),
             },
           }
         : {},

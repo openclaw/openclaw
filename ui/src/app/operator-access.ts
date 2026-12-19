@@ -44,9 +44,7 @@ export function readGatewayOperatorAccess(
     canWrite: hasOperatorWriteAccess(auth),
     canAdmin: hasOperatorAdminAccess(auth),
     canPair: hasOperatorPairingAccess(auth),
-    // Older Gateways did not advertise auth, but must retain approval review.
     canReviewApprovals: !auth || hasOperatorApprovalsAccess(auth),
-    // Grants require an authenticated approval owner even on legacy snapshots.
     canGrantApprovals: hasOperatorApprovalsAccess(auth),
   };
 }
@@ -112,7 +110,6 @@ export function canReactToSession(
     : visibility === "suggest" && cap !== "view";
 }
 
-/** Recipient-local invitation evidence; creator/admin controls remain unchanged. */
 export function invitedSessionAccess(
   session: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess"> | undefined,
 ) {

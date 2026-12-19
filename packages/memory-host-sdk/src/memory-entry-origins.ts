@@ -72,7 +72,6 @@ export function readMemoryEntryOriginsInDatabase(
   ).rows.map(readOrigin);
 }
 
-/** The caller owns schema admission and the synchronous transaction. */
 export function recordMemoryEntryOriginsInDatabase(
   db: EngineConnection,
   params: { agentId: string; origins: readonly MemoryEntryOrigin[]; entryKey?: string },

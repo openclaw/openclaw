@@ -166,7 +166,6 @@ async function prepareUploadPathCase(
   };
 }
 
-// Keep URI/root-precedence cases ordered across ingest and strict use-time validation.
 function registerUploadPathCases(resolver: UploadPathResolver, cases: UploadPathCase[]) {
   for (const [title, scenario, expectedError] of cases) {
     it(title, async () => {

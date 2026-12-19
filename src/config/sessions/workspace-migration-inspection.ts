@@ -1,5 +1,3 @@
-// Upgrade source discovery precedes schema migration. Read only the durable key and
-// the two policy fields needed to select a sandbox copy; never admit a runtime handle.
 import fs from "node:fs";
 import type { PersistedSandboxSession } from "../../agents/sandbox/runtime-status.js";
 import { readEngineAnchorIdentity } from "../../infra/database-engine/physical-store-inspection.js";
@@ -85,7 +83,6 @@ export async function inspectWorkspaceMigrationSessions(
     await withDatabasePortConnection(
       scope.cfg,
       async (client) => {
-        // Anchor identity, agent ownership and session policy must describe one image.
         await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
         const metadata = await readPostgresStoreMetadata(client, anchor);
         const ns = quote(anchor.namespace);
@@ -116,7 +113,6 @@ export async function inspectWorkspaceMigrationSessions(
     );
   } else {
     const version = assertSupportedAgentSchemaVersion(db, pathname);
-    // The shipped schema-1 store predates SQLite sessions.
     if (version < 8) {
       return [];
     }
@@ -126,7 +122,6 @@ export async function inspectWorkspaceMigrationSessions(
       pathname,
       version,
     );
-    // Schema 14 preserves route/history-only nodes with empty policy (backfillSessionNodes).
     const source =
       version >= 14
         ? "session_nodes"

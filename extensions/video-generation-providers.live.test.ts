@@ -1,4 +1,3 @@
-// Video Generation Providers.Live.Test.Ts tests cover video generation providers plugin behavior.
 import { readFile } from "node:fs/promises";
 import {
   resolveApiKeyForProvider,
@@ -615,7 +614,6 @@ describeLive("video generation provider live", () => {
   }
 
   for (const testCase of CASES) {
-    // One provider per test keeps cumulative suite runtime from tripping a single timeout cap.
     it(
       `covers declared video-generation modes with shell/profile auth (${testCase.providerId})`,
       async ({ skip }) => {

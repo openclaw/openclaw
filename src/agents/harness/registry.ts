@@ -29,13 +29,10 @@ import type {
 
 const log = createSubsystemLogger("agents/harness");
 const CODEX_NATIVE_COMPACTION_OWNER_ID = "codex";
-// Diagnostic suppression is process-wide, including replacement plugin registries.
 const warnedResetHarnessIds = new Set<string>();
 
 function getAgentHarnesses() {
   const registry = getPluginRegistryForContext();
-  // Retained request scopes keep their registry after cleanup; they must not
-  // reacquire disposed harnesses or fall through to a different active registry.
   if (!registry || isPluginRegistryRetired(registry)) {
     return [];
   }
@@ -99,7 +96,6 @@ export function registerAgentHarness(
   }
 }
 
-/** Returns the harness plus plugin ownership metadata for registry diagnostics. */
 export function getRegisteredAgentHarness(id: string): RegisteredAgentHarness | undefined {
   const registration = getAgentHarnesses().find((entry) => entry.harness.id === id.trim());
   return registration
@@ -110,7 +106,6 @@ export function getRegisteredAgentHarness(id: string): RegisteredAgentHarness | 
     : undefined;
 }
 
-/** Resolves the registry-owned approval identity for the exact registered harness object. */
 export function resolveAgentHarnessOwnerPluginId(harness: AgentHarnessImplementation): string {
   const registration = getRegisteredAgentHarness(harness.id);
   if (registration?.harness !== harness) {
@@ -119,7 +114,6 @@ export function resolveAgentHarnessOwnerPluginId(harness: AgentHarnessImplementa
   return registration.ownerPluginId ?? "core";
 }
 
-/** Bundled sinks migrate with this host; external sinks retain the shipped question projection. */
 export function resolveAgentHarnessQueueInputAdapter(
   harness: AgentHarnessImplementation,
 ): ReplyQueueInputAdapter {
@@ -128,7 +122,6 @@ export function resolveAgentHarnessQueueInputAdapter(
   if (registration?.harness !== harness) {
     throw new Error(`Agent harness ${harness.id} changed during input adapter resolution.`);
   }
-  // Direct facade registrations have no loader-owned bundle provenance.
   const owner =
     registration.source !== "runtime"
       ? registry?.plugins.find(
@@ -141,7 +134,6 @@ export function resolveAgentHarnessQueueInputAdapter(
   return owner?.origin === "bundled" ? "human-and-question-permission" : "legacy-question-category";
 }
 
-/** Resolves the private Codex compaction bridge from exact registry-owned capability state. */
 export function resolveCodexAgentHarnessNativeCompaction(
   harness: AgentHarnessImplementation,
 ): AgentHarnessNativeCompaction | undefined {
@@ -166,12 +158,10 @@ export function listRegisteredAgentHarnesses(): RegisteredAgentHarness[] {
   }));
 }
 
-/** Clears all harnesses; intended for tests and controlled registry reloads. */
 export function clearAgentHarnesses(): void {
   getAgentHarnesses().length = 0;
 }
 
-/** Resets each live harness owner once, retaining the caller's registry for direct hosts. */
 export async function resetRegisteredAgentHarnessSessions(
   params: AgentHarnessResetParams,
   executionRegistries: readonly PluginRegistry[] = [],
@@ -207,7 +197,6 @@ export async function resetRegisteredAgentHarnessSessions(
       );
     });
   }
-  // Join every started cleanup before releasing the caller's mutation admission.
   if (cleanupError) {
     throw cleanupError;
   }

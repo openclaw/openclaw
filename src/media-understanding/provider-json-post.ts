@@ -18,7 +18,6 @@ export function postJsonResponse(
 export function postJsonResponse<T>(
   params: ProviderJsonPostParams & { objectResponse?: false },
 ): Promise<T>;
-/** Owns the submission response and releases its transport before callers poll or download. */
 export async function postJsonResponse(
   params: ProviderJsonPostParams & { objectResponse?: boolean },
 ): Promise<unknown> {

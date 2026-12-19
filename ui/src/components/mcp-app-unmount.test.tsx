@@ -20,7 +20,6 @@ function prepareTarget(element: Element | undefined) {
       restartAfterTeardown() {
         this.restartCalls += 1;
       },
-      // A registered App may also tear down on disconnect; the gate must act while connected.
       teardown: () => (element.isConnected ? teardown() : Promise.resolve()),
     });
     onTestFinished(registerMcpAppUnmountTarget(target));

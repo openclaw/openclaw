@@ -18,7 +18,6 @@ export function scheduleControlUiAfterPaint(
         complete();
       }
     };
-    // Paint timing requires the supported browser primitives, not a microtask approximation.
     frame = requestAnimationFrame(() => {
       frame = null;
       if (!active) {

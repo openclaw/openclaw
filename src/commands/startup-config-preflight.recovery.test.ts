@@ -30,7 +30,6 @@ import {
 type CompatibilityArgs = Parameters<PluginDoctorConfigContracts["applyCompatibilityMigrations"]>;
 
 async function observeCompatibilityRepairs() {
-  // Count historical repair passes, not diagnostic or empty config views.
   const registry = await import("../plugins/doctor-contract-registry.js");
   const read = registry.readPluginDoctorContracts;
   const repairs = vi.fn<(...args: CompatibilityArgs) => void>();
@@ -273,11 +272,8 @@ it("restores the admitted backup after database readiness exceeds the lease TTL"
       await assertReady(params);
       if (acquired && !delayed) {
         delayed = true;
-        // Keep the real admission promise pending while interval renewals become due.
         await vi.advanceTimersByTimeAsync(checkpoint.STARTUP_MIGRATION_LEASE_TTL_MS + 60_000);
-        // Authority must observe heartbeat commits beyond the preparation snapshot.
         acquired.assertOwned();
-        // Subsequent plugin lease acquisition uses a worker with the real wall clock.
         vi.setSystemTime(vi.getRealSystemTime());
       }
     });
@@ -323,7 +319,6 @@ it.each(["backup", "active config"] as const)(
             .mockImplementationOnce(async (params) => {
               const lease = await acquire(params);
               heartbeat = vi.spyOn(lease, "heartbeat");
-              // Admission observers own real timers; this clock tracks the lease heartbeat.
               vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
               await fs.writeFile(kind === "backup" ? `${configPath}.bak` : configPath, replacement);
               return lease;

@@ -112,7 +112,6 @@ async function waitForGatewayProbe(params: QaGatewayProbeParams, kind: "health" 
         `gateway exited before ${phase} (exitCode=${String(params.child.exitCode)}, signal=${String(params.child.signalCode)}):\n${params.logs()}`,
       );
     }
-    // Listener liveness can turn green before the Gateway can admit startup or restart work.
     try {
       if (
         await fetchLocalGatewayProbe({

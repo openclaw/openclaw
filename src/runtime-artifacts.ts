@@ -11,7 +11,6 @@ export { resolveNodeBootstrapPlugins } from "./gateway/worker-environments/node-
 export type { NodeBootstrapPluginSelection } from "./gateway/worker-environments/node-bootstrap-plugins.js";
 export { workerBundleArchiveRelativePath } from "./shared/worker-bundle-hash.js";
 
-/** Qualify only this installed bundled generation, without publishing a Gateway registry. */
 export async function qualifyWorkerRuntimePlugins(options: {
   packageRoot: string;
   config: OpenClawConfig;
@@ -119,7 +118,6 @@ export type WorkerRuntimeArtifactExportOptions = Omit<NodeBootstrapArtifactOptio
   signal?: AbortSignal;
 };
 
-/** Export the canonical node and worker bytes; installation and enrollment remain provider-owned. */
 export async function prepareWorkerRuntimeArtifacts(options: WorkerRuntimeArtifactExportOptions) {
   options.signal?.throwIfAborted();
   const packageRoot = await fs.realpath(options.packageRoot);
@@ -152,7 +150,6 @@ export async function prepareWorkerRuntimeArtifacts(options: WorkerRuntimeArtifa
     await assertDirectoryCurrent();
     const nodeRoot = path.join(outputDirectory, "node-bootstrap");
     await fs.mkdir(nodeRoot, { mode: 0o700 });
-    // Join both producers before returning or removing their shared owned output.
     const [node, worker] = await Promise.allSettled([
       prepareNodeArtifactInWorker("bootstrap", {
         options: {
@@ -184,8 +181,6 @@ export async function prepareWorkerRuntimeArtifacts(options: WorkerRuntimeArtifa
       "worker-bundle",
       `${worker.value.bundleHash}.tgz`,
     );
-    // Packaged installations retain the source archive inside the immutable package.
-    // Export those bytes too so the output remains a complete offline transfer.
     if (worker.value.tarballPath !== workerPath) {
       await fs.mkdir(path.dirname(workerPath), { mode: 0o700, recursive: true });
       await fs.copyFile(worker.value.tarballPath, workerPath, fs.constants.COPYFILE_EXCL);

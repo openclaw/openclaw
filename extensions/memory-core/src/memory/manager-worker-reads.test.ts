@@ -37,7 +37,6 @@ describe("memory manager retained worker reads", () => {
     const config = memoryConfig();
     const initial = await getFreshManager(config, "cli");
     await initial.sync({ reason: "baseline", force: true });
-    // Published source changes advance the revision used by retained corpus facts.
     fixtures.memoryIndexFixtureWriter(initial).exec(`
       BEGIN IMMEDIATE;
       UPDATE memory_index_sources SET hash = '';
@@ -57,7 +56,6 @@ describe("memory manager retained worker reads", () => {
     using observed = observeSql();
     using emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     const warn = memoryStorage.warnPluginSdkDeprecation;
-    // Isolate the warning budget from fixture writers that also use legacy status.
     using scopedWarning = vi.spyOn(memoryStorage, "warnPluginSdkDeprecation");
     scopedWarning.mockImplementation((params) =>
       warn({ ...params, pluginId: "memory-status-compat" }),

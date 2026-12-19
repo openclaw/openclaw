@@ -39,7 +39,6 @@ suite.define(() => {
           const gateway = await installMockGateway(page, {
             heldMethods: [method],
             agentModel: "openai/gpt-5.5",
-            // Isolate submission readiness from the optional checkout row disappearing.
             ...(method === "agents.list"
               ? {
                   workspace: WORKSPACE,

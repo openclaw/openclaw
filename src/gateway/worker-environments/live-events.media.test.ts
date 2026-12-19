@@ -30,7 +30,6 @@ it.each([false, true])(
         },
       }),
     ).resolves.toEqual({ ok: true, result: { ackedSeq: 0 } });
-    // Buffered publication retains its original reader across later capability changes.
     reader.mockReturnValue(undefined);
     const applying = apply(msg(1, "first"));
     await started.promise;

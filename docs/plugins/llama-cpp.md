@@ -237,6 +237,10 @@ update their owned settings while preserving the header, `[*]` defaults,
 comments, and additional options on retained models. Embedding-only setup uses
 a fresh preset.
 
+For managed chat, OpenClaw reads the total parameter count from the pinned
+recipe matching `params.modelPath`. A custom GGUF with the same display name
+doesn't inherit that count.
+
 Managed embeddings default to one server slot (`parallel = 1`), a 2,048-token
 context, and a 2,048-token physical batch (`ubatch-size`). Memory indexing reserves
 four positions for tokenizer overhead and the server's context boundary. These defaults also apply to custom
@@ -585,22 +589,21 @@ support. Without it, a discovered template that directly switches a thinking
 marker with `enable_thinking` offers `off` (the default) and `low` (on).
 Configured model rows keep their existing controls and defaults.
 
-When both limits are reported, OpenClaw keeps the model's native capacity in
-`contextWindow` and the effective serving limit in `contextTokens`.
-Native capacity comes from the model row's `context_length` or
-`meta.n_ctx_train`; the serving limit comes from generation settings in
-`/props` or the loaded row's `meta.n_ctx`. For example, a model can advertise
-40,960 tokens while its server slot is configured for 4,096. A cold row reporting
-only native capacity does not establish an effective serving limit. Discovered
-output budgets respect an observed serving limit; authored context overrides
-remain authoritative.
+OpenClaw reads native capacity (`contextWindow`) from `context_length` or
+`meta.n_ctx_train`. When both are missing, it accepts `context_window` or
+`context_size` from compatible servers. The serving limit (`contextTokens`)
+comes from `/props` or `meta.n_ctx`. A 40,960-token model can run in a
+4,096-token slot. Output budgets respect that slot and your overrides.
 
-Normal merge-mode setup saves the connection and preserves authored model
-overrides; discovered rows stay in the provider-owned runtime catalog. Explicit
-replace mode seeds discovered rows through the shared connection policy,
-leaving unverified context and tool fields unset. Inference preparation can use
-a 128,000-token context fallback and keeps unknown tools disabled, but those
-fallbacks are not advertised as catalog facts or saved as model overrides.
+Llama and llama.cpp report total parameters in `meta.n_params`. OpenClaw also
+accepts `parameterCount` from compatible servers. The count stays in the live
+catalog. Standalone, loaded and sleeping models can supply it. Unloaded models
+have no verified serving limit or size.
+
+Merge mode saves the connection and preserves your overrides. Replace mode
+also saves discovered rows. Unknown context and tool support stay unset.
+Inference can assume 128,000 tokens and disable unknown tools without saving
+those assumptions.
 After loading a model yourself, refresh its live facts:
 
 ```bash
@@ -863,4 +866,3 @@ OpenClaw does not auto-select ROCm, SYCL, OpenVINO, or Vulkan archives.
 - [Local model services](/gateway/local-model-services)
 - [Model providers](/concepts/model-providers)
 - [LM Studio](/providers/lmstudio)
-- [Llama Cpp plugin reference](/plugins/reference/llama-cpp) — manifest and config reference for the managed and external llama.cpp servers

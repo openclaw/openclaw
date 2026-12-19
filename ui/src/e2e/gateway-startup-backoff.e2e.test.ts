@@ -113,7 +113,6 @@ suite.define(() => {
         methods.map(async (method) => (await gateway.getRequests(method)).length),
       );
 
-      // Run every timer, rather than fast-forwarding past intermediate retry attempts.
       await page.clock.runFor(13_000);
       for (const [index, method] of methods.entries()) {
         const count = (await gateway.getRequests(method)).length;

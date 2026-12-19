@@ -66,7 +66,6 @@ suite.define(() => {
           await page.keyboard.press("Escape");
           await dialog.waitFor({ state: "detached" });
         }
-        // Outside the thumbnail: enlarging a clipped button cannot pass this tap.
         await page.touchscreen.tap(bounds.x + bounds.width + 4, bounds.y + 14);
         await expect.poll(() => attachment.count()).toBe(0);
         expect(await page.getByRole("dialog", { name: /Image preview/u }).count()).toBe(0);

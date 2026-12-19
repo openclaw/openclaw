@@ -39,7 +39,6 @@ function isTranscriptMessageRecord(entry: unknown): boolean {
   return record.type === undefined && isTranscriptMessageRole(record.role);
 }
 
-/** Entries and positive deletion classifications share one admitted read snapshot. */
 export function readSessionCleanupSnapshotInDatabase(
   database: Parameters<typeof listSqliteSessionEntriesFromDatabase>[0],
   request: Pick<SessionCleanupReadInput, "env" | "fixMissing" | "continuation">,
@@ -73,7 +72,6 @@ export function readSessionCleanupSnapshotInDatabase(
           continue;
         }
         try {
-          // Cold, malformed, or unavailable transcripts cannot prove absence.
           if (
             findTranscriptEventInDatabase(
               database,

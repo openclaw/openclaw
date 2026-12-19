@@ -1,4 +1,7 @@
+import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import { describe, expect, it } from "vitest";
+import { buildAssistantFailoverSignal } from "../embedded-agent-helpers/assistant-message-failures.js";
+import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   classifyFailoverReason,
   classifyFailoverSignal,
@@ -7,7 +10,6 @@ import {
 } from "./classify.js";
 import { isContextOverflowError } from "./context-overflow.js";
 
-// Groq states both numbers in the refusal, so the two shapes are separable by wording alone.
 const GROQ_OVERSIZED_REQUEST_413 =
   "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
   "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +
@@ -18,9 +20,6 @@ const OMLX_PREFILL_MEMORY_MESSAGES = [
 ] as const;
 describe("isProviderRequestSizeCeilingError", () => {
   it("does not read an RPM pair when TPM is only mentioned elsewhere", () => {
-    // Groq states the throttled unit in the same clause as its figures. A message whose only
-    // stated pair is denominated in requests, with TPM named somewhere else, would otherwise
-    // compare a request count against a token budget and end a session waiting would clear.
     expect(
       isProviderRequestSizeCeilingError(
         "429 Rate limit reached for model `openai/gpt-oss-120b` in organization `org_x` on " +
@@ -31,7 +30,6 @@ describe("isProviderRequestSizeCeilingError", () => {
   });
 
   it("reads the token pair when a request count is stated first", () => {
-    // Both units appear with figures; only the token-denominated pair may decide the ceiling.
     expect(
       isProviderRequestSizeCeilingError(
         "429 Rate limit reached on requests per minute (RPM): Limit 30, Requested 1. " +
@@ -103,5 +101,75 @@ describe("oMLX prefill memory pressure", () => {
       false,
     );
     expect(isContextOverflowError("context length exceeded")).toBe(true);
+  });
+});
+
+describe("HTTP 413 request bodies without token wording (#194854)", () => {
+  const STRUCTURED_413 =
+    '413 {"error":{"type":"invalid_request_error","message":"Request entity too large"}}';
+  const NGINX_413 =
+    "413 <html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n" +
+    "<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>";
+
+  it.each([
+    ["plain text", "413 request entity too large"],
+    ["nginx HTML", NGINX_413],
+    ["serverless gateway", "413 Request Entity Too Large: FUNCTION_PAYLOAD_TOO_LARGE"],
+    ["structured JSON", STRUCTURED_413],
+  ])("does not treat a %s body-size rejection as context overflow", (_label, message) => {
+    expect(isContextOverflowError(message)).toBe(false);
+    expect(isLikelyContextOverflowError(message)).toBe(false);
+    expect(classifyFailoverReason(message)).toBeNull();
+    expect(matchesContextOverflowMessage(message, "request-body-too-large")).toBe(true);
+  });
+
+  it("does not let the generic invalid_request_error type turn a body-size 413 into format", () => {
+    expect(
+      classifyFailoverSignal(
+        { status: 413, errorType: "invalid_request_error", message: STRUCTURED_413 },
+        { providerPlugin: null },
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps a projected assistant 413 with a JSON error body out of format", () => {
+    const assistant = buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage: STRUCTURED_413,
+      errorType: "invalid_request_error",
+      errorBody: STRUCTURED_413.slice("413 ".length),
+    });
+    expect(
+      classifyFailoverSignal(buildAssistantFailoverSignal(assistant), { providerPlugin: null }),
+    ).toBeNull();
+  });
+
+  it("does not read a 413 out of an unrelated number", () => {
+    expect(
+      matchesContextOverflowMessage("400: image width 4130 is too large", "request-body-too-large"),
+    ).toBe(false);
+  });
+
+  it.each([
+    ["Groq request ceiling", GROQ_OVERSIZED_REQUEST_413, "context_overflow"],
+    ["Groq TPM rate limit", "413 request too large: 203557 tokens per minute (TPM)", "rate_limit"],
+    [
+      "abbreviated TPM ceiling",
+      "413 Request too large on TPM: Limit 8000, Requested 8098",
+      "context_overflow",
+    ],
+    [
+      "context-window code",
+      '413 {"error":{"code":"context_window_exceeded","message":"Request too large"}}',
+      "context_overflow",
+    ],
+    [
+      "Anthropic request_too_large",
+      '413 {"error":{"type":"request_too_large","message":"Request entity too large"}}',
+      "context_overflow",
+    ],
+  ])("keeps the %s class", (_label, message, reason) => {
+    expect(classifyFailoverReason(message)).toBe(reason);
+    expect(matchesContextOverflowMessage(message, "request-body-too-large")).toBe(false);
   });
 });

@@ -3,7 +3,6 @@ import type {
   TranscriptMessageAppendResult,
 } from "./session-accessor.types.js";
 
-/** Accept every synchronous callback before yielding, then join its explicit committed work. */
 export function completeSessionTranscriptCommit(
   messages: readonly TranscriptMessageAppendResult<unknown>[],
   onMessageCommitted: SessionTranscriptTurnPersistOptions["onMessageCommitted"],

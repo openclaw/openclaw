@@ -34,8 +34,6 @@ export const Summary = Type.Object({
   identityContext: Type.Optional(text(1000)),
   sourceEvent: Type.Optional(Type.Boolean()),
 });
-// Bounded card data, projected from the same authorized scan as the list.
-// Evidence files and full metadata are deliberately loaded only on disclosure.
 export const ClaimCard = Type.Object(
   {
     hash: text(64),

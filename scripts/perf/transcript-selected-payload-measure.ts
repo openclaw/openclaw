@@ -1,14 +1,3 @@
-/**
- * Selected transcript read owners over synthetic SQLite rows, not Gateway transport.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-selected-payload-measure.ts
- *   --iterations 2000 --mode timing [--request checkpoint|rows|storage]
- * Repeat separately with --mode allocation; alternate base/candidate launch order.
- * Each request class reads a 64-row transcript containing identity and compressed assistant,
- * tool-call/result and compaction records. Fixtures, verification and warmup are unmeasured.
- * Acceptance: identical response digests, lower allocated bytes/op, no material CPU rise.
- * Timing reports thread CPU, GC counts/total/max and host load; allocation samples include
- * objects collected by minor and major GC. Allocation-pass timing is context only.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -18,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -48,10 +38,7 @@ for (const ownerPath of [
   sourceHash.update(ownerPath).update("\0").update(readFileSync(source)).update("\0");
 }
 const sourceDigest = sourceHash.digest("hex");
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { openNodeSqliteDatabase } = await import("../../src/infra/node-sqlite.js");
 const { admitSqliteSchema } = await import("../../src/infra/sqlite-schema-facts.js");
 const { configureSqliteWalMaintenance } = await import("../../src/infra/sqlite-wal.js");

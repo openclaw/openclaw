@@ -32,9 +32,7 @@ export type PortalsPresentation = {
   presented: boolean;
   requestedPortalId: string | null;
   requestedEnvironmentId: string | null;
-  /** Portals page route selection (`?portal=`); the side panel uses `requestedPortalId`. */
   routePortalId: string | null;
-  /** Portals page route asks to fill the content area with `routePortalId` (`&view=expanded`). */
   expanded: boolean;
 };
 type PortalProbeState = {
@@ -68,12 +66,9 @@ export function createPortals(
     };
   };
   let previousPresentation = snapshotPresentation();
-  // Selection and pending facts are synchronous admission state; Solid only projects them.
   const state: {
     portals: PortalSummary[];
-    /** Config-declared portals an operator closed; each offers Reopen. */
     closedPermanent: ClosedPermanentPortal[];
-    /** The closed permanent portal being reopened, by config name. */
     reopeningName: string | null;
     reopenFailure: string | null;
     selectedPortalId: string | null;
@@ -95,7 +90,6 @@ export function createPortals(
     canReadPortalState: boolean;
     canClosePortal: boolean;
     canOpenPortal: boolean;
-    /** The rail's pins; a portal pin is one of these entries. */
     sidebarEntries: readonly string[];
   } = {
     portals: [],
@@ -150,7 +144,6 @@ export function createPortals(
   let presentationScope = gatewayPresentationScope(context.gateway);
   const projection = projectMutableSource(state, (value) => value);
   publish = projection.publish;
-  // Connection receipts retire portal requests, probes, and presentation acknowledgements before reconnect.
   const stopGateway = context.gateway.subscribe((value) => {
     const nextPresentationScope = gatewayPresentationScope(context.gateway);
     const identityChanged = client !== value.client || presentationScope !== nextPresentationScope;
@@ -204,7 +197,6 @@ export function createPortals(
   }
 
   function notify() {
-    // Consume presentation receipts synchronously, before rendering observes the transition.
     reportPresentation();
     publish();
   }
@@ -248,8 +240,6 @@ export function createPortals(
           case "unreachable":
             outcome = { status: "blocked", reason: "network-unreachable" };
             break;
-          // An opaque fetch can reach a proxy waiting/error page. Neither this
-          // nor iframe load proves the application rendered or is usable.
           case "reachable":
             outcome = { status: "unverified", reason: "network-reachable" };
             break;
@@ -268,10 +258,7 @@ export function createPortals(
         requestId: request.requestId,
         presentation: { ...(portalId ? { portalId } : {}), ...outcome },
       })
-      .catch(() => {
-        // Disconnects or expired requests leave the caller unverified; never
-        // replay an old browser observation onto a replacement connection.
-      });
+      .catch(() => {});
   }
 
   function loadPresentation(): Promise<void> {
@@ -377,8 +364,6 @@ export function createPortals(
     closedPermanent: readonly ClosedPermanentPortal[] = state.closedPermanent,
   ) {
     const { embedded, routePortalId: previousAddress, requestedPortalId } = presentation();
-    // Only a fresh landing restores the last choice. Wait for the list so an app removed
-    // while this page was away cannot take over a bare /portals visit.
     let restoredAddress: string | null = null;
     if (restoreLanding && !embedded && !previousAddress) {
       const remembered = sectionLocation(context.gateway, "portals")?.options.search;
@@ -399,7 +384,6 @@ export function createPortals(
     state.closedPermanent = [...closedPermanent];
     const previousPortalId = state.selectedPortalId;
     const routePortalId = closedCurrent ? null : (previousAddress ?? restoredAddress);
-    // A deep link selects exactly one app, including when that app is closed or gone.
     const selectedPortalId = state.pendingEnvironmentId
       ? null
       : (requestedPortalId ??
@@ -452,7 +436,6 @@ export function createPortals(
       return;
     }
     const portalAddress = new URL(url);
-    // A remote Gateway's loopback endpoint points at the browser, not the Gateway.
     if (
       isLocalPortalHostname(portalAddress.hostname) &&
       !isLocalPortalHostname(new URL(context.gateway.connection.gatewayUrl).hostname)
@@ -466,7 +449,6 @@ export function createPortals(
       return;
     }
     const controlUiAddress = new URL(location.href);
-    // Without secure partitioned cookies, HTTP previews need the same scheme and host.
     if (
       portalAddress.protocol === "http:" &&
       (controlUiAddress.protocol !== portalAddress.protocol ||
@@ -527,7 +509,6 @@ export function createPortals(
     if (!scope) {
       return;
     }
-    // A successful close needs a list sampled after it, even if an older list is in flight.
     const completion = Promise.withResolvers<void>();
     const read = {
       result: Promise.race([completion.promise, listLifetime.promise]),
@@ -567,8 +548,6 @@ export function createPortals(
     },
     observePresentation(requestId: string, portalId?: string) {
       presentationRequest = { requestId, portalId };
-      // Report this view's diagnosis without re-probing and discarding its live
-      // iframe document. The explicit Retry action owns a fresh network check.
       reportPresentation();
     },
     presentationChanged() {
@@ -578,14 +557,12 @@ export function createPortals(
         incoming.requestedEnvironmentId !== previousPresentation.requestedEnvironmentId ||
         (!incoming.presented && previousPresentation.presented)
       ) {
-        // Release the previous environment read before Solid commits the new view.
         retirePresentation();
       }
       if (presentationPending) {
         return;
       }
       presentationPending = true;
-      // Paired native target writes must load and report only the final presentation.
       queueMicrotask(() => {
         presentationPending = false;
         if (!active) {
@@ -603,7 +580,6 @@ export function createPortals(
           applyPortalSet(state.portals);
           void loadPresentation();
         } else if (previous.routePortalId !== current.routePortalId && state.loaded) {
-          // Route selection reuses the held list; an unchanged selection keeps its live frame.
           applyPortalSet(state.portals);
         } else if (current.presented && !previous.presented) {
           void loadPresentation();
@@ -621,7 +597,6 @@ export function createPortals(
       state.selectedPortalId = portal.id;
       ensurePortalProbe(portal, true);
     },
-    /** Asks first, like other destructive actions; a reconnect while asking drops the request. */
     async closePortal(portal: PortalSummary) {
       if (!state.canClosePortal || state.closingPortalIds.has(portal.id)) {
         return;
@@ -672,7 +647,6 @@ export function createPortals(
         notify();
       }
     },
-    /** Reopens a closed permanent portal on its declared port; no Gateway restart needed. */
     async reopenPortal(entry: ClosedPermanentPortal) {
       const scope = lifecycle.capture();
       if (!scope || !state.canOpenPortal || state.reopeningName) {
@@ -699,7 +673,6 @@ export function createPortals(
         notify();
       }
     },
-    /** Pins and unpins through the same rail preference as every other page. */
     togglePin(portal: PortalSummary) {
       const entry = portalSidebarEntry(portalPinKey(portal));
       const entries = context.navigation.snapshot.sidebarEntries;

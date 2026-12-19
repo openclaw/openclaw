@@ -19,7 +19,6 @@ export function buildMSTeamsTokenEndpoint(tenantId: string): string {
 export type MSTeamsDelegatedTokens = {
   accessToken: string;
   refreshToken: string;
-  /** Unix ms, 5-min buffer pre-applied */
   expiresAt: number;
   scopes: string[];
   userPrincipalName?: string;

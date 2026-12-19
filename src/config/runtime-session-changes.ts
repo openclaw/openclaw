@@ -22,12 +22,10 @@ function withoutAgentIdentities(config: ReturnType<typeof projectConfigReadDepen
   };
 }
 
-/** Classify once at committed config publication; consumers retain their prepared facts. */
 export function runtimeSessionChangeScope(
   previous: OpenClawConfig | null,
   next: OpenClawConfig,
 ): "config" | "config-presentation" | "config-profiles" {
-  // In-place edits and changed resolution provenance cannot reuse captured facts.
   if (
     !previous ||
     previous === next ||

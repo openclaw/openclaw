@@ -1,4 +1,3 @@
-// IRC durable ingress tests cover append ordering, local ids, recovery, and tombstones.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -76,7 +75,6 @@ describe("IRC durable ingress", () => {
         ...queue,
         enqueue: vi.fn().mockRejectedValue(appendError),
       } satisfies IrcIngressQueue;
-      // Exercise a supplied queue without the optional fused admission capability.
       delete failingQueue.enqueueAndClaim;
       const dispatch = vi.fn();
       const ingress = start(failingQueue, dispatch);

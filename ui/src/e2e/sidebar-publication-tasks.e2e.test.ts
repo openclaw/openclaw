@@ -21,7 +21,6 @@ suite.define(() => {
   it("keeps publication custody out of the conversation tree and available in system views", async () => {
     const parentKey = "agent:main:dashboard:publication-parent";
     const now = Date.parse("2026-11-16T12:00:00Z");
-    // Both deployed producers: per-invocation UUIDs and stable checkout hashes.
     const tasks = [
       ["github-00000000-0000-8000-8000-000000000001", "00000000-0000-8000-8000-000000000001"],
       ["github-publication-0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef"],
@@ -36,7 +35,6 @@ suite.define(() => {
       };
       return sessionRow(key, "GitHub publication", now, {
         ...entry,
-        // Gateway row projection omits generated custody labels; raw storage retains them.
         ...sessionClassificationForRow({}, key, "main", entry),
       });
     });
