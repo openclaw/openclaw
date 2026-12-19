@@ -373,19 +373,6 @@ export function replaysWholeHistory(params: {
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */
-function previousHandoffModel(
-  messages: readonly AgentMessage[],
-  answers: (message: AgentMessage) => boolean,
-): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const route = messageRoute(messages[index]!);
-    if (route && answers(messages[index]!)) {
-      return route;
-    }
-  }
-  return undefined;
-}
-
 /** A view's copy of an earlier reply drops the usage it measured against another prefix. */
 function withoutContextUsage(message: AgentMessage): AgentMessage {
   if (message.role !== "assistant" || !message.usage?.contextUsage) {
@@ -753,31 +740,35 @@ export function selectSwitchView(params: {
     }
     return rows.toReversed();
   };
-  // The last reply before this request; a view records its prompt as the size it replaced. A
-  // reply kept by a later compaction reports the prompt before it, not the history now sent.
-  const last = messages.findLastIndex(
-    (message, index) => index < pendingStart && message.role !== "user",
-  );
-  const reply = messages[last];
-  const lastReply =
-    reply?.role === "assistant" && reply.timestamp > compactedAt && replayedAnswers(reply)
-      ? reply
-      : undefined;
-  // The final request's prompt, not the turn's billed total across its iterations.
-  const promptTokensBefore =
-    lastReply && deriveContextPromptTokens({ lastCallUsage: normalizeUsage(lastReply.usage) });
   // This route answered last, with a large prompt, and its cache has expired since.
   const coldLargeReturn = () => {
     const { idleReturn } = params;
-    // Only after a finished turn: a turn handed off to subagents resumes on their results.
     if (
       !idleReturn ||
-      (idleReturn.cacheExpiresAt !== undefined && params.now <= idleReturn.cacheExpiresAt) ||
-      !lastReply ||
-      messageRoute(lastReply) !== route ||
-      lastReply.stopReason !== "stop" ||
-      promptTokensBefore === undefined ||
-      promptTokensBefore < idleReturn.minPromptTokens
+      (idleReturn.cacheExpiresAt !== undefined && params.now <= idleReturn.cacheExpiresAt)
+    ) {
+      return false;
+    }
+    const last = messages.findLastIndex(
+      (message, index) => index < pendingStart && message.role !== "user",
+    );
+    const reply = messages[last];
+    // Only after a finished turn: a turn handed off to subagents resumes on their results. A
+    // reply kept by a later compaction reports the prompt before it, not the history now sent.
+    if (
+      reply?.role !== "assistant" ||
+      reply.timestamp <= compactedAt ||
+      messageRoute(reply) !== route ||
+      reply.stopReason !== "stop"
+    ) {
+      return false;
+    }
+    // The final request's prompt, not the turn's billed total across its iterations.
+    const promptTokens = deriveContextPromptTokens({ lastCallUsage: normalizeUsage(reply.usage) });
+    if (
+      promptTokens === undefined ||
+      promptTokens < idleReturn.minPromptTokens ||
+      !replayedAnswers(reply)
     ) {
       return false;
     }
@@ -786,8 +777,8 @@ export function selectSwitchView(params: {
     );
     const expiresAt = Math.max(
       idleReturn.cacheExpiresAt ?? -Infinity,
-      typeof lastReply.timestamp === "number" && lifetimeMs !== undefined
-        ? lastReply.timestamp + lifetimeMs
+      typeof reply.timestamp === "number" && lifetimeMs !== undefined
+        ? reply.timestamp + lifetimeMs
         : -Infinity,
     );
     return Number.isFinite(expiresAt) && params.now > expiresAt;
@@ -1025,7 +1016,10 @@ export function selectSwitchView(params: {
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
-  const lastModel = previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers);
+  const answered = (message: AgentMessage) =>
+    messageRoute(message) !== undefined && replayedAnswers(message);
+  const lastAnswer = messages.slice(first, historyEnd).findLast(answered);
+  const lastModel = lastAnswer && messageRoute(lastAnswer);
   const previousModel = lastModel === route ? undefined : lastModel;
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
   const pointerMessage = (text: string): AgentMessage => ({
@@ -1109,6 +1103,13 @@ export function selectSwitchView(params: {
       ? undefined
       : selection;
   };
+  // The prompt the view replaced: the latest reply before this route's first of the request.
+  const firstOwn = pendingReplies[0];
+  const before = messages.slice(0, firstOwn && messages.indexOf(firstOwn)).findLast(answered);
+  const promptTokensBefore =
+    before?.role === "assistant" && before.timestamp > compactedAt
+      ? deriveContextPromptTokens({ lastCallUsage: normalizeUsage(before.usage) })
+      : undefined;
   const checkpoint = params.checkpoint?.();
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
@@ -1129,7 +1130,7 @@ export function selectSwitchView(params: {
             ...(previousModel ? { previousModel } : {}),
             omitted: selection.omitted,
             ...(idle ? { idle: true as const } : {}),
-            ...(promptTokensBefore !== undefined ? { promptTokensBefore } : {}),
+            ...(promptTokensBefore !== undefined && { promptTokensBefore }),
           },
         }
       : {}),

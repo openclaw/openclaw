@@ -44,8 +44,6 @@ export function readContextHandoff(value: unknown, route: string): ContextHandof
     omitted,
     route,
     ...(fact?.idle === true ? { idle: true as const } : {}),
-    ...(typeof promptTokensBefore === "number" && promptTokensBefore > 0
-      ? { promptTokensBefore }
-      : {}),
+    ...(typeof promptTokensBefore === "number" && { promptTokensBefore }),
   };
 }
