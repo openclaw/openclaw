@@ -489,6 +489,8 @@ function selectHandoff(input: {
   summary?: HandoffItem;
   fullResults: ReadonlyMap<AgentMessage, AgentMessage>;
   measure: (message: AgentMessage) => number;
+  transcriptMaxBytes?: number;
+  pointerMessage: (text: string) => AgentMessage;
   /**
    * The compaction's own rewrite of the history is kept even over the cap while it and the
    * pointer fit this transcript limit; undefined packs it like any other item.
@@ -563,26 +565,11 @@ function selectHandoff(input: {
     ...(keepSummary && summary ? summary.messages : []),
     ...items.flatMap((item, index) => (selected.has(index) ? item.messages : [])),
   ];
-  let elided = false;
-  for (let index = messages.length - 1; fullResults.size > 0 && index >= 0; index--) {
-    const stub = messages[index]!;
-    const full = fullResults.get(stub);
-    if (!full) {
-      continue;
-    }
-    if (take(measure(full) - measure(stub))) {
-      messages[index] = full;
-    } else {
-      elided = true;
-    }
-  }
   const included = messages.length;
   const omitted = total - included;
   const omittedIds = items.flatMap((item, index) => (selected.has(index) ? [] : (item.ids ?? [])));
-  return {
-    messages,
-    omitted,
-    pointer: !fitsPointer
+  const notice = (elided: boolean) =>
+    !fitsPointer
       ? undefined
       : renderPointer(
           { ...pointer, elided },
@@ -590,8 +577,43 @@ function selectHandoff(input: {
           total,
           pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
           Boolean(summary && !keepSummary),
-        ),
-  };
+        );
+  if (!fullResults.size) {
+    return { messages, omitted, pointer: notice(false) };
+  }
+  const stubNotice = notice(true);
+  const serialized = (message: AgentMessage) => Buffer.byteLength(JSON.stringify(message)) + 1;
+  let transcriptLeft = input.transcriptMaxBytes;
+  if (transcriptLeft !== undefined) {
+    transcriptLeft -= 2 + (stubNotice ? serialized(input.pointerMessage(stubNotice)) : 0);
+    for (const message of messages) {
+      transcriptLeft -= serialized(message);
+    }
+  }
+  let elided = false;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const stub = messages[index]!;
+    const full = fullResults.get(stub);
+    if (!full) {
+      continue;
+    }
+    const extra = measure(full) - measure(stub);
+    if (extra > bytes) {
+      elided = true;
+      continue;
+    }
+    if (transcriptLeft !== undefined) {
+      const delta = serialized(full) - serialized(stub);
+      if (delta > transcriptLeft) {
+        elided = true;
+        continue;
+      }
+      transcriptLeft -= delta;
+    }
+    bytes -= extra;
+    messages[index] = full;
+  }
+  return { messages, omitted, pointer: elided ? stubNotice : notice(false) };
 }
 
 /**
@@ -1117,6 +1139,8 @@ export function selectSwitchView(params: {
       maxBytes,
       fullResults,
       measure,
+      transcriptMaxBytes: params.transcriptMaxBytes,
+      pointerMessage,
       pointer: { ...pointerFacts, historyTool, previousModel },
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.

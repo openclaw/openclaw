@@ -1210,6 +1210,64 @@ it("keeps earlier history that fits beside the projected read on a compaction re
   expect(projected.messages).toEqual([earlier, task, call, expect.objectContaining(digest)]);
 });
 
+it.each([8_000, 10_000])(
+  "keeps corrections and only restores results inside a %i-byte transcript",
+  async (limit) => {
+    const { input, messages, agent, assertActive } = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
+    byteLimit.mockReturnValue(limit);
+    const earlier = createAssistantOutput(anthropicModel);
+    earlier.content = [{ type: "text", text: "x".repeat(10_000) }];
+    const final = createAssistantOutput(anthropicModel);
+    final.content = [{ type: "text", text: "Checked." }];
+    const goal = { role: "user" as const, content: "Check the build.", timestamp: 1 };
+    const correction = { ...goal, content: "Only staging.", timestamp: 2 };
+    const pending = { ...goal, content: "Continue.", timestamp: 3, idempotencyKey: "turn" };
+    messages.splice(
+      0,
+      messages.length,
+      goal,
+      earlier,
+      correction,
+      ...completedRead("first", "a".repeat(1_000), anthropicModel),
+      ...completedRead("second", "b".repeat(5_600), anthropicModel),
+      final,
+      pending,
+    );
+    Object.assign(input, {
+      activeContextEngine: new LegacyContextEngine(),
+      resolveActiveContextEnginePluginId: () => "legacy",
+    });
+    Object.assign(input.attempt, {
+      replayCurrentTranscript: true,
+      userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
+      contextTokenBudget: 64_000,
+      config: {
+        ...input.attempt.config,
+        agents: { defaults: { compaction: { maxActiveTranscriptBytes: limit } } },
+      },
+    });
+    Object.assign(input.prepared.sessionRuntime, { sessionManager: SessionManager.inMemory() });
+    Object.assign(input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["read"]),
+      replayAllowedToolNames: new Set(["read"]),
+    });
+    await prepareEmbeddedAttemptHistory(input, assertActive);
+    const sent = agent.state.messages;
+    expect(sent.slice(1, 3)).toEqual([goal, correction]);
+    const results = sent.filter((row) => row.role === "toolResult");
+    expect(results.map((row) => row.toolCallId)).toEqual(["first", "second"]);
+    expect(results[1]?.content).toEqual([
+      {
+        type: "text",
+        text: limit === 8_000 ? expect.stringContaining("tool result elided") : "b".repeat(5_600),
+      },
+    ]);
+    expect(sent.at(-1)).toEqual(pending);
+  },
+);
+
 it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async () => {
   mocks.realReplay.on = true;
   const runCase = async (contextHandoff?: { maxBytes?: string | number; windowShare?: number }) => {
