@@ -96,6 +96,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   appendContext?: string;
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
+  measureRequestBoundaryCompaction?: (compact: () => Promise<void>) => Promise<void>;
   /** The switch view this attempt opens its model's run with; its replies record it. */
   contextHandoff?: { record: ContextHandoffRecord; runId: string };
   images: ImageContent[];
@@ -219,36 +220,32 @@ export async function submitEmbeddedAttemptPrompt(input: {
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
             : undefined;
           assertRequestCurrent();
-          if (foregroundRequest && input.compactBeforeRequest) {
-            let compactionStartedAt = measure ? Date.now() : undefined;
-            const finishCompactionCheck = () => {
-              if (compactionStartedAt !== undefined) {
-                recordPrepWait?.("model-dispatch.compaction-check", compactionStartedAt);
-                compactionStartedAt = undefined;
-              }
-            };
-            await input.compactBeforeRequest(
-              async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
-                finishCompactionCheck();
-                await input.onModelRequest?.(
-                  compactionModel,
-                  compactionContext,
-                  compactionOptions?.signal,
-                  input.prepareRequestTokenPressure?.(compactionContext),
-                  extendsRequest,
-                );
-                assertRequestCurrent();
-                input.startProviderRequestPreparation?.();
-                return baseStreamFn(compactionModel, compactionContext, compactionOptions);
-              },
-              model,
-              context,
-              options,
-              requestAnchor,
-              fixedTokenPressure,
-              assembledView,
-            );
-            finishCompactionCheck();
+          const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
+          if (foregroundRequest && compactBeforeRequest) {
+            const compact = () =>
+              compactBeforeRequest(
+                async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
+                  await input.onModelRequest?.(
+                    compactionModel,
+                    compactionContext,
+                    compactionOptions?.signal,
+                    input.prepareRequestTokenPressure?.(compactionContext),
+                    extendsRequest,
+                  );
+                  assertRequestCurrent();
+                  input.startProviderRequestPreparation?.();
+                  return baseStreamFn(compactionModel, compactionContext, compactionOptions);
+                },
+                model,
+                context,
+                options,
+                requestAnchor,
+                fixedTokenPressure,
+                assembledView,
+              );
+            await (measureRequestBoundaryCompaction
+              ? measureRequestBoundaryCompaction(compact)
+              : compact());
             assertRequestCurrent();
           }
           assertRequestCurrent();
