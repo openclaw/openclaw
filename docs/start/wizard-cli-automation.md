@@ -15,6 +15,10 @@ Each command can install a managed Gateway with `--install-daemon`, require an a
 `--json` does not imply non-interactive mode. Pass `--non-interactive --accept-risk` explicitly for scripts.
 </Note>
 
+To apply selected non-secret settings, use [Configuration patches](/cli/config#config-patch).
+For one Linux agent's path through service readiness, first reply, and interrupted
+setup, see [Small-host setup](/start/small-host-setup).
+
 ## Review required plugins
 
 Bundled plugins and verified plugins from OpenClaw's official catalog do not

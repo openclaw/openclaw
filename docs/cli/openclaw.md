@@ -333,11 +333,15 @@ with `openclaw setup` on the Gateway host. If cancellation deferred legacy
 history migration for a newly named agent, the next Gateway startup retries it;
 use `openclaw doctor --fix` on the same state/config to finish it sooner.
 
-If inference is missing or its live check fails, leave OpenClaw and run `openclaw onboard`. Guided onboarding tries the configured model first, then authenticated subscription CLIs, API keys, and remaining supported CLIs; it asks each candidate for a real reply and persists only a passing route. OpenClaw starts immediately after that boundary and can then configure the workspace, Gateway, channels, agents, plugins, and other optional features.
+If inference is missing or its live check fails, leave OpenClaw and run
+`openclaw onboard`. The terminal's guided flow can look for existing connections,
+waits for your choice, and verifies it with a real reply before activation. A
+failed or cancelled attempt does not automatically try another provider. Reuse
+a saved sign-in when it is offered.
+See [CLI onboarding](/start/onboarding#guided-default).
 
-The macOS app skips this ladder entirely when it reaches a configured Gateway
-whose default agent already has a configured model; it opens the normal agent
-UI.
+The macOS app opens the normal agent UI when it reaches a configured Gateway
+whose default agent already has a configured model.
 For a fresh or incomplete Gateway, the app drives the inference ladder through
 the `openclaw.setup.detect` and `openclaw.setup.activate` Gateway methods:
 detect lists every candidate backend it finds, activate live-tests one
