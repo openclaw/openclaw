@@ -24,7 +24,7 @@ type PendingInputPreparation = {
   projectChatSystemNotice: typeof import("./chat-system-notice.ts").projectChatSystemNotice;
 };
 
-function hasHumanPendingInput(message: unknown): boolean {
+export function hasHumanPendingInput(message: unknown): boolean {
   const raw = asNullableRecord(message);
   return (
     raw?.display !== false &&

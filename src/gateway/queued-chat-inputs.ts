@@ -70,9 +70,14 @@ type DeferredQueuedInputReplay = QueuedInputReplayFailure & {
   shouldRetry: (error: unknown) => boolean;
 };
 
-async function readScriptWakeJob(context: GatewayRequestContext, jobId: string) {
+async function readScriptWakeJob(
+  context: GatewayRequestContext,
+  jobId: string,
+): Promise<
+  { job: Awaited<ReturnType<GatewayRequestContext["cron"]["readJob"]>> } | QueuedInputReplayFailure
+> {
   try {
-    return { job: await context.cron.readJob(jobId) } as const;
+    return { job: await context.cron.readJob(jobId) };
   } catch (error) {
     const failure = classifyGatewayStorageFailure(error);
     context.logGateway.warn(
@@ -82,7 +87,7 @@ async function readScriptWakeJob(context: GatewayRequestContext, jobId: string) 
       error,
       retryScriptWake:
         failure === "SQLITE_BUSY" || failure === "SQLITE_LOCKED" || failure === "unavailable",
-    } as const;
+    };
   }
 }
 
@@ -135,7 +140,7 @@ async function recoverScriptWake(
   text: string,
   signal: AbortSignal,
   assertCurrent: () => void,
-) {
+): Promise<QueuedInputReplayFailure | undefined> {
   const lookup = await readScriptWakeJob(context, origin.jobId);
   assertCurrent();
   if ("error" in lookup) {
@@ -194,6 +199,7 @@ async function recoverScriptWake(
   if (!result.ok) {
     throw result.cause ?? new Error(result.error);
   }
+  return undefined;
 }
 
 export async function continueSessionQueuedInputs(
