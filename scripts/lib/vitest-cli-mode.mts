@@ -1,6 +1,8 @@
 const NON_RUN_VITEST_SUBCOMMANDS = new Set(["bench", "list", "related"]);
 const VITEST_OPTIONS_WITH_VALUE = new Set([
   "--api",
+  "--api.host",
+  "--api.port",
   "--attachmentsDir",
   "--bail",
   "--browser",
@@ -52,7 +54,6 @@ const VITEST_OPTIONS_WITH_VALUE = new Set([
   "--vmMemoryLimit",
 ]);
 const VITEST_DOTTED_OPTIONS_WITH_VALUE_PREFIXES = [
-  "--api.",
   "--browser.",
   "--coverage.",
   "--diff.",
@@ -213,6 +214,7 @@ export function resolveBooleanModeFlag(
 
 export function resolveExplicitVitestMode(argv: string[]): "run" | "watch" | null {
   let mode: "run" | "watch" | null = null;
+  let sawPositional = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === undefined) {
@@ -249,9 +251,10 @@ export function resolveExplicitVitestMode(argv: string[]): "run" | "watch" | nul
     if (arg.startsWith("-")) {
       continue;
     }
-    if (mode !== null) {
+    if (mode !== null || sawPositional) {
       continue;
     }
+    sawPositional = true;
     if (arg === "watch" || arg === "dev") {
       return "watch";
     }
@@ -259,7 +262,6 @@ export function resolveExplicitVitestMode(argv: string[]): "run" | "watch" | nul
       mode = "run";
       continue;
     }
-    return null;
   }
   return mode;
 }

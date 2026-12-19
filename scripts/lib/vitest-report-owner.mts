@@ -91,7 +91,8 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
         return [];
       }
       const { options } = entry;
-      jsonStdout ||= ("json" in options && options.json === true) || options.listTags === "json";
+      jsonStdout ||=
+        ("json" in options && typeof options.json === "boolean") || options.listTags === "json";
       return "json" in options && typeof options.json === "string" && options.json
         ? [path.resolve(cwd, options.root ?? ".", options.json)]
         : [];

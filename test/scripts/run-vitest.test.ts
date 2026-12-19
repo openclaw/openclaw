@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCLI } from "vitest/node";
 import { resolveVitestCliEntry } from "../../scripts/lib/vitest-build-prerequisites.mts";
+import { resolveExplicitVitestMode } from "../../scripts/lib/vitest-cli-mode.mts";
 import {
   DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
   resolveDefaultVitestNoOutputTimeoutMs,
@@ -547,6 +548,14 @@ registerHooks({resolve(specifier, context, nextResolve) {
   it("does not force no-test failure for globs or basename filters", async () => {
     const argv = ["run", "run-vitest.test.ts", "test/**/*.test.ts"];
     expect(await resolveExplicitTestFileNoPassArgs(argv)).toBe(argv);
+  });
+
+  it("preserves explicit watch after a file without promoting literal watch filters", () => {
+    expect(resolveExplicitVitestMode([file, "--watch"])).toBe("watch");
+    expect(resolveTestProjectsDelegationArgs([file, "--watch"])).toBeNull();
+    expect(nativeCLI(resolveImplicitVitestArgs([file, "--watch"])).options.watch).toBe(true);
+    expect(resolveExplicitVitestMode([file, "watch"])).toBeNull();
+    expect(resolveExplicitVitestMode([file, "--", "--watch"])).toBeNull();
   });
 
   it("round-trips repeated native options through delegation", () => {

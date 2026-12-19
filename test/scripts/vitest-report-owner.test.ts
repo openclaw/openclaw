@@ -362,6 +362,16 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
+  reportTest("rejects boolean false JSON stdout across projects", async ({ expect, reports }) => {
+    const result = await reports.run("serial", {
+      entry: "projects",
+      report: false,
+      nativeArgs: ["list", "--filesOnly", "--no-json"],
+    });
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.stderr).toContain("JSON stdout requires one project");
+  });
+
   reportTest(
     "rejects multiple project JSON stdout streams before launching",
     async ({ expect, reports }) => {

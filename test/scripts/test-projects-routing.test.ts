@@ -363,6 +363,29 @@ describe("test-projects args", () => {
     expect(plans[0]?.forwardedArgs[0]).toBe("list");
   });
 
+  it("keeps pnpm's leading separator separate from the wrapper boundary", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    expect(parseArgs(["--", config, "--", "-t", "smoke"]).nonTargetArgs).toEqual(["-t", "smoke"]);
+    const [spec] = runSpecs(["--", config, "--", "list", "--filesOnly"]);
+    expect(spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)).toEqual([
+      "--config",
+      config,
+      "list",
+      "--filesOnly",
+    ]);
+  });
+
+  it("keeps boolean API switches out of positional selection", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", "--api.strictPort", "list", "--filesOnly"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    expect(args).toContain("list");
+    expect(args).not.toContain("run");
+    expect(parseCLI(["vitest", ...args]).options.api).toMatchObject({ strictPort: true });
+    const file = "src/commands/models.set.e2e.test.ts";
+    expect(parseArgs(["--api.strictPort", file]).targetArgs).toContain(file);
+  });
+
   it("keeps a literal list after the native separator in execution mode", () => {
     const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
     const [spec] = runSpecs([config, "--", "--", "list"]);
