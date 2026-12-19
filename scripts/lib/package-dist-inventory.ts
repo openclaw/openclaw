@@ -12,9 +12,9 @@ import {
   PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   collectPackageDistInventory,
 } from "../../src/infra/package-dist-inventory.ts";
+import { BUNDLED_DEVELOPMENT_FILE_PATTERN } from "./bundled-development-files.mjs";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
-  BUNDLED_DEVELOPMENT_FILE_PATTERN,
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,

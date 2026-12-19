@@ -5,12 +5,10 @@ import path from "node:path";
 import { list as listTar } from "tar/raw";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
 import { resolveNpmRunner } from "../npm-runner.mts";
+import { isBundledDevelopmentFile } from "./bundled-development-files.mjs";
 import { collectNpmPackInventory } from "./npm-pack-inventory.mts";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
-import {
-  BUNDLED_DEVELOPMENT_FILE_PATTERN,
-  PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
-} from "./package-dist-inventory-contract.mts";
+import { PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH } from "./package-dist-inventory-contract.mts";
 import {
   hasInstalledPackageAncestor,
   installedPackageDependencies,
@@ -64,11 +62,8 @@ export async function withNpmPackSource<T>(
       const required = new Set(listed.map((entry) => entry.path));
       const modules = path.join(stage, "node_modules");
       for (const { relativePath, dirent } of await listDirectoryTreeStrict(modules)) {
-        if (
-          dirent.isFile() &&
-          BUNDLED_DEVELOPMENT_FILE_PATTERN.test(relativePath) &&
-          !required.has(`node_modules/${relativePath.split(path.sep).join("/")}`)
-        ) {
+        const file = `node_modules/${relativePath.split(path.sep).join("/")}`;
+        if (dirent.isFile() && isBundledDevelopmentFile(file) && !required.has(file)) {
           await fs.unlink(path.join(modules, relativePath));
         }
       }

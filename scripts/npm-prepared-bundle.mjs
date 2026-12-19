@@ -29,6 +29,7 @@ import {
 import { assertNpmShrinkwrapDependencies } from "./lib/npm-shrinkwrap-dependencies.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import { resolveReleaseTagPackageIdentity } from "./lib/release-version.mjs";
+import { trimBundledDevelopmentFiles } from "./lib/trim-bundled-development-files.mjs";
 import { runReleaseToolingGh } from "./release-tooling-identity.mjs";
 
 export const NPM_PACKAGE_PRODUCER_WORKFLOW = ".github/workflows/openclaw-npm-preflight.yml";
@@ -920,6 +921,9 @@ export function prepareNpmPackageBundle({
     }
     const tarballName = fileName(added[0]);
     const path = join(outputDir, tarballName);
+    if (packageName === "openclaw") {
+      trimBundledDevelopmentFiles(path, MAX_TARBALL_BYTES);
+    }
     const manifest = JSON.parse(
       execFileSync("tar", ["-xOf", path, "package/package.json"], {
         encoding: "utf8",
