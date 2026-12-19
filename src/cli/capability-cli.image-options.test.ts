@@ -76,11 +76,89 @@ it("passes a numeric aspect ratio outside the tool list to the image runtime", a
   expect(mocks.generateImage).toHaveBeenCalledWith(expect.objectContaining({ aspectRatio: "7:5" }));
 });
 
-it.each([false, true])("passes image edit options and respects cancellation=%s", async (cancel) => {
-  const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yf7kAAAAASUVORK5CYII=",
-    "base64",
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yf7kAAAAASUVORK5CYII=",
+  "base64",
+);
+
+it("refuses derived image edit outputs colliding with inputs, allowing explicit replacement", async () => {
+  const base = path.join(tempDirs.make("image-"), "portrait");
+  const [input, n1, n2] = [`${base}.png`, `${base}-1.png`, `${base}-2.png`];
+  await Promise.all([fs.writeFile(input, "orig"), fs.writeFile(n1, "n1"), fs.writeFile(n2, "n2")]);
+  await fs.link(input, `${base}-hard.png`);
+  // The real bytes determine the destination even when the provider reports JPEG.
+  const image = { buffer: png, mimeType: "image/jpeg" };
+  mocks.generateImage.mockResolvedValue({ images: [image] });
+  const baseArgs = ["image", "edit", "--prompt", "edit", "--json"] as const;
+  const edit = (file: string, output: string, extra: string[] = []) =>
+    runCapability(...baseArgs, "--file", file, "--output", output, ...extra);
+  const refuse = async (file: string, output: string, extra?: string[]) => {
+    await expect(edit(file, output, extra)).rejects.toThrow("exit 1");
+    expect(mocks.runtime.error.mock.lastCall?.[0]).toContain("Refusing to overwrite input file");
+  };
+  await refuse(input, `${base}.jpg`);
+  await refuse(input, base);
+  await refuse(`${base}-hard.png`, `${base}.jpg`);
+  if (process.platform !== "win32") {
+    await fs.symlink(input, `${base}-link.png`);
+    await refuse(`${base}-link.png`, `${base}.jpg`);
+  }
+  mocks.generateImage.mockResolvedValue({ images: [image, image] });
+  await refuse(n1, input, ["--count", "2"]);
+  await refuse(n2, input, ["--count", "2"]);
+  expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+  expect(await fs.readFile(input, "utf8")).toBe("orig");
+  expect(await fs.readFile(n1, "utf8")).toBe("n1");
+  expect(await fs.readFile(n2, "utf8")).toBe("n2");
+  mocks.generateImage.mockImplementationOnce(async () => {
+    const saved = `${base}-saved.png`;
+    await fs.writeFile(saved, "edited");
+    await fs.rename(saved, n2);
+    return { images: [image, image] };
+  });
+  await refuse(input, `${base}.jpg`, ["--file", n2, "--count", "2"]);
+  expect(await fs.readFile(n1, "utf8")).toBe("n1");
+  expect(await fs.readFile(n2, "utf8")).toBe("edited");
+  expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
+  mocks.generateImage.mockResolvedValueOnce({ images: [image] });
+  await edit(input, input);
+  expect(await fs.readFile(input)).toEqual(image.buffer);
+});
+
+it("keeps an input linked into the adjusted image destination during staging", async () => {
+  const dir = tempDirs.make("image-late-");
+  const input = path.join(dir, "source.png");
+  const target = path.join(dir, "result.png");
+  await fs.writeFile(input, "original");
+  mocks.generateImage.mockResolvedValue({ images: [{ buffer: png, mimeType: "image/png" }] });
+  const edit = (output: string) =>
+    runCapability(
+      "image",
+      "edit",
+      "--prompt",
+      "edit",
+      "--file",
+      input,
+      "--output",
+      output,
+      "--json",
+    );
+  const write = fs.writeFile.bind(fs);
+  using staged = vi.spyOn(fs, "writeFile").mockImplementationOnce(async (file, data, options) => {
+    await write(file, data, options);
+    await fs.link(input, target);
+  });
+  await expect(edit(path.join(dir, "result.jpg"))).rejects.toThrow("exit 1");
+  expect(staged).toHaveBeenCalledOnce();
+  expect(await fs.readFile(target, "utf8")).toBe("original");
+  expect((await fs.stat(target, { bigint: true })).ino).toBe(
+    (await fs.stat(input, { bigint: true })).ino,
   );
+  await edit(path.join(dir, "fresh.jpg"));
+  expect(await fs.readFile(path.join(dir, "fresh.png"))).toEqual(png);
+});
+
+it.each([false, true])("passes image edit options and respects cancellation=%s", async (cancel) => {
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
   const scope = new AsyncWorkScope();
   mocks.generateImage.mockImplementationOnce(async () => {
