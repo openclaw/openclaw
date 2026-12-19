@@ -363,7 +363,7 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
         let tls = scheme == "wss" || scheme == "https"
         return GatewayConnectDeepLink.validated(
             host: hostname,
-            port: parsed.port ?? defaultGatewayPort(tls: tls),
+            port: parsed.port ?? (tls ? 443 : 80),
             tls: tls,
             contextPath: parsed.percentEncodedPath,
             tlsFingerprintSha256: tlsFingerprintSha256,
