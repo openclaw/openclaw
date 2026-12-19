@@ -56,6 +56,7 @@ function createLocalSandbox(
     bindLocalSandboxWorkspace(sandbox, {
       [Symbol.dispose]() {},
       workspaceDir: root,
+      canonicalCwd: root,
       workspaceCwd: root,
       checkpoint: async () => {},
       terminate: async (run) => await run(),

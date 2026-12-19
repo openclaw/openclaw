@@ -246,6 +246,7 @@ it("releases managed workspace admission while the helper waits for exchange com
   });
   bindLocalSandboxWorkspace(fixture.sandbox, {
     workspaceDir: fixture.sandbox.workspaceDir,
+    canonicalCwd: fixture.sandbox.workspaceDir,
     workspaceCwd: fixture.sandbox.workspaceDir,
     assertCurrent() {},
     retain() {

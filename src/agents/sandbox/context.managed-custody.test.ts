@@ -163,6 +163,7 @@ it.skipIf(process.platform === "win32")(
     await fs.rm(path.join(state.root, "guest"), { recursive: true, force: true });
     prepare.mockResolvedValueOnce({
       workspaceDir: projection,
+      canonicalCwd: projection,
       workspaceCwd: projection,
       assertCurrent: owner.assertCurrent,
       protectRuntimeScope: async () => {},
@@ -227,6 +228,7 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
     };
     return {
       workspaceDir,
+      canonicalCwd: workspaceDir,
       workspaceCwd: workspaceDir,
       assertCurrent,
       protectRuntimeScope: async () => {},
