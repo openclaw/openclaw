@@ -1,5 +1,5 @@
 import { MEMORY_IMPORT_PATH_PATTERN } from "openclaw/plugin-sdk/memory-host-markdown";
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
 import { RememberInput, RememberItem } from "./remember-contract.js";
 
 const MemoryImportPath = Type.String({ pattern: MEMORY_IMPORT_PATH_PATTERN });
@@ -12,6 +12,11 @@ const relativeDate = Type.Object(
   },
   { additionalProperties: false },
 );
+function withoutDescription<T extends TSchema>(schema: T): T {
+  const copy = { ...schema };
+  Reflect.deleteProperty(copy, "description");
+  return copy;
+}
 const learning = Type.Object(
   {
     excerpt: {
@@ -19,16 +24,12 @@ const learning = Type.Object(
       description: "Verbatim continuous passage from the selected file.",
     },
     items: {
-      ...RememberInput.properties.items,
-      description: undefined,
+      ...withoutDescription(RememberInput.properties.items),
       items: Type.Object(
         {
           ...RememberItem.properties,
-          text: { ...RememberItem.properties.text, description: undefined },
-          infer_subject: Type.Optional({
-            ...RememberItem.properties.infer_subject,
-            description: undefined,
-          }),
+          text: withoutDescription(RememberItem.properties.text),
+          infer_subject: Type.Optional(withoutDescription(RememberItem.properties.infer_subject)),
           sourceRelativeDates: Type.Optional(
             Type.Record(
               Type.String({ pattern: "^(occurred_at|due_at|valid_from|expires_at)$" }),
