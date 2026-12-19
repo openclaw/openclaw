@@ -91,9 +91,9 @@ it("excludes audio profile availability and observations without hiding chat fai
       media: { models: [{ provider: "example", profile: "audio", capabilities: ["audio"] }] },
     },
   };
-  const entry = model("example", "chat");
+  const audioEntry = model("example", "chat");
   const store = authStore({ audio: apiKey("example") });
-  const snapshot = catalogSnapshot([entry], {
+  const snapshot = catalogSnapshot([audioEntry], {
     providerOutcomes: [
       { provider: "example", profileId: "audio", status: "auth-rejected" },
       { provider: "example", profileId: "chat", status: "unavailable" },
@@ -105,7 +105,7 @@ it("excludes audio profile availability and observations without hiding chat fai
     preparedAuthStore: store,
     preparedRuntimeAuthModes: { example: "api_key" },
   });
-  expect(scoped.evaluateEntry(entry).availability).not.toBe(true);
+  expect(scoped.evaluateEntry(audioEntry).availability).not.toBe(true);
   expect(scoped.snapshot.providerOutcomes).toEqual([snapshot.providerOutcomes![1]]);
   const pinned = decisions({
     cfg,

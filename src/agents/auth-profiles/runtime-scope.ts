@@ -3,11 +3,31 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveStateDir } from "../../config/paths.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveDatabasePathKey } from "../../infra/sqlite-worker-identity.js";
 import type { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { AuthProfileStore } from "./types.js";
+
+const catalogAuthProfileScopes = resolveGlobalSingleton(
+  Symbol.for("openclaw.catalogAuthProfileScopes"),
+  () => new WeakMap<OpenClawConfig, (store: AuthProfileStore) => AuthProfileStore>(),
+);
+
+export function bindCatalogAuthProfileScope(
+  config: OpenClawConfig,
+  project: (store: AuthProfileStore) => AuthProfileStore,
+): void {
+  catalogAuthProfileScopes.set(config, project);
+}
+
+export function scopeCatalogAuthProfileStore(
+  config: OpenClawConfig | undefined,
+  store: AuthProfileStore,
+): AuthProfileStore {
+  return config ? (catalogAuthProfileScopes.get(config)?.(store) ?? store) : store;
+}
 
 type AuthProfileRuntimeMode =
   | { kind: "env-only" }

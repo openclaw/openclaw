@@ -191,7 +191,7 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
     return <SettingsStatus kind={"warn"} label={t("modelProviders.status.modelsUnavailable")} />;
   }
   const checked = result && result.status !== "no_model" && probeStatus(result);
-  if (checked && checked.kind !== "ok") {
+  if (checked && checked.kind !== "ok" && checked.kind !== "muted") {
     return <SettingsStatus {...checked} />;
   }
   if (!isProviderUsable(card)) {
@@ -200,6 +200,9 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
   const attention = hasSeparateAccountLimits(card) ? undefined : providerUsageAttention(card.usage);
   if (attention) {
     return <SettingsStatus kind={attention.kind} label={attention.label} />;
+  }
+  if (checked?.kind === "muted") {
+    return <SettingsStatus {...checked} />;
   }
   if (!hasVerifiedProvider(card)) {
     return undefined;

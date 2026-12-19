@@ -11,9 +11,12 @@ import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { resolveAgentEntry, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveExplicitAuthOrderSelection } from "./auth-profiles/explicit-order.js";
 import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
+import { bindCatalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 
@@ -40,6 +43,7 @@ export function scopeModelCatalogAuth(params: {
   const model = resolveAgentModelConfigForRuntime(agent);
   const utility = readUtilityModelSetting(config, agentId);
   const refs = collectConfiguredModelRefs({
+    tools: { exec: { reviewer: agent?.tools?.exec?.reviewer ?? config.tools?.exec?.reviewer } },
     agents: {
       defaults: {
         ...defaults,
@@ -105,12 +109,18 @@ export function scopeModelCatalogAuth(params: {
           return false;
         }
         const ref = splitTrailingAuthProfile(value);
-        const separator = ref.model.indexOf("/");
-        return (
-          ref.profile === id &&
-          separator > 0 &&
-          providerForAuth(ref.model.slice(0, separator)) === provider
-        );
+        if (ref.profile !== id) {
+          return false;
+        }
+        const resolved = resolveModelRefWithConfiguredAliases({
+          cfg: config,
+          agentId,
+          defaultProvider: DEFAULT_PROVIDER,
+          raw: ref.model,
+          allowManifestNormalization: false,
+          allowPluginNormalization: false,
+        });
+        return resolved !== null && providerForAuth(resolved.ref.provider) === provider;
       });
     }),
   );
@@ -122,12 +132,18 @@ export function scopeModelCatalogAuth(params: {
 export function scopeModelCatalogConfig(
   params: Parameters<typeof scopeModelCatalogAuth>[0] & { config: OpenClawConfig },
 ): OpenClawConfig {
-  const scoped = scopeModelCatalogAuth(params);
-  if (scoped === params.store) {
+  if (
+    !params.config.tools?.media?.models?.some((entry) => entry?.profile || entry?.preferredProfile)
+  ) {
     return params.config;
   }
+  const { store, ...scope } = params;
+  scope.agentId ??= scope.agentDir
+    ? resolveRegisteredAgentIdForDir(scope.agentDir, scope.env)
+    : undefined;
+  const scoped = scopeModelCatalogAuth({ ...scope, store });
   const providers = new Set(
-    Object.entries(params.store.profiles)
+    Object.entries(store.profiles)
       .filter(([id]) => !scoped.profiles[id])
       .map(([, profile]) =>
         resolveProviderIdForAuth(profile.provider, { config: params.config, env: params.env }),
@@ -144,7 +160,13 @@ export function scopeModelCatalogConfig(
       includePendingOAuthRefresh: true,
     });
   }
-  const config = { ...params.config, auth: { ...params.config.auth, order } };
+  const config = {
+    ...params.config,
+    ...(providers.size ? { auth: { ...params.config.auth, order } } : {}),
+  };
   copyConfigResolutionFacts(params.config, config);
+  bindCatalogAuthProfileScope(config, (currentStore) =>
+    scopeModelCatalogAuth({ ...scope, store: currentStore }),
+  );
   return config;
 }

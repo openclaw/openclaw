@@ -287,7 +287,10 @@ describe("buildProbeTargets", () => {
     };
     const cfg: OpenClawConfig = {
       auth: { order: { anthropic: ["audio"] } },
-      agents: { entries: { writer: {}, other: { model: "anthropic/chat@audio" } } },
+      agents: {
+        defaults: { models: { "anthropic/chat": { alias: "fast" } } },
+        entries: { writer: {}, other: { model: "fast@audio" } },
+      },
       tools: {
         media: { models: [{ provider: "anthropic", profile: "audio", capabilities: ["audio"] }] },
       },
@@ -298,6 +301,25 @@ describe("buildProbeTargets", () => {
     mockStore.order = {};
     cfg.auth = {};
     expect((await plan({ cfg, agentId: "other" })).targets[0]?.profileId).toBe("audio");
+  });
+
+  it("uses only the effective current agent's exec reviewer pin", async () => {
+    mockStore = {
+      version: 1,
+      profiles: { audio: createApiKeyCredential("anthropic", "synthetic-audio") },
+    };
+    const writer = { tools: { exec: { reviewer: { model: "anthropic/other" } } } };
+    const cfg: OpenClawConfig = {
+      agents: { entries: { writer, other: {} } },
+      tools: {
+        exec: { reviewer: { model: "anthropic/chat@audio" } },
+        media: { models: [{ provider: "anthropic", profile: "audio", capabilities: ["audio"] }] },
+      },
+    };
+    expect((await plan({ cfg, agentId: "writer" })).results[0]?.status).toBe("skipped");
+    expect((await plan({ cfg, agentId: "other" })).targets[0]?.profileId).toBe("audio");
+    writer.tools.exec.reviewer.model = "anthropic/chat@audio";
+    expect((await plan({ cfg, agentId: "writer" })).targets[0]?.profileId).toBe("audio");
   });
 
   it("uses runtime auth and the first eligible catalog model for automatic local probes", async () => {

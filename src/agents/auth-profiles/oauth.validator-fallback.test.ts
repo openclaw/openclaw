@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resetFileLockStateForTest } from "../../plugin-sdk/file-lock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { scopeModelCatalogConfig } from "../model-catalog-auth-scope.js";
 import "./oauth-external-auth-passthrough.test-support.js";
 import { createOAuthRefreshCredential as createCredential } from "./credential-fixtures.test-support.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "./runtime-snapshots.js";
@@ -51,58 +53,101 @@ function reset() {
 beforeEach(reset);
 afterEach(reset);
 
-it.each([false, true, "ordered-out"] as const)(
-  "validates fallback credentials (reject=%s)",
-  (reject) =>
+it.each([false, true])("validates fallback credentials (reject=%s)", (reject) =>
+  withOpenClawTestState({ layout: "state-only", agentEnv: "main" }, async (state) => {
+    const mainAgentDir = state.agentDir();
+    const primaryId = "openai:default";
+    const fallbackId = "openai:alternate";
+    const fallback = accountCredential("fallback", Date.now() + 600_000);
+    const primary = accountCredential("expired", Date.now() - 60_000);
+    const store = { version: 1, profiles: { [primaryId]: primary, [fallbackId]: fallback } };
+    saveAuthProfileStore(store, mainAgentDir, { filterExternalAuthProfiles: false });
+    refreshCredential.mockRejectedValueOnce(new Error("primary refresh failed"));
+    const validateOAuthCredential = vi.fn((credential: OAuthCredential) => {
+      if (reject && credential.accountId === fallback.accountId) {
+        throw new Error(`rejected ${credential.accountId}`);
+      }
+    });
+    const { resolveApiKeyForProfile } = await import("./oauth.js");
+    const profile = { provider: "openai", mode: "oauth" } as const;
+    const profiles = { [primaryId]: profile, [fallbackId]: profile };
+
+    const resolution = resolveApiKeyForProfile({
+      cfg: { auth: { profiles } },
+      store: loadStore(mainAgentDir),
+      profileId: primaryId,
+      agentDir: mainAgentDir,
+      validateOAuthCredential,
+    });
+
+    if (reject) {
+      await expect(resolution).rejects.toThrow(
+        "OAuth token refresh failed for openai: primary refresh failed",
+      );
+    } else {
+      expect(await resolution).toMatchObject({
+        apiKey: "fallback-access",
+        provider: "openai",
+        profileId: fallbackId,
+      });
+    }
+    expect(validateOAuthCredential).toHaveBeenNthCalledWith(1, primary);
+    expect(validateOAuthCredential).toHaveBeenLastCalledWith(fallback);
+    expect(refreshCredential).toHaveBeenCalledOnce();
+    expect(loadStore(mainAgentDir).profiles[fallbackId]).toEqual(fallback);
+  }),
+);
+
+it.each([false, true])(
+  "scopes catalog recovery without changing ordinary ordered recovery (%s)",
+  (catalog) =>
     withOpenClawTestState({ layout: "state-only", agentEnv: "main" }, async (state) => {
-      const mainAgentDir = state.agentDir();
+      const agentDir = state.agentDir();
       const primaryId = "openai:default";
-      const fallbackId = "openai:alternate";
-      const fallback = accountCredential("fallback", Date.now() + 600_000);
-      const primary = accountCredential("expired", Date.now() - 60_000);
-      const store = { version: 1, profiles: { [primaryId]: primary, [fallbackId]: fallback } };
-      saveAuthProfileStore(store, mainAgentDir, { filterExternalAuthProfiles: false });
-      refreshCredential.mockRejectedValueOnce(new Error("primary refresh failed"));
-      const validateOAuthCredential = vi.fn((credential: OAuthCredential) => {
-        if (reject === true && credential.accountId === fallback.accountId) {
-          throw new Error(`rejected ${credential.accountId}`);
-        }
-      });
-      const { resolveApiKeyForProfile } = await import("./oauth.js");
-      const profile = { provider: "openai", mode: "oauth" } as const;
-      const profiles = { [primaryId]: profile, [fallbackId]: profile };
-
-      const resolution = resolveApiKeyForProfile({
-        cfg: {
-          auth: {
-            profiles,
-            ...(reject === "ordered-out" ? { order: { openai: [primaryId] } } : {}),
-          },
+      const audioId = "openai:audio";
+      const chatId = "openai:chat";
+      const initial = {
+        version: 1,
+        profiles: {
+          [primaryId]: accountCredential("expired", Date.now() - 60_000),
+          [chatId]: accountCredential("chat", Date.now() + 600_000),
         },
-        store: loadStore(mainAgentDir),
-        profileId: primaryId,
-        agentDir: mainAgentDir,
-        validateOAuthCredential,
+      };
+      const cfg: OpenClawConfig = {
+        auth: { order: { openai: [primaryId] } },
+        tools: {
+          media: { models: [{ provider: "openai", profile: audioId, capabilities: ["audio"] }] },
+        },
+      };
+      const requestConfig = catalog
+        ? scopeModelCatalogConfig({ config: cfg, store: initial, agentDir })
+        : cfg;
+      saveAuthProfileStore(
+        {
+          ...initial,
+          profiles: {
+            ...initial.profiles,
+            [audioId]: accountCredential("audio", Date.now() + 600_000),
+          },
+          lastGood: { openai: audioId },
+        },
+        agentDir,
+        { filterExternalAuthProfiles: false },
+      );
+      refreshCredential.mockRejectedValueOnce(new Error("primary refresh failed"));
+      const { resolveApiKeyForProfile } = await import("./oauth.js");
+      expect(
+        await resolveApiKeyForProfile({
+          cfg: requestConfig,
+          store: initial,
+          profileId: primaryId,
+          agentDir,
+        }),
+      ).toMatchObject({
+        profileId: catalog ? chatId : audioId,
+        apiKey: catalog ? "chat-access" : "audio-access",
       });
-
-      if (reject) {
-        await expect(resolution).rejects.toThrow(
-          "OAuth token refresh failed for openai: primary refresh failed",
-        );
-      } else {
-        expect(await resolution).toMatchObject({
-          apiKey: "fallback-access",
-          provider: "openai",
-          profileId: fallbackId,
-        });
-      }
-      expect(validateOAuthCredential).toHaveBeenNthCalledWith(1, primary);
-      if (reject === "ordered-out") {
-        expect(validateOAuthCredential).toHaveBeenCalledOnce();
-      } else {
-        expect(validateOAuthCredential).toHaveBeenLastCalledWith(fallback);
-      }
-      expect(refreshCredential).toHaveBeenCalledOnce();
-      expect(loadStore(mainAgentDir).profiles[fallbackId]).toEqual(fallback);
+      expect(cfg.auth?.order?.openai).toEqual([primaryId]);
+      expect(loadStore(agentDir).profiles[audioId]).toBeDefined();
     }),
 );

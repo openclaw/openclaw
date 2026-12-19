@@ -124,8 +124,9 @@ export async function prepareFullCatalogFacts(
           delete authCredentials[provider];
           selectedProfileIds.delete(provider);
           const replacement = allowedProfileIds.get(provider);
-          if (replacement) {
-            authCredentials[provider] = allowed[provider];
+          const credential = allowed[provider];
+          if (replacement && credential) {
+            authCredentials[provider] = credential;
             selectedProfileIds.set(provider, replacement);
           }
         }

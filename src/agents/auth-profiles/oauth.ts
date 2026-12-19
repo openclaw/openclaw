@@ -22,7 +22,6 @@ import {
   resolveTokenExpiryState,
 } from "./credential-state.js";
 import { formatAuthDoctorHint } from "./doctor.js";
-import { resolveExplicitAuthOrderSelection } from "./explicit-order.js";
 import { createOAuthManager } from "./oauth-manager.js";
 import { refreshOAuthCredential } from "./oauth-provider-operations.js";
 import {
@@ -36,6 +35,7 @@ import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./p
 import { assertNoOAuthSecretRefPolicyViolations } from "./policy.js";
 import { clearLastGoodProfileWithLock } from "./profiles.js";
 import { suggestOAuthProfileIdForLegacyDefault } from "./repair.js";
+import { scopeCatalogAuthProfileStore } from "./runtime-scope.js";
 import {
   getRuntimeAuthProfileStoreSnapshotCore,
   updateRuntimeAuthProfileStoreSnapshot,
@@ -469,30 +469,21 @@ async function resolveApiKeyForProfileOwned(
             });
       }
     }
+    const fallbackStore = scopeCatalogAuthProfileStore(cfg, refreshedStore);
     const fallbackProfileId =
       params.allowProfileFallback === false
         ? null
         : suggestOAuthProfileIdForLegacyDefault({
             cfg,
-            store: refreshedStore,
+            store: fallbackStore,
             provider: cred.provider,
             legacyProfileId: profileId,
           });
-    const { order } = resolveExplicitAuthOrderSelection({
-      storeOrder: refreshedStore.order,
-      configuredOrder: cfg?.auth?.order,
-      providerKey: cred.provider,
-      providerAuthKey: resolveProviderIdForAuth(cred.provider, { config: cfg }),
-    });
-    if (
-      fallbackProfileId &&
-      fallbackProfileId !== profileId &&
-      (order === undefined || order.includes(fallbackProfileId))
-    ) {
+    if (fallbackProfileId && fallbackProfileId !== profileId) {
       try {
         const fallbackResolved = await tryResolveOAuthProfile({
           cfg,
-          store: refreshedStore,
+          store: fallbackStore,
           profileId: fallbackProfileId,
           agentDir: params.agentDir,
           forceRefresh: params.forceRefresh,
