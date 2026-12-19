@@ -3,7 +3,6 @@ import type { GatewayHelloOk } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
-import { openExternalUrlSafe } from "../../../lib/open-external-url.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { getChatAttachmentDataUrl } from "../attachment-payload-store.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
@@ -100,11 +99,6 @@ export function admitAttachmentFiles(
 export function showDraftAttachmentBudgetRefusal(): void {
   showToast({
     message: t("chat.attachments.goalDraftFull"),
-    actionLabel: t("common.learnMore"),
-    onAction: () =>
-      openExternalUrlSafe(
-        "https://docs.openclaw.ai/web/control-ui/sessions-and-sidebar#saved-draft-files",
-      ),
     placement: "top-center",
     severity: "error",
   });
