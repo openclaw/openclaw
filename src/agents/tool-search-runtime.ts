@@ -16,6 +16,11 @@ import {
   getBeforeToolCallFailureDisposition,
 } from "./agent-tools.before-tool-call.js";
 import {
+  consumePreExecutionBlockedToolCall,
+  consumeTrackedToolExecutionStarted,
+  recordDispatchedTargetForToolCall,
+} from "./agent-tools.before-tool-call.state.js";
+import {
   coerceToolExecutionArguments,
   runWithToolExecutionValidation,
 } from "./agent-tools.execution-validation.js";
@@ -38,7 +43,7 @@ import {
 } from "./schema/tool-output-schema.js";
 import { bindJoinedCollectorInvocation } from "./subagents/swarm/swarm-collector-capability.js";
 import { markToolContractFailure } from "./tool-contract-error.js";
-import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { readToolEffectReceipt, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import {
   isTrustedToolExecutionPreflightError,
   protectNetworkToolExecutionError,
@@ -81,6 +86,7 @@ import type {
   ToolSearchCatalogSession,
   ToolSearchCatalogToolExecutor,
   ToolSearchExactCallOptions,
+  ToolSearchSettledExecution,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
@@ -670,6 +676,7 @@ export class ToolSearchRuntime {
       : entry.source === "openclaw" &&
         !getChannelAgentToolMeta(entry.tool as never) &&
         isAgentToolReplaySafe(entry.tool);
+    let settledExecution: ToolSearchSettledExecution | undefined;
     const invocation = Object.freeze({
       tool: executionTool,
       toolId: entry.id,
@@ -682,9 +689,14 @@ export class ToolSearchRuntime {
       input: normalizedInput,
       signal,
       onUpdate: options?.onUpdate,
+      onSettledExecution: (settled: ToolSearchSettledExecution) => {
+        settledExecution = settled;
+      },
       acceptResultBeforeProjection,
     });
+    let targetExecutionStarted = false;
     const runExecution = async () => {
+      targetExecutionStarted = true;
       this.pluginRuntimeRefresh.assertCurrent();
       const execute = () =>
         runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
@@ -712,6 +724,8 @@ export class ToolSearchRuntime {
       }
     };
     let acceptedResult: AgentToolResult<unknown> | undefined;
+    let executionError: unknown;
+    let hasExecutionError = false;
     try {
       const result = validateExecution
         ? await runWithToolExecutionValidation(
@@ -768,7 +782,47 @@ export class ToolSearchRuntime {
           ? { sideEffectPluginId: pluginMeta.pluginId }
           : {}),
       };
+    } catch (error) {
+      executionError = error;
+      hasExecutionError = true;
+      throw error;
     } finally {
+      let targetImplementationStarted: boolean;
+      if (settledExecution !== undefined) {
+        targetImplementationStarted = targetExecutionStarted && settledExecution.executionStarted;
+      } else {
+        const innerTrackedStarted = consumeTrackedToolExecutionStarted(toolCallId, this.ctx.runId);
+        const innerBlocked = consumePreExecutionBlockedToolCall(toolCallId, this.ctx.runId);
+        const innerEffectReceipt =
+          readToolEffectReceipt(acceptedResult) ??
+          (hasExecutionError ? readToolEffectReceipt(executionError) : undefined);
+        const innerBeforeCallFailure =
+          hasExecutionError && getBeforeToolCallFailureDisposition(executionError) !== undefined;
+        targetImplementationStarted =
+          targetExecutionStarted &&
+          (innerTrackedStarted ?? true) &&
+          !innerBlocked &&
+          innerEffectReceipt?.state !== "not_started" &&
+          !innerBeforeCallFailure;
+      }
+      const targetInput =
+        settledExecution?.executedArguments !== undefined
+          ? settledExecution.executedArguments
+          : (executedInput ?? normalizedInput);
+      if (delivery === "dispatch" && targetExecutionStarted && options?.parentToolCallId) {
+        recordDispatchedTargetForToolCall(
+          options.parentToolCallId,
+          {
+            id: entry.id,
+            name: entry.name,
+            source: entry.source,
+            input: targetInput,
+            executionStarted: targetImplementationStarted,
+            ...(pluginMeta?.sideEffecting ? { sideEffectPluginId: pluginMeta.pluginId } : {}),
+          },
+          this.ctx.runId,
+        );
+      }
       finalizeToolTerminalPresentation({
         toolCallId,
         runId: this.ctx.runId,

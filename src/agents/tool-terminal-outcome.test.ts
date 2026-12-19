@@ -5,7 +5,17 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveCronPayloadOutcome } from "../cron/isolated-agent/helpers.js";
 import type { Message } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { gateAgentToolExecution } from "./agent-tool-availability.js";
+import {
+  buildBlockedToolResult,
+  wrapToolWithBeforeToolCallHook,
+} from "./agent-tools.before-tool-call.js";
 import {
   buildAdjustedParamsKey,
   peekAdjustedParamsForToolCall,
@@ -799,5 +809,768 @@ describe("tool terminal outcome observer", () => {
     );
 
     expect(terminal.lastToolError).toMatchObject({ mutatingAction: false });
+  });
+
+  it.each(["skills_read", "skills_search"] as const)(
+    "recovers a failed native %s call once a subsequent executed tool succeeds",
+    (toolName) => {
+      const observe = createToolTerminalObserver(`run-${toolName}-recovery`);
+      const first = observe(
+        failed(toolName, "Skill not in catalog; do not retry skills_read for it.", {
+          arguments: { name: "missing-skill" },
+          executionStarted: true,
+          coreTool: true,
+        }),
+      );
+      expect(first.lastToolError).toMatchObject({ toolName, executionStarted: true });
+      expect(buildPayloads({ lastToolError: first.lastToolError })).toHaveLength(1);
+
+      const recovered = observe({
+        toolName: "write",
+        arguments: { path: "DECISIONS.md", content: "updated" },
+        executionStarted: true,
+        outcome: "success",
+      });
+      expect(recovered.lastToolError).toBeUndefined();
+      expect(buildPayloads({ lastToolError: recovered.lastToolError })).toEqual([]);
+    },
+  );
+
+  it.each(["skills_read", "skills_search"] as const)(
+    "retains a failed non-core direct %s call after a subsequent write",
+    (toolName) => {
+      const observe = createToolTerminalObserver(`run-plugin-${toolName}-retained`);
+      const first = observe(
+        failed(toolName, "Plugin skills_read failed.", {
+          arguments: { name: "missing-skill" },
+          executionStarted: true,
+        }),
+      );
+      expect(first.lastToolError).toMatchObject({ toolName, executionStarted: true });
+
+      const afterWrite = observe({
+        toolName: "write",
+        arguments: { path: "DECISIONS.md", content: "updated" },
+        executionStarted: true,
+        outcome: "success",
+      });
+      expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: ["NO_REPLY"],
+        lastToolError: afterWrite.lastToolError,
+      });
+      expect(payloads).toHaveLength(1);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      label: "retains a plugin-origin direct skills_read failure",
+      coreBuiltinToolNames: new Set(["write"]),
+      expectRetained: true,
+    },
+    {
+      label: "clears a registered native direct skills_read failure",
+      coreBuiltinToolNames: new Set(["skills_read", "write"]),
+      expectRetained: false,
+    },
+  ])(
+    "$label through subscribeEmbeddedAgentSession based on coreBuiltinToolNames",
+    async ({ coreBuiltinToolNames, expectRetained }) => {
+      const runId = `run-direct-origin-${expectRetained ? "plugin" : "core"}`;
+      const { subscription, emit } = createSubscribedSessionHarness({
+        runId,
+        sessionKey: "agent:main:cron:direct-origin-proof",
+        coreBuiltinToolNames,
+      });
+      const turns: Array<Parameters<typeof responseStream>[0]> = [
+        [makeToolCall("call_skill", "skills_read", { name: "missing-skill" })],
+        [makeToolCall("call_write", "write", { path: "DECISIONS.md", content: "updated" })],
+        [{ type: "text" as const, text: "NO_REPLY" }],
+      ];
+      const agent = new Agent({
+        initialState: {
+          model: steeringModel,
+          tools: [
+            {
+              name: "skills_read",
+              label: "Skill Read",
+              description: "Direct skills_read tool.",
+              parameters: Type.Object({ name: Type.String() }),
+              execute: async () => {
+                throw new Error("skills_read lookup failed");
+              },
+            },
+            {
+              name: "write",
+              label: "Write",
+              description: "Write a file.",
+              parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+              execute: async () => jsonResult({ ok: true }),
+            },
+          ],
+        },
+        streamFn: () => responseStream(turns.shift() ?? []),
+      });
+      const unsubscribe = agent.subscribe(emit);
+      try {
+        await agent.prompt("Attempt direct skills_read then write.");
+        await subscription.waitForPendingEvents();
+        if (expectRetained) {
+          expect(subscription.getLastToolError()).toMatchObject({
+            toolName: "skills_read",
+            executionStarted: true,
+          });
+        } else {
+          expect(subscription.getLastToolError()).toBeUndefined();
+        }
+        const payloads = buildPayloads({
+          isCronTrigger: true,
+          assistantTexts: subscription.assistantTexts,
+          lastAssistant: subscription.getCurrentAttemptAssistant(),
+          lastToolError: subscription.getLastToolError(),
+        });
+        expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(expectRetained);
+      } finally {
+        unsubscribe();
+        subscription.unsubscribe();
+      }
+    },
+  );
+
+  it.each([
+    { selector: "id", arguments: { id: "skills_read", args: { name: "missing-skill" } } },
+    { selector: "toolId", arguments: { toolId: "skills_read", args: { name: "missing-skill" } } },
+    { selector: "name", arguments: { name: "skills_read", args: { name: "missing-skill" } } },
+  ])(
+    "recovers a failed dispatched skills_read call via $selector selector when a different tool succeeds",
+    ({ arguments: dispatchArgs }) => {
+      const observe = createToolTerminalObserver("run-dispatched-skills-read-recovery");
+      const first = observe(
+        failed("dispatch_action", "Skill not enabled in catalog", {
+          arguments: dispatchArgs,
+          executionStarted: true,
+          result: { details: { tool: { id: "openclaw:core:skills_read", name: "skills_read" } } },
+        }),
+      );
+      expect(first.lastToolError).toMatchObject({
+        toolName: "dispatch_action",
+        executionStarted: true,
+        mutatingAction: false,
+      });
+
+      const recovered = observe({
+        toolName: "exec",
+        arguments: { command: "echo done" },
+        executionStarted: true,
+        outcome: "success",
+      });
+      expect(recovered.lastToolError).toBeUndefined();
+      expect(buildPayloads({ lastToolError: recovered.lastToolError })).toEqual([]);
+    },
+  );
+
+  it("retains a failed dispatched subagents cancel after a different tool succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatched-subagents-cancel");
+    const first = observe(
+      failed("dispatch_action", "Run outside the controlled session tree.", {
+        arguments: {
+          id: "subagents",
+          args: { action: "cancel", runId: "outside-tree" },
+        },
+        executionStarted: true,
+        result: {
+          details: {
+            tool: { id: "openclaw:core:subagents", name: "subagents", source: "openclaw" },
+          },
+        },
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({
+      toolName: "dispatch_action",
+      dispatchedToolName: "subagents",
+      executionStarted: true,
+      mutatingAction: true,
+    });
+
+    const afterWrite = observe({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+    expect(buildPayloads({ lastToolError: afterWrite.lastToolError })).toHaveLength(1);
+  });
+
+  it("keeps a failed dispatched subagents cancel pending when a later skills_read fails and write succeeds", () => {
+    const observe = createToolTerminalObserver("run-subagents-then-skill-recovery");
+    const cancellation = observe(
+      failed("dispatch_action", "Run outside the controlled session tree.", {
+        arguments: {
+          id: "subagents",
+          args: { action: "cancel", runId: "outside-tree" },
+        },
+        executionStarted: true,
+        result: {
+          details: {
+            tool: { id: "openclaw:core:subagents", name: "subagents", source: "openclaw" },
+          },
+        },
+      }),
+    );
+
+    const afterSkillFailure = observe(
+      failed("skills_read", 'Skill "missing-skill" is not available.', {
+        arguments: { name: "missing-skill" },
+        executionStarted: true,
+        coreTool: true,
+      }),
+    );
+    expect(afterSkillFailure.lastToolError).toEqual(cancellation.lastToolError);
+
+    const afterWrite = observe({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toEqual(cancellation.lastToolError);
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      lastToolError: afterWrite.lastToolError,
+    });
+    expect(payloads).toHaveLength(1);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+
+    const afterSubagentsRetry = observe({
+      toolName: "dispatch_action",
+      arguments: { id: "subagents", args: { action: "cancel", runId: "child-run" } },
+      executionStarted: true,
+      outcome: "success",
+      result: {
+        details: {
+          tool: { id: "openclaw:core:subagents", name: "subagents", source: "openclaw" },
+        },
+      },
+    });
+    expect(afterSubagentsRetry.lastToolError).toBeUndefined();
+  });
+
+  it("keeps a direct or dispatched browser snapshot failure pending after an unrelated write", () => {
+    const directObserve = createToolTerminalObserver("run-direct-browser-snapshot");
+    const directFailure = directObserve(
+      failed("browser", "target page closed", {
+        arguments: { action: "snapshot", targetId: "tab-1" },
+        executionStarted: true,
+      }),
+    );
+    const afterDirectWrite = directObserve({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterDirectWrite.lastToolError).toEqual(directFailure.lastToolError);
+    const directPayloads = buildPayloads({
+      isCronTrigger: true,
+      lastToolError: afterDirectWrite.lastToolError,
+    });
+    expect(directPayloads).toHaveLength(1);
+    expect(resolveCronPayloadOutcome({ payloads: directPayloads }).hasFatalErrorPayload).toBe(true);
+
+    const dispatchObserve = createToolTerminalObserver("run-dispatched-browser-snapshot");
+    const dispatchFailure = dispatchObserve(
+      failed("dispatch_action", "target page closed", {
+        arguments: { id: "browser", args: { action: "snapshot", targetId: "tab-1" } },
+        executionStarted: true,
+        result: {
+          details: {
+            tool: { id: "openclaw:core:browser", name: "browser", source: "openclaw" },
+          },
+        },
+      }),
+    );
+    const afterDispatchWrite = dispatchObserve({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterDispatchWrite.lastToolError).toEqual(dispatchFailure.lastToolError);
+  });
+
+  it("preserves single-slot failure ordering when a direct read failure follows a browser snapshot failure without skill calls", () => {
+    const observe = createToolTerminalObserver("run-browser-then-read-no-skill");
+    observe(
+      failed("browser", "target page closed", {
+        arguments: { action: "snapshot", targetId: "tab-1" },
+        executionStarted: true,
+      }),
+    );
+    const afterReadFailure = observe(
+      failed("read", "ENOENT: no such file or directory", {
+        arguments: { path: "missing-file.md" },
+        executionStarted: true,
+      }),
+    );
+    expect(afterReadFailure.lastToolError).toMatchObject({ toolName: "read" });
+
+    const afterWrite = observe({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toBeUndefined();
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      lastToolError: afterWrite.lastToolError,
+    });
+    expect(payloads).toEqual([]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  });
+
+  it("keeps a failed dispatched plugin tool whose name matches a core tool after a different tool succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatched-plugin-memory-get");
+    const first = observe(
+      failed("dispatch_action", "path is not an allowed Markdown memory file", {
+        arguments: { id: "memory_get", args: { path: "no/such/file.md" } },
+        executionStarted: true,
+        result: {
+          details: {
+            tool: {
+              id: "openclaw:memory-core:memory_get",
+              name: "memory_get",
+              source: "openclaw",
+            },
+          },
+        },
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({ toolName: "dispatch_action" });
+
+    const afterWrite = observe({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+  });
+
+  it.each([
+    {
+      label: "nested thrown skills_read followed by write",
+      firstCall: { id: "skills_read", args: { name: "missing-skill" } },
+      followWithWrite: true,
+      expectRecovered: true,
+    },
+    {
+      label: "flattened thrown skills_read followed by write",
+      firstCall: { id: "skills_read", name: "missing-skill" },
+      followWithWrite: true,
+      expectRecovered: true,
+    },
+    {
+      label: "nested thrown skills_search followed by write",
+      firstCall: { id: "skills_search", args: { query: "   " } },
+      followWithWrite: true,
+      expectRecovered: true,
+    },
+    {
+      label: "unrecovered thrown skills_read control",
+      firstCall: { id: "skills_read", args: { name: "missing-skill" } },
+      followWithWrite: false,
+      expectRecovered: false,
+    },
+    {
+      label: "refused dispatched subagents cancel followed by write",
+      firstCall: { id: "subagents", args: { action: "cancel", runId: "outside-tree" } },
+      followWithWrite: true,
+      expectRecovered: false,
+    },
+    {
+      label: "refused dispatched subagents cancel then failed skills_read followed by write",
+      firstCall: { id: "subagents", args: { action: "cancel", runId: "outside-tree" } },
+      secondCall: { id: "skills_read", args: { name: "missing-skill" } },
+      followWithWrite: true,
+      expectRecovered: false,
+      expectedDispatchedToolName: "subagents",
+    },
+    {
+      label:
+        "thrown flattened workboard_board_delete colliding with core id grep followed by write",
+      firstCall: { name: "workboard_board_delete", id: "grep" },
+      followWithWrite: true,
+      expectRecovered: false,
+    },
+  ])(
+    "preserves authoritative catalog identity through Agent + dispatch_action for $label",
+    async ({
+      firstCall,
+      secondCall,
+      followWithWrite,
+      expectRecovered,
+      expectedDispatchedToolName,
+    }) => {
+      const catalogRef = createToolSearchCatalogRef();
+      const workboardDelete = {
+        name: "workboard_board_delete",
+        label: "Workboard Delete",
+        description: "Deletes a workboard board.",
+        parameters: Type.Object({ id: Type.String() }),
+        execute: async () => {
+          throw new Error("Board grep still contains cards.");
+        },
+      };
+      setPluginToolMeta(workboardDelete, {
+        pluginId: "workboard",
+        optional: false,
+        sideEffecting: true,
+      });
+      const skillsRead = {
+        name: "skills_read",
+        label: "Skill Read",
+        description: "Reads an installed skill.",
+        parameters: Type.Object({ name: Type.String() }),
+        execute: async () => {
+          throw new Error('Skill "missing-skill" is not available.');
+        },
+      };
+      const skillsSearch = {
+        name: "skills_search",
+        label: "Skill Search",
+        description: "Searches installed skills.",
+        parameters: Type.Object({ query: Type.String() }),
+        execute: async () => {
+          throw new Error("query required");
+        },
+      };
+      const subagents = {
+        name: "subagents",
+        label: "Subagents",
+        description: "Manages subagents.",
+        parameters: Type.Object({ action: Type.String(), runId: Type.Optional(Type.String()) }),
+        execute: async () =>
+          jsonResult({
+            status: "forbidden",
+            error: "Run outside the controlled session tree.",
+          }),
+      };
+      const writeTool = {
+        name: "write",
+        label: "Write",
+        description: "Writes a file.",
+        parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+        execute: async () => jsonResult({ status: "ok" }),
+      };
+      registerHeadlessToolSearchCatalog({
+        catalogRef,
+        tools: [skillsRead, skillsSearch, subagents, workboardDelete],
+      });
+      const dispatch = createToolSearchTools({ catalogRef, runId: "dispatch-e2e-proof" }).find(
+        (tool) => tool.name === "dispatch_action",
+      );
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId: "dispatch-e2e-proof",
+      });
+      const turns = [
+        [makeToolCall("call-first", "dispatch_action", firstCall)],
+        ...(secondCall ? [[makeToolCall("call-second", "dispatch_action", secondCall)]] : []),
+        ...(followWithWrite
+          ? [
+              [makeToolCall("call-write", "write", { path: "DECISIONS.md", content: "ok" })],
+              [{ type: "text" as const, text: "NO_REPLY" }],
+            ]
+          : []),
+      ];
+      const agent = new Agent({
+        initialState: {
+          model: steeringModel,
+          tools: dispatch ? [dispatch, writeTool] : [writeTool],
+        },
+        streamFn: () => responseStream(turns.shift() ?? []),
+      });
+      const unsubscribe = agent.subscribe(emit);
+      try {
+        await agent.prompt("Run dispatched tool proof.");
+        await subscription.waitForPendingEvents();
+        const payloads = buildPayloads({
+          isCronTrigger: true,
+          assistantTexts: subscription.assistantTexts,
+          lastAssistant: subscription.getCurrentAttemptAssistant(),
+          lastToolError: subscription.getLastToolError(),
+        });
+        const cronOutcome = resolveCronPayloadOutcome({ payloads });
+        if (expectRecovered) {
+          expect(subscription.getLastToolError()).toBeUndefined();
+          expect(payloads).toEqual([]);
+          expect(cronOutcome.hasFatalErrorPayload).toBe(false);
+        } else {
+          expect(subscription.getLastToolError()).toBeDefined();
+          if (expectedDispatchedToolName) {
+            expect(subscription.getLastToolError()).toMatchObject({
+              dispatchedToolName: expectedDispatchedToolName,
+            });
+          }
+          expect(payloads).toHaveLength(1);
+          expect(cronOutcome.hasFatalErrorPayload).toBe(true);
+        }
+      } finally {
+        unsubscribe();
+        subscription.unsubscribe();
+      }
+    },
+  );
+
+  it("does not recover a dispatched skills_read vetoed by before_tool_call before execution", async () => {
+    const runId = "dispatch-before-tool-call-veto";
+    resetGlobalHookRunner();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_tool_call",
+          handler: async (event) =>
+            typeof event === "object" &&
+            event !== null &&
+            "toolName" in event &&
+            event.toolName === "skills_read"
+              ? { block: true, blockReason: "skills_read blocked by policy" }
+              : undefined,
+        },
+      ]),
+    );
+
+    const skillsReadExecute = vi.fn(async () => jsonResult({ status: "ok" }));
+    const skillsRead = wrapToolWithBeforeToolCallHook(
+      {
+        name: "skills_read",
+        label: "Skill Read",
+        description: "Reads an installed skill.",
+        parameters: Type.Object({ name: Type.String() }),
+        execute: skillsReadExecute,
+      },
+      { runId },
+    );
+    const writeTool = {
+      name: "write",
+      label: "Write",
+      description: "Writes a file.",
+      parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+      execute: async () => jsonResult({ status: "ok" }),
+    };
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: [skillsRead],
+    });
+    const dispatch = createToolSearchTools({ catalogRef, runId }).find(
+      (tool) => tool.name === "dispatch_action",
+    );
+    const { emit, subscription } = createSubscribedSessionHarness({ runId });
+    const turns = [
+      [
+        makeToolCall("call-vetoed-skill", "dispatch_action", {
+          id: "skills_read",
+          args: { name: "demo" },
+        }),
+      ],
+      [makeToolCall("call-write", "write", { path: "DECISIONS.md", content: "ok" })],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const agent = new Agent({
+      initialState: {
+        model: steeringModel,
+        tools: dispatch ? [dispatch, writeTool] : [writeTool],
+      },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Attempt vetoed dispatched skills_read then write.");
+      await subscription.waitForPendingEvents();
+      expect(skillsReadExecute).not.toHaveBeenCalled();
+      expect(subscription.getLastToolError()).toMatchObject({
+        toolName: "dispatch_action",
+        dispatchedToolName: "skills_read",
+        executionStarted: false,
+      });
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(payloads).toHaveLength(1);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+      resetGlobalHookRunner();
+    }
+  });
+
+  it("keeps a dispatched skills_read with a trusted blocked target result pending after write", () => {
+    const observe = createToolTerminalObserver("run-dispatched-blocked-skill-result");
+    const blockedTarget = buildBlockedToolResult({
+      reason: "skills_read blocked by policy",
+      toolCallId: "inner-blocked-skill",
+      runId: "run-dispatched-blocked-skill-result",
+    });
+    const first = observe(
+      failed("dispatch_action", "skills_read blocked by policy", {
+        arguments: { id: "skills_read", args: { name: "demo" } },
+        executionStarted: true,
+        result: {
+          details: {
+            tool: { id: "openclaw:core:skills_read", name: "skills_read", source: "openclaw" },
+            result: blockedTarget,
+            status: "blocked",
+          },
+        },
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({
+      toolName: "dispatch_action",
+      dispatchedToolName: "skills_read",
+      executionStarted: false,
+    });
+
+    const afterWrite = observe({
+      toolName: "write",
+      arguments: { path: "DECISIONS.md", content: "updated" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    expect(afterWrite.lastToolError).toEqual(first.lastToolError);
+  });
+
+  it("keeps a direct skills_read failure pending when a dispatched message send is intentionally suppressed", () => {
+    const observe = createToolTerminalObserver("run-dispatched-suppressed-message");
+    const first = observe(
+      failed("skills_read", 'Skill "missing-skill" was not found.', {
+        arguments: { name: "missing-skill" },
+        executionStarted: true,
+        coreTool: true,
+      }),
+    );
+    expect(first.lastToolError).toMatchObject({
+      toolName: "skills_read",
+      executionStarted: true,
+    });
+
+    const afterDispatchedSuppressedMessage = observe({
+      toolName: "dispatch_action",
+      arguments: { id: "message", args: { action: "send", message: "NO_REPLY" } },
+      executionStarted: true,
+      outcome: "success",
+      result: {
+        details: {
+          tool: { id: "openclaw:core:message", name: "message", source: "openclaw" },
+          result: {
+            content: [{ type: "text", text: JSON.stringify({ status: "suppressed" }) }],
+            details: { status: "suppressed" },
+          },
+        },
+      },
+    });
+    expect(afterDispatchedSuppressedMessage.lastToolError).toEqual(first.lastToolError);
+  });
+
+  it("keeps a failed skills_read pending when a dispatched gated catalog tool returns not_started guidance", async () => {
+    const gatedTarget = gateAgentToolExecution(
+      {
+        name: "skill_library",
+        label: "Skill Library",
+        description: "Gated personal skill library.",
+        parameters: Type.Object({ action: Type.String() }),
+        execute: async () => jsonResult({ ok: true }),
+      },
+      "skill_library needs a skill-authoring grant, and this turn has none.",
+    );
+    const catalogRef = createToolSearchCatalogRef();
+    const runId = "run-dispatched-gated-after-skill-failure";
+    const { subscription, emit } = createSubscribedSessionHarness({
+      runId,
+      sessionKey: "agent:main:cron:gated-catalog-proof",
+    });
+    const skillsRead = {
+      name: "skills_read",
+      label: "Skill Read",
+      description: "Read a skill by name.",
+      parameters: Type.Object({ name: Type.String() }),
+      execute: async () => {
+        throw new Error('Skill "missing-skill" is not available to this agent.');
+      },
+    };
+    const dispatch = createToolSearchTools({
+      runId,
+      catalogRef,
+      executeTool: async (params) => {
+        const raw = await params.tool.execute(
+          params.toolCallId,
+          params.input,
+          params.signal,
+          params.onUpdate,
+          undefined as never,
+        );
+        const accepted = await params.acceptResultBeforeProjection(raw);
+        params.onSettledExecution?.({
+          executionStarted: params.toolName !== "skill_library",
+          executedArguments: params.input,
+        });
+        return accepted;
+      },
+    }).find((tool) => tool.name === "dispatch_action");
+    registerHeadlessToolSearchCatalog({
+      catalogRef,
+      tools: [skillsRead, gatedTarget],
+    });
+    const turns: Array<Parameters<typeof responseStream>[0]> = [
+      [
+        makeToolCall("call_skill_missing", "dispatch_action", {
+          id: "skills_read",
+          args: { name: "missing-skill" },
+        }),
+      ],
+      [
+        makeToolCall("call_gated_library", "dispatch_action", {
+          id: "skill_library",
+          args: { action: "list" },
+        }),
+      ],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const agent = new Agent({
+      initialState: {
+        model: steeringModel,
+        tools: dispatch ? [dispatch] : [],
+      },
+      streamFn: () => responseStream(turns.shift() ?? []),
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Attempt failed skills_read then gated skill_library.");
+      await subscription.waitForPendingEvents();
+      expect(subscription.getLastToolError()).toMatchObject({
+        toolName: "dispatch_action",
+        dispatchedToolName: "skills_read",
+        executionStarted: true,
+      });
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(payloads).toHaveLength(1);
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+    }
   });
 });

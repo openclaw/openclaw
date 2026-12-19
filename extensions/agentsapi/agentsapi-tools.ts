@@ -13,6 +13,7 @@ import {
   finalizeToolTerminalPresentation,
   formatToolExecutionErrorMessage,
   getBeforeToolCallFailureDisposition,
+  getChannelAgentToolMeta,
   getPluginToolMeta,
   getPluginToolSideEffectOwnerKey,
   isDeliveredMessageToolOnlySourceReplyResult,
@@ -295,6 +296,9 @@ export async function buildAgentsApiToolSurface(
         executedArgs = executionBoundary.executedArguments;
         const ownerKey = entry ? getPluginToolSideEffectOwnerKey(entry.tool) : undefined;
         const pluginMeta = entry ? getPluginToolMeta(entry.tool) : undefined;
+        const coreTool = Boolean(
+          entry && !pluginMeta && !getChannelAgentToolMeta(entry.tool as never),
+        );
         const resolution = params.observeToolTerminal?.({
           toolCallId: call.call_id,
           toolName: call.name,
@@ -307,6 +311,7 @@ export async function buildAgentsApiToolSurface(
             (!pluginMeta || pluginMeta.replaySafe === true) &&
             isReplaySafeToolCall(call.name, executedArgs),
           ...(ownerKey ? { ownerMutation: { ownerKey } } : {}),
+          ...(coreTool ? { coreTool: true } : {}),
           ...(error ? { failure: { error } } : {}),
         });
         if (resolution) {
