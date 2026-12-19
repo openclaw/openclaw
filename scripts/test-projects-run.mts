@@ -51,7 +51,6 @@ import {
 import { getVitestWorkerDescriptor } from "./lib/vitest-worker-descriptor.mts";
 import { createVitestWorkerRun, type VitestWorkerRun } from "./lib/vitest-worker-run.mts";
 import {
-  assertVitestWatchHost,
   resolveVitestSpawnParams,
   spawnWatchedVitestProcess,
   type VitestCliLaunch,
@@ -426,7 +425,6 @@ export async function runTestProjects(
     ? loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", baseEnv)
     : null;
   for (const spec of rawRunSpecs) {
-    assertVitestWatchHost(spec.config, spec.watchMode, baseEnv);
     spec.cliLaunch = cliLaunch;
     if (!spec.includeFilePath && inheritedIncludePatterns !== null) {
       spec.timingIncludePatterns = inheritedIncludePatterns;

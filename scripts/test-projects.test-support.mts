@@ -4397,20 +4397,14 @@ export function createVitestArgs(
     nativeCommand?: string;
   },
 ) {
-  const watchCommand =
-    params.nativeCommand === "watch" || params.nativeCommand === "dev"
-      ? params.nativeCommand
-      : null;
   return [
     "exec",
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(watchCommand
-      ? [watchCommand]
-      : params.watchMode || params.nativeCommand === "run" || params.nativeCommand === "list"
-        ? []
-        : ["run"]),
+    ...(params.watchMode || params.nativeCommand === "run" || params.nativeCommand === "list"
+      ? []
+      : ["run"]),
     "--config",
     params.config,
     ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),
@@ -4432,15 +4426,15 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
   const targetArgs: string[] = [];
   const listGroups: { args: string[]; operand: boolean; target: boolean }[] = [];
   let nativeTail: string[] = [];
+  let watchMode = false;
   let passthrough = false;
   let commandIndex = getVitestSubcommandIndex(args);
   let nativeCommand = commandIndex < 0 ? undefined : args[commandIndex];
-  let watchMode = nativeCommand === "watch" || nativeCommand === "dev";
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (index === commandIndex) {
-      if (nativeCommand === "list" || nativeCommand === "watch" || nativeCommand === "dev") {
+      if (nativeCommand === "list") {
         continue;
       }
       if (nativeCommand === "run") {
@@ -4470,10 +4464,27 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
     }
     const watch = resolveBooleanModeFlag(args, index, "watch", "-w");
     if (watch) {
-      watchMode = nativeCommand === "watch" || nativeCommand === "dev" || watch.value;
+      watchMode = watch.value;
     }
     const next = args[index + 1];
-    if (arg === "--changed" && !passthrough && next === "--" && index + 1 !== nativeSeparator) {
+    if (
+      !passthrough &&
+      nativeCommand !== "run" &&
+      arg === "--watch" &&
+      next !== "true" &&
+      next !== "false"
+    ) {
+      continue;
+    }
+    if (
+      arg === "--changed" &&
+      !passthrough &&
+      ((next === "--" && index + 1 !== nativeSeparator) ||
+        (nativeCommand !== "run" &&
+          next === "--watch" &&
+          args[index + 2] !== "true" &&
+          args[index + 2] !== "false"))
+    ) {
       forwardedArgs.push("--changed=HEAD");
       nonTargetArgs.push("--changed=HEAD");
       listGroups.push({ args: ["--changed=HEAD"], operand: false, target: false });

@@ -36,10 +36,7 @@ import {
   spawnWatchedVitestProcess,
   shouldSuppressVitestStderrLine,
 } from "../../scripts/run-vitest.mts";
-import {
-  createVitestRunSpecs,
-  parseTestProjectsArgs,
-} from "../../scripts/test-projects.test-support.mts";
+import { parseTestProjectsArgs } from "../../scripts/test-projects.test-support.mts";
 import { forceKillVitestProcessGroup } from "../../scripts/vitest-process-group.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
@@ -591,39 +588,6 @@ registerHooks({resolve(specifier, context, nextResolve) {
   it("does not force no-test failure for globs or basename filters", async () => {
     const argv = ["run", "run-vitest.test.ts", "test/**/*.test.ts"];
     expect(await resolveExplicitTestFileNoPassArgs(argv)).toBe(argv);
-  });
-
-  it("preserves explicit watch after a file without promoting literal watch filters", () => {
-    expect(resolveExplicitVitestMode([file, "--watch"])).toBe("watch");
-    expect(resolveTestProjectsDelegationArgs([file, "--watch"])).toEqual([file, "--watch"]);
-    expect(nativeCLI(resolveImplicitVitestArgs([file, "--watch"])).options.watch).toBe(true);
-    expect(resolveExplicitVitestMode([file, "watch"])).toBeNull();
-    expect(resolveExplicitVitestMode([file, "--", "--watch"])).toBeNull();
-  });
-
-  it("keeps file-first watch in the owning E2E project", () => {
-    const target = "src/commands/models.set.e2e.test.ts";
-    const args = [target, "--watch"];
-    expect(resolveTestProjectsDelegationArgs(args)).toEqual(args);
-    const [spec] = createVitestRunSpecs(args);
-    expect(spec?.config).toBe(e2eConfig);
-    const parsed = nativeCLI(
-      spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
-    );
-    expect(parsed.options.watch).toBe(true);
-    expect(parsed.filter).toContain(target);
-  });
-
-  it.each(["--watch", "watch", "dev"])("preserves positional config selection with %s", (mode) => {
-    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
-    const args = mode === "--watch" ? [config, mode] : [mode, config];
-    expect(resolveTestProjectsDelegationArgs(args)).toEqual(args);
-    const [spec] = createVitestRunSpecs(args);
-    expect(spec?.config).toBe(config);
-    const options = nativeCLI(
-      spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
-    ).options;
-    expect(options).toMatchObject({ config, watch: true });
   });
 
   it("preserves the native tail after consecutive wrapper separators", () => {

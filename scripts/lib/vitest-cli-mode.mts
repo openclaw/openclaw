@@ -353,7 +353,6 @@ export function resolveBooleanModeFlag(
 
 export function resolveExplicitVitestMode(argv: string[]): "run" | "watch" | null {
   let mode: "run" | "watch" | null = null;
-  let sawPositional = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === undefined) {
@@ -390,10 +389,9 @@ export function resolveExplicitVitestMode(argv: string[]): "run" | "watch" | nul
     if (arg.startsWith("-")) {
       continue;
     }
-    if (mode !== null || sawPositional) {
+    if (mode !== null) {
       continue;
     }
-    sawPositional = true;
     if (arg === "watch" || arg === "dev") {
       return "watch";
     }
@@ -401,6 +399,7 @@ export function resolveExplicitVitestMode(argv: string[]): "run" | "watch" | nul
       mode = "run";
       continue;
     }
+    return null;
   }
   return mode;
 }
