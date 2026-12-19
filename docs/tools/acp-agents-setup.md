@@ -36,7 +36,7 @@ provider account in OpenClaw.
    [Google Antigravity](#google-antigravity-in-native-chat), [Grok Build](#grok-build-in-native-chat),
    [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [Mistral Vibe](#mistral-vibe-in-native-chat),
    [OpenCode](https://opencode.ai/docs/),
-   [Pi](https://github.com/earendil-works/pi) with its [ACP adapter](https://github.com/svkozak/pi-acp),
+   [Pi CLI](https://github.com/earendil-works/pi),
    [Qoder CLI](#qoder-cli-in-native-chat), or [Qwen Code](https://github.com/QwenLM/qwen-code).
 2. Open the app as the OS user that runs OpenClaw and complete its sign-in or
    model setup. Installing it on the device you use to view the dashboard does
