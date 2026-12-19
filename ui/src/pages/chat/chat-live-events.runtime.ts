@@ -338,7 +338,7 @@ function applyPageGatewayEvent(
       typeof payload.data.message === "string" &&
       typeof payload.sessionKey === "string"
     ) {
-      if (visibleSessionMatches(state, payload.sessionKey, payload.agentId)) {
+      if (uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)) {
         setChatError(state, payload.data.message);
         chatRunPresentation(state).publish();
       }
