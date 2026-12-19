@@ -466,7 +466,7 @@ export function resolvePluginCodeModeExecutor(
           );
         }
         if (resolvedId === highlightRuntimePath) {
-          const load = 'createRequire(import.meta.url)("highlight.js")';
+          const load = 'createRequire(import.meta.url)("./syntax-highlight-languages.cjs")';
           if (!code.includes(load)) {
             this.error("highlight.js loader changed; update the worker deploy transform");
           }

@@ -627,7 +627,7 @@ const standaloneModulePaths = [
 ] as const;
 
 export const runtimeProcessWorkerDependencies = {
-  "worker-chunk-highlight": "node_modules/highlight.js/lib/index.js",
+  "worker-chunk-highlight": "src/agents/utils/syntax-highlight-languages.cjs",
   "worker-chunk-fs-safe-watch-io": "node_modules/@openclaw/fs-safe/dist/watch-io-worker.js",
 } as const;
 

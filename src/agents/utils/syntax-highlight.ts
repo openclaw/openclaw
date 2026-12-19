@@ -26,7 +26,7 @@ function loadHighlightJsRuntime(): HighlightJs {
   if (highlightJsRuntime) {
     return highlightJsRuntime;
   }
-  const runtime: unknown = createRequire(import.meta.url)("highlight.js");
+  const runtime: unknown = createRequire(import.meta.url)("./syntax-highlight-languages.cjs");
   if (!isHighlightJs(runtime)) {
     throw new TypeError("highlight.js did not expose the expected Node API");
   }

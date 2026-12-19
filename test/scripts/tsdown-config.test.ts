@@ -1320,6 +1320,7 @@ console.log("relocated Bash parser works without native grammar package");
       const samples = [
         ["typescript", "const answer: number = 42; // done"],
         ["python", "def f(x):\n    return f'{x!r}'"],
+        ["haskell", 'main = putStrLn "hi"'],
       ] as const;
       const script = `
 import assert from "node:assert/strict";
@@ -2005,7 +2006,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
                 "worker/worker": "src/worker/worker-deploy-entry.ts",
                 "worker/sqlite-store.worker": "src/worker/worker-deploy-sqlite-store.ts",
                 "worker/worker-chunk-highlight": path.resolve(
-                  "node_modules/highlight.js/lib/index.js",
+                  "src/agents/utils/syntax-highlight-languages.cjs",
                 ),
                 "worker/worker-chunk-fs-safe-watch-io": path.resolve(
                   "node_modules/@openclaw/fs-safe/dist/watch-io-worker.js",

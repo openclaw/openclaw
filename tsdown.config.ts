@@ -260,7 +260,7 @@ function createBashParserAssetsPlugin(): TsdownPlugin {
 
 function createHighlightRuntimeChunkPlugin(): TsdownPlugin {
   const runtimePath = fs.realpathSync(path.resolve("src/agents/utils/syntax-highlight.ts"));
-  const load = 'createRequire(import.meta.url)("highlight.js")';
+  const load = 'createRequire(import.meta.url)("./syntax-highlight-languages.cjs")';
   return {
     name: "openclaw:highlight-runtime-chunk",
     transform: {
@@ -273,7 +273,7 @@ function createHighlightRuntimeChunkPlugin(): TsdownPlugin {
           this.error("highlight.js loader changed; update the packaged highlighter transform");
         }
         const require = createRequire(import.meta.url);
-        const entryPath = require.resolve("highlight.js");
+        const entryPath = path.join(path.dirname(runtimePath), "syntax-highlight-languages.cjs");
         const licensePath = path.join(
           path.dirname(require.resolve("highlight.js/package.json")),
           "LICENSE",
