@@ -1,6 +1,9 @@
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
-import { resolveFailedAssistantReplay } from "@openclaw/ai/internal/shared";
+import {
+  matchesContextOverflowMessage,
+  resolveFailedAssistantReplay,
+} from "@openclaw/ai/internal/shared";
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderStreamOptions,
@@ -757,7 +760,9 @@ export function createColdCheckpointRequest(params: {
       response.stopReason === "error" &&
       !isProviderRefusalAssistantError(response) &&
       !isRateLimitErrorMessage(response.errorMessage ?? "") &&
-      (isContextOverflow(response) || isContextOverflowErrorFromTables(response.errorMessage)) &&
+      (isContextOverflow(response) ||
+        isContextOverflowErrorFromTables(response.errorMessage) ||
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
       extractObservedOverflowTokenCount(response.errorMessage) === undefined
     ) {
       const sentHistory = messages.reduce(
