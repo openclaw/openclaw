@@ -95,10 +95,12 @@ suite.define(() => {
                 }),
               )
               .concat(
-                deviceEnvironment("node:ssh:Cedar", "Cedar", {
-                  sessionHost: false,
-                  capabilities: ["ssh", "system.run"],
-                }),
+                ["Cedar", "Cedar Lab"].map((label) =>
+                  deviceEnvironment("node:ssh:" + encodeURIComponent(label), label, {
+                    sessionHost: false,
+                    capabilities: ["ssh", "system.run"],
+                  }),
+                ),
               ),
             profiles: [],
           },
@@ -174,18 +176,18 @@ suite.define(() => {
       const choices = page.getByRole("listbox", { name: "Command arguments" });
       const machine = choices.getByRole("option", { name: "Cedar", exact: true });
       await machine.waitFor();
-      expect(await choices.getByRole("option").count()).toBe(1);
+      expect(await choices.getByRole("option").count()).toBe(2);
       const menu = await bounds(choices);
       expect(menu.y + menu.height).toBeLessThanOrEqual((await bounds(composer)).y);
       await machine.click();
       await expect
         .poll(() => composer.inputValue())
         .toBe("Check disk space on SSH machine “Cedar” ");
-      await editBefore("Check disk space on /devices Cedar tomorrow", "dar");
-      await machine.click();
+      await editBefore("Check disk space on /devices Cedar Lab tomorrow", "dar");
+      await choices.getByRole("option", { name: "Cedar Lab", exact: true }).click();
       await expect
         .poll(() => composer.inputValue())
-        .toBe("Check disk space on SSH machine “Cedar” tomorrow");
+        .toBe("Check disk space on SSH machine “Cedar Lab” tomorrow");
     });
   });
 

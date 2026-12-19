@@ -315,11 +315,20 @@ export function createSlashMenu() {
             const start = deviceArgs.index!;
             const nameStart = selectionEnd - argMatch[2]!.length;
             const remainder = value.slice(nameStart).toLowerCase();
-            const name = filtered.find((option) => remainder.startsWith(option.toLowerCase()));
+            let end = selectionEnd;
+            for (const option of filtered) {
+              if (
+                nameStart + option.length > end &&
+                remainder.startsWith(option.toLowerCase()) &&
+                !/^[\p{L}\p{N}_-]/u.test(remainder.slice(option.length))
+              ) {
+                end = nameStart + option.length;
+              }
+            }
             state.slashMenuCompletion = {
               query: cmdName,
               start,
-              end: name ? nameStart + name.length : selectionEnd,
+              end,
               inline: start > 0,
             };
           }
