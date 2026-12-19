@@ -67,6 +67,7 @@ const target = (index) => {
   };
 };
 const resetWindowFile = "src/config/sessions/session-accessor.sqlite-reset-window.ts";
+const treeFile = "src/config/sessions/transcript-tree.ts";
 const ownerFiles = {
   identity: [
     "src/config/sessions/session-accessor.sqlite-entry-availability.ts",
@@ -75,6 +76,7 @@ const ownerFiles = {
   hydration: ["src/config/sessions/session-accessor.sqlite-active-context.ts"],
   accounting: [
     resetWindowFile,
+    treeFile,
     "src/config/sessions/session-transcript-accounting.ts",
     "src/config/sessions/session-transcript-accounting-policy.ts",
   ],
@@ -126,12 +128,16 @@ if (values.flow === "repeat") {
             values["baseline-sha256"],
           );
           const sources = JSON.parse(source);
-          // Older accounting bundles leave the reset query on the working tree.
+          // Older accounting bundles predate the reset query and tree selector.
           const bundleFiles =
             values.operation === "accounting" &&
             !values["first-read"] &&
-            !Object.hasOwn(sources, resetWindowFile)
-              ? ownerFiles.filter((filename) => filename !== resetWindowFile)
+            !Object.hasOwn(sources, treeFile)
+              ? ownerFiles.filter(
+                  (filename) =>
+                    filename !== treeFile &&
+                    (filename !== resetWindowFile || Object.hasOwn(sources, resetWindowFile)),
+                )
               : ownerFiles;
           assert.deepEqual(
             Object.keys(sources).toSorted((a, b) => a.localeCompare(b)),
