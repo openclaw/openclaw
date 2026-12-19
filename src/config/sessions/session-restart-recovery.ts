@@ -152,21 +152,19 @@ export function resolveInterruptedShellNoticeRoute(
 export async function recordInterruptedShellNotice(
   params: InterruptedShellTarget & {
     text: string;
-    onUnresolved?: (count: number) => void;
     deliver?: (
       route: NonNullable<PendingSessionShellCalls["notice"]>,
       idempotencyKey: string,
       check: () => void,
     ) => Promise<void>;
   },
-): Promise<boolean> {
+): Promise<number> {
   const { target, entry, marker, assertCurrent } = params;
   const checked = await reconcileInterruptedShellCalls(params);
   if (!checked?.pendingShellCalls?.calls.length) {
-    return false;
+    return 0;
   }
   const pending = checked.pendingShellCalls;
-  params.onUnresolved?.(pending.calls.length);
   const { runId } = pending;
   const expected = { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision };
   const scope = sha256Base64Url(
@@ -225,7 +223,7 @@ export async function recordInterruptedShellNotice(
     ) {
       throw new Error("The interrupted turn no longer owns its acknowledgement");
     }
-    return true;
+    return pending.calls.length;
   } finally {
     await prepared.release?.();
   }

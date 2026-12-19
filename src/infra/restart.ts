@@ -117,12 +117,10 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
       }
       const label = `gateway restart reason=${scheduledReason ?? "unspecified"}`;
       let deferred = false;
-      let checkFailed = false;
       deferGatewayRestartUntilIdle(
         {
           getPendingCount: () => {
             const pending = pendingCheck();
-            checkFailed = false;
             if (pending > 0 && !deferred) {
               deferred = true;
               restartLog.info(`${label} deferring for active work pending=${pending}`);
@@ -136,16 +134,10 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
               ),
             onTimeout: (pending, elapsedMs) =>
               restartLog.warn(
-                `${label} timeout after ${Math.round(elapsedMs)}ms pending=${checkFailed || pending === undefined ? "unknown" : pending}; forcing restart`,
+                `${label} timeout after ${Math.round(elapsedMs)}ms pending=${pending ?? "unknown"}; forcing restart`,
               ),
-            onCheckError: (err) => {
-              if (!checkFailed) {
-                checkFailed = true;
-                restartLog.warn(
-                  `${label} deferral check failed (${formatErrorMessage(err)}); pending work is unknown`,
-                );
-              }
-            },
+            onCheckError: (err) =>
+              restartLog.warn(`${label} deferral check failed (${formatErrorMessage(err)})`),
             onReady: () => deferred && restartLog.info(`${label} active work drained`),
           },
           maxWaitMs: isUpdateRestart(scheduledReason)

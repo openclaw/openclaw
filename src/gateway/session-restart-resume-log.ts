@@ -4,8 +4,11 @@ const log = createSubsystemLogger("gateway/restart-resume");
 
 type RestartResult = { outcome: string; pendingShellCalls?: number };
 
-function logStartupOutcome(agentId: string, sessionKey: string, entry: RestartResult) {
-  const { outcome: result, pendingShellCalls } = entry;
+function logStartupOutcome(
+  agentId: string,
+  sessionKey: string,
+  { outcome: result, pendingShellCalls }: RestartResult,
+) {
   const outcome = result === "resumed" || result === "parked" ? result : "skipped";
   const reason = result === "resumed" ? undefined : result === "parked" ? "yield-waiting" : result;
   log.info(
@@ -55,7 +58,7 @@ export function createRestartResumeSummary(phase: "shutdown" | "startup") {
           parked: phase === "startup" ? parked : undefined,
           skipped: sessions.size - completed - parked,
           reasons,
-          pendingShellCalls: phase === "startup" ? pendingShellCalls || undefined : undefined,
+          pendingShellCalls: pendingShellCalls || undefined,
         };
       });
       log.info(`${phase} restart resume: ${JSON.stringify(counts)}`);

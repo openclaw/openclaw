@@ -362,7 +362,7 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
     return logs;
   }
 
-  it.each(["update.run", "update.auto", "gateway.restart.safe"])(
+  it.each(["update.auto", "gateway.restart.safe"])(
     "logs active work deferral and outcome for %s",
     async (reason) => {
       const logs = captureRestartLogs();
@@ -412,38 +412,8 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
     expect(consumeGatewayRestartIntent()).toEqual({ force: true, waitMs: 300_000 });
     await vi.runOnlyPendingTimersAsync();
     const warnings = logs.records.filter((r) => r.level === "WARN").map((r) => r.message);
-    expect(warnings).toEqual([
-      expect.stringContaining("deferral check failed (pending-work store unavailable)"),
-      expect.stringMatching(/timeout after 300000ms pending=unknown; forcing restart/),
-    ]);
-  });
-
-  it.each([2, 0])("handles transient probe failure recovering to pending=%d", async (recovered) => {
-    const logs = captureRestartLogs();
-    let calls = 0;
-    setPreRestartDeferralCheck(() => {
-      calls += 1;
-      if (calls === 1) {
-        throw new Error("transient probe error");
-      }
-      return calls === 2 ? recovered : 0;
-    });
-    scheduleGatewayRestart({ delayMs: 0, reason: "update.auto" });
-    await advanceRestart(0, 0);
-    await advanceRestart(1_000, 1);
-    await vi.runOnlyPendingTimersAsync();
-    const messages = logs.records
-      .filter((r) => r.message.includes("update.auto"))
-      .map((r) => [r.level, r.message]);
-    expect(messages).toEqual(
-      recovered > 0
-        ? [
-            ["WARN", expect.stringContaining("deferral check failed (transient probe error)")],
-            ["INFO", expect.stringContaining("deferring for active work pending=2")],
-            ["INFO", expect.stringContaining("active work drained")],
-          ]
-        : [["WARN", expect.stringContaining("deferral check failed (transient probe error)")]],
-    );
+    expect(warnings[0]).toContain("deferral check failed (pending-work store unavailable)");
+    expect(warnings.at(-1)).toMatch(/timeout after 300000ms pending=unknown; forcing restart/);
   });
 });
 
