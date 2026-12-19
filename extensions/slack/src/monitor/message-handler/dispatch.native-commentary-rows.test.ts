@@ -216,3 +216,93 @@ it("keeps today's tool rows when toolProgress is explicitly true", async () => {
   const messages = expectStreamMessages();
   expect(messages.flatMap((message) => taskRowsOf(message, /^tool_1$/u))).not.toHaveLength(0);
 });
+
+it("keeps an accepted dispatcher task in_progress in Slack native streams when a nested child sends replacesItemId", async () => {
+  await dispatchCardsScenario({
+    progress: { toolProgress: true },
+    events: [
+      preamble("Checking the page now.", "p-1"),
+      {
+        kind: "checkpoint",
+        run: async () => {
+          const reply = (await import("./dispatch.native-stream.test-support.js")).harness
+            .capturedReplyOptions;
+          await reply?.onItemEvent?.({
+            itemId: "tool:outer-fetch",
+            toolCallId: "outer-fetch",
+            kind: "tool",
+            name: "dispatch_action",
+            title: "Tool Call",
+            phase: "start",
+            status: "running",
+          });
+        },
+      },
+      settle,
+      {
+        kind: "checkpoint",
+        run: async () => {
+          const { harness } = await import("./dispatch.native-stream.test-support.js");
+          await harness.capturedReplyOptions?.onItemEvent?.({
+            itemId: "tool:nested-fetch",
+            toolCallId: "nested-fetch",
+            replacesItemId: "tool:outer-fetch",
+            kind: "tool",
+            name: "web_fetch",
+            title: "Web Fetch",
+            meta: "https://example.com",
+            phase: "start",
+            status: "running",
+          });
+        },
+      },
+      settle,
+      {
+        kind: "checkpoint",
+        run: async () => {
+          const rowsMidTurn = lastRowStates(expectStreamMessages());
+          const outerMidTurn = [...rowsMidTurn.entries()].find(([id]) =>
+            id.startsWith("tool_outer_fetch_"),
+          )?.[1];
+          const nestedMidTurn = [...rowsMidTurn.entries()].find(([id]) =>
+            id.startsWith("tool_nested_fetch_"),
+          )?.[1];
+          expect(outerMidTurn?.status).toBe("in_progress");
+          expect(nestedMidTurn?.status).toBe("in_progress");
+        },
+      },
+      {
+        kind: "checkpoint",
+        run: async () => {
+          const { harness } = await import("./dispatch.native-stream.test-support.js");
+          await harness.capturedReplyOptions?.onItemEvent?.({
+            itemId: "tool:nested-fetch",
+            toolCallId: "nested-fetch",
+            kind: "tool",
+            name: "web_fetch",
+            title: "Web Fetch",
+            phase: "end",
+            status: "completed",
+          });
+          await harness.capturedReplyOptions?.onItemEvent?.({
+            itemId: "tool:outer-fetch",
+            toolCallId: "outer-fetch",
+            kind: "tool",
+            name: "dispatch_action",
+            title: "Tool Call",
+            phase: "end",
+            status: "completed",
+            hideFromChannelProgress: true,
+          });
+        },
+      },
+      settle,
+    ],
+  });
+
+  const finalRows = lastRowStates(expectStreamMessages());
+  const outerFinal = [...finalRows.entries()].find(([id]) =>
+    id.startsWith("tool_outer_fetch_"),
+  )?.[1];
+  expect(outerFinal?.status).toBe("complete");
+});
