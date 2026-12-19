@@ -181,7 +181,7 @@ export class DurableChatComposerPersistence {
   restore(
     scope: DurableComposerDraftScope,
     prepare: () => Omit<RestoreBaseline, "scope"> & {
-      onCurrentWins: (storedRevision: number) => void;
+      onCurrentWins: (storedRevision: number, storedWriteId?: string) => void | Promise<void>;
     },
     current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
     apply: (draft: RestoredDraft) => void,
@@ -230,7 +230,10 @@ export class DurableChatComposerPersistence {
         baseline.attachmentVersion === attachmentVersion;
       if (revision === undefined || (revision < baseline.latestRevision && !sameAttachments)) {
         if (isCurrent()) {
-          onCurrentWins(revision ?? 0);
+          await onCurrentWins(
+            revision ?? 0,
+            result.status === "found" ? result.draft.writeId : result.writeId,
+          );
         }
         return;
       }

@@ -648,8 +648,12 @@ export class ChatComposerPersistence {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
           signature: this.#currentContentSignature(state),
-          onCurrentWins: (storedRevision) => {
+          onCurrentWins: async (storedRevision, storedWriteId) => {
             this.#forceDurableOwnerRestore = false;
+            const durable = baseline.durable;
+            if (!durable) {
+              return;
+            }
             const last = this.#lastPersisted;
             const retryLocalEdit =
               last?.draftRevision === baseline.draftRevision &&
@@ -657,18 +661,34 @@ export class ChatComposerPersistence {
               isChatComposerOwnerCurrent(state, last.owner) &&
               this.#isUnchanged(state);
             if (
-              baseline.durable &&
-              (retryLocalEdit ||
-                state.chatMessage ||
-                state.chatGoalDraftMode ||
-                state.chatReplyTarget ||
-                (state.chatAttachments?.length ?? 0) > 0)
+              retryLocalEdit ||
+              state.chatMessage ||
+              state.chatGoalDraftMode ||
+              state.chatReplyTarget ||
+              (state.chatAttachments?.length ?? 0) > 0
             ) {
-              void this.#durablePersistence.persist({
-                ...baseline.durable,
+              const persisted = await this.#durablePersistence.persist({
+                ...durable,
                 expectedRevision: storedRevision,
               });
+              if (!persisted || this.#latestDraftRevision !== baseline.draftRevision) {
+                return;
+              }
+              this.#committedDraftRevision = baseline.draftRevision;
+            } else {
+              // The tab snapshot is newer than the durable record, but an
+              // empty draft is not written back. Adopt the durable identity
+              // so the next write (e.g. a dictation commit) CASes against
+              // the record that actually exists instead of the stale tab
+              // revision/writeId, which conflicted forever.
+              this.#committedDraftRevision = storedRevision;
+              if (storedWriteId) {
+                durable.writeId = storedWriteId;
+              }
             }
+            baseline.expectedDraftRevision = storedRevision;
+            durable.expectedRevision = storedRevision;
+            this.#lastPersisted = baseline;
           },
         };
       },
