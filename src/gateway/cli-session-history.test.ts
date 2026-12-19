@@ -8,6 +8,7 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { splitMediaOutput } from "../media/parse-output.js";
 import { latestRunCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
@@ -24,7 +25,12 @@ import {
   user,
   withClaudeProjectsDir,
 } from "./cli-session-history.test-support.js";
+import { readChatHistoryMessageId } from "./session-history-tail.js";
 import { requireGatewayRecord } from "./test-helpers.assertions.js";
+import {
+  parseTranscriptImageArtifactId,
+  resolveTranscriptImageArtifactBlock,
+} from "./transcript-image-artifacts.js";
 
 const CLAUDE_RESUME_DRIFT_NOTES = [
   "OpenClaw resumed this CLI session after prompt content changed. Follow the current turn's instructions; changed=system-prompt.",
@@ -871,4 +877,732 @@ it.each([
   expect(keys).toEqual(retained.map((key) => `cli-assistant:${key}`));
   expect(merged).toEqual(expect.arrayContaining(imported.slice(1)));
   expect(merged.filter((message) => readRecord(message).role === "user")).toHaveLength(userCount);
+});
+
+describe("reconciles covered attachment-owning CLI assistant aggregates", () => {
+  const canonicalImageUrl = "/api/chat/media/outgoing/main/chart-1/full";
+  const canonicalImageBlock = {
+    type: "image",
+    url: canonicalImageUrl,
+    openUrl: canonicalImageUrl,
+    mimeType: "image/png",
+  };
+
+  const collectTexts = (messages: readonly Record<string, unknown>[]) =>
+    messages.flatMap((message) => {
+      if (typeof message.content === "string") {
+        return message.content.trim() ? [message.content.trim()] : [];
+      }
+      if (!Array.isArray(message.content)) {
+        return [];
+      }
+      return message.content.flatMap((block) => {
+        const record = asOptionalRecord(block);
+        return record?.type === "text" && typeof record.text === "string" && record.text.trim()
+          ? [record.text.trim()]
+          : [];
+      });
+    });
+
+  const collectBlocks = (messages: readonly Record<string, unknown>[], type: string) =>
+    messages.flatMap((message) =>
+      Array.isArray(message.content)
+        ? message.content.flatMap((block) => {
+            const record = asOptionalRecord(block);
+            return record?.type === type ? [record] : [];
+          })
+        : [],
+    );
+
+  const makeAgg = (
+    id: string,
+    text: string,
+    opts?: {
+      displayContent?: unknown[];
+      content?: unknown[];
+      mediaUrls?: string[];
+      audioAsVoice?: boolean;
+      timestamp?: number;
+      openclaw?: Record<string, unknown>;
+    },
+  ) => ({
+    role: "assistant",
+    timestamp: opts?.timestamp ?? 1_005,
+    idempotencyKey: `cli-assistant:${id}`,
+    content: opts?.content ?? [{ type: "text", text }],
+    ...(opts?.displayContent ? { openclawDisplayContent: opts.displayContent } : {}),
+    ...(opts?.mediaUrls
+      ? {
+          openclawDelivery: {
+            mediaUrls: opts.mediaUrls,
+            ...(opts.audioAsVoice ? { audioAsVoice: true } : {}),
+          },
+        }
+      : {}),
+    __openclaw: { id, seq: 2, ...opts?.openclaw },
+  });
+
+  const seg = (
+    id: string,
+    content: string | unknown[],
+    timestamp: number,
+    stopReason?: string,
+  ) => ({
+    role: "assistant",
+    timestamp,
+    ...(stopReason ? { stopReason } : {}),
+    content: typeof content === "string" ? [{ type: "text", text: content }] : content,
+    __openclaw: cliMeta(id),
+  });
+
+  const reconcileAssistants = (
+    prompt: string,
+    aggregate: Record<string, unknown>,
+    segments: Record<string, unknown>[],
+  ) =>
+    projectChatDisplayMessages(
+      merge(
+        [user(prompt, 1_000, { id: "local-u", seq: 1 }), aggregate],
+        [user(prompt, 1_000, cliMeta("native-u")), ...segments],
+      ),
+    ).filter((message) => message.role === "assistant");
+
+  it("reconciles a legacy multi-segment MEDIA image turn without duplicating text or mutating inputs", () => {
+    const localMessages = [
+      user("Generate the chart", 1_000, { id: "local-user-1", seq: 1 }),
+      makeAgg("local-agg-1", "Narration A\n\nNarration B\n\nFinal C\nMEDIA:/tmp/chart.png", {
+        displayContent: [
+          { type: "text", text: "Narration A\n\nNarration B\n\nFinal C" },
+          canonicalImageBlock,
+        ],
+        mediaUrls: ["/tmp/chart.png"],
+        timestamp: 1_006,
+      }),
+    ];
+    const importedMessages = [
+      user("Generate the chart", 1_000, cliMeta("native-user-1")),
+      seg(
+        "seg-a",
+        [
+          { type: "text", text: "Narration A" },
+          { type: "toolcall", id: "tool-1", name: "Read", arguments: { path: "data.csv" } },
+        ],
+        1_001,
+        "toolUse",
+      ),
+      user(
+        [{ type: "tool_result", tool_use_id: "tool-1", content: "rows=10" }],
+        1_002,
+        cliMeta("tr-1"),
+      ),
+      seg(
+        "seg-b",
+        [
+          { type: "text", text: "Narration B" },
+          { type: "toolcall", id: "tool-2", name: "Bash", arguments: { command: "plot.py" } },
+        ],
+        1_003,
+        "toolUse",
+      ),
+      user(
+        [{ type: "tool_result", tool_use_id: "tool-2", content: "wrote /tmp/chart.png" }],
+        1_004,
+        cliMeta("tr-2"),
+      ),
+      seg("seg-c", "Final C\nMEDIA:/tmp/chart.png", 1_005, "end_turn"),
+    ];
+
+    const before = structuredClone({ localMessages, importedMessages });
+    const merged = merge(localMessages, importedMessages);
+    expect({ localMessages, importedMessages }).toEqual(before);
+
+    const projected = projectChatDisplayMessages(merged);
+    const assistants = projected.filter((message) => message.role === "assistant");
+    expect(collectTexts(assistants)).toEqual(["Narration A", "Narration B", "Final C"]);
+    expect(JSON.stringify(projected)).not.toContain("MEDIA:");
+    expect(collectBlocks(assistants, "image")).toEqual([
+      expect.objectContaining(canonicalImageBlock),
+    ]);
+    expect(assistants.at(-1)?.["__openclaw"]).toMatchObject({ id: "local-agg-1" });
+    expect(
+      projected.flatMap((message) =>
+        Array.isArray(message.content)
+          ? message.content.flatMap((block) => {
+              const record = asOptionalRecord(block);
+              if (record?.type === "toolcall" && typeof record.id === "string") {
+                return [`call:${record.id}`];
+              }
+              if (record?.type === "tool_result" && typeof record.tool_use_id === "string") {
+                return [`result:${record.tool_use_id}`];
+              }
+              return [];
+            })
+          : [],
+      ),
+    ).toEqual(["call:tool-1", "result:tool-1", "call:tool-2", "result:tool-2"]);
+  });
+
+  it("drops a media-only native tail and handles file:// plus unmaterialized MEDIA lines", () => {
+    const mediaOnlyMerged = merge(
+      [
+        user("Plot it", 1_000),
+        makeAgg("local-agg-media-only", "Narration A\n\nMEDIA:/tmp/chart.png", {
+          displayContent: [{ type: "text", text: "Narration A" }, canonicalImageBlock],
+          mediaUrls: ["/tmp/chart.png"],
+        }),
+      ],
+      [
+        user("Plot it", 1_000, cliMeta("native-user")),
+        seg(
+          "seg-a",
+          [
+            { type: "text", text: "Narration A" },
+            { type: "toolcall", id: "tool-1", name: "Bash", arguments: {} },
+          ],
+          1_001,
+          "toolUse",
+        ),
+        user(
+          [{ type: "tool_result", tool_use_id: "tool-1", content: "ok" }],
+          1_002,
+          cliMeta("tr-1"),
+        ),
+        seg("seg-media-only", "MEDIA:/tmp/chart.png", 1_003, "end_turn"),
+      ],
+    );
+    expect(
+      mediaOnlyMerged.some(
+        (m) => asOptionalRecord(readRecord(m)["__openclaw"])?.externalId === "seg-media-only",
+      ),
+    ).toBe(false);
+    const mediaOnlyAssistants = projectChatDisplayMessages(mediaOnlyMerged).filter(
+      (message) => message.role === "assistant",
+    );
+    expect(collectTexts(mediaOnlyAssistants)).toEqual(["Narration A"]);
+    expect(collectBlocks(mediaOnlyAssistants, "image")).toHaveLength(1);
+    expect(JSON.stringify(mediaOnlyAssistants)).not.toContain("MEDIA:");
+
+    const fileUrlAssistants = reconcileAssistants(
+      "Send both",
+      makeAgg(
+        "local-agg-partial-media",
+        "Narration A\n\nFinal C\nMEDIA:file:///tmp/one.png\nMEDIA:/tmp/two.png",
+        {
+          displayContent: [
+            { type: "text", text: "Narration A\n\nFinal C\nMEDIA:/tmp/two.png" },
+            canonicalImageBlock,
+          ],
+          mediaUrls: ["/tmp/one.png"],
+        },
+      ),
+      [
+        seg("seg-a", "Narration A", 1_001),
+        seg("seg-b", "Final C\nMEDIA:file:///tmp/one.png\nMEDIA:/tmp/two.png", 1_002),
+      ],
+    );
+    expect(collectTexts(fileUrlAssistants)).toEqual(["Narration A", "Final C\nMEDIA:/tmp/two.png"]);
+    expect(collectBlocks(fileUrlAssistants, "image")).toHaveLength(1);
+    expect(JSON.stringify(fileUrlAssistants)).not.toContain("one.png");
+  });
+
+  it("preserves managed audio, [[audio_as_voice]] cleanup, attachment_error, and inline image artifactId", () => {
+    const audioAssistants = reconcileAssistants(
+      "Speak",
+      makeAgg("local-agg-audio", "Checking.\n\nDone.", {
+        displayContent: [
+          { type: "text", text: "Checking.\n\nDone." },
+          { type: "audio", url: "/api/chat/media/outgoing/main/voice-1/full" },
+        ],
+      }),
+      [seg("s0", "Checking.", 1_001), seg("s1", "Done.", 1_002)],
+    );
+    expect(collectTexts(audioAssistants)).toEqual(["Checking.", "Done."]);
+    expect(collectBlocks(audioAssistants, "audio")).toEqual([
+      expect.objectContaining({ url: "/api/chat/media/outgoing/main/voice-1/full" }),
+    ]);
+
+    const voiceAssistants = reconcileAssistants(
+      "Speak logs",
+      makeAgg(
+        "local-agg-voice-directive",
+        "I checked the logs.\n\n[[audio_as_voice]]\nMEDIA:/tmp/voice.ogg",
+        {
+          displayContent: [
+            { type: "text", text: "I checked the logs." },
+            { type: "audio", url: "/api/chat/media/outgoing/main/voice-2/full" },
+          ],
+          mediaUrls: ["/tmp/voice.ogg"],
+          audioAsVoice: true,
+        },
+      ),
+      [
+        seg("vd0", "I checked the logs.", 1_001),
+        seg("vd1", "[[audio_as_voice]]\nMEDIA:/tmp/voice.ogg", 1_002),
+      ],
+    );
+    expect(collectTexts(voiceAssistants)).toEqual(["I checked the logs."]);
+    expect(collectBlocks(voiceAssistants, "audio")).toEqual([
+      expect.objectContaining({ url: "/api/chat/media/outgoing/main/voice-2/full" }),
+    ]);
+    expect(JSON.stringify(voiceAssistants)).not.toMatch(/\[\[audio_as_voice\]\]|MEDIA:/);
+
+    const errorAssistants = reconcileAssistants(
+      "Send huge",
+      makeAgg("local-agg-err", "Checking.\n\nFinal\nMEDIA:/tmp/huge.png", {
+        displayContent: [
+          { type: "text", text: "Checking.\n\nFinal" },
+          {
+            type: "attachment_error",
+            attachment: { code: "file-too-large", kind: "image", label: "huge.png" },
+          },
+        ],
+        mediaUrls: ["/tmp/huge.png"],
+      }),
+      [seg("e0", "Checking.", 1_001), seg("e1", "Final\nMEDIA:/tmp/huge.png", 1_002)],
+    );
+    expect(collectTexts(errorAssistants)).toEqual(["Checking.", "Final"]);
+    expect(collectBlocks(errorAssistants, "attachment_error")).toHaveLength(1);
+    expect(JSON.stringify(errorAssistants)).not.toContain("MEDIA:");
+
+    const inlineImage = { type: "image", mimeType: "image/png", data: "aW5saW5lLWltYWdl" };
+    const inlineAgg = makeAgg("local-agg-inline", "Checking.\n\nDone.", {
+      displayContent: [{ type: "text", text: "Checking.\n\nDone." }, inlineImage],
+      openclaw: { transcriptPosition: { source: "src-1", rawSeq: 2 } },
+    });
+    const inlineAssistants = reconcileAssistants("Show inline", inlineAgg, [
+      seg("i0", "Checking.", 1_001),
+      seg("i1", "Done.", 1_002),
+    ]);
+    expect(collectTexts(inlineAssistants)).toEqual(["Checking.", "Done."]);
+    const artifactId = collectBlocks(inlineAssistants, "image")[0]?.artifactId;
+    expect(typeof artifactId).toBe("string");
+    expect(parseTranscriptImageArtifactId(artifactId as string)).toEqual({
+      source: "src-1",
+      rawSeq: 2,
+      messageId: "local-agg-inline",
+      messageSeq: 2,
+      contentIndex: 1,
+    });
+    expect(resolveTranscriptImageArtifactBlock(inlineAgg, artifactId as string)).toEqual(
+      inlineImage,
+    );
+  });
+
+  it("reconciles pre-openclawDisplayContent direct-content aggregates with inline or trailing MEDIA segments", () => {
+    const singleAgg = makeAgg("local-agg-direct", "", {
+      content: [{ type: "text", text: "Step A\n\nFinal C" }, canonicalImageBlock],
+      mediaUrls: ["/tmp/chart.png"],
+    });
+    const multiAgg = makeAgg("local-agg-direct-multi", "", {
+      content: [
+        { type: "text", text: "Step A\n\nFinal C" },
+        canonicalImageBlock,
+        { type: "image", mimeType: "image/png", url: "/api/chat/media/outgoing/chart-two.png" },
+      ],
+      mediaUrls: ["/tmp/one.png", "/tmp/two.png"],
+    });
+
+    const cases = [
+      {
+        agg: singleAgg,
+        expectedImages: 1,
+        segments: [seg("d0", "Step A", 1_001), seg("d1", "Final C\nMEDIA:/tmp/chart.png", 1_002)],
+      },
+      {
+        agg: singleAgg,
+        expectedImages: 1,
+        segments: [
+          seg("d0b", "Step A", 1_001),
+          seg("d1b", "Final C", 1_002),
+          seg("d2b", "MEDIA:/tmp/chart.png", 1_003),
+        ],
+      },
+      {
+        agg: multiAgg,
+        expectedImages: 2,
+        segments: [
+          seg("m0", "Step A", 1_001),
+          seg("m1", "Final C", 1_002),
+          seg("m2", "MEDIA:/tmp/one.png", 1_003),
+          seg("m3", "MEDIA:/tmp/two.png", 1_004),
+        ],
+      },
+      {
+        agg: multiAgg,
+        expectedImages: 2,
+        segments: [
+          seg("m4", "Step A\nMEDIA:/tmp/one.png", 1_001),
+          seg("m5", "Final C", 1_002),
+          seg("m6", "MEDIA:/tmp/two.png", 1_003),
+        ],
+      },
+    ];
+
+    for (const testCase of cases) {
+      const assistants = reconcileAssistants("Legacy plot", testCase.agg, testCase.segments);
+      expect(collectTexts(assistants)).toEqual(["Step A", "Final C"]);
+      expect(collectBlocks(assistants, "image")).toHaveLength(testCase.expectedImages);
+      expect(JSON.stringify(assistants)).not.toContain("MEDIA:");
+    }
+  });
+
+  it("stays conservative on partial imports, custom captions, consumed final rows, and fenced MEDIA", () => {
+    const partialAssistants = reconcileAssistants(
+      "Chart",
+      makeAgg("partial-agg", "Step A\n\nFinal C\nMEDIA:/tmp/chart.png", {
+        displayContent: [{ type: "text", text: "Step A\n\nFinal C" }, canonicalImageBlock],
+        mediaUrls: ["/tmp/chart.png"],
+      }),
+      [seg("p0", "Step A", 1_001)],
+    );
+    expect(collectTexts(partialAssistants)).toEqual(["Step A", "Step A\n\nFinal C"]);
+    expect(collectBlocks(partialAssistants, "image")).toHaveLength(1);
+
+    const customAssistants = reconcileAssistants(
+      "Chart",
+      makeAgg("custom-agg", "Step A\n\nFinal C\nMEDIA:/tmp/chart.png", {
+        displayContent: [
+          { type: "text", text: "Custom caption not in native segments" },
+          canonicalImageBlock,
+        ],
+        mediaUrls: ["/tmp/chart.png"],
+      }),
+      [seg("c0", "Step A", 1_001), seg("c1", "Final C\nMEDIA:/tmp/chart.png", 1_002)],
+    );
+    expect(collectTexts(customAssistants)).toEqual([
+      "Step A",
+      "Final C",
+      "Custom caption not in native segments",
+    ]);
+    expect(JSON.stringify(customAssistants)).not.toContain("MEDIA:");
+
+    const consumedFinalAssistants = reconcileAssistants(
+      "Repeat OK",
+      makeAgg("local-final", "OK OK", {
+        displayContent: [{ type: "text", text: "OK OK" }, canonicalImageBlock],
+        openclaw: cliMeta("seg-final"),
+      }),
+      [seg("ok-1", "OK", 1_001), seg("ok-2", "OK", 1_002), seg("seg-final", "OK OK", 1_003)],
+    );
+    expect(collectTexts(consumedFinalAssistants)).toEqual(["OK", "OK", "OK OK"]);
+    expect(collectBlocks(consumedFinalAssistants, "image")).toHaveLength(1);
+
+    const fencedText = "Example:\n```text\nMEDIA:/tmp/chart.png\n```";
+    const fencedAssistants = reconcileAssistants(
+      "Show syntax",
+      makeAgg("local-fenced", `${fencedText}\n\nMEDIA:/tmp/chart.png`, {
+        displayContent: [{ type: "text", text: fencedText }, canonicalImageBlock],
+        mediaUrls: ["/tmp/chart.png"],
+      }),
+      [seg("f0", fencedText, 1_001), seg("f1", "MEDIA:/tmp/chart.png", 1_002)],
+    );
+    expect(collectTexts(fencedAssistants)).toEqual([fencedText]);
+    expect(collectBlocks(fencedAssistants, "image")).toHaveLength(1);
+  });
+
+  const chartUrl = "https://example.com/chart.png";
+  const chartTail = `Final C\nMEDIA:${chartUrl}`;
+  const chartText = `Step A\n\n${chartTail}`;
+  const readChart = (displayContent: unknown[], mediaUrls?: string[]) =>
+    reconcileAssistants(
+      "Chart",
+      makeAgg("chart", chartText, { displayContent, ...(mediaUrls ? { mediaUrls } : {}) }),
+      [seg("a", "Step A", 1_001), seg("b", chartTail, 1_002)],
+    );
+
+  it("keeps a distinct text-only caption alongside a delivered native link", () => {
+    const captionText = "A separate caption";
+    const assistants = readChart([{ type: "text", text: captionText }], [chartUrl]);
+    expect(collectTexts(assistants)).toEqual(["Step A", chartTail, captionText]);
+  });
+
+  it("keeps a native link when a saved attachment has no label", () => {
+    const assistants = readChart([
+      { type: "text", text: "Step A\n\nFinal C" },
+      { type: "attachment", attachment: { kind: "image", url: chartUrl } },
+    ]);
+    expect(collectTexts(assistants)).toEqual(["Step A", chartTail]);
+  });
+
+  it.each([
+    { kind: "image", code: "file-not-found" },
+    { kind: "image", label: "chart.png", code: "unknown" },
+    { kind: "unknown", label: "chart.png", code: "file-not-found" },
+  ])("keeps a native link when the attachment error cannot be displayed: %j", (attachment) => {
+    const assistants = readChart(
+      [
+        { type: "text", text: "Step A\n\nFinal C" },
+        { type: "attachment_error", attachment },
+      ],
+      [chartUrl],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", chartTail]);
+  });
+
+  it("keeps an unrelated audio link when an image error repeats its source in a caption", () => {
+    const failed = "https://example.com/failed.png";
+    const other = "https://example.com/other.mp3";
+    const tail = `Final C\nMEDIA:${failed}\nMEDIA:${other}`;
+    const error = {
+      type: "attachment_error",
+      attachment: { kind: "image", label: "failed.png", code: "file-not-found" },
+    };
+    const assistants = reconcileAssistants(
+      "Send both files",
+      makeAgg("failed", `Step A\n\n${tail}`, {
+        displayContent: [{ type: "text", text: `Custom caption\nMEDIA:${failed}` }, error],
+        mediaUrls: [failed, other],
+      }),
+      [seg("a", "Step A", 1_001), seg("b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual([
+      "Step A",
+      `Final C\nMEDIA:${other}`,
+      "Custom caption",
+    ]);
+    expect(collectBlocks(assistants, "attachment_error")).toEqual([error]);
+  });
+
+  it("keeps the source link when the error names another file", () => {
+    const assistants = readChart(
+      [
+        { type: "text", text: "Step A\n\nFinal C" },
+        {
+          type: "attachment_error",
+          attachment: { kind: "image", label: "other.png", code: "file-not-found" },
+        },
+      ],
+      [chartUrl],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", chartTail]);
+  });
+
+  it.each(["delivery", "facts"])("keeps an audio link beside a managed image in %s", (source) => {
+    const other = "https://example.com/other.mp3";
+    const tail = `Final C\nMEDIA:${other}`;
+    const custom = `Custom caption\nMEDIA:${other}`;
+    const assistants = reconcileAssistants(
+      "Send both files",
+      makeAgg("audio-link", `Step A\n\n${tail}`, {
+        displayContent: [{ type: "text", text: custom }, canonicalImageBlock],
+        ...(source === "delivery"
+          ? { mediaUrls: [canonicalImageUrl, other] }
+          : { openclaw: { media: [{ kind: "audio", url: other }] } }),
+      }),
+      [seg("a", "Step A", 1_001), seg("b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", tail, custom]);
+    expect(collectBlocks(assistants, "image")).toEqual([canonicalImageBlock]);
+  });
+
+  it("shows a managed image once when its original URL also appears in a caption", () => {
+    const assistants = readChart(
+      [{ type: "text", text: `Custom caption\nMEDIA:${chartUrl}` }, canonicalImageBlock],
+      [chartUrl],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", "Final C", "Custom caption"]);
+    expect(collectBlocks(assistants, "image")).toEqual([canonicalImageBlock]);
+  });
+
+  it("shows one image when the saved URL also appears in the combined display text", () => {
+    const assistants = readChart([
+      { type: "text", text: chartText },
+      { type: "image", url: chartUrl, mimeType: "image/png" },
+    ]);
+    expect(collectTexts(assistants)).toEqual(["Step A", "Final C"]);
+    expect(collectBlocks(assistants, "image")).toMatchObject([{ url: chartUrl }]);
+  });
+
+  it("keeps an unmatched link without repeating the narration around a saved image", () => {
+    const other = "https://example.com/other.png";
+    const tail = `Final C\nMEDIA:"${chartUrl}" "${other}"`;
+    const assistants = reconcileAssistants(
+      "Send both images",
+      makeAgg("chart", `Step A\n\n${tail}`, {
+        displayContent: [
+          { type: "text", text: chartText },
+          { type: "image", url: chartUrl, mimeType: "image/png" },
+        ],
+        mediaUrls: [other],
+      }),
+      [seg("a", "Step A", 1_001), seg("b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", `Final C\nMEDIA:"${other}"`]);
+    expect(collectBlocks(assistants, "image")).toMatchObject([{ url: chartUrl }]);
+  });
+
+  it("matches the original file when the saved display repeats its managed URL", () => {
+    const tail = "Final C\nMEDIA:/tmp/chart.png";
+    const assistants = reconcileAssistants(
+      "Chart",
+      makeAgg("chart", `Step A\n\n${tail}`, {
+        displayContent: [
+          { type: "text", text: `Step A\n\nFinal C\nMEDIA:${canonicalImageUrl}` },
+          canonicalImageBlock,
+        ],
+        mediaUrls: ["/tmp/chart.png"],
+      }),
+      [seg("a", "Step A", 1_001), seg("b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual(["Step A", "Final C"]);
+    expect(collectBlocks(assistants, "image")).toEqual([canonicalImageBlock]);
+  });
+
+  it("keeps the second native target when one saved image has two URL fields", () => {
+    const url = "https://example.com/chart.png";
+    const other = "https://example.com/other.png";
+    const tail = `Final C\nMEDIA:"${url}" "${other}"`;
+    const assistants = reconcileAssistants(
+      "Send both images",
+      makeAgg("local-agg-two-fields", `Narration A\n\n${tail}`, {
+        displayContent: [
+          { type: "text", text: "Narration A\n\nFinal C" },
+          { type: "image", url, source: { url: other } },
+        ],
+      }),
+      [seg("seg-a", "Narration A", 1_001), seg("seg-b", tail, 1_002)],
+    );
+    expect(collectTexts(assistants)).toEqual(["Narration A", `Final C\nMEDIA:"${other}"`]);
+    expect(collectBlocks(assistants, "image")).toMatchObject([{ url }]);
+
+    const omitted = reconcileAssistants(
+      "Send both images",
+      makeAgg("local-agg-omitted", `Narration A\n\n${tail}`, {
+        displayContent: [
+          { type: "text", text: "Narration A\n\nFinal C" },
+          { type: "image", path: "/tmp/output.png", source: { type: "url", url: other } },
+        ],
+      }),
+      [seg("seg-a", "Narration A", 1_001), seg("seg-b", tail, 1_002)],
+    );
+    expect(collectTexts(omitted)).toEqual(["Narration A", tail]);
+    expect(collectBlocks(omitted, "image")).toMatchObject([{ omitted: true }]);
+  });
+
+  it("strips only media references accounted for by saved mappings and preserves exact quoting on survivors", () => {
+    const nativeTail = 'Final C\nMEDIA:"/tmp/chart.png" "https://example.com/other.png?sig=abc,"';
+    const baseText = `Narration A\n\n${nativeTail}`;
+    const segments = [
+      seg("seg-mixed-a", "Narration A", 1_001),
+      seg("seg-mixed-b", nativeTail, 1_002),
+    ];
+
+    const ownedAssistants = reconcileAssistants(
+      "Send mixed media",
+      makeAgg("local-agg-mixed", baseText, {
+        displayContent: [{ type: "text", text: "Narration A\n\nFinal C" }, canonicalImageBlock],
+        mediaUrls: ["/tmp/chart.png"],
+      }),
+      segments,
+    );
+    expect(collectTexts(ownedAssistants)).toEqual([
+      "Narration A",
+      'Final C\nMEDIA:"https://example.com/other.png?sig=abc,"',
+    ]);
+    expect(collectBlocks(ownedAssistants, "image")).toHaveLength(1);
+    expect(
+      splitMediaOutput(collectTexts(ownedAssistants)[1] ?? "", { extractAudioDirectives: false }),
+    ).toMatchObject({ text: "Final C", mediaUrls: ["https://example.com/other.png?sig=abc,"] });
+
+    const unmappedAssistants = reconcileAssistants(
+      "Send mixed media",
+      makeAgg("local-agg-unmapped", baseText, {
+        displayContent: [{ type: "text", text: "Narration A\n\nFinal C" }, canonicalImageBlock],
+      }),
+      segments,
+    );
+    expect(collectTexts(unmappedAssistants)).toEqual(["Narration A", nativeTail]);
+    expect(collectBlocks(unmappedAssistants, "image")).toHaveLength(1);
+
+    const directUrlAssistants = reconcileAssistants(
+      "Send mixed media",
+      makeAgg("local-agg-direct", baseText, {
+        displayContent: [
+          { type: "text", text: "Narration A\n\nFinal C" },
+          { type: "image", mimeType: "image/png", url: "https://example.com/other.png?sig=abc," },
+        ],
+      }),
+      segments,
+    );
+    expect(collectTexts(directUrlAssistants)).toEqual(["Narration A", nativeTail]);
+    expect(collectBlocks(directUrlAssistants, "image")).toMatchObject([
+      { url: "https://example.com/other.png" },
+    ]);
+
+    const mediaFactAssistants = reconcileAssistants(
+      "Send mixed media",
+      makeAgg("local-agg-media-fact", baseText, {
+        displayContent: [{ type: "text", text: "Narration A\n\nFinal C" }, canonicalImageBlock],
+        mediaUrls: ["/tmp/chart.png", "https://example.com/other.png?sig=abc,"],
+        openclaw: { media: [{ kind: "image", path: "/tmp/chart.png", mimeType: "image/png" }] },
+      }),
+      segments,
+    );
+    expect(collectTexts(mediaFactAssistants)).toEqual([
+      "Narration A",
+      'Final C\nMEDIA:"https://example.com/other.png?sig=abc,"',
+    ]);
+    expect(collectBlocks(mediaFactAssistants, "image")).toHaveLength(1);
+
+    const underbackedDeliveryAssistants = reconcileAssistants(
+      "Send mixed media",
+      makeAgg("local-agg-underbacked-delivery", baseText, {
+        displayContent: [
+          { type: "text", text: "Narration A\n\nFinal C" },
+          { type: "tool_use", id: "call-1", name: "render", input: {} },
+          canonicalImageBlock,
+        ],
+        mediaUrls: ["/tmp/chart.png", "https://example.com/other.png?sig=abc,"],
+      }),
+      segments,
+    );
+    expect(collectTexts(underbackedDeliveryAssistants)).toEqual(["Narration A", nativeTail]);
+    expect(collectBlocks(underbackedDeliveryAssistants, "image")).toHaveLength(1);
+
+    const underbackedMediaFactsAssistants = reconcileAssistants(
+      "Send mixed media",
+      makeAgg("local-agg-underbacked-facts", baseText, {
+        displayContent: [{ type: "text", text: "Narration A\n\nFinal C" }, canonicalImageBlock],
+        openclaw: {
+          media: [
+            { kind: "image", path: "/tmp/chart.png", mimeType: "image/png" },
+            { kind: "image", url: "https://example.com/other.png?sig=abc,", mimeType: "image/png" },
+          ],
+        },
+      }),
+      segments,
+    );
+    expect(collectTexts(underbackedMediaFactsAssistants)).toEqual(["Narration A", nativeTail]);
+    expect(collectBlocks(underbackedMediaFactsAssistants, "image")).toHaveLength(1);
+
+    const mediaFactsOnlyAssistants = reconcileAssistants(
+      "Send mixed media",
+      makeAgg("local-agg-facts-only", baseText, {
+        openclaw: { media: [{ kind: "image", path: "/tmp/chart.png", mimeType: "image/png" }] },
+      }),
+      segments,
+    );
+    expect(collectTexts(mediaFactsOnlyAssistants)).toEqual(["Narration A", nativeTail, baseText]);
+
+    const deliveryOnlyMerged = merge(
+      [
+        user("Send mixed media", 1_000),
+        makeAgg("local-agg-delivery-only", baseText, { mediaUrls: ["/tmp/chart.png"] }),
+      ],
+      [user("Send mixed media", 1_000, cliMeta("u-mixed")), ...segments],
+    );
+    expect(deliveryOnlyMerged.map(readChatHistoryMessageId)).not.toContain(
+      "local-agg-delivery-only",
+    );
+    expect(
+      deliveryOnlyMerged
+        .filter((message) => asOptionalRecord(message)?.role === "assistant")
+        .map((message) => asOptionalRecord(readRecord(message)["__openclaw"])?.externalId),
+    ).toEqual(["seg-mixed-a", "seg-mixed-b"]);
+    expect(
+      collectTexts(
+        projectChatDisplayMessages(deliveryOnlyMerged).filter((m) => m.role === "assistant"),
+      ),
+    ).toEqual(["Narration A", nativeTail]);
+  });
 });

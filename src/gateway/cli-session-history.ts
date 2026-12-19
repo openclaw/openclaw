@@ -27,6 +27,7 @@ import {
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
 import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
+import { isCliAssistantAggregateMessage } from "./cli-session-history.merge-aggregates.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -321,10 +322,15 @@ export async function prepareCliSessionHistoryReader(
       if (!record) {
         throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
       }
-      messages.push({
+      const projected = {
         ...record,
         ...(row.metadata ? { __openclaw: JSON.parse(row.metadata) } : {}),
-      });
+      };
+      messages.push(
+        row.local_seq === null
+          ? projected
+          : (index.projectLocalMessage?.(row.id, projected) ?? projected),
+      );
     }
     await assertCurrent();
     return messages;
@@ -371,8 +377,54 @@ export async function prepareCliSessionHistoryReader(
       prepared.readers,
     );
   };
+  const projectLocalLookup = (
+    messageId: string,
+    result: ReadSessionMessageByIdResult,
+  ): ReadSessionMessageByIdResult => {
+    if (!result.found || result.oversized || result.message === undefined) {
+      return result;
+    }
+    if (
+      cached.displaySource !== undefined &&
+      result.historyContext?.displaySource !== undefined &&
+      result.historyContext.displaySource !== cached.displaySource
+    ) {
+      return result;
+    }
+    const resultId = readChatHistoryMessageId(result.message);
+    const ordinal =
+      index.ordinal(messageId) ??
+      (resultId !== undefined
+        ? resultId !== messageId
+          ? index.ordinal(resultId)
+          : undefined
+        : result.seq !== undefined
+          ? index.localOrdinal(result.seq)
+          : undefined);
+    if (ordinal === undefined) {
+      return result;
+    }
+    const row = index.rows(ordinal, ordinal + 1)[0];
+    if (!row || row.local_seq === null) {
+      return result;
+    }
+    if (result.seq !== undefined && row.local_seq !== result.seq) {
+      return result;
+    }
+    const rowId = row.metadata
+      ? readChatHistoryMessageId({ __openclaw: JSON.parse(row.metadata) })
+      : undefined;
+    if (rowId !== undefined && (resultId === undefined || rowId !== resultId)) {
+      return result;
+    }
+    const projected = index.projectLocalMessage?.(row.id, result.message);
+    return projected !== undefined && projected !== result.message
+      ? { ...result, message: projected }
+      : result;
+  };
   const prepared = {
     readIndexedMessage,
+    projectLocalLookup,
     dispose: () => {
       if (!cached.database) {
         index.close();
@@ -427,17 +479,27 @@ export async function prepareCliSessionHistoryReader(
     },
   };
   prepared.readers.readSessionMessageByIdAsync = (...args) =>
-    readCanonicalOrImportedMessage(readers, args, () => readIndexedMessage(...args));
+    readCanonicalOrImportedMessage(readers, args, async (local) =>
+      local.found ? projectLocalLookup(args[1], local) : readIndexedMessage(...args),
+    );
   return prepared;
 }
 
 async function readCanonicalOrImportedMessage(
   readers: Readers,
   args: Parameters<Readers["readSessionMessageByIdAsync"]>,
-  readImported: (missing: ReadSessionMessageByIdResult) => Promise<ReadSessionMessageByIdResult>,
+  resolveWithIndex: (local: ReadSessionMessageByIdResult) => Promise<ReadSessionMessageByIdResult>,
 ): Promise<ReadSessionMessageByIdResult> {
   const local = await readers.readSessionMessageByIdAsync(...args);
-  return local.found || local.historyHidden ? local : readImported(local);
+  if (local.historyHidden) {
+    return local;
+  }
+  if (local.found) {
+    return !local.oversized && isCliAssistantAggregateMessage(local.message)
+      ? resolveWithIndex(local)
+      : local;
+  }
+  return resolveWithIndex(local);
 }
 
 export async function readChatHistoryMessageFromReaders(
@@ -458,10 +520,15 @@ export async function readChatHistoryMessageFromReaders(
   return readCanonicalOrImportedMessage(
     readers,
     [scope, params.messageId, options],
-    async (missing) => {
+    async (local) => {
       const cli = await prepareCliSessionHistoryReader(params, readers);
       try {
-        return cli ? await cli.readIndexedMessage(scope, params.messageId, options) : missing;
+        if (!cli) {
+          return local;
+        }
+        return local.found
+          ? cli.projectLocalLookup(params.messageId, local)
+          : await cli.readIndexedMessage(scope, params.messageId, options);
       } finally {
         cli?.dispose();
       }

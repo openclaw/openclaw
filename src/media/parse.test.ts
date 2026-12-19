@@ -1,6 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import { stripMatchingMediaDirectives } from "./parse-output.js";
 import { splitMediaFromOutput } from "./parse.js";
 
 type SplitMediaFromOutputOptions = NonNullable<Parameters<typeof splitMediaFromOutput>[1]>;
@@ -1033,4 +1034,214 @@ it("lets a Markdown file link own its nested image without overlapping extractio
   );
   expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
   expect(parsed.text).toBe("");
+});
+
+it("parses long media directive lists without exceeding the function argument limit", () => {
+  const count = 150_000;
+  const result = splitMediaFromOutput(`MEDIA:${"/x ".repeat(count)}/last`);
+  expect(result.mediaUrls).toHaveLength(count + 1);
+  expect(result.mediaUrls?.at(-1)).toBe("/last");
+  expect(result.segments?.at(-1)).toEqual({ type: "media", url: "/last" });
+});
+
+describe("stripMatchingMediaDirectives", () => {
+  it("keeps separate targets when the first and last paths in a mixed list are quoted", () => {
+    const input =
+      'MEDIA:"/tmp/README" /tmp/saved.png images/a.png "https://example.com/other.png?sig=abc,"';
+    const remote = "https://example.com/other.png?sig=abc,";
+    expect(splitMediaFromOutput(input).mediaUrls).toEqual([
+      "/tmp/README",
+      "/tmp/saved.png",
+      "images/a.png",
+      remote,
+    ]);
+    for (const line of [input, input + "  "]) {
+      const result = stripMatchingMediaDirectives(line, (url) => url === "/tmp/saved.png");
+      expect(result.stripped).toBe(true);
+      expect(splitMediaFromOutput(result.text)).toMatchObject({
+        text: "",
+        mediaUrls: ["/tmp/README", "images/a.png", remote],
+      });
+    }
+  });
+
+  it("preserves exact quoting and trailing punctuation on surviving references", () => {
+    const exactCases: ReadonlyArray<
+      readonly [
+        input: string,
+        stripUrl: string,
+        expectedText: string | undefined,
+        reparsed: Record<string, unknown>,
+      ]
+    > = [
+      [
+        'MEDIA:"/tmp/README" /tmp/saved.png images/a.png /tmp/c.png',
+        "/tmp/saved.png",
+        undefined,
+        { text: "", mediaUrls: ["/tmp/README", "images/a.png", "/tmp/c.png"] },
+      ],
+      [
+        'MEDIA:`"https://example.com/keep.png?sig=abc," /tmp/saved.png`',
+        "/tmp/saved.png",
+        undefined,
+        { text: "", mediaUrls: ["https://example.com/keep.png?sig=abc,"] },
+      ],
+      [
+        'MEDIA:/tmp/saved.png "/tmp/a.png" /tmp/b.png "/tmp/c.png"',
+        "/tmp/saved.png",
+        undefined,
+        { text: "", mediaUrls: ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png"] },
+      ],
+      [
+        'Final C\nMEDIA:"/tmp/chart.png" "https://example.com/other.png?sig=abc,"',
+        "/tmp/chart.png",
+        'Final C\nMEDIA:"https://example.com/other.png?sig=abc,"',
+        { text: "Final C", mediaUrls: ["https://example.com/other.png?sig=abc,"] },
+      ],
+      [
+        'MEDIA:["/tmp/chart.png", "https://example.com/other.png?sig=abc,"]',
+        "/tmp/chart.png",
+        'MEDIA:"https://example.com/other.png?sig=abc,"',
+        { text: "", mediaUrls: ["https://example.com/other.png?sig=abc,"] },
+      ],
+      [
+        "MEDIA:`/tmp/chart.png` `https://example.com/other.png?sig=abc,`",
+        "/tmp/chart.png",
+        undefined,
+        { text: "", mediaUrls: ["https://example.com/other.png?sig=abc,"] },
+      ],
+      [
+        'MEDIA:"/tmp/chart.png" `second.png` `third.png`',
+        "/tmp/chart.png",
+        undefined,
+        { text: "", mediaUrls: ["second.png", "third.png"] },
+      ],
+      [
+        'MEDIA:"/tmp/strip.png" "../secret.txt"',
+        "/tmp/strip.png",
+        'MEDIA:"../secret.txt"',
+        { text: "", rejectedMediaCount: 1 },
+      ],
+      [
+        'MEDIA:"/tmp/strip.png" `../secret.txt` `second.png`',
+        "/tmp/strip.png",
+        undefined,
+        { text: "", mediaUrls: ["second.png"], rejectedMediaCount: 1 },
+      ],
+      [
+        'MEDIA:"/tmp/strip.png" `a" b\' c.png` `d.png`',
+        "/tmp/strip.png",
+        undefined,
+        { text: "", mediaUrls: [`a" b' c.png`, "d.png"] },
+      ],
+      [
+        'MEDIA:"/tmp/strip.png" `/tmp/a /b.png`',
+        "/tmp/strip.png",
+        undefined,
+        { text: "", mediaUrls: ["/tmp/a /b.png"] },
+      ],
+      [
+        'MEDIA:"/tmp/strip.png" `note about /tmp/x.png`',
+        "/tmp/strip.png",
+        undefined,
+        { text: "", mediaUrls: ["note about /tmp/x.png"] },
+      ],
+      [
+        'MEDIA:"/tmp/strip.png" `/tmp/a" /b\' c.png`',
+        "/tmp/strip.png",
+        undefined,
+        { text: "", mediaUrls: [`/tmp/a" /b' c.png`] },
+      ],
+      [
+        'MEDIA:"/tmp/strip.png" ` /tmp/a.png `',
+        "/tmp/strip.png",
+        undefined,
+        { text: "", mediaUrls: ["/tmp/a.png"] },
+      ],
+      [
+        "MEDIA:`/tmp/keep.png,` `/tmp/strip.png`",
+        "/tmp/strip.png",
+        "MEDIA:`/tmp/keep.png,`",
+        { text: "", mediaUrls: ["/tmp/keep.png"] },
+      ],
+      [
+        "MEDIA:`https://example.com/keep.png,` `https://example.com/strip.png`",
+        "https://example.com/strip.png",
+        "MEDIA:`https://example.com/keep.png,`",
+        { text: "", mediaUrls: ["https://example.com/keep.png"] },
+      ],
+      [
+        "MEDIA:`(https://example.com/keep.png)` `https://example.com/strip.png`",
+        "https://example.com/strip.png",
+        "MEDIA:`(https://example.com/keep.png)`",
+        { text: "", mediaUrls: ["https://example.com/keep.png"] },
+      ],
+      [
+        "MEDIA:`/tmp/keep.png` `/tmp/strip.png`",
+        "/tmp/strip.png",
+        "MEDIA:`/tmp/keep.png`",
+        { text: "", mediaUrls: ["/tmp/keep.png"] },
+      ],
+      [
+        "MEDIA:`/tmp/chart.png /tmp/other.png`",
+        "/tmp/chart.png",
+        "MEDIA:`/tmp/other.png`",
+        { text: "", mediaUrls: ["/tmp/other.png"] },
+      ],
+      [
+        "MEDIA:`/tmp/chart.png /tmp/other.png`",
+        "/tmp/other.png",
+        "MEDIA:`/tmp/chart.png`",
+        { text: "", mediaUrls: ["/tmp/chart.png"] },
+      ],
+      [
+        "MEDIA:`/tmp/a.png /tmp/b.png` `/tmp/c.png`",
+        "/tmp/c.png",
+        "MEDIA:`/tmp/a.png /tmp/b.png`",
+        { text: "", mediaUrls: ["/tmp/a.png", "/tmp/b.png"] },
+      ],
+      [
+        "MEDIA:/tmp/keep.png https://example.com/strip.png caption",
+        "https://example.com/strip.png",
+        undefined,
+        { text: "caption", mediaUrls: ["/tmp/keep.png"] },
+      ],
+    ];
+
+    for (const [input, stripUrl, expectedText, reparsed] of exactCases) {
+      const result = stripMatchingMediaDirectives(input, (url) => url === stripUrl);
+      expect(result.stripped).toBe(true);
+      if (expectedText !== undefined) {
+        expect(result.text).toBe(expectedText);
+      }
+      expect(splitMediaFromOutput(result.text, { extractAudioDirectives: false })).toMatchObject(
+        reparsed,
+      );
+    }
+  });
+
+  it("keeps fenced code blocks, CRLF separators, and standalone blank boundaries intact", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      [
+        'Intro\r\n\r\n```txt\r\nMEDIA:/tmp/chart.png\r\n```\r\nMEDIA:/tmp/chart.png\r\nMEDIA:"/tmp/keep.png?sig=1,"',
+        'Intro\r\n\r\n```txt\r\nMEDIA:/tmp/chart.png\r\n```\r\nMEDIA:"/tmp/keep.png?sig=1,"',
+      ],
+      ["Final C\n\nMEDIA:/tmp/chart.png", "Final C"],
+      ["Final C\n\nMEDIA:/tmp/chart.png\n", "Final C"],
+      ["MEDIA:/tmp/chart.png\n\nFinal C", "Final C"],
+      ["\nMEDIA:/tmp/chart.png\n\nFinal C", "Final C"],
+      ["MEDIA:/tmp/chart.png", ""],
+      ["\nMEDIA:/tmp/chart.png\n", ""],
+      ["Intro\r\nMEDIA:/tmp/chart.png\r\nOutro\r\n", "Intro\r\nOutro\r\n"],
+      ["Intro\n\nMEDIA:/tmp/chart.png\n\nOutro", "Intro\n\nOutro"],
+      ["Intro\n\n\nOutro\nMEDIA:/tmp/chart.png", "Intro\n\n\nOutro"],
+    ];
+
+    for (const [input, expected] of cases) {
+      expect(stripMatchingMediaDirectives(input, (url) => url === "/tmp/chart.png")).toEqual({
+        text: expected,
+        stripped: true,
+      });
+    }
+  });
 });

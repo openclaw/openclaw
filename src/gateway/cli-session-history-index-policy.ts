@@ -96,17 +96,7 @@ function projectCliImageCaption(text: string): string {
   return lines.slice(header).join("\n");
 }
 
-function extractComparableText(
-  record: Record<string, unknown>,
-  role: string | undefined,
-  imported: boolean,
-): {
-  hasCliImageMentions: boolean;
-  hasPromptImageRefs?: boolean;
-  cliImageTurnKey?: string;
-  text?: string;
-  driftNoteText?: string;
-} {
+export function extractRawRecordText(record: Record<string, unknown>): string {
   const parts: string[] = [];
   const text = readStringValue(record.text);
   if (text !== undefined) {
@@ -126,10 +116,28 @@ function extractComparableText(
       }
     }
   }
-  if (parts.length === 0) {
-    return { hasCliImageMentions: false };
-  }
-  const rawText = parts.join("\n");
+  return parts.join("\n");
+}
+
+export function normalizeComparableHistoryText(value: string, role?: string): string {
+  const visible = stripInlineDirectiveTagsForDisplay(
+    role === "user" ? stripInboundMetadata(value) : value,
+  ).text;
+  return visible.replace(/\s+/g, " ").trim();
+}
+
+function extractComparableText(
+  record: Record<string, unknown>,
+  role: string | undefined,
+  imported: boolean,
+): {
+  hasCliImageMentions: boolean;
+  hasPromptImageRefs?: boolean;
+  cliImageTurnKey?: string;
+  text?: string;
+  driftNoteText?: string;
+} {
+  const rawText = extractRawRecordText(record);
   const joined = rawText.trim();
   if (!joined) {
     return { hasCliImageMentions: false };
@@ -140,19 +148,16 @@ function extractComparableText(
   const stripResult = isClaudeImport
     ? stripTrailingCliImageMentions(joined)
     : { text: joined, stripped: false };
-  const normalizeText = (value: string) => {
-    const visible = stripInlineDirectiveTagsForDisplay(
-      role === "user" ? stripInboundMetadata(value) : value,
-    ).text;
-    return visible.replace(/\s+/g, " ").trim();
-  };
-  const normalized = normalizeText(stripResult.text);
+  const normalized = normalizeComparableHistoryText(stripResult.text, role);
   const withoutDriftNote = isClaudeImport
     ? stripCliSessionDriftNote(rawText.replace(LEGACY_CLAUDE_REPLAY_GAP_PREFIX, ""))
     : rawText;
   const driftNoteText =
     withoutDriftNote !== rawText
-      ? normalizeText(stripTrailingCliImageMentions(withoutDriftNote.trim()).text)
+      ? normalizeComparableHistoryText(
+          stripTrailingCliImageMentions(withoutDriftNote.trim()).text,
+          role,
+        )
       : undefined;
   const storedImageTurnKey = normalizeOptionalString(meta?.cliImageTurnKey);
   const hasPromptImageRefs =
@@ -486,6 +491,7 @@ export type CliHistoryIndex = {
     end: number,
   ) => Pick<HistoryRow, "id" | "local_seq" | "metadata" | "ordinal" | "bytes">[];
   message: (id: number) => unknown;
+  projectLocalMessage?: (id: number, message: unknown) => unknown;
   localOrdinal: (seq: number) => number | undefined;
   ordinal: (messageId: string) => number | undefined;
   close: () => void;

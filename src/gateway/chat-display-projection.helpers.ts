@@ -10,7 +10,10 @@ import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { appendReplyMediaFailures, type ReplyMediaFailure } from "../auto-reply/reply-payload.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
-import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
+import {
+  isRelativeAssistantMediaReference,
+  stripMatchingMediaDirectives,
+} from "../media/parse-output.js";
 import {
   INTER_SESSION_PROMPT_PREFIX_BASE,
   isCompletionReportInputProvenance,
@@ -121,25 +124,10 @@ export function stripAssistantMediaDirectivesForDisplay(
     return text;
   }
   const managed = new Set(managedMediaUrls.map((url) => url.trim()).filter(Boolean));
-  const parsed = splitMediaOutput(text, {
-    extractAudioDirectives: false,
-  });
-  if (
-    !parsed.mediaUrls?.some(
-      (url) => isRelativeAssistantMediaReference(url) && managed.has(url.trim()),
-    )
-  ) {
-    return text;
-  }
-  return (parsed.segments ?? [])
-    .filter(
-      (segment) =>
-        segment.type !== "media" ||
-        !isRelativeAssistantMediaReference(segment.url) ||
-        !managed.has(segment.url.trim()),
-    )
-    .map((segment) => (segment.type === "media" ? `MEDIA:${segment.url}` : segment.text))
-    .join("\n");
+  return stripMatchingMediaDirectives(
+    text,
+    (url) => isRelativeAssistantMediaReference(url) && managed.has(url.trim()),
+  ).text;
 }
 
 export function resolveEffectiveChatHistoryMaxChars(maxChars?: number): number {

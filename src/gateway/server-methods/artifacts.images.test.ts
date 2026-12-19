@@ -24,10 +24,12 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
+import { stripCoveredAggregateTextForDisplay } from "../cli-session-history.merge-aggregates.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { rolePolicyConfig, sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { projectSessionMessagePayload } from "../session-transcript-message.js";
 import * as transcriptReaders from "../session-transcript-readers.js";
+import { resolveTranscriptImageArtifactBlock } from "../transcript-image-artifacts.js";
 import { prepareAgentSession } from "./agent-session-prepare.js";
 import * as transcriptImageArtifacts from "./artifacts-transcript-images.js";
 import { artifactsHandlers } from "./artifacts.js";
@@ -541,6 +543,29 @@ describe("persisted chat image artifact recovery", () => {
       "projected image reference",
     );
   }
+
+  it("uses the original block positions when a saved reply carries stale image references", () => {
+    const first = { type: "image", data: "Zmlyc3Q=", mimeType: "image/png" };
+    const second = { ...first, data: "c2Vjb25k" };
+    const reply = {
+      role: "assistant",
+      __openclaw: { id: "legacy", seq: 1, transcriptPosition: { source: "source", rawSeq: 0 } },
+      content: [{ type: "text", text: "Already covered" }, first, second],
+    };
+    const secondId = expectDefined(imageIds(projectChatDisplayMessage(reply))[1], "second image");
+    const saved = {
+      ...reply,
+      content: [reply.content[0], { ...first, artifactId: secondId }, second],
+    };
+    const covered = structuredClone(stripCoveredAggregateTextForDisplay(saved));
+    for (const message of [saved, covered]) {
+      const ids = imageIds(projectChatDisplayMessage(message));
+      expect(ids.map((id) => resolveTranscriptImageArtifactBlock(saved, id)?.data)).toEqual([
+        first.data,
+        second.data,
+      ]);
+    }
+  });
 
   async function expectDownload(artifactId: string, data: string) {
     expect(await download(artifactId)).toMatchObject({
