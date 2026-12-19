@@ -643,7 +643,7 @@ openclaw-appearance-background .settings-background-preview .session-background_
   height: 14px;
 }
 
-.config-field__summary {
+.config-field__summary--clamped {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
@@ -651,7 +651,7 @@ openclaw-appearance-background .settings-background-preview .session-background_
 }
 
 @media (max-width: 640px) {
-  .config-field__summary {
+  .config-field__summary--clamped {
     -webkit-line-clamp: 2;
   }
 }

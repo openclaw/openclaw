@@ -110,6 +110,19 @@ class I18nManager {
     } while (change !== this.localeChange);
   }
 
+  public async preloadNamespace(namespace: string): Promise<void> {
+    await this.localeChange;
+    const catalog = this.translations[this.locale];
+    if (!catalog) {
+      return;
+    }
+    await getLazyLocaleCatalog(catalog)
+      ?.load(namespace)
+      ?.catch((error: unknown) => {
+        console.error(`Failed to load locale namespace: ${namespace}`, error);
+      });
+  }
+
   private prepareCatalog(locale: Locale): Promise<void> | undefined {
     return getLazyLocaleCatalog(this.translations[locale]!)?.prepare(
       this.translations[DEFAULT_LOCALE]!,

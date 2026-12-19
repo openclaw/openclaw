@@ -226,7 +226,10 @@ export function FieldRow(props: {
             </span>
           )}
           {copy().summary && (
-            <span class="settings-row__desc config-field__summary" id={props.helpId}>
+            <span
+              class={["settings-row__desc", { "config-field__summary--clamped": copy().hasHelp }]}
+              id={props.helpId}
+            >
               {copy().summary}
             </span>
           )}
