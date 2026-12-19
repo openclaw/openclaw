@@ -312,8 +312,8 @@ describe("CI changed Node test plan", () => {
 
   it.each([
     {
-      source: "scripts/check-lint-disables.mts",
-      targets: ["test/scripts/check-lint-disables.test.ts"],
+      source: "scripts/check-test-timeout-race-ratchet.mts",
+      targets: ["test/scripts/check-test-timeout-race-ratchet.test.ts"],
       areas: ["scripts", "src/scripts", "test/scripts"],
     },
     {

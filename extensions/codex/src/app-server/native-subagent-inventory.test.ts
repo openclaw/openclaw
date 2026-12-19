@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { onAgentEvent } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -8,6 +9,7 @@ import {
   isCodexAppServerLiveThreadClaimed,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
+import { CodexNativeSubagentAssignmentInventory } from "./native-subagent-assignment-inventory.js";
 import { createNativeSubagentCompletionCustodyFixture } from "./native-subagent-custody.test-support.js";
 import {
   fixture,
@@ -25,6 +27,7 @@ import {
   notifyChildStarted,
   threadRead,
 } from "./native-subagent-monitor.test-support.js";
+import { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission-owner.js";
 import { readCodexNativeSubagentSubmissions } from "./native-subagent-submission.js";
 import { setupRunAttemptTestHooks } from "./run-attempt-test-harness.js";
 import { bindingStoreKey } from "./session-binding-record.js";
@@ -254,11 +257,12 @@ function captureSource(
   client: Client,
   threadId = "child-thread",
   parentThreadId = "parent-thread",
+  turnId = threadId === "grandchild" ? "grandchild-turn" : "child-turn",
 ) {
   return codexNativeSubagentMonitorRuntime.captureModelSource({
     client: client.client,
     threadId,
-    turnId: threadId === "grandchild" ? "grandchild-turn" : "child-turn",
+    turnId,
     parentThreadId,
     parentTurnId: parentThreadId === "child-thread" ? "child-turn" : "parent-turn",
     rootTurnId: "parent-turn",
@@ -3550,11 +3554,933 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(f.deliver).toHaveBeenCalledTimes(1);
   });
 
+  async function startQueuedTurns(chained = false, beforeThird?: (f: Inventory) => void) {
+    const f = await fixture({ sqlite: true });
+    const client = createClient();
+    const parent = await f.register(
+      client,
+      f.historyOwner(),
+      createNativeModelSourceFixture(["model-a"]),
+    );
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    for (const id of ["parent-thread", "child-thread"]) {
+      assert(await retainCodexAppServerLiveThread(client.client, id, async () => {}));
+    }
+    const first = finalHistory("child-turn", "Native result");
+    client.setThreadRead("child-thread", first);
+    await f.spawn(client);
+    await completeInForeground(client);
+    await submitFollowup(client);
+    beforeThird?.(f);
+    await client.item(collabItem("sendInput", ["child-thread"], { id: "third" }));
+    await client.sendInputOutput({ callId: "third", submissionId: "third-turn" });
+    if (chained) {
+      await client.item(collabItem("sendInput", ["child-thread"], { id: "fourth" }));
+      await client.sendInputOutput({ callId: "fourth", submissionId: "fourth-turn" });
+    }
+    await parent.unregister();
+    await client.startTurn("followup-turn");
+    return { f, client, parent, first };
+  }
+  it.each([
+    ["embedded", false],
+    ["pending", false],
+    ["rotated", false],
+    ["rotated", true],
+    ["embedded", true],
+    ["pending", true],
+  ] as const)(
+    "saves a restored assignment before delivery (%s receipt, retry=%s)",
+    async (receipt, retry) => {
+      const f = await fixture({ sqlite: true });
+      const { second, submission, save } = submittedReply(f);
+      const pending = receipt === "pending";
+      const rotated = receipt === "rotated";
+      const owner = rotated ? f.historyOwner("rotated-parent") : f.historyOwner();
+      const committed = createDeferred<boolean>();
+      let writes = 0;
+      interceptMutation(f, async (mut, commit) => {
+        if (receipt === "embedded" && mut.kind === "record-native-subagent-submission") {
+          return false;
+        }
+        if (mut.kind === "record-native-subagent-assignment" && mut.assignment.recordedCompletion) {
+          writes++;
+          if (retry && writes === 1) {
+            return false;
+          }
+          const applied = await commit();
+
+          committed.resolve(applied);
+          return applied;
+        }
+        return commit();
+      });
+      expect(await save()).toBe(pending || rotated);
+      expect(await f.record({ ...second, submission })).toBe(true);
+      if (rotated) {
+        expect(await f.rotate(owner.parentThreadId)).toBe(true);
+        expect(await f.assignments(owner)).toEqual([{ ...second, submission }]);
+      }
+      expect(storedReceipts(f)).toHaveLength(pending ? 1 : 0);
+      const client = createClient();
+      const history = createDeferred<History>();
+      const release = createDeferred<void>();
+      const first = finalHistory("first-turn", "Original result");
+      const active = prependHistory(
+        threadRead({ turnId: second.nativeTurnId, status: "inProgress", threadStatus: "active" }),
+        first,
+      );
+      let held = false;
+      client.setThreadReadFactory("child-thread", () => {
+        if (pending && !held) {
+          held = true;
+          return history.promise;
+        }
+        return active;
+      });
+      const parent = await f.register(client, owner);
+      onTestFinished(async () => {
+        release.resolve();
+        history.resolve(active);
+        client.close();
+        parent.closeCaller();
+      });
+      await parent.ready;
+      expect(held).toBe(pending);
+      expect(parent.listPendingChildren()).toContainEqual(
+        expect.objectContaining({ runId: second.runId }),
+      );
+      await parent.unregister();
+      client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      f.deliver.mockImplementationOnce(async ({ completionCustody }) => {
+        assert(completionCustody?.isCurrent());
+        await release.promise;
+        return { delivered: true, path: "direct" };
+      });
+      const completed = completeChild(client, "Only reply", second.nativeTurnId);
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ childSessionKey: second.runId, result: "Only reply" }),
+        );
+        if (retry) {
+          expect(writes).toBe(1);
+          await vi.advanceTimersByTimeAsync(5000);
+        }
+        expect(writes).toBe(retry ? 2 : 1);
+        expect(await committed.promise).toBe(true);
+        const store = f.newBindingStore();
+        expect(await store.readNativeSubagentAssignments?.(f.identity, owner)).toMatchObject([
+          { ...second, submission, recordedCompletion: { result: "Only reply" } },
+        ]);
+      } finally {
+        release.resolve();
+        history.resolve(active);
+        await completed;
+      }
+      await vi.waitFor(async () => {
+        expect(await f.assignments(owner)).toEqual([]);
+        expect(storedReceipts(f)).toEqual([]);
+      });
+      expect(f.deliver).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("recovers the only queued answer after restoring a receipt without its assignment", async () => {
+    let refused = false;
+    const { f, client, parent, first } = await startQueuedTurns(false, (inv) =>
+      interceptMutation(inv, async (mut, commit) => {
+        if (
+          !refused &&
+          mut.kind === "record-native-subagent-assignment" &&
+          mut.assignment.nativeTurnId === "third-turn"
+        ) {
+          refused = true;
+          return false;
+        }
+        return commit();
+      }),
+    );
+    client.close();
+    parent.closeCaller();
+    expect(refused).toBe(true);
+    expect(storedReceipts(f).some((row) => row.submissionId === "third-turn")).toBe(true);
+    expect((await f.assignments())?.map((row) => row.nativeTurnId)).toEqual(["followup-turn"]);
+    const restored = createClient();
+    const active = prependHistory(
+      threadRead({ turnId: "followup-turn", status: "inProgress", threadStatus: "active" }),
+      first,
+    );
+    restored.setThreadRead("child-thread", active);
+    const wake = await f.settle(restored);
+    try {
+      restored.setThreadRead("child-thread", new Error("Worker unloaded"));
+      await restored.startTurn("third-turn");
+      await completeChild(restored, "Only answer", "third-turn");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(f.deliver).not.toHaveBeenCalled();
+      await vi.waitFor(async () =>
+        expect(
+          (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn")
+            ?.recordedCompletion?.result,
+        ).toBe("Only answer"),
+      );
+    } finally {
+      restored.close();
+      wake.closeCaller();
+    }
+    const peer = createClient();
+    onTestFinished(() => peer.close());
+    const second = prependHistory(finalHistory("followup-turn", "Earlier answer"), first);
+    peer.setThreadRead(
+      "child-thread",
+      prependHistory(threadRead({ turnId: "third-turn" }), second),
+    );
+    const next = await f.settle(peer);
+    onTestFinished(() => next.closeCaller());
+    await vi.waitFor(() =>
+      expect(f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result])).toEqual([
+        ["codex-thread:child-thread:turn:followup-turn", "Earlier answer"],
+        ["codex-thread:child-thread:turn:third-turn", "Only answer"],
+      ]),
+    );
+    expect(await f.assignments()).toEqual([]);
+    expect(storedReceipts(f)).toEqual([]);
+  });
+  it.each([
+    ["assignment", 1],
+    ["promoted", 1],
+    ["promoted refusal", 2],
+    ["before", 2],
+    ["during", 2],
+    ["twice", 3],
+    ["saved", 1],
+  ] as const)("keeps C recoverable while B delivery stalls (%s)", async (mode, attempts) => {
+    const saving: string[] = [];
+    let initial = false;
+    const release = createDeferred<void>();
+    const blocked = createDeferred<void>();
+    const { f, client, parent } = await startQueuedTurns(false, (inv) =>
+      interceptMutation(inv, async (mut, commit) => {
+        if (
+          mut.kind === "record-native-subagent-assignment" &&
+          mut.assignment.nativeTurnId === "third-turn"
+        ) {
+          const result = mut.assignment.recordedCompletion?.result;
+          if (result) {
+            saving.push(result);
+            if (mode === "twice" && saving.length <= 2) {
+              return false;
+            }
+            if (saving.length === 1) {
+              if (mode === "before" || mode === "promoted refusal") {
+                return false;
+              }
+              if (mode === "during") {
+                await blocked.promise;
+                throw new Error("Transient write failure");
+              }
+            }
+          } else if (mode === "assignment" && !initial) {
+            initial = true;
+            return false;
+          }
+        }
+        return commit();
+      }),
+    );
+    onTestFinished(() => {
+      client.close();
+      parent.closeCaller();
+    });
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    await client.startTurn("third-turn");
+    f.deliver.mockImplementationOnce(async () => {
+      await release.promise;
+      return { delivered: true, path: "direct" };
+    });
+    let later: Promise<void> | undefined;
+    const promoted = mode === "promoted" || mode === "promoted refusal";
+    let first: Promise<void> | undefined;
+    try {
+      if (!promoted) {
+        await completeChild(client, "Third reply", "third-turn");
+        await vi.waitFor(() => expect(saving).toEqual(["Third reply"]));
+      }
+      expect(storedReceipts(f).some((row) => row.submissionId === "third-turn")).toBe(true);
+      if (mode === "assignment") {
+        expect(initial).toBe(true);
+        await vi.advanceTimersByTimeAsync(2000);
+      }
+      first = completeChild(client, "Second reply", "followup-turn");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: "Second reply" }),
+      );
+      if (promoted) {
+        later = completeChild(client, "Third reply", "third-turn");
+        await vi.waitFor(() => expect(saving).toEqual(["Third reply"]));
+      }
+      blocked.resolve();
+      if (mode === "twice") {
+        await vi.waitFor(() => expect(saving).toHaveLength(2));
+      }
+      if (mode === "during" || mode === "twice" || mode === "promoted refusal") {
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+      const reopened = f.newBindingStore();
+      await vi.waitFor(async () =>
+        expect(
+          (await reopened.readNativeSubagentAssignments?.(f.identity, f.historyOwner()))?.find(
+            (row) => row.nativeTurnId === "third-turn",
+          ),
+        ).toMatchObject({
+          submission: { submissionId: "third-turn" },
+          recordedCompletion: { result: "Third reply" },
+        }),
+      );
+      expect(saving).toHaveLength(attempts);
+      expect(new Set(saving)).toEqual(new Set(["Third reply"]));
+      expect(f.deliver).toHaveBeenCalledTimes(1);
+    } finally {
+      blocked.resolve();
+      release.resolve();
+      await Promise.all([first, later]);
+    }
+    await vi.waitFor(() =>
+      expect(f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result])).toEqual([
+        ["codex-thread:child-thread:turn:followup-turn", "Second reply"],
+        ["codex-thread:child-thread:turn:third-turn", "Third reply"],
+      ]),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
+  it("recovers a missing assignment only from the exact live submission", async () => {
+    const f = await fixture({ sqlite: true });
+    const { second, recorded, submission, save } = submittedReply(f);
+    const assignment = { ...recorded, submission };
+    const complete = {
+      kind: "record-native-subagent-assignment",
+      owner: second.owner,
+      mode: "complete",
+      assignment,
+    } as const;
+    const recovery = { ...complete, recoverAdmission: true } as const;
+    const write = (mutation: Parameters<Inventory["store"]["mutate"]>[1]) =>
+      f.store.mutate(f.identity, mutation, () => {});
+    expect(await write(recovery)).toBe(false);
+    expect(await save()).toBe(true);
+    expect(await write(complete)).toBe(false);
+    expect(
+      await write({
+        ...recovery,
+        assignment: { ...assignment, submission: { ...submission, predecessorRunId: "other" } },
+      }),
+    ).toBe(false);
+    expect(await f.assignments()).toEqual([]);
+    expect(await write(recovery)).toBe(true);
+    expect(await f.assignments()).toEqual([assignment]);
+    expect(
+      await write({
+        ...recovery,
+        assignment: {
+          ...assignment,
+          recordedCompletion: { ...recorded.recordedCompletion, result: "Conflicting result" },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      await write({ kind: "consume-native-subagent-assignment", owner: second.owner, assignment }),
+    ).toBe(true);
+    expect(storedReceipts(f)).toEqual([]);
+    expect(await write(recovery)).toBe(false);
+    expect(await f.assignments()).toEqual([]);
+  });
+  it.each(["active", "notLoaded", "systemError", "unload", "register"] as const)(
+    "recovers an empty queued completion across worker updates (%s)",
+    async (type) => {
+      const { f, client, parent, first } = await startQueuedTurns();
+      onTestFinished(() => {
+        client.close();
+        parent.closeCaller();
+      });
+      await client.startTurn("third-turn");
+      await client.finishTurn("third-turn");
+      client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      await completeChild(client, "Second reply", "followup-turn");
+      await vi.advanceTimersByTimeAsync(0);
+      const events: string[] = [];
+      const unsubscribe = onAgentEvent((event) => {
+        if (event.runId.endsWith(":third-turn")) {
+          events.push(event.stream);
+        }
+      });
+      onTestFinished(unsubscribe);
+      await vi.waitFor(async () =>
+        expect(await f.assignments()).toMatchObject([{ nativeTurnId: "third-turn" }]),
+      );
+      const notify = (value: string) =>
+        client.notify({
+          method: "thread/status/changed",
+          params: {
+            threadId: "child-thread",
+            status: value === "active" ? { type: value, activeFlags: [] } : { type: value },
+          },
+        });
+      const fallback = type === "systemError" || type === "unload";
+      if (type === "register") {
+        const duringRegistration = vi.fn(() =>
+          prependHistory(
+            finalHistory("third-turn", "Third reply"),
+            prependHistory(finalHistory("followup-turn", "Second reply"), first),
+          ),
+        );
+        client.setThreadReadFactory("child-thread", duringRegistration);
+        const peer = await f.register(
+          client,
+          f.historyOwner(),
+          createNativeModelSourceFixture(["model-a"]),
+        );
+        try {
+          await peer.ready;
+          expect(duringRegistration).toHaveBeenCalled();
+        } finally {
+          client.setThreadRead("child-thread", new Error("Worker unloaded"));
+          await peer.unregister();
+          peer.closeCaller();
+        }
+      } else {
+        await notify(fallback ? "systemError" : type);
+        if (type === "unload") {
+          await notify("notLoaded");
+        }
+        expect(events).toEqual([]);
+        if (!fallback) {
+          await completeChild(client, "Third reply", "third-turn");
+        }
+      }
+      await vi.advanceTimersByTimeAsync(fallback ? 17_000 : 5000);
+      await vi.waitFor(() =>
+        expect(
+          f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result]),
+        ).toEqual([
+          ["codex-thread:child-thread:turn:followup-turn", "Second reply"],
+          [
+            "codex-thread:child-thread:turn:third-turn",
+            fallback ? "Subagent completed without a final assistant message." : "Third reply",
+          ],
+        ]),
+      );
+      await vi.waitFor(async () => {
+        expect(await f.assignments()).toEqual([]);
+        expect(storedReceipts(f)).toEqual([]);
+      });
+    },
+  );
+  it("delivers a receipt after its assignment-only predecessor loses execution", async () => {
+    const f = await fixture({ sqlite: true });
+    const { second, submission, save } = submittedReply(f);
+    expect(await f.record({ ...second, submission })).toBe(true);
+    const next = { ...submission, callId: "another", submissionId: "third-turn" };
+    expect(await save(next)).toBe(true);
+    expect(storedReceipts(f)).toEqual([next]);
+    const client = createClient();
+    const first = finalHistory("first-turn", "First reply");
+    client.setThreadRead(
+      "child-thread",
+      prependHistory(
+        threadRead({ turnId: second.nativeTurnId, status: "inProgress", threadStatus: "active" }),
+        first,
+      ),
+    );
+    const parent = await f.register(client);
+    await parent.ready;
+    assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+    await parent.unregister();
+    onTestFinished(() => {
+      client.close();
+      parent.closeCaller();
+    });
+    expect(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+    const stopped = prependHistory(
+      threadRead({ turnId: second.nativeTurnId, status: "interrupted" }),
+      first,
+    );
+    client.setThreadRead("child-thread", stopped);
+    await client.completeTurn({ turnId: second.nativeTurnId, status: "interrupted" });
+    expect(workerRoster(f, client)).toEqual([["child-thread", "interrupted"]]);
+    client.setThreadRead(
+      "child-thread",
+      prependHistory(finalHistory("third-turn", "Third reply"), stopped),
+    );
+    await completeChild(client, "Third reply", "third-turn");
+    await vi.advanceTimersByTimeAsync(7000);
+    await vi.waitFor(() =>
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          childSessionKey: "codex-thread:child-thread:turn:third-turn",
+          result: "Third reply",
+        }),
+      ),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
+
+  async function queueBehindInterruptedTurn(chained = false) {
+    const { f, client, parent, first } = await startQueuedTurns(chained);
+    const stopped = prependHistory(
+      threadRead({ turnId: "followup-turn", status: "interrupted" }),
+      first,
+    );
+    client.setThreadRead("child-thread", stopped);
+    await client.completeTurn({ turnId: "followup-turn", status: "interrupted" });
+    return { f, client, parent, stopped };
+  }
+
+  it("retains the failure detail when only history supplies the queued reply", async () => {
+    const { f, client, parent, first } = await startQueuedTurns();
+    const release = createDeferred<void>();
+    onTestFinished(() => {
+      parent.closeCaller();
+      client.close();
+    });
+    f.deliver.mockImplementationOnce(async () => {
+      await release.promise;
+      return { delivered: true, path: "direct" };
+    });
+    const history = prependHistory(
+      threadRead({
+        turnId: "third-turn",
+        status: "failed",
+        error: " ",
+        result: "Missing worktree",
+      }),
+      prependHistory(finalHistory("followup-turn", "Earlier reply"), first),
+    );
+    client.setThreadRead("child-thread", history);
+    try {
+      await vi.advanceTimersByTimeAsync(4000);
+      const store = f.newBindingStore();
+      await vi.waitFor(async () =>
+        expect(
+          (await store.readNativeSubagentAssignments?.(f.identity, f.historyOwner()))?.find(
+            (row) => row.nativeTurnId === "third-turn",
+          )?.recordedCompletion,
+        ).toMatchObject({ status: "failed", result: "Missing worktree" }),
+      );
+      client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      expect(f.deliver).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(f.deliver.mock.calls.map(([event]) => [event.status, event.result])).toEqual([
+        ["succeeded", "Earlier reply"],
+        ["failed", "Missing worktree"],
+      ]),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
+  it("keeps revocation when only history supplies the queued reply", async () => {
+    const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
+    onTestFinished(() => {
+      parent.closeCaller();
+      client.close();
+    });
+    await client.startTurn("third-turn");
+    const source = await captureSource(client, "child-thread", "parent-thread", "third-turn");
+    assert(source);
+    try {
+      source.cancel();
+      await client.notify({ method: "thread/closed", params: { threadId: "child-thread" } });
+      client.setThreadRead(
+        "child-thread",
+        prependHistory(finalHistory("third-turn", "Raw worker output"), stopped),
+      );
+      const next = await parent.registerAgain();
+      await next.ready;
+      await next.unregister();
+    } finally {
+      source.release();
+    }
+    await vi.waitFor(() =>
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          childSessionKey: "codex-thread:child-thread:turn:third-turn",
+          status: "cancelled",
+          result: "Native model execution authority was revoked.",
+        }),
+      ),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
+
+  async function reconnectDuringRetirement({
+    f,
+    client,
+    parent,
+  }: Awaited<ReturnType<typeof queueBehindInterruptedTurn>>) {
+    const committed = createDeferred<void>();
+    const release = createDeferred<void>();
+    onTestFinished(() => release.resolve());
+    interceptMutation(f, async (mutation, commit) => {
+      const applied = await commit();
+      if (
+        applied &&
+        mutation.kind === "consume-native-subagent-assignment" &&
+        mutation.assignment.nativeTurnId === "followup-turn"
+      ) {
+        committed.resolve();
+        await release.promise;
+      }
+      return applied;
+    });
+    await client.startTurn("third-turn");
+    await committed.promise;
+    const restore = vi.spyOn(CodexNativeSubagentAssignmentInventory.prototype, "restore");
+    const drop = vi.spyOn(CodexNativeSubagentSubmissionOwner.prototype, "dropInterrupted");
+    onTestFinished(() => {
+      restore.mockRestore();
+      drop.mockRestore();
+    });
+    const peer = await parent.registerAgain();
+    try {
+      await vi.waitFor(() => expect(restore).toHaveBeenCalled());
+    } finally {
+      release.resolve();
+    }
+    await peer.ready;
+    await peer.unregister();
+    expect(drop.mock.calls.map(([, receipt]) => receipt.submissionId)).toEqual(["followup-turn"]);
+  }
+
+  it.each(["completed", "start", "poll", "two interruptions", "reconnect"] as const)(
+    "delivers a live successor under its own receipt after interruption (%s)",
+    async (source) => {
+      const chained = source === "two interruptions";
+      const queued = await queueBehindInterruptedTurn(chained);
+      const { f, client, parent, stopped } = queued;
+      const turnId = chained ? "fourth-turn" : "third-turn";
+      const runId = `codex-thread:child-thread:turn:${turnId}`;
+      const events: string[] = [];
+      const unsubscribe = onAgentEvent((event) => {
+        if (event.stream === "assistant" && event.data.delta === "Continuing") {
+          events.push(event.runId);
+        }
+      });
+      onTestFinished(() => {
+        unsubscribe();
+        parent.closeCaller();
+        client.close();
+      });
+      const prior = chained
+        ? prependHistory(threadRead({ turnId: "third-turn", status: "interrupted" }), stopped)
+        : stopped;
+      const history =
+        source === "completed"
+          ? finalHistory(turnId, "Queued reply")
+          : threadRead({ turnId, status: "inProgress", threadStatus: "active" });
+      client.setThreadRead("child-thread", prependHistory(history, prior));
+      if (source === "reconnect") {
+        await reconnectDuringRetirement(queued);
+      } else if (source === "poll") {
+        await vi.advanceTimersByTimeAsync(2_000);
+      } else {
+        await client.startTurn(turnId);
+      }
+      if (source !== "completed") {
+        await vi.waitFor(async () => {
+          expect(await f.assignments()).toMatchObject([{ nativeTurnId: turnId, runId }]);
+          expect(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+        });
+        await client.notify({
+          method: "item/agentMessage/delta",
+          params: { threadId: "child-thread", turnId, itemId: "reply", delta: "Continuing" },
+        });
+        expect(events).toEqual([runId]);
+      }
+      await completeChild(client, "Queued reply", turnId);
+      await vi.waitFor(() =>
+        expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ childSessionKey: runId, result: "Queued reply" }),
+        ),
+      );
+      await vi.waitFor(async () => {
+        expect(await f.assignments()).toEqual([]);
+        expect(storedReceipts(f)).toEqual([]);
+      });
+    },
+  );
+
+  it.each(["refused twice", "gateway closed"] as const)(
+    "bounds the final queued save when storage is unavailable (%s)",
+    async (scenario) => {
+      const { f, client, parent } = await queueBehindInterruptedTurn();
+      await client.startTurn("third-turn");
+      const saves: string[] = [];
+      interceptMutation(f, async (mutation, commit) => {
+        if (
+          mutation.kind === "record-native-subagent-assignment" &&
+          mutation.assignment.nativeTurnId === "third-turn" &&
+          mutation.assignment.recordedCompletion
+        ) {
+          saves.push(mutation.assignment.recordedCompletion.result);
+          if (saves.length === 1 || scenario === "refused twice") {
+            return false;
+          }
+        }
+        return commit();
+      });
+      await completeChild(client, "Third reply", "third-turn");
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(saves).toEqual(["Third reply"]));
+      if (scenario === "gateway closed") {
+        parent.closeGateway();
+      }
+      client.close();
+      parent.closeCaller();
+      await vi.advanceTimersByTimeAsync(30_000);
+      const remaining = (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn");
+      expect(remaining?.nativeTurnId).toBe("third-turn");
+      expect(saves).toHaveLength(scenario === "refused twice" ? 2 : 1);
+      expect(remaining?.recordedCompletion).toBeUndefined();
+      expect(f.deliver).not.toHaveBeenCalled();
+      expect(storedReceipts(f).some((row) => row.submissionId === "third-turn")).toBe(true);
+    },
+  );
+
+  it("saves a queued reply before client disposal during a blocked predecessor read", async () => {
+    const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
+    await client.startTurn("third-turn");
+    const resumed = prependHistory(finalHistory("continued", "Resumed"), stopped);
+    const third = prependHistory(finalHistory("third-turn", "Third reply"), resumed);
+    const waiting = holdHistory(client, { first: third });
+    const blocked = vi.fn();
+    void waiting.entered.then(blocked);
+    const release = createDeferred<void>();
+    const saving = vi.fn();
+    const committed = vi.fn();
+    interceptMutation(f, async (mutation, commit) => {
+      if (
+        mutation.kind === "record-native-subagent-assignment" &&
+        mutation.assignment.nativeTurnId === "third-turn" &&
+        mutation.assignment.recordedCompletion
+      ) {
+        saving(mutation.assignment.recordedCompletion.result);
+        await release.promise;
+        const applied = await commit();
+        committed(applied);
+        return applied;
+      }
+      return commit();
+    });
+    try {
+      try {
+        await vi.advanceTimersByTimeAsync(2000);
+        await vi.waitFor(() => expect(saving).toHaveBeenCalledOnce());
+        expect(blocked).toHaveBeenCalledOnce();
+        const seen = workerRoster(f, client);
+        await completeChild(client, "Late duplicate", "third-turn");
+        expect(seen).toEqual([["child-thread", "completed"]]);
+        expect(workerRoster(f, client)).toEqual(seen);
+      } finally {
+        client.close();
+        release.resolve();
+      }
+      expect(blocked).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(committed).toHaveBeenCalledExactlyOnceWith(true));
+      expect(saving).toHaveBeenCalledExactlyOnceWith("Third reply");
+      expect(
+        (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn")
+          ?.recordedCompletion?.result,
+      ).toBe("Third reply");
+      expect(f.deliver).not.toHaveBeenCalled();
+    } finally {
+      waiting.history.resolve(stopped);
+      parent.closeCaller();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const full = prependHistory(threadRead({ turnId: "third-turn" }), resumed);
+    const peer = createClient();
+    onTestFinished(() => peer.close());
+    peer.setThreadRead("child-thread", full);
+    const next = await f.settle(peer);
+    onTestFinished(() => next.closeCaller());
+    await vi.waitFor(() =>
+      expect(f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result])).toEqual([
+        ["codex-thread:child-thread:turn:followup-turn", "Resumed"],
+        ["codex-thread:child-thread:turn:third-turn", "Third reply"],
+      ]),
+    );
+    expect(await f.assignments()).toEqual([]);
+    expect(storedReceipts(f)).toEqual([]);
+  });
+
+  it.each([
+    "empty",
+    "omitted",
+    "refused",
+    "rejected",
+    "refused before close",
+    "rejected during close",
+    "revoked",
+    "failed after revoke",
+    "revoked then closed",
+  ] as const)(
+    "keeps the queued reply behind a resumed turn across client disposal (%s)",
+    async (scenario) => {
+      const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
+      await client.startTurn("third-turn");
+      const retry = scenario === "refused" || scenario === "rejected";
+      const closing = scenario === "refused before close" || scenario === "rejected during close";
+      const release = createDeferred<void>();
+      const saves: string[] = [];
+      let retired: boolean | undefined;
+      interceptMutation(f, async (mutation, commit) => {
+        if (
+          (retry || closing) &&
+          mutation.kind === "record-native-subagent-assignment" &&
+          mutation.assignment.nativeTurnId === "third-turn" &&
+          mutation.assignment.recordedCompletion
+        ) {
+          saves.push(mutation.assignment.recordedCompletion.result);
+          if (saves.length === 1) {
+            if (scenario === "rejected during close") {
+              await release.promise;
+            }
+            if (scenario === "rejected" || scenario === "rejected during close") {
+              throw new Error("Temporary storage failure");
+            }
+            return false;
+          }
+        }
+        const applied = await commit();
+        if (
+          mutation.kind === "consume-native-subagent-assignment" &&
+          mutation.assignment.nativeTurnId === "third-turn"
+        ) {
+          retired = applied;
+        }
+        return applied;
+      });
+      const revoked =
+        scenario === "revoked" ||
+        scenario === "failed after revoke" ||
+        scenario === "revoked then closed";
+      const source = revoked
+        ? await captureSource(client, "child-thread", "parent-thread", "third-turn")
+        : undefined;
+      try {
+        if (revoked) {
+          assert(source);
+          source.cancel();
+          if (scenario === "revoked then closed") {
+            await client.notify({ method: "thread/closed", params: { threadId: "child-thread" } });
+          }
+        }
+        if (scenario === "failed after revoke") {
+          await client.completeTurn({
+            turnId: "third-turn",
+            status: "failed",
+            error: "Third worker failed.",
+          });
+        } else {
+          await completeChild(client, "Third reply", "third-turn");
+        }
+      } finally {
+        source?.release();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      if (retry || closing) {
+        await vi.waitFor(() => expect(saves).toHaveLength(1));
+        client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      }
+      if (retry) {
+        for (const delay of [2000, 5000, 10000]) {
+          await vi.advanceTimersByTimeAsync(delay);
+        }
+        await vi.waitFor(async () =>
+          expect(
+            (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn")
+              ?.recordedCompletion?.result,
+          ).toBe("Third reply"),
+        );
+      }
+      client.close();
+      release.resolve();
+      parent.closeCaller();
+      const result = revoked ? "Native model execution authority was revoked." : "Third reply";
+      await vi.waitFor(async () =>
+        expect(
+          (await f.assignments())?.find((entry) => entry.nativeTurnId === "third-turn")
+            ?.recordedCompletion?.result,
+        ).toBe(result),
+      );
+      expect(f.deliver).not.toHaveBeenCalled();
+      const resumed = prependHistory(finalHistory("continued", "Resumed"), stopped);
+      if (retry || closing) {
+        expect(saves).toEqual(["Third reply", "Third reply"]);
+      }
+      const last = revoked
+        ? finalHistory("third-turn", "Raw worker output")
+        : threadRead({ turnId: "third-turn" });
+      const full = prependHistory(last, resumed);
+      const peer = createClient();
+      const delayed = scenario === "omitted";
+      peer.setThreadRead("child-thread", delayed ? resumed : full);
+      const next = await f.register(peer);
+      await next.ready;
+      if (delayed) {
+        assert(await retainCodexAppServerLiveThread(peer.client, "parent-thread", async () => {}));
+      }
+      await next.unregister();
+      if (delayed) {
+        expect(storedReceipts(f).some((receipt) => receipt.submissionId === "third-turn")).toBe(
+          true,
+        );
+        expect(
+          f.deliver.mock.calls.some(([input]) => input.childSessionKey?.endsWith(":third-turn")),
+        ).toBe(false);
+        peer.setThreadRead("child-thread", full);
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      await vi.waitFor(() => expect(retired).toBe(true));
+      const delivered = () =>
+        f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result]);
+      expect(delivered()).toEqual([
+        ["codex-thread:child-thread:turn:followup-turn", "Resumed"],
+        ["codex-thread:child-thread:turn:third-turn", result],
+      ]);
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+      next.closeCaller();
+      peer.close();
+      const restart = createClient();
+      restart.setThreadRead("child-thread", full);
+      await f.settle(restart);
+      expect(f.deliver).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each([
     "same parent",
     "rotated parent",
     "second submission",
     "delayed reads",
+    "delayed first",
+    "delayed second",
     "conflicting receipt",
   ])(
     "retires an interrupted submission with its own receipt before an independent result (%s)",
@@ -3569,7 +4495,7 @@ describe("native pending assignment inventory through registered monitor admissi
       assert(pending?.submission);
       const { second } = initialAndRecorded(f);
       const conflict = scenario === "conflicting receipt";
-      const delay = scenario === "delayed reads";
+      const delay = scenario.startsWith("delayed ");
       const submitted = scenario === "second submission" || delay;
       const receipt = {
         ...pending.submission,
@@ -3607,7 +4533,10 @@ describe("native pending assignment inventory through registered monitor admissi
         let reads = 0;
         const hold = delay && attempt === 0;
         next.setThreadReadFactory("child-thread", ({ includeTurns }) =>
-          hold && includeTurns !== false && ++reads <= receipts.length
+          hold &&
+          includeTurns !== false &&
+          ++reads <= receipts.length &&
+          (scenario === "delayed reads" || reads === (scenario === "delayed second" ? 2 : 1))
             ? pendingReads.promise
             : full,
         );
