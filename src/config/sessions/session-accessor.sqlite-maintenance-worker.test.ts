@@ -971,6 +971,129 @@ it("defers a busy session and its linked transcript cleanup without aborting lat
   });
 }, 60_000);
 
+it("counts deferred batch work items from the retained groups, not from the flat lists", async () => {
+  await withMaintenanceFixture(async ({ storePath, seed, databaseOptions, plan }) => {
+    const active = seed("agent:main:groups-active", "groups-active");
+    const busySessionId = "groups-busy";
+    const busy = seed("agent:main:cron:223360-groups-busy", busySessionId, 1);
+    const siblingA = seed("agent:main:subagent:223360-groups-a", "groups-a", 1);
+    const siblingB = seed("agent:main:subagent:223360-groups-b", "groups-b", 1);
+    replaceTranscriptEventsSync({ ...busy, sessionId: busySessionId }, [
+      { type: "session", id: busySessionId, content: "busy transcript" },
+    ]);
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const logger = logging.getChildLogger({ subsystem: "session-sqlite" });
+    vi.spyOn(logging, "getChildLogger").mockReturnValue(logger);
+    const info = vi.spyOn(logger, "info");
+    const planned = await reclamationRun.runSqliteSessionReclamation({
+      plan: plan(active.sessionKey, maintenancePolicy("1s", { maxEntries: 100 })),
+    });
+    expect(planned.kind).toBe("maintenance-plan");
+    if (planned.kind !== "maintenance-plan") {
+      throw new Error("Expected a maintenance plan");
+    }
+    const maintenancePlan = planned.value;
+    const busyEffect = await beginSessionEffect({
+      producer: "cron-session",
+      scope: storePath,
+      identities: [busy.sessionKey, busySessionId],
+    });
+    try {
+      await maintenance.finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+        { ...databaseOptions, path: database.path },
+        [maintenancePlan],
+      );
+    } finally {
+      busyEffect.release();
+    }
+    const deferredLogs = info.mock.calls.filter(
+      ([message]) => message === "SQLite session maintenance deferred busy entries",
+    );
+    expect(deferredLogs).toHaveLength(1);
+    const payload = deferredLogs[0]?.[1] as
+      | { count?: number; entryCount?: number; stateDeletePlanCount?: number }
+      | undefined;
+    // Der aufgeschobene Anteil wird gemeldet; der Rest muss weiterlaufen.
+    expect(payload?.entryCount).toBeGreaterThan(0);
+    expect(payload?.stateDeletePlanCount).toBeGreaterThan(0);
+    // Die Geschwister werden trotz des Aufschubs abgearbeitet.
+    expect(loadSessionEntry(siblingA)).toBeUndefined();
+    expect(loadSessionEntry(siblingB)).toBeUndefined();
+    // Der Aufgeschobene selbst bleibt unangetastet.
+    expect(loadSessionEntry(busy)).toMatchObject({ sessionId: busySessionId });
+    const transcriptCount = database.db
+      .prepare("SELECT COUNT(*) AS count FROM transcript_events WHERE session_id = ?")
+      .get(busySessionId);
+    expect(transcriptCount).toEqual({ count: 1 });
+  });
+}, 60_000);
+
+it("derives the remaining work items from the retained groups, not from the flat lists", () => {
+  // Gruppe A: zwei Entrags-Entfernungen, die eine State-ID teilen -> 2 Einheiten.
+  // Gruppe B: eine Entfernung, zwei State-IDs -> 2 Einheiten.
+  // buildSessionMaintenanceBatches summiert die group.workItems: zusammen 4.
+  // Das flache Maximum ueber die Listen liefert 3 und unterzaehlt.
+  const removal = (sessionKey: string, sessionIds: string[]) =>
+    ({
+      sessionKey,
+      expectedEntry: { sessionId: sessionIds[0] ?? sessionKey, sessionKey },
+    }) as unknown as SessionEntryMaintenancePlan["entryRemovals"][number];
+  const statePlan = (sessionId: string) =>
+    ({
+      sessionId,
+      snapshot: { sessionKey: sessionId },
+    }) as unknown as SessionEntryMaintenancePlan["stateDeletePlans"][number];
+
+  const groupA = {
+    archiveBytes: 0,
+    entryRemovals: [removal("group-a-1", ["shared-state"]), removal("group-a-2", ["shared-state"])],
+    stateDeletePlans: [statePlan("shared-state")],
+    workItems: 2,
+  };
+  const groupB = {
+    archiveBytes: 0,
+    entryRemovals: [removal("group-b-1", ["state-b-1"])],
+    stateDeletePlans: [statePlan("state-b-1"), statePlan("state-b-2")],
+    workItems: 2,
+  };
+  const busyGroup = {
+    archiveBytes: 0,
+    entryRemovals: [removal("busy-1", ["busy-state"])],
+    stateDeletePlans: [statePlan("busy-state")],
+    workItems: 1,
+  };
+
+  const batch = {
+    archiveBytes: 0,
+    entryRemovals: [...groupA.entryRemovals, ...groupB.entryRemovals, ...busyGroup.entryRemovals],
+    stateDeletePlans: [
+      ...groupA.stateDeletePlans,
+      ...groupB.stateDeletePlans,
+      ...busyGroup.stateDeletePlans,
+    ],
+    workItems: 5,
+    groups: [groupA, groupB, busyGroup],
+  } as unknown as Parameters<typeof maintenance.deferCompetingSessionBatchWork>[0];
+
+  const deferred = maintenance.deferCompetingSessionBatchWork(batch, {
+    sessionKey: "busy-1",
+    sessionId: "busy-state",
+  } as unknown as Parameters<typeof maintenance.deferCompetingSessionBatchWork>[1]);
+
+  // Die busy-Gruppe wandert komplett in den Aufschub.
+  expect(deferred.remaining.groups.map((group) => group.workItems)).toEqual([2, 2]);
+  // Die Rest-Arbeit wird als SUMME der Gruppen-WorkItems gezaehlt (2 + 2 = 4),
+  // nicht als flaches Maximum ueber die Listen (3).
+  expect(deferred.remaining.workItems).toBe(4);
+  // Kontrolle: die flache Formel waere kleiner.
+  const flatMaximum = Math.max(
+    deferred.remaining.entryRemovals.length,
+    new Set(deferred.remaining.stateDeletePlans.map((plan) => plan.sessionId)).size,
+  );
+  expect(flatMaximum).toBe(3);
+  expect(deferred.remaining.workItems).toBeGreaterThan(flatMaximum);
+});
+
 it("defers a busy session when competing work starts at the deletion commit recheck", async () => {
   await withMaintenanceFixture(async ({ storePath, seed, databaseOptions, plan }) => {
     const active = seed("agent:main:recheck-active", "recheck-active");
