@@ -34,7 +34,7 @@ function createScenario(providerConfig: Record<string, unknown> = { apiKey: "fix
   const sessionOptions = lastOptions!;
   const sent: unknown[] = [];
   let ready = false;
-  const transport = {
+  const transport: RealtimeTranscriptionWebSocketTransport = {
     callbacks,
     closeNow: vi.fn(),
     failConnect: vi.fn(),
@@ -45,7 +45,7 @@ function createScenario(providerConfig: Record<string, unknown> = { apiKey: "fix
     }),
     sendBinary: () => true,
     sendJson: (payload: unknown) => sent.push(payload) > 0,
-  } satisfies RealtimeTranscriptionWebSocketTransport;
+  };
   const receive = (...events: Event[]) => {
     for (const event of events) {
       sessionOptions.onMessage?.(event, transport);
