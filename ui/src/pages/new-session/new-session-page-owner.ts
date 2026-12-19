@@ -327,6 +327,12 @@ export class NewSessionPageOwner {
     }
   }
 
+  ensureAgentIdentities() {
+    void this.context?.agentIdentity.ensure([
+      ...new Set([this.place.agentId, ...this.readAgentIdentityTargets()]),
+    ]);
+  }
+
   synchronize() {
     this.draft.synchronize();
     const panel = this.attachmentPanel;
@@ -347,9 +353,7 @@ export class NewSessionPageOwner {
       this.connectMachine.close();
     }
     this.gateway.retryPendingCatalogTarget();
-    void this.context?.agentIdentity.ensure([
-      ...new Set([this.place.agentId, ...this.readAgentIdentityTargets()]),
-    ]);
+    this.ensureAgentIdentities();
     const agentsReady = this.draft.agentsReady();
     this.place.modelControl.loadCatalogTargets(
       this.context,
