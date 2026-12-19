@@ -74,7 +74,9 @@ it.each(["owner", "member"] as const)(
         enrolled.push(enrollment);
         return true;
       });
-    expect((await Promise.all([complete(), complete()])).toSorted()).toEqual([false, true]);
+    expect(
+      (await Promise.all([complete(), complete()])).toSorted((a, b) => Number(a) - Number(b)),
+    ).toEqual([false, true]);
     expect(await complete()).toBe(false);
     expect(enrolled).toEqual([pending]);
   },
