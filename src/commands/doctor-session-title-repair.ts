@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
   patchSessionEntryCore,
@@ -17,10 +18,20 @@ import {
 } from "../infra/session-sqlite-migration-readers.js";
 import { prepareArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
 import { isIncognitoSessionKey, isSubagentSessionKey } from "../routing/session-key.js";
-import { hasInterSessionUserProvenance } from "../sessions/input-provenance.js";
+import { normalizeInputProvenance } from "../sessions/input-provenance.js";
 import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../state/openclaw-state-db-readonly.js";
 import { runDoctorAgentDatabaseOperation } from "./doctor-agent-database-operation.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
+
+const legacyWakeTitleByPrompt = new Map<string, string>(
+  Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS).map((prompt) => [
+    prompt,
+    prompt === INTERNAL_WAKE_TRANSCRIPT_PROMPTS.exec
+      ? "[OpenClaw exec completion] Disable automatic completion…"
+      : prompt,
+  ]),
+);
+const legacyWakeTitles = new Set(legacyWakeTitleByPrompt.values());
 
 function readLegacySessionTitle(
   scope: Parameters<typeof readSessionTranscriptBoundedMessageTailPage>[0],
@@ -43,15 +54,29 @@ function readLegacySessionTitle(
     if (head.totalMessages !== totalMessages || head.events.length !== head.scannedMessages) {
       return undefined;
     }
+    let firstInput: { displayName?: string; legacyWakeTitle?: string } | undefined;
     for (const event of head.events) {
       const message = asOptionalRecord(asOptionalRecord(event.event)?.message);
+      const input = projectSessionDisplayMessage(message, { view: "model-context" });
+      if (input?.role !== "user") {
+        continue;
+      }
+      const provenance = normalizeInputProvenance(message?.provenance);
+      if (provenance?.kind === "inter_session") {
+        continue;
+      }
+      firstInput ??= {
+        legacyWakeTitle:
+          provenance?.kind === "external_user"
+            ? undefined
+            : legacyWakeTitleByPrompt.get(input.text),
+      };
       const projected = projectSessionDisplayMessage(message);
-      if (projected?.role === "user" && !hasInterSessionUserProvenance(message)) {
-        const displayName = deriveGoalSessionTitle(projected.text);
-        return displayName || undefined;
+      if (projected?.role === "user") {
+        return { ...firstInput, displayName: deriveGoalSessionTitle(projected.text) || undefined };
       }
     }
-    return undefined;
+    return firstInput;
   } catch (error) {
     if (
       isSessionTranscriptProjectionUnavailableError(error) ||
@@ -99,19 +124,28 @@ export async function repairLegacySessionTitles(params: {
       agentId: target.agentId,
       path: target.sqlitePath,
       run: () => {
-        const sessions: Array<{ sessionKey: string; sessionId: string }> = [];
+        const sessions: Array<{
+          sessionKey: string;
+          sessionId: string;
+          legacyWakeTitle?: string;
+        }> = [];
         scanDoctorSessionEntriesTolerant(
           scope,
           ({ entry, sessionKey, recoveredFromProjections }) => {
+            const legacyWakeTitle = legacyWakeTitles.has(entry.displayName ?? "")
+              ? entry.displayName
+              : undefined;
             if (
               !recoveredFromProjections &&
               !entry.incognito &&
               !entry.titleFallbackReady &&
               !isIncognitoSessionKey(sessionKey) &&
               !isSubagentSessionKey(sessionKey) &&
-              !hasExplicitSessionName(entry)
+              !hasExplicitSessionName(
+                legacyWakeTitle ? { ...entry, displayName: undefined } : entry,
+              )
             ) {
-              sessions.push({ sessionKey, sessionId: entry.sessionId });
+              sessions.push({ sessionKey, sessionId: entry.sessionId, legacyWakeTitle });
             }
           },
         );
@@ -121,14 +155,18 @@ export async function repairLegacySessionTitles(params: {
     if (!scan.ok) {
       continue;
     }
-    for (const { sessionKey, sessionId } of scan.value) {
+    for (const { sessionKey, sessionId, legacyWakeTitle } of scan.value) {
       if (params.apply) {
         assertRepairAuthority();
       }
       try {
         const session = { ...scope, sessionKey, sessionId };
-        const title = readLegacySessionTitle(session);
-        if (!title) {
+        const source = readLegacySessionTitle(session);
+        if (legacyWakeTitle && source?.legacyWakeTitle !== legacyWakeTitle) {
+          continue;
+        }
+        const title = source?.displayName;
+        if (!title && !legacyWakeTitle) {
           continue;
         }
         report.found++;
