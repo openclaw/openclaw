@@ -108,7 +108,10 @@ export function resolveMcpProbeIssue(params: {
     probeIssue = `MCP check failed for "${first.serverName}" in ${params.path}: ${first.message}`;
   } else {
     for (const [name, server] of Object.entries(params.servers)) {
-      if (server.enabled !== false && !params.result.servers[name]) {
+      if (
+        server.enabled !== false &&
+        (!Object.hasOwn(params.result.servers, name) || !params.result.servers[name])
+      ) {
         probeIssue = `MCP check did not connect to "${name}" in ${params.path}.`;
         break;
       }
