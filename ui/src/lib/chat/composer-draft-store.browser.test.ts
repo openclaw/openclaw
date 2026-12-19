@@ -260,6 +260,7 @@ it.each(["ordinary", "existing", "entry", "start-entry"])(
       return { state, persistence, close };
     };
     const first = open();
+    await first.persistence.restoring;
     await expect
       .poll(() => first.state.chatAttachments?.map((file) => file.fileName))
       .toEqual(["saved.txt"]);
@@ -301,6 +302,7 @@ it.each(["ordinary", "existing", "entry", "start-entry"])(
     interrupt = false;
 
     const reloaded = open();
+    await reloaded.persistence.restoring;
     await expect
       .poll(() => reloaded.state.chatAttachments?.map((file) => file.fileName))
       .toEqual(["saved.txt"]);
@@ -338,6 +340,7 @@ it.each(["ordinary", "existing", "entry", "start-entry"])(
     reloaded.close();
     interrupt = false;
     const removed = open();
+    await removed.persistence.restoring;
     await expect
       .poll(() => draftApi.readDurableComposerDraft(scope))
       .toMatchObject({ status: "found", draft: { text: "Review this!", attachments: [] } });
