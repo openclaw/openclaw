@@ -436,7 +436,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
-            this.deferredSessionHydration !== null ||
+            this.transcriptHydrationPending ||
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,
           presentation:
             this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,

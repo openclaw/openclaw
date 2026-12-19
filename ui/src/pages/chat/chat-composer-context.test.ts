@@ -360,7 +360,7 @@ describe("renderChatComposer context usage", () => {
     }
   });
 
-  it("uses response provenance only when the session provider is absent", () => {
+  it("does not take a provider from transcript replies", () => {
     const session = sessionRow({
       model: "gateway-injected",
       modelProvider: "openclaw",
@@ -385,7 +385,7 @@ describe("renderChatComposer context usage", () => {
     expect(statsTitle(container)).toBe("Input $0.01 · Output $0.02");
 
     session.modelProvider = undefined;
-    expect(providerNames(renderComposer(composerProps))).toEqual(["codex"]);
+    expect(providerNames(renderComposer(composerProps))).toEqual([]);
   });
 
   it("selects the authoritative account regardless of response order", async () => {

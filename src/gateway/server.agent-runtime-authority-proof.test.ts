@@ -68,7 +68,7 @@ describe("agent RPC real delegated-authority effects", () => {
   const pendingCount = async (f: Fixture) => (await listSessionPendingInputs(f.scope)).total;
   const expectAbsent = (file: string) =>
     expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
-  function expectInactive(response: Response, message = "authority is no longer active") {
+  function expectInactive(response: Response, message: string) {
     expect(response).toMatchObject({
       ok: false,
       error: { message: expect.stringContaining(message) },
