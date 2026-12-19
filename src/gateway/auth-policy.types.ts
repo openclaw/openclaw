@@ -27,7 +27,9 @@ export type GatewayCredentialAuthPolicy = Pick<
   GatewayAuthPolicy,
   "generation" | "grantGeneration" | "role" | "authMethod" | "authModeOverride" | "verifiedIdentity"
 > & {
-  browserOrigin?: Readonly<Omit<GatewayWsBrowserOrigin, "remoteControlUiIngress">>;
+  browserOrigin?: Readonly<
+    Omit<GatewayWsBrowserOrigin, "remoteControlUiIngress" | "publishedLoopbackPeer">
+  >;
 };
 
 export type GatewayAuthPolicyFacts = Readonly<

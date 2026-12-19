@@ -326,7 +326,7 @@ export async function runProviderChannelLoginFlow(params: {
       await params.sendMessage(text);
     }
   };
-  const browser = createProviderBrowserAuthSession({ signal: params.signal, openUrl });
+  const browser = await createProviderBrowserAuthSession({ signal: params.signal, openUrl });
   const readConfig = params.readConfig ?? (() => params.config);
   try {
     const choice = params.choice;

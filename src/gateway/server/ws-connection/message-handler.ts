@@ -451,6 +451,8 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           reportedClientIpSource,
           hasBrowserOriginHeader,
           browserOrigin: resolveGatewayWsBrowserOrigin({
+            request: params.upgradeReq,
+            ingress: ingressAttribution,
             client: connectParams.client,
             requestHost,
             origin: requestOrigin,

@@ -89,7 +89,7 @@ describe("browser redirect", () => {
 
   it("keeps a Gateway-origin sign-in open after a refusal, then accepts the allowed code", async () => {
     cleanups.push(prepareTailscalePublishedOrigin({ origin: "https://gw.example", mode: "serve" }));
-    const session = createProviderBrowserAuthSession({ openUrl: async () => {} });
+    const session = await createProviderBrowserAuthSession({ openUrl: async () => {} });
     cleanups.push(session.close);
     const result = session.authorize({
       state: "s1",
@@ -114,7 +114,7 @@ describe("browser redirect", () => {
 
   it("ends an expired Gateway-origin sign-in without chat or CLI syntax", async () => {
     cleanups.push(prepareTailscalePublishedOrigin({ origin: "https://gw.example", mode: "serve" }));
-    const session = createProviderBrowserAuthSession({ openUrl: async () => {} });
+    const session = await createProviderBrowserAuthSession({ openUrl: async () => {} });
     cleanups.push(session.close);
     const result = session.authorize({
       state: "s2",

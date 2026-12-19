@@ -185,7 +185,7 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
           );
         }
         const ready = createDeferredCore<string>();
-        const session = createProviderBrowserAuthSession({
+        const session = await createProviderBrowserAuthSession({
           signal: action.signal,
           browserOrigin: client?.browserOrigin,
           authPolicy: client?.authPolicy,
@@ -197,6 +197,12 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
             ready.resolve(url);
           },
         });
+        try {
+          action.assertCurrent();
+        } catch (error) {
+          session.close();
+          throw error;
+        }
         cancel(key);
         const requestId = randomUUID();
         const cleanup = setTimeout(() => {

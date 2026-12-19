@@ -62,7 +62,7 @@ it.each(["complete", "cancel"] as const)("callback receipt: %s", async (outcome)
   const opened = createDeferredCore<string>();
   const allowPersistence = createDeferredCore();
   const cancellation = new AbortController();
-  const browser = createProviderBrowserAuthSession({
+  const browser = await createProviderBrowserAuthSession({
     signal: cancellation.signal,
     openUrl: async (url) => opened.resolve(url),
   });

@@ -1,5 +1,8 @@
+import type { IncomingMessage } from "node:http";
+import net from "node:net";
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveContainerPublishedGatewayPort } from "../../infra/container-environment.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import {
   isBrowserCopilotClient,
@@ -7,20 +10,56 @@ import {
   isWebchatClient,
 } from "../../utils/message-channel.js";
 import { isGatewayAuthGrantCurrent, isGatewayAuthPolicyCurrent } from "../auth-policy.js";
+import { getHeader } from "../http-header-value.js";
+import type { GatewayIngressAttribution } from "../ingress-attribution.js";
+import { hasForwardedRequestHeaders, isLoopbackHost } from "../net.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   openclawIdSubjectRolePolicy,
 } from "../openclaw-id/tunnel-principal.js";
 import { resolveOperatorRolePolicyForProfile } from "../operator-role-policy.js";
-import { checkGatewayWsBrowserOrigin, normalizeChromeExtensionOrigin } from "../origin-check.js";
+import {
+  checkGatewayWsBrowserOrigin,
+  isGatewayHostBrowserOrigin,
+  normalizeChromeExtensionOrigin,
+} from "../origin-check.js";
 import { resolveProfileActivityViewerId } from "../session-profile-activity-policy.js";
 import { invalidateGatewayPolicyClient } from "./ws-policy-close.js";
 import type { GatewayWsBrowserOrigin, GatewayWsClient } from "./ws-types.js";
+
+function resolvePublishedLoopbackPeer(
+  req: IncomingMessage,
+  ingress: GatewayIngressAttribution,
+): string | undefined {
+  if (ingress.kind !== "direct-remote" || hasForwardedRequestHeaders(req)) {
+    return undefined;
+  }
+  const port = resolveContainerPublishedGatewayPort({ requireLoopback: true });
+  const origin = getHeader(req, "origin");
+  if (
+    !port ||
+    !origin ||
+    !isGatewayHostBrowserOrigin({ origin, requestHost: getHeader(req, "host") })
+  ) {
+    return undefined;
+  }
+  const url = new URL(origin);
+  const peer = req.socket.remoteAddress;
+  return url.protocol === "http:" &&
+    isLoopbackHost(url.hostname) &&
+    Number(url.port || 80) === port &&
+    peer &&
+    net.isIP(peer) !== 0
+    ? peer
+    : undefined;
+}
 
 export function resolveGatewayWsBrowserOrigin(
   params: GatewayWsBrowserOrigin & {
     client: ConnectParams["client"];
     enforceOriginCheckForAnyClient: boolean;
+    request?: IncomingMessage;
+    ingress?: GatewayIngressAttribution;
   },
 ): GatewayWsBrowserOrigin | undefined {
   if (isBrowserCopilotClient(params.client) && normalizeChromeExtensionOrigin(params.origin)) {
@@ -33,10 +72,15 @@ export function resolveGatewayWsBrowserOrigin(
   ) {
     return undefined;
   }
+  const publishedLoopbackPeer =
+    params.request && params.ingress
+      ? resolvePublishedLoopbackPeer(params.request, params.ingress)
+      : undefined;
   return {
     requestHost: params.requestHost,
     origin: params.origin,
     isLocalClient: params.isLocalClient,
+    ...(publishedLoopbackPeer ? { publishedLoopbackPeer } : {}),
     remoteControlUiIngress: params.remoteControlUiIngress,
     ...(params.openclawIdTunnel ? { openclawIdTunnel: true } : {}),
     ...(params.managedTailscaleServe ? { managedTailscaleServe: true } : {}),

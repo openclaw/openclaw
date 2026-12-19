@@ -6,6 +6,7 @@ import { WizardNextResultSchema } from "../../../packages/gateway-protocol/src/i
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as jsonlSocket from "../../infra/jsonl-socket.js";
 import type { ProviderAuthChoiceMetadata } from "../../plugins/provider-auth-choices.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
@@ -491,6 +492,34 @@ describe("models.authLogin ownership", () => {
       expect(options.beforePersistentEffect).toThrow();
     },
   );
+
+  it("does not start a provider flow after cancellation during the host check", async () => {
+    const { h } = browserHarness({
+      origin: "http://127.0.0.1:18789",
+      requestHost: "127.0.0.1:18789",
+      isLocalClient: false,
+      publishedLoopbackPeer: "172.18.0.1",
+    });
+    const queried = gate();
+    const answer = gate();
+    vi.spyOn(jsonlSocket, "requestJsonlSocket").mockImplementationOnce(async () => {
+      queried.resolve();
+      await answer.promise;
+      return true;
+    });
+    const session = await h.begin();
+    await Promise.race([
+      queried.promise,
+      session.whenSettled().then(() => {
+        throw new Error("Provider flow completed before host verification settled.");
+      }),
+    ]);
+    await h.cancel();
+    answer.resolve();
+    await whenAdmittedWizardSessionSettled(session);
+    expect(session.getStatus()).toBe("cancelled");
+    expect(hooks.login).not.toHaveBeenCalled();
+  });
 
   it("models.authLogin preserves device-flow cancellation when its managed origin is withdrawn", async () => {
     const { h, withdraw } = browserHarness({ origin: publishedOrigin.origin });
