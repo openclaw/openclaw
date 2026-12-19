@@ -653,8 +653,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
-    // Exercise recovery of an existing queue-owned row. A live fork has
-    // its own authority check and owns its pre-dispatch failure.
     async function queueForRecovery(
       payload: PayloadOptions["payload"],
       route: Pick<Parameters<typeof sendDurableMessageBatch>[0], "to" | "threadId" | "session">,
@@ -839,7 +837,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
-    // Reproduce the released prepared batch without re-running either hook on drain.
     function restorePreBindingBatch(id: unknown) {
       assert(typeof id === "string");
       const { db } = openOpenClawStateDatabase();

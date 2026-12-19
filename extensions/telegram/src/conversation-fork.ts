@@ -97,8 +97,6 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       reason: "Check the active Telegram bot and start /fork again in its topic.",
     };
   }
-  // Recovery can use a new config after restart, including a different Bot
-  // API serving the same numeric bot, chat and topic IDs.
   const owner = {
     expectedApiEndpointId,
     ...(expectedBotUserId === undefined ? {} : { expectedBotUserId }),
@@ -151,7 +149,6 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
     bindRecapDelivery: (payload) => {
       const data = payload.channelData?.telegram;
       const telegram = isRecord(data) ? data : {};
-      // These actions use independent dispatch paths and cannot carry a recap.
       if (payload.location || telegram.reaction !== undefined) {
         throw new Error(
           "Keep the Telegram fork recap as a message. Check reply hooks for reactions or locations.",
@@ -204,7 +201,6 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
           metadata: { threadName: title, boundBy: params.senderId },
           assertCurrent: () => {
             assertCurrent();
-            // A reload can replace the binding manager after topic creation.
             const manager = getTelegramThreadBindingManager(params.accountId);
             if (manager?.topicEndpoint !== expectedApiEndpointId) {
               throw new Error(

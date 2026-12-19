@@ -15,7 +15,6 @@ vi.mock("openclaw/plugin-sdk/session-binding-runtime", () => ({
 vi.mock("./send-runtime.js", () => ({
   loadTelegramSendModule: async () => ({ createForumTopicTelegram: mocks.create }),
 }));
-// The in-memory binding service above has the same owner as the request.
 vi.mock("./thread-bindings.js", () => ({
   getTelegramThreadBindingManager: () => ({
     topicEndpoint: "telegram",

@@ -440,7 +440,7 @@ async function runReconciledSentCommitHooks(params: {
 async function resolveCompletedOwnerBeforeRecovery(
   opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner; replayDenied: boolean },
   stateContext: DeliveryQueueStateContext,
-): Promise<"continue" | "recovered" | "failed" | "moved-to-failed"> {
+): Promise<"continue" | "recovered" | "failed" | "moved-to-failed" | { lookupError: string }> {
   const completion = opts.entry.deliveryCompletion;
   if (!completion) {
     return "continue";
@@ -455,11 +455,7 @@ async function resolveCompletedOwnerBeforeRecovery(
       stateContext,
     );
   } catch (error) {
-    const errMsg = `delivery owner state unavailable: ${formatErrorMessage(error)}`;
-    await opts.owner.fail(failDelivery, errMsg).catch(() => undefined);
-    opts.onFailed?.(opts.entry, errMsg);
-    opts.log.warn(`Delivery entry ${opts.entry.id} ${errMsg}`);
-    return "failed";
+    return { lookupError: `delivery owner state unavailable: ${formatErrorMessage(error)}` };
   }
   if (
     operation.state === "prepared" ||
@@ -1109,7 +1105,9 @@ async function processQueuedRecovery(
   }
   const maxRetries = resolveMaxRetries(entry);
   const attemptCount = resolveDeliveryQueueAttemptCount(entry);
-  const exhausted = attemptCount >= maxRetries && !needsUnknownSendReconciliation(entry);
+  const needsReconciliation = needsUnknownSendReconciliation(entry);
+  const exhausted = attemptCount >= maxRetries && !needsReconciliation;
+  const replayDenied = admission.status !== "allowed" || exhausted;
   // Admission controls another platform attempt. A completed owner still
   // needs its original outcome acknowledged, even when replay is forbidden.
   const owner = createQueuedDeliveryOwner(
@@ -1147,11 +1145,25 @@ async function processQueuedRecovery(
     },
   };
   const ownerState = await resolveCompletedOwnerBeforeRecovery(
-    { ...recovery, replayDenied: admission.status !== "allowed" || exhausted },
+    { ...recovery, replayDenied },
     stateContext,
   );
   if (opts.shouldContinue?.() === false) {
     return "stop";
+  }
+  const waitForReplay = () => waitForQueuedReplay(opts, context, label, decision.bypassBackoff);
+  if (typeof ownerState === "object") {
+    // A scan may inspect completion early. Only a due retry can spend an
+    // attempt, and a lookup failure cannot resolve an ambiguous platform send.
+    if (!replayDenied && !needsReconciliation) {
+      const schedule = await waitForReplay();
+      if (schedule !== "ready") {
+        return schedule;
+      }
+      await recordRecoveryFailure(owner, ownerState.lookupError);
+    }
+    recovery.onFailed?.(entry, ownerState.lookupError);
+    return "continue";
   }
   if (ownerState !== "continue") {
     return "continue";
@@ -1190,7 +1202,7 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
-  const schedule = await waitForQueuedReplay(opts, context, label, decision.bypassBackoff);
+  const schedule = await waitForReplay();
   if (schedule !== "ready") {
     return schedule;
   }
