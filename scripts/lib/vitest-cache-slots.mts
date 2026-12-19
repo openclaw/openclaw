@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { FileLockHandle } from "@openclaw/fs-safe/file-lock";
+import type { Root } from "@openclaw/fs-safe/root";
 import {
   loadVitestPerformanceConfig,
   resolveVitestFsModuleCacheRoot,
@@ -66,11 +66,11 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
     configCacheKey(spec.config, cwd),
   );
   const directory = path.join(repoRoot, relativeDirectory);
+  let cache: Root;
   try {
-    mkdirSync(directory, { recursive: true });
-    if (realpathSync(directory) !== path.join(realpathSync(repoRoot), relativeDirectory)) {
-      return run(spec);
-    }
+    const { root } = await import("@openclaw/fs-safe/root");
+    cache = await root(repoRoot, { symlinks: "reject", mutationSymlinks: "reject" });
+    await cache.mkdir(relativeDirectory);
   } catch {
     return run(spec);
   }
@@ -84,15 +84,7 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   let clearRecords: () => Promise<void>;
   let lock: FileLockHandle | undefined;
   try {
-    const [{ acquireFileLock }, { root }] = await Promise.all([
-      import("@openclaw/fs-safe/file-lock"),
-      import("@openclaw/fs-safe/root"),
-    ]);
-    const cache = await root(path.dirname(directory), {
-      symlinks: "reject",
-      mutationSymlinks: "reject",
-    });
-    const cacheName = path.basename(directory);
+    const { acquireFileLock } = await import("@openclaw/fs-safe/file-lock");
     const lockPath = `${directory}.lock`;
     lock = await acquireFileLock(directory, {
       lockPath,
@@ -105,7 +97,7 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
       shouldReclaim: () => false,
     });
     clearRecords = async () => {
-      const projects = `${cacheName}/vitest`;
+      const projects = `${relativeDirectory}/vitest`;
       if (await cache.exists(projects)) {
         const directories: string[] = [];
         for await (const project of cache.entries(projects, { symlinks: "reject" })) {

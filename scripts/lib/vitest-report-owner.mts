@@ -75,7 +75,6 @@ function caseInventory(reports: JsonTestResults[]) {
 export async function createVitestReportOwner(invocations: Invocation[], cwd: string) {
   if (
     invocations.length < 2 ||
-    invocations.some(({ args }) => args[0] !== "run") ||
     !invocations.some(({ args }) => args.some((arg) => /^--reporters?(?:=|$)/u.test(arg))) ||
     !invocations.some(({ args }) =>
       args.some((arg) => /^--output(?:File|-file)(?:\.|=|$)/u.test(arg)),
@@ -96,6 +95,16 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
     return reporters.includes("json") && output && !option.watch ? { reporters, output } : null;
   });
   if (requests.every((request) => !request)) {
+    return null;
+  }
+  if (invocations.some(({ args }) => args[0] !== "run")) {
+    const destinations = requests.flatMap((request) =>
+      request ? [path.resolve(cwd, request.output)] : [],
+    );
+    assert(
+      new Set(destinations).size === destinations.length,
+      "Native subcommands across multiple projects require distinct JSON output files. Run each project separately.",
+    );
     return null;
   }
   assert(requests.every(Boolean), "Every invocation must share the explicit JSON file request");

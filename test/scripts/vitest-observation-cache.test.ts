@@ -154,6 +154,11 @@ await createVitestCacheSlots()({
 assert.ok(!fs.existsSync(path.join(directory, "vitest", "fixture", "dependencies.json")), "joined capture must remove native records");
 assert.equal(fs.readFileSync(path.join(directory, "optimizer-state"), "utf8"), "retained");
 assert.ok(!fs.existsSync(directory + ".lock"));
+fs.rmSync(path.dirname(directory), { recursive: true });
+fs.mkdirSync("prunable-cache");
+fs.writeFileSync("prunable-cache/old-transform", "old");
+fs.symlinkSync(path.resolve("prunable-cache"), path.dirname(directory), "dir");
+assert.equal(pruneFsModuleCache(path.resolve("prunable-cache"), 0).removedFiles, 1);
 `,
         { imports: [new URL("../../scripts/tsx.mjs", import.meta.url).href] },
       ),
@@ -190,6 +195,7 @@ it.skipIf(process.platform === "win32").each(["root", "config", "parent", "proje
       return { groupJoined: true };
     });
     if (position === "root" || position === "config") {
+      const entries = fs.readdirSync(outside);
       expect(
         projectWorkspaceEntries(
           [{ path: "storage/project/dependencies.json", type: "file" }],
@@ -197,6 +203,7 @@ it.skipIf(process.platform === "win32").each(["root", "config", "parent", "proje
         ),
       ).toHaveLength(1);
       expect(visitInAnotherProcess({ ...spec, env })).toBeNull();
+      expect(fs.readdirSync(outside)).toEqual(entries);
     }
     const result = await createVitestCacheSlots(process.platform, spec.cwd)(
       spec,
@@ -206,6 +213,7 @@ it.skipIf(process.platform === "win32").each(["root", "config", "parent", "proje
       }),
     );
     expect(result.directory).toBeUndefined();
+    expect(fs.readdirSync(outside)).toEqual(["project"]);
     expect(fs.readFileSync(record, "utf8")).toBe("unowned record");
   },
 );

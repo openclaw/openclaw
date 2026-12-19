@@ -287,15 +287,18 @@ export function pruneFsModuleCache(root: string, maxBytes = FS_MODULE_CACHE_MAX_
 
   const files: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
   let totalBytes = 0;
-  const observationSegment = `${sep}${VITEST_OBSERVATION_CACHE_SUBDIR}`;
   const observationRoot = join(process.cwd(), VITEST_OBSERVATION_CACHE_SUBDIR);
-  const observationReal = existsSync(observationRoot) ? realpathSync(observationRoot) : undefined;
+  let observationReal: string | undefined;
+  if (existsSync(observationRoot)) {
+    const resolved = realpathSync(observationRoot);
+    if (resolved === join(realpathSync(process.cwd()), VITEST_OBSERVATION_CACHE_SUBDIR)) {
+      observationReal = resolved;
+    }
+  }
   const visit = (directory: string) => {
     if (
-      directory.endsWith(observationSegment) ||
-      directory.includes(`${observationSegment}${sep}`) ||
-      (observationReal !== undefined &&
-        (directory === observationReal || directory.startsWith(`${observationReal}${sep}`)))
+      observationReal !== undefined &&
+      (directory === observationReal || directory.startsWith(`${observationReal}${sep}`))
     ) {
       return;
     }
