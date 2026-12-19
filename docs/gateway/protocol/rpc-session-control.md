@@ -59,6 +59,15 @@ Other recorded submissions return
 `{ runId, status: "ok" }`, even if there is no saved outcome. This confirms
 acceptance only. It does not guarantee completion or automatic restart recovery.
 
+When the exact indexed submission has a saved outcome, a replay can additionally
+include `inputCompletion`: `success`, `failure`, `timeout`, or `cancellation`.
+This is an observation of that original input, not the conversation's latest run.
+It does not change the reply's acceptance status or error. Cached replies preserve
+their original fields and may carry the observation in the payload and, for an
+error, in `error.details.inputCompletion`. Queued inputs and active-steer receipts
+do not expose this observation. Omission means completion is unconfirmed, not
+successful. The field contains no saved error text or internal receipt payload.
+
 An admission reservation without accepted or recorded input returns a retryable
 error so the sender retains its pending payload. Duplicate protection lasts while
 the user row or input receipt remains in that session. It ends if the session

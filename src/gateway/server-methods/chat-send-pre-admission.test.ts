@@ -55,6 +55,7 @@ const submittedSource = vi.hoisted(() => ({
     source?: "pending";
     state?: "cancelled" | "queued";
     endCause?: "user-stop" | "restart-unrecoverable";
+    completion?: import("../../agents/agent-run-terminal-outcome.types.js").AgentRunTerminalOutcome;
   },
 }));
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => ({
@@ -89,6 +90,51 @@ it.each(["user-stop", "restart-unrecoverable", undefined] as const)(
     });
   },
 );
+
+it("adds exact completion observations to cached replies without rewriting their outcome", async () => {
+  submittedInput.mockResolvedValue(submittedMessage(params));
+  cacheSuccess(params, 100, params.request.requestIdentity);
+  const cached = params.context.dedupe.get(`chat:${params.session.clientRunId}`)!;
+  submittedSource.value = { completion: { status: "ok", reason: "completed" } };
+  expect(await runChatSendPreAdmission(params)).toBe(false);
+  expectCached({ runId: params.session.clientRunId, status: "ok", inputCompletion: "success" });
+  expect(cached.payload).toEqual({ runId: params.session.clientRunId, status: "ok" });
+
+  params.respond.mockClear();
+  submittedSource.value = {};
+  expect(await runChatSendPreAdmission(params)).toBe(false);
+  expectCached({ runId: params.session.clientRunId, status: "ok" });
+
+  params.respond.mockClear();
+  submittedSource.value = {
+    completion: { status: "timeout", reason: "hard_timeout", timeoutPhase: "tool_execution" },
+  };
+  expect(await runChatSendPreAdmission(params)).toBe(false);
+  expectCached({ runId: params.session.clientRunId, status: "ok", inputCompletion: "timeout" });
+
+  params.respond.mockClear();
+  const error = { code: "UNAVAILABLE", message: "Original failure", details: { original: true } };
+  const payload = {
+    runId: params.session.clientRunId,
+    status: "timeout",
+    summary: "Original summary",
+  };
+  params.context.dedupe.set(`chat:${params.session.clientRunId}`, {
+    ...cached,
+    ok: false,
+    payload,
+    error,
+  });
+  expect(await runChatSendPreAdmission(params)).toBe(false);
+  expect(params.respond).toHaveBeenCalledWith(
+    false,
+    { ...payload, inputCompletion: "timeout" },
+    { ...error, details: { original: true, inputCompletion: "timeout" } },
+    { cached: true },
+  );
+  expect(error.details).toEqual({ original: true });
+  expect(payload).not.toHaveProperty("inputCompletion");
+});
 
 it("reports durable queued input in flight instead of a cached terminal response", async () => {
   submittedInput.mockResolvedValue(submittedMessage(params));

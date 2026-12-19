@@ -187,7 +187,7 @@ describe("memory.search gateway method", () => {
 
   it("keeps switch intent in core storage across Memory Core deactivation and scopes it to its requester", async () => {
     const cfg: OpenClawConfig = {
-      agents: { ownership: "explicit", entries: { main: {}, ember: {} } },
+      agents: { ownership: "explicit", entries: { main: {}, ember: {}, constructor: {} } },
       plugins: { allow: ["knowledge"] },
     };
     await withOwner(cfg, async () => {
@@ -226,6 +226,7 @@ describe("memory.search gateway method", () => {
             agents: string[];
             hash?: string;
             rollback?: string;
+            sessions?: Record<string, string>;
           } | null;
         };
       };
@@ -235,7 +236,7 @@ describe("memory.search gateway method", () => {
       const { intent } = await invoke({ operation: "prepare", baseHash, agentId: "ember" });
       expect(intent).toMatchObject({
         agentId: "ember",
-        agents: ["main", "ember"],
+        agents: ["main", "ember", "constructor"],
         baseHash,
         restore: null,
       });
@@ -257,6 +258,35 @@ describe("memory.search gateway method", () => {
       await expect(
         invoke({ operation: "finish", id: intent!.id }, "requester-a", stopped.signal),
       ).rejects.toThrow("Request authority ended");
+      const bind = {
+        operation: "session",
+        id: intent!.id,
+        agentId: "main",
+        sessionId: "original-import-session",
+      };
+      await expect(invoke(bind, "requester-b")).rejects.toThrow("Another person");
+      await expect(invoke(bind, "requester-a", stopped.signal)).rejects.toThrow(
+        "Request authority ended",
+      );
+      await expect(invoke({ ...bind, agentId: "unknown" })).rejects.toThrow(
+        "Unknown memory switch",
+      );
+      const bindings = await Promise.all([invoke(bind), invoke(bind)]);
+      expect(bindings.every((result) => result.intent?.sessions?.main === bind.sessionId)).toBe(
+        true,
+      );
+      await invoke(bind);
+      await expect(invoke({ ...bind, sessionId: "replacement" })).rejects.toThrow(
+        "original memory import conversation changed",
+      );
+      expect((await invoke({ operation: "read" })).intent?.sessions).toEqual({
+        main: bind.sessionId,
+      });
+      const prototypeBind = { ...bind, agentId: "constructor", sessionId: "constructor-import" };
+      await invoke(prototypeBind);
+      const ownSessions = (await invoke({ operation: "read" })).intent?.sessions;
+      expect(Object.hasOwn(ownSessions!, "constructor")).toBe(true);
+      expect(ownSessions?.["constructor"]).toBe(prototypeBind.sessionId);
       await invoke({ operation: "saved", id: intent!.id, hash: "switched" });
       expect((await invoke({ operation: "read" })).intent?.hash).toBe("switched");
       const rollback = { operation: "rollback", id: intent!.id, reason: "Import failed." };
@@ -265,6 +295,7 @@ describe("memory.search gateway method", () => {
       );
       expect((await invoke({ operation: "read" })).intent).not.toHaveProperty("rollback");
       await invoke(rollback);
+      await expect(invoke(bind)).rejects.toThrow("restoring its previous settings");
       await invoke({ operation: "saved", id: intent!.id, hash: "later" });
       await invoke({ ...rollback, reason: "Later failure." });
       await expect(invoke({ operation: "finish", id: intent!.id })).rejects.toThrow(

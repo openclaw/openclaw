@@ -17,6 +17,7 @@ type SwitchIntent = {
   restore: string | null;
   hash?: string;
   rollback?: string;
+  sessions?: Record<string, string>;
 };
 
 export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (options) => {
@@ -77,6 +78,32 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
         return;
       } else if (!intent || intent.id !== params.id) {
         throw new MemorySwitchRefusal("This memory switch is no longer pending.");
+      } else if (
+        operation === "session" &&
+        typeof params.agentId === "string" &&
+        intent.agents.includes(params.agentId) &&
+        typeof params.sessionId === "string" &&
+        params.sessionId
+      ) {
+        if (intent.rollback) {
+          throw new MemorySwitchRefusal("The memory switch is restoring its previous settings.");
+        }
+        const sessionId =
+          intent.sessions && Object.hasOwn(intent.sessions, params.agentId)
+            ? intent.sessions[params.agentId]
+            : undefined;
+        if (
+          sessionId !== undefined &&
+          (typeof sessionId !== "string" || sessionId !== params.sessionId)
+        ) {
+          throw new MemorySwitchRefusal("The original memory import conversation changed.");
+        }
+        if (!sessionId) {
+          intent = {
+            ...intent,
+            sessions: { ...intent.sessions, [params.agentId]: params.sessionId },
+          };
+        }
       } else if (operation === "saved" && typeof params.hash === "string" && params.hash) {
         if (!intent.hash) {
           intent = { ...intent, hash: params.hash };
@@ -101,10 +128,24 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
             ? { operation: "update", action: "set", value: intent }
             : { operation: "delete", action: "delete" },
         );
-        if (result.status === "conflict" && (operation !== "finish" || result.current.value)) {
-          throw new MemorySwitchRefusal(
-            "The memory switch changed. Reopen Memory settings to check it.",
-          );
+        if (result.status === "conflict") {
+          const current = result.current.value;
+          if (
+            operation === "session" &&
+            current &&
+            current.id === intent?.id &&
+            !current.rollback &&
+            typeof params.agentId === "string" &&
+            current.sessions &&
+            Object.hasOwn(current.sessions, params.agentId) &&
+            current.sessions[params.agentId] === params.sessionId
+          ) {
+            intent = current;
+          } else if (operation !== "finish" || current) {
+            throw new MemorySwitchRefusal(
+              "The memory switch changed. Reopen Memory settings to check it.",
+            );
+          }
         }
       }
     }

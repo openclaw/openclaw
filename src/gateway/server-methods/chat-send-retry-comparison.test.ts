@@ -1,7 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import {
   compareChatSendSubmittedInput,
+  respondRecordedChatSend,
   type ChatSendRetryComparison,
 } from "./chat-send-retry-comparison.js";
 
@@ -120,4 +121,44 @@ it("preserves the ordinary chat text-only legacy comparison", () => {
       },
     ),
   ).toBe(false);
+});
+
+it("observes retained input completion without changing replay acceptance", () => {
+  const respond = vi.fn();
+  const retained = comparison(undefined);
+  for (const [completion, observed] of [
+    [{ status: "ok", reason: "completed" }, "success"],
+    [undefined, undefined],
+    [{ status: "timeout", reason: "hard_timeout", timeoutPhase: "tool_execution" }, "timeout"],
+  ] as const) {
+    respondRecordedChatSend(respond, session.clientRunId, { ...retained, completion });
+    expect(respond).toHaveBeenLastCalledWith(
+      true,
+      {
+        runId: session.clientRunId,
+        status: "ok",
+        ...(observed ? { inputCompletion: observed } : {}),
+      },
+      undefined,
+      { cached: true, runId: session.clientRunId },
+    );
+  }
+  retained.completion = { status: "error", reason: "failed", error: "private failure detail" };
+  respondRecordedChatSend(respond, session.clientRunId, retained);
+  expect(respond).toHaveBeenLastCalledWith(
+    false,
+    expect.objectContaining({ status: "error" }),
+    expect.objectContaining({ code: "UNAVAILABLE", details: { reason: "chat-input-failed" } }),
+    { cached: true, runId: session.clientRunId },
+  );
+  respondRecordedChatSend(respond, session.clientRunId, { ...retained, state: "queued" });
+  expect(respond.mock.lastCall?.[1]).toEqual({ runId: session.clientRunId, status: "in_flight" });
+  retained.completion = {
+    status: "ok",
+    reason: "completed",
+    activeSteer: { runId: "active-run", status: "accepted" },
+  };
+  respondRecordedChatSend(respond, session.clientRunId, retained);
+  expect(respond.mock.lastCall?.[1]).toEqual({ runId: session.clientRunId, status: "ok" });
+  expect(JSON.stringify(respond.mock.calls)).not.toContain("private failure detail");
 });

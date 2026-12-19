@@ -168,10 +168,22 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
   );
 }
 
+function isFailedInputCompletion(value: unknown) {
+  return value === "failure" || value === "timeout" || value === "cancellation";
+}
+
+type MemoryImportIntent = {
+  id: string;
+  agents: string[];
+  rollback?: string;
+  sessions?: Record<string, string>;
+};
+
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
-  const { intent } = await host.request<{
-    intent?: { id: string; agents: string[]; rollback?: string } | null;
-  }>("memory.knowledgeImport.state", { operation: "read" });
+  const { intent } = await host.request<{ intent?: MemoryImportIntent | null }>(
+    "memory.knowledgeImport.state",
+    { operation: "read" },
+  );
   if (intent === null) {
     return;
   }
@@ -201,20 +213,47 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
   for (const id of intent.agents) {
     const incomplete = () => failure(id, "importIncomplete");
     try {
-      const session = await host.request<{ key: string; sessionId: string }>("sessions.create", {
-        key: `agent:${id}:dashboard:knowledge-memory-switch-${intent.id}`,
-        agentId: id,
-        displayName: scribeLabel(scribe),
-        surface: "plugin-dock",
-        idempotencyKey: `knowledge:memory-switch:${intent.id}:${id}`,
-      });
+      const key = `agent:${id}:dashboard:knowledge-memory-switch-${intent.id}`;
+      let sessionId =
+        intent.sessions && Object.hasOwn(intent.sessions, id) ? intent.sessions[id] : undefined;
+      if (sessionId !== undefined && (typeof sessionId !== "string" || !sessionId)) {
+        throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+      }
+      if (!sessionId) {
+        const created = await host.request<{ key: string; sessionId: string }>("sessions.create", {
+          key,
+          agentId: id,
+          displayName: scribeLabel(scribe),
+          surface: "plugin-dock",
+          idempotencyKey: `knowledge:memory-switch:${intent.id}:${id}`,
+        });
+        const bound = await host.request<{ intent?: MemoryImportIntent | null }>(
+          "memory.knowledgeImport.state",
+          { operation: "session", id: intent.id, agentId: id, sessionId: created.sessionId },
+        );
+        if (
+          bound.intent?.id !== intent.id ||
+          bound.intent.rollback ||
+          !bound.intent.sessions ||
+          !Object.hasOwn(bound.intent.sessions, id) ||
+          bound.intent.sessions[id] !== created.sessionId
+        ) {
+          throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+        }
+        sessionId = created.sessionId;
+      }
+      const session = { key, sessionId };
       const snapshot: ScribeSnapshot = { scribe, jobs: [], status: "available", session };
       const runId = setupIdempotencyKey("memory", session.key, intent.id);
       const receiptHistory = await host.request<{
+        sessionId?: string;
         inputReceipts: { runId: string; cancelled?: boolean }[];
       }>("chat.history", { sessionKey: session.key, agentId: id, limit: 1, inputRunIds: [runId] });
       if (!Array.isArray(receiptHistory.inputReceipts)) {
         throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+      }
+      if (receiptHistory.sessionId !== session.sessionId) {
+        throw incomplete();
       }
       const accepted = receiptHistory.inputReceipts.find((receipt) => receipt.runId === runId);
       if (accepted?.cancelled) {
@@ -250,6 +289,12 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
           if (replay.status !== "ok") {
             continue;
           }
+          if (isFailedInputCompletion(replay.inputCompletion)) {
+            throw incomplete();
+          }
+          if (replay.inputCompletion !== "success") {
+            continue;
+          }
         } else if (result.status !== "ok") {
           throw incomplete();
         }
@@ -265,8 +310,6 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
             replayed &&
             (!current ||
               current.sessionId !== session.sessionId ||
-              current.lastRunId !== runId ||
-              current.status !== "done" ||
               current.hasActiveRun !== false ||
               history.inFlightRun)
           ) {
@@ -290,7 +333,9 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         isRecord(error) &&
         (error.gatewayCode === "INVALID_REQUEST" ||
           error.gatewayCode === "FORBIDDEN" ||
-          (isRecord(error.details) && error.details.reason === "chat-input-failed"))
+          (isRecord(error.details) &&
+            (error.details.reason === "chat-input-failed" ||
+              isFailedInputCompletion(error.details.inputCompletion))))
       ) {
         throw incomplete();
       }
@@ -312,7 +357,11 @@ function sendScribeOnce(
     setup.scribe === "memory" && "sources" in setup.options
       ? { kind: "memory", sources: setup.options.sources }
       : setup.scribe;
-  return host.request<{ runId: string; status?: string }>("chat.send", {
+  return host.request<{
+    runId: string;
+    status?: string;
+    inputCompletion?: "success" | "failure" | "timeout" | "cancellation";
+  }>("chat.send", {
     sessionKey,
     agentId,
     ...(setup.scribe === "memory" && snapshot.session?.sessionId

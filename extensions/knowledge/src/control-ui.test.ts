@@ -219,6 +219,12 @@ function memoryImportFixture(
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
   const sessions = new Map<string, { key: string; sessionId: string }>();
   const creationReceipts = new Map<string, { key: string; expiresAt: number }>();
+  const intent = {
+    id: "switch-attempt",
+    agents: ["ember", "birch"],
+    sessions: {} as Record<string, string>,
+  };
+  let nextSession = 0;
   const creates: Record<string, unknown>[] = [];
   const sends: Record<string, unknown>[] = [];
   const inputs: Record<string, unknown>[] = [];
@@ -229,6 +235,8 @@ function memoryImportFixture(
     recovery: undefined as "live" | "failed" | "done" | undefined,
     recoveryAgent: "birch",
     replayStatus: undefined as "ok" | "in_flight" | undefined,
+    replayCompletion: "success" as "success" | "failure" | "timeout" | "cancellation" | undefined,
+    replayError: false,
     recoveryWaits: 0,
     failureReplays: 0,
     preflights: 0,
@@ -238,12 +246,20 @@ function memoryImportFixture(
     terminalLost: false,
     birchReport: "needs attention" as string | undefined,
     historyState: "done" as "done" | "running" | "unknown",
+    historyLastRunId: undefined as string | undefined,
+    reportReads: 0,
     historyFailure: undefined as "initial" | "older" | undefined,
     olderHistoryFailures: 0,
   };
   const request = async (method: string, params: Record<string, unknown>) => {
     if (method === "memory.knowledgeImport.state") {
-      return { intent: { id: "switch-attempt", agents: ["ember", "birch"] } };
+      if (params.operation === "session") {
+        const agentId = String(params.agentId);
+        if (!Object.hasOwn(intent.sessions, agentId)) {
+          intent.sessions = { ...intent.sessions, [agentId]: String(params.sessionId) };
+        }
+      }
+      return { intent };
     }
     if (method === "plugins.sessionAction") {
       if (params.actionId === "scribe_preflight") {
@@ -254,7 +270,7 @@ function memoryImportFixture(
         result:
           params.actionId === "stores_snapshot"
             ? {
-                agents: ["ember", "birch"].map((id) => ({
+                agents: intent.agents.map((id) => ({
                   id,
                   name: id === "birch" ? snapshotName : id,
                   binding: `agent:${id}`,
@@ -275,7 +291,7 @@ function memoryImportFixture(
           ? params.key
           : `agent:${String(params.agentId)}:dashboard:generated-${sessions.size}`;
       if (!sessions.has(key)) {
-        sessions.set(key, { key, sessionId: `session-${sessions.size}` });
+        sessions.set(key, { key, sessionId: `session-${nextSession++}` });
       }
       creationReceipts.set(String(params.idempotencyKey), {
         key,
@@ -284,7 +300,14 @@ function memoryImportFixture(
       return sessions.get(key);
     }
     if (method === "chat.history") {
-      const runId = inputs.find((input) => input.sessionKey === params.sessionKey)?.idempotencyKey;
+      if (!params.inputRunIds) {
+        state.reportReads += 1;
+      }
+      const session = sessions.get(String(params.sessionKey));
+      const runId = inputs.find(
+        (input) =>
+          input.sessionKey === params.sessionKey && input.expectedSessionId === session?.sessionId,
+      )?.idempotencyKey;
       const recovering = state.recovery && params.agentId === state.recoveryAgent;
       if (
         recovering &&
@@ -299,6 +322,7 @@ function memoryImportFixture(
       const active = recovering && state.historyState === "running";
       const report = params.agentId === "ember" ? "done" : state.birchReport;
       return {
+        sessionId: session?.sessionId,
         inputReceipts: runId
           ? [{ runId, cancelled: state.stopped && params.agentId === "birch" }]
           : [],
@@ -307,7 +331,7 @@ function memoryImportFixture(
           : {
               sessionInfo: {
                 ...sessions.get(String(params.sessionKey)),
-                lastRunId: active ? undefined : runId,
+                lastRunId: active ? undefined : (state.historyLastRunId ?? runId),
                 status: active ? "running" : "done",
                 hasActiveRun: Boolean(active),
                 activeRunIds: active ? [runId] : [],
@@ -339,7 +363,11 @@ function memoryImportFixture(
     }
     if (method === "chat.send") {
       sends.push(params);
-      const accepted = inputs.find((input) => input.idempotencyKey === params.idempotencyKey);
+      const accepted = inputs.find(
+        (input) =>
+          input.idempotencyKey === params.idempotencyKey &&
+          input.expectedSessionId === params.expectedSessionId,
+      );
       if (accepted) {
         expect(params).toEqual(accepted);
         if (state.recovery === "failed" && params.agentId === state.recoveryAgent) {
@@ -349,9 +377,16 @@ function memoryImportFixture(
             details: { reason: "chat-input-failed" },
           });
         }
+        if (state.replayError) {
+          throw Object.assign(new Error("Cached native outcome."), {
+            gatewayCode: "UNAVAILABLE",
+            details: { inputCompletion: state.replayCompletion },
+          });
+        }
         return {
           runId: params.idempotencyKey,
           status: state.replayStatus ?? (state.recovery === "live" ? "in_flight" : "ok"),
+          ...(state.replayCompletion ? { inputCompletion: state.replayCompletion } : {}),
         };
       }
       inputs.push(params);
@@ -397,7 +432,7 @@ function memoryImportFixture(
   });
   const invoke = () =>
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal });
-  return { invoke, state, sessions, creates, sends, inputs };
+  return { invoke, state, intent, sessions, creates, sends, inputs };
 }
 
 it.each([
@@ -407,7 +442,10 @@ it.each([
 ])("resumes accepted imports and describes partial failures ($name)", async (scenario) => {
   const { label } = scenario;
   const resume = scenario.name === "Birch Grove";
-  const { invoke, state, sessions, creates, sends, inputs } = memoryImportFixture(scenario, resume);
+  const { invoke, state, intent, sessions, creates, sends, inputs } = memoryImportFixture(
+    scenario,
+    resume,
+  );
   if (resume) {
     await expect(invoke()).rejects.toThrow("Connection closed");
     state.now += 5 * 60_000 + 1;
@@ -465,13 +503,25 @@ it.each([
   expect(sessions.size).toBe(2);
   expect(inputs).toHaveLength(2);
   expect(state.preflights).toBe(2);
-  expect(state.creationReceiptMisses).toBe(resume ? 5 : 2);
   expect(creates.every((create) => create.surface === "plugin-dock")).toBe(true);
   expect(creates.every((create) => create.model === undefined)).toBe(true);
   expect(sends).toHaveLength(resume ? 4 : 2);
   expect(sends.every((send) => send.model === undefined)).toBe(true);
   expect(sends.every((send) => send.requireIdle === undefined)).toBe(true);
   expect(sends.every((send) => send.retryAbortedAttempt === undefined)).toBe(true);
+  if (resume) {
+    const original = inputs[0]!;
+    state.recovery = undefined;
+    state.now += 5 * 60_000 + 1;
+    sessions.delete(String(original.sessionKey));
+    const attempts = sends.length;
+    await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+    expect(sessions.has(String(original.sessionKey))).toBe(false);
+    expect(inputs).toHaveLength(2);
+    expect(sends).toHaveLength(attempts);
+    expect(intent.sessions.ember).toBe(original.expectedSessionId);
+  }
+  expect(state.creationReceiptMisses).toBe(2);
 });
 
 it("recovers completed exact-run imports when native wait cannot restore the result", async () => {
@@ -482,6 +532,7 @@ it("recovers completed exact-run imports when native wait cannot restore the res
   expect(inputs).toHaveLength(1);
   state.recovery = "done";
   state.recoveryAgent = "ember";
+  state.historyLastRunId = "unrelated-run";
   await expect(invoke()).resolves.toBeUndefined();
   expect(state.recoveryWaits).toBe(1);
   expect(inputs).toHaveLength(2);
@@ -544,6 +595,56 @@ it("recovers completed exact-run imports when native wait cannot restore the res
   expect(sends.every((send) => send.model === undefined)).toBe(true);
   expect(sends.every((send) => send.requireIdle === undefined)).toBe(true);
   expect(sends.every((send) => send.retryAbortedAttempt === undefined)).toBe(true);
+});
+
+it("requires an observed original completion before settling a replayed memory import", async () => {
+  const { invoke, state, inputs } = memoryImportFixture({}, true);
+  state.queued = false;
+  state.birchReport = "done";
+  await expect(invoke()).rejects.toThrow("Connection closed");
+  state.recovery = "live";
+  state.recoveryAgent = "ember";
+  state.replayStatus = "ok";
+  state.replayCompletion = undefined;
+  let settled = false;
+  const pending = Promise.resolve(invoke()).finally(() => {
+    settled = true;
+  });
+  try {
+    await vi.waitFor(() => expect(settled || state.recoveryWaits === 2).toBe(true));
+    expect(settled).toBe(false);
+    expect(state.reportReads).toBe(0);
+    expect(inputs).toHaveLength(1);
+  } finally {
+    state.liveWait.resolve({ status: "ok", terminalReply: { text: "Scribe status: done" } });
+    await pending;
+  }
+  for (const outcome of ["failure", "timeout", "cancellation"] as const) {
+    state.replayCompletion = outcome;
+    state.recoveryWaits = 0;
+    await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+    expect(state.recoveryWaits).toBe(1);
+    expect(state.reportReads).toBe(0);
+  }
+  state.replayError = true;
+  state.replayCompletion = "timeout";
+  state.recoveryWaits = 0;
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+  expect(state.reportReads).toBe(0);
+  expect(inputs).toHaveLength(2);
+});
+
+it("records own import-session references for a prototype-named agent", async () => {
+  const { invoke, state, intent, creates, inputs } = memoryImportFixture({});
+  intent.agents = ["constructor"];
+  state.birchReport = "done";
+  await expect(invoke()).resolves.toBeUndefined();
+  expect(creates).toHaveLength(1);
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0]?.agentId).toBe("constructor");
+  expect(inputs[0]?.expectedSessionId).toBe("session-0");
+  expect(Object.hasOwn(intent.sessions, "constructor")).toBe(true);
+  expect(intent.sessions["constructor"]).toBe("session-0");
 });
 
 it("settles only an explicitly cleared memory import intent without import effects", async () => {
