@@ -111,7 +111,7 @@ export function formatFailureReport(report, { repository, runId }) {
     }\n`;
   }
   lines.push(
-    "| Job | Conclusion | Class | Scheduled main evidence | Reason |",
+    "| Job | Conclusion | Class | Main evidence | Reason |",
     "| --- | --- | --- | --- | --- |",
   );
   for (const [index, entry] of report.failures.entries()) {
@@ -137,6 +137,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     runId: Number(process.env.GITHUB_RUN_ID),
     runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
     pullRequestNumber: Number(process.env.OPENCLAW_CI_PR_NUMBER),
+    mergeSha: process.env.GITHUB_SHA ?? "",
     headSha: process.env.OPENCLAW_CI_PR_HEAD_SHA ?? "",
     token: process.env.GITHUB_TOKEN ?? "",
     preflightResult: process.env.OPENCLAW_CI_PREFLIGHT_RESULT,
