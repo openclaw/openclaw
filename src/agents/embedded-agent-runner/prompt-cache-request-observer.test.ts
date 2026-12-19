@@ -11,7 +11,11 @@ import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { deriveSessionTotalTokens, normalizeUsage } from "../usage.js";
-import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
+import {
+  declarePromptHistoryRewrite,
+  declarePromptSystemPromptRebuild,
+  declarePromptToolPin,
+} from "./prompt-cache-observability.js";
 import {
   createPromptCacheRequestObserver,
   shouldWarnPromptCacheDrop,
@@ -730,6 +734,135 @@ describe("prompt cache request observer", () => {
     }
     expect(observed.map((entry) => entry.cacheRead)).toEqual(turns.flat());
     expect(observed.filter((entry) => entry.broke).map((entry) => entry.request)).toEqual(["2:1"]);
+  });
+
+  it("reports baselineGapMs from the last measured cache baseline across unmeasured requests", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const observer = createObserver(scopedKey("gap-across-unmeasured"));
+    await requestContext(observer, "stable prefix");
+    observer.onModelUsage({ cacheRead: 8_000 });
+    expect(observer.getObservation()?.baselineGapMs).toBeUndefined();
+    clock.mockReturnValue(601_000);
+    await requestContext(observer, "stable prefix");
+    observer.onModelUsage(undefined);
+    clock.mockReturnValue(611_000);
+    await requestContext(observer, "stable prefix");
+    observer.onModelUsage({ cacheRead: 2_000 });
+    expect(observer.getObservation()).toMatchObject({
+      broke: true,
+      previousCacheRead: 8_000,
+      cacheRead: 2_000,
+      requestGapMs: 10_000,
+      baselineGapMs: 610_000,
+    });
+  });
+
+  it("distinguishes declared system-prompt rebuilds and tool repins from accidental drift", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const rebuildSession = scopedKey("declared-rebuild");
+    const rebuildObserver = createObserver(rebuildSession);
+    await requestContext(rebuildObserver, "prompt v1");
+    rebuildObserver.onModelUsage({ cacheRead: 8_000 });
+    declarePromptSystemPromptRebuild({ sessionId: rebuildSession });
+    await requestContext(rebuildObserver, "prompt v2");
+    rebuildObserver.onModelUsage({ cacheRead: 2_000 });
+    expect(rebuildObserver.getObservation()).toMatchObject({
+      broke: true,
+      dropCause: "tracked-input-change",
+      changes: [
+        {
+          code: "systemPrompt",
+          detail: "system prompt digest changed (declared rebuild)",
+          declared: true,
+        },
+      ],
+    });
+
+    const repinSession = scopedKey("declared-repin");
+    const repinObserver = createObserver(repinSession);
+    await repinObserver.onModelRequest(model, {
+      systemPrompt: "stable",
+      tools: [{ name: "read", description: "read a file", parameters: {} }],
+      messages: [],
+    });
+    repinObserver.onModelUsage({ cacheRead: 8_000 });
+    declarePromptToolPin({ sessionId: repinSession });
+    await repinObserver.onModelRequest(model, {
+      systemPrompt: "stable",
+      tools: [
+        { name: "read", description: "read a file v2", parameters: {} },
+        { name: "write", description: "write a file", parameters: {} },
+      ],
+      messages: [],
+    });
+    repinObserver.onModelUsage({ cacheRead: 2_000 });
+    const repinChange = repinObserver.getObservation()?.changes?.[0];
+    expect(repinObserver.getObservation()).toMatchObject({
+      broke: true,
+      dropCause: "tracked-input-change",
+      changes: [{ code: "tools", declared: true }],
+    });
+    expect(repinChange?.detail).toContain("; facts: ");
+    expect(repinChange?.detail.endsWith(" (declared repin)")).toBe(true);
+
+    const mixedSession = scopedKey("mixed-declared-and-drift");
+    const mixedObserver = createObserver(mixedSession);
+    await mixedObserver.onModelRequest(model, {
+      systemPrompt: "prompt v1",
+      tools: [{ name: "read", description: "read a file", parameters: {} }],
+      messages: [],
+    });
+    mixedObserver.onModelUsage({ cacheRead: 8_000 });
+    declarePromptSystemPromptRebuild({ sessionId: mixedSession });
+    await mixedObserver.onModelRequest(model, {
+      systemPrompt: "prompt v2",
+      tools: [
+        { name: "read", description: "read a file", parameters: {} },
+        { name: "exec", description: "run command", parameters: {} },
+      ],
+      messages: [],
+    });
+    mixedObserver.onModelUsage({ cacheRead: 2_000 });
+    expect(mixedObserver.getObservation()).toMatchObject({
+      broke: true,
+      dropCause: "tracked-input-change",
+      changes: [{ code: "systemPrompt", declared: true }, { code: "tools" }],
+    });
+    expect(mixedObserver.getObservation()?.changes?.[1]?.declared).toBeUndefined();
+
+    const carriedSession = scopedKey("drift-then-declared-repin");
+    const carriedObserver = createObserver(carriedSession);
+    await carriedObserver.onModelRequest(model, {
+      systemPrompt: "stable",
+      tools: [
+        { name: "read", description: "read a file", parameters: {} },
+        { name: "z_lookup", description: "lookup v1", parameters: {} },
+      ],
+      messages: [],
+    });
+    carriedObserver.onModelUsage({ cacheRead: 8_000 });
+    await carriedObserver.onModelRequest(model, {
+      systemPrompt: "stable",
+      tools: [{ name: "read", description: "read a file", parameters: {} }],
+      messages: [],
+    });
+    carriedObserver.onModelUsage(undefined);
+    declarePromptToolPin({ sessionId: carriedSession });
+    await carriedObserver.onModelRequest(model, {
+      systemPrompt: "stable",
+      tools: [
+        { name: "read", description: "read a file", parameters: {} },
+        { name: "z_lookup", description: "lookup v2", parameters: {} },
+      ],
+      messages: [],
+    });
+    carriedObserver.onModelUsage({ cacheRead: 2_000 });
+    const carried = carriedObserver.getObservation()?.changes?.[0];
+    expect(carried?.code).toBe("tools");
+    expect(carried?.declared).toBeUndefined();
+    expect(carried?.detail).toContain("1 -> 2 tools");
+    expect(carried?.detail).toContain("; facts: ");
+    expect(carried?.detail).not.toContain("(declared repin)");
   });
 });
 
