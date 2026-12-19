@@ -2,6 +2,7 @@ import {
   resolveResponsesOutputIdentityRetry,
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
 } from "@openclaw/ai/diagnostics";
+import { isPromptCachePrewarmRefusal } from "@openclaw/ai/transports";
 import {
   isProviderRefusalAssistantError,
   REASONING_DISABLED_ERROR_CODE,
@@ -52,6 +53,7 @@ export function isTerminalAssistantError(
     Boolean(message?.errorCode && TERMINAL_ASSISTANT_ERROR_CODES.has(message.errorCode)) ||
     (message?.stopReason === "error" &&
       isSessionTranscriptTurnMismatchErrorMessage(message.errorMessage)) ||
+    (message?.stopReason === "error" && isPromptCachePrewarmRefusal(message.errorMessage)) ||
     (message != null && resolveResponsesOutputIdentityRetry(message) === "stop") ||
     isProviderRefusalAssistantError(message)
   );

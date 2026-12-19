@@ -883,6 +883,29 @@ describe("handleEmbeddedAssistantFailure", () => {
     },
   );
 
+  it("ends a prewarm refused before sending without empty-error retries", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = buildEmbeddedRunnerAssistant({
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      stopReason: "error",
+      errorMessage: "Cache prewarm is not available with budget thinking.",
+      content: [],
+    });
+    setAttempt(fixture.input, assistant);
+    fixture.input.emptyErrorRetries = 0;
+    fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+
+    const outcome = await handleEmbeddedAssistantFailure(fixture.input);
+
+    expect(outcome).toMatchObject({
+      action: "proceed",
+      emptyErrorRetries: 0,
+    });
+    expectNoRecovery(fixture);
+  });
+
   it("retries a replay-safe reasoning-only assistant error before failover", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     const assistant = buildEmbeddedRunnerAssistant({
