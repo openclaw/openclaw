@@ -238,6 +238,41 @@ describe("session branch diff stats", () => {
     await expect(readContext()).resolves.toBeNull();
   });
 
+  it.each(["local", "worktree"])(
+    "rechecks a session symlink crossing the worktree configured with --%s",
+    async (scope) => {
+      await initializeRepo();
+      await trackRemote("main");
+      await connectGithub();
+      const app = path.join(root, "app");
+      const inside = path.join(app, "src");
+      const outside = path.join(root, "other");
+      const current = path.join(root, "current");
+      await fs.mkdir(inside, { recursive: true });
+      await fs.mkdir(outside);
+      if (scope === "worktree") {
+        await git("config", "extensions.worktreeConfig", "true");
+      }
+      await git("config", `--${scope}`, "core.worktree", app);
+      const load = (refresh = false) =>
+        loadControlUiSessionPullRequests(
+          { sessionKey: `agent:main:${scope}-worktree`, refresh },
+          { resolveGitRoot: async () => current },
+        );
+      vi.stubGlobal("fetch", routedFetch([]));
+      await fs.symlink(inside, current, "junction");
+      expect((await load()).repository?.repo).toBe("openclaw");
+      await fs.unlink(current);
+      await fs.symlink(outside, current, "junction");
+      expect.soft((await load()).repository).toBeUndefined();
+      expect.soft((await load(true)).repository).toBeUndefined();
+      await fs.unlink(current);
+      await fs.symlink(inside, current, "junction");
+      expect((await load()).repository?.repo).toBe("openclaw");
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     "included",
     "global",

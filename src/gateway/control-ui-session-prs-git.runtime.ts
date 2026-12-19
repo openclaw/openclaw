@@ -162,9 +162,10 @@ export async function readCheckoutGitRevision(
             stat &&
             scope === "context" &&
             configs.includes(file) &&
-            (!stat.isFile() || /\[\s*include/i.test(readGitMetadataFile(file).toString("utf8")))
+            (!stat.isFile() ||
+              /\[\s*include|worktree\s*=/i.test(readGitMetadataFile(file).toString("utf8")))
           ) {
-            throw new Error("External Git configuration requires Git discovery");
+            throw new Error("Git configuration requires fresh checkout discovery");
           }
           if (
             stat?.isSymbolicLink() ||
