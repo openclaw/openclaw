@@ -64,8 +64,7 @@ pre-upgrade backup and its matching build. Reinstalling the older package is not
 | 45      | Private nullable archive occurrence marker on the logical session node; no historical issuance                                                                                                                                                         | `v2026.12.6`  |
 | 46      | Retain PostgreSQL transcripts that exceed the full-text search vector limit; metadata-only SQLite advance                                                                                                                                              | `v2026.12.9`  |
 | 47      | Locale-independent PostgreSQL keyword search for transcripts and installed text-search extensions; SQLite advances metadata only                                                                                                                       | `v2026.12.9`  |
-
-| 48 | Compact trajectory archive run index and contiguous acknowledgment watermark; existing event bytes are unchanged | `v2026.12.15-beta.1` |
+| 48      | Compact trajectory archive run index and contiguous acknowledgment watermark; existing event bytes are unchanged                                                                                                                                       | `v2026.12.15` |
 
 Schema 1 first appeared in `v2026.5.30-beta.1` and was also written by the
 extended-stable `v2026.7.35`. Versions 2, 4, 5–6, and 7 were development-only
