@@ -94,9 +94,7 @@ export async function resolveUpdateInstallationIdentity(
     return { gitCommonDir: await fs.realpath(dir) };
   }
   const canonicalRoot = await fs.realpath(root);
-  const prefix =
-    (await fs.realpath(resolvePrefix(env)).catch(ignoreMissingPath)) ??
-    path.resolve(resolvePrefix(env));
+  const prefix = await realpathOrResolve(resolvePrefix(env));
   const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
@@ -120,7 +118,8 @@ export async function updateInstallationMismatch(
   if (matches) {
     return undefined;
   }
-  const entry = installedRoot.startsWith(path.join(resolvePrefix(env), "releases") + path.sep)
+  const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
+  const entry = installedRoot.startsWith(releases + path.sep)
     ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
     : path.join(installedRoot, "openclaw.mjs");
   const command = [process.execPath, entry, "update"]

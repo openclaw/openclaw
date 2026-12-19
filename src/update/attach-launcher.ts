@@ -19,7 +19,7 @@ export async function attachLauncher(params: {
   if (!params.selected && (await fs.realpath(slot).catch(() => null)) !== runningRoot) {
     await switchLink(path.relative(prefix, runningRoot), prefix);
   }
-  const releases = path.join(prefix, "releases") + path.sep;
+  const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
   if (params.convertService !== false && !runningRoot.startsWith(releases)) {
     await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
   }
@@ -28,7 +28,7 @@ export async function attachLauncher(params: {
 }
 
 export async function markForwarding(runningRoot: string, launcher: string, prefix: string) {
-  if (runningRoot.startsWith(path.join(prefix, "releases") + path.sep)) {
+  if (runningRoot.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep)) {
     return;
   }
   const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);
