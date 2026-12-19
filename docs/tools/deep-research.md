@@ -88,10 +88,11 @@ Every completed or partial job returns a structured report and durable job state
 | `google`             | Google's managed Deep Research Interactions service                   | Provider-attributed report citations; not locally fetched passages | Explicit research enablement and a pinned API-key profile |
 
 The portable engine does not require Codex, native function calling, or a
-vendor-specific agent. Foreground and recovered completions use the originating
-agent's configured model and normal credential resolution. Model overrides obey
-existing plugin LLM policy. Recovery does not restore unrecorded session-specific
-model or auth-profile overrides.
+vendor-specific agent. Foreground and recovered tool-free completions use the
+originating agent's configured model and normal credential resolution. Model
+overrides obey existing plugin LLM policy. Native Claude searches instead use the
+conversation's current model, runtime, and account selection and recheck its
+search permission for each query, including after recovery.
 `requiredAuthMode: "oauth"` instead selects the host's `direct-provider` route and
 requires OAuth through the existing auth owner; it never silently falls back to an
 API key. This feature does not implement a Codex research RPC or a private ChatGPT

@@ -1,0 +1,205 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createOperatorRecoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
+import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
+import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createPluginRuntimeCapabilityLease } from "../capability-lease.js";
+import { createEmptyPluginRegistry } from "../registry-empty.js";
+import { createPluginServiceSessionWork } from "../service-session-work.js";
+import { withPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
+import { createRuntimeLlmFacade } from "./runtime-llm-facade.js";
+import type { LlmIsolatedAgentRuntimeCompleteParams } from "./runtime-llm.types.js";
+
+const { isolated } = vi.hoisted(() => ({
+  isolated: vi.fn<typeof import("../../agents/isolated-completion.js").runIsolatedCompletion>(),
+}));
+// mock-isolation: record the external model-call request; policy, selection, admission and recovery stay real.
+vi.mock("../../agents/isolated-completion.js", async (original) => ({
+  ...(await original<typeof import("../../agents/isolated-completion.js")>()),
+  runIsolatedCompletion: isolated,
+}));
+
+const pluginId = "deep-research";
+const search: LlmIsolatedAgentRuntimeCompleteParams = {
+  messages: [{ role: "user", content: "Find the official river survey." }],
+  execution: { mode: "isolated-agent-runtime", webSearch: true },
+};
+
+beforeEach(() => {
+  isolated.mockReset();
+  isolated.mockImplementation(async (input) => {
+    input.assertCurrent?.();
+    return {
+      text: "",
+      provider: input.provider,
+      model: input.model,
+      owner: { kind: "cli", id: "claude-cli" },
+      webSearchResults: [{ url: "https://example.test/survey", title: "River survey" }],
+    };
+  });
+});
+
+async function withResearch(
+  run: (fixture: {
+    setSearchDenied: () => void;
+    search: () => Promise<unknown>;
+    checkRemainingTools: () => Promise<unknown>;
+  }) => Promise<void>,
+) {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const profile = ensureProfileForEmail("researcher@example.test");
+      const config: OpenClawConfig = {
+        agents: {
+          entries: { main: {} },
+          defaults: {
+            model: "openai/gpt-4.1@openai:primary",
+            models: {
+              "openai/gpt-4.1": { agentRuntime: { id: "openclaw" } },
+              "anthropic/claude-sonnet-4-5-20250929": {},
+            },
+            workspace: state.workspaceDir,
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const fixture = await createOperatorRecoveryFixture({
+        stateDir: state.stateDir,
+        profileId: profile.id,
+        context: createContext(),
+        config,
+        parentSessionKey: null,
+      });
+      await replaceSessionEntry(fixture.target, {
+        ...fixture.entry,
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4-5-20250929",
+        modelOverrideSource: "user",
+        agentRuntimeOverride: "claude-cli",
+        authProfileOverride: "anthropic:research",
+        authProfileOverrideSource: "user",
+      });
+      const projection = await createSessionRowProjection({
+        cfg: config,
+        getConfig: fixture.context.getRuntimeConfig,
+        modelCatalog: [],
+      });
+      const context = bindSessionRowProjection(fixture.context, () => projection);
+      const registry = createEmptyPluginRegistry();
+      registry.tools.push({
+        pluginId,
+        source: "fixture",
+        names: ["deep_research"],
+        optional: false,
+        factory: () => null,
+      });
+      const lease = createPluginRuntimeCapabilityLease(pluginId);
+      const service = createPluginServiceSessionWork({
+        pluginId,
+        serviceId: "research",
+        registry,
+        lease,
+        signal: new AbortController().signal,
+        isStopping: () => false,
+        resolveGatewayContext: () => context,
+      });
+      const work = new AsyncWorkScope();
+      const scope = { pluginId, context, isWebchatConnect: () => false };
+      const accepted = {
+        id: "river-survey",
+        agentId: fixture.target.agentId,
+        sessionKey: fixture.target.sessionKey,
+        toolName: "deep_research",
+        delegatedTools: ["web_search", "web_fetch"],
+      };
+      const llm = createRuntimeLlmFacade(context.getRuntimeConfig);
+      const asOriginal = async <T>(run: () => Promise<T>) => {
+        const original = await fixture.restore();
+        try {
+          return await work.track(() =>
+            withPluginRuntimeGatewayRequestScope(
+              {
+                ...scope,
+                client: {
+                  ...fixture.client,
+                  internal: {
+                    ...fixture.client.internal,
+                    operatorRunAuthority: original.authority,
+                  },
+                },
+              },
+              run,
+            ),
+          );
+        } finally {
+          original.release();
+        }
+      };
+      try {
+        await projection.ensureMaterialized();
+        await asOriginal(async () => {
+          await expect(service.admit(accepted)).resolves.toMatchObject({ recoverable: true });
+        });
+        await run({
+          setSearchDenied: () => {
+            const denied = { ...config, tools: { deny: ["web_search"] } };
+            fixture.setConfig(denied);
+            setRuntimeConfigSnapshot(denied);
+          },
+          search: () =>
+            work.track(() =>
+              withPluginRuntimeGatewayRequestScope(scope, () =>
+                service.run(accepted.id, () => llm.complete(search)),
+              ),
+            ),
+          checkRemainingTools: () =>
+            asOriginal(() =>
+              service.withCurrent(
+                { ...accepted, delegatedTools: ["web_fetch"] },
+                async () => "allowed",
+              ),
+            ),
+        });
+      } finally {
+        await work.drain();
+        lease.revoke();
+        projection.dispose();
+      }
+    },
+  );
+}
+
+it("denies the next recovered native search under current tools.deny before any model call", async () => {
+  await withResearch(async (fixture) => {
+    fixture.setSearchDenied();
+    await expect(fixture.checkRemainingTools()).resolves.toBe("allowed");
+    await expect(fixture.search()).rejects.toMatchObject({ code: "LLM_COMPLETION_NOT_AUTHORIZED" });
+    expect(isolated).not.toHaveBeenCalled();
+  });
+});
+
+it("uses the conversation model, runtime and account rather than the agent primary on recovery", async () => {
+  await withResearch(async (fixture) => {
+    await expect(fixture.search()).resolves.toMatchObject({
+      status: "completed",
+      value: { webSearchResults: [{ url: "https://example.test/survey" }] },
+    });
+    expect(isolated).toHaveBeenCalledTimes(1);
+    expect(isolated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "anthropic",
+        model: "claude-sonnet-4-5-20250929",
+        agentHarnessRuntimeOverride: "claude-cli",
+        authProfileId: "anthropic:research",
+        webSearch: true,
+      }),
+    );
+  });
+});

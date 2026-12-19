@@ -212,9 +212,12 @@ higher supported effort, or the highest available one.
     a CLI cannot report it.
 
     For a search-only Claude CLI call, set `execution.webSearch` to `true`. The
-    conversation must permit `web_search`. The call allows only native `WebSearch`
-    and keeps `--max-turns 1`. Read candidates from `result.webSearchResults`, not
-    `result.text`. Admission through `sessionWork.admit` can return
+    conversation must permit `web_search` when each search starts, including after
+    recovery. Search uses the conversation's selected model, runtime, and account;
+    omit `model`, `useUtilityModel`, and `execution.authProfileId`. The call allows
+    only native `WebSearch` and keeps `--max-turns 1`. Read candidates from
+    `result.webSearchResults`, not `result.text`. Admission through
+    `sessionWork.admit` can return
     `nativeWebSearch: true` as a routing hint, not a permission grant.
 
     A valid structured search result allows the max-turns stop. Other failures

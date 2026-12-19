@@ -183,7 +183,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         [
           import("../../agents/simple-completion-runtime.js"),
           import("../../agents/simple-completion-profile-failover.js"),
-          Promise.resolve(resolveRuntimeConfig(options)),
+          Promise.resolve(source.nativeSearch?.config ?? resolveRuntimeConfig(options)),
         ],
       );
       const {
@@ -258,8 +258,70 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         return selection;
       };
       if (isolatedRequest) {
-        const selection = resolveAuthorizedSelection();
         const executionProfile = normalizeOptionalString(params.execution.authProfileId);
+        let conversationSelection:
+          | { provider: string; modelId: string; profileId?: string; runtime: string }
+          | undefined;
+        if (source.nativeSearch) {
+          const binding = source.agentBinding;
+          if (
+            !binding ||
+            requestedModel ||
+            useUtilityModel ||
+            executionProfile ||
+            agentId !== binding.agentId
+          ) {
+            throw completionError(
+              "LLM_ISOLATED_INPUT_REJECTED",
+              "Native search uses the conversation's selected agent, model, runtime, and account.",
+            );
+          }
+          const [
+            { resolveSessionSelectedModelRefAsync },
+            { resolveEffectiveAgentRuntime },
+            { resolveSessionAuthProfilePreference },
+          ] = await Promise.all([
+            import("../../gateway/session-utils-model-selection.js"),
+            import("../../agents/thinking-runtime.js"),
+            import("../../agents/auth-profiles/selection-preference.js"),
+          ]);
+          const selected = await resolveSessionSelectedModelRefAsync({
+            cfg,
+            agentId,
+            sessionKey: binding.sessionKey,
+            source: source.nativeSearch.modelSource,
+            assertCurrent,
+          });
+          if (!selected) {
+            throw completionError(
+              "LLM_COMPLETION_FAILED",
+              `No model configured for agent ${agentId}.`,
+            );
+          }
+          assertCompletionModelAllowed({ provider: selected.provider, modelId: selected.model });
+          const entry = source.nativeSearch.modelSource.entry;
+          conversationSelection = {
+            provider: selected.provider,
+            modelId: selected.model,
+            runtime: resolveEffectiveAgentRuntime({
+              cfg,
+              agentId,
+              sessionKey: binding.sessionKey,
+              sessionEntry: entry,
+              provider: selected.provider,
+              modelId: selected.model,
+            }),
+            profileId: resolveSessionAuthProfilePreference({
+              cfg,
+              agentId,
+              provider: selected.provider,
+              modelId: selected.model,
+              sessionProfileId: entry?.authProfileOverride,
+              sessionProfileSource: entry?.authProfileOverrideSource,
+            })?.profileId,
+          };
+        }
+        const selection = conversationSelection ?? resolveAuthorizedSelection();
         if (
           executionProfile &&
           requestedModelProfile &&
@@ -283,11 +345,13 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           model: selection.modelId,
           assertFallbackAllowed:
             requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
-          authProfileId:
-            executionProfile ??
-            requestedModelProfile ??
-            preferredProfile ??
-            normalizeOptionalString(selection.profileId),
+          agentHarnessRuntimeOverride: conversationSelection?.runtime,
+          authProfileId: conversationSelection
+            ? conversationSelection.profileId
+            : (executionProfile ??
+              requestedModelProfile ??
+              preferredProfile ??
+              normalizeOptionalString(selection.profileId)),
           operatorAuthority,
           assertCurrent,
         });

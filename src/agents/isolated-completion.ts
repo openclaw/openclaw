@@ -718,7 +718,11 @@ async function runIsolatedCompletionOwned(
       withPluginRuntimeGenerationScope(lease.snapshot, async () => {
         const result = await run();
         assertCurrent();
-        if (!result.text && input.outputTextPolicy !== "strict-visible") {
+        if (
+          !result.text &&
+          result.webSearchResults === undefined &&
+          input.outputTextPolicy !== "strict-visible"
+        ) {
           throw new IsolatedCompletionError(
             "output-rejected",
             "Isolated completion returned empty output.",

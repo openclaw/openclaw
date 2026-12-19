@@ -311,14 +311,9 @@ describe("operator model policy on plugin completions", () => {
         messages: [{ role: "user", content: "river length" }],
         execution: { mode: "isolated-agent-runtime", webSearch: true },
       };
-      const webSearchResults = [{ url: "https://example.test/river" }];
-      mocks.isolated.mockResolvedValueOnce({ ...isolatedAnswer(), webSearchResults });
-      await expect(run("main", () => llm.complete(search))).resolves.toMatchObject({
-        webSearchResults,
-      });
       searchAllowed = false;
       await expectDenied(run("main", () => llm.complete(search)));
-      expect(mocks.isolated).toHaveBeenCalledTimes(1);
+      expect(mocks.isolated).not.toHaveBeenCalled();
     },
   );
 
