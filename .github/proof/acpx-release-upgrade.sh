@@ -12,7 +12,7 @@ failed() {
   exit "$rc"
 }
 trap failed EXIT
-candidate=6603f8ebec224020090b1b6fd306af8150642c96
+candidate=97365c331a4bdb0054e8a190742a6a8765e0fb07
 [ "$(git rev-parse HEAD)" = "$candidate" ]
 proof_root="${GITHUB_WORKSPACE:?}/.proof-harness"
 output="$GITHUB_WORKSPACE/test-results/acpx-release-upgrade"
