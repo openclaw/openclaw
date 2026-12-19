@@ -1,0 +1,50 @@
+{
+  "id": "dm-reminders",
+  "name": "Direct reminders",
+  "description": "Opt-in direct-chat text reminders without control-plane access.",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "routes": {
+        "type": "array",
+        "maxItems": 64,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["agentId", "channel", "accountId", "senderId", "timeZone"],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "channel": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "accountId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "senderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "timeZone": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  "activation": {
+    "onStartup": true
+  }
+}
