@@ -698,7 +698,15 @@ export function NewSessionComposer(props: {
                 actions = element;
               }}
             >
-              {options().voiceControl}
+              <Show when={options().voiceControl} keyed>
+                {(VoiceControl) => (
+                  <VoiceControl
+                    recordingControls={
+                      options().nativeTerminal ? undefined : frame().attachmentProps
+                    }
+                  />
+                )}
+              </Show>
               <Show when={!options().dictationActive}>
                 <Show
                   when={options().onStartTalk}

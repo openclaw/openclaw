@@ -61,7 +61,6 @@ const enSettings = {
     createdBy: registerSettingsSidebarEnglish.catalog.agents.createdBy,
     defaults: {
       title: "Agent defaults",
-      description: "Defaults every agent inherits unless overridden.",
     },
     copyId: "Copy ID",
     setDefault: "Set default",
@@ -292,11 +291,9 @@ const enSettings = {
       stateNotConfigured: "Not configured",
       details: "Details",
       setUp: registerModelProviderAuthEnglish.catalog.channels.hub.setUp,
-      guidedSetup: "Guided step-by-step setup",
       openDetails: "Open details",
       lastMessageAgo: "Last message {ago}",
       browseAllTitle: "More channels…",
-      browseAllSubtitle: "Browse all channels, including plugins you can install.",
       runSetup: "Run setup",
       adminRequired: "You can view channels, but only admins can change them.",
       adminRequiredTooltip: "Admin access required to change channels.",
@@ -971,7 +968,6 @@ const enSettings = {
       trustedProxy: "Authenticated via trusted proxy.",
       trustedProxyStatus: "Trusted proxy",
       sessionKey: "Default session",
-      sessionKeyHint: "Save the session to open in this browser without reconnecting.",
       saved: "Saved",
       unsavedHint: "Connection changes haven’t been applied.",
       applyReconnect: "Apply and reconnect",
@@ -1609,12 +1605,9 @@ const enSettings = {
     },
     page: {
       channel: "Release channel",
-      channelDescription: "Choose which OpenClaw release track this Gateway follows.",
       checkForUpdates: "Check for updates",
-      checkForUpdatesDescription: "Periodically check for new versions and show update notices.",
       automaticUpdates: "Automatic updates",
-      automaticUpdatesDescription:
-        "Schedule available updates automatically. Dev auto-updates apply to git checkouts.",
+      automaticUpdatesDescription: "Automatic Dev updates require a Git checkout.",
       schedule: "Update schedule",
       scheduleDescription:
         "Times use the Gateway host's timezone, not this browser's. This controls when an update starts; rollout delays, idle checks, and the countdown still apply.",
@@ -2177,7 +2170,6 @@ const enSettings = {
         source: "Artwork",
         presentation: "Style",
         faded: "Faded",
-        fadedHint: "Fades into a quiet reading area.",
         "full-bleed": "Full bleed",
         "full-bleedHint": "Edge-to-edge artwork with text contrast protected.",
         placementOffHint: "Both pages are off. Adjust the preview above, then enable a page here.",
@@ -2195,7 +2187,7 @@ const enSettings = {
         newSession: "New session page",
         sessions: "Sessions",
         visibility: "Image visibility",
-        visibilityHint: "Adjust to preview. Esc to dismiss.",
+        visibilityHint: "Press Esc to close the preview.",
 
         browserOnly: "Saved in this browser. Connect with a personal profile to upload an image.",
         profileRequired:

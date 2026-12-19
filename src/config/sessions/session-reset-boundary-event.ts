@@ -47,7 +47,17 @@ export function createSessionResetBoundaryId(): string {
   return randomUUID();
 }
 
-function projectLatestBoundaryWindow(entries: readonly unknown[]): unknown[] {
+function projectLatestBoundaryWindow(
+  entries: readonly unknown[],
+  currentSessionOnly: boolean,
+): unknown[] {
+  const currentEntryIds = currentSessionOnly
+    ? new Set(
+        entries
+          .slice(entries.findLastIndex((entry) => asOptionalRecord(entry)?.type === "reset") + 1)
+          .map(recordId),
+      )
+    : undefined;
   const rows = new Map<SessionContextEntryFact, SessionTreeEntry>();
   for (const entry of entries) {
     if (recordId(entry) && typeof asOptionalRecord(entry)?.type === "string") {
@@ -55,16 +65,22 @@ function projectLatestBoundaryWindow(entries: readonly unknown[]): unknown[] {
       rows.set(collectSessionContextEntryFact(row), row);
     }
   }
-  return Array.from(iterateSessionContextEntryFacts([...rows.keys()]), ({ entry, placement }) => {
-    const row = rows.get(entry)!;
-    return placement && row.type === "message"
-      ? {
-          ...rows.get(placement),
-          type: "message",
-          message: projectPlacedBackgroundResultMessage(row.message),
-        }
-      : row;
-  });
+  const projected = Array.from(
+    iterateSessionContextEntryFacts([...rows.keys()]),
+    ({ entry, placement }) => {
+      const row = rows.get(entry)!;
+      return placement && row.type === "message"
+        ? {
+            ...rows.get(placement),
+            type: "message",
+            message: projectPlacedBackgroundResultMessage(row.message),
+          }
+        : row;
+    },
+  );
+  return currentEntryIds
+    ? projected.filter((entry) => currentEntryIds.has(recordId(entry)))
+    : projected;
 }
 
 export function buildSessionResetBoundaryEvent(
@@ -77,7 +93,12 @@ export function buildSessionResetBoundaryEvent(
   const activeEntries = selectSessionTranscriptLeafControlledPath(entries) ?? entries;
   const keptEntries =
     params.context === "preserve-tail"
-      ? selectRecentUserAssistantReplayRecords(projectLatestBoundaryWindow(activeEntries))
+      ? selectRecentUserAssistantReplayRecords(
+          projectLatestBoundaryWindow(
+            activeEntries,
+            params.reason === "idle" || params.reason === "daily",
+          ),
+        )
       : [];
   const firstKeptEntryId = recordId(keptEntries[0]);
   const boundaryId = params.boundaryId?.trim() || uniqueBoundaryId(params.events);

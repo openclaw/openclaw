@@ -143,6 +143,7 @@ it.each([
     catalog = deferred.map((name) => ({ name }));
     await session.compact();
     expect(policy).toHaveBeenCalledOnce();
+    expect(policy.mock.calls[0]?.[0]).toMatchObject({ requestKind: "compaction" });
     expect(request?.tools?.map((tool) => tool.function.name) ?? []).toEqual(visible);
     const messages = request?.messages.slice(1, -1) ?? [];
     const position = (text: string) =>

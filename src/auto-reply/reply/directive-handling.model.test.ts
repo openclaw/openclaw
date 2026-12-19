@@ -1181,7 +1181,7 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     expect(loadSessionEntry({ sessionKey, storePath })).toEqual(persistedEntry);
   });
 
-  it("sets and reports Persistent on the active fallback", async () => {
+  it.each(["persistent", "persist"])("sets /think %s on fallback", async (level) => {
     const sessionEntry = createSessionEntry({
       fallbackNotice: {
         kind: "active",
@@ -1206,7 +1206,7 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
         },
       ],
     };
-    await runHandleCommand("/think persistent", params);
+    await runHandleCommand(`/think ${level}`, params);
     expect(sessionEntry.thinkingLevel).toBe("persistent");
     const reply = await runHandleCommand("/think", { ...params, currentThinkLevel: "persistent" });
     expect(reply?.text).toContain("Current thinking level: persistent.");

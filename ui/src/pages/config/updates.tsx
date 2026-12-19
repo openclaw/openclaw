@@ -952,7 +952,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             <SettingsRow
               setting="update.channel"
               title={t("updates.page.channel")}
-              description={t("updates.page.channelDescription")}
               stacked
               control={
                 <SettingsSegmented
@@ -967,7 +966,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             <SettingsToggleRow
               setting="update.checkOnStart"
               title={t("updates.page.checkForUpdates")}
-              description={t("updates.page.checkForUpdatesDescription")}
               checked={!settings().checksDisabled}
               disabled={props.configBusy}
               onChange={props.onUpdateChecksChange}
