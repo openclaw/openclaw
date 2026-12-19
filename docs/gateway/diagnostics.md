@@ -179,8 +179,10 @@ scheduler wake as a Unix timestamp in milliseconds (or `none`).
   `session-rows:prepare`, or `session-rows:consume`; other labels include
   `gateway:session-event:publish`, `workspace:bootstrap:read-evidence`,
   `exec:spawn-prepare`, and `terminal-upload:cleanup`. Labels contain only
-  code-owned operation names. Other
-  delays appear as unattributed event-loop delay warnings. With the Prometheus
+  code-owned operation names. Other delays appear as unattributed event-loop
+  delay warnings. An idle wake counts as overdue only when both the wall clock
+  and the monotonic clock show it is late, so setting the system clock back
+  does not trigger a stall warning. With the Prometheus
   plugin, `openclaw_gateway_main_thread_stall_seconds` records stall durations by
   `task` and `openclaw_gateway_main_thread_stalls_dropped_total` counts stalls over
   the limit of eight per sampling window.
