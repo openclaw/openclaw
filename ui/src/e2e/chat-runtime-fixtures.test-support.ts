@@ -1,5 +1,6 @@
 import type { Locator, Page } from "playwright";
 import type { ModelCatalogEntry } from "../api/types.ts";
+import type { ControlUiMockGatewayScenario } from "../test-helpers/control-ui-e2e.ts";
 
 export function modelAuthStatus(profiles: Record<string, unknown>[], extra = {}) {
   return {
@@ -28,6 +29,18 @@ export function runtimeModel(
     ...extra,
   } satisfies ModelCatalogEntry;
 }
+
+export const recordingScenario = {
+  audioRecordingsEnabled: true,
+  agentModel: "demo/voice",
+  sessions: [
+    { key: "agent:main:main", sessionId: "voice-demo", model: "voice", modelProvider: "demo" },
+  ],
+  models: [
+    runtimeModel("voice", "demo", "Voice", [], { input: ["text", "audio"] }),
+    { id: "plain", name: "Text only", provider: "demo", input: ["text"] },
+  ],
+} satisfies ControlUiMockGatewayScenario;
 
 export function modelPicker(root: Page | Locator) {
   const composer = root.locator(".agent-chat__input").first();

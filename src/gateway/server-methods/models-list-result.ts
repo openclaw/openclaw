@@ -462,7 +462,11 @@ export async function prepareModelsListResult({
           });
           const providerName = declaredNames.get(normalizeProviderId(entry.provider));
           preparedEntry = {
-            ...buildPublicModelProjection(publicEntry, { includeDetails }),
+            ...buildPublicModelProjection(publicEntry, {
+              includeDetails,
+              runtime: agentRuntime.id,
+              cfg,
+            }),
             ...(providerName ? { providerName } : {}),
             ...(manualSelectionAllowed
               ? {

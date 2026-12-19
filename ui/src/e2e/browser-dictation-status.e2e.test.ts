@@ -6,6 +6,8 @@ import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { selectChatModel } from "../test-helpers/select-picker-e2e.ts";
+import { createActiveSessionPlacement } from "../test-helpers/session-placement.ts";
 import {
   captureVoiceProof,
   desktopSafari,
@@ -22,6 +24,7 @@ import {
   installTalkBrowserFixtures,
   TALK_READY_HISTORY_MESSAGE,
 } from "./browser-talk-start-stop.fixtures.ts";
+import { recordingScenario, runtimeModel } from "./chat-runtime-fixtures.test-support.ts";
 import {
   controlUiE2eBuiltModuleRequest,
   failControlUiModuleForDocuments,
@@ -310,6 +313,67 @@ async function exercisePhoneRecording(
 }
 
 suite.define(() => {
+  it.each([
+    { id: "alternate runtime", agentRuntime: { id: "agentsapi", source: "session" } },
+    { id: "worker inference", placement: createActiveSessionPlacement({ inference: "worker" }) },
+  ])("shows dictation setup rather than recording for $id", ({ id: _id, ...session }) =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway } = await openDictation(page, {
+        ...recordingScenario,
+        sessions: recordingScenario.sessions.map((row) => ({ ...row, ...session })),
+        models: [
+          runtimeModel("voice", "demo", "Voice", ["agentsapi"], { input: ["text", "audio"] }),
+        ],
+        methodResponses: { "talk.catalog": catalog(false, false) },
+      });
+      await expect
+        .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+        .toContain("Voice");
+      await button(page, "Dictation", true).click();
+      await button(page, "Set up dictation", true).waitFor();
+      expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }),
+  );
+  it.each(["chat", "new"] as const)(
+    "dictates into the %s draft after switching away from an audio model",
+    (route) =>
+      suite.withPage(
+        { viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },
+        async ({ page }) => {
+          const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+            route,
+            ...recordingScenario,
+            historyMessages: [],
+          });
+          const picker = page.locator('[data-chat-model-select="true"]');
+          await expect.poll(() => picker.textContent()).toContain("Voice");
+          await textarea.fill("Keep this caption");
+          await button(page, "Record audio", true).click();
+          await expect.poll(() => button(page, "Send", true).isEnabled()).toBe(true);
+          await button(page, "Stop recording", true).click();
+          const preview = page.locator(".chat-attachments-preview audio");
+          await preview.waitFor();
+          await selectChatModel(page, "demo/plain");
+          await expect.poll(() => picker.textContent()).toContain("Text only");
+          await button(page, route === "new" ? "Dictate" : "Dictation", true).click();
+          await admit();
+          await button(page, "Stop and keep text").click();
+          await gateway.waitForRequest("talk.session.close");
+          await emit("spoken words", true);
+          await close();
+          await expectDraft(textarea, "Keep this caption spoken words");
+          expect(
+            await gateway.getRequests(route === "new" ? "sessions.create" : "chat.send"),
+          ).toHaveLength(0);
+          expect(await preview.count()).toBe(1);
+          await selectChatModel(page, "demo/voice");
+          await expect.poll(() => picker.textContent()).toContain("Voice");
+          await button(page, "Record audio", true).waitFor();
+        },
+      ),
+  );
+
   it("keeps dictation when a new build retires the microphone meter", () =>
     suite.withPage({ permissions: ["microphone"], serviceWorkers: "block" }, async ({ page }) => {
       const { gateway, textarea, admit, emit, close } = await openDictation(page);

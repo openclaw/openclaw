@@ -4,8 +4,12 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
+import {
+  createProviderModelCatalogIdNormalizer,
+  resolveProviderModelPolicySurface,
+} from "../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -41,12 +45,39 @@ export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): 
   );
 }
 
+export function supportsRecordingInput(
+  model: Pick<ModelCatalogEntry, "provider" | "id" | "baseUrl"> & {
+    api?: string;
+    input?: readonly string[];
+  },
+  cfg?: OpenClawConfig,
+): boolean {
+  if (model.api === "openai-responses") {
+    return model.input?.includes("audio") === true;
+  }
+  if (model.api !== "google-interactions" && model.api !== "google-generative-ai") {
+    return false;
+  }
+  return (
+    resolveProviderModelPolicySurface(model.provider)?.supportsNativeAudioInput?.({
+      provider: model.provider,
+      modelId: model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+      providerConfig: resolveMergedModelProviderConfig(cfg, model.provider),
+    }) === true
+  );
+}
+
 export function resolveAttemptProviderInput(
   model: Pick<ProviderRuntimeModel, "id" | "provider" | "api" | "baseUrl" | "input"> & {
     [endpointInput]?: ReturnType<typeof configuredInput>;
   },
   cfg?: OpenClawConfig,
 ): ProviderModel["input"] | undefined {
+  if (model.api === "google-interactions" && supportsRecordingInput(model)) {
+    return [...model.input, "audio"];
+  }
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   if (model.api === "openai-responses") {
     const endpoint = model[endpointInput] ?? configuredInput(ref);

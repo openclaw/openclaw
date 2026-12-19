@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { isNativeAudioMime } from "@openclaw/media-core/constants";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
+import { supportsRecordingInput } from "../../agents/model-input.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -141,10 +142,13 @@ export async function prepareChatSendAttachments(params: {
               modelId: resolvedSessionModel.model,
             });
             if (
-              model?.api !== "openai-responses" ||
-              (!model.input?.includes("audio") &&
-                !snapshot?.acceptedDiscoveryOrigins?.some(
-                  ({ provider }) => provider === model.provider,
+              !model ||
+              (!supportsRecordingInput(model, cfg) &&
+                !(
+                  model.api === "openai-responses" &&
+                  snapshot?.acceptedDiscoveryOrigins?.some(
+                    ({ provider }) => provider === model.provider,
+                  )
                 ))
             ) {
               throw new Error(unsupported);

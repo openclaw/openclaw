@@ -131,17 +131,18 @@ it.each<[ProviderModel, ModelInputContent[]]>([
 });
 
 it.each([
-  "openai-responses",
-  "openclaw-openai-responses-transport",
-  "openai-completions",
-  "google-interactions",
-])("projects audio only on admitted %s routes", (api) => {
+  ["openai-responses", true],
+  ["openclaw-openai-responses-transport", true],
+  ["openai-completions", false],
+  ["google-interactions", true],
+  ["google-generative-ai", false],
+  ["google-vertex", false],
+] as const)("projects audio only on admitted %s routes", (api, supported) => {
   const audio = { type: "audio" as const, data: "audio-sentinel", mimeType: "audio/wav" };
   const omitted = text("(audio omitted: provider does not support audio input)");
   const messages = [
     { role: "user", content: [text("before"), audio, text("after")], timestamp: 1 },
   ] satisfies ProviderMessage[];
-  const supported = api === "openai-responses" || api === "openclaw-openai-responses-transport";
   for (const declared of [true, false]) {
     const target: ProviderModel = { ...model, api, input: declared ? ["text", "audio"] : ["text"] };
     expect(transformProviderMessages(messages, target)[0]?.content).toEqual([

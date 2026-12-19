@@ -394,6 +394,32 @@ it.each([false, true])("projects cooldown only when unavailable (%s)", async (av
   expect(evaluateEntry).toHaveBeenCalledTimes(hostEvaluations);
 });
 
+it.each(["google-interactions", "google-generative-ai"] as const)(
+  "projects the microphone capability for a configured %s Gemini route",
+  async (api) => {
+    const provider = "google";
+    const id = "gemini-2.5-flash";
+    const baseUrl = "https://generativelanguage.googleapis.com/v1beta";
+    const context = createModelsListTestContext({
+      cfg: { models: { providers: { google: { api, baseUrl, models: [] } } } },
+      catalog: [{ provider, id, name: "Gemini", api, baseUrl, input: ["text", "image", "video"] }],
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({
+        "google:default": { type: "api_key", provider, key: "fixture" },
+      }),
+    });
+    const response = await requestModelsList(context, { agentId: "main", provider });
+    const result = response.mock.calls[0]?.[1];
+    expect(result).toMatchObject({ models: [{ provider, id }] });
+    const acceptsAudio = { models: [{ input: expect.arrayContaining(["audio"]) }] };
+    if (api === "google-interactions") {
+      expect(result).toMatchObject(acceptsAudio);
+    } else {
+      expect(result).not.toMatchObject(acceptsAudio);
+    }
+  },
+);
+
 it("publishes discovered audio inputs in models.list without widening runtime inputs", async () => {
   const provider = "clawrouter";
   const id = "openai/fixture";
@@ -447,6 +473,10 @@ it("publishes discovered audio inputs in models.list without widening runtime in
       "clawrouter:default": { type: "api_key", provider, key: "fixture" },
     }),
     catalogDiagnostics: { providerOutcomes: [{ provider, status: "ready" }] },
+  });
+  const picker = await requestModelsList(context, { agentId: "main", provider });
+  expect(picker.mock.calls[0]?.[1]).toMatchObject({
+    models: [{ provider, id, input: ["text", "image", "audio"] }],
   });
   const respond = await requestModelsList(context, {
     agentId: "main",

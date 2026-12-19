@@ -104,8 +104,12 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
   );
 }
 
-type ComposerVoiceButtonProps = {
+export type ComposerRecordingProps = {
   recordingControls?: ChatAttachmentControlsProps;
+  supportsAudioInput?: boolean;
+};
+
+type ComposerVoiceButtonProps = ComposerRecordingProps & {
   connected: boolean;
   disabled?: boolean;
   readDictation?: () => ComposerDictationOwner;
@@ -122,15 +126,16 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
     const source = props.recordingControls?.uploadConfig;
     return source && projectApplicationConfig(source);
   });
-  const record = () => {
+  const record = createMemo(() => {
     const controls = props.recordingControls;
     return controls &&
       !controls.imagesOnly &&
       !controls.suggestionComposer &&
-      config()?.read().audioRecordingsEnabled
+      config()?.read().audioRecordingsEnabled &&
+      props.supportsAudioInput
       ? controls
       : undefined;
-  };
+  });
   const label = () =>
     active()
       ? t(
@@ -308,7 +313,7 @@ export function ComposerTalkStartButton(props: { onStart: () => void }) {
 }
 
 export function renderChatPrimaryActionsSolid(
-  props: ChatRunControlsProps & { recordingControls?: ChatAttachmentControlsProps },
+  props: ChatRunControlsProps & ComposerRecordingProps,
 ) {
   const MicrophonePicker = renderMicrophonePickerSolid;
   const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
@@ -458,6 +463,7 @@ export function renderChatPrimaryActionsSolid(
           connected={props.connected}
           readDictation={props.readDictation}
           recordingControls={props.recordingControls}
+          supportsAudioInput={props.supportsAudioInput}
           onDirectDictationStart={props.onDirectDictationStart}
           microphonePicker={microphonePicker}
           disabled={props.voiceActive || !props.readDictation}

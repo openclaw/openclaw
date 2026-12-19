@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { configureAiTransportHost } from "../host.js";
-import { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } from "../provider-types.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  type AudioContent,
+  type ProviderContext,
+} from "../provider-types.js";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -619,6 +624,88 @@ describe("google-interactions provider", () => {
     expect(result.stopReason).toBe("error");
     expect(result.errorCode).toBe("400");
     expect(result.errorType).toBeUndefined();
+  });
+
+  it.each([
+    ["direct", streamGoogleInteractions],
+    ["simple", streamSimpleGoogleInteractions],
+  ] as const)("sends and replays %s audio in user block order", async (_, stream) => {
+    const fetchMock = mockSse(
+      'data: {"event_type":"step.delta","delta":{"type":"text","text":"Heard it"}}\n\n' +
+        completedSse(),
+    );
+    const wav: AudioContent = { type: "audio", mimeType: "audio/wav", data: "UklGRgQAAABXQVZF" };
+    const mp3: AudioContent = { type: "audio", mimeType: "audio/mpeg", data: "SUQzBAAAAAAAFA==" };
+    const image = { type: "image" as const, mimeType: "image/png", data: "iVBORw0KGgo=" };
+    const caption = { type: "text" as const, text: "Compare these" };
+    const tail = { type: "text" as const, text: "Which is louder?" };
+    const projected: ProviderContext = {
+      messages: [{ role: "user", timestamp: 0, content: [caption, wav, image, mp3, tail] }],
+    };
+    const options = {
+      apiKey: "test-key",
+      [PROVIDER_MODEL_INPUT]: ["text", "image", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => projected,
+    } satisfies GoogleInteractionsOptions;
+    const model = makeInteractionsModel();
+    const answer = await stream(model, basicContext, options).result();
+    expect(answer.stopReason).toBe("stop");
+    const first = {
+      type: "user_input",
+      content: [
+        caption,
+        { type: "audio", mime_type: "audio/wav", data: wav.data },
+        { type: "image", mime_type: "image/png", data: image.data },
+        { type: "audio", mime_type: "audio/mp3", data: mp3.data },
+        tail,
+      ],
+    };
+    expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({ input: [first] });
+    const next = { role: "user" as const, timestamp: 2, content: "Explain" };
+    projected.messages.push(answer, next);
+    const replay = { messages: [...basicContext.messages, answer, next] };
+    expect((await stream(model, replay, options).result()).stopReason).toBe("stop");
+    expect(requestJson(fetchMock.mock.calls[1]?.[1]?.body)).toMatchObject({
+      store: false,
+      input: [
+        first,
+        { type: "model_output", content: [{ type: "text", text: "Heard it" }] },
+        { type: "user_input", content: [{ type: "text", text: "Explain" }] },
+      ],
+    });
+  });
+
+  it("skips undeclared audio handoffs and omits unsupported audio without losing text", async () => {
+    const fetchMock = mockSse(completedSse());
+    const caption = { type: "text" as const, text: "Caption" };
+    const handoff = vi.fn(async (): Promise<ProviderContext> => ({
+      messages: [
+        {
+          role: "user",
+          timestamp: 0,
+          content: [
+            { type: "audio", mimeType: "audio/ogg", data: "T2dnUw==" },
+            caption,
+            { type: "audio", mimeType: "audio/wav", data: " " },
+          ],
+        },
+      ],
+    }));
+    const options = { apiKey: "test-key", [PROVIDER_CONTEXT_HANDOFF]: handoff };
+    const model = makeInteractionsModel();
+    await streamGoogleInteractions(model, basicContext, options).result();
+    expect(handoff).not.toHaveBeenCalled();
+    expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({
+      input: [{ type: "user_input", content: [{ type: "text", text: "Hello" }] }],
+    });
+    await streamGoogleInteractions(model, basicContext, {
+      ...options,
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+    }).result();
+    const omitted = { type: "text", text: "(audio omitted: expected WAV or MP3 audio)" };
+    expect(requestJson(fetchMock.mock.calls[1]?.[1]?.body)).toMatchObject({
+      input: [{ type: "user_input", content: [omitted, caption, omitted] }],
+    });
   });
 
   it.each(

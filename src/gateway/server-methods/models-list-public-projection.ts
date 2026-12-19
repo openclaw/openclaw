@@ -13,6 +13,7 @@ import {
   readAccountModelServiceTiers,
 } from "../../agents/model-catalog-service-tiers.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import { supportsRecordingInput } from "../../agents/model-input.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { supportsOpenAIResponsesFastMode } from "../../llm/providers/openai-fast-mode.js";
 import type { ProviderCatalogOutcome } from "../../plugins/provider-catalog.types.js";
@@ -109,11 +110,16 @@ export function projectModelServiceTiers(
 
 export function buildPublicModelProjection(
   entry: ModelCatalogEntry,
-  options: { includeDetails?: boolean } = {},
+  options: { includeDetails?: boolean; runtime: string; cfg: OpenClawConfig },
 ): ModelChoice {
   const contextWindow = resolvePositiveSafeInteger(entry.contextWindow);
   const contextTokens = resolvePositiveSafeInteger(entry.contextTokens);
   const family = normalizeModelFamily(entry.family);
+  const recording = options.runtime === "openclaw" && supportsRecordingInput(entry, options.cfg);
+  const input =
+    recording && !entry.input?.includes("audio")
+      ? [...(entry.input ?? ["text"]), "audio" as const]
+      : entry.input;
   return {
     id: entry.id,
     name: entry.name,
@@ -123,7 +129,7 @@ export function buildPublicModelProjection(
     ...(contextWindow ? { contextWindow } : {}),
     ...(contextTokens ? { contextTokens } : {}),
     ...(entry.baseUrl ? { local: isLocalBaseUrl(entry.baseUrl) } : {}),
-    ...(options.includeDetails && entry.input?.length ? { input: entry.input } : {}),
+    ...((options.includeDetails || recording) && input?.length ? { input } : {}),
     ...(entry.contextWindows ? { contextWindows: entry.contextWindows } : {}),
     ...(entry.contextWindowDefault ? { contextWindowDefault: entry.contextWindowDefault } : {}),
     ...(typeof entry.reasoning === "boolean" ? { reasoning: entry.reasoning } : {}),
