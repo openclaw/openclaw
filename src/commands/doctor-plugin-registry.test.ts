@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -13,6 +14,7 @@ import { isTrustedOfficialPluginInstallRecord } from "../plugins/official-extern
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import * as stateDbReadOnly from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   checkPluginRegistryRepairPending,
   detectPluginRegistryHealthIssues,
@@ -81,8 +83,15 @@ function bundledParams(stateDir: string, rootDir: string, id: string, version: s
   };
 }
 
-function createBundledNpmFixture(options: { version?: string; packageLock?: boolean } = {}) {
-  const stateDir = makeTempDir();
+function createBundledNpmFixture(
+  options: {
+    version?: string;
+    packageLock?: boolean;
+    json5Manifest?: boolean;
+    stateDir?: string;
+  } = {},
+) {
+  const stateDir = options.stateDir ?? makeTempDir();
   const bundledDir = path.join(stateDir, "bundled", "bundled-demo");
   fs.mkdirSync(bundledDir, { recursive: true });
   const managed = managedFixture({
@@ -92,12 +101,57 @@ function createBundledNpmFixture(options: { version?: string; packageLock?: bool
     version: options.version ?? "2026.5.2",
     packageLock: options.packageLock,
   });
+  if (options.json5Manifest) {
+    fs.writeFileSync(
+      path.join(managed.packageDir, "openclaw.plugin.json"),
+      "// JSON5 manifest\n{\n  id: 'bundled-demo',\n  name: 'bundled-demo',\n  configSchema: { type: 'object' },\n}\n",
+    );
+  }
   return {
     stateDir,
     bundledDir,
     managed,
     params: bundledParams(stateDir, bundledDir, "bundled-demo", "2026.5.3"),
   };
+}
+
+function linkDirectory(target: string, link: string) {
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+}
+
+function hardLinkSymlink(linkPath: string, secondName: string) {
+  if (process.platform === "darwin") {
+    // link(2) follows symlinks on macOS; ln -P links the symlink itself.
+    execFileSync("ln", ["-P", linkPath, secondName]);
+  } else {
+    fs.linkSync(linkPath, secondName);
+  }
+  expect(fs.lstatSync(secondName).isSymbolicLink()).toBe(true);
+  expect(fs.lstatSync(secondName).ino).toBe(fs.lstatSync(linkPath).ino);
+}
+
+function createLinkedShadowFixture() {
+  const fixture = createBundledNpmFixture();
+  const targetDir = path.join(fixture.stateDir, "dev", "bundled-demo");
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(fixture.managed.packageDir, "package.json"),
+    path.join(targetDir, "package.json"),
+  );
+  fs.writeFileSync(
+    path.join(targetDir, "openclaw.plugin.json"),
+    "// JSON5 manifest\n{\n  id: 'bundled-demo',\n  configSchema: { type: 'object' },\n}\n",
+  );
+  fs.rmSync(fixture.managed.npmRoot, { recursive: true });
+  const npmRoot = path.join(fixture.stateDir, "npm");
+  const linkPath = path.join(npmRoot, "node_modules", "@openclaw", "bundled-demo");
+  fs.writeFileSync(
+    path.join(npmRoot, "package.json"),
+    JSON.stringify({ dependencies: { "@openclaw/bundled-demo": "2026.5.2" } }),
+  );
+  linkDirectory(targetDir, linkPath);
+  return { ...fixture, targetDir, linkPath };
 }
 
 async function createStaleLocalFixture() {
@@ -264,6 +318,27 @@ describe("maybeRepairPluginRegistryState", () => {
       target: managed.packageDir,
       dryRunSafe: false,
     });
+  });
+
+  it("reports a stale managed npm package whose manifest uses JSON5", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture({ json5Manifest: true });
+    await writePersistedInstalledPluginIndex(createCurrentIndex(), { stateDir });
+
+    const issues = await detectPluginRegistryHealthIssues({
+      ...params,
+      prompter: { shouldRepair: false },
+    });
+
+    expect(issues.filter((issue) => issue.kind === "stale-managed-npm-bundled-plugin")).toEqual([
+      {
+        kind: "stale-managed-npm-bundled-plugin",
+        pluginId: "bundled-demo",
+        packageName: "@openclaw/bundled-demo",
+        packageDir: managed.packageDir,
+        npmRoot: managed.npmRoot,
+        version: "2026.5.2",
+      },
+    ]);
   });
 
   it("maps stale local bundled install records to structured findings", async () => {
@@ -652,6 +727,479 @@ describe("maybeRepairPluginRegistryState", () => {
       }),
     ]);
   });
+
+  it.each([false, true])(
+    "removes a package-name record that points at the removed shadow (json5=%s)",
+    async (json5Manifest) => {
+      const { stateDir, managed, params } = createBundledNpmFixture({ json5Manifest });
+      await writePersistedInstalledPluginIndex(
+        createCurrentIndexWithNpmRecord({
+          pluginId: "@openclaw/bundled-demo",
+          packageName: "@openclaw/bundled-demo",
+          packageDir: managed.packageDir,
+          version: "2026.5.2",
+        }),
+        { stateDir },
+      );
+
+      await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+      expect(fs.existsSync(managed.packageDir)).toBe(false);
+      const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+      expect(Object.keys(persisted.installRecords)).toEqual([]);
+    },
+  );
+
+  it("keeps install records outside the removed shadow", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture();
+    const linkedDir = path.join(stateDir, "linked", "bundled-demo");
+    fs.mkdirSync(linkedDir, { recursive: true });
+    const other = createManagedNpmPlugin({
+      stateDir,
+      id: "other-demo",
+      packageName: "@vendor/other-demo",
+      version: "1.0.0",
+    });
+    const linkedRecord: PluginInstallRecord = {
+      source: "path",
+      sourcePath: linkedDir,
+      installPath: linkedDir,
+      version: "2026.6.0",
+    };
+    const otherRecord: PluginInstallRecord = {
+      source: "npm",
+      spec: "@vendor/other-demo@1.0.0",
+      installPath: other.packageDir,
+      version: "1.0.0",
+      resolvedName: "@vendor/other-demo",
+      resolvedVersion: "1.0.0",
+      resolvedSpec: "@vendor/other-demo@1.0.0",
+      integrity: "sha512-other",
+    };
+    await writePersistedInstalledPluginIndex(
+      createCurrentIndex({ "bundled-demo": linkedRecord, "other-demo": otherRecord }),
+      { stateDir },
+    );
+
+    await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect(fs.existsSync(other.packageDir)).toBe(true);
+    const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    expect(persisted.installRecords["bundled-demo"]).toEqual(linkedRecord);
+    expect(persisted.installRecords["other-demo"]).toEqual(otherRecord);
+  });
+
+  it("unlinks a symlinked shadow but keeps the direct install behind it", async () => {
+    const { stateDir, params, targetDir, linkPath } = createLinkedShadowFixture();
+    const directRecord: PluginInstallRecord = {
+      source: "path",
+      sourcePath: targetDir,
+      installPath: targetDir,
+      version: "2026.5.2",
+    };
+    await writePersistedInstalledPluginIndex(
+      createCurrentIndex({
+        "@openclaw/bundled-demo": {
+          source: "npm",
+          spec: "@openclaw/bundled-demo@2026.5.2",
+          installPath: linkPath,
+        },
+        "bundled-demo": directRecord,
+      }),
+      { stateDir },
+    );
+
+    await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+    expect(vi.mocked(note).mock.calls.join("\n")).toContain(
+      "Removed stale managed npm plugin package",
+    );
+    expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.existsSync(path.join(targetDir, "openclaw.plugin.json"))).toBe(true);
+    const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    expect(persisted.installRecords).toEqual({ "bundled-demo": directRecord });
+  });
+
+  // Junctions are directories on Windows and cannot be hard-linked.
+  it.skipIf(process.platform === "win32")(
+    "keeps a record that reaches the install through a second hard link to the removed shadow symlink",
+    async () => {
+      const { stateDir, params, targetDir, linkPath } = createLinkedShadowFixture();
+      const secondName = path.join(stateDir, "dev", "bundled-demo-link");
+      hardLinkSymlink(linkPath, secondName);
+      const secondNameRecord: PluginInstallRecord = {
+        source: "path",
+        sourcePath: secondName,
+        installPath: secondName,
+        version: "2026.5.2",
+      };
+      await writePersistedInstalledPluginIndex(
+        createCurrentIndex({
+          "@openclaw/bundled-demo": {
+            source: "npm",
+            spec: "@openclaw/bundled-demo@2026.5.2",
+            installPath: linkPath,
+          },
+          "bundled-demo": secondNameRecord,
+        }),
+        { stateDir },
+      );
+
+      await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+      expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+      expect(fs.realpathSync(secondName)).toBe(fs.realpathSync(targetDir));
+      const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+      expect(persisted.installRecords).toEqual({ "bundled-demo": secondNameRecord });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retires a record that spells a hard-linked shadow symlink in another case but keeps its second name",
+    (context) => {
+      const { stateDir, params, linkPath } = createLinkedShadowFixture();
+      const respelled = path.join(path.dirname(linkPath), "BUNDLED-DEMO");
+      if (!fs.existsSync(respelled)) {
+        context.skip("the temp volume tells these spellings apart");
+      }
+      const secondName = path.join(stateDir, "dev", "bundled-demo-link");
+      hardLinkSymlink(linkPath, secondName);
+      const secondNameRecord: PluginInstallRecord = { source: "path", installPath: secondName };
+
+      const repair = maybeRepairStaleManagedNpmBundledPlugins({
+        ...params,
+        prompter: { shouldRepair: true },
+        installRecords: {
+          "@openclaw/bundled-demo": {
+            source: "npm",
+            spec: "@openclaw/bundled-demo@2026.5.2",
+            installPath: respelled,
+          },
+          "bundled-demo": secondNameRecord,
+        },
+      });
+
+      expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+      expect(fs.existsSync(respelled)).toBe(false);
+      expect(fs.existsSync(secondName)).toBe(true);
+      expect(repair?.installRecords).toEqual({ "bundled-demo": secondNameRecord });
+    },
+  );
+
+  it.each([
+    {
+      stored: "a path that does not resolve",
+      location: (stateDir: string) => path.join(stateDir, "gone", "bundled-demo"),
+    },
+    { stored: "no path", location: () => undefined },
+  ])(
+    "retires a record stored under the removed plugin id with $stored, as before",
+    ({ location }) => {
+      const { stateDir, managed, params } = createBundledNpmFixture();
+      const installPath = location(stateDir);
+      const otherRecord: PluginInstallRecord = {
+        source: "path",
+        installPath: path.join(stateDir, "gone", "other-demo"),
+      };
+
+      const repair = maybeRepairStaleManagedNpmBundledPlugins({
+        ...params,
+        prompter: { shouldRepair: true },
+        installRecords: {
+          "bundled-demo": {
+            source: "npm",
+            spec: "@openclaw/bundled-demo@2026.5.2",
+            ...(installPath ? { installPath } : {}),
+          },
+          "other-demo": otherRecord,
+        },
+      });
+
+      expect(fs.existsSync(managed.packageDir)).toBe(false);
+      expect(repair?.installRecords).toEqual({ "other-demo": otherRecord });
+    },
+  );
+
+  it("retires a record that spells a single-link shadow symlink in another case", (context) => {
+    const { params, targetDir, linkPath } = createLinkedShadowFixture();
+    const respelled = path.join(path.dirname(linkPath), "BUNDLED-DEMO");
+    if (!fs.existsSync(respelled)) {
+      context.skip("the temp volume tells these spellings apart");
+    }
+    const directRecord: PluginInstallRecord = { source: "path", installPath: targetDir };
+
+    const repair = maybeRepairStaleManagedNpmBundledPlugins({
+      ...params,
+      prompter: { shouldRepair: true },
+      installRecords: {
+        "@openclaw/bundled-demo": { source: "path", installPath: respelled },
+        "bundled-demo": directRecord,
+      },
+    });
+
+    expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+    expect(repair?.installRecords).toEqual({ "bundled-demo": directRecord });
+  });
+
+  it("retires a record that reaches the removed shadow through its own symlink", async () => {
+    const { stateDir, managed, params } = createBundledNpmFixture();
+    const aliasDir = path.join(stateDir, "dev", "bundled-demo");
+    linkDirectory(managed.packageDir, aliasDir);
+    await writePersistedInstalledPluginIndex(
+      createCurrentIndex({
+        "bundled-demo": { source: "path", sourcePath: aliasDir, installPath: aliasDir },
+      }),
+      { stateDir },
+    );
+
+    await maybeRepairPluginRegistryState({ ...params, prompter: { shouldRepair: true } });
+
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    expect(persisted.installRecords).toEqual({});
+  });
+
+  it("matches retired records against the removed directory, not a removed link's target", () => {
+    const realShadow = createBundledNpmFixture();
+    const realAlias = path.join(realShadow.stateDir, "dev", "alias-to-shadow");
+    linkDirectory(realShadow.managed.packageDir, realAlias);
+    const linked = createLinkedShadowFixture();
+    const targetAlias = path.join(linked.stateDir, "dev", "alias-to-target");
+    const linkAlias = path.join(linked.stateDir, "dev", "alias-to-link");
+    linkDirectory(linked.targetDir, targetAlias);
+    linkDirectory(linked.linkPath, linkAlias);
+    const record = (installPath: string): PluginInstallRecord => ({ source: "path", installPath });
+    const retainedKeys = (
+      fixture: Pick<ReturnType<typeof createBundledNpmFixture>, "params">,
+      installRecords: Record<string, PluginInstallRecord>,
+    ) =>
+      Object.keys(
+        maybeRepairStaleManagedNpmBundledPlugins({
+          ...fixture.params,
+          prompter: { shouldRepair: true },
+          installRecords,
+        })?.installRecords ?? {},
+      ).toSorted();
+
+    expect(
+      retainedKeys(realShadow, {
+        "at-shadow": record(realShadow.managed.packageDir),
+        "inside-shadow": record(path.join(realShadow.managed.packageDir, "dist")),
+        "trailing-separator": record(`${realShadow.managed.packageDir}${path.sep}`),
+        "dot-segments": record(
+          [realShadow.managed.packageDir, "..", ".", "bundled-demo"].join(path.sep),
+        ),
+        "alias-to-shadow": record(realAlias),
+        "name-prefix": record(`${realShadow.managed.packageDir}-old`),
+        elsewhere: record(path.join(realShadow.stateDir, "elsewhere")),
+      }),
+    ).toEqual(["elsewhere", "name-prefix"]);
+    expect(
+      retainedKeys(linked, {
+        "at-link": record(linked.linkPath),
+        "alias-to-link": record(linkAlias),
+        target: record(linked.targetDir),
+        "alias-to-target": record(targetAlias),
+      }),
+    ).toEqual(["alias-to-target", "target"]);
+    expect(fs.existsSync(linked.targetDir)).toBe(true);
+  });
+
+  function repairWithRelativeLinkRecord(linksDirName: string, upLevels: number) {
+    const { stateDir, managed, params } = createBundledNpmFixture();
+    const managedFromNpm = path.relative(path.join(stateDir, "npm"), managed.packageDir);
+    const linksDir = path.join(stateDir, linksDirName);
+    const otherCopy = path.join(stateDir, "work", "npm", managedFromNpm);
+    fs.mkdirSync(linksDir, { recursive: true });
+    fs.mkdirSync(otherCopy, { recursive: true });
+    linkDirectory(linksDir, path.join(stateDir, "dev"));
+    const up = Array.from({ length: upLevels }, () => "..");
+    fs.symlinkSync(path.join(...up, "npm", managedFromNpm), path.join(linksDir, "demo"), "dir");
+    const repair = maybeRepairStaleManagedNpmBundledPlugins({
+      ...params,
+      prompter: { shouldRepair: true },
+      installRecords: { demo: { source: "path", installPath: path.join(stateDir, "dev", "demo") } },
+    });
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect(fs.existsSync(otherCopy)).toBe(true);
+    return Object.keys(repair?.installRecords ?? {});
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a record whose relative link resolves outside the removed shadow",
+    () => {
+      expect(repairWithRelativeLinkRecord(path.join("work", "links"), 1)).toEqual(["demo"]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retires a record whose relative link resolves into the removed shadow",
+    () => {
+      expect(repairWithRelativeLinkRecord(path.join("deep", "links"), 2)).toEqual([]);
+    },
+  );
+
+  function repairWithRespelledRecord(
+    stateDir: string,
+    respell: (packageDir: string) => string,
+    context: { skip: (note?: string) => never },
+    platform = process.platform,
+  ) {
+    const { managed, params } = createBundledNpmFixture({ stateDir });
+    const respelled = respell(managed.packageDir);
+    if (respelled === managed.packageDir || !fs.existsSync(respelled)) {
+      context.skip("the temp volume tells these spellings apart");
+    }
+    const otherDir = path.join(stateDir, "other-demo");
+    fs.mkdirSync(otherDir, { recursive: true });
+    const otherRecord: PluginInstallRecord = {
+      source: "path",
+      installPath: otherDir,
+      version: "1.0.0",
+    };
+    const repair = withMockedPlatform(platform, () =>
+      maybeRepairStaleManagedNpmBundledPlugins({
+        ...params,
+        prompter: { shouldRepair: true },
+        installRecords: {
+          "bundled-demo": { source: "path", installPath: respelled },
+          "other-demo": otherRecord,
+        },
+      }),
+    );
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect(repair?.installRecords).toEqual({ "other-demo": otherRecord });
+  }
+
+  it.for([process.platform, "win32"] as const)(
+    "retires a record that spells the removed shadow in another case (%s path rules)",
+    (platform, context) => {
+      repairWithRespelledRecord(
+        makeTempDir(),
+        (packageDir) => path.join(path.dirname(packageDir), "BUNDLED-DEMO"),
+        context,
+        platform,
+      );
+    },
+  );
+
+  it.for([process.platform, "win32"] as const)(
+    "keeps the record of a separate directory whose name differs only in case (%s path rules)",
+    (platform, context) => {
+      const { managed, params } = createBundledNpmFixture();
+      const variantDir = path.join(path.dirname(managed.packageDir), "BUNDLED-DEMO");
+      fs.mkdirSync(variantDir, { recursive: true });
+      if (fs.statSync(variantDir).ino === fs.statSync(managed.packageDir).ino) {
+        context.skip("the temp volume folds case");
+      }
+      const variantRecord: PluginInstallRecord = {
+        source: "path",
+        installPath: variantDir,
+        version: "1.0.0",
+      };
+      const repair = withMockedPlatform(platform, () =>
+        maybeRepairStaleManagedNpmBundledPlugins({
+          ...params,
+          prompter: { shouldRepair: true },
+          installRecords: {
+            "bundled-demo": { source: "path", installPath: managed.packageDir },
+            "variant-demo": variantRecord,
+          },
+        }),
+      );
+      expect(fs.readdirSync(path.dirname(managed.packageDir))).toEqual(["BUNDLED-DEMO"]);
+      expect(repair?.installRecords).toEqual({ "variant-demo": variantRecord });
+    },
+  );
+
+  it("retires a record that spells the removed shadow in another Unicode form", (context) => {
+    const stateDir = path.join(makeTempDir(), "caf\u00e9");
+    fs.mkdirSync(stateDir);
+    repairWithRespelledRecord(
+      stateDir,
+      (packageDir) => packageDir.replace("caf\u00e9", "cafe\u0301"),
+      context,
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "settles reachable records by whether their paths still resolve after the repair",
+    () => {
+      const { stateDir, params, targetDir, linkPath } = createLinkedShadowFixture();
+      const secondName = path.join(stateDir, "dev", "bundled-demo-link");
+      hardLinkSymlink(linkPath, secondName);
+      const linkAlias = path.join(stateDir, "dev", "alias-to-link");
+      const targetAlias = path.join(stateDir, "dev", "alias-to-target");
+      linkDirectory(linkPath, linkAlias);
+      linkDirectory(targetDir, targetAlias);
+      const locations: Record<string, string> = {
+        "at-link": linkPath,
+        "inside-link": path.join(linkPath, "openclaw.plugin.json"),
+        "alias-to-link": linkAlias,
+        "second-name": secondName,
+        target: targetDir,
+        "alias-to-target": targetAlias,
+      };
+      expect(Object.values(locations).filter((location) => !fs.existsSync(location))).toEqual([]);
+
+      const repair = maybeRepairStaleManagedNpmBundledPlugins({
+        ...params,
+        prompter: { shouldRepair: true },
+        installRecords: Object.fromEntries(
+          Object.entries(locations).map(([key, installPath]) => [
+            key,
+            { source: "path", installPath } satisfies PluginInstallRecord,
+          ]),
+        ),
+      });
+
+      const stillResolving = Object.keys(locations).filter((key) =>
+        fs.existsSync(expectDefined(locations[key], key)),
+      );
+      expect(Object.keys(repair?.installRecords ?? {})).toEqual(stillResolving);
+      expect(stillResolving).toEqual(["second-name", "target", "alias-to-target"]);
+    },
+  );
+
+  // Root bypasses directory permissions, and Windows ignores POSIX modes.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps a same-id record whose parent directory denies traversal",
+    () => {
+      const { stateDir, managed, params } = createBundledNpmFixture({ json5Manifest: true });
+      const lockedParent = path.join(stateDir, "locked");
+      const installDir = path.join(lockedParent, "bundled-demo");
+      fs.mkdirSync(installDir, { recursive: true });
+      const lockedRecord: PluginInstallRecord = {
+        source: "path",
+        sourcePath: installDir,
+        installPath: installDir,
+      };
+      let repair: ReturnType<typeof maybeRepairStaleManagedNpmBundledPlugins>;
+      fs.chmodSync(lockedParent, 0o000);
+      try {
+        expect(() => fs.statSync(installDir)).toThrow(/EACCES/);
+        repair = maybeRepairStaleManagedNpmBundledPlugins({
+          ...params,
+          prompter: { shouldRepair: true },
+          installRecords: {
+            "@openclaw/bundled-demo": {
+              source: "npm",
+              spec: "@openclaw/bundled-demo@2026.5.2",
+              installPath: managed.packageDir,
+            },
+            "bundled-demo": lockedRecord,
+          },
+        });
+      } finally {
+        fs.chmodSync(lockedParent, 0o755);
+      }
+
+      expect(fs.existsSync(managed.packageDir)).toBe(false);
+      expect(fs.existsSync(installDir)).toBe(true);
+      expect(repair?.installRecords).toEqual({ "bundled-demo": lockedRecord });
+    },
+  );
 
   it.each([false, true])(
     "handles stale local bundled plugin install records with repair=%s",

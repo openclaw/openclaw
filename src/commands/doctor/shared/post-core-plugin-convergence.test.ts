@@ -561,8 +561,52 @@ describe("runPostCorePluginConvergence", () => {
     expect(first.installRecords).not.toHaveProperty("bundleddemo");
     expect(second.installRecords).not.toHaveProperty("bundleddemo");
     expect(first.changes).toContain(
-      'Removed stale managed install record for bundled plugin "bundleddemo".',
+      'Removed stale managed npm plugin package @openclaw/bundleddemo@2026.7.2-beta.7 shadowing bundled plugin "bundleddemo".',
     );
     expect(second.changes).toEqual([]);
+  });
+
+  it("reports a removed symlinked shadow as a package and keeps the install behind it", async () => {
+    const stateDir = makeTempDir();
+    const bundledRoot = tempDirs.make("openclaw-post-core-bundled-");
+    const cfg = {
+      plugins: { allow: ["bundleddemo"], entries: { bundleddemo: { enabled: true } } },
+    };
+    const env = { OPENCLAW_STATE_DIR: stateDir, ...bundledEnv(bundledRoot) };
+    writeBundledPlugin(path.join(bundledRoot, "bundleddemo"), VERSION);
+    const targetDir = path.join(stateDir, "dev", "bundleddemo");
+    writeBundledPlugin(targetDir, "2026.5.2");
+    const npmRoot = path.join(stateDir, "npm");
+    writeJson(path.join(npmRoot, "package.json"), {
+      dependencies: { "@openclaw/bundleddemo": "2026.5.2" },
+    });
+    const linkPath = path.join(npmRoot, "node_modules", "@openclaw", "bundleddemo");
+    fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+    fs.symlinkSync(targetDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+    const directRecord: PluginInstallRecord = {
+      source: "path",
+      sourcePath: targetDir,
+      installPath: targetDir,
+      version: "2026.5.2",
+    };
+    const actualDoctorRegistry = await vi.importActual<
+      typeof import("../../doctor-plugin-registry.js")
+    >("../../doctor-plugin-registry.js");
+    mocks.repairBundled.mockImplementation(
+      actualDoctorRegistry.maybeRepairStaleManagedNpmBundledPlugins,
+    );
+    mocks.repairInstalls.mockImplementation(async (params) => repairResult(params.baselineRecords));
+
+    const result = await converge(cfg, {
+      env,
+      baselineInstallRecords: { bundleddemo: directRecord },
+    });
+
+    expect(fs.lstatSync(linkPath, { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.existsSync(path.join(targetDir, "openclaw.plugin.json"))).toBe(true);
+    expect(result.installRecords).toEqual({ bundleddemo: directRecord });
+    expect(result.changes).toEqual([
+      'Removed stale managed npm plugin package @openclaw/bundleddemo@2026.5.2 shadowing bundled plugin "bundleddemo".',
+    ]);
   });
 });

@@ -8,8 +8,13 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
+import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { writeJsonTarget } from "../infra/json-file.js";
-import { tryReadJsonObjectSync as readJsonObject } from "../infra/json-files.js";
+import {
+  tryReadJson5ObjectSync,
+  tryReadJsonObjectSync as readJsonObject,
+} from "../infra/json-files.js";
 import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { BundledPluginSource } from "../plugins/bundled-sources.js";
 import { listRecoveredManagedNpmInstallCandidates } from "../plugins/installed-plugin-index-record-reader.js";
@@ -50,7 +55,7 @@ import {
   type StaleLocalBundledPluginInstallRecord,
 } from "../plugins/stale-local-bundled-plugin-install-records.js";
 import { normalizeOptionalTrimmedStringRecord } from "../shared/collection-input.js";
-import { shortenHomePath } from "../utils.js";
+import { resolveUserPath, shortenHomePath } from "../utils.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import {
   resolveDoctorPluginNpmRoots,
@@ -252,7 +257,7 @@ function listStaleManagedNpmBundledPlugins(
         continue;
       }
       const pluginId = normalizeOptionalString(
-        readJsonObject(path.join(packageDir, "openclaw.plugin.json"))?.id,
+        tryReadJson5ObjectSync(path.join(packageDir, "openclaw.plugin.json"))?.id,
       );
       if (!pluginId || pluginId !== bundled.pluginId) {
         continue;
@@ -370,6 +375,83 @@ function removeManagedNpmPackageLockDependency(params: {
   }
 }
 
+function resolveDirectoryEntryPath(resolved: string): string {
+  try {
+    return path.join(
+      resolvePathViaExistingAncestorSync(path.dirname(resolved)),
+      path.basename(resolved),
+    );
+  } catch {
+    return resolved;
+  }
+}
+
+type RecordLocationState = "exists" | "missing" | "unknown";
+
+function probeRecordLocation(location: string): RecordLocationState {
+  try {
+    fs.statSync(location);
+    return "exists";
+  } catch (error) {
+    return isMissingPathError(error) ? "missing" : "unknown";
+  }
+}
+
+function isAtOrInsideDirectory(location: string, dir: string): boolean {
+  return location === dir || location.startsWith(`${dir}${path.sep}`);
+}
+
+// The filesystem settles every record it can reach: one that resolves before the removal is
+// retired only if it stops resolving afterward. A record that is already missing is retired
+// when its path is spelled at or inside a removed package, or when it is stored under a
+// removed plugin id. A record whose path cannot be inspected (EACCES, ELOOP, ...) is kept.
+function planInstallRecordSettlement(
+  records: Record<string, PluginInstallRecord>,
+  stale: readonly StaleManagedNpmBundledPlugin[],
+  env: NodeJS.ProcessEnv | undefined,
+): () => Record<string, PluginInstallRecord> {
+  const removedDirs = stale.flatMap((plugin) => {
+    const packageDir = path.resolve(plugin.packageDir);
+    return [packageDir, resolveDirectoryEntryPath(packageDir)];
+  });
+  const removedPluginIds = new Set(stale.map((plugin) => plugin.pluginId));
+  const retired: string[] = [];
+  const resolvingBeforeRemoval: Array<[pluginId: string, location: string]> = [];
+  for (const [pluginId, record] of Object.entries(records)) {
+    const stored =
+      normalizeOptionalString(record.installPath) ?? normalizeOptionalString(record.sourcePath);
+    if (!stored) {
+      if (removedPluginIds.has(pluginId)) {
+        retired.push(pluginId);
+      }
+      continue;
+    }
+    const location = resolveUserPath(stored, env);
+    const state = probeRecordLocation(location);
+    if (state === "exists") {
+      resolvingBeforeRemoval.push([pluginId, location]);
+    } else if (
+      state === "missing" &&
+      (removedPluginIds.has(pluginId) ||
+        removedDirs.some((dir) => isAtOrInsideDirectory(location, dir)))
+    ) {
+      retired.push(pluginId);
+    }
+  }
+  return () => {
+    for (const [pluginId, location] of resolvingBeforeRemoval) {
+      if (probeRecordLocation(location) === "missing") {
+        retired.push(pluginId);
+      }
+    }
+    let remaining = records;
+    for (const pluginId of retired) {
+      remaining = removePluginInstallRecordFromRecords(remaining, pluginId);
+    }
+    return remaining;
+  };
+}
+
 export function maybeRepairStaleManagedNpmBundledPlugins(
   params: PluginRegistryDoctorRepairParams & {
     installRecords?: Record<string, PluginInstallRecord>;
@@ -396,16 +478,15 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
     return null;
   }
 
-  let installRecords = params.installRecords ?? loadInstalledPluginIndexInstallRecordsSync(params);
-  const removedPluginIds = [...new Set(stale.map((plugin) => plugin.pluginId))].toSorted(
-    (left, right) => left.localeCompare(right),
+  const settleInstallRecords = planInstallRecordSettlement(
+    params.installRecords ?? loadInstalledPluginIndexInstallRecordsSync(params),
+    stale,
+    params.env,
   );
-  for (const pluginId of removedPluginIds) {
-    installRecords = removePluginInstallRecordFromRecords(installRecords, pluginId);
-  }
   for (const plugin of stale) {
     removeManagedNpmDependency(plugin);
   }
+  const installRecords = settleInstallRecords();
   note(
     [
       "Removed stale managed npm plugin package(s) shadowing bundled plugins:",
@@ -413,7 +494,7 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
     ].join("\n"),
     "Plugin registry",
   );
-  return { installRecords, removedPluginIds };
+  return { installRecords, removedPackages: stale };
 }
 
 async function maybeRepairStaleLocalBundledPluginInstallRecords(
@@ -678,12 +759,6 @@ async function inspectOrRepairPluginRegistryState(
     await maybeRepairStaleLocalBundledPluginInstallRecords(params);
   await maybeRepairStaleManagedNpmInstallGenerations(params);
   const repairedPluginOpenClawHostLinks = await maybeRepairPluginOpenClawHostLinks(params);
-  const stalePluginIdsToRemove = [
-    ...new Set([
-      ...(staleManagedNpmBundledPluginRepair?.removedPluginIds ?? []),
-      ...removedStaleLocalBundledPluginIds,
-    ]),
-  ];
   if (!params.prompter.shouldRepair) {
     if (preflight.action === "migrate") {
       note(
@@ -699,7 +774,7 @@ async function inspectOrRepairPluginRegistryState(
 
   const installRecords = await loadRepairedPluginInstallRecords(
     params,
-    stalePluginIdsToRemove,
+    removedStaleLocalBundledPluginIds,
     staleManagedNpmBundledPluginRepair?.installRecords,
   );
   let index: InstalledPluginIndex;
