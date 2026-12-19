@@ -320,4 +320,39 @@ describe("full reset coordinator", () => {
       await reset.owner.readOutcome("op-1", "digest-1", new AbortController().signal),
     ).toBeNull();
   });
+
+  it("stays cancelled when the owner cancels while the approved reset is being signed", async () => {
+    const signing = Promise.withResolvers<Uint8Array>();
+    const { relay, host, reads, staged, reset } = setup();
+    staged.sign.mockImplementationOnce(() => signing.promise);
+    await reset.start();
+    reads.push({ state: "keys", keys });
+    await until(() => relay.postPlan.mock.calls.length === 1);
+    reads.push({
+      state: "approved",
+      approval: { operationId: "op-1", resetDigest: "digest-1", owner: "owner-proof" },
+    });
+    await until(() => staged.sign.mock.calls.length === 1);
+    expect(reset.cancel()).toBe(true);
+    signing.resolve(bytes("g"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reset.status().state).toBe("cancelled");
+    expect(host.commitReset).not.toHaveBeenCalled();
+    expect(host.adopt).not.toHaveBeenCalled();
+  });
+
+  it("stops polling Discovery when a read in flight returns after cancellation", async () => {
+    const { relay, reset } = setup();
+    const inFlight = Promise.withResolvers<Awaited<ReturnType<Relay["readReset"]>>>();
+    relay.readReset.mockImplementationOnce(() => inFlight.promise);
+    await reset.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relay.readReset).toHaveBeenCalledOnce();
+    expect(reset.cancel()).toBe(true);
+    inFlight.resolve({ state: "waiting_keys" });
+    const polls = relay.readReset.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(relay.readReset).toHaveBeenCalledTimes(polls);
+    expect(reset.status().state).toBe("cancelled");
+  });
 });

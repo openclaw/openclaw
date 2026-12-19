@@ -131,15 +131,23 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
     status = next;
     host.onChange();
   };
+  const aborted = (signal: AbortSignal) =>
+    signal.reason instanceof Error
+      ? signal.reason
+      : new Error("The reset run was stopped", { cause: signal.reason });
   const sleep = (ms: number, signal: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(aborted(signal));
+        return;
+      }
       const timer = setTimeout(resolve, ms);
       timer.unref?.();
       signal.addEventListener(
         "abort",
         () => {
           clearTimeout(timer);
-          reject(signal.reason);
+          reject(aborted(signal));
         },
         { once: true },
       );
@@ -163,6 +171,7 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
         return set({ ...status, state: "expired" });
       }
       const read = await relay.readReset(clawId, holder(), requestId, signal).catch(() => null);
+      signal.throwIfAborted();
       if (read?.state === "cancelled" || read?.state === "expired") {
         return set({ ...status, state: read.state });
       }
@@ -173,7 +182,9 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
       await sleep(POLL_MS, signal);
     }
     set({ ...status, state: "keys" });
-    plan = (await host.prepareReset(signal)) ?? undefined;
+    const prepared = await host.prepareReset(signal);
+    signal.throwIfAborted();
+    plan = prepared ?? undefined;
     if (!plan) {
       throw new Error("The reset could not be prepared from the current trust");
     }
@@ -184,6 +195,7 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
       { plan: plan.request, evidence: plan.evidence },
       signal,
     );
+    signal.throwIfAborted();
     set({ ...status, state: "planned", operationId: plan.request.operationId });
     while (!approval) {
       if (Date.now() >= Math.min(expiresAtMs, plan.expiresAtMs)) {
@@ -191,6 +203,7 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
         return set({ ...status, state: "expired" });
       }
       const read = await relay.readReset(clawId, holder(), requestId, signal).catch(() => null);
+      signal.throwIfAborted();
       if (read?.state === "cancelled" || read?.state === "expired") {
         host.cancelPrepared(plan.request.operationId);
         return set({ ...status, state: read.state });
@@ -209,17 +222,18 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
     if (!staged || !retiring) {
       throw new Error("The reset keys are unavailable");
     }
-    const prepared = await prepareClawReset(plan.request);
-    const proof = await prepared.prepareProof(plan.evidence, nativeMlDsa87);
+    const reset = await prepareClawReset(plan.request);
+    const proof = await reset.prepareProof(plan.evidence, nativeMlDsa87);
     if (proof.resetDigest !== approval.resetDigest) {
       throw new Error("The approved reset does not match the prepared plan");
     }
     const text = canonicalize({
-      binding: prepared.binding,
+      binding: reset.binding,
       owner: approval.owner,
       gateway: bytesToBase64url(await staged.sign(proof.gateway)),
       currentGateway: bytesToBase64url(await retiring(proof.currentGateway)),
     });
+    signal.throwIfAborted();
     set({ ...status, state: "committing" });
     const operationId = plan.request.operationId;
     const committed = await host.commitReset(text, signal, requestId).catch((error: unknown) => {
