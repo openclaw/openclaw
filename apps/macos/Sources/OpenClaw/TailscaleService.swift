@@ -127,9 +127,8 @@ final class TailscaleService {
         let cliInstalled = self.cliInstallationProbe()
         self.logger.info("Tailscale CLI installed: \(cliInstalled)")
         let apiResponse = await self.fetchTailscaleStatus()
-        let interfaceIPs = NetworkInterfaceIPv4.addresses().map(\.ip)
-        let fallbackIP = interfaceIPs.first { $0 == apiResponse?.iPv4 }
-            ?? interfaceIPs.first { TailscaleNetwork.isTailnetIPv4($0) }
+        let interfaceIPs = NetworkInterfaceIPv4.addresses().map(\.ip).filter { TailscaleNetwork.isTailnetIPv4($0) }
+        let fallbackIP = interfaceIPs.first { $0 == apiResponse?.iPv4 } ?? interfaceIPs.first
         self.applyStatusEvidence(
             appInstalled: appInstalled,
             cliInstalled: cliInstalled,
@@ -148,7 +147,7 @@ final class TailscaleService {
         fallbackIP: String?)
     {
         let apiResponse: TailscaleAPIResponse? = apiResponse.flatMap { response in
-            guard let ip = response.iPv4, ip == fallbackIP else { return nil }
+            guard let ip = response.iPv4, TailscaleNetwork.isTailnetIPv4(ip), ip == fallbackIP else { return nil }
             return response
         }
         self.isAppInstalled = appInstalled

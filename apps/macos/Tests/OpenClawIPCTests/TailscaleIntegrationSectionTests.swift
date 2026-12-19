@@ -58,8 +58,14 @@ struct TailscaleIntegrationSectionTests {
         #expect(service.statusError == nil)
     }
 
-    @Test(arguments: [nil, "100.66.5.88"], [nil, "100.66.5.89"])
-    func `foreign or addressless API status cannot identify this Mac`(apiIP: String?, fallbackIP: String?) {
+    @Test(arguments: [
+        (nil, nil),
+        (nil, "100.66.5.89"),
+        ("100.66.5.88", nil),
+        ("100.66.5.88", "100.66.5.89"),
+        ("192.168.64.3", "192.168.64.3"),
+    ] as [(String?, String?)])
+    func `foreign or non-tailnet API status cannot identify this Mac`(apiIP: String?, fallbackIP: String?) {
         let service = TailscaleService(
             isInstalled: true,
             isRunning: true,
