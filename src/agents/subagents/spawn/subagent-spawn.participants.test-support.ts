@@ -27,6 +27,7 @@ import { createOpenClawCodingToolsInternalAsync } from "../../agent-tools.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent.js";
 import { advancePreparedModelRuntimeConfig } from "../../prepared-model-runtime.js";
 import { requesterCreatorProfileId, type RequesterOrigin } from "../../requester-origin.js";
+import { createBaseOnlyToolConstructionPlan } from "../../test-helpers/tool-construction-plan.js";
 import { createSessionsCreateTool } from "../../tools/sessions-create-tool.js";
 import { createSessionsSendTool } from "../../tools/sessions-send-tool.js";
 import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
@@ -163,13 +164,7 @@ export function registerParticipantSpawnCases(
                 workspaceDir: params.workspaceDir,
                 operationalRunInstance: admitted.operationalRunInstance,
                 pluginExecutionAuthority: readAdmittedRunOperatorAuthority(admitted),
-                toolConstructionPlan: {
-                  includeBaseCodingTools: true,
-                  includeShellTools: false,
-                  includeChannelTools: false,
-                  includeOpenClawTools: false,
-                  includePluginTools: false,
-                },
+                toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
               })
             : [];
           entered.resolve({

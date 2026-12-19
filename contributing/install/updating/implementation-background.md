@@ -9,7 +9,7 @@ doc-schema-version: 1
 
 This page preserves implementation details and compatibility notes as optional
 background. The required invariants stay in the
-[update implementation contract](https://docs.openclaw.ai/install/updating#update-implementation-contract).
+[update implementation contract](https://github.com/openclaw/openclaw/blob/main/src/update/AGENTS.md#update-implementation-contract).
 
 ## Implementation notes
 
@@ -331,7 +331,7 @@ The release CLI uses one client deadline for Gateway requests, status polling,
 restart requests, and a capability-consent retry through a replacement Gateway.
 It retains the latest Gateway-acknowledged `runId` through unavailable status and
 CLI errors, and prints the ID at acknowledgement in human output. An ID alone does
-not confirm completion. See [status and history](https://docs.openclaw.ai/cli/update/status-and-history) for
+not confirm completion. See [status and history](https://docs.openclaw.ai/cli/update#update-status) for
 JSON output shapes.
 Expiry stops client work and joins connection cleanup; it does not cancel an
 accepted server update or invalidate a published trial. Run `openclaw update status`
@@ -1519,10 +1519,10 @@ Doctor migrations, then update without the flag.
 The default can miss an index/table mismatch in an untouched table. Use the full
 check when you need that coverage; it can take considerably longer on large
 databases. A successful quick check is never recorded as a full verification.
-Ordinary post-migration Doctor/update opens with no seal use bounded admission
+Ordinary post-migration Doctor/update opens use bounded admission
 when the agent schema is current and there is no corruption evidence. They retain
 that file-bound admission across same-process reopens, including an incomplete
-checkpoint, without claiming a full verification or publishing a seal. Gateway
+checkpoint, without claiming a full verification. Gateway
 startup and runtime opens run no integrity or foreign-key scan; SQLite reports
 corruption when it reads a damaged page. Explicit FULL policy retains its
 required checks. Whole-file checks required by

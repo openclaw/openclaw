@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { createTranscriptEventInserter } from "../config/sessions/transcript-payload.js";
 import { CURRENT_SESSION_VERSION } from "../config/sessions/version.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
 import {
@@ -14,7 +15,7 @@ import { createUsageTranscriptEntry } from "./session-cost-usage-fixtures.test-s
 import { createUsageCostCollectionAccess } from "./session-cost-usage-refresh-inputs.worker.js";
 
 describe("createUsageCostCollectionAccess readSqliteStats", () => {
-  it("aggregates in bounded 128-seq SQL windows, caches unchanged scans, and recomputes after generation-preserving or generation-rotating rewrites", async () => {
+  it("aggregates in bounded 128-row SQL pages, caches unchanged scans, and recomputes after generation-preserving or generation-rotating rewrites", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const agentId = "main";
       const sessionId = "usage-stats-agg-cache";
@@ -104,12 +105,12 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
       });
 
       try {
-        // 1. Initial scan of 301 events aggregates in bounded 128-seq SQL windows.
+        // 1. Initial scan of 301 events aggregates in bounded 128-row SQL pages.
         rangeCalls.length = 0;
         const first = await collection.access.readSqliteStats([marker]);
         expect(rangeCalls).toEqual([
-          { afterSeq: -1, maxSeq: 127 },
-          { afterSeq: 127, maxSeq: 255 },
+          { afterSeq: -1, maxSeq: 300 },
+          { afterSeq: 127, maxSeq: 300 },
           { afterSeq: 255, maxSeq: 300 },
         ]);
         expect(first[0]).toMatchObject({
@@ -151,8 +152,8 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         rangeCalls.length = 0;
         const third = await collection.access.readSqliteStats([marker]);
         expect(rangeCalls).toEqual([
-          { afterSeq: -1, maxSeq: 127 },
-          { afterSeq: 127, maxSeq: 255 },
+          { afterSeq: -1, maxSeq: 300 },
+          { afterSeq: 127, maxSeq: 300 },
           { afterSeq: 255, maxSeq: 300 },
         ]);
         expect(third[0]).toMatchObject({
@@ -224,8 +225,8 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         rangeCalls.length = 0;
         const withStaleCheckpoint = await checkpointCollection.access.readSqliteStats([marker]);
         expect(rangeCalls).toEqual([
-          { afterSeq: -1, maxSeq: 127 },
-          { afterSeq: 127, maxSeq: 255 },
+          { afterSeq: -1, maxSeq: 300 },
+          { afterSeq: 127, maxSeq: 300 },
           { afterSeq: 255, maxSeq: 300 },
         ]);
         expect(withStaleCheckpoint[0]?.sizeBytes).toBe(expectedBytes());
@@ -265,6 +266,41 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
           lastMutationAtMs: 3_000,
           generation: "gen-rewrite-1",
           cold: false,
+        });
+
+        // 5. A sparse tail still fits 117 rows after the 11 retained events on page one.
+        runOpenClawAgentWriteTransaction(
+          (owner) => {
+            const insert = createTranscriptEventInserter(owner.db, sessionId);
+            for (let index = 0; index < 118; index++) {
+              insert({
+                seq: 4_000_000 + index,
+                createdAt: 4_000,
+                eventJson: JSON.stringify({
+                  ...createUsageTranscriptEntry(11 + index),
+                  id: `msg-${11 + index}`,
+                  parentId: `msg-${10 + index}`,
+                }),
+              });
+            }
+            owner.db
+              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
+              .run(4_000, sessionId);
+          },
+          { agentId, path: database.path },
+        );
+
+        rangeCalls.length = 0;
+        const [sparse] = await collection.access.readSqliteStats([marker]);
+        expect(rangeCalls).toEqual([
+          { afterSeq: -1, maxSeq: 4_000_117 },
+          { afterSeq: 4_000_116, maxSeq: 4_000_117 },
+        ]);
+        expect(sparse).toMatchObject({
+          eventCount: 129,
+          maxSeq: 4_000_117,
+          sizeBytes: expectedBytes(),
+          lastMutationAtMs: 4_000,
         });
       } finally {
         prepareSpy.mockRestore();
