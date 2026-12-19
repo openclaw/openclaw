@@ -67,7 +67,13 @@ const file = Type.Object(
   { additionalProperties: false },
 );
 export const MemoryImportProgressInput = Type.Union([
-  Type.Object({ operation: Type.Literal("import") }, { additionalProperties: false }),
+  Type.Object(
+    {
+      operation: Type.Literal("import"),
+      instructions: Type.Optional(Type.String()),
+    },
+    { additionalProperties: false },
+  ),
   Type.Object(
     {
       operation: Type.Literal("check"),

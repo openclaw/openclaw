@@ -391,7 +391,7 @@ export function createKnowledgeService(
           const importSummary = await withStore(
             context,
             "write",
-            (runtime, access) => importMemory({ api, tool, runtime, access }),
+            (runtime, access) => importMemory({ api, tool, runtime, access }, input.instructions),
             { requiredVisibility: "private" },
           );
           return { completed: [], importSummary };

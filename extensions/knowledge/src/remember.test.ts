@@ -459,13 +459,21 @@ it("recovers an absent source's accepted short tail before append learning (fake
 
 it("settles pending LanceDB before history recovery or new source reads (fake model control flow)", async () => {
   const f = await historyFixture(["User: The harbor is blue."]);
+  f.owner.tool.workspaceDir = f.root;
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({ lookup: async () => undefined }),
+  });
   const memory = { id: "harbor", text: "The quay is copper.", category: "fact", createdAt: 1234 };
   const read = vi.fn(() => {
     f.events.push("lancedb-read");
     return { entries: [memory] };
   });
   f.owner.tool.toolBindings = {
-    knowledge_scribe: { kind: "memory", sources: ["lancedb", "sessions"], automatic: true },
+    knowledge_scribe: {
+      kind: "memory",
+      sources: ["memory-md", "lancedb", "sessions"],
+      automatic: true,
+    },
     knowledge_memory_import_lancedb: { read },
   };
   f.state.stopMemories = true;
@@ -606,6 +614,10 @@ it.each([false, true])(
   "leaves an unrelated accepted publication untouched (other agent=%s, fake model control flow)",
   async (otherAgent) => {
     const f = await historyFixture(["User: The harbor is blue."]);
+    f.owner.tool.workspaceDir = f.root;
+    Object.assign(f.api.runtime.state, {
+      openKeyedStoreV2: () => ({ lookup: async () => undefined }),
+    });
     const input = {
       sessionKey: "agent:main:normal",
       through: 1_800_000_000_000,
@@ -613,27 +625,29 @@ it.each([false, true])(
     };
     const access = otherAgent ? { ...f.access, agentId: "other" } : f.access;
     await expect(
-      f
-        .stopAt("after-accept")
-        .finishConversation(
-          otherAgent ? { ...input, sessionKey: "sessions/other/harbor.jsonl" } : input,
-          access,
-          undefined,
-          false,
-          otherAgent
-            ? {
-                revision: "sqlite:other",
-                start: 0,
-                end: 0,
-                complete: true,
-                prefixHash: digest("empty"),
-              }
-            : undefined,
-        ),
+      f.stopAt("after-accept").finishConversation(
+        otherAgent ? { ...input, sessionKey: "sessions/other/harbor.jsonl" } : input,
+        access,
+        undefined,
+        false,
+        otherAgent
+          ? {
+              revision: "sqlite:other",
+              start: 0,
+              end: 0,
+              complete: true,
+              prefixHash: digest("empty"),
+            }
+          : undefined,
+      ),
     ).rejects.toThrow("interrupted");
     const read = vi.fn(() => ({ entries: [] }));
     f.owner.tool.toolBindings = {
-      knowledge_scribe: { kind: "memory", sources: ["lancedb", "sessions"], automatic: true },
+      knowledge_scribe: {
+        kind: "memory",
+        sources: ["memory-md", "lancedb", "sessions"],
+        automatic: true,
+      },
       knowledge_memory_import_lancedb: { read },
     };
     await expect(f.run()).rejects.toThrow("publication pending or conflicted");
