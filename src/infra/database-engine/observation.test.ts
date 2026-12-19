@@ -160,11 +160,10 @@ describe("database engine observation", () => {
       warn: consoleOutput,
       error: consoleOutput,
     };
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1_000);
     const db = database();
     db.exec("CREATE TABLE slow_entries (value TEXT)");
     const slowEvents = capture(slowStatementChannel);
-
-    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1_000);
 
     // A 99ms statement must not emit a slow statement event.
     nowSpy.mockReturnValueOnce(1_000).mockReturnValueOnce(1_099);
