@@ -31,7 +31,10 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import { retainConversationWorkerPublication } from "./session-accessor.sqlite-conversation-publication.js";
 import { prepareSessionDeletionInDatabase } from "./session-accessor.sqlite-deletion-plan.js";
-import { captureNativeSessionWorkerDeletion } from "./session-accessor.sqlite-deletion.js";
+import {
+  captureNativeSessionWorkerDeletion,
+  withPreparedNativeBindingSettlement,
+} from "./session-accessor.sqlite-deletion.js";
 import { publishSessionEntryWorkerInvalidations } from "./session-accessor.sqlite-entry-worker-publication.js";
 import type {
   SessionDeletionPlanningOperation,
@@ -157,6 +160,23 @@ type SqliteSessionReclamationReply<Kind extends SqliteSessionReclamationPlan["ki
   }
 >;
 
+type EntryDeletingReclamationPlan = Extract<
+  SqliteSessionReclamationPlan,
+  { kind: "entry" | "lifecycle-artifacts" | "maintenance-finalize" | "lifecycle-projection-commit" }
+>;
+
+// Plans that delete session entries, and so settle native bindings; historical reclamation deletes none.
+function deletesSessionEntries(
+  plan: SqliteSessionReclamationPlan,
+): plan is EntryDeletingReclamationPlan {
+  return (
+    plan.kind === "entry" ||
+    plan.kind === "lifecycle-artifacts" ||
+    plan.kind === "maintenance-finalize" ||
+    plan.kind === "lifecycle-projection-commit"
+  );
+}
+
 export function runSqliteSessionReclamation<Plan extends SqliteSessionReclamationPlan>(
   params: Omit<SqliteSessionReclamationParams, "plan"> & { plan: Plan },
 ): Promise<SqliteSessionReclamationReply<Plan["kind"]>>;
@@ -167,13 +187,7 @@ export async function runSqliteSessionReclamation(
     params.diagnostics.kind = params.plan.kind;
   }
   const native = hasNativeReclamationOwner();
-  if (
-    !native &&
-    (params.plan.kind === "entry" ||
-      params.plan.kind === "lifecycle-artifacts" ||
-      params.plan.kind === "maintenance-finalize" ||
-      params.plan.kind === "lifecycle-projection-commit")
-  ) {
+  if (!native && deletesSessionEntries(params.plan)) {
     const participants = captureNativeSessionWorkerDeletion(
       collectReclamationDeletionEntries(params.plan),
     );
@@ -190,48 +204,52 @@ export async function runSqliteSessionReclamation(
     }
   }
   if (native) {
-    return await runExclusiveSqliteSessionWrite(
-      params.plan.databaseOptions,
-      async () => {
-        if (params.plan.kind === "maintenance-plan") {
-          Object.assign(params.plan.input, params.refreshMaintenanceProtection?.());
-        }
-        params.assertCommitAllowed?.();
-        return await withSqliteSessionDatabase(
-          params.plan.databaseOptions,
-          () => {
-            params.assertCommitAllowed?.();
-            return reclaimSqliteSessionInTransaction(params.plan, {
-              beforeMutation() {
-                params.assertCommitAllowed?.();
-                if (params.plan.kind === "maintenance-plan") {
-                  params.assertMaintenanceCommitAllowed?.();
-                }
-              },
-              onCommit: (database, result) => {
-                const release = result?.kind === "maintenance-finalize" && result.value.mcpRelease;
-                if (release && params.onMaintenanceMcpCommit) {
-                  stageSqliteTransactionState(database.db, {
-                    commit: () => params.onMaintenanceMcpCommit?.(release),
-                  });
-                }
-                const publish = prepareReclamationPublication(
-                  params.plan,
-                  readOpenClawAgentDatabaseIdentity(database).identity,
-                  result,
-                );
-                if (publish) {
-                  deferOpenClawAgentPostCommitPublication(database, publish);
-                }
-                params.onInProcessCommit?.(database);
-              },
-            });
-          },
-          params.assertCommitAllowed,
-        );
-      },
-      "session.reclamation.in-process",
-      params.diagnostics,
+    // Offline maintenance's native bindings settle around this write, outside the session writer.
+    return await withPreparedNativeBindingSettlement(deletesSessionEntries(params.plan), () =>
+      runExclusiveSqliteSessionWrite(
+        params.plan.databaseOptions,
+        async () => {
+          if (params.plan.kind === "maintenance-plan") {
+            Object.assign(params.plan.input, params.refreshMaintenanceProtection?.());
+          }
+          params.assertCommitAllowed?.();
+          return await withSqliteSessionDatabase(
+            params.plan.databaseOptions,
+            () => {
+              params.assertCommitAllowed?.();
+              return reclaimSqliteSessionInTransaction(params.plan, {
+                beforeMutation() {
+                  params.assertCommitAllowed?.();
+                  if (params.plan.kind === "maintenance-plan") {
+                    params.assertMaintenanceCommitAllowed?.();
+                  }
+                },
+                onCommit: (database, result) => {
+                  const release =
+                    result?.kind === "maintenance-finalize" && result.value.mcpRelease;
+                  if (release && params.onMaintenanceMcpCommit) {
+                    stageSqliteTransactionState(database.db, {
+                      commit: () => params.onMaintenanceMcpCommit?.(release),
+                    });
+                  }
+                  const publish = prepareReclamationPublication(
+                    params.plan,
+                    readOpenClawAgentDatabaseIdentity(database).identity,
+                    result,
+                  );
+                  if (publish) {
+                    deferOpenClawAgentPostCommitPublication(database, publish);
+                  }
+                  params.onInProcessCommit?.(database);
+                },
+              });
+            },
+            params.assertCommitAllowed,
+          );
+        },
+        "session.reclamation.in-process",
+        params.diagnostics,
+      ),
     );
   }
   const maintenanceIdentity =
