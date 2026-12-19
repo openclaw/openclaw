@@ -256,6 +256,11 @@ export async function prepareMediaGenerationTask<
         providers: params.resolveProviders(resources),
       }));
     if (!modelConfig) {
+      if (generationLabel === "video") {
+        throw new ToolInputError(
+          "No video-generation model configured. Use action=list to choose a provider/model and pass it as model.",
+        );
+      }
       throw new ToolInputError(`No ${generationLabel}-generation model configured.`);
     }
     const effectiveCfg = applyAgentDefaultModelConfig(cfg, generationLabel, modelConfig) ?? cfg;

@@ -552,7 +552,12 @@ describe("createVideoGenerateTool", () => {
     });
   });
 
-  it("attributes a detached fallback result to its successful provider through delivery", async () => {
+  it.each(["qa-primary/primary-v1", "primary-v1"])(
+    "tries %s before attributing detached fallback delivery to the successful provider",
+    verifyFallbackDelivery,
+  );
+
+  async function verifyFallbackDelivery(primaryRef: string) {
     const sessionKey = "agent:main:discord:direct:123";
     const primaryStarted = createDeferred();
     const releasePrimary = createDeferred();
@@ -598,7 +603,7 @@ describe("createVideoGenerateTool", () => {
       });
     const config = configWithDefaults({
       mediaModels: {
-        video: { primary: "qa-primary/primary-v1", fallbacks: ["qa-fallback/fallback-v1"] },
+        video: { primary: primaryRef, fallbacks: ["qa-fallback/fallback-v1"] },
       },
     });
     const tool = createTool({
@@ -673,7 +678,7 @@ describe("createVideoGenerateTool", () => {
     });
     expect(primary.generateVideo).toHaveBeenCalledOnce();
     expect(fallback.generateVideo).toHaveBeenCalledOnce();
-  });
+  }
 
   defineMediaGenerationCancellationTests({
     kind: "video",

@@ -350,7 +350,6 @@ export function createVideoGenerateTool(
             modelConfig: videoGenerationModelConfig,
             effectiveCfg,
             prompt,
-            explicitModelConfig,
           }) => {
             const providers = acquired?.providers ?? preparedProviders;
             const remoteMediaSsrfPolicy = effectiveCfg.tools?.web?.fetch?.ssrfPolicy;
@@ -496,7 +495,6 @@ export function createVideoGenerateTool(
                       inputImages: loadedReferenceImages.map((entry) => entry.source),
                       inputVideos: loadedReferenceVideos.map((entry) => entry.source),
                       inputAudios: loadedReferenceAudios.map((entry) => entry.source),
-                      autoProviderFallback: explicitModelConfig ? false : undefined,
                       providerOptions,
                       timeoutMs,
                     },
