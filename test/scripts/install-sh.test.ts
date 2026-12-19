@@ -1525,6 +1525,13 @@ EOF
 
   it.runIf(process.platform === "linux").each([
     { outcome: "restored", fallback: false },
+    { outcome: "supervisor", fallback: false },
+    { outcome: "supervisor-unhealthy", fallback: true },
+    { outcome: "supervisor-wrong-build", fallback: true },
+    { outcome: "supervisor-same-version", fallback: true },
+    { outcome: "supervisor-other-pid", fallback: true },
+    { outcome: "supervisor-other-root", fallback: true },
+    { outcome: "supervisor-missing-build", fallback: true },
     { outcome: "unchanged", fallback: true },
     { outcome: "same-version", fallback: true },
     { outcome: "same-build", fallback: true },
@@ -1533,6 +1540,7 @@ EOF
     { outcome: "inactive-rejected", fallback: true },
     { outcome: "unit-failed", fallback: true },
     { outcome: "initially-stopped", fallback: false },
+    { outcome: "initially-foreign", fallback: false },
     { outcome: "changed-unit", fallback: false },
     { outcome: "inactive-system", fallback: false },
     { outcome: "inactive-busy", fallback: false },
@@ -1545,20 +1553,37 @@ EOF
     { outcome: "foreign-listener", fallback: true },
     { outcome: "failed", fallback: false },
   ])("finalizes an active Linux upgrade after Doctor: $outcome", ({ outcome, fallback }) => {
-    const status = (initial: boolean) => {
+    const supervisor = outcome.startsWith("supervisor");
+    const root = tempDirs.make("openclaw-install-order-");
+    const status = (initial: boolean, predecessor = false) => {
       const stopped =
         outcome === "initially-stopped" || (!initial && outcome.startsWith("inactive"));
       const failed = !initial && outcome === "unit-failed";
-      const pid = stopped || failed ? undefined : initial || outcome === "unchanged" ? 41 : 52;
-      const old = initial && !["same-version", "same-build", "unchanged"].includes(outcome);
+      const pid =
+        predecessor && outcome === "supervisor-other-pid"
+          ? 40
+          : stopped || failed
+            ? undefined
+            : initial || outcome === "unchanged"
+              ? 41
+              : 52;
+      const old =
+        initial &&
+        !["same-version", "same-build", "unchanged", "supervisor-same-version"].includes(outcome);
       const version = old || outcome === "old-version" ? "2026.11.33" : "2026.11.34";
       return JSON.stringify({
-        cli: { version: "2026.11.34" },
+        cli: { version: predecessor ? version : "2026.11.34" },
         service: {
+          layout: {
+            packageRootReal: !initial && outcome === "supervisor-other-root" ? "/other" : root,
+          },
           loaded: !initial && outcome === "unknown-load" ? null : true,
           targetRole: !initial && outcome === "diagnostic-only" ? "diagnostic-only" : "target",
           command:
-            !initial && outcome === "foreign-account" ? { foreignServiceAccount: "other" } : {},
+            (initial && outcome === "initially-foreign") ||
+            (!initial && outcome === "foreign-account")
+              ? { foreignServiceAccount: "other" }
+              : {},
           runtime: {
             state: stopped ? "inactive" : failed ? "failed" : "active",
             status: pid ? "running" : "stopped",
@@ -1585,19 +1610,24 @@ EOF
         },
         rpc:
           !pid ||
-          (initial && outcome === "unknown-version") ||
-          (!initial && outcome === "unhealthy")
+          (initial && !predecessor && (supervisor || outcome === "unknown-version")) ||
+          (!initial && ["unhealthy", "supervisor-unhealthy"].includes(outcome))
             ? { ok: false }
             : {
                 ok: true,
                 server: {
                   version,
-                  buildId: initial || outcome === "same-build" ? "original" : "replacement",
+                  buildId:
+                    !initial && outcome === "supervisor-missing-build"
+                      ? undefined
+                      : initial || ["same-build", "supervisor-wrong-build"].includes(outcome)
+                        ? "original"
+                        : "replacement",
                 },
               },
       });
     };
-    const commandLog = join(tempDirs.make("openclaw-install-order-"), "commands.log");
+    const commandLog = join(root, "commands.log");
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       INSTALL_METHOD=npm; NO_ONBOARD=1; NO_PROMPT=1; OS=linux
@@ -1607,13 +1637,21 @@ EOF
       promote_supported_node_binary() { :; }; ensure_default_node_active_shell() { return 0; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
-      install_openclaw() { :; }
-      resolve_installed_openclaw_bin() { echo fixture_claw; }
+      ORIGINAL_PATH="${root}:$ORIGINAL_PATH"
+      mkdir "${root}/dist"
+      echo '{"version":"${outcome === "supervisor-same-version" ? "2026.11.34" : "2026.11.33"}","buildId":"original"}' > "${root}/dist/build-info.json"
+      install_openclaw() {
+        touch "$HOME/installed"
+        echo '{"version":"2026.11.34","buildId":"replacement"}' > "${root}/dist/build-info.json"
+      }
+      ln -s openclaw.mjs "${root}/openclaw"
       VERIFY_INSTALL=1
       start_service() { echo start >> "$HOME/starts"; }
       bounded_probe_output() {
         if [[ "$1" != "openclaw daemon status --json" ]]; then return 1; fi
-        if [[ ! -e "$HOME/doctored" ]]; then
+        if [[ ! -e "$HOME/installed" ]]; then
+          if [[ ${supervisor} == true ]]; then echo '${status(true, true)}'; fi
+        elif [[ ! -e "$HOME/doctored" ]]; then
           echo '${status(true)}'
         else
           echo '${status(false)}'
@@ -1628,22 +1666,26 @@ EOF
             if [[ ${outcome} == foreign-listener || ${outcome} == inactive-rejected ]]; then return 1; fi
             start_service ;;
           'doctor --fix --non-interactive')
+            if [[ ${supervisor} == true ]]; then start_service; fi
             : > "$HOME/doctored"
             if [[ ${outcome} == failed ]]; then return 9; fi
             if [[ ${outcome} == restored ]]; then start_service; fi ;;
           'plugins update --all'|'dashboard --help') return 1 ;;
         esac
       }
+      printf '#!/bin/bash\nfixture_claw "$@"\n' > "${root}/openclaw.mjs"
+      chmod +x "${root}/openclaw.mjs"
+      export -f fixture_claw start_service
       maybe_open_dashboard() { :; }
-      warn_duplicate_openclaw_global_installs() { :; }; npm_global_bin_dir() { :; }; warn_shell_path_missing_dir() { :; }
+      warn_duplicate_openclaw_global_installs() { :; }; npm_global_bin_dir() { echo "${root}"; }; warn_shell_path_missing_dir() { :; }
       has_openclaw_config() { return 0; }
       resolve_openclaw_version() { printf 'test-version\n'; }
       retire_git_wrapper_after_npm_install() { :; }; show_footer_links() { :; }; npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
       main
-      if [[ ${outcome} == restored || ${outcome} == unchanged ]]; then echo "starts=$(wc -l < "$HOME/starts")"; fi
+      if [[ ${outcome} == restored || ${outcome} == unchanged || ${outcome} == supervisor ]]; then echo "starts=$(wc -l < "$HOME/starts")"; fi
     `);
 
-    if (outcome === "restored" || outcome === "unchanged") {
+    if (["restored", "unchanged", "supervisor"].includes(outcome)) {
       expect(result.stdout.trim().split("\n").at(-1)).toBe("starts=1");
     }
     const unverified = [
@@ -1662,7 +1704,9 @@ EOF
     expect(result.status, result.stderr + result.stdout).toBe(failed ? 9 : 0);
     expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
       "--version",
-      "gateway install --force --stage-only --port 28789",
+      ...(outcome === "initially-foreign"
+        ? []
+        : ["gateway install --force --stage-only --port 28789"]),
       "doctor --fix --non-interactive",
       ...(failed
         ? []

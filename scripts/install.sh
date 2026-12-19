@@ -3265,6 +3265,7 @@ gateway_service_refresh_mode() {
     fi
     local report
     if ! report="$(bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json)"; then
+        if [[ "$plan" == predecessor ]]; then return 0; fi
         if [[ "$plan" == upgrade || -n "${3:-}" ]]; then
             echo unknown
             return 0
@@ -3284,10 +3285,37 @@ try {
     Array.isArray(usage.listeners) && usage.listeners.length > 0 &&
     usage.listeners.every(listener => listener?.pid === pid || listener?.ppid === pid) &&
     typeof rpc.server?.version === "string" && rpc.server.version.trim();
-  if (managed && running && process.argv[1] === "upgrade") {
+  // npm can replace the files before the old Gateway answers the refresh probe.
+  // Only carry an earlier RPC observation across that gap for the same live unit.
+  function servingInstalledBuild() {
+    if (!servingVersion || servingVersion !== cli?.version || service.installationDrift) return false;
+    try {
+      const fs = require("node:fs"), path = require("node:path");
+      const entry = fs.realpathSync(process.argv[3]);
+      const root = path.dirname(entry);
+      if (path.basename(entry) !== "openclaw.mjs" || service.layout?.packageRootReal !== root) return false;
+      const build = JSON.parse(fs.readFileSync(path.join(root, "dist/build-info.json"), "utf8"));
+      return build.version === servingVersion && typeof build.buildId === "string" &&
+        build.buildId.trim() && build.buildId === rpc.server.buildId;
+    } catch {
+      return false;
+    }
+  }
+  if (process.argv[1] === "predecessor") {
+    if (managed && running && servingInstalledBuild()) {
+      console.log(JSON.stringify({ unit: systemd.unit, pid, port, servingVersion, root: service.layout.packageRootReal }));
+    }
+  } else if (process.argv[1] === "upgrade" &&
+      (service?.command?.foreignServiceAccount || service?.targetRole === "diagnostic-only")) {
+    console.log("unknown");
+  } else if (managed && running && process.argv[1] === "upgrade") {
+    const prior = process.argv[2] ? JSON.parse(process.argv[2]) : null;
+    const same = prior && prior.unit === systemd.unit && prior.pid === pid && prior.port === port &&
+      prior.root === service.layout?.packageRootReal && !service.installationDrift;
     console.log("stage-running");
     console.log(gateway.portSource === "service args" ? port : "");
-    console.log(JSON.stringify({ unit: systemd.unit, pid, port, servingVersion }));
+    console.log(JSON.stringify({ unit: systemd.unit, pid, port,
+      servingVersion: servingVersion || (same && prior.servingVersion) }));
   } else if (process.argv[1] === "final" && process.argv[2]) {
     const before = JSON.parse(process.argv[2]);
     const stopped = service?.runtime?.status === "stopped" && ["inactive", "failed"].includes(state) && pid == null &&
@@ -3295,9 +3323,9 @@ try {
     if (!managed || before.unit !== systemd.unit || before.port !== port || (!running && !stopped)) {
       console.log("unknown");
     } else {
-      // Status has no installed CLI build ID. A PID change alone cannot prove a same-version replacement.
+      // A PID change alone cannot prove a same-version replacement.
       const restored = before.pid !== pid && before.servingVersion && servingVersion &&
-        before.servingVersion !== servingVersion && servingVersion === cli?.version;
+        before.servingVersion !== servingVersion && servingInstalledBuild();
       console.log(restored ? "restored" : "restart");
     }
   } else {
@@ -3309,7 +3337,7 @@ try {
 } catch {
   console.log("unknown");
 }
-' "$plan" "${3:-}" <<< "$report"
+' "$plan" "${3:-}" "$claw" <<< "$report"
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3323,7 +3351,7 @@ refresh_gateway_service_if_loaded() {
 
     local status mode port running_service=""
     local -a install_args=(gateway install --force)
-    status="$(gateway_service_refresh_mode "$claw" "${1:-port}")"
+    status="$(gateway_service_refresh_mode "$claw" "${1:-port}" "${2:-}")"
     mode="${status%%$'\n'*}"
     port=""
     if [[ "$status" == *$'\n'* ]]; then
@@ -3954,7 +3982,7 @@ main() {
 
     ui_stage "Installing OpenClaw"
 
-    local final_git_dir=""
+    local final_git_dir="" predecessor=""
     if [[ "$INSTALL_METHOD" == "git" ]]; then
         final_git_dir="$GIT_DIR"
         if [[ -z "$GIT_DIR_EXPLICIT" && -n "$detected_checkout" ]]; then
@@ -3974,6 +4002,14 @@ main() {
         fix_npm_permissions || exit 1
 
         # Step 5: OpenClaw
+        if [[ "$is_upgrade" == true && "$INSTALL_RUNTIME" == node && "$OS" == linux ]] && has_openclaw_config; then
+            local previous_bin
+            previous_bin="$(npm_global_bin_dir || true)"
+            if [[ -n "$previous_bin" && -x "$previous_bin/openclaw" ]]; then
+                predecessor="$(gateway_service_refresh_mode "$previous_bin/openclaw" predecessor)" || predecessor=""
+                [[ "$predecessor" != unknown ]] || predecessor=""
+            fi
+        fi
         prepare_git_wrapper_backup_for_npm || return $?
         install_openclaw
         local npm_candidate=""
@@ -4002,7 +4038,7 @@ main() {
         if [[ "$is_upgrade" == true && "$INSTALL_METHOD" == npm && "$INSTALL_RUNTIME" == node && "$OS" == linux ]]; then
             refresh_plan=upgrade
         fi
-        refresh_gateway_service_if_loaded "$refresh_plan"
+        refresh_gateway_service_if_loaded "$refresh_plan" "$predecessor"
     fi
 
     if [[ "$is_upgrade" == "true" || "$config_present" == "true" || "$VERIFY_INSTALL" == "1" ]]; then
@@ -4061,7 +4097,8 @@ main() {
             claw="$(resolve_installed_openclaw_bin || true)"
         fi
         local final_mode=unknown
-        if [[ -n "$claw" ]]; then
+        # Never turn a stopped or unowned upgrade into a generic lifecycle restart.
+        if [[ -n "$claw" && ( "$refresh_plan" != upgrade || -n "$upgrade_service" ) ]]; then
             final_mode="$(gateway_service_refresh_mode "$claw" final "$upgrade_service")"
         fi
         if [[ -n "$upgrade_service" && "$final_mode" == unknown ]]; then
