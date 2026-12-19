@@ -621,6 +621,89 @@ test.each([
   },
 );
 
+test.each([
+  { origin: "wrong", nested: false, allowed: false },
+  { origin: "review", nested: true, allowed: false },
+  { origin: "main", nested: false, allowed: false },
+  { origin: "openclaw/**", nested: true, allowed: false },
+  { origin: "conflicting registrations", nested: false, allowed: false },
+  { origin: "matching", nested: true, allowed: true },
+  { origin: "linked only", nested: false, allowed: true },
+  { origin: "local", nested: true, allowed: true },
+] as const)(
+  "linked checkout preserves cwd and checks managed origins ($origin)",
+  async ({ origin, nested, allowed }) => {
+    const { workspace, storePath } = await workspaceFixture("linked");
+    const repo = await initializeRepository(workspace, "canonical");
+    const linked = path.join(workspace, "linked");
+    await git(repo, "branch", "base");
+    await git(repo, "config", "protocol.https.allow", "never");
+    await git(repo, "config", "core.hooksPath", path.join(workspace, "no-hooks"));
+    await git(repo, "worktree", "add", "-b", "review", linked);
+    if (origin === "local") {
+      await git(repo, "remote", "remove", "origin");
+    } else {
+      await git(repo, "remote", "set-url", "origin", origin === "wrong" ? otherOrigin : gitUrl);
+      if (origin !== "linked only") {
+        await registerClonedProjectRegistry({
+          path: repo,
+          name: "Canonical",
+          originUrl: origin === "conflicting registrations" ? otherOrigin : gitUrl,
+        });
+      }
+    }
+    if (origin === "review" || origin === "main" || origin === "openclaw/**") {
+      const include = path.join(workspace, "rewrite.config");
+      await git(repo, "config", "--file", include, `url.${otherOrigin}.insteadOf`, gitUrl);
+      await git(repo, "config", `includeIf.onbranch:${origin}.path`, include);
+    }
+    const project =
+      origin === "conflicting registrations" || origin === "linked only"
+        ? await registerClonedProjectRegistry({ path: linked, name: "Linked", originUrl: gitUrl })
+        : undefined;
+    const cwd = nested ? path.join(linked, "app") : linked;
+    await fs.mkdir(cwd, { recursive: true });
+    const key = "agent:main:dashboard:linked";
+    const context = runContext();
+    using setup = await observeSetup(linked, true);
+    try {
+      await createRun(
+        {
+          key,
+          ...(project ? { projectId: project.id } : { cwd }),
+          worktreeName: "linked",
+          worktreeBaseRef: "base",
+          ...(nested ? { message: "start" } : {}),
+        },
+        { client: operatorClient(), context },
+      );
+      if (nested) {
+        await settleWorkspaceRuns(context, storePath, key);
+      }
+      const owned = await managedWorktrees.findLiveByOwner("session", key);
+      expect(owned).toBeDefined();
+      expect(readSession(storePath, key)).toMatchObject({
+        spawnedCwd: nested ? path.join(owned!.path, "app") : owned!.path,
+        worktree: { repoRoot: repo, canonicalWorkspaceDir: cwd },
+      });
+      if (origin === "review" || origin === "main" || origin === "openclaw/**") {
+        for (const [directory, branch] of [
+          [repo, "main"],
+          [linked, "review"],
+          [owned!.path, "openclaw/**"],
+        ] as const) {
+          expect((await git(directory, "remote", "get-url", "origin")).stdout.trim()).toBe(
+            origin === branch ? otherOrigin : gitUrl,
+          );
+        }
+      }
+      expect(setup.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    } finally {
+      await cleanupRun(context, storePath, key);
+    }
+  },
+);
+
 test("a redirected workspace preserves checkout without starting the replacement setup", async () => {
   const { root, workspace, storePath } = await workspaceFixture("redirected");
   const replacement = await initializeRepository(root, "replacement");

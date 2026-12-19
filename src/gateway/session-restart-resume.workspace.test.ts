@@ -421,12 +421,30 @@ it.for(
     }),
 );
 
-it.for(["default", "shared"] as const)(
-  "resumes setup only for the admitted opening request after restart (%s store)",
-  (store, { signal }) =>
+it.for(
+  ["default", "shared"].flatMap((store) => [false, true].map((linked) => ({ store, linked }))),
+)(
+  "resumes setup only for the admitted opening request after restart ($store store, linked: $linked)",
+  ({ store, linked }, { signal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir, workspaceDir }) => {
-      const { setup, cfg, target, entry, operatorSource, selected, setupDatabaseIdentity } =
-        await prepareRestartSetup(store, stateDir, workspaceDir);
+      const {
+        setup,
+        cfg,
+        target,
+        entry,
+        operatorSource,
+        selected: repo,
+        setupDatabaseIdentity,
+      } = await prepareRestartSetup(store, stateDir, workspaceDir);
+      const selected = linked ? path.join(workspaceDir, "linked") : repo;
+      const originUrl = "https://github.com/example/restart.git";
+      if (linked) {
+        await requireGit(repo, ["config", "protocol.https.allow", "never"]);
+        await requireGit(repo, ["remote", "add", "origin", originUrl]);
+        await requireGit(repo, ["config", "core.hooksPath", path.join(workspaceDir, "no-hooks")]);
+        await requireGit(repo, ["worktree", "add", "-b", "review", selected]);
+        await registerClonedProjectRegistry({ path: repo, name: "Canonical", originUrl });
+      }
       const legacyIntent = { workspace: selected, name: "original", titleSource: "" };
       const workspace = projectPreparedSessionWorkspace(undefined, {
         entry,
@@ -463,6 +481,12 @@ it.for(["default", "shared"] as const)(
       };
       await resume("opening");
       const withoutSetup = await resume("another-turn");
+      if (linked) {
+        const rewrite = "url.https://github.com/example/other.git.insteadOf";
+        await requireGit(repo, ["config", rewrite, originUrl]);
+        await resume("opening");
+        await requireGit(repo, ["config", "--unset", rewrite]);
+      }
       const withSetup = await resume("opening");
       const original = path.join(workspaceDir, "original");
       await fs.rename(selected, original);
@@ -474,6 +498,7 @@ it.for(["default", "shared"] as const)(
       expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([
         true,
         false,
+        ...(linked ? [false] : []),
         true,
         false,
         false,

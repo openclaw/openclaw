@@ -264,20 +264,35 @@ export async function captureSessionSetupRepository(
     ) {
       return undefined;
     }
-    const project =
-      clone?.project ?? (await resolveRecordedProjectByRoot(sourceRoot, { source: "cloned" }));
+    const checkouts = new Set([sourceRoot, repoRoot]);
+    let project: ProjectRegistryRecord | undefined;
+    for (const root of checkouts) {
+      const record =
+        clone && root === sourceRoot
+          ? clone.project
+          : await resolveRecordedProjectByRoot(root, { source: "cloned" });
+      if (!record) {
+        continue;
+      }
+      if (project || record.repoRoot !== root) {
+        return undefined;
+      }
+      project = record;
+    }
     if (project) {
       const registered = setupGitUrl(project.originUrl);
       if (
         !registered ||
-        project.repoRoot !== sourceRoot ||
         (clone && directory !== sourceRoot) ||
         (clone?.gitUrl && clone.gitUrl !== registered) ||
         setupGitUrl(originUrl) !== registered
       ) {
         return undefined;
       }
-      for (const cwd of checkout ? [sourceRoot, checkout.worktreePath] : [sourceRoot]) {
+      if (checkout) {
+        checkouts.add(checkout.worktreePath);
+      }
+      for (const cwd of checkouts) {
         const origins = await runGit(cwd, ["remote", "get-url", "--all", "origin"]);
         const effective = requireGitCommandOutput("git remote get-url --all origin", origins);
         if (setupGitUrl(effective.replace(/\r?\n$/u, "")) !== registered) {
