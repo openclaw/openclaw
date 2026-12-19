@@ -4,16 +4,62 @@ import {
   buildThreadAwareOutboundSessionRoute,
   type ChannelOutboundSessionRouteParams,
 } from "openclaw/plugin-sdk/channel-core";
-import { parseThreadSessionSuffix } from "openclaw/plugin-sdk/routing";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { parseThreadSessionSuffix, resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveMatrixAccountConfig } from "./matrix/account-config.js";
 import { resolveDefaultMatrixAccountId } from "./matrix/accounts.js";
+import { resolveMatrixThreadRouting } from "./matrix/monitor/threads.js";
 import { resolveMatrixStoredSessionMeta } from "./matrix/session-store-metadata.js";
 import {
   isMatrixQualifiedUserId,
   isMatrixRoomId,
   resolveMatrixTargetIdentity,
 } from "./matrix/target-ids.js";
+
+const loadMatrixSharedClient = createLazyRuntimeModule(() => import("./matrix/client/shared.js"));
+const loadMatrixInboundRoute = createLazyRuntimeModule(() => import("./matrix/monitor/route.js"));
+
+async function routesRepliesToRoomSession(params: {
+  cfg: ChannelOutboundSessionRouteParams["cfg"];
+  accountId: string;
+  roomId: string;
+  threadId?: string | number;
+  sessionKey: string;
+}): Promise<boolean> {
+  const { findStartedSharedMatrixClient } = await loadMatrixSharedClient();
+  const client = findStartedSharedMatrixClient(params.accountId);
+  if ((client?.getSyncedJoinedMemberCount(params.roomId) ?? 0) <= 2) {
+    return false;
+  }
+  const replyThread = resolveMatrixThreadRouting({
+    isDirectMessage: false,
+    threadReplies:
+      resolveMatrixAccountConfig({ cfg: params.cfg, accountId: params.accountId }).threadReplies ??
+      "inbound",
+    messageId: "$reply",
+    threadRootId: params.threadId === undefined ? undefined : String(params.threadId),
+  });
+  const { resolveMatrixInboundRouteAsync } = await loadMatrixInboundRoute();
+  try {
+    const inbound = await resolveMatrixInboundRouteAsync({
+      cfg: params.cfg,
+      accountId: params.accountId,
+      roomId: params.roomId,
+      threadId: replyThread.threadId,
+      senderId: "",
+      isDirectMessage: false,
+      resolveAgentRoute,
+    });
+    return (
+      inbound.bindingOwnerAvailable &&
+      !inbound.pluginId &&
+      inbound.route.sessionKey === params.sessionKey
+    );
+  } catch {
+    return false;
+  }
+}
 
 export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
   const target =
@@ -89,7 +135,7 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     from,
     to,
   });
-  return buildThreadAwareOutboundSessionRoute({
+  const outboundRoute = buildThreadAwareOutboundSessionRoute({
     route: baseRoute,
     replyToId: params.replyToId,
     threadId: params.threadId,
@@ -99,4 +145,16 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     canRecoverCurrentThread: ({ route }) =>
       route.peer.kind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
   });
+  return target.kind === "room" &&
+    dmSessionScope === "per-user" &&
+    isMatrixRoomId(target.id) &&
+    (await routesRepliesToRoomSession({
+      cfg: params.cfg,
+      accountId: effectiveAccountId,
+      roomId: target.id,
+      threadId: outboundRoute.threadId,
+      sessionKey: outboundRoute.sessionKey,
+    }))
+    ? { ...outboundRoute, recipientSessionExact: true }
+    : outboundRoute;
 }

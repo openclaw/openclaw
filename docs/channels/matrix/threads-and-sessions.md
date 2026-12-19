@@ -20,6 +20,8 @@ Matrix supports native threads for both automatic replies and message-tool sends
 - `"per-user"` (default): all DM rooms with the same routed peer share one session.
 - `"per-room"`: each Matrix DM room gets its own session key, even for the same peer.
 
+Explicit delivery to a room ID, such as `openclaw agent --channel matrix --to '!room:server' --deliver`, uses that room's session. With `"per-user"`, OpenClaw checks the room's joined members as synced by the running Matrix account. A room with more than two joined members gets the room session, unless the room's replies route to another session (a binding, another agent, or `threadReplies` moving them out of the delivery's thread or into a new one); then the delivery is refused. A two-member room may be a DM: deliver to the user ID (`@user:server`) instead, or pass `--session-key`. The same applies to rooms the account has not joined and to runs without a started Matrix account, such as `openclaw agent --local`.
+
 Explicit conversation bindings always win over `sessionScope`; bound rooms and threads keep their chosen target session. Bindings to ordinary OpenClaw sessions remain ordinary when stored bindings reload, without acquiring ACP lifecycle semantics. Idle and maximum-age expiry still apply.
 
 ### Reply threading (`threadReplies`)
