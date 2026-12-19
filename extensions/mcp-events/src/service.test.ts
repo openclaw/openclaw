@@ -101,8 +101,10 @@ describe("MCP Events callback and subscription lifecycle", () => {
   let deps: McpEventsDependencies;
   let payloadSchema: typeof definition.payloadSchema;
   const listEvents = vi.fn(() => [{ ...definition, payloadSchema }]);
+  let excludedEventTypes: unknown;
   let subscribed: Array<Record<string, unknown>>;
   let unsubscribed: Array<Record<string, unknown>>;
+  let requestSchemas: unknown[];
   let rejectedWrites: number;
   let rejectedDeletes: number;
   let beforeReply: (() => Promise<void>) | undefined;
@@ -174,6 +176,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
     payloadSchema = definition.payloadSchema;
     subscribed = [];
     unsubscribed = [];
+    requestSchemas = [];
     const assertCurrent = () => {
       if (!sources[0]?.enabled || sources[0].sourceIdentity !== "generation-a") {
         throw new Error("Source revoked");
@@ -251,15 +254,19 @@ describe("MCP Events callback and subscription lifecycle", () => {
             assertAuthority();
           },
           dispose: vi.fn(),
-          request: async (method, params) => {
+          request: async (method, params, _signal, inputSchema) => {
             assertCurrent();
             if (method === "server/discover") {
               return { supportedVersions: ["2026-07-28"], capabilities: { events: {} } };
             }
             if (method === "events/list") {
-              return { events: listEvents() };
+              return {
+                events: listEvents(),
+                ...(excludedEventTypes ? { excludedEventTypes } : {}),
+              };
             }
             subscribed.push(params);
+            requestSchemas.push(inputSchema);
             subscription = {
               name: params.name,
               arguments: params.arguments,
@@ -286,7 +293,8 @@ describe("MCP Events callback and subscription lifecycle", () => {
               truncated: false,
             };
           },
-          unsubscribe: async () => {
+          unsubscribe: async (_signal, inputSchema) => {
+            requestSchemas.push(inputSchema);
             beforeUnsubscribe?.();
             assert(subscription, "No captured subscription");
             unsubscribed.push(subscription);
@@ -403,6 +411,7 @@ describe("MCP Events callback and subscription lifecycle", () => {
       await runSchedule("reconcile");
       await expectEvent(410);
       expect(unsubscribed).toHaveLength(1);
+      expect(requestSchemas).toEqual([definition.inputSchema, definition.inputSchema]);
     } finally {
       await registered.stop?.(context);
       await scheduler.stop();
@@ -715,6 +724,156 @@ describe("MCP Events callback and subscription lifecycle", () => {
     expect((await post(withUrl(123))).status).toBe(400);
     expect((await post(withUrl("https://example.org/comment"))).status).toBe(200);
     expect(await pending()).toMatchObject([{ payload: { eventId: "evt-1" } }]);
+  });
+
+  it("passes the re-read inputSchema to the subscribe request on a refresh", async () => {
+    await current!.start();
+    expect(requestSchemas).toEqual([definition.inputSchema]);
+    const reread = {
+      ...definition.inputSchema,
+      properties: {
+        ...definition.inputSchema.properties,
+        tenant: { type: "string", "x-mcp-header": "Tenant" },
+      },
+    };
+    listEvents.mockImplementationOnce(() => [
+      { ...definition, inputSchema: reread, payloadSchema },
+    ]);
+    await runSchedule("refresh:" + bindingId, true);
+    expect(subscribed).toHaveLength(2);
+    expect(requestSchemas.at(-1)).toEqual(reread);
+  });
+
+  describe("a pending subscription that the server rejects", () => {
+    const withTenant = {
+      ...definition.inputSchema,
+      properties: {
+        ...definition.inputSchema.properties,
+        tenant: { type: "string", "x-mcp-header": "Tenant" },
+      },
+    };
+    const failOnce = (error: Error) => {
+      beforeReply = async () => {
+        beforeReply = undefined;
+        throw error;
+      };
+    };
+
+    it("re-reads the event type after HeaderMismatch so the next attempt sends the current headers", async () => {
+      failOnce(Object.assign(new Error("HeaderMismatch"), { code: -32020 }));
+      await current!.start();
+      expect(diagnostics()).toMatchObject([{ status: "pending" }]);
+      expect(requestSchemas).toEqual([definition.inputSchema]);
+      listEvents.mockImplementationOnce(() => [
+        { ...definition, inputSchema: withTenant, payloadSchema },
+      ]);
+      await runSchedule("refresh:" + bindingId, true);
+      expect(requestSchemas.at(-1)).toEqual(withTenant);
+      expect(diagnostics()).toMatchObject([{ status: "active" }]);
+      expect(await bindings().lookup(bindingId)).toMatchObject({ status: "active" });
+      expect((await bindings().lookup(bindingId))?.pendingSecret).toBeUndefined();
+    });
+
+    it.each([
+      [
+        "invalid_routing_argument",
+        { kind: "invalid_routing_argument", argument: "document_id", header: "Document" },
+        { reason: "invalid_routing_argument", argument: "document_id", header: "Document" },
+      ],
+      [
+        "invalid_routing_schema",
+        { kind: "invalid_routing_schema", argument: "document_id" },
+        { reason: "invalid_routing_schema", argument: "document_id" },
+      ],
+    ])(
+      "reports %s in the detail with the argument name, never the value, and keeps lastError subscribe_failed",
+      async (_reason, fields, detail) => {
+        failOnce(
+          Object.assign(new Error("MCP event argument refused for doc-1"), fields, {
+            value: "doc-1",
+          }),
+        );
+        await current!.start();
+        expect(diagnostics()).toMatchObject([
+          {
+            status: "pending",
+            lastError: "subscribe_failed",
+            lastErrorDetail: detail,
+            failures: 1,
+          },
+        ]);
+        expect((await bindings().lookup(bindingId))?.lastError).toBe("subscribe_failed");
+        expect(JSON.stringify(diagnostics())).not.toContain("doc-1");
+        expect(JSON.stringify(await bindings().lookup(bindingId))).not.toContain("refused");
+        const listed = listEvents.mock.calls.length;
+        await runSchedule("refresh:" + bindingId, true);
+        expect(listEvents.mock.calls.length).toBeGreaterThan(listed);
+        expect(diagnostics()).toMatchObject([{ status: "active" }]);
+        expect(diagnostics()[0]).toMatchObject({
+          lastError: undefined,
+          lastErrorDetail: undefined,
+        });
+      },
+    );
+
+    it("reports which annotation to correct when renewal finds its event type hidden by the catalog, and clears it on recovery", async () => {
+      await current!.start();
+      expect(diagnostics()).toMatchObject([{ status: "active" }]);
+      const lease = await bindings().lookup(bindingId);
+      const subscribes = subscribed.length;
+      listEvents.mockImplementationOnce(() => []);
+      excludedEventTypes = [
+        { name: "other.type", argument: "elsewhere", header: "Elsewhere" },
+        { name: definition.name, argument: "ratio", header: "Ratio" },
+      ];
+      await runSchedule("refresh:" + bindingId, true);
+      excludedEventTypes = undefined;
+      expect(subscribed).toHaveLength(subscribes);
+      expect(diagnostics()).toMatchObject([
+        {
+          status: "active",
+          lastError: "subscribe_failed",
+          lastErrorDetail: { reason: "invalid_routing_schema", argument: "ratio", header: "Ratio" },
+        },
+      ]);
+      expect(JSON.stringify(diagnostics())).not.toContain("elsewhere");
+      expect(await bindings().lookup(bindingId)).toMatchObject({
+        status: "active",
+        refreshBefore: lease?.refreshBefore,
+      });
+      await runSchedule("refresh:" + bindingId, true);
+      expect(diagnostics()[0]).toMatchObject({ status: "active" });
+      expect(diagnostics()[0]).toMatchObject({
+        lastError: undefined,
+        lastErrorDetail: undefined,
+      });
+    });
+
+    it("reports plain subscribe_failed when the event type is missing for another reason", async () => {
+      await current!.start();
+      listEvents.mockImplementationOnce(() => []);
+      await runSchedule("refresh:" + bindingId, true);
+      expect(diagnostics()).toMatchObject([
+        { lastError: "subscribe_failed", lastErrorDetail: undefined },
+      ]);
+    });
+
+    it("keeps reporting subscribe_failed, without detail, for other failures", async () => {
+      failOnce(Object.assign(new Error("CallbackEndpointError"), { code: -32015 }));
+      await current!.start();
+      expect(diagnostics()).toMatchObject([
+        { lastError: "subscribe_failed", lastErrorDetail: undefined },
+      ]);
+    });
+
+    it("keeps the stored event type when the failure is not HeaderMismatch", async () => {
+      failOnce(Object.assign(new Error("CallbackEndpointError"), { code: -32015 }));
+      await current!.start();
+      const listed = listEvents.mock.calls.length;
+      await runSchedule("refresh:" + bindingId, true);
+      expect(listEvents.mock.calls.length).toBe(listed);
+      expect(requestSchemas.at(-1)).toEqual(definition.inputSchema);
+    });
   });
 
   it("rejects authentication, schema, envelope, control, and size failures without queue writes", async () => {

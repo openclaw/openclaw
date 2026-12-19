@@ -28,8 +28,38 @@ type McpEventSubscription = {
   status: string;
   truncated: boolean;
   lastError?: string;
+  /** Why the Gateway refused to build the request headers. Names a property and header, never a value. */
+  lastErrorDetail?: {
+    reason: string;
+    argument?: string;
+    header?: string;
+  };
   nextAttemptAt?: number;
 };
+
+/** The explanation and corrective action for a refused routing argument or annotation, if the detail has a known reason. */
+export function describeRoutingFailure(
+  detail: McpEventSubscription["lastErrorDetail"],
+): { message: string; action: string; header?: string } | undefined {
+  if (
+    detail?.reason !== "invalid_routing_argument" &&
+    detail?.reason !== "invalid_routing_schema"
+  ) {
+    return undefined;
+  }
+  const argument = detail.argument ?? "";
+  return detail.reason === "invalid_routing_argument"
+    ? {
+        message: t("cron.events.routingArgumentRefused", { argument }),
+        action: t("cron.events.routingArgumentAction"),
+        header: detail.header,
+      }
+    : {
+        message: t("cron.events.routingSchemaRefused", { argument }),
+        action: t("cron.events.routingSchemaAction"),
+        header: detail.header,
+      };
+}
 export type CronEventSourceView = {
   available: boolean;
   servers: string[] | null;

@@ -349,8 +349,9 @@ export type OpenClawPluginServiceContext = {
         method: "server/discover" | "events/list" | "events/subscribe",
         params: Record<string, unknown>,
         signal: AbortSignal,
+        inputSchema?: unknown,
       ) => Promise<unknown>;
-      unsubscribe: (signal: AbortSignal) => Promise<unknown>;
+      unsubscribe: (signal: AbortSignal, inputSchema?: unknown) => Promise<unknown>;
       dispose: () => void;
     }>;
   };
