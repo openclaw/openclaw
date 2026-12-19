@@ -9,10 +9,11 @@ import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { normalizeNodeHostCommands } from "./config-shared.js";
 import { loadNodeHostConfig, refreshNodeHostOpenClawIdTarget } from "./config.js";
+import { OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 import { enrollNode } from "./openclaw-id-enrollment.js";
 import { parseNodeDiscoveryOrigin } from "./openclaw-id-target.js";
 import { loadNodeTunnelKey } from "./openclaw-id-transport.js";
-import { enrollNodeV2 } from "./openclaw-id-v2-enrollment.js";
+import { enrollNodeV2, refreshNodeV2Route } from "./openclaw-id-v2-enrollment.js";
 import { parseNodeV2Link } from "./openclaw-id-v2-target.js";
 import { runNodeHost } from "./runner.js";
 import { prepareNodeHostRuntime } from "./runtime.js";
@@ -109,6 +110,29 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
           : undefined,
     });
   } else {
+    if (
+      previous?.v === 2 &&
+      previous.clawId === link.clawId &&
+      previous.generation === link.generation
+    ) {
+      const admitted = await refreshNodeV2Route(
+        previous,
+        enrollment.signal ?? new AbortController().signal,
+      ).then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof OpenClawIdNodeRemovedError) {
+            return false;
+          }
+          throw error;
+        },
+      );
+      if (admitted) {
+        throw new Error(
+          `This node is already admitted to ${link.hostname}; run \`openclaw node run\` to reconnect. To change its commands, ask the owner to remove it on the Access page, then join with a new link.`,
+        );
+      }
+    }
     const settings = cfg.gateway?.openclawId;
     target = await enrollNodeV2({
       ...enrollment,

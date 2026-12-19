@@ -5,6 +5,7 @@ import {
   parseNodeJoinLink,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { buildWorld } from "../../packages/openclaw-id-protocol/src/testing/world.js";
+import { NodeDiscoveryError, OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 import { runNodeJoin } from "./openclaw-id-join.js";
 
 const mocks = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
   enroll: vi.fn(),
   enrollV2: vi.fn(),
+  refreshV2: vi.fn(),
   run: vi.fn(),
   install: vi.fn(),
   key: vi.fn(),
@@ -28,7 +30,11 @@ vi.mock("./runtime.js", () => ({ prepareNodeHostRuntime: mocks.prepare }));
 vi.mock("./runner.js", () => ({ runNodeHost: mocks.run }));
 // mock-isolation: signed enrollment is covered against a real HTTP fixture in its own suite.
 vi.mock("./openclaw-id-enrollment.js", () => ({ enrollNode: mocks.enroll }));
-vi.mock("./openclaw-id-v2-enrollment.js", () => ({ enrollNodeV2: mocks.enrollV2 }));
+// mock-isolation: v2 enrollment and route refresh are covered against Discovery fixtures in openclaw-id-v2.test.ts.
+vi.mock("./openclaw-id-v2-enrollment.js", () => ({
+  enrollNodeV2: mocks.enrollV2,
+  refreshNodeV2Route: mocks.refreshV2,
+}));
 // mock-isolation: never read or create a real node key from this suite.
 vi.mock("./openclaw-id-transport.js", () => ({ loadNodeTunnelKey: mocks.key }));
 // mock-isolation: never install a real OS service from this suite.
@@ -199,4 +205,60 @@ test("v2 never falls back to legacy enrollment or service install on refusal", a
   expect(mocks.enroll).not.toHaveBeenCalled();
   expect(mocks.run).not.toHaveBeenCalled();
   expect(mocks.install).not.toHaveBeenCalled();
+});
+
+const savedV2 = {
+  v: 2,
+  hostname: "build.example",
+  clawId: "c:build",
+  generation: "g2",
+  discoveryUrl: "https://v2.example",
+};
+
+test("v2 join refuses a node that is still admitted and leaves the new invitation unused", async () => {
+  mocks.load.mockResolvedValueOnce({
+    nodeId: "fixture-node",
+    gateway: { kind: "openclaw-id", openclawId: savedV2 },
+  });
+  mocks.refreshV2.mockResolvedValueOnce({ grantId: "grant" });
+  await expect(runNodeJoin(v2Link, { service: true })).rejects.toThrow(
+    "already admitted to build.example",
+  );
+  expect(mocks.refreshV2).toHaveBeenCalledWith(savedV2, expect.any(AbortSignal));
+  expect(mocks.enrollV2).not.toHaveBeenCalled();
+  expect(mocks.run).not.toHaveBeenCalled();
+  expect(mocks.install).not.toHaveBeenCalled();
+});
+
+test("v2 join keeps the saved node when its admission cannot be confirmed", async () => {
+  mocks.load.mockResolvedValueOnce({
+    nodeId: "fixture-node",
+    gateway: { kind: "openclaw-id", openclawId: savedV2 },
+  });
+  mocks.refreshV2.mockRejectedValueOnce(new NodeDiscoveryError("unavailable"));
+  await expect(runNodeJoin(v2Link, {})).rejects.toBeInstanceOf(NodeDiscoveryError);
+  expect(mocks.enrollV2).not.toHaveBeenCalled();
+  expect(mocks.run).not.toHaveBeenCalled();
+});
+
+test("v2 join enrolls again after the owner removed the node or reset the claw", async () => {
+  const enrolled = { v: 2, requestId: "synthetic-request-capability" };
+  mocks.enrollV2.mockResolvedValue(enrolled);
+  mocks.load.mockResolvedValueOnce({
+    nodeId: "fixture-node",
+    gateway: { kind: "openclaw-id", openclawId: savedV2 },
+  });
+  mocks.refreshV2.mockRejectedValueOnce(new OpenClawIdNodeRemovedError());
+  await runNodeJoin(v2Link, {});
+  expect(mocks.enrollV2).toHaveBeenCalledTimes(1);
+  mocks.load.mockResolvedValueOnce({
+    nodeId: "fixture-node",
+    gateway: { kind: "openclaw-id", openclawId: { ...savedV2, generation: "g1" } },
+  });
+  await runNodeJoin(v2Link, {});
+  expect(mocks.refreshV2).toHaveBeenCalledTimes(1);
+  expect(mocks.enrollV2).toHaveBeenCalledTimes(2);
+  expect(mocks.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ gatewayTarget: { kind: "openclaw-id", openclawId: enrolled } }),
+  );
 });
