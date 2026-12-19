@@ -4468,17 +4468,23 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
       watchMode = watch.value;
     }
     const next = args[index + 1];
-    if (!passthrough && arg === "--watch" && next !== "true" && next !== "false") {
+    if (
+      !passthrough &&
+      nativeCommand !== "run" &&
+      arg === "--watch" &&
+      next !== "true" &&
+      next !== "false"
+    ) {
       continue;
     }
     if (
       arg === "--changed" &&
       !passthrough &&
-      ((!wrapperSeparatorSeen &&
-        nativeCommand !== "run" &&
-        nativeCommand !== "list" &&
-        next === "--") ||
-        (next === "--watch" && args[index + 2] !== "true" && args[index + 2] !== "false"))
+      ((!wrapperSeparatorSeen && nativeCommand !== "list" && next === "--") ||
+        (nativeCommand !== "run" &&
+          next === "--watch" &&
+          args[index + 2] !== "true" &&
+          args[index + 2] !== "false"))
     ) {
       forwardedArgs.push("--changed=HEAD");
       nonTargetArgs.push("--changed=HEAD");

@@ -398,6 +398,21 @@ describe("test-projects args", () => {
     expect(args).not.toContain("--");
   });
 
+  it("preserves explicit run watch flags and changed defaults", () => {
+    const file = "test/scripts/run-vitest.test.ts";
+    const [spec] = runSpecs(["run", file, "--watch"]);
+    expect(
+      parseCLI(["vitest", ...spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)]).options.watch,
+    ).toBe(true);
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    changedArgs(
+      ["run", "--changed", "--", "update-command-lease"],
+      process.cwd(),
+      listChangedPaths,
+    );
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
   it("keeps the recognized run command out of path lookup", () => {
     const cwd = tempDirs.make("vitest-run-path-");
     fs.mkdirSync(path.join(cwd, "run"));
