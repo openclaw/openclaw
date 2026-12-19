@@ -151,3 +151,90 @@ test.each([true, false])("native tool paths (workspaceOnly=%s)", async (workspac
   expect(await readText(agentWorkspaceDir, "agent.txt")).toBe("agent-data");
   expect(await readText(skillsWorkspaceDir, materializedSkill)).toBe("skill-data");
 });
+
+test("preserves literal leading-whitespace file paths across bridge and shipped coding tools", async () => {
+  await using workspace = await tempWorkspace({
+    rootDir: resolvePreferredOpenClawTmpDir(),
+    prefix: "openclaw-mxc-literal-",
+  });
+  const root = await fs.realpath(workspace.dir);
+  const workspaceDir = path.join(root, "sandbox");
+  await writeFile(workspaceDir, " x.txt", "literal-data\n");
+  await writeFile(workspaceDir, "x.txt", "decoy-data\n");
+  const makeSandbox = (workspaceAccess: "ro" | "rw") => {
+    const sandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "mxc",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        skillsWorkspaceDir: workspaceDir,
+        workspaceAccess,
+        containerWorkdir: workspaceDir,
+        tools: { allow: [], deny: [] },
+      },
+    });
+    const bridge = new MxcFsBridge(sandbox);
+    sandbox.fsBridge = bridge;
+    return { sandbox, bridge };
+  };
+
+  const { sandbox, bridge } = makeSandbox("rw");
+
+  // Direct bridge methods must address " x.txt" literally without hitting decoy "x.txt"
+  expect((await bridge.readFile({ filePath: " x.txt", cwd: workspaceDir })).toString("utf8")).toBe(
+    "literal-data\n",
+  );
+  expect((await bridge.readFile({ filePath: "x.txt", cwd: workspaceDir })).toString("utf8")).toBe(
+    "decoy-data\n",
+  );
+  expect((await bridge.stat({ filePath: " x.txt", cwd: workspaceDir }))?.size).toBe(
+    "literal-data\n".length,
+  );
+
+  // Shipped OpenClaw coding tools (read, edit, write) backed by MxcFsBridge
+  const tools = createOpenClawCodingTools({
+    sandbox,
+    workspaceDir,
+    cwd: workspaceDir,
+    wrapBeforeToolCallHook: false,
+    toolConstructionPlan: {
+      includeBaseCodingTools: true,
+      includeShellTools: true,
+      includeChannelTools: false,
+      includeOpenClawTools: false,
+      includePluginTools: false,
+    },
+    config: {
+      tools: {
+        allow: ["read", "write", "edit", "ls", "apply_patch"],
+        fs: { workspaceOnly: true },
+      },
+    },
+  });
+  const run = async (name: string, args: unknown) => {
+    const selected = tools.find((tool) => tool.name === name);
+    return text(await expectDefined(selected, `Missing ${name}`).execute(name, args));
+  };
+
+  expect(await run("read", { path: " x.txt" })).toContain("literal-data");
+  await run("edit", edit(" x.txt", "literal-data", "edited-literal"));
+  expect(await readText(workspaceDir, " x.txt")).toBe("edited-literal\n");
+  expect(await readText(workspaceDir, "x.txt")).toBe("decoy-data\n");
+
+  await run("write", { path: " y.txt", content: "new-literal\n" });
+  expect(await readText(workspaceDir, " y.txt")).toBe("new-literal\n");
+
+  // Direct bridge writeFile on " x.txt" must not overwrite decoy "x.txt".
+  // Note: Windows NTFS strips trailing spaces on Win32 path segments, so leading whitespace
+  // (" x.txt") is the primary Windows literal-whitespace assertion.
+  await bridge.writeFile({ filePath: " x.txt", cwd: workspaceDir, data: "bridge-write\n" });
+  expect(await readText(workspaceDir, " x.txt")).toBe("bridge-write\n");
+  expect(await readText(workspaceDir, "x.txt")).toBe("decoy-data\n");
+
+  // Traversal and read-only mount guards remain enforced
+  await expectOutside(bridge.readFile({ filePath: "../outside.txt", cwd: workspaceDir }));
+  const ro = makeSandbox("ro");
+  await expect(
+    ro.bridge.writeFile({ filePath: " x.txt", cwd: workspaceDir, data: "blocked" }),
+  ).rejects.toThrow("Sandbox path is read-only");
+});
