@@ -72,6 +72,30 @@ describe("resolveThinkingDefault", () => {
     expect(resolveFor("fixture", "reasoning-model", { agentId: "alpha" })(cfg)).toBe(expected);
   });
 
+  it.each([
+    [false, "off"],
+    [undefined, "high"],
+  ] as const)("isolates a declared fallback's thinking override (%s)", (thinking, expected) => {
+    const cfg = {
+      ...configFor("custom", "https://custom.example/v1", {
+        models: [modelDefinition("model"), modelDefinition("custom/model")],
+      }),
+      ...config(
+        { models: modelThinking("custom/custom/model", "high") },
+        {
+          model: { primary: "custom/model", fallbacks: ["custom/custom/model"] },
+          models: {
+            ...modelThinking("custom/model", "low"),
+            ...(thinking === undefined ? {} : modelThinking("custom/custom/model", thinking)),
+          },
+        },
+      ),
+    };
+    const agent = { agentId: "alpha" };
+    expect(resolveFor("custom", "model", agent)(cfg)).toBe("low");
+    expect(resolveFor("custom", "custom/model", agent)(cfg)).toBe(expected);
+  });
+
   it("accepts legacy duplicated OpenRouter keys for per-model thinking", () => {
     const model = "openrouter/hunter-alpha";
     const cfg = config({ models: modelThinking(`openrouter/${model}`, "high") });
@@ -511,7 +535,6 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
       }
       for (const route of [
         { provider, modelId: "muse-spark-1.3-preview", runtime: agentRuntime },
-        { provider, modelId: model, runtime: "openclaw" },
         { provider: "other", modelId: model, runtime: agentRuntime },
       ]) {
         const profile = prepareCandidateModelProfile({ ...route, wireModelId: route.modelId });

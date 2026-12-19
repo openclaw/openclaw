@@ -21,6 +21,38 @@ Use the commands below for the suite you need:
 - Docker QA site: `pnpm qa:lab:up`
 - Linux VM QA: `pnpm openclaw qa suite --runner multipass --scenario channel-chat-baseline`
 
+Forward native Vitest listing after the selected project and `--`. For example,
+`pnpm test test/vitest/vitest.unit-fast-isolated.config.ts -- list --filesOnly`
+lists that project's files without running its tests. The wrapper consumes the
+separator after the selected targets; a further `--` is preserved as Vitest's
+end-of-options marker.
+Paths before the separator select project scope; native filename filters after
+`list` narrow that scope without adding projects.
+These positional `list` commands do not update the execution durations used for shard scheduling.
+An empty changed selection produces `[]` for a JSON file or test inventory.
+With `--changed HEAD -- list <filter>`, the filter narrows the changed-file
+inventory; forwarded paths do not select additional projects.
+Use the project wrapper for discovery. The CI shard executor rejects `list` so
+inventory requests cannot change a test job into a partial or non-executing run.
+
+Plain-text `list --filesOnly` supports multiple projects. Native `--project`
+filters require one selected config; select that config before listing, because
+Vitest rejects a config with no matching project. For JSON output, run
+one command per project with distinct filenames: the wrapper forwards the same
+`--json` option to every selected config and rejects shared destinations before
+execution. Ordinary test-run JSON aggregation is unchanged. Relative destinations
+use the CLI `--root` or current directory for this check; use absolute paths when
+configs set different roots. JSON stdout, including `list --listTags=json`,
+requires one project invocation so the output remains one JSON value. These
+listing guarantees apply to the positional `list` command, not standalone
+`--listTags` discovery.
+Keep inventory files outside explicit coverage report directories.
+
+After updating Vitest, run `pnpm test:cli-options:gen`; use
+`pnpm test:cli-options:check` to verify the metadata without writing files. The
+tooling tests also verify that its definitions match the installed version while
+dependency bootstrap remains independent of Vitest.
+
 The QA site requires Docker and source (the npm tarball omits QA Lab); the VM
 runner requires Multipass. See [QA runners](qa-runners.md).
 
@@ -75,7 +107,7 @@ maintainer leaves in mixed fast configs: product-only PRs and main omit it,
 tooling-owner PRs select their affected files (with full-family fallback for unresolved owners), and manual CI and Full Release Validation
 retain it. Keep tests in their assigned configs, with their process and timer
 policies, so new files inherit the same owner routing. Dedicated product E2E
-and live tests remain outside this tier. See [Node test lanes](https://docs.openclaw.ai/ci/scope-and-routing/node-test-lanes).
+and live tests remain outside this tier. See [Node test lanes](../../ci/scope-and-routing/node-test-lanes.md).
 
 ### PostgreSQL conformance
 
@@ -299,7 +331,7 @@ Native dependency policy:
       reserves 25% of RAM even for two heavy test processes. Interactive local
       sizing is unchanged; explicit worker overrides, load backoff, process
       memory constraints, free-memory pressure limits, and the 16-worker cap
-      still apply. See [CI worker sizing](https://docs.openclaw.ai/ci/capacity#vitest-worker-sizing)
+      still apply. See [CI worker sizing](../../ci/capacity.md#vitest-worker-sizing)
       for the measurements and workflow limits.
     - The base Vitest config marks the projects/config files as
       `forceRerunTriggers` so changed-mode reruns stay correct when test
@@ -393,7 +425,7 @@ Native dependency policy:
 
 The node-worker process group runs on owner-changing PRs and hourly main CI.
 Its explicit inventory, selection, and capacity policy are documented in
-[Node test lanes](https://docs.openclaw.ai/ci/scope-and-routing/node-test-lanes).
+[Node test lanes](../../ci/scope-and-routing/node-test-lanes.md).
 
 - Command: `pnpm test:e2e:gateway`
 - Config: `test/vitest/vitest.e2e.config.ts`
@@ -431,7 +463,7 @@ Its explicit inventory, selection, and capacity policy are documented in
   - On Linux, install missing Chromium system libraries as root: `pnpm --dir ui exec playwright install-deps chromium`
   - The workboard native-bundle suite also needs WebKit with system dependencies (`pnpm --dir ui exec playwright install --with-deps webkit`); Crabbox Linux hydration installs both browser prerequisites
 
-The dedicated real-Gateway CI lane uses `test/vitest/vitest.ui-e2e-prebuilt.config.ts` after `OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build` completes in each clean checkout. The separate artifact job retains SDK declaration validation. The planner balances existing serial files and selected standalone companions in one row, with the remaining audited parallel files in another. The companions share the existing two-worker phase after serial execution without an extra bundled preview. The real node/SSH desktop resize tour is release-only: when its file is selected by full manual/release validation or a direct spec edit, the first row runs `node --import tsx scripts/test-desktop-resize-real.mts` once for both carriers. The bootstrap remains required; invoking the desktop spec without its real fixture is not equivalent proof. Frequent resize, revocation, view-only filtering, takeover, and UI sizing tests remain in ordinary CI. Placement consumes the parallel-eligibility allowlist from `vitest.ui-paths.mjs` without changing Vitest scheduling. Each selected file has one CI owner; the desktop bootstrap executes each carrier once. Full manual and release selection retain the complete inventory. Prebuilt previews borrow the validated standard Control UI assets without rebuilding or deleting them; default mocked Gateway hellos use the same artifact identity, and explicit mock identity overrides still apply. Ordinary local runs retain their private builds. Keep source and built outputs unchanged until all workers and children finish. Fixtures retain their private HOME, state, ports, cleanup, and existing worker limits. Readiness failures stop without rebuilding or falling back. The ordinary local config keeps real-Gateway files serial; frozen targets and older planners retain one complete CI row and their own config/command. See [CI](https://docs.openclaw.ai/ci) for the resource policy and timing evidence.
+The dedicated real-Gateway CI lane uses `test/vitest/vitest.ui-e2e-prebuilt.config.ts` after `OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build` completes in each clean checkout. The separate artifact job retains SDK declaration validation. The planner balances existing serial files and selected standalone companions in one row, with the remaining audited parallel files in another. The companions share the existing two-worker phase after serial execution without an extra bundled preview. The real node/SSH desktop resize tour is release-only: when its file is selected by full manual/release validation or a direct spec edit, the first row runs `node --import tsx scripts/test-desktop-resize-real.mts` once for both carriers. The bootstrap remains required; invoking the desktop spec without its real fixture is not equivalent proof. Frequent resize, revocation, view-only filtering, takeover, and UI sizing tests remain in ordinary CI. Placement consumes the parallel-eligibility allowlist from `vitest.ui-paths.mjs` without changing Vitest scheduling. Each selected file has one CI owner; the desktop bootstrap executes each carrier once. Full manual and release selection retain the complete inventory. Prebuilt previews borrow the validated standard Control UI assets without rebuilding or deleting them; default mocked Gateway hellos use the same artifact identity, and explicit mock identity overrides still apply. Ordinary local runs retain their private builds. Keep source and built outputs unchanged until all workers and children finish. Fixtures retain their private HOME, state, ports, cleanup, and existing worker limits. Readiness failures stop without rebuilding or falling back. The ordinary local config keeps real-Gateway files serial; frozen targets and older planners retain one complete CI row and their own config/command. See [CI](../../ci.md) for the resource policy and timing evidence.
 
 ### Network-isolated local E2E
 

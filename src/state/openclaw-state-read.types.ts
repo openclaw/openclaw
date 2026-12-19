@@ -85,6 +85,7 @@ export type OpenClawStateReadLocation = {
   expectedIdentity?: string;
   snapshotRoot?: string;
   postgresSnapshot?: string;
+  checkSnapshotRequirement?: true;
 };
 
 export type OpenClawStateReadAuthority = {
@@ -262,6 +263,7 @@ export type OpenClawStateReadRequest = {
   expectedIdentity?: string;
   snapshotRoot?: string;
   postgresSnapshot?: string;
+  checkSnapshotRequirement?: true;
   exportPostgresSnapshot?: true;
   command: OpenClawStateReadCommand;
 };
@@ -294,6 +296,7 @@ export type OpenClawStateReadResult =
 export type OpenClawStateReadReply = (
   | ({ ok: true; sourceAdmitted: true } & OpenClawStateReadResult)
   | { ok: true; type: "admit" }
+  | { ok: true; type: "source.snapshotRequired" }
   | {
       ok: true;
       type: "agentDatabaseRegistry.read";

@@ -35,14 +35,9 @@ openclaw node restart
 openclaw nodes status
 ```
 
-`openclaw node install` prints a warning with this recovery command when it
-detects lingering is disabled. Don't mix a user-level service with a
-system-level one for the same node. The duplicate-scope guard that prevents
-two managers from running the same unit name is enforced for gateway units
-(two supervisors on the same port SIGTERM each other in a restart loop); for
-node services the installer does not raise this guard, so a leftover unit in
-the other scope can leave the node in an ambiguous state. Fully remove one
-before switching.
+`openclaw node install` warns with this recovery command when lingering is
+disabled. Don't run a user-level and a system-level service for the same node;
+the installer does not detect this, so fully remove one before switching.
 
 ## Command ladder
 
@@ -70,11 +65,9 @@ Healthy signals:
 - Exec approvals show the expected mode/allowlist.
 
 If `system.run.prepare` fails before a command starts, check the **node host's local file log**
-for `node host system.run.prepare failed`. That warning retains the exception stack
-available to the node preparation handler; the Gateway response remains message-only.
-It does not establish the cause of state contention or recover stacks already omitted
-by an underlying worker. Review and redact local logs before sharing; see
-[logging](/gateway/logging#file-based-logger).
+for `node host system.run.prepare failed`; it includes the stack trace that the
+Gateway response omits. Review and redact local logs before sharing; see
+[logging](/gateway/logging#where-logs-live).
 
 If startup preparation disables container session hosting that you enabled, check the node host's
 local stderr for `node host worker hosting disabled: ...` and follow the reported
@@ -83,27 +76,18 @@ logger under subsystem `ai.openclaw`, category `node-host-worker`; see
 [macOS logging](/platforms/mac/logging) for capture options. After fixing the cause,
 restart the node host. Explicitly disabled hosting produces no such diagnostic.
 
-After a node-host restart, session capacity remains occupied until worker cleanup
-is verified. On Linux and macOS, released direct workers are recovered through
-their original process group even if its leader has already exited. Newer workers
-retain a cleanup anchor that records descendant completion before exiting; recovery also waits for its
-process group to disappear. If the anchor dies without that record, the node logs
-`lost its cleanup anchor without recorded lineage completion` and keeps the slot
-reserved. Inspect remaining worker descendants and the node-host logs; another
-restart alone cannot establish that cleanup finished. Other free slots remain
-available. See the [database compatibility contract](/reference/database-schemas/versioning)
+After a node-host restart, session capacity stays occupied until worker cleanup
+is verified. If the node logs
+`lost its cleanup anchor without recorded lineage completion`, it keeps that
+slot reserved: stop any remaining worker processes and check the node-host
+logs; another restart alone does not release it. Other free slots remain
+available. On Windows, slots of a node host that exited before confirming
+cleanup also stay reserved across restarts. See the [database compatibility contract](/reference/database-schemas/versioning)
 before downgrading a node with active workers.
 
-If automatic idle-worker cleanup fails, the node logs `Idle worker cleanup failed`
-and keeps its slot reserved while retrying every two minutes. Check the node host
-and, for container-isolated workers, its container engine. A completed turn stays
-completed.
-
-If a Windows node host exits before confirming worker cleanup, its unfinished
-claims and slots stay reserved across restarts. Losing or reusing a worker's PID
-does not prove that its descendants stopped. Cleanup confirmed by the original
-host still releases capacity normally; container-isolated workers on supported
-hosts use their container engine's removal confirmation.
+If idle-worker cleanup fails, the node logs `Idle worker cleanup failed`, keeps
+the slot reserved, and retries every two minutes. Check the node host and, for
+container-isolated workers, its container engine.
 
 ## Node runtime version differs from the CLI
 
@@ -150,10 +134,9 @@ Four separate approval and policy gates control whether a node command succeeds:
 3. **Gateway node command policy**: is the RPC command ID allowed by `gateway.nodes.commands.allow` / `gateway.nodes.commands.deny` and platform defaults?
 4. **Exec approvals**: can this node run a specific shell command locally?
 
-Device pairing admits the identity; surface approval limits the commands on its
-paired-device record. The two request IDs are distinct. An initial unapproved
-surface exposes no effective commands. A pending expansion retains only commands
-that were already approved, remain declared, and pass Gateway policy. For
+The device and surface request IDs are distinct. An unapproved surface exposes
+no commands; during a pending expansion, previously approved commands keep
+working while they remain declared and pass Gateway policy. For
 `system.run`, shell allowlist and ask policy live in the node's exec approvals
 (`openclaw approvals get --node ...`), not the pairing record. Platform permissions
 and foreground requirements still apply.
@@ -177,7 +160,7 @@ SSH-verified and bootstrap enrollment can approve the first surface automaticall
 Trusted-network device approval does not. Later command, capability, or permission
 expansion still needs surface approval.
 
-For approval-backed `host=node` runs, the gateway also binds execution to the prepared `systemRunPlan`. If a later caller mutates the command, cwd, or session metadata before the approved run is forwarded, the gateway rejects the run as an approval mismatch instead of trusting the edited payload.
+For approval-backed `host=node` runs, changing the command, cwd, or session after approval makes the Gateway reject the run as an approval mismatch.
 
 ## Common node error codes
 

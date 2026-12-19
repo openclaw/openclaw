@@ -2,11 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError as SupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -660,7 +657,7 @@ describe("chat metadata dispatch authority", () => {
         await fixture.saveSession(sessionKey);
         await upsertSessionEntryCore(sibling, { sessionId: "cleanup-sibling", updatedAt: 1 });
         const gate = createDeferred();
-        const cleanupReached = createDeferred();
+        const cleanupReached = createTestCheckpoint();
         const cleanupError = new SupersededError("reader cleanup failed");
         const events: string[] = [];
         const preparationError = new Error("private preparation failed");
@@ -709,11 +706,7 @@ describe("chat metadata dispatch authority", () => {
           return error;
         });
         try {
-          await awaitGateBeforeSettlement(
-            cleanupReached.promise,
-            pending,
-            "Metadata ended before cleanup failed",
-          );
+          await cleanupReached.waitBefore(pending, "Metadata ended before cleanup failed");
           if (firstFailure === "cleanup") {
             await patchSessionEntryCore(sibling, () => ({ label: "still available" }));
             expect(events).toEqual([]);

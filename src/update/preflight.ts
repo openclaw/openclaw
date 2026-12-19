@@ -9,6 +9,7 @@ import {
   formatSchemaRefusalLines,
   hasSchemaRefusal,
 } from "../cli/update-cli/schema-preflight.js";
+import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
@@ -22,6 +23,7 @@ import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -110,7 +112,7 @@ export async function preflight(params: {
     const ancestor = await existingAncestor(params.prefix);
     reason = "unsupported-install";
     const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
-    if (env.IN_NIX_SHELL || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
+    if (env.OPENCLAW_NIX_MODE === "1" || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
     if (/(?:^|[\\/])(?:Cellar|Homebrew)[\\/]/u.test(realInstallPath)) {
@@ -119,27 +121,19 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    reason = "service-pins-release";
-    const pin = await checkGatewayReleasePin(params.prefix, env);
-    if (pin) {
-      return { ok: false, ...pin };
-    }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
     const node = params.node ?? process.execPath;
     const bun = runsOnBun(node);
-    if (params.target.kind === "git" || bun) {
+    if (bun && params.target.kind === "package") {
       reason = "missing-tool";
-      const tool = params.target.kind === "git" ? "git" : "npm";
-      const result = await runCommandWithTimeout(
-        tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-        { env, timeoutMs: 10_000, killProcessTree: true },
-      );
-      if (result.code !== 0) {
-        return refuse(
-          reason,
-          `Required tool ${tool} is unavailable. Install it and retry the update.`,
-        );
+      const npm = await runCommandWithTimeout(resolveNpmCommand(["--version"]), {
+        env,
+        timeoutMs: 10_000,
+        killProcessTree: true,
+      });
+      if (npm.code !== 0) {
+        return refuse(reason, "Required tool npm is unavailable. Install it and retry the update.");
       }
     }
     if (params.target.kind === "git") {
@@ -188,7 +182,12 @@ export async function preflight(params: {
     if (params.target.schemaVersions) {
       reason = "database-schema-preflight";
       const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        await captureTargetDatabaseSchemaContext(env),
+        await withArtifactPreservingStateReads(() =>
+          captureTargetDatabaseSchemaContext(env, {
+            validateConfigForAdmission: (config) =>
+              projectLegacyConfigForUpdateAdmission(config, env, false),
+          }),
+        ),
       ]);
       if (hasSchemaRefusal(schemas)) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));

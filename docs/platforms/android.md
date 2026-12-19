@@ -282,7 +282,7 @@ The Wear OS companion uses the paired phone's Gateway connection; the watch neve
 
 - Messages stay with the chat where you started them, even if you switch Gateways on the phone. If that Gateway is unavailable, the text stays as a draft.
 - **Reply not sent** on a notification offers **Send again**. If the phone could not confirm delivery, the first reply may still arrive.
-- An unconfirmed message stays in its original chat; reconnect, reopen it, and tap **Send again**. A confirmed failure or cancellation starts a fresh attempt; otherwise the original request is retried and may still arrive. Pressing Stop during the retry prevents a replacement.
+- An unconfirmed message stays in its original chat; reconnect, reopen it, and tap **Send again**. If the chat confirms that it failed, the text stays in an editable draft; tap **Send** to try again. A retry that confirms failure or cancellation starts a fresh attempt; otherwise the original request is retried and may still arrive. Pressing Stop during the retry prevents a replacement.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
 
 ## Assistant entrypoints

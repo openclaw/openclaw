@@ -55,11 +55,22 @@ type ReportNavigationEntry = SessionNavigationEntry & {
 export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNavigationEntry> {
   constructor(
     rows: Iterable<{ seq: number; facts: SessionTranscriptReportFacts; event?: unknown }>,
+    purpose: "report" | "custom-branch" = "report",
   ) {
     super();
     for (const { seq, facts, event } of rows) {
       switch (facts.kind) {
         case "canonical": {
+          // Custom branch replay uses only the ancestry, entry type and sequence.
+          // Labels still need their target to resolve orphaned entries.
+          if (purpose === "custom-branch" && facts.entry.type !== "label") {
+            const { id, parentId, type, appendMode } = facts.entry;
+            this.appendCanonicalNavigationEntry(
+              { id, parentId: parentId ?? null, type, appendMode, seq },
+              facts.hasParentId,
+            );
+            break;
+          }
           const customRunId =
             facts.entry.type === "custom_message"
               ? asOptionalRecord(asOptionalRecord(event)?.details)?.runId
@@ -102,14 +113,9 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     if (!this.byId.has(leafEntryId)) {
       return undefined;
     }
-    const branch = this.getBranch(leafEntryId);
-    return (function* () {
-      for (const entry of branch) {
-        if (entry.type === "custom" && (!candidates || candidates.has(entry.seq))) {
-          yield entry.seq;
-        }
-      }
-    })();
+    return this.projectBranch(leafEntryId, (entry) =>
+      entry.type === "custom" && (!candidates || candidates.has(entry.seq)) ? entry.seq : undefined,
+    );
   }
 
   readCustomBranch(

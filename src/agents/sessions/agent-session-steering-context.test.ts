@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { streamOpenAIResponses } from "@openclaw/ai/internal/openai";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
@@ -28,7 +29,9 @@ import {
 import { installAttemptPermissionPrompt } from "../embedded-agent-runner/run/attempt-permission-prompt.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
 import { createUserTranscriptContextRegistry } from "../embedded-agent-runner/run/attempt-user-transcript-context-registry.js";
+import { materializeProviderContext } from "../embedded-agent-runner/run/images.js";
 import { buildSystemUpdateMessage } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
@@ -290,6 +293,77 @@ it.each([false, true])(
         (message) => message.role === "custom" && message.content === "Initial facts",
       ),
     ).toHaveLength(1);
+  },
+);
+
+it.each(["live", "checkpoint"])(
+  "delivers queued recordings on separate full requests in %s mode",
+  async (route) => {
+    const { session } = await createTestSession();
+    session.agent.steeringMode = "all";
+    installTranscriptBoundary(session, { sessionVersion: 4 });
+    const workspaceDir = tempDirs.make("queued-recording-");
+    const clips: Buffer[] = [];
+    const held = holdInitialRequest("Done");
+    const steer = vi.fn(async () => true);
+    await withHeldPrompt(session, held, async (queue) => {
+      for (const [name, mb] of [
+        ["first", 9],
+        ["second", 8],
+      ] as const) {
+        const wav = Buffer.alloc(mb * 1024 * 1024, mb);
+        wav.write(
+          "524946462800000057415645666d74201000000001000100803e0000007d0000020010006461746104000000",
+          0,
+          "hex",
+        );
+        wav.writeUInt32LE(wav.length - 8, 4);
+        wav.writeUInt32LE(wav.length - 44, 40);
+        clips.push(wav);
+        const path = join(workspaceDir, `${name}.wav`);
+        writeFileSync(path, wav);
+        const media = [
+          { nativeAudio: true as const, contentType: "audio/wav", path, sizeBytes: wav.length },
+        ];
+        await queue(
+          name,
+          name === "first"
+            ? { media }
+            : {
+                userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+                  input: { text: name, media },
+                  target: createTestUserTurnTranscriptTarget(),
+                }),
+              },
+        );
+      }
+      if (route === "live") {
+        const options = streamMocks.streamSimple.mock.calls[0]?.[2];
+        expect(options?.onActiveResponse).toBeDefined();
+        options?.onActiveResponse?.({ steer, needsContinuation: () => false });
+        await setImmediate();
+      }
+    });
+    expect(steer).not.toHaveBeenCalled();
+    expect(held.requests.slice(1).map((request) => request.messages.at(-1)?.content)).toEqual([
+      "first",
+      "second",
+    ]);
+    for (const [index, context] of held.requests.slice(1).entries()) {
+      const provider = await materializeProviderContext({
+        context,
+        workspaceDir,
+        localRoots: [workspaceDir],
+        supportsNativeAudio: true,
+      });
+      const current = provider.messages.at(-1);
+      const audio =
+        current?.role === "user" && Array.isArray(current.content)
+          ? current.content.filter((block) => block.type === "audio")
+          : [];
+      expect(audio, `recording ${index + 1}`).toHaveLength(1);
+      expect(Buffer.from(audio[0]!.data, "base64").equals(clips[index]!)).toBe(true);
+    }
   },
 );
 
@@ -666,8 +740,7 @@ it("withdraws a cancelled steer while its live edit lookup is pending", async ()
   const held = holdInitialRequest("Unexpected reply");
   const source = new AbortController();
   const accepted = createDeferredCore<boolean>();
-  const reading = createDeferredCore();
-  const release = createDeferredCore();
+  const readingGate = createEnteredGate();
   let sent = false;
   await withHeldPrompt(session, held, async () => {
     const options = streamMocks.streamSimple.mock.calls[0]?.[2];
@@ -683,15 +756,14 @@ it("withdraws a cancelled steer while its live edit lookup is pending", async ()
       onQueueAccepted: accepted.resolve,
       waitForTranscriptCommit: true,
       userTurnTranscriptRecorder: editableSteer("Withdraw this", async () => {
-        reading.resolve();
-        await release.promise;
+        await readingGate.hold();
         return undefined;
       }),
     });
     expect(await accepted.promise).toBe(true);
-    await reading.promise;
+    await readingGate.entered;
     source.abort();
-    release.resolve();
+    readingGate.release();
     await expect(delivery).rejects.toThrow("cancelled before delivery");
   });
   expect(sent).toBe(false);

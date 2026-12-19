@@ -546,7 +546,11 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     const status = f.missing ? "MISSING" : f.truncated ? "TRUNCATED" : "OK";
     const raw = f.missing ? "0" : formatCharsAndTokens(f.rawChars);
     const injected = f.missing ? "0" : formatCharsAndTokens(f.injectedChars);
-    return `- ${label}: ${status} | raw ${raw} | injected ${injected}`;
+    const budget = f.profileBudget;
+    const profileLimit = budget
+      ? ` | profile limit ${formatInt(Math.min(budget.maxChars, budget.remainingChars))} chars`
+      : "";
+    return `- ${label}: ${status} | raw ${raw} | injected ${injected}${profileLimit}`;
   });
 
   const sandboxLine = `Sandbox: mode=${report.sandbox?.mode ?? "unknown"} sandboxed=${report.sandbox?.sandboxed ?? false}`;
@@ -595,12 +599,18 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     perFile > 0 ? `${perFile} file(s) exceeded max/file` : null,
     total > 0 ? `${total} file(s) hit max/total` : null,
   ].filter(Boolean);
+  const profileLimited = truncatedBootstrapFiles.some((file) => file.profileBudget);
+  const warningLabel = profileLimited
+    ? "Bootstrap context reached a workspace budget"
+    : "Bootstrap context is over configured limits";
   const bootstrapWarningLines =
     truncatedBootstrapFiles.length > 0
       ? [
-          `⚠ Bootstrap context is over configured limits: ${truncatedBootstrapFiles.length} file(s) truncated (${formatInt(bootstrapAnalysis.totals.rawChars)} raw chars -> ${formatInt(bootstrapAnalysis.totals.injectedChars)} injected chars).`,
+          `⚠ ${warningLabel}: ${truncatedBootstrapFiles.length} file(s) truncated (${formatInt(bootstrapAnalysis.totals.rawChars)} raw chars -> ${formatInt(bootstrapAnalysis.totals.injectedChars)} injected chars).`,
           ...(truncationCauseParts.length ? [`Causes: ${truncationCauseParts.join("; ")}.`] : []),
-          "Tip: increase this agent's `agents.entries.*.bootstrapMaxChars` / `agents.entries.*.bootstrapTotalMaxChars` override, or the matching `agents.defaults.*` fallback, if this truncation is not intentional.",
+          profileLimited
+            ? "Setting either `bootstrapMaxChars` or `bootstrapTotalMaxChars` explicitly replaces the profile workspace budget."
+            : "Tip: increase this agent's `agents.entries.*.bootstrapMaxChars` / `agents.entries.*.bootstrapTotalMaxChars` override, or the matching `agents.defaults.*` fallback, if this truncation is not intentional.",
         ]
       : [];
   const contextWindowLabel = session.contextTokens != null ? formatInt(session.contextTokens) : "?";

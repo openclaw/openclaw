@@ -12,9 +12,12 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
+import * as filesystemWorker from "../../infra/fs-safe-filesystem-worker.js";
 import { root as openSafeRoot } from "../../infra/fs-safe.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
   assistantToolCall,
@@ -85,6 +88,8 @@ const browserKinds = (entries: Record<string, unknown>[]) =>
   entries.map((entry) => [entry.path, entry.kind, entry.sessionKind]);
 const errorType = async (operation: Parameters<typeof files.error>[0], name: string) =>
   (await files.error(operation, name)).details.type;
+const inspectsWorkspaceDirectory = ({ type }: { type: string }) =>
+  type === "inspect-workspace-directory";
 
 const outsideDirs = useAutoCleanupTempDirTracker(afterEach);
 const outsideFile = () => path.join(outsideDirs.make("session-files-outside-"), "outside.txt");
@@ -129,6 +134,185 @@ describe("sessions.files RPC handlers", () => {
     });
     return deviceRoot;
   }
+
+  it("stats bare filenames by exact match and preserves request order", async () => {
+    writeWorkspace("src/duplicate.txt", "one");
+    writeWorkspace("ui/duplicate.txt", "two");
+    writeWorkspace(".git/unique.txt", "ignored");
+    writeWorkspace("src/unique.txt", "visible");
+    writeWorkspace("src/original.txt", "linked");
+    fs.linkSync(workspacePath("src/original.txt"), workspacePath("ui/hardlink.txt"));
+    await filesystemWorker.resolveFilesystemPathPair([workspaceRoot, workspaceRoot]);
+    const paths = [
+      "unique.txt",
+      "missing.txt",
+      "duplicate.txt",
+      "package.json",
+      "unique.txt",
+      "hardlink.txt",
+    ];
+    expect(
+      await files.ok("stat", { files: paths.map((filePath) => ({ path: filePath })) }),
+    ).toEqual({
+      sessionKey,
+      files: paths.map((filePath, index) => ({
+        path: filePath,
+        status: ["file", "missing", "missing", "file", "file", "missing"][index],
+      })),
+    });
+  });
+
+  it("keeps an unresolved bare link unknown when vendored directories are skipped", async () => {
+    writeWorkspace("src/report.txt", "visible match");
+    writeWorkspace("node_modules/demo/report.txt", "excluded match");
+    expect(await files.ok("stat", { files: [{ path: "report.txt" }] })).toEqual({
+      sessionKey,
+      files: [{ path: "report.txt", status: "unknown" }],
+    });
+  });
+
+  it("leaves bare names unknown when a directory reply exceeds the search deadline", async () => {
+    const run = filesystemWorker.runFsSafeFilesystemTask;
+    const release = createDeferred();
+    using worker = vi.spyOn(filesystemWorker, "runFsSafeFilesystemTask");
+    worker.mockImplementation(async (command, options) => {
+      if (inspectsWorkspaceDirectory(command)) {
+        await release.promise;
+        throw new Error("Directory observation failed after the search deadline");
+      }
+      return run(command, options);
+    });
+    try {
+      expect(await files.ok("stat", { files: [{ path: "readme.md" }] })).toEqual({
+        sessionKey,
+        files: [{ path: "readme.md", status: "unknown" }],
+      });
+      expect(
+        worker.mock.calls.filter(([command]) => inspectsWorkspaceDirectory(command)),
+      ).toHaveLength(1);
+    } finally {
+      release.resolve();
+    }
+  });
+
+  it("bounds directory reads and keeps synchronous workspace I/O off the Gateway thread", async () => {
+    const stateDir = outsideDirs.make("session-files-state-");
+    mockSession(
+      { sessionId: "bounded-stat", spawnedCwd: workspaceRoot },
+      "main",
+      path.join(stateDir, "sessions.sqlite"),
+    );
+    for (let index = 0; index < 80; index++) {
+      writeWorkspace(`tree-${index}/report.txt`, "entry");
+    }
+    using worker = vi.spyOn(filesystemWorker, "runFsSafeFilesystemTask");
+    using lstat = vi.spyOn(fs, "lstatSync");
+    using stat = vi.spyOn(fs, "statSync");
+    using readdir = vi.spyOn(fs, "readdirSync");
+    using open = vi.spyOn(fs, "openSync");
+    using realpath = vi.spyOn(fs.realpathSync, "native");
+    expect(
+      await files.ok("stat", {
+        files: [{ path: "absent.txt" }, { path: "package.json" }],
+      }),
+    ).toEqual({
+      sessionKey,
+      files: [
+        { path: "absent.txt", status: "unknown" },
+        { path: "package.json", status: "file" },
+      ],
+    });
+    const directories = worker.mock.calls.filter(([command]) =>
+      inspectsWorkspaceDirectory(command),
+    );
+    expect(directories.length).toBeGreaterThan(0);
+    expect(directories.length).toBeLessThanOrEqual(32);
+    for (const calls of [
+      lstat.mock.calls,
+      stat.mock.calls,
+      readdir.mock.calls,
+      open.mock.calls,
+      realpath.mock.calls,
+    ]) {
+      expect(calls.filter(([file]) => String(file).startsWith(workspaceRoot))).toEqual([]);
+    }
+  });
+
+  it("leaves historical bare-name misses unknown without searching either workspace", async () => {
+    const priorRoot = outsideDirs.make("session-files-prior-");
+    writeWorkspaceFile(priorRoot, "prior.txt", "historical");
+    writeWorkspaceFile(priorRoot, "nested/name.txt", "historical nested");
+    writeWorkspace("name.txt", "current");
+    const storePath = workspacePath(".sessions.json");
+    mockSession({
+      sessionId: "historical-stat",
+      spawnedCwd: workspaceRoot,
+      worktree: { id: "checkout" },
+      priorWorkspace: {
+        sessionId: "historical-stat",
+        worktreeId: "checkout",
+        workspaceDir: priorRoot,
+        fileRoot: priorRoot,
+        through: { generation: "before-checkout", maxSeq: 1 },
+      },
+    });
+    using anchors = vi.spyOn(transcriptAnchors, "readSessionTranscriptAnchorsAsync");
+    anchors.mockResolvedValue({
+      anchors: [
+        {
+          agentId: "main",
+          sessionKey,
+          sessionId: "historical-stat",
+          storePath,
+          entryId: "old",
+          rawSeq: 1,
+          generation: "before-checkout",
+          effectiveParentId: null,
+          activeMessagePosition: 0,
+        },
+      ],
+    });
+    using worker = vi.spyOn(filesystemWorker, "runFsSafeFilesystemTask");
+    expect(
+      await files.ok("stat", {
+        files: [
+          { path: "prior.txt", messageEntryId: "old" },
+          { path: "name.txt", messageEntryId: "old" },
+        ],
+      }),
+    ).toEqual({
+      sessionKey,
+      files: [
+        { path: "prior.txt", status: "file" },
+        { path: "name.txt", status: "unknown" },
+      ],
+    });
+    expect(worker.mock.calls.some(([command]) => inspectsWorkspaceDirectory(command))).toBe(false);
+  });
+
+  it("stops the bare-name search when authority changes after the first directory read", async () => {
+    await filesystemWorker.resolveFilesystemPathPair([workspaceRoot, workspaceRoot]);
+    const run = filesystemWorker.runFsSafeFilesystemTask;
+    let directories = 0;
+    using worker = vi.spyOn(filesystemWorker, "runFsSafeFilesystemTask");
+    worker.mockImplementation(async (command, options) => {
+      const result = await run(command, options);
+      if (inspectsWorkspaceDirectory(command)) {
+        directories++;
+      }
+      return result;
+    });
+    expect(
+      await files.error("stat", { files: [{ path: "readme.md" }] }, undefined, {
+        sessionMutationCommitGuard: () => {
+          if (directories) {
+            throw sessionMutationForbiddenError("Reader lost access");
+          }
+        },
+      }),
+    ).toMatchObject({ code: "FORBIDDEN", message: "Reader lost access" });
+    expect(directories).toBe(1);
+  });
 
   it.each(["set", "reveal"] as const)(
     "refuses device-folder %s without touching either host's files",

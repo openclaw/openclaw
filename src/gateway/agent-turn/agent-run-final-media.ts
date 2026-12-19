@@ -106,9 +106,13 @@ export async function finalizeAgentRunMedia(
           throw new SessionTranscriptWriterClaimReboundError();
         }
         const databaseIdentity = `file:${source.databaseIdentity}`;
+        const { workerPermissions } = params;
         const scope = {
           ...session,
-          sessionEntry: selected.entry,
+          workerPermissions,
+          sessionEntry: workerPermissions
+            ? { ...selected.entry, ...workerPermissions }
+            : selected.entry,
           requesterContext: params.requesterContext,
           accountId: params.accountId,
         };

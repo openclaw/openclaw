@@ -40,6 +40,7 @@ import {
   type CronCoreRunOutcome,
   type CronRunProgress,
   resolveInterruptedRunProgress,
+  settledRestartSessionId,
   withPrimaryWebhookInterruption,
   withPrimaryWebhookTrace,
 } from "./timer-job-runner.interruption.js";
@@ -239,6 +240,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let hadPotentialSideEffects = false;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
@@ -423,6 +425,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
+      onPotentialSideEffects: () => {
+        hadPotentialSideEffects = true;
+      },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
       onReplyCommitted:
@@ -482,16 +487,35 @@ async function executeJobCoreWithTimeoutUnfinalized(
         );
       }
     });
+    let executionPending = true;
+    const executionSettlement = runPromise.then(
+      (result) => {
+        executionPending = false;
+        hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
+        return {
+          hadPotentialSideEffects,
+          sessionId: result.sessionId,
+          sessionKey: result.sessionKey,
+        };
+      },
+      () => {
+        executionPending = false;
+        return { hadPotentialSideEffects };
+      },
+    );
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
       if (first === operatorCancellationMarker) {
+        const cancelled = await createInterruptionOutcome(
+          "cancelled",
+          watchdog?.activeExecution() ?? untimedExecution,
+        );
         return {
-          ...(await createInterruptionOutcome(
-            "cancelled",
-            watchdog?.activeExecution() ?? untimedExecution,
-          )),
+          ...cancelled,
+          sessionId: settledRestartSessionId(cancelled, progress.completedCoreResult),
           remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
-          executionSettlement: runPromise,
+          ...(executionPending ? { executionSettlement } : {}),
+          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         };
       }
       const result =
@@ -499,9 +523,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
           ? first
           : {
               ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-              executionSettlement: runPromise,
+              ...(executionPending ? { executionSettlement } : {}),
             };
-      return { ...result, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
+      const outcome =
+        result.status === "error" && hadPotentialSideEffects
+          ? { ...result, hadPotentialSideEffects: true }
+          : result;
+      return { ...outcome, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
     } finally {
       watchdog?.dispose();
     }

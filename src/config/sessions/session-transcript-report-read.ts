@@ -121,7 +121,10 @@ export function buildTranscriptReportNavigation(
   rows: Iterable<ReportPayloadRow>,
   customSelection?: CustomTranscriptSelection,
 ) {
-  return new TranscriptReportNavigation(readReportFacts(rows, customSelection));
+  return new TranscriptReportNavigation(
+    readReportFacts(rows, customSelection),
+    customSelection ? "custom-branch" : "report",
+  );
 }
 
 function* readReportFacts(

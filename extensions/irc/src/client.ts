@@ -347,7 +347,11 @@ export async function connectIrcClient(options: IrcClientOptions) {
         continue;
       }
 
-      const nickCollision = IRC_NICK_COLLISION_CODES.has(line.command);
+      const unavailableNick =
+        line.command === "437" &&
+        normalizeLowercaseStringOrEmpty(line.params[1] ?? line.params[0] ?? "") ===
+          normalizeLowercaseStringOrEmpty(currentNick);
+      const nickCollision = IRC_NICK_COLLISION_CODES.has(line.command) || unavailableNick;
       if (!ready && (nickCollision || IRC_ERROR_CODES.has(line.command))) {
         if (nickCollision && tryRecoverNickCollision()) {
           continue;

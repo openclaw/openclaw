@@ -16,6 +16,8 @@ import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
+import { acceptCompactionSuccessor } from "../../agents/embedded-agent-runner/compaction-successor.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import {
   createAgentRunDirectAbortError,
@@ -70,6 +72,7 @@ import {
 } from "../../plugins/runtime.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
@@ -86,6 +89,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import * as agentExecution from "./agent-runner-execution.js";
+import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import * as eventContext from "./session-event-context.js";
 import {
   captureSessionEventTargetForHost,
@@ -346,6 +350,159 @@ it("keeps a stopped event input in preparation through committed staging", ({
       await Promise.allSettled([receipt.settled, sourceSettlement, active.ownerSettlement]);
     }
   }));
+
+it.for(["compaction", "two owners", "replacement"] as const)(
+  "admits a queued automation only after an owned rotation: %s",
+  async (change, { signal }) => {
+    await withOpenClawTestState(
+      { label: "queued-automation-rotation", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const scope = { agentId: "main", sessionKey: "agent:main:queued-automation" };
+        const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+        const sessionId = "original";
+        await replaceSessionEntry(scope, { sessionId, updatedAt: Date.now() });
+        const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+        const storePath = expectDefined(target.storePath, "session store");
+        const admitted = await admitReplyTurn({
+          ...scope,
+          sessionId,
+          storePath,
+          kind: "visible",
+          resetTriggered: false,
+        });
+        if (admitted.status !== "owned") {
+          throw new Error("Foreground turn was not admitted");
+        }
+        const active = admitted.operation;
+        const compact = async (owner: typeof active, next: string) => {
+          const current = expectDefined(await readSessionEntryInWorker(scope), "current session");
+          const accepted = await runWithReplyOperationLifecycleAdmission(owner, () =>
+            acceptCompactionSuccessor({
+              config: cfg,
+              currentTarget: { ...scope, storePath, sessionId: owner.sessionId },
+              expectedEntry: {
+                sessionId: current.sessionId,
+                lifecycleRevision: current.lifecycleRevision,
+                activeWriterRunId: current.activeWriterRunId,
+              },
+              assertActive: () => owner.abortSignal.throwIfAborted(),
+              result: {
+                ok: true,
+                compacted: true,
+                result: {
+                  summary: "Earlier conversation",
+                  tokensBefore: 4097,
+                  tokensAfter: 3000,
+                  sessionTarget: { sessionId: next },
+                },
+              },
+            }),
+          );
+          const transition = expectDefined(accepted.admissionTransition, "compaction transition");
+          await acknowledgeReplySessionTransition(owner, transition);
+          owner.updateSessionId(accepted.sessionId);
+          return { accepted, transition };
+        };
+        const text = "Send the weekly digest";
+        const earlier = "Prepare the report";
+        model.mockReset().mockImplementation(async (params: RunEmbeddedAgentInternalParams) => {
+          await admitModelTurn(params);
+          if (change === "two owners" && params.sessionId === "successor") {
+            const { accepted, transition } = await compact(
+              expectDefined(params.replyOperation, "queued owner"),
+              "latest",
+            );
+            params.onCompactionAccounting?.({
+              kind: "durable",
+              count: 1,
+              previousSessionId: params.sessionId,
+              hostCompactionCommitted: true,
+              admissionTransitions: [transition],
+              target: {
+                ...scope,
+                storePath,
+                sessionId: accepted.sessionId,
+                lifecycleRevision: accepted.entry.lifecycleRevision,
+                activeWriterRunId: accepted.entry.activeWriterRunId,
+              },
+            });
+          }
+          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        });
+        const pending: ReturnType<typeof runCronSessionTurn>[] = [];
+        const queue = async (message: string) => {
+          const queued = createDeferred();
+          const scheduled = createScheduledGatewayRunner()(() =>
+            runCronSessionTurn({
+              ...TEST_SCHEDULED_TURN,
+              ...scope,
+              cfg,
+              text: message,
+              abortSignal: signal,
+              deliveryAttemptFence: null,
+              job: makeCronJob({
+                id: message === text ? "digest" : "prepare",
+                agentId: scope.agentId,
+                sessionTarget: `session:${scope.sessionKey}`,
+                payload: { kind: "agentTurn", message },
+                delivery: { mode: "none" },
+              }),
+              onLaneWait: (info) => {
+                if (info?.waiting) {
+                  queued.resolve();
+                }
+              },
+            }),
+          );
+          pending.push(scheduled);
+          await withinTest(
+            awaitGateBeforeSettlement(queued.promise, scheduled, "automation never queued"),
+            signal,
+          );
+        };
+        try {
+          if (change === "two owners") {
+            await queue(earlier);
+          }
+          await queue(text);
+          expect(model).not.toHaveBeenCalled();
+          if (change === "replacement") {
+            await replaceSessionEntry(scope, { sessionId: "successor", updatedAt: Date.now() });
+          } else {
+            await compact(active, "successor");
+          }
+          expect((await readSessionEntryInWorker(scope))?.sessionId).toBe("successor");
+          active.complete();
+          const results = await withinTest(Promise.all(pending), signal);
+          if (change === "replacement") {
+            expect(results[0]?.executionStarted).toBe(false);
+            expect(model).not.toHaveBeenCalled();
+            return;
+          }
+          for (const result of results) {
+            expect(result).toMatchObject({ status: "ok", executionStarted: true });
+          }
+          const calls = model.mock.calls.map(([params]) => [params.sessionId, params.prompt]);
+          expect(calls).toEqual(
+            change === "two owners"
+              ? [
+                  ["successor", expect.stringContaining(earlier)],
+                  ["latest", expect.stringContaining(text)],
+                ]
+              : [["successor", expect.stringContaining(text)]],
+          );
+        } finally {
+          if (!active.result) {
+            active.complete();
+          }
+          await Promise.allSettled([...pending, active.ownerSettlement]);
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
 
 it.for(["resume", "cancel", "membership removal"] as const)(
   "lets a conversational turn pass a parked automation before %s",

@@ -98,6 +98,9 @@ export async function startBrokerExeca(
 ): Promise<BrokerExecaProcess> {
   const controller = new AbortController();
   const outputs = new Map<number, { receiver: Socket; transform: Transform }>();
+  let socketInput: Socket | undefined;
+  let socketClosed: Promise<unknown> | undefined;
+  let fileClosed: Promise<void> | undefined;
   try {
     for (const fd of [1, 2] as const) {
       const name = fd === 1 ? "stdout" : "stderr";
@@ -107,12 +110,23 @@ export async function startBrokerExeca(
         outputs.set(fd, await createExecaOutput());
       }
     }
-    const { encoding, executionDeadlineMs, stdinFile, ...processOptions } = options;
+    const { encoding, executionDeadlineMs, stdinFile, stdinSocket, ...processOptions } = options;
+    if (stdinSocket) {
+      socketInput = createConnection(stdinSocket);
+      socketInput.pause();
+      socketInput.on("error", () => {});
+      const socket = socketInput;
+      socketClosed = new Promise<void>((resolve) => {
+        socket.once("close", resolve);
+      });
+      await once(socketInput, "connect");
+    }
     const input = stdinFile ? await reopenCommandStdinFile(stdinFile) : undefined;
     const spawnOptions = {
       ...processOptions,
       // SAFETY: Execa forwards the verified descriptor to Node despite its fd-0 type.
       ...(input ? { stdin: input.fd as 0 } : {}),
+      ...(socketInput ? { stdin: socketInput } : {}),
       ...(outputs.has(1)
         ? { stdout: { transform: outputs.get(1)!.transform, objectMode: false as const } }
         : {}),
@@ -132,9 +146,13 @@ export async function startBrokerExeca(
     } catch (error) {
       throw await adoptAbandonedSpawnError(error);
     } finally {
-      void input?.close().catch(() => {});
+      fileClosed = input?.close();
+      void fileClosed?.catch(() => {});
     }
     const child = subprocess.nodeChildProcess;
+    if (child.pid) {
+      socketInput?.write("1");
+    }
     const groupStartedAt =
       child.pid &&
       process.platform !== "win32" &&
@@ -142,7 +160,7 @@ export async function startBrokerExeca(
         ? getProcessInstanceStartTime(child.pid)
         : undefined;
     const stdio = [0, 1, 2].map((fd) => {
-      if (fd === 0 && options.input !== undefined) {
+      if (fd === 0 && (options.input !== undefined || socketInput)) {
         return null;
       }
       if (fd > 0 && outputOption(options, fd === 1 ? 1 : 2) !== "pipe") {
@@ -184,11 +202,22 @@ export async function startBrokerExeca(
         clearDeadline();
         child.removeListener("exit", clearDeadline);
       });
-    void result.catch(() => {});
+    const settled =
+      socketInput || fileClosed
+        ? (async () => {
+            try {
+              return await result;
+            } finally {
+              socketInput?.destroy();
+              await Promise.all([socketClosed, fileClosed]);
+            }
+          })()
+        : result;
+    void settled.catch(() => {});
     return {
       child,
       stdio,
-      result,
+      result: settled,
       groupStartedAt,
       cancel() {
         clearDeadline();
@@ -215,6 +244,8 @@ export async function startBrokerExeca(
       },
     };
   } catch (error) {
+    socketInput?.destroy();
+    await Promise.allSettled([socketClosed, fileClosed]);
     for (const output of outputs.values()) {
       output.transform.destroy();
       output.receiver.destroy();

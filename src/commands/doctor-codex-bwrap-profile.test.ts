@@ -37,7 +37,7 @@ vi.mock("../flows/bundled-health-checks.js", async (importOriginal) => ({
 }));
 
 const guide = fs.readFileSync(
-  new URL("../../docs/plugins/codex-harness-reference/approval-and-sandbox.md", import.meta.url),
+  new URL("../../docs/plugins/codex-harness/approval-and-sandbox.md", import.meta.url),
   "utf8",
 );
 const manual = guide.split("```sh\n")[1]!.split("\n```")[0]!;

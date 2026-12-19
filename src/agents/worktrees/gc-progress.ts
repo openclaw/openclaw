@@ -70,6 +70,8 @@ export class WorktreeGcProgress {
     }
     if (outcome === "failed") {
       this.result.failedCount += 1;
+      const failures = (this.result.failuresByStage ??= {});
+      failures[stage] = (failures[stage] ?? 0) + 1;
     } else if (outcome === "deferred") {
       this.result.deferredCount += 1;
     }

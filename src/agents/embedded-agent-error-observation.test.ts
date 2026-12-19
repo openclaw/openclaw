@@ -169,8 +169,6 @@ describe("buildApiErrorObservationFields", () => {
     expect(observed.rawErrorPreview).toBeTypeOf("string");
     expect(observed.providerErrorMessagePreview).toBe(`${"X".repeat(199)}…`);
     expect(observed.rawErrorPreview?.length).toBeLessThanOrEqual(401);
-    expect(observed.providerErrorMessagePreview?.length).toBeLessThanOrEqual(201);
-    expect(observed.providerErrorMessagePreview?.endsWith("…")).toBe(true);
   });
 
   it("caps oversized raw inputs before hashing and fingerprinting", () => {

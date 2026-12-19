@@ -121,9 +121,12 @@ export function createSessionRosterObservations(
       }
       const key = identity(row, agentId);
       if (key) {
-        const rows = observedRows.get(key) ?? [];
+        let rows = observedRows.get(key);
+        if (!rows) {
+          rows = [];
+          observedRows.set(key, rows);
+        }
         rows.push(row);
-        observedRows.set(key, rows);
       }
     };
     for (const entry of lists.values()) {
@@ -301,14 +304,18 @@ export function createSessionRosterObservations(
           normalizeDefaultMainSessionAliasForUi(row.key),
         )
       : undefined;
-    const keys = new Set(rows.map((row) => normalizeSessionKeyForUiComparison(row.key)));
-    const qualified = [...keys].every((key) => key.startsWith("agent:"));
+    let qualifiedKeys: Set<string> | null | undefined;
     return stageManagedResults(
       scope,
       (entry) => {
         const current = entry.snapshot.result;
+        if (qualifiedKeys === undefined && current && current.sessions[0]?.key !== rows[0]?.key) {
+          const keys = new Set(rows.map((row) => normalizeSessionKeyForUiComparison(row.key)));
+          qualifiedKeys = [...keys].every((key) => key.startsWith("agent:")) ? keys : null;
+        }
+        const keys = qualifiedKeys;
         if (
-          qualified &&
+          keys &&
           current &&
           !current.sessions.some((row) => {
             const key = normalizeSessionKeyForUiComparison(row.key);

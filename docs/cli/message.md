@@ -177,7 +177,7 @@ openclaw message send --channel discord \
 
 - `--media <path-or-url>`: attach image/audio/video/document (local path or
   URL). Repeat to send multiple files in order; Telegram groups consecutive
-  photos into [albums](/channels/telegram/media#photo-albums).
+  photos into [albums](/channels/telegram/rich-messages-and-media#photo-albums).
 - `--presentation <json>`: shared payload with `text`, `context`, `divider`,
   `chart`, `table`, `buttons`, and `select` blocks, rendered per channel
   capability. See [Message Presentation](/plugins/message-presentation).

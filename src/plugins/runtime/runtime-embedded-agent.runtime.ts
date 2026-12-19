@@ -19,6 +19,7 @@ import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-pa
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { delegateMemoryAudience, isHostMemoryAudience } from "../memory-audience.js";
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
+import { readToolPolicyCeilingOrigin } from "./tool-policy-ceiling.js";
 import type { PluginRuntime } from "./types.js";
 
 export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] = async (
@@ -31,6 +32,7 @@ export const runPluginEmbeddedAgent: PluginRuntime["agent"]["runEmbeddedAgent"] 
   if (
     "admittedRunContext" in params ||
     "preparedRunAdmission" in params ||
+    "toolPolicyCeilingOrigin" in params ||
     "compactionCountOwner" in params ||
     "onCompactionAccounting" in params ||
     "beforeRecoveryCompaction" in params ||
@@ -134,8 +136,13 @@ async function runPluginEmbeddedAgentTurn(
       githubPublicationAvailable: _,
       permissionMode: _permissionMode,
       sessionRoot: _sessionRoot,
+      toolPolicyCeilingSessionKey,
       ...runParams
     } = params;
+    const toolPolicyCeilingOrigin = await readToolPolicyCeilingOrigin(
+      config,
+      toolPolicyCeilingSessionKey,
+    );
     const onBlockReply = runParams.onBlockReply;
     if (onBlockReply && !runParams.resolveReplyDelivery) {
       runParams.onBlockReply = async (payload, context) => {
@@ -161,6 +168,7 @@ async function runPluginEmbeddedAgentTurn(
     }
     const result = await runEmbeddedAgentCore({
       ...runParams,
+      toolPolicyCeilingOrigin,
       memoryAudience: delegated?.audience,
       config,
       preparedRunAdmission,

@@ -48,6 +48,49 @@ beforeEach(() => {
   io.write.mockResolvedValue({ manifestPath: "/archive/first.json" });
 });
 
+it("lists only verification fields without exporting events or reporting progress", async () => {
+  const run = { cursor: 12, sessionId: "session", runId: "run", lastSeq: 42 };
+  io.list.mockResolvedValueOnce({
+    backfillComplete: true,
+    acknowledgedThrough: 10,
+    registeredThrough: 22,
+    runs: [{ ...run, sessionKey: "private", logRange: { offset: 500 }, logicalBytes: 200 }],
+  });
+  await exportTrajectoriesCommand(
+    { agent: "main", raw: true, list: true, after: "11", limitRuns: "1" },
+    runtime,
+  );
+  expect(io.list).toHaveBeenCalledExactlyOnceWith({ agentId: "main", after: 11, limit: 1 });
+  const logged = io.log.mock.calls[0];
+  assert(logged);
+  expect(JSON.parse(logged[0])).toEqual({
+    agentId: "main",
+    acknowledgedThrough: 10,
+    registeredThrough: 22,
+    runs: [run],
+  });
+  expect(io.read).not.toHaveBeenCalled();
+  expect(io.write).not.toHaveBeenCalled();
+  expect(io.ack).not.toHaveBeenCalled();
+});
+
+it.each([
+  { raw: false },
+  { outputDir: "/archive" },
+  { maxLogicalBytes: "128b" },
+  { ack: "1" },
+  { status: true },
+  { limitRuns: "129" },
+  { after: "invalid" },
+])("rejects incompatible or invalid list options %j before reading", async (options) => {
+  await expect(
+    exportTrajectoriesCommand({ agent: "main", list: true, raw: true, ...options }, runtime),
+  ).rejects.toThrow();
+  expect(io.list).not.toHaveBeenCalled();
+  expect(io.write).not.toHaveBeenCalled();
+  expect(io.ack).not.toHaveBeenCalled();
+});
+
 it("stops at the byte ceiling without reading or advancing past the next whole run", async () => {
   await exportTrajectoriesCommand({ ...exportOptions, maxLogicalBytes: "150b" }, runtime);
   expect(io.read).toHaveBeenCalledExactlyOnceWith({ agentId: "main", cursor: 1 });

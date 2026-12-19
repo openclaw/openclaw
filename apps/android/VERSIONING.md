@@ -53,7 +53,7 @@ Store releases also run every **Monday at 11:00 AM Pacific**, using
 manual `release` path below, including qualification, phone/Wear screenshots,
 and the `android-store-release` environment. It is independent of
 `ANDROID_INTERNAL_ENABLED`. Only weekly store runs send Discord results; see
-[weekly mobile releases](https://docs.openclaw.ai/ci/scheduled-workflows#weekly-mobile-store-releases)
+[weekly mobile releases](https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#weekly-mobile-store-releases)
 for notification setup and scheduling behavior.
 
 Both operations fetch the selected commit's complete ancestry without fetching

@@ -9,6 +9,8 @@ agent.subagents.model
 agent.thinkingDefault
 agent.tools.access.*
 agent.tools.profile
+agent.tools.ssh
+agent.tools.ssh.*
 agent.utilityModel.fallbacks
 agent.utilityModel.primary
 agents.defaults.decisionModel
@@ -112,10 +114,12 @@ devices.execApprovals.defaults.*
 devices.execApprovals.defaults.autoAllowSkills
 devices.execApprovals.host
 devices.gateway
+gateway.controlUi.experimental.audioRecordings
 gateway.controlUi.experimental.chatBubbles
 gateway.controlUi.experimental.composerPredictions.enabled
 gateway.controlUi.experimental.composerPredictions.model
 gateway.controlUi.sessionObserver
+gateway.nodes.ssh.*
 gateway.openclawId.enabled
 gateway.roles.default
 local.accent
