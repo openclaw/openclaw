@@ -4,7 +4,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "../../config/sessions.js";
-import { buildAgentMainSessionKey } from "../../routing/session-key.js";
+import type { SessionOrigin } from "../../config/sessions/types.js";
+import { buildAgentMainSessionKey, classifySessionKeyShape } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import {
@@ -114,18 +115,41 @@ export function resolveSessionDeliveryRoute(params: {
     establishedExternalChannel &&
     (params.isInterSession || !isExternalRoutingChannel(originatingChannel)),
   );
-  return {
-    channel: preserveExternalRoute
-      ? params.isInterSession
-        ? (persistedChannel ?? establishedExternalChannel)
-        : establishedExternalChannel
-      : params.originatingChannelRaw || params.persistedLastChannel,
-    to:
-      (preserveExternalRoute && params.persistedLastTo) ||
-      params.originatingToRaw ||
-      params.toRaw ||
-      params.persistedLastTo,
-  };
+  // An internal or inter-session turn's `to` addresses its own route (for WebChat, the session
+  // key), so it must never be paired with the preserved external channel.
+  const turnOwnsTarget =
+    !preserveExternalRoute ||
+    !(params.isInterSession || originatingChannel === INTERNAL_MESSAGE_CHANNEL);
+  const channel = preserveExternalRoute
+    ? params.isInterSession
+      ? (persistedChannel ?? establishedExternalChannel)
+      : establishedExternalChannel
+    : params.originatingChannelRaw || params.persistedLastChannel;
+  const to =
+    (preserveExternalRoute && params.persistedLastTo) ||
+    (turnOwnsTarget ? params.originatingToRaw || params.toRaw : undefined) ||
+    params.persistedLastTo;
+  return { channel, to: isSessionKeyExternalTarget(channel, to) ? undefined : to };
+}
+
+/**
+ * A session key is never an external chat target. Routes stored before this guard can hold one
+ * next to an external channel, in the context and in the origin, so both drop it and the
+ * session's next turn writes the route back without it.
+ */
+function isSessionKeyExternalTarget(channel?: string, to?: string): boolean {
+  return (
+    isExternalRoutingChannel(normalizeMessageChannel(channel)) &&
+    classifySessionKeyShape(to) === "agent"
+  );
+}
+
+export function dropSessionKeyOriginTarget(origin?: SessionOrigin): SessionOrigin | undefined {
+  if (!origin || !isSessionKeyExternalTarget(origin.provider, origin.to)) {
+    return origin;
+  }
+  const { to: _to, ...rest } = origin;
+  return rest;
 }
 
 export function resolveSessionInputDeliveryKey(ctx: MsgContext): string | undefined {

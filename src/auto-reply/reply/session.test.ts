@@ -2725,6 +2725,43 @@ describe("initSessionState dmScope delivery migration", () => {
   });
 });
 describe("initSessionState internal channel routing preservation", () => {
+  it("drops a session key stored as the Telegram target when a WebChat turn lands (#203484)", async () => {
+    // Releases before the fix stored the session's own key as its Telegram chat, in the delivery
+    // context and in the origin; keeping either writes the same bad pair back on every turn.
+    const storePath = await makeStorePath("session-key-telegram-target-");
+    const sessionKey = "agent:main:build";
+    await writeSessionStoreFast(storePath, {
+      [sessionKey]: {
+        sessionId: "sess-session-key-telegram-target",
+        updatedAt: Date.now(),
+        lastChannel: "telegram",
+        lastTo: sessionKey,
+        deliveryContext: { channel: "telegram", to: sessionKey },
+        origin: { provider: "telegram", to: sessionKey },
+      },
+    });
+    const cfg = { session: { store: storePath } } as OpenClawConfig;
+
+    const result = await initSessionState({
+      ctx: {
+        Body: "reply from control ui",
+        SessionKey: sessionKey,
+        OriginatingChannel: "webchat",
+        OriginatingTo: sessionKey,
+        Surface: "webchat",
+      },
+      cfg,
+    });
+
+    const persisted = readSessionStoreFast(storePath);
+    for (const entry of [result.sessionEntry, persisted[sessionKey]]) {
+      expect(entry?.lastChannel).toBe("telegram");
+      expect(entry?.lastTo).toBeUndefined();
+      expect(entry?.deliveryContext).toEqual({ channel: "telegram" });
+      expect(entry?.origin?.to).toBeUndefined();
+    }
+  });
+
   it("clears stale thread routing on non-thread system-event sessions", async () => {
     const storePath = await makeStorePath("system-event-clears-stale-thread-");
     const sessionKey = "agent:main:mattermost:channel:chan1";
