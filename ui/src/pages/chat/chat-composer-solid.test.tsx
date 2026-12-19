@@ -530,6 +530,130 @@ it.each(["Cancel goal entry", "Save goal"])(
   },
 );
 
+it.each(["Cancel goal entry", "Save goal"])(
+  "keeps one legacy original after a peer conflict, %s, autosave and reload",
+  async (action) => {
+    installOutboxBrowserStorage();
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const goal = createSessionGoalFixture("goal", "Local objective");
+    const submit = vi.fn(async () => true);
+    const sizeBytes = 13 * 1024 * 1024;
+    const original = {
+      blob: new Blob(["x".repeat(sizeBytes)], { type: "text/plain" }),
+      mimeType: "text/plain",
+      fileName: "original.txt",
+      sizeBytes,
+    };
+    const attachmentVersion = "released-opaque-version";
+    const write = draftStore.writeDurableComposerDraft;
+    const open = async (seed = false) => {
+      const mounted = mountOwnedComposer({
+        currentSessionId: "session",
+        selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+        onGoalAction: vi.fn(),
+        onGoalSubmit: submit,
+      });
+      mounted.state.connected = true;
+      mounted.view.update(mounted.owner.attachmentInputProps(mounted.state));
+      const persistence = mounted.owner.composerPersistence;
+      if (seed) {
+        expect(
+          await write(
+            persistence.durableScope!,
+            {
+              revision: 1,
+              text: "Ordinary draft",
+              attachmentVersion,
+              attachments: [original],
+            },
+            { expectedRevision: 0, writeId: "released-writer" },
+          ),
+        ).toMatchObject({ status: "persisted" });
+      }
+      persistence.restore();
+      persistence.start();
+      await persistence.restoring;
+      return mounted;
+    };
+    const first = await open(true);
+    const { state, owner, view } = first;
+    const persistence = owner.composerPersistence;
+    const scope = persistence.durableScope!;
+    const loaded = state.chatAttachments[0]!;
+    const expectedBytes = getChatAttachmentDataUrl(loaded);
+    expect(loaded.draftId).toBeTruthy();
+    expect(loaded.sizeBytes).toBe(sizeBytes);
+    expect(
+      await write(
+        scope,
+        {
+          revision: 2,
+          text: "Peer text-only edit",
+          attachmentVersion,
+          attachments: [original],
+        },
+        { expectedRevision: 1, writeId: "released-peer" },
+      ),
+    ).toMatchObject({ status: "persisted" });
+    const peer = await draftStore.readDurableComposerDraft(scope);
+    expect(peer.status === "found" ? peer.draft.attachments[0]?.draftId : null).toBe(
+      loaded.draftId,
+    );
+    const outcomes: string[] = [];
+    vi.spyOn(draftStore, "writeDurableComposerDraft").mockImplementation(async (...args) => {
+      const result = await write(...args);
+      outcomes.push(result.status);
+      return result;
+    });
+    await waitForSolid(() =>
+      expect(findComposerButton(view.container, "Edit goal").disabled).toBe(false),
+    );
+    findComposerButton(view.container, "Edit goal").click();
+    await waitForSolid(() => expect(view.textarea().value).toBe(goal.objective));
+    persistence.persistNow();
+    await vi.waitFor(() => expect(outcomes).toContain("conflict"));
+    await vi.waitFor(async () => {
+      expect(await draftStore.readDurableComposerDraft(scope)).toMatchObject({
+        status: "found",
+        draft: { text: goal.objective, attachmentVersion },
+      });
+    });
+    await persistence.restoring;
+    findComposerButton(view.container, action).click();
+    await waitForSolid(() => expect(view.textarea().value).toBe("Ordinary draft"));
+    expect(state.chatGoalDraftMode).toBeNull();
+    expect(submit).toHaveBeenCalledTimes(action === "Save goal" ? 1 : 0);
+    expect
+      .soft(state.chatAttachments.map(({ fileName, sizeBytes }) => ({ fileName, sizeBytes })))
+      .toEqual([{ fileName: "original.txt", sizeBytes }]);
+    expect
+      .soft(state.chatAttachments.every((file) => getChatAttachmentDataUrl(file) === expectedBytes))
+      .toBe(true);
+    await vi.waitFor(async () => {
+      const saved = await draftStore.readDurableComposerDraft(scope);
+      expect(saved.status === "found" ? saved.draft.text : null).toBe("Ordinary draft");
+    });
+    expect.soft(outcomes).not.toContain("payload-too-large");
+    owner.dispose();
+    disposeComposer(view.container);
+    const ordinary = await open();
+    expect(ordinary.state.chatGoalDraftMode).toBeNull();
+    expect(ordinary.state.chatMessage).toBe("Ordinary draft");
+    expect
+      .soft(
+        ordinary.state.chatAttachments.map(({ fileName, sizeBytes }) => ({ fileName, sizeBytes })),
+      )
+      .toEqual([{ fileName: "original.txt", sizeBytes }]);
+    expect
+      .soft(
+        (ordinary.state.chatAttachments[0]
+          ? getChatAttachmentDataUrl(ordinary.state.chatAttachments[0])
+          : null) === expectedBytes,
+      )
+      .toBe(true);
+  },
+);
+
 it.each(["local", "peer", "replacement"])(
   "settles a pending goal Save after attachment conflict recovery (%s wins)",
   async (winner) => {

@@ -340,7 +340,7 @@ export class DurableChatComposerPersistence {
             ) ?? [];
           const available = new Map(
             [...stored, ...originals, ...localActive, ...localOriginals].map((entry) => [
-              entry.draftId,
+              entry.draftId ?? entry,
               entry,
             ]),
           );
@@ -363,14 +363,15 @@ export class DurableChatComposerPersistence {
                 : [];
           const hydrated = new Map(
             await Promise.all(
-              [...new Set([...active, ...previous])].map(
-                async (entry) => [entry, await hydrateDurableComposerAttachment(entry)] as const,
+              [...new Set([...active, ...previous].map((entry) => entry.draftId ?? entry))].map(
+                async (key) =>
+                  [key, await hydrateDurableComposerAttachment(available.get(key)!)] as const,
               ),
             ),
           );
           const restore = (entries: StoredAttachment[]) =>
             entries.flatMap((entry) => {
-              const restored = hydrated.get(entry);
+              const restored = hydrated.get(entry.draftId ?? entry);
               return restored ? [restored] : [];
             });
           attachments = restore(active);
