@@ -148,6 +148,9 @@ openclaw automations edit <jobId> --clear-agent
 ```
 
 - `openclaw automations create` is an alias for `add`. Pass a positional schedule (`"0 9 * * 1"`, `"every 1h"`, `"20m"`, or an ISO timestamp) and then a positional agent prompt.
+- When `openclaw automations add --declaration-key` matches a job, it keeps the stored name, description, wake mode, session target, and session key. If a supplied option differs, even an empty `--description=` or `--session-key=`, the CLI warns on stderr.
+  - Run `openclaw automations edit` with the same Gateway options (`--url`, `--port`, `--token`, `--password`). Use the resolved options shown in the warning, such as `--wake now`, `--session isolated`, `--description=`, or `--clear-session-key`. For other flagged options, reuse the values you passed to `add`. The warning omits those values.
+  - Pass the job ID printed after the instructions (`job.id` in JSON) as one argument, quoting it if it contains spaces. If it starts with a hyphen, put the edit options first, followed by `--` and the ID.
 - `--webhook <url>` on `add|create|edit` POSTs the finished run payload. It cannot combine with `--announce`, `--channel`, `--to`, `--thread-id`, or `--account`. The URL follows the [strict outbound policy](/automation/cron-jobs/delivery#delivery-and-output); configure `cron.webhookSsrfPolicy` for a private receiver.
 - On `edit`, `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` unset one routing field each (not alongside the matching set flag). `--no-deliver` only disables runner fallback delivery.
 - `automations run <jobId>` returns after enqueueing. `--wait` polls the `runId` (default timeout `10m`, poll interval `2s`) and exits `0` only for `completionStatus: "succeeded"`.

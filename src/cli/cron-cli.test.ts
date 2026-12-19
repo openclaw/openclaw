@@ -2,9 +2,12 @@ import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { normalizeCronJobInput, normalizeCronJobPatch } from "../cron/normalize.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import { cronTestJob } from "../cron/service.fixture-builders.test-support.js";
+import { applyJobPatch, createJob } from "../cron/service/jobs.js";
 import type { CronDeliveryPreview, CronJob, CronJobCreate, CronJobPatch } from "../cron/types.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import { ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -519,6 +522,332 @@ it("keeps the default-agent warning off JSON stdout and preserves an empty tool 
     params: { name: "job", payload: { message: "    code\r\n    line\r\n" } },
   });
 });
+
+const declaredJob = {
+  id: "job-1",
+  name: "first",
+  description: "old text",
+  sessionTarget: "isolated",
+  sessionKey: "agent:main:one",
+  wakeMode: "now",
+};
+
+async function addDeclared(
+  result: Record<string, unknown>,
+  ...args: string[]
+): Promise<{ stdout: string; stderr: string }> {
+  resetGatewayMock();
+  callGatewayFromCli.mockImplementation(async (method: string, opts: unknown, params?: unknown) =>
+    method === "cron.add" ? result : defaultGatewayMock(method, opts, params),
+  );
+  await parse([
+    "cron",
+    "add",
+    "--declaration-key",
+    "repro",
+    "--cron",
+    "0 0 2 2 *",
+    "--agent",
+    "main",
+    "--message",
+    "new message",
+    "--no-deliver",
+    "--json",
+    ...args,
+  ]);
+  return { stdout: stdoutText(), stderr: defaultRuntime.error.mock.calls.flat().join("\n") };
+}
+
+function expectReadableWithoutValues(stderr: string, values: string[]) {
+  expect(redactSensitiveText(stderr)).toBe(stderr);
+  for (const value of values) {
+    expect(stderr).not.toContain(value);
+  }
+}
+
+it("warns when a keyed add leaves explicit options on the existing job unapplied", async () => {
+  const result = { created: false, updated: true, job: declaredJob };
+  const { stdout, stderr } = await addDeclared(
+    result,
+    "--name",
+    "second",
+    "--description",
+    "new text",
+    "--session",
+    "session:other",
+    "--session-key",
+    "agent:main:two",
+    "--wake",
+    "next-heartbeat",
+  );
+  expect(JSON.parse(stdout)).toEqual(result);
+  expect(stderr).toBe(
+    "--declaration-key matched an existing job and kept its stored --name, --description, --session, --session-key, --wake. " +
+      "To apply them, run openclaw automations edit with the job id as one argument, plus: " +
+      "--name with the value you passed to this add; --description with the value you passed to this add; " +
+      "--session with the value you passed to this add; --session-key with the value you passed to this add; --wake next-heartbeat. " +
+      "Job id (also job.id in the JSON output): job-1",
+  );
+  expectReadableWithoutValues(stderr, ["second", "new text", "session:other", "agent:main:two"]);
+});
+
+it.each([
+  { created: false, updated: false, job: { ...declaredJob, wakeMode: "next-heartbeat" } },
+  { created: true, job: { ...declaredJob, name: "second" } },
+])("does not warn for matching, omitted or newly created keyed options (%j)", async (result) => {
+  const { stderr } = await addDeclared(result, "--name", "first", "--session", "isolated");
+  expect(stderr).not.toContain("--declaration-key matched");
+});
+
+it.each([
+  { args: ["--session-key", "agent:main:one"], kept: "kept its stored --session." },
+  { args: [], kept: undefined },
+])("compares keyed --session current as the Gateway resolves it (%j)", async ({ args, kept }) => {
+  const { stderr } = await addDeclared(
+    { created: false, updated: true, job: declaredJob },
+    "--name",
+    "first",
+    "--session",
+    "current",
+    ...args,
+  );
+  if (kept) {
+    expect(stderr).toContain(kept);
+  } else {
+    expect(stderr).not.toContain("--declaration-key matched");
+  }
+});
+
+it.each([
+  { job: declaredJob, warning: "kept its stored --description." },
+  { job: { ...declaredJob, description: undefined }, warning: undefined },
+])(
+  "compares an explicitly blank keyed --description with the stored one (%j)",
+  async ({ job, warning }) => {
+    const { stderr } = await addDeclared(
+      { created: false, updated: true, job },
+      "--name",
+      "first",
+      "--description",
+      "",
+    );
+    if (warning) {
+      expect(stderr).toContain(warning);
+      expect(stderr).toContain("plus: --description=.");
+    } else {
+      expect(stderr).not.toContain("--declaration-key matched");
+    }
+  },
+);
+
+it("names the resolved session target for keyless --session current", async () => {
+  const { stderr } = await addDeclared(
+    { created: false, updated: true, job: { ...declaredJob, sessionTarget: "current" } },
+    "--name",
+    "first",
+    "--session",
+    "current",
+  );
+  expect(stderr).toContain("kept its stored --session.");
+  expect(stderr).toContain("plus: --session isolated.");
+});
+
+it("keeps the profile hint on the edit command", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  try {
+    const { stderr } = await addDeclared(
+      { created: false, updated: true, job: declaredJob },
+      "--name",
+      "second",
+    );
+    expect(stderr).toContain(
+      "run openclaw --profile work automations edit with the job id as one argument",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each([
+  {
+    args: ["--port", "19100", "--token", "fixture-secret-token"],
+    values: ["19100", "fixture-secret-token"],
+    repeat: "Also pass the same Gateway options you passed to this add: --port, --token.",
+  },
+  {
+    args: [
+      "--url",
+      "ws://gateway.invalid:19100/?token=fixture-secret-token",
+      "--password",
+      "fixture-secret-password",
+    ],
+    values: ["gateway.invalid", "fixture-secret-token", "fixture-secret-password"],
+    repeat: "Also pass the same Gateway options you passed to this add: --url, --password.",
+  },
+])(
+  "points the edit at the Gateway that handled the keyed add without echoing its options (%j)",
+  async ({ args, values, repeat }) => {
+    const { stderr } = await addDeclared(
+      { created: false, updated: true, job: declaredJob },
+      "--name",
+      "second",
+      ...args,
+    );
+    expect(stderr).toContain(repeat);
+    expectReadableWithoutValues(stderr, values);
+  },
+);
+
+const DYNAMIC = " with the value you passed to this add";
+
+const keyedStoredJob = cronTestJob({
+  id: "daily report",
+  declarationKey: "repro",
+  name: "first",
+  description: "old text",
+  sessionTarget: "isolated",
+  sessionKey: "agent:main:one",
+  wakeMode: "next-heartbeat",
+  payload: { kind: "agentTurn", message: "old message" },
+  delivery: { mode: "none" },
+});
+
+it.each([
+  {
+    add: ["--name", " second "],
+    value: " second ",
+    fields: ["name"],
+    instruction: `--name${DYNAMIC}`,
+  },
+  { add: ["second"], value: "second", fields: ["name"], instruction: `--name${DYNAMIC}` },
+  {
+    add: ["--description", " new text "],
+    value: " new text ",
+    fields: ["description"],
+    instruction: `--description${DYNAMIC}`,
+  },
+  { add: ["--description="], fields: ["description"], instruction: "--description=" },
+  { add: ["--description", "   "], fields: ["description"], instruction: "--description=" },
+  { add: ["--session", " MAIN "], fields: ["sessionTarget"], instruction: "--session main" },
+  {
+    add: ["--session", "current"],
+    stored: { sessionTarget: "current" },
+    fields: ["sessionTarget"],
+    instruction: "--session isolated",
+  },
+  {
+    add: ["--session", "current", "--session-key", "agent:main:one"],
+    fields: ["sessionTarget", "sessionKey"],
+    instruction: "--session current",
+  },
+  {
+    add: ["--session", "session: other "],
+    value: "session: other ",
+    fields: ["sessionTarget"],
+    instruction: `--session${DYNAMIC}`,
+  },
+  {
+    add: ["--session-key", " agent:main:two "],
+    value: " agent:main:two ",
+    fields: ["sessionKey"],
+    instruction: `--session-key${DYNAMIC}`,
+  },
+  { add: ["--session-key="], fields: ["sessionKey"], instruction: "--clear-session-key" },
+  { add: ["--wake="], fields: ["wakeMode"], instruction: "--wake now" },
+  {
+    add: ["--wake", " next-heartbeat "],
+    stored: { wakeMode: "now" },
+    fields: ["wakeMode"],
+    instruction: "--wake next-heartbeat",
+  },
+  { add: ["--wake", "now"], fields: ["wakeMode"], instruction: "--wake now" },
+] as Array<{
+  add: string[];
+  value?: string;
+  stored?: Partial<CronJob>;
+  fields: Array<"name" | "description" | "sessionTarget" | "sessionKey" | "wakeMode">;
+  instruction: string;
+}>)(
+  "keyed add guidance $add leads edit to the value add would store",
+  async ({ add: addArgs, value, stored, fields, instruction }) => {
+    const job = { ...keyedStoredJob, ...stored };
+    const nameArgs =
+      addArgs.includes("--name") || addArgs[0] === "second" ? [] : ["--name", "first"];
+    const { stdout, stderr } = await addDeclared(
+      { created: false, updated: true, job },
+      ...nameArgs,
+      ...addArgs,
+    );
+    expect(JSON.parse(stdout)).toMatchObject({ created: false, job: { id: "daily report" } });
+    expect(stderr).toContain(`plus: ${instruction}.`);
+    expect(stderr.endsWith("Job id (also job.id in the JSON output): daily report")).toBe(true);
+    expect(stderr).not.toContain("edit daily report");
+
+    const addParams = rpcParams<CronJobCreate>("cron.add");
+    const created = createJob(
+      { deps: { nowMs: () => Date.now() } },
+      normalizeCronJobInput(addParams, { applyDefaults: true }) as CronJobCreate,
+    );
+
+    const editArgs = instruction.endsWith(DYNAMIC)
+      ? [instruction.slice(0, -DYNAMIC.length), value ?? ""]
+      : instruction.split(" ");
+    resetGatewayMock();
+    callGatewayFromCli.mockImplementation(
+      async (method: string, opts: unknown, params?: unknown) =>
+        method === "cron.get" ? job : defaultGatewayMock(method, opts, params),
+    );
+    await parse(["cron", "edit", job.id, ...editArgs]);
+    const update = rpcParams<{ id: string; patch: CronJobPatch }>("cron.update");
+    expect(update.id).toBe("daily report");
+    const edited = structuredClone(job);
+    applyJobPatch(edited, normalizeCronJobPatch(update.patch) ?? {});
+    for (const field of fields) {
+      expect(edited[field]).toEqual(created[field]);
+    }
+  },
+);
+
+it("tells edit to take a hyphen-leading job id after --", async () => {
+  const job = { ...keyedStoredJob, id: "--help me" };
+  const { stderr } = await addDeclared(
+    { created: false, updated: true, job },
+    "--name",
+    "first",
+    "--wake=",
+  );
+  expect(stderr).toContain(
+    "run openclaw automations edit with --wake now, then -- and the job id as one argument, since it starts with a hyphen.",
+  );
+  expect(stderr.endsWith("Job id (also job.id in the JSON output): --help me")).toBe(true);
+
+  resetGatewayMock();
+  callGatewayFromCli.mockImplementation(async (method: string, opts: unknown, params?: unknown) =>
+    method === "cron.get" ? job : defaultGatewayMock(method, opts, params),
+  );
+  await parse(["cron", "edit", "--wake", "now", "--", job.id]);
+  expect(rpcParams<{ id: string; patch: CronJobPatch }>("cron.update")).toEqual({
+    id: "--help me",
+    patch: { wakeMode: "now" },
+  });
+});
+
+it.each([
+  { args: ["--wake", "now"], stored: { wakeMode: "now" } },
+  { args: ["--session-key="], stored: { sessionKey: undefined } },
+  { args: [], stored: {} },
+] as Array<{ args: string[]; stored: Partial<CronJob> }>)(
+  "stays quiet when keyed option $args matches, is blank on both sides, or is omitted",
+  async ({ args, stored }) => {
+    const { stderr } = await addDeclared(
+      { created: false, updated: true, job: { ...keyedStoredJob, ...stored } },
+      "--name",
+      "first",
+      ...args,
+    );
+    expect(stderr).not.toContain("--declaration-key matched");
+  },
+);
 
 it("creates a one-shot webhook system event with an explicit keep policy", async () => {
   vi.useFakeTimers();
