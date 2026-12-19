@@ -1031,7 +1031,6 @@
 ["src/agents/agent-command.live-model-switch.test.ts","./model-catalog.runtime.js","89ce7f781c385c7db24d7d7fabcad332a3b6c86472cd28de6b1deefbac642003",1]
 ["src/agents/agent-command.live-model-switch.test.ts","./model-fallback-runner.js","3eceb812b188daa9a7e640ea5998cdd21e50ae5cf3bd1fd41d034a98e346d026",1]
 ["src/agents/agent-command.live-model-switch.test.ts","./model-visibility-policy.js","a32564115bdc174d2f417378516d345c88cbae74bad4bac14960d9d442ae6c34",1]
-["src/agents/agent-command.live-model-switch.test.ts","./provider-auth-aliases.js","f3d2d10552f2fa5ed2dd6abfd9ae427fa575b5b723d7b0b5966310ea16f69bf1",1]
 ["src/agents/agent-command.live-model-switch.test.ts","./runtime-plugins.js","e77995a6e49902a02979d8bde11b1181f2e83de69c92fa9ab4297f6ae6aea759",1]
 ["src/agents/agent-command.live-model-switch.test.ts","./spawned-context.js","251515987d094ed92acfe53d90a8df6956c6e2db6a1eaeff92880a73389959f6",1]
 ["src/agents/agent-command.live-model-switch.test.ts","./timeout.js","2787d4315866b8fdb6d358df6a5055c1dc870a1f65b228402edc6416deec24d8",1]
