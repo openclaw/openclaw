@@ -635,7 +635,7 @@ export class StorageIngestion extends StorageLifecycle {
     input: RememberInput,
     access: VaultAccess,
     actor: string,
-    legacyFlushRequestId?: string,
+    legacyFlushRequestIds?: string[],
     authoredExcerpt?: string | null,
     workspace?: string,
   ): Promise<RememberOutput> {
@@ -664,11 +664,15 @@ export class StorageIngestion extends StorageLifecycle {
     const scope = scopeKey(access.scope);
     const intent = digest(canonical({ operation: "remember", input }));
     const replay = { operation: "remember", input };
-    const prior = this.store.withDatabase(
-      (db) =>
-        this.row(db, scope, requestId) ??
-        (legacyFlushRequestId ? this.row(db, scope, legacyFlushRequestId) : undefined),
-    );
+    const prior = this.store.withDatabase((db) => {
+      for (const id of [requestId, ...(legacyFlushRequestIds ?? [])]) {
+        const row = this.row(db, scope, id);
+        if (row) {
+          return row;
+        }
+      }
+      return undefined;
+    });
     if (prior) {
       const legacyFlush = prior.request !== requestId;
       const fullIntent = legacyFlush
@@ -808,9 +812,13 @@ export class StorageIngestion extends StorageLifecycle {
             .where("scope", "=", scope)
             .where("request", "=", id),
         )?.request;
-      return (
-        find(requestId) ?? (!prior && legacyFlushRequestId ? find(legacyFlushRequestId) : undefined)
-      );
+      for (const id of [requestId, ...(!prior ? (legacyFlushRequestIds ?? []) : [])]) {
+        const found = find(id);
+        if (found) {
+          return found;
+        }
+      }
+      return undefined;
     });
     const filename = "excerpt.txt";
     const mediaType = "text/plain";

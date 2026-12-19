@@ -94,7 +94,7 @@ export const operations = {
     a: Access,
     input: {
       value: In<Storage["remember"]>;
-      legacyFlushRequestId?: string;
+      legacyFlushRequestIds?: string[];
       authoredExcerpt?: string | null;
       workspace?: string;
     },
@@ -103,7 +103,7 @@ export const operations = {
       input.value,
       a,
       "agent",
-      input.legacyFlushRequestId,
+      input.legacyFlushRequestIds,
       input.authoredExcerpt,
       input.workspace,
     ),

@@ -6,7 +6,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
+import { deriveMemoryFlushRequestId, rememberRequest } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
@@ -372,6 +372,31 @@ it("remember replays an accepted request once and rejects changed payloads", asy
   expect(none.items[0]!.status).toBe("duplicate");
 });
 
+it("resumes an implicit flush saved with a vault ID and prefers the current request", async () => {
+  const f = await fixture();
+  const flushId = "vault-bound-flush";
+  const input = {
+    ...archiveRequest("Ships Friday.", [{ kind: "commitment", text: "Ships Friday." }]),
+    requestId: undefined,
+  };
+  const context = { ...f.owner, tool: { ...f.owner.tool, memoryFlush: { flushId } } };
+  const legacy = rememberRequest({ ...input, expectedVaultId: f.config.vaultId }, context).value;
+  await expect(
+    f.stopAt("after-accept").remember(legacy, accessFor(f.owner, true), "agent"),
+  ).rejects.toThrow("interrupted");
+  const replay = await f.retry(input, flushId);
+  expect(replay.receipt).toMatchObject({ state: "published", requestId: legacy.requestId });
+  expect(await f.retry(input, flushId)).toEqual(replay);
+  await f.withdraw(replay.receipt!, "Withdrawn.");
+  expect(await f.retry(input, flushId)).toEqual(replay);
+  f.owner.tool.resolveUserMessageExcerpt = (text: string) =>
+    text === input.excerpt ? text : undefined;
+  const current = await f.retry(rememberRequest(input, context).value);
+  expect(current.receipt!.requestId).not.toBe(legacy.requestId);
+  expect(await f.retry(input, flushId)).toEqual(current);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(1);
+});
+
 it("remember preserves different assertion dates and origins within calls and against saved claims", async () => {
   const f = await fixture();
   const pairs: [
@@ -575,50 +600,59 @@ function archiveUpload(input: ReturnType<typeof archiveRequest>) {
   };
 }
 
-it.each(["attachment-after-chunk", "attachment-after-receipt", "implicit flush", "duplicate only"])(
-  "recovers the original upload interrupted at %s before the claim batch",
-  async (stop) => {
-    const f = await fixture();
-    const flushId = stop === "implicit flush" ? "interrupted-flush" : undefined;
-    const text = "Blue door.";
-    const input = archiveRequest(
-      "The door is blue.",
-      [{ kind: "fact", text }],
-      flushId && deriveMemoryFlushRequestId(flushId, text),
-    );
-    const duplicate = stop === "duplicate only";
-    if (duplicate) {
-      await f.remember(input.items);
-    }
-    const barrier = duplicate
-      ? "attachment-after-chunk"
-      : flushId
-        ? "attachment-after-receipt"
-        : stop;
-    const writer = f.stopAt(barrier);
-    await expect(writer.attach(archiveUpload(input), accessFor(f.owner, true))).rejects.toThrow(
-      "interrupted",
-    );
-    const before = duplicate ? f.files() : undefined;
-    f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
-      [input.excerpt, "Other bytes."].includes(excerpt) ? excerpt : undefined;
-    const retry = (changes = {}) => f.retry({ ...input, ...changes });
-    await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
-    await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
-    const saved = flushId
-      ? await f.retry({ ...input, requestId: undefined }, flushId)
-      : await retry();
-    if (duplicate) {
-      expect(saved.items[0]?.status).toBe("duplicate");
-      expect(f.files()).toEqual(before);
-      return;
-    }
-    expect((await f.record(saved.items[0]!.id)).evidence?.[0]).toMatchObject({
-      verified: true,
-      path: `artifacts/${input.requestId}/excerpt.txt`,
-    });
-  },
-);
+it.each([
+  "attachment-after-chunk",
+  "attachment-after-receipt",
+  "implicit flush",
+  "vault-bound flush",
+  "duplicate only",
+])("recovers the original upload interrupted at %s before the claim batch", async (stop) => {
+  const f = await fixture();
+  const flushId = stop.endsWith("flush") ? "interrupted-flush" : undefined;
+  const text = "Blue door.";
+  const input = archiveRequest(
+    "The door is blue.",
+    [{ kind: "fact", text }],
+    flushId && deriveMemoryFlushRequestId(flushId, text),
+  );
+  if (stop === "vault-bound flush") {
+    input.requestId = rememberRequest(
+      { ...input, requestId: undefined, expectedVaultId: f.config.vaultId },
+      { ...f.owner, tool: { ...f.owner.tool, memoryFlush: { flushId: flushId! } } },
+    ).value.requestId!;
+  }
+  const duplicate = stop === "duplicate only";
+  if (duplicate) {
+    await f.remember(input.items);
+  }
+  const barrier = duplicate
+    ? "attachment-after-chunk"
+    : flushId
+      ? "attachment-after-receipt"
+      : stop;
+  const writer = f.stopAt(barrier);
+  await expect(writer.attach(archiveUpload(input), accessFor(f.owner, true))).rejects.toThrow(
+    "interrupted",
+  );
+  const before = duplicate ? f.files() : undefined;
+  f.owner.tool.resolveUserMessageExcerpt = (excerpt: string) =>
+    [input.excerpt, "Other bytes."].includes(excerpt) ? excerpt : undefined;
+  const retry = (changes = {}) => f.retry({ ...input, ...changes });
+  await expect(retry({ attribution: "Another speaker" })).rejects.toThrow(/different metadata/);
+  await expect(retry({ excerpt: "Other bytes." })).rejects.toThrow(/differs/);
+  const saved = flushId
+    ? await f.retry({ ...input, requestId: undefined }, flushId)
+    : await retry();
+  if (duplicate) {
+    expect(saved.items[0]?.status).toBe("duplicate");
+    expect(f.files()).toEqual(before);
+    return;
+  }
+  expect((await f.record(saved.items[0]!.id)).evidence?.[0]).toMatchObject({
+    verified: true,
+    path: `artifacts/${input.requestId}/excerpt.txt`,
+  });
+});
 
 async function retainedRememberBatch(
   f: Awaited<ReturnType<typeof fixture>>,

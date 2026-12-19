@@ -318,13 +318,26 @@ export function createKnowledgeService(
         const request = rememberRequest(input, context);
         try {
           return await use(context, "write", async (runtime, access) => {
+            const legacyFlushRequestIds = request.legacyFlushRequestId
+              ? [request.legacyFlushRequestId]
+              : undefined;
+            if (legacyFlushRequestIds && input.expectedVaultId === undefined) {
+              const vaulted = rememberRequest(
+                { ...input, expectedVaultId: runtime.vaultId },
+                context,
+              ).value.requestId;
+              if (vaulted) {
+                legacyFlushRequestIds.unshift(vaulted);
+              }
+            }
             const authoredExcerpt =
               typeof input.attribution === "string" ||
               input.items.some((item) => item.origin === "user_belief")
                 ? (context.tool.resolveUserMessageExcerpt?.(input.excerpt) ?? null)
                 : undefined;
             return runtime.client.call("remember", access, {
-              ...request,
+              value: request.value,
+              legacyFlushRequestIds,
               authoredExcerpt,
               workspace:
                 typeof input.attribution !== "string" && "filePath" in input.attribution

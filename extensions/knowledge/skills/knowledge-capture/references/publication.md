@@ -56,7 +56,7 @@ streams the exact bytes internally and returns only a receipt.
 Paths are confined to the host-selected workspace; sandbox/remote files must use
 programmatic byte transfer instead. Do not reinterpret a remote path as a host path.
 
-For programmatic/remote clients, use `knowledge_attach` with a fresh UUID per
+For programmatic byte transfer, call the `knowledge_attach` tool with a fresh UUID per
 original. Send exact bytes
 as base64 in sequential chunks of at most 49,152 decoded bytes, starting at
 `offset: 0`. Keep request ID, filename, mediaType, and attribution unchanged.
