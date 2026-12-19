@@ -383,6 +383,23 @@ describe("update conversation notices", () => {
     expect(text.split("\n")[1]).toBe(`Update failed while preparing the update. ${expected}`);
   });
 
+  it("keeps fatal installer errors in the failure summary", () => {
+    const failure = (reason: string, stderrTail: string) =>
+      renderUpdateRunSummary({
+        status: "failed",
+        reason,
+        steps: [{ step: "staging", status: "failed", stderrTail }],
+      }).split("\n")[1];
+    expect(
+      failure(
+        "install-failed",
+        "npm error [openclaw] error: could not remove the legacy package install guard: EPERM\n[openclaw] For help, run `openclaw doctor`.",
+      ),
+    ).toBe(
+      "Update failed while preparing the update. [openclaw] error: could not remove the legacy package install guard: EPERM",
+    );
+  });
+
   it("keeps structured recovery facts in the failure summary", () => {
     const text = renderUpdateRunSummary({
       status: "failed",

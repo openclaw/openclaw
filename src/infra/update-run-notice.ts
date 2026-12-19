@@ -65,7 +65,7 @@ export const UPDATE_RUN_DETAILS =
 const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
 const ERROR_LINE = /^(?:\s*ERROR\s+|\[openclaw\] Reason: *|\w*Error(?: \[[^\]]+\])?: *)+/u;
 const NOISE_LINE =
-  /^\s+at |^Node\.js v\d|^\s*\^+\s*$|^…$|^\s*(?:openclaw: )?warning\b|^\[openclaw\] (?!Reason:)/iu;
+  /^\s+at |^Node\.js v\d|^\s*\^+\s*$|^…$|^\s*(?:openclaw: )?warning\b|^\[openclaw\] (?!Reason:|error:)/iu;
 
 export function createPluginMaintenanceRetry(
   action: "update" | "reload",
