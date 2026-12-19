@@ -1174,7 +1174,7 @@ export class CodexNativeSubagentSubmissionOwner {
     const { turn, ...details } = await readHistoryCompletion(history, thread, successor, {
       retryMissingItems: true,
     });
-    if (!isJsonObject(turn) || (successor.status === "completed" && !details.completion)) {
+    if (!isJsonObject(turn)) {
       return undefined;
     }
     // Admission measures distance by reference. Keep intervening turns and
@@ -1373,8 +1373,8 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!nativeState) {
       return false;
     }
-    // A failed header with unreadable items may arm the recovery timer,
-    // but only loaded replies can be retained as terminal notifications.
+    // Keep the verified successor if its items are offline. Recovery can
+    // retry that exact turn, but only a loaded reply can finish it.
     const hasTerminalPayload =
       nativeState !== "active" &&
       (observation

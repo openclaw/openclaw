@@ -333,7 +333,7 @@ describe("CodexNativeSubagentMonitor", () => {
     }
   });
 
-  it.each(["interrupted", "completed"])(
+  it.each(["interrupted", "completed", "inProgress"])(
     "keeps polling the new turn when the old page is %s",
     async (status) => {
       vi.useFakeTimers();
@@ -342,9 +342,11 @@ describe("CodexNativeSubagentMonitor", () => {
         const runtime = createRuntime();
         const releaseClient = vi.fn();
         const releaseParent = vi.fn();
+        const retainClient = vi.fn(() => releaseClient);
+        const retainParentThread = vi.fn(() => releaseParent);
         const monitor = new CodexNativeSubagentMonitor(client.client, runtime, {
-          retainClient: () => releaseClient,
-          retainParentThread: () => releaseParent,
+          retainClient,
+          retainParentThread,
         });
         const { thread } = threadRead();
         client.setThreadRead("child-thread", {
@@ -353,7 +355,7 @@ describe("CodexNativeSubagentMonitor", () => {
         await registerDetachedChild(client, monitor);
         // A start after a bound turn queues behind it. Only an unbound
         // lookup can be superseded by a start without ending the prior turn.
-        if (status === "interrupted") {
+        if (status !== "completed") {
           await client.startTurn("old");
         }
         const reached = createDeferred<void>();
@@ -381,13 +383,26 @@ describe("CodexNativeSubagentMonitor", () => {
         const pending = monitor.reconcileChildThread("child-thread");
         await reached.promise;
         try {
-          await client.startTurn("new");
+          if (status === "inProgress") {
+            await client.completeTurn({ turnId: "old", status: "interrupted" });
+          } else {
+            await client.startTurn("new");
+          }
         } finally {
           resume.resolve();
         }
         await expect(pending).resolves.toBe(false);
-        expect(releaseClient).not.toHaveBeenCalled();
-        expect(releaseParent).not.toHaveBeenCalled();
+        if (status === "inProgress") {
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(retainClient).toHaveBeenCalledOnce();
+          expect(retainParentThread).toHaveBeenCalledOnce();
+          expect(releaseClient).toHaveBeenCalledOnce();
+          expect(releaseParent).toHaveBeenCalledOnce();
+          await client.startTurn("new");
+        } else {
+          expect(releaseClient).not.toHaveBeenCalled();
+          expect(releaseParent).not.toHaveBeenCalled();
+        }
         expect(
           client.request.mock.calls.filter(([method]) => method === "thread/items/list"),
         ).toEqual([]);
@@ -395,8 +410,9 @@ describe("CodexNativeSubagentMonitor", () => {
         expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ result: "fresh" }),
         );
-        expect(releaseClient).toHaveBeenCalledOnce();
-        expect(releaseParent).toHaveBeenCalledOnce();
+        const sessions = status === "inProgress" ? 2 : 1;
+        expect(releaseClient).toHaveBeenCalledTimes(sessions);
+        expect(releaseParent).toHaveBeenCalledTimes(sessions);
       } finally {
         vi.useRealTimers();
       }

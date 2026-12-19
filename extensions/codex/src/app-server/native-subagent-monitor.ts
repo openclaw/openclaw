@@ -1786,12 +1786,13 @@ class Monitor {
     if (!state) {
       return false;
     }
-    // A new start can advance the same child while history is paging.
-    // Do not reconcile or release that successor using the earlier read.
-    const { nativeTurnId } = childState;
+    // An interruption releases both subscriptions without changing the
+    // turn ID. An older active page must not acquire them again.
+    const { nativeTurnId, settledWithoutCompletion } = childState;
     const isCurrent = () =>
       !childState.terminal &&
       childState.nativeTurnId === nativeTurnId &&
+      childState.settledWithoutCompletion === settledWithoutCompletion &&
       this.childStates.get(childState.runId) === childState &&
       this.isCurrentParent(state);
     const recovery = await this.historyRecovery

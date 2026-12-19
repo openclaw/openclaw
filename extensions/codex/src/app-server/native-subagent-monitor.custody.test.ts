@@ -634,6 +634,48 @@ it("stops observing opaque receipts when existing warm subscriptions expire", as
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
 });
 
+it("keeps a verified successor across alternating page outages", async () => {
+  const { client, runtime, submissionStore, submit } = await createSubmissionFixture();
+  vi.useFakeTimers({ shouldClearNativeTimers: true });
+  await submit("turn-b");
+  const { thread } = threadRead({ threadStatus: "idle" });
+  client.setThreadRead("child-thread", {
+    thread: { ...thread, historyMode: "paginated", turns: [] },
+  });
+  const successor = { id: "turn-b", status: "completed", items: [] };
+  client.setThreadTurns("child-thread", {
+    data: [successor, { id: "turn-a", status: "completed", items: [] }],
+  });
+  const request = client.request.getMockImplementation();
+  assert(request);
+  let reads = 0;
+  const older = vi.fn();
+  client.request.mockImplementation(async (method, params, options) => {
+    if (method === "thread/turns/list" && (params as { cursor?: string }).cursor) {
+      older();
+      throw new Error("predecessor unavailable");
+    }
+    if (method === "thread/items/list") {
+      if (++reads === 1) {
+        client.setThreadTurns("child-thread", { data: [successor], nextCursor: "older" });
+        throw new Error("items unavailable");
+      }
+      return { data: [{ turnId: "turn-b", item: agentMessage("b", "result B", "final_answer") }] };
+    }
+    return request(method, params, options);
+  });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(older).not.toHaveBeenCalled();
+  expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      childSessionKey: "codex-thread:child-thread:turn:turn-b",
+      status: "succeeded",
+      result: "result B",
+    }),
+  );
+  expect(await submissionStore.read()).toEqual([]);
+});
+
 it("leaves an absent receipt pending without reading older turns", async () => {
   const { client, submit, submissionStore, runtime } = await createSubmissionFixture();
   vi.useFakeTimers({ shouldClearNativeTimers: true });
