@@ -14,6 +14,7 @@ import { readStoredClaw } from "./claw-store.js";
 import { checkDeviceTokenPeer } from "./device-token-binding.js";
 import { createOpenClawIdService } from "./service.js";
 import { ed25519PublicKeyHex, loadKeyFile } from "./tunnel-child/keyfile.js";
+import { isOpenClawIdScheduledPrincipalCurrent } from "./tunnel-principal.js";
 import { tunnelKeyPath } from "./tunnel-runtime.js";
 
 const it = stateTest("id-production");
@@ -127,7 +128,14 @@ it("requires local sign-in and account confirmation for the exact binding before
   });
   let owner = service(state.stateDir, v2);
   try {
+    const storedOwner = {
+      kind: "owner",
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      authority: { v: 2, clawId: "studio", generation: "g1", grantId: "owner" },
+    } as const;
+    expect(isOpenClawIdScheduledPrincipalCurrent(storedOwner)).toBeNull();
     expect(await owner.linkSummary()).toStrictEqual({ version: 2, linked: false });
+    expect(isOpenClawIdScheduledPrincipalCurrent(storedOwner)).toBe(false);
     const setup = (await owner.localSetup())!;
     const run = (params: unknown) => setup.run(connection.signal, params, guard);
     expect(await run(begin)).toBeNull();
