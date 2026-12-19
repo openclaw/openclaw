@@ -501,7 +501,7 @@ function selectHandoff<T>(input: {
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
-}): { values: T[]; pointer?: string; omitted: number } {
+}): { values: T[]; pointer?: string; omitted: number; bytes: number } {
   const { items, summary, pointer } = input;
   const countOf = (item: HandoffItem<T>) => item.count ?? 1;
   const total = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
@@ -570,6 +570,9 @@ function selectHandoff<T>(input: {
   return {
     values,
     omitted,
+    bytes:
+      (keepSummary && summary ? summary.bytes : 0) +
+      items.reduce((sum, item, index) => sum + (selected.has(index) ? item.bytes : 0), 0),
     pointer: !fitsPointer
       ? undefined
       : renderPointer(
@@ -1134,26 +1137,15 @@ export function selectSwitchView(params: {
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
-  const viewMessages = [
-    ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
-    ...selection.values.flat(),
-    ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
-    ...messages.slice(pendingStart),
-  ];
-  // A cold return that would open an idle view decides against what it replays without one: the
-  // whole history, or the open view and the turns since. The view is rebuilt under the same cap, so
-  // after one view a new one saves only the growth since; unless it cuts the replayed history by at
-  // least 15%, the request replays it, and the next cold return weighs the larger growth again.
-  if (idle && !pendingReplies.length) {
-    const replay = selectSwitchView({ ...params, idleReturn: undefined });
-    const sentHistoryBytes = (sent: readonly AgentMessage[]) =>
-      sent
-        .slice(0, sent.length - (messages.length - pendingStart))
-        .reduce((sum, message) => sum + measure(message), 0);
-    if (
-      sentHistoryBytes(viewMessages) * 100 >
-      sentHistoryBytes(replay?.messages ?? messages) * 85
-    ) {
+  const pointer = selection.pointer ? pointerMessage(selection.pointer) : undefined;
+  if ((idle && !pendingReplies.length) || (switched && anchor === turns.length)) {
+    const replay = idle ? selectSwitchView({ ...params, idleReturn: undefined }) : undefined;
+    const replayBytes = replay
+      ? replay.messages
+          .slice(0, replay.messages.length - (messages.length - pendingStart))
+          .reduce((sum, message) => sum + measure(message), 0)
+      : historyBytes;
+    if ((selection.bytes + (pointer ? measure(pointer) : 0)) * 100 > replayBytes * 85) {
       return replay;
     }
   }
@@ -1164,7 +1156,12 @@ export function selectSwitchView(params: {
       ? turns[runs[current]!.start]!.start
       : undefined;
   return {
-    messages: viewMessages,
+    messages: [
+      ...(pointer ? [pointer] : []),
+      ...selection.values.flat(),
+      ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
+      ...messages.slice(pendingStart),
+    ],
     omitted: selection.omitted,
     switched,
     ...(idle ? { idle: true as const } : {}),

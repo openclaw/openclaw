@@ -193,6 +193,47 @@ it("replays a small history whole after a switch", () => {
   expect(viewOf([...exchange(A, 0), ...exchange(A, 1)], B)).toBeUndefined();
 });
 
+it("keeps full history when a cold switch would save less than 15%, including tool rounds", () => {
+  const history = [
+    userTurn(
+      `Review this repository overview: ${"installation and channel requirements. ".repeat(1_800)}`,
+    ),
+    reply(A, "Checking the title", "title"),
+    toolResult("title", "OpenClaw"),
+    reply(A, "Title checked"),
+    userTurn("Check the license too"),
+    reply(A, "Checking the license", "license"),
+    toolResult("license", "MIT License"),
+    reply(A, "Ready to review"),
+  ];
+  expect(
+    selectNativeSwitchHistory({
+      messages: history,
+      route: B,
+      sessionKey: "agent:main:test",
+      historyTool: true,
+      contextTokens: 1_000_000,
+    }),
+  ).toBeUndefined();
+  const pending = [
+    userTurn("Continue the review"),
+    reply(B, "Checking installation", "install"),
+    toolResult("install", "Node.js is required"),
+  ];
+  expect(
+    selectView({
+      messages: [...history, ...pending],
+      pendingStart: history.length,
+      route: B,
+      maxBytes: resolveHandoffMaxBytes({ contextTokens: 1_000_000 }),
+      now: clock,
+      cacheLifetimeMs: () => undefined,
+      pointer: () => ({ sessionKey: "agent:main:test", historyTool: true }),
+      entryId: () => undefined,
+    }),
+  ).toBeUndefined();
+});
+
 it("keeps one bounded, byte-stable prefix on the switched model's later turns", () => {
   const history = [
     userTurn("GOAL: ship the handoff"),
@@ -367,7 +408,7 @@ it("keeps the conversation of a tool-heavy history ahead of older tool output", 
   expect(sent).not.toContain("out 0 ");
 });
 
-it("includes older tool work only while the entire 1M handoff fits in 64 KB", () => {
+it("bounds older tool work when a 1M handoff saves at least 15% of history", () => {
   const toolIds = (turns: number, size: number) => {
     const history = Array.from({ length: turns }, (_, index) => [
       userTurn(`ASK ${index}`),
@@ -389,8 +430,9 @@ it("includes older tool work only while the entire 1M handoff fits in 64 KB", ()
     return sent.filter((row) => row.role === "toolResult").map((row) => row.toolCallId);
   };
   expect(toolIds(2, 1_000)).toEqual(["call-0", "call-1"]);
-  expect(toolIds(3, 25_000)).toEqual(["call-2"]);
-  expect(toolIds(3, 18_000)).toEqual(["call-1", "call-2"]);
+  expect(toolIds(3, 25_000)).toEqual(["call-0", "call-1", "call-2"]);
+  expect(toolIds(10, 7_500)).toEqual(["call-9"]);
+  expect(toolIds(6, 9_000)).toEqual(["call-4", "call-5"]);
 });
 
 it("never splits a tool call from its result", () => {
