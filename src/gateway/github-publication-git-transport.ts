@@ -172,7 +172,10 @@ export async function probeGitHubPublicationCommit(
     .trim()
     .split("\n")
     .map((line) => /^([a-f0-9]{40}(?:[a-f0-9]{24})?) commit$/u.exec(line)?.[1] ?? "");
-  return { present: result.code === 0 && Boolean(commit), tips: [...new Set(tips.filter(Boolean))] };
+  return {
+    present: result.code === 0 && Boolean(commit),
+    tips: [...new Set(tips.filter(Boolean))],
+  };
 }
 
 export async function requireGitHubPublicationCommit(
