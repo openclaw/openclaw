@@ -9,6 +9,8 @@ import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import type { ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
+import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
+import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
@@ -36,11 +38,13 @@ import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { formatConnectError } from "./connect-error.ts";
 import {
   getChatSessionProjection,
+  publishChatSessionProjectionMessages,
   reduceChatSessionProjection,
   setActiveChatRun,
   setChatRunOwner,
 } from "./history-merge.ts";
 import { resetChatInputHistoryNavigation, type ChatInputHistoryState } from "./input-history.ts";
+import { materializeVisibleStreamState } from "./stream-reconciliation.ts";
 import type { ToolStreamHost, ToolStreamState } from "./tool-stream-contract.ts";
 import {
   resetToolStream,
@@ -664,6 +668,17 @@ export function reconcileChatRunAfterSessionStatePublication(host: RunLifecycleH
   return canReconcile && reconcileChatRunFromCurrentSessionRow(host, { publishRunStatus: false });
 }
 
+function hasVisibleRunStream(host: RunLifecycleHost): host is RunLifecycleHost & {
+  chatMessages: unknown[];
+  chatStream: string;
+  chatStreamStartedAt: number | null;
+  settings?: { chatPersistCommentary?: boolean; gatewayUrl?: string | null };
+} {
+  return Boolean(
+    host.chatMessages && host.chatStream?.trim() && host.chatStreamStartedAt !== undefined,
+  );
+}
+
 export function reconcileChatRunFromSessionRow(
   host: RunLifecycleHost,
   row: GatewaySessionRow,
@@ -682,7 +697,13 @@ export function reconcileChatRunFromSessionRow(
     return false;
   }
   const runId = host.chatRunId;
-  if (runId && row.lastRunId !== runId && (row.lastRunId || options.historyRun !== undefined)) {
+  if (
+    runId &&
+    row.lastRunId !== runId &&
+    (row.lastRunId ||
+      options.historyRun !== undefined ||
+      (row.status === undefined && host.chatStream?.trim()))
+  ) {
     const historyRun = options.historyRun;
     if (
       row.hasActiveRun !== false ||
@@ -700,6 +721,16 @@ export function reconcileChatRunFromSessionRow(
       clearRunStatus: true,
     });
     return true;
+  }
+  if (runId && row.lastRunId === runId && row.status === "done" && hasVisibleRunStream(host)) {
+    const messages = materializeVisibleStreamState(host.chatMessages, host, {
+      persistCommentary: host.settings?.chatPersistCommentary !== false,
+      isHiddenAssistantMessage: isAssistantHeartbeatAckForDisplay,
+      isHiddenStreamText: isHiddenAssistantStreamText,
+    });
+    if (messages !== host.chatMessages) {
+      publishChatSessionProjectionMessages(host, messages);
+    }
   }
   let errorMessage: string | undefined;
   if (

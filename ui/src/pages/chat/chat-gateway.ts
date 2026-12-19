@@ -262,6 +262,45 @@ export function handleChatGatewayEvent(
       },
     });
   };
+  if (payload.state === "delta" && payload.runId && !activeRunMatches && payload.message != null) {
+    const isProvisional = (entry: unknown) => {
+      const fallback = asRecord(asRecord(entry)?.openclawStreamFallback);
+      return fallback?.runId === payload.runId && !fallback?.itemId;
+    };
+    const index = state.chatMessages.findLastIndex(isProvisional);
+    if (index >= 0) {
+      const entry = asRecord(state.chatMessages[index]);
+      const text = extractText(payload.message) ?? "";
+      const visible = text.trim() && !isHiddenAssistantStreamText(text);
+      if (!visible && !payload.replace) {
+        return null;
+      }
+      const replacement = visible
+        ? [
+            {
+              ...entry,
+              content: [{ type: "text", text }],
+              openclawStreamFallback: {
+                ...asRecord(entry?.openclawStreamFallback),
+                source: "current",
+                replacementText: text,
+              },
+            },
+          ]
+        : [];
+      publishChatSessionProjectionMessages(
+        state,
+        state.chatMessages.flatMap((message, i) => {
+          if (i === index) {
+            return replacement;
+          }
+          return isProvisional(message) ? [] : [message];
+        }),
+        { scope },
+      );
+      return null;
+    }
+  }
   const projectedRun =
     payload.runId && payload.state !== "status"
       ? reduceSessionProjectionRunEvent(

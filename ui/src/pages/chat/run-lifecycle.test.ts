@@ -519,9 +519,44 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     return makeHost({
       chatRunId: "r1",
       chatStream: "still running",
+      chatStreamStartedAt: null,
+      chatMessages: [],
       sessionsResult: sessionRow({ hasActiveRun: false, lastRunId: "r1", ...row }),
     });
   }
+
+  it("keeps the visible reply for the default main alias", () => {
+    const host = liveRunWithSettledRow({ key: "agent:main:main", status: "done" });
+    host.sessionKey = "main";
+    host.agentsList = { defaultId: "main", mainKey: "main", scope: "per-sender" };
+    expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(true);
+    expect(host.chatMessages).toMatchObject([
+      { role: "assistant", content: [{ text: "still running" }] },
+    ]);
+  });
+
+  it.each([undefined, "", " ", "r2", "r1"])(
+    "ignores unrelated publication or active run %s",
+    (lastRunId) => {
+      const host = liveRunWithSettledRow({
+        status: "done",
+        lastRunId,
+        hasActiveRun: lastRunId === "r1",
+      });
+      expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
+      expect(host.chatStream).toBe("still running");
+    },
+  );
+
+  it.each(["failed", "timeout", "killed", undefined] as const)(
+    "clears an unsuccessful stream (%s)",
+    (status) => {
+      const host = liveRunWithSettledRow({ status });
+      expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(true);
+      expect(host.chatStream).toBeNull();
+      expect(host.chatMessages).toEqual([]);
+    },
+  );
 
   it("recovers a missed terminal event from the exact settled session row", () => {
     const host = liveRunWithSettledRow({ status: "done" });

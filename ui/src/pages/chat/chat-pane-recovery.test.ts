@@ -324,14 +324,29 @@ function queuedSendFixture() {
   };
 }
 
-it.each(["publication", "event"] as const)(
-  "recovers the saved first reply after a terminal row %s",
-  async (delivery) => {
+it.each([
+  ["publication", "Hello!"],
+  ["event", "Hello!"],
+  ["withdrawn", "Hello!", ""],
+  ["corrected", "Hello!", "Hi"],
+  ["tool withdrawal", "Before tool\nDraft", ""],
+  ["tool correction", "Before tool\nDraft", "Before tool\nCorrected"],
+  ["append", "Draft", "Draft expanded"],
+  ["group", "Hello!"],
+  ["placement", "Hello!"],
+  ["saved", "Hello!"],
+  ["absent", null],
+  ["empty", ""],
+  ["spaces", "   "],
+  ["hidden", "HEARTBEAT_OK"],
+] as const)(
+  "keeps the visible reply until history replaces it after a terminal row %s",
+  async (delivery, stream, text) => {
     const runId = "run-missed-terminal";
     const active: GatewaySessionRow = {
-      key: "agent:main:first-reply",
+      key: delivery === "group" ? "agent:main:discord:group:123" : "agent:main:first-reply",
       sessionId: "first-session",
-      kind: "direct",
+      kind: delivery === "group" ? "group" : "direct",
       updatedAt: 10,
       activeRunIds: [runId],
       hasActiveRun: true,
@@ -346,16 +361,18 @@ it.each(["publication", "event"] as const)(
       status: "done",
     };
     const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
-    const reply = untimedMessage("assistant", "Hello!", { id: "reply", seq: 2, runId });
+    const tool = delivery.startsWith("tool ");
+    const reply = untimedMessage("assistant", text ?? "Hello!", { id: "reply", seq: 2, runId });
+    const saved = text === "" ? [prompt] : [prompt, reply];
     const host = makeChatHost({
       sessionKey: active.key,
       currentSessionId: active.sessionId,
       chatRunId: runId,
-      chatStream: delivery === "publication" ? "Hello!" : null,
-      chatMessages: [prompt],
+      chatStream: stream,
+      chatMessages: delivery === "saved" ? [prompt, reply] : [prompt],
       sessionsResult: sessionsResult(active),
       requestHandlers: {
-        "chat.history": { messages: [prompt, reply], sessionId: idle.sessionId, sessionInfo: idle },
+        "chat.history": { messages: saved, sessionId: idle.sessionId, sessionInfo: idle },
         "sessions.list": sessionsResult(active),
       },
     });
@@ -365,27 +382,68 @@ it.each(["publication", "event"] as const)(
     const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
     cleanups.push(unsubscribe);
 
+    if (tool) {
+      pane.state.chatStreamSegments = [{ text: "Before tool", ts: 1, runId, toolCallId: "call" }];
+    }
     if (delivery === "publication") {
       host.sessions.reconcile(idle);
     } else {
-      host.sessionsResult = sessionsResult(idle);
+      const row =
+        delivery === "placement" ? { ...idle, lastRunId: undefined, status: undefined } : idle;
+      host.sessionsResult = sessionsResult(row);
       handlePageGatewayEvent(
         pane.state,
-        gatewayEventFrame("sessions.changed", { ...idle, reason: "agent.run.ended" }),
+        gatewayEventFrame("sessions.changed", {
+          ...row,
+          reason: delivery === "placement" ? "placement" : "agent.run.ended",
+        }),
         () => true,
-        { applied: true, row: idle },
+        { applied: true, row },
       );
     }
 
-    expect(host).toMatchObject({ chatRunId: null, chatStream: null });
+    if (delivery === "placement") {
+      expect(host.chatRunId).toBe(runId);
+    } else {
+      expect(host).toMatchObject({ chatRunId: null, chatStream: null });
+    }
     expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+    expect(renderedTranscript(pane.state)).toEqual([
+      { role: "user", text: "Say hello" },
+      ...(tool
+        ? ["Before tool", "Draft"]
+        : stream === "Hello!" || stream === "Draft"
+          ? [stream]
+          : []
+      ).map((part) => ({ role: "assistant", text: part })),
+    ]);
+    if (text !== undefined) {
+      const run = { sessionKey: active.key, runId };
+      emitGatewayEvent(pane.state, "chat", {
+        ...run,
+        state: "delta",
+        replace: delivery !== "append",
+        deltaText: text,
+        message: { role: "assistant", content: [{ type: "text", text }] },
+      });
+      const expected = [
+        { role: "user", text: "Say hello" },
+        ...(text ? [{ role: "assistant", text }] : []),
+      ];
+      expect(renderedTranscript(pane.state)).toEqual(expected);
+      emitGatewayEvent(pane.state, "chat", { ...run, state: "final" });
+      expect(renderedTranscript(pane.state)).toEqual(expected);
+    }
     const history = getChatHistoryLoadState(host);
     if (history.phase === "in-flight") {
       await history.promise;
     }
-    expect(host.chatMessages).toEqual([prompt, reply]);
+    expect(host.chatMessages).toEqual(saved);
+    expect(host).toMatchObject({ chatRunId: null, chatStream: null });
     pane.applySessionsState(host.sessions.state);
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
+      text !== undefined ? 2 : 1,
+    );
   },
 );
 
