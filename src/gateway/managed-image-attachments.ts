@@ -993,6 +993,36 @@ export function attachManagedOutgoingMediaToMessage(params: {
   });
 }
 
+export async function findUnownedManagedOutgoingMediaBlocks<
+  T extends Record<string, unknown>,
+>(params: { messageId: string; blocks: readonly T[]; stateDir?: string }): Promise<Set<T>> {
+  const context = captureManagedImageContext(params.stateDir);
+  const owners = new Map<string, Promise<string | null | undefined>>();
+  const readOwner = (attachmentId: string) => {
+    let owner = owners.get(attachmentId);
+    if (!owner) {
+      owner = readManagedImageRecord(attachmentId, params.stateDir, context).then(
+        (record) => record?.messageId,
+      );
+      owners.set(attachmentId, owner);
+    }
+    return owner;
+  };
+  const unowned = new Set<T>();
+  await Promise.all(
+    params.blocks.map(async (block) => {
+      const refs = collectManagedOutgoingAttachmentRefs([block]);
+      const blockOwners = await Promise.all(
+        refs.map(({ attachmentId }) => readOwner(attachmentId)),
+      );
+      if (blockOwners.some((owner) => owner !== params.messageId)) {
+        unowned.add(block);
+      }
+    }),
+  );
+  return unowned;
+}
+
 export async function createManagedOutgoingMediaBlocks(params: {
   sessionKey: string;
   agentId?: string;

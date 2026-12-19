@@ -11,6 +11,7 @@ import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { resolveLoadedSessionThreadInfo } from "../channels/plugins/session-thread-info-loaded.js";
 import { buildSpawnAuthorityReceipt } from "../config/sessions/session-entry-lineage.js";
 import {
@@ -45,6 +46,9 @@ type RealtimeVoiceAgentConsultRuntime = PluginRuntimeCore["agent"];
 
 export type RealtimeVoiceAgentConsultResult = { text: string; yielded?: true };
 
+const REALTIME_VOICE_MEDIA_ONLY_ACK = "I've put it in the chat.";
+const REALTIME_VOICE_PARTIAL_MEDIA_ACK =
+  "I've put part of it in the chat, but some of it couldn't be attached.";
 const REALTIME_VOICE_YIELD_ACK_MAX_CHARS = 500;
 const REALTIME_VOICE_YIELD_ACK_FALLBACK =
   "I started that work and will share the result when it is ready.";
@@ -299,13 +303,21 @@ export function consultRealtimeVoiceAgent(params: ConsultRealtimeVoiceAgentParam
   return consultRealtimeVoiceAgentInternal(params, false);
 }
 
-export function consultRealtimeVoiceAgentInSessionRuntime(params: ConsultRealtimeVoiceAgentParams) {
-  return consultRealtimeVoiceAgentInternal(params, true);
+export function consultRealtimeVoiceAgentInSessionRuntime(
+  params: ConsultRealtimeVoiceAgentParams,
+  receipts: RealtimeVoiceAgentConsultSessionReceipts = {},
+) {
+  return consultRealtimeVoiceAgentInternal(params, true, receipts);
 }
+
+type RealtimeVoiceAgentConsultSessionReceipts = {
+  chatMediaDelivery?: (runId: string) => "complete" | "partial" | undefined;
+};
 
 async function consultRealtimeVoiceAgentInternal(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
+  receipts: RealtimeVoiceAgentConsultSessionReceipts = {},
 ): Promise<RealtimeVoiceAgentConsultResult> {
   const admission = tryBeginGatewayRootWorkAdmission("realtime-voice-agent-consult");
   if (!admission) {
@@ -313,7 +325,7 @@ async function consultRealtimeVoiceAgentInternal(
   }
   try {
     return await admission.run(() =>
-      runRealtimeVoiceAgentConsult(params, dispatchesInSessionRuntime),
+      runRealtimeVoiceAgentConsult(params, dispatchesInSessionRuntime, receipts),
     );
   } finally {
     admission.release();
@@ -323,6 +335,7 @@ async function consultRealtimeVoiceAgentInternal(
 async function runRealtimeVoiceAgentConsult(
   params: ConsultRealtimeVoiceAgentParams,
   dispatchesInSessionRuntime: boolean,
+  receipts: RealtimeVoiceAgentConsultSessionReceipts,
 ): Promise<RealtimeVoiceAgentConsultResult> {
   params.abortSignal?.throwIfAborted();
   const runsAgentTurn = params.runner === "agent-turn";
@@ -731,8 +744,32 @@ async function runRealtimeVoiceAgentConsult(
       const currentInputPayloads = (result.payloads ?? []).filter(
         (payload) => getReplyPayloadMetadata(payload)?.precedingInputAnswer !== true,
       );
-      const text = collectRealtimeVoiceAgentConsultVisibleText(currentInputPayloads);
+      const text = collectRealtimeVoiceAgentConsultVisibleText(
+        receipts.chatMediaDelivery
+          ? currentInputPayloads.map((payload) => {
+              const flags: Parameters<
+                typeof collectRealtimeVoiceAgentConsultVisibleText
+              >[0][number] = payload;
+              return {
+                text: parseReplyDirectives(typeof payload.text === "string" ? payload.text : "")
+                  .text,
+                isError: flags.isError,
+                isReasoning: flags.isReasoning,
+                isCommentary: flags.isCommentary,
+              };
+            })
+          : currentInputPayloads,
+      );
       if (!text) {
+        const mediaDelivery = receipts.chatMediaDelivery?.(runId);
+        if (mediaDelivery) {
+          return {
+            text:
+              mediaDelivery === "partial"
+                ? REALTIME_VOICE_PARTIAL_MEDIA_ACK
+                : REALTIME_VOICE_MEDIA_ONLY_ACK,
+          };
+        }
         params.logger.warn(
           "[talk] agent consult produced no answer: agent returned no speakable text",
         );

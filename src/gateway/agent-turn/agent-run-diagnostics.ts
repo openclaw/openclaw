@@ -4,12 +4,19 @@ import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { formatForLog } from "../ws-log.js";
 
+export function isIncognitoAgentRun(
+  sessionKey: string | undefined,
+  isIncognitoEntry: boolean | undefined,
+): boolean {
+  return isIncognitoEntry === true || isIncognitoSessionKey(sessionKey);
+}
+
 export function createAgentRunDiagnostics(
   sessionKey: string | undefined,
   isIncognitoEntry: boolean | undefined,
   log: Pick<SubsystemLogger, "warn">,
 ) {
-  const incognito = isIncognitoEntry === true || isIncognitoSessionKey(sessionKey);
+  const incognito = isIncognitoAgentRun(sessionKey, isIncognitoEntry);
   const privateError = "Incognito agent error.";
   return {
     incognito,
