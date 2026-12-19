@@ -237,15 +237,15 @@ export async function buildTelegramInboundContextPayload(
     return { ...target, forwardedFrom: resolveVisibleForwardOrigin(target.forwardedFrom) };
   };
   const visibleForwardOrigin = resolveVisibleForwardOrigin(forwardOrigin);
-  const visibleReplyTarget = resolveVisibleReplyTarget(replyTarget);
-  const visibleReplyTargetEntry = visibleReplyTarget
+  let visibleReplyTarget = resolveVisibleReplyTarget(replyTarget);
+  const firstReplyEntry = visibleReplyTarget
     ? replyTargetToChainEntry(
         visibleReplyTarget,
         replyChain.length === 0 ? replyMedia[0] : undefined,
       )
     : undefined;
   const inheritedReplyChain =
-    replyChain.length > 0 ? replyChain : visibleReplyTargetEntry ? [visibleReplyTargetEntry] : [];
+    replyChain.length > 0 ? replyChain : firstReplyEntry ? [firstReplyEntry] : [];
   const seenReplyMessageIds = new Set<string>();
   const rawReplyChain: TelegramReplyChainEntry[] = [];
   const appendReplyChainEntry = (entry: TelegramReplyChainEntry | undefined) => {
@@ -272,6 +272,9 @@ export async function buildTelegramInboundContextPayload(
     }
     const visible = resolveVisibleReplyTarget(describeReplyTarget(bufferedMessage));
     const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    if (entry && rawReplyChain.length === 1) {
+      visibleReplyTarget = visible;
+    }
     if (entry && visible && resolveBufferedReplyMedia) {
       const media = await resolveBufferedReplyMedia(bufferedMessage);
       Object.assign(entry, replyTargetToChainEntry(visible, media));
@@ -285,8 +288,10 @@ export async function buildTelegramInboundContextPayload(
   }
   const visibleReplyChain = rawReplyChain.flatMap((entry) => {
     const selectedReplyEntry =
-      entry.messageId !== undefined && entry.messageId === visibleReplyTargetEntry?.messageId
-        ? visibleReplyTargetEntry
+      entry.messageId !== undefined &&
+      entry.messageId === firstReplyEntry?.messageId &&
+      replyChain.includes(entry)
+        ? firstReplyEntry
         : undefined;
     const visibleEntry = {
       ...entry,

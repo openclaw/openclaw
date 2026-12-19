@@ -281,6 +281,31 @@ it("keeps an existing inline current-message header after history without a comp
   expect(envelope.transcriptCommandBody).toBe("Current request");
 });
 
+it("keeps the exact selected Telegram excerpt beside the request with the parent in history", async () => {
+  const quote = '  line one\n  "line two" ' + "x".repeat(501) + " 🦞 ";
+  const body = "Explain this part";
+  const parent = "Before" + quote + "after";
+  const envelope = await envelopeFor(
+    context(body, {
+      Provider: "telegram",
+      MessageSid: "102",
+      ReplyToId: "101",
+      ReplyToBody: parent,
+      ReplyToQuoteText: quote,
+      ReplyToIsQuote: true,
+      InboundHistory: [{ messageId: "101", sender: "Riley", body: parent }],
+      SessionTranscriptContext: { historyKind: "recent", historyLimit: 20 },
+    }),
+  );
+  const expected = "[Quoted excerpt: " + JSON.stringify(quote) + "]\n#102: " + body;
+  expect(currentPrompt(envelope)).toContain(expected);
+  expect(envelope.currentInboundContext?.fragments).toContainEqual({
+    kind: "conversation-data",
+    text: expect.stringContaining(expected),
+  });
+  expect(envelope.transcriptCommandBody).toBe(body);
+});
+
 it("keeps Telegram reply text beside its marker", async () => {
   const threadNote = "[Thread starter - for context]\nPlanning the picnic next month.";
   const sessionCtx = context("Tldr", {

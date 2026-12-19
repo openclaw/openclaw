@@ -1,12 +1,24 @@
+import { projectRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
+import { labelRuntimeContextText } from "../../llm/types.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 
 export function resolveAcpTurnText(params: {
   promptText: string;
+  quotedExcerpt?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 }): string {
+  const { quotedExcerpt } = params;
+  const context =
+    quotedExcerpt &&
+    labelRuntimeContextText(
+      projectRuntimeContextFragments([{ kind: "conversation-data", text: quotedExcerpt }]),
+    );
+  const prompt = context
+    ? [context, params.promptText].filter(Boolean).join("\n\n")
+    : params.promptText;
   if (params.sourceReplyDeliveryMode !== "message_tool_only") {
-    return params.promptText;
+    return prompt;
   }
   const guidance = prefixSystemMessage(
     [
@@ -15,5 +27,5 @@ export function resolveAcpTurnText(params: {
       "To send visible output, use message(action=send). The target defaults to the current source channel.",
     ].join(" "),
   );
-  return params.promptText ? `${guidance}\n\n${params.promptText}` : guidance;
+  return prompt ? `${guidance}\n\n${prompt}` : guidance;
 }

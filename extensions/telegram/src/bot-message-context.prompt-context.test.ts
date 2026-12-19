@@ -679,6 +679,34 @@ describe("Telegram prompt composition", () => {
     expect(context?.ctxPayload.CommandBody).toBe("ordinary note\nprivate forwarded note");
   });
 
+  it.each([
+    [90, true],
+    [91, true],
+    [90, false],
+  ] as const)("uses the newest reply to %i in a batch (selected: %s)", async (id, selected) => {
+    const first = {
+      ...message(1, "first ask"),
+      reply_to_message: { ...message(90, "first or second"), reply_to_message: undefined },
+      quote: { text: "first", position: 0 },
+    };
+    const last = {
+      ...message(2, "second ask"),
+      reply_to_message: { ...message(id, "first or second"), reply_to_message: undefined },
+      quote: selected ? { text: " second", position: 8 } : undefined,
+    };
+    const context = await buildTelegramMessageContextForTest({
+      message: { ...first, text: "first ask\nsecond ask" },
+      options: { bufferedMessages: [first, last] },
+    });
+    expect(context?.ctxPayload).toMatchObject({
+      ReplyToId: String(id),
+      ReplyToBody: selected ? "second" : "first or second",
+    });
+    expect(context?.ctxPayload.ReplyToIsQuote).toBe(selected || undefined);
+    expect(context?.ctxPayload.ReplyToQuoteText).toBe(last.quote?.text);
+    expect(context?.ctxPayload.ReplyToQuotePosition).toBe(last.quote?.position);
+  });
+
   it("keeps authenticated cached ancestry behind an unknown quote-only follow-up", async () => {
     const target = {
       ...message(90, "the quoted source line"),
