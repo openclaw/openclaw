@@ -123,7 +123,7 @@ export function showEnrollmentDialog({
         onSettled(() => {
           if (!current()) {
             close();
-            return;
+            return undefined;
           }
           const stop = gateway.subscribe(() => {
             if (!current()) {
