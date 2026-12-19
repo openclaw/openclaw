@@ -219,7 +219,13 @@ async function persistRunningSessions(
               !session.interruptedOperation &&
               !session.sourceRunId &&
               isCompletedRequesterSettleTurn(entry);
-            if (!session.needsResume || completedSettleWait) {
+            const completedSelectedRun =
+              session.sourceRunId &&
+              entry.status === "done" &&
+              entry.lastRunId === session.sourceRunId &&
+              !entry.lifecycleRunId &&
+              (!entry.activeWriterRunId || entry.activeWriterRunId === session.sourceRunId);
+            if (!session.needsResume || completedSettleWait || completedSelectedRun) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,

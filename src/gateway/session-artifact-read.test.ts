@@ -16,10 +16,12 @@ import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js"
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readArtifactSummariesFromProjection } from "./session-artifact-read.js";
+import { sessionFileAttachmentMessage } from "./session-file-attachment-message.js";
 
 function readSummariesForKey(
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
   sessionKey: string,
+  options: { messageRole?: "assistant"; includeAttachments?: boolean; runId?: string } = {},
 ) {
   let eventRows = 0;
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
@@ -33,10 +35,11 @@ function readSummariesForKey(
             : null,
       );
       try {
-        return readArtifactSummariesFromProjection(projection, {
-          kind: "list",
-          sessionKey,
-        });
+        return readArtifactSummariesFromProjection(
+          projection,
+          { kind: "list", sessionKey, ...options },
+          options.includeAttachments ? sessionFileAttachmentMessage : undefined,
+        );
       } finally {
         eventRows = counter.rowCounts.events;
         counter.restore();
@@ -175,6 +178,64 @@ it("incrementally scans appended messages and invalidates on branch switch or re
       ]);
     },
   ));
+
+it("reuses the file list for assistant outputs without exposing attachments or renumbering", () =>
+  withOpenClawTestState({ scenario: "minimal", label: "artifact-output-roles" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "artifact-output-session",
+      sessionKey: "agent:main:outputs",
+      storePath: state.statePath("artifacts.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const resolved = resolveSqliteTranscriptReadScope(scope);
+    const files = () =>
+      readSummariesForKey(resolved, scope.sessionKey, { includeAttachments: true });
+    const outputs = () =>
+      readSummariesForKey(resolved, scope.sessionKey, { messageRole: "assistant" });
+    const image = { type: "image", url: "https://example.com/file.png" };
+    const append = (eventId: string, parentId: string | null, role: "user" | "assistant") =>
+      appendTranscriptMessage(scope, {
+        eventId,
+        parentId,
+        message: { role, content: [image, image] },
+      });
+    await append("in", null, "user");
+    await append("out", "in", "assistant");
+    await waitForSessionTranscriptProjection(scope);
+    const first = files();
+    expect(first.value.attachments?.messages.length).toBeGreaterThan(0);
+    const filtered = outputs();
+    expect(filtered.eventRows).toBe(0);
+    expect(outputs().value).toBe(filtered.value);
+    expect(filtered.value).toEqual({ kind: "list", artifacts: first.value.artifacts.slice(2) });
+    expect(filtered.value.artifacts.map((row) => row.title)).toEqual(["image 3", "image 4"]);
+    expect(
+      readSummariesForKey(resolved, scope.sessionKey, { messageRole: "assistant", runId: "other" })
+        .value.artifacts,
+    ).toEqual([]);
+    expect(
+      readSummariesForKey(resolved, "other", { messageRole: "assistant" }).eventRows,
+    ).toBeGreaterThan(0);
+
+    await append("followup", "out", "user");
+    await waitForSessionTranscriptProjection(scope);
+    files();
+    const refreshed = outputs();
+    expect(refreshed).toEqual(filtered);
+    expect(outputs().value).toBe(refreshed.value);
+    await append("answer", "followup", "assistant");
+    await waitForSessionTranscriptProjection(scope);
+    const extended = outputs();
+    expect(extended.eventRows).toBeLessThan(4);
+    expect(extended.value.artifacts.map((row) => row.title)).toEqual([
+      "image 3",
+      "image 4",
+      "image 7",
+      "image 8",
+    ]);
+    expect(filtered.value.artifacts).toHaveLength(2);
+  }));
 
 it("shares the summary byte budget across keys and skips oversized results", () =>
   withOpenClawTestState({ scenario: "minimal", label: "artifact-summary-bytes" }, async (state) => {

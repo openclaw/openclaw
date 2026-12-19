@@ -307,8 +307,12 @@ hangup delay in place.
 ### Tool policy
 
 An agent consult runs as a turn of the call's session on the call agent's own
-runtime, including Claude CLI, with its configured fallbacks. The caller is a
-guest. `responseModel` overrides the agent's model only when set, and
+runtime, including Claude CLI, with its configured fallbacks. The other party
+on an inbound or outbound call is a guest, even with `realtime.toolPolicy: "owner"`.
+The phone number still selects `toolsBySender` rules. A match in
+`commands.ownerAllowFrom` does not grant access to owner-only tools during a
+realtime consult.
+`responseModel` overrides the agent's model only when set, and
 `realtime.consultThinkingLevel` overrides its thinking level only when set.
 
 `realtime.toolPolicy` controls only the consult run. It never disables

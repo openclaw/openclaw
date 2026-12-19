@@ -1,9 +1,11 @@
+import type { SpawnProcessAdapter } from "../../process/supervisor/types.js";
 import type { SandboxFsBridge, SandboxFsPreparation } from "./fs-bridge.types.js";
 
 export type SandboxBackendId = string;
 
 export type SandboxBackendExecSpec = {
   argv: string[];
+  launch?: (signal: AbortSignal) => Promise<SpawnProcessAdapter>;
   env: NodeJS.ProcessEnv;
   cwd?: string;
   stdinMode: "pipe-open" | "pipe-closed";

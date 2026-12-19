@@ -22,7 +22,7 @@ import {
 } from "./repository-policy-node.test-support.js";
 import * as support from "./service.test-support.js";
 import { stageSessionRepositoryCheckpoint } from "./session-repository-checkpoints.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
@@ -148,7 +148,7 @@ export async function repositoryActivationFixture(
   let destroyed = false;
   const provider = support.createProvider({
     requiresNodeEnrollment: true,
-    supportedExecutionModes: ["worker-turn"],
+    supportedExecutionModes: ["remote-exec"],
     supportsResourceReceipts: true,
     resolveAllocation: async () => ({ leaseId: ORIGINAL_RESOURCE.leaseId, sharedHost: false }),
     provision,
@@ -172,7 +172,7 @@ export async function repositoryActivationFixture(
   if (options.unsupported) {
     delete provider.setRetainedState;
   }
-  let handle: WorkerTurnTunnelHandle | undefined;
+  let handle: WorkerTunnelHandle | undefined;
   const nodeTunnelManager: WorkerEnvironmentNodeTunnel = {
     status: () => (handle ? "connected" : "stopped"),
     beginClose() {},
@@ -221,13 +221,6 @@ export async function repositoryActivationFixture(
         ...actions,
         syncWorkspace: vi.fn(actions.syncWorkspace),
         reconcileWorkspace: vi.fn(actions.reconcileWorkspace),
-        measureLaunchTurn: vi.fn(),
-        readLaunchCapabilities: async () => ({
-          toolNames: [],
-          localMcp: false,
-          requesterProcessStop: true,
-        }),
-        launchTurn: vi.fn(),
         stop: async () => {},
       };
       return handle;
@@ -273,7 +266,8 @@ export async function repositoryActivationFixture(
     dispatch: () =>
       harness.service.dispatch({
         ...REQUEST,
-        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+        executionMode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
       }),
     get tunnel() {
       if (!handle) {

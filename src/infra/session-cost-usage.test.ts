@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import { latestRunCacheHitRate, promptCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
@@ -119,10 +120,7 @@ beforeEach(async () => {
   await fs.mkdir(sessionsDir, { recursive: true });
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const readSummary = (
   params: Omit<Parameters<typeof loadSessionCostSummary>[0], "config" | "agentId">,
 ) => loadSessionCostSummary({ config: defaultConfig, agentId: "main", ...params });

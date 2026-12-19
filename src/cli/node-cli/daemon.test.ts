@@ -21,6 +21,7 @@ import type {
   GatewayServiceInstallArgs,
 } from "../../daemon/service-types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { runNodeDaemonInstall, runNodeDaemonLifecycle, runNodeDaemonStatus } from "./daemon.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
@@ -151,10 +152,7 @@ beforeEach(() => {
   pinSnapshotMock.mockReturnValue({ revision: "empty", stored: false });
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("runNodeDaemonInstall", () => {
   const originalArgv = process.argv;
