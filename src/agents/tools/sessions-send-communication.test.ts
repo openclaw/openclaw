@@ -11,7 +11,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindInProcessSubagentResume } from "../../gateway/in-process-subagent-resume.js";
 import { readSessionSendDeliveryAdmission } from "../../gateway/session-send-delivery.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
-import { chatRef } from "../../sessions/chat-ref.js";
 import {
   communicationEntryBinding,
   type CommunicationEndpoint,
@@ -226,18 +225,25 @@ describe("sessions_send communication boundary", () => {
         },
       });
       expect(() => guard()).toThrow("Session communication state changed before admission.");
-      const chat = chatRef({
-        agentId: target.agentId,
-        storePath: target.storePath,
-        sessionKey: target.sessionKey,
-      });
-      guard.onSessionResetCommitted?.(chat, rolled);
+      guard.onSessionResetCommitted?.(
+        {
+          previous: {
+            sessionId: previous.sessionId ?? "target",
+            lifecycleRevision: previous.lifecycleRevision,
+          },
+          current: { sessionId: rolled.sessionId ?? "target", lifecycleRevision: "rolled" },
+        },
+        rolled,
+      );
       expect(() => guard()).not.toThrow();
       expect(() =>
-        guard.onSessionResetCommitted?.(chatRef({ ...chat, sessionKey: "other" }), {
-          ...rolled,
-          sessionId: "other",
-        }),
+        guard.onSessionResetCommitted?.(
+          {
+            previous: { sessionId: rolled.sessionId ?? "target", lifecycleRevision: "rolled" },
+            current: { sessionId: "other", lifecycleRevision: "other" },
+          },
+          { ...rolled, sessionId: "other", lifecycleRevision: "other" },
+        ),
       ).toThrow("Reset no longer names the admitted communication target.");
     });
     using gate = await openGate(input);

@@ -281,10 +281,12 @@ it("hands the committed reset revision to the request that triggered it", () =>
       params.initialPatchBuild = await params.buildSessionPatch(entry);
       const result = await persistAgentSessionPhase(params);
       expect(seen).toHaveBeenCalledOnce();
-      expect(seen.mock.calls[0]![0]).toMatchObject({
-        agentId: params.sessionAgentId,
-        sessionKey: params.canonicalSessionKey,
-        storePath: params.storePath,
+      expect(seen.mock.calls[0]![0]).toEqual({
+        previous: { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
+        current: {
+          sessionId: entry.sessionId,
+          lifecycleRevision: result?.sessionEntry?.lifecycleRevision,
+        },
       });
       expect(params.expectedSession.lifecycleRevision).toBe(
         result?.sessionEntry?.lifecycleRevision,

@@ -286,6 +286,44 @@ it("returns reply when lifecycle ends before agent.wait", async () => {
   );
 });
 
+it.each([
+  ["idle", { mode: "idle", idleMinutes: 60 }],
+  ["daily", { mode: "daily", atHour: 4 }],
+] as const)(
+  "rolls an expired destination under a configured %s reset and still runs the triggering message",
+  async (_mode, reset) => {
+    const config: OpenClawConfig = { ...allSessions, session: { reset } };
+    await writeConfig(config);
+    const stale = Date.now() - 3 * 24 * 60 * 60_000;
+    await writeSessionStore({
+      entries: {
+        main: {
+          sessionId: "expired-main",
+          updatedAt: stale,
+          sessionStartedAt: stale,
+          lastInteractionAt: stale,
+          lifecycleRevision: "expired-revision",
+        },
+      },
+    });
+    const spy = mockLifecycleReply("expired-main", "fresh pong", true);
+    spy.mockClear();
+
+    // The in-process route is the one an agent's own sessions_send call takes.
+    const result = await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+      send({ sessionKey: "main" }, "ping after reset", { config }),
+    );
+
+    expectReply(result, "fresh pong", "main");
+    expect(spy).toHaveBeenCalledOnce();
+    expect(spy.mock.calls[0]?.[0]?.message).toContain("ping after reset");
+    const stored = loadSession("agent:main:main");
+    expect(stored?.sessionId).toBe("expired-main");
+    expect(stored?.lifecycleRevision).not.toBe("expired-revision");
+    expect(stored?.sessionStartedAt).toBeGreaterThan(stale);
+  },
+  SESSION_SEND_E2E_TIMEOUT_MS,
+);
 it(
   "delivers a same-session reply to an account-scoped DM without stored delivery context",
   { timeout: SESSION_SEND_DM_ROUTING_E2E_TIMEOUT_MS },
