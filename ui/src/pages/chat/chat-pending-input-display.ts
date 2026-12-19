@@ -120,6 +120,7 @@ export type PendingInputDisplayOptions = {
   workspaceSyncPendingRunIds?: readonly string[];
   workerSetupPending?: boolean;
   canResend?: boolean;
+  showToolCalls?: boolean;
 };
 
 export function pendingInputSetupStatus(input: PendingInput, options: PendingInputDisplayOptions) {
@@ -160,14 +161,19 @@ export function preparePendingInputItems(
       ...buildMessageItems([input.message], () =>
         input.runId ? `send:${input.runId}` : `pending-input:${input.id}`,
       ).flatMap((item) =>
-        preparation.projectChatSystemNotice({ ...item, startsTurn: true }, undefined, {
-          status: pendingStatus,
-          canResend: options.canResend && human,
-          key: `pending-input:${input.id}:state`,
-          timestamp: input.acceptedAt,
-          endCause: input.endCause,
-          ...(retired ? { retired } : {}),
-        }),
+        preparation.projectChatSystemNotice(
+          { ...item, startsTurn: true },
+          undefined,
+          {
+            status: pendingStatus,
+            canResend: options.canResend && human,
+            key: `pending-input:${input.id}:state`,
+            timestamp: input.acceptedAt,
+            endCause: input.endCause,
+            ...(retired ? { retired } : {}),
+          },
+          options.showToolCalls,
+        ),
       ),
     );
   }

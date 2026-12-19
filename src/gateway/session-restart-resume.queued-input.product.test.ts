@@ -21,12 +21,13 @@ import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import * as operatorAdmission from "./operator-admission.js";
 import * as operatorRecovery from "./operator-run-recovery.js";
+import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-it(
-  "recovers the accepted script wake and queued chat message when requester admission returns after restart",
+it.for([false, true])(
+  "recovers the accepted script wake and queued chat message after an outage (human first: %s)",
   { timeout: 165_000 },
-  async ({ signal }) =>
+  async (humanFirst, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("queued-input-restart"), async () => {
       const parent = "agent:main:dashboard:queued-restart";
       const target = { agentId: "main", sessionKey: `${parent}:thread:42` };
@@ -53,6 +54,15 @@ it(
       };
       const admitRequester = operatorAdmission.admitScheduledRequesterGrant;
       const restoreRequester = operatorRecovery.restoreScheduledAutomationOperator;
+      const admitQueuedRequester = dashboardAuthority.createChatSendDashboardAuthority;
+      using queuedRequester = vi
+        .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
+        .mockImplementation(async (...args) => {
+          if (humanFirst) {
+            assertRequesterAvailable();
+          }
+          return admitQueuedRequester(...args);
+        });
       using legacy = vi
         .spyOn(operatorAdmission, "admitScheduledRequesterGrant")
         .mockImplementation(async (...args) => {
@@ -76,10 +86,11 @@ it(
         }),
         async respond(body, _sessionId, response) {
           if (restarted) {
-            if (body.includes(human)) {
+            const wakeTurn = body.lastIndexOf(wake) > body.lastIndexOf(human);
+            if (body.includes(human) && wakeTurn === humanFirst) {
               response.once("finish", () => recovered.resolve());
             }
-            return body.includes(wake) && !body.includes(human) ? wakeAnswer : answer;
+            return wakeTurn ? wakeAnswer : answer;
           }
           reached.resolve();
           return undefined;
@@ -115,6 +126,16 @@ it(
           await expect(
             resolveCronStoredDeliveryContext({ cfg: getRuntimeConfig(), ...target }),
           ).resolves.toMatchObject({ ...deliveryContext, threadId: "42" });
+          const queueHuman = () =>
+            fixture.client.request("chat.send", {
+              ...target,
+              message: human,
+              queueMode: "followup",
+              idempotencyKey: "owner-restart-queued",
+            });
+          if (humanFirst) {
+            await queueHuman();
+          }
           const job = await fixture.client.request<{ id: string }>("cron.add", {
             name: "Garden check",
             agentId: target.agentId,
@@ -150,12 +171,9 @@ it(
           expect(queuedWake.state).toBe("queued");
           const inputKey = expectDefined(queuedWake.message.idempotencyKey, "accepted input key");
           expect(inputKey).not.toBe(queuedWake.runId);
-          await fixture.client.request("chat.send", {
-            ...target,
-            message: human,
-            queueMode: "followup",
-            idempotencyKey: "owner-restart-queued",
-          });
+          if (!humanFirst) {
+            await queueHuman();
+          }
           const recorded = (await readSessionEntryReadOnlyInWorker(target))?.clientCapabilities;
           expect(recorded).toContain(GATEWAY_CLIENT_CAPS.APPROVALS);
           const before = fixture.requests.length;
@@ -170,11 +188,15 @@ it(
               .slice(before)
               .some((body) => body.includes(wake) || body.includes(human)),
           ).toBe(false);
-          expect(legacy.mock.calls.length + stamped.mock.calls.length).toBeGreaterThanOrEqual(11);
+          expect(
+            legacy.mock.calls.length +
+              stamped.mock.calls.length +
+              queuedRequester.mock.calls.length,
+          ).toBeGreaterThanOrEqual(11);
           requesterAvailable = true;
           await expect(
             withinTest(recovered.promise, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
-            "the provider finishes the queued human turn without a request kick",
+            "the provider finishes the younger queued turn without a request kick",
           ).resolves.toBeUndefined();
           await vi.waitFor(
             async () =>
@@ -218,13 +240,16 @@ it(
           ).toMatchObject({
             event: { id: queuedWake.id, message: { content: queuedWake.message.content } },
           });
+          const wakeInput = messages.findIndex((message) => message.includes(wake));
           const completedWake = messages.findIndex((message) => message.includes(wakeAnswer));
-          expect(completedWake).toBeGreaterThan(
-            messages.findIndex((message) => message.includes(wake)),
-          );
-          expect(completedWake).toBeLessThan(
-            messages.findIndex((message) => message.includes(human)),
-          );
+          const humanInput = messages.findIndex((message) => message.includes(human));
+          expect(completedWake).toBeGreaterThan(wakeInput);
+          if (humanFirst) {
+            expect(humanInput).toBeGreaterThanOrEqual(0);
+            expect(humanInput).toBeLessThan(wakeInput);
+          } else {
+            expect(completedWake).toBeLessThan(humanInput);
+          }
           expect(
             await fixture.client.request("cron.runs", { id: job.id, limit: 10 }),
           ).toMatchObject({

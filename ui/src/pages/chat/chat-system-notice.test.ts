@@ -373,6 +373,33 @@ it("routes helper progress through activity while failures stay visible with too
       ],
     },
   ]);
+  const inputs = pending(progress, "cancelled");
+  inputs[0]!.endCause = "restart-unrecoverable";
+  const pendingItems = (showToolCalls: boolean) =>
+    buildCachedChatItems(
+      createProps({
+        paneId: "pending-progress",
+        pendingInputs: inputs,
+        showToolCalls,
+      }),
+    );
+  expect(pendingItems(true)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "group", role: "tool" }),
+      expect.objectContaining({
+        kind: "notice",
+        retiredPendingInput: expect.objectContaining({ id: "input-1" }),
+      }),
+    ]),
+  );
+  const hiddenPending = pendingItems(false);
+  expect(hiddenPending).not.toContainEqual(
+    expect.objectContaining({ kind: "group", role: "tool" }),
+  );
+  expect(hiddenPending).not.toContainEqual(
+    expect.objectContaining({ retiredPendingInput: expect.anything() }),
+  );
+  expect(hiddenPending.some((item) => item.kind === "notice" && item.text)).toBe(false);
   const items = buildCachedChatItems(
     createProps({
       paneId: "quiet",

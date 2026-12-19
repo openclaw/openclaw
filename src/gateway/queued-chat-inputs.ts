@@ -16,6 +16,7 @@ import {
 } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -64,6 +65,47 @@ async function failQueuedInput(
 
 type QueuedInputReplayFailure = { error: unknown; retryScriptWake: boolean };
 type DeferredQueuedInputReplay = QueuedInputReplayFailure & { resume: () => Promise<void> };
+
+function readScriptWakeOrigin(
+  row: SessionPendingInputRow,
+  message: ReturnType<typeof parseSessionPendingInputMessage>,
+): ScriptWakeOrigin | undefined {
+  if (
+    message.provenance?.kind !== "internal_system" ||
+    message.provenance.sourceTool !== "cron" ||
+    !row.origin_source_json
+  ) {
+    return undefined;
+  }
+  const origin = asOptionalRecord(JSON.parse(row.origin_source_json));
+  if (
+    origin?.kind !== "script-wake" ||
+    typeof origin.jobId !== "string" ||
+    typeof origin.jobRevision !== "string" ||
+    typeof origin.policy !== "string"
+  ) {
+    return undefined;
+  }
+  const grant = asOptionalRecord(origin.gatewayAccessGrant);
+  if (
+    origin.gatewayAccessGrant !== undefined &&
+    (typeof grant?.pluginId !== "string" ||
+      typeof grant.grantId !== "string" ||
+      !grant.pluginId ||
+      !grant.grantId)
+  ) {
+    throw new Error("The automation follow-up has an invalid saved access grant.");
+  }
+  return {
+    kind: "script-wake",
+    jobId: origin.jobId,
+    jobRevision: origin.jobRevision,
+    policy: origin.policy,
+    ...(typeof grant?.pluginId === "string" && typeof grant.grantId === "string"
+      ? { gatewayAccessGrant: { pluginId: grant.pluginId, grantId: grant.grantId } }
+      : {}),
+  };
+}
 
 async function recoverScriptWake(
   context: GatewayRequestContext,
@@ -202,48 +244,18 @@ export async function continueSessionQueuedInputs(
       if (options.ownsInput?.(row)) {
         return undefined;
       }
-      if (
-        message.provenance?.kind === "internal_system" &&
-        message.provenance.sourceTool === "cron" &&
-        row.origin_source_json
-      ) {
-        const origin = asOptionalRecord(JSON.parse(row.origin_source_json));
-        if (
-          origin?.kind === "script-wake" &&
-          typeof origin.jobId === "string" &&
-          typeof origin.jobRevision === "string" &&
-          typeof origin.policy === "string"
-        ) {
-          const text =
-            extractTextFromChatContent(message.content, {
-              joinWith: "\n",
-              normalizeText: (value) => value,
-            }) || MEDIA_ONLY_USER_TEXT;
-          const grant = asOptionalRecord(origin.gatewayAccessGrant);
-          if (
-            origin.gatewayAccessGrant !== undefined &&
-            (typeof grant?.pluginId !== "string" ||
-              typeof grant.grantId !== "string" ||
-              !grant.pluginId ||
-              !grant.grantId)
-          ) {
-            throw new Error("The automation follow-up has an invalid saved access grant.");
-          }
-          const source: ScriptWakeOrigin = {
-            kind: "script-wake",
-            jobId: origin.jobId,
-            jobRevision: origin.jobRevision,
-            policy: origin.policy,
-            ...(typeof grant?.pluginId === "string" && typeof grant.grantId === "string"
-              ? { gatewayAccessGrant: { pluginId: grant.pluginId, grantId: grant.grantId } }
-              : {}),
-          };
-          recoveringScriptWake = true;
-          await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
-            recoverScriptWake(context, target, row, source, text, options.signal, assertCurrent),
-          );
-          return undefined;
-        }
+      const wake = readScriptWakeOrigin(row, message);
+      if (wake) {
+        const text =
+          extractTextFromChatContent(message.content, {
+            joinWith: "\n",
+            normalizeText: (value) => value,
+          }) || MEDIA_ONLY_USER_TEXT;
+        recoveringScriptWake = true;
+        await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+          recoverScriptWake(context, target, row, wake, text, options.signal, assertCurrent),
+        );
+        return undefined;
       }
       if (
         message.provenance?.kind === "inter_session" &&
@@ -365,6 +377,35 @@ export async function continueSessionQueuedInputs(
     }
     return undefined;
   };
+  const includeBlockedScriptWake = async (
+    failure: QueuedInputReplayFailure,
+    younger: readonly SessionPendingInputRow[],
+  ) => {
+    if (!failure.retryScriptWake && isOperatorAuthorityUnavailable(failure.error)) {
+      for (const row of younger) {
+        if (!row.origin_source_json || row.consumed_event_id != null || options.ownsInput?.(row)) {
+          continue;
+        }
+        let wake: ScriptWakeOrigin | undefined;
+        try {
+          wake = readScriptWakeOrigin(row, parseSessionPendingInputMessage(row.message_json));
+        } catch {
+          continue;
+        }
+        if (wake) {
+          const job = await context.cron.readJob(wake.jobId).catch(() => undefined);
+          assertCurrent();
+          if (
+            job?.payload.kind === "script" &&
+            resolveCronJobConfigRevision(job) === wake.jobRevision
+          ) {
+            return { ...failure, retryScriptWake: true };
+          }
+        }
+      }
+    }
+    return failure;
+  };
   const continuePage = async (before?: number): Promise<QueuedInputReplayFailure | undefined> => {
     assertCurrent();
     const page = await readSessionQueuedInputPage(target, {
@@ -373,13 +414,14 @@ export async function continueSessionQueuedInputs(
     if (page.nextBefore !== undefined) {
       const deferred = await continuePage(page.nextBefore);
       if (deferred) {
-        return deferred;
+        return includeBlockedScriptWake(deferred, page.rows);
       }
     }
-    for (const row of page.rows.toReversed()) {
+    const rows = page.rows.toReversed();
+    for (const [index, row] of rows.entries()) {
       const deferred = await admit(row);
       if (deferred) {
-        return deferred;
+        return includeBlockedScriptWake(deferred, rows.slice(index + 1));
       }
     }
     return undefined;

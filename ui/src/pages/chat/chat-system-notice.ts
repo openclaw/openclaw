@@ -347,6 +347,7 @@ export function projectChatSystemNotice(
     );
   }
   if (sourceTool === "cli_harness_context" || !fields || "activity" in fields) {
+    const activity = fields && "activity" in fields && showToolCalls ? fields.activity : undefined;
     const items = notice(
       message.timestamp,
       {
@@ -356,16 +357,16 @@ export function projectChatSystemNotice(
           ? {}
           : { startsTurn: true }),
       },
-      false,
+      activity !== undefined,
     );
-    if (fields && "activity" in fields && showToolCalls) {
+    if (activity) {
       items.splice(1, 0, {
         ...item,
         message: {
           role: "assistant",
           timestamp: message.timestamp,
           content: [],
-          activity: [fields.activity],
+          activity: [activity],
         },
       });
     }
