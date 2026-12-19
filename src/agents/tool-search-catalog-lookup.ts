@@ -13,15 +13,17 @@ import type {
 } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
+const MAX_DESCRIPTION_CANDIDATE_LENGTH = 256;
+
 export function lookupToolDescription(
   ctx: ToolSearchToolContext,
   id: string,
 ): PluginHookBeforeToolCallEvent["toolDescriptionLookup"] {
-  if (!ctx.catalogRef?.current || id.length > 256 || !id.startsWith("mcp:")) {
-    return undefined;
-  }
-  const server = /^mcp:([^:\s]+):[^:\s]+$/.exec(id)?.[1];
-  if (!server || ctx.catalogRef.directOnlyToolNames?.has(id)) {
+  if (
+    !ctx.catalogRef?.current ||
+    !id.startsWith("mcp:") ||
+    ctx.catalogRef.directOnlyToolNames?.has(id)
+  ) {
     return undefined;
   }
   const entries = visibleCatalogEntries(resolveCatalog(ctx));
@@ -29,16 +31,23 @@ export function lookupToolDescription(
   if (target.kind !== "unknown") {
     return { id, status: target.kind };
   }
+  const prefix = id.slice(0, MAX_DESCRIPTION_CANDIDATE_LENGTH + 1);
   let candidateId: string | undefined;
   for (const entry of entries) {
     if (
       entry.source !== "mcp" ||
-      entry.sourceName !== server ||
       id.length <= entry.id.length + 1 ||
-      !id.startsWith(entry.id + "-") ||
+      !prefix.startsWith(entry.id.slice(0, prefix.length)) ||
       !isAgentToolExecutionAvailable(entry.tool) ||
       (ctx.toolExecutionAllow && !isToolExecutionAllowed(ctx.toolExecutionAllow, entry.name))
     ) {
+      continue;
+    }
+    if (entry.id.length > MAX_DESCRIPTION_CANDIDATE_LENGTH) {
+      return { id, status: "unknown" };
+    }
+    const server = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__[A-Za-z0-9_-]+$/.exec(entry.id)?.[1];
+    if (!server || server !== entry.sourceName || !/[-\s]/.test(prefix.charAt(entry.id.length))) {
       continue;
     }
     if (candidateId) {

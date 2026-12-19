@@ -93,7 +93,8 @@ describe("MCP description lookup", () => {
           names.map((toolName) => ({ toolName })),
         ),
       });
-    const { catalogRef, config } = createRuntime(tools(["lookup"]));
+    const lookupTool = tools(["lookup"])[0]!;
+    const { catalogRef, config } = createRuntime([lookupTool]);
     const hook = vi.fn((event: PluginHookBeforeToolCallEvent) => {
       const lookup = event.toolDescriptionLookup;
       if (lookup?.status === "unknown" && lookup.candidateId) {
@@ -111,6 +112,7 @@ describe("MCP description lookup", () => {
     });
     return {
       catalogRef,
+      lookupTool,
       replace: (names: string[]) =>
         registerHeadlessToolSearchCatalog({ catalogRef, tools: tools(names) }),
       hook,
@@ -142,6 +144,55 @@ describe("MCP description lookup", () => {
       expect(hook).toHaveBeenCalledTimes(2);
     },
   );
+
+  it.each([
+    ["a trailing note", " extra details"],
+    ["a repeated suffix with a note", "-archive__lookup-x extra details"],
+    ["a runaway suffix", "-archive__lookupabcde" + "-lookup".repeat(10_000)],
+  ])("offers the same visible id for %s without truncating the request", async (_, suffix) => {
+    const { describeTool, hook } = setup();
+    const candidateId = "mcp:notes-archive:notes-archive__lookup";
+    const id = (candidateId + suffix).slice(0, 59_028);
+    await expect(describeTool.execute("repair", { id })).resolves.toMatchObject({
+      details: { id: candidateId },
+    });
+    expect(hook.mock.calls[0]?.[0].toolDescriptionLookup).toEqual({
+      id,
+      status: "unknown",
+      candidateId,
+    });
+  });
+
+  it("preserves an exact long dynamic id and drops a stale candidate after catalog replacement", async () => {
+    const { catalogRef, describeTool, hook, replace, lookupTool: tool } = setup();
+    const name = "notes-archive__lookup" + "-archive".repeat(64);
+    const id = "mcp:notes-archive:" + name;
+    const dynamic = copyAgentToolMetadata(tool, { ...tool, name });
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool, dynamic] });
+    await expect(describeTool.execute("exact", { id })).resolves.toMatchObject({ details: { id } });
+    expect(hook.mock.calls[0]?.[0].toolDescriptionLookup).toEqual({ id, status: "found" });
+    const continuation = id + " extra details";
+    await expect(describeTool.execute("too-long", { id: continuation })).rejects.toThrow(
+      "Unknown tool id",
+    );
+    expect(hook.mock.calls[1]?.[0].toolDescriptionLookup).toEqual({
+      id: continuation,
+      status: "unknown",
+    });
+    replace(["other"]);
+    const stale = "mcp:notes-archive:notes-archive__lookup extra details";
+    await expect(describeTool.execute("stale", { id: stale })).rejects.toThrow("Unknown tool id");
+    expect(hook.mock.calls[2]?.[0].toolDescriptionLookup).toEqual({ id: stale, status: "unknown" });
+  });
+
+  it("rejects a partial server name even when it is a visible catalog entry", async () => {
+    const { catalogRef, describeTool, hook, lookupTool: tool } = setup();
+    const partial = copyAgentToolMetadata(tool, { ...tool, name: "notes" });
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [partial] });
+    const id = "mcp:notes-archive:notes-archive__lookup extra details";
+    await expect(describeTool.execute("partial", { id })).rejects.toThrow("Unknown tool id");
+    expect(hook.mock.calls[0]?.[0].toolDescriptionLookup).toEqual({ id, status: "unknown" });
+  });
 
   it("withholds suggestions outside the run allowlist or without an authoritative catalog", async () => {
     const { describeTool, hook } = setup(true, []);
