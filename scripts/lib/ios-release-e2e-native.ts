@@ -124,6 +124,17 @@ const UNAVAILABLE_SEND_PREFIXES = [
   ["OpenClaw is busy saving your conversation.", "storage-busy"],
   ["OpenClaw's storage worker ran out of memory.", "storage-memory"],
   ["The database connection was lost.", "storage-connection"],
+  ["Gateway access policy is unavailable;", "operator-policy"],
+  ["Agent main has not completed startup inspection and preparation.", "agent-startup"],
+  ["database locked by another process", "agent-locked"],
+  ["StateDatabaseAccessError: Schema lock", "schema-lock"],
+  ["StateDatabaseAccessError: Offline maintenance", "offline-maintenance"],
+  ["OpenClaw couldn't save your conversation because the disk is full.", "storage-full"],
+  ["OpenClaw doesn't have permission to save your conversation.", "storage-permission"],
+  ["OpenClaw couldn't save your conversation. Check the storage", "storage-io"],
+  ["This conversation changed while OpenClaw was working.", "writer-fenced"],
+  ["OpenClaw couldn't confirm the last update to this conversation.", "session-reconciliation"],
+  ["agent returned an error payload", "agent-error"],
 ] as const;
 
 function collectUnavailableSendFacts(log: string, facts: Set<string>) {
@@ -1233,6 +1244,16 @@ export async function createNativeDependencies(options: {
                               facts.add("provider-evidence-read");
                             } catch {
                               facts.add("provider-evidence-unavailable");
+                              if (requests.status === "fulfilled") {
+                                facts.add("provider-log:invalid");
+                              } else {
+                                const reason: unknown = requests.reason;
+                                facts.add(
+                                  isRecord(reason) && reason.code === "ENOENT"
+                                    ? "provider-log:missing"
+                                    : "provider-log:unreadable",
+                                );
+                              }
                             }
                             if (
                               history.status === "fulfilled" &&

@@ -1101,6 +1101,7 @@ it.each([
   "reply-failure-history-error",
   "reply-failure-source-only",
   "reply-failure-app-log-error",
+  "reply-failure-no-request-log",
 ])("native adapter owns admission, build, test and cleanup for %s", async (scenario) => {
   const temp = tempDirs.make("ios-release-e2e-adapter-");
   const developerDir = tempDirs.make("ios-release-e2e-developer-");
@@ -1574,7 +1575,7 @@ it.each([
         if (scenario === "reader-failure") {
           return 65;
         }
-      } else {
+      } else if (scenario !== "reply-failure-no-request-log") {
         const stages =
           scenario === "provider-duplicate"
             ? ["first", "first", "second", "relaunch"]
@@ -1725,6 +1726,9 @@ it.each([
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Chat history is rebuilding. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] private chat.send unavailable during gateway startup\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Gateway access policy is unavailable; private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Agent main has not completed startup inspection and preparation. private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] OpenClaw couldn't confirm the last update to this conversation. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNKNOWN_CODE] private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [private] private\n" +
           "[2026-09-26T00:00:00Z] chat.ui send failed sessionKey=private error=private\n" +
@@ -2121,9 +2125,13 @@ it.each([
                 "chat-transcript-present:true",
                 "chat-send-present:false",
               ]),
-          "provider-latest-user:relaunch",
-          "provider-body-tail:first",
-          "provider-marker-match:false",
+          ...(scenario === "reply-failure-no-request-log"
+            ? ["provider-evidence-unavailable", "provider-log:missing"]
+            : [
+                "provider-latest-user:relaunch",
+                "provider-body-tail:first",
+                "provider-marker-match:false",
+              ]),
           "model-any-request-stage:start",
           "model-any-request-stage:completed",
           expect.stringMatching(/^failure-evidence-at-ms:\d+$/),
@@ -2140,6 +2148,9 @@ it.each([
                 "app-send-stage:failed",
                 "app-send-rpc-error:UNAVAILABLE",
                 "app-send-unavailable:history-rebuilding",
+                "app-send-unavailable:operator-policy",
+                "app-send-unavailable:agent-startup",
+                "app-send-unavailable:session-reconciliation",
                 "app-send-unavailable:other",
                 "app-send-rpc-error:INVALID_REQUEST",
                 "app-send-stage:dispatch-route-changed",
