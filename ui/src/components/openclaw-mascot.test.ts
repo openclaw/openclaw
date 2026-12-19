@@ -78,12 +78,12 @@ it("pauses for reduced motion and hidden documents, and cancels playback on remo
   await waitForSolid(() => expect(requestFrame).toHaveBeenCalledOnce());
 
   motionQuery.matches = true;
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+  motionQuery.dispatchEvent(new Event("change"));
   await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledOnce());
   expect(requestFrame).toHaveBeenCalledOnce();
 
   motionQuery.matches = false;
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+  motionQuery.dispatchEvent(new Event("change"));
   await waitForSolid(() => expect(requestFrame).toHaveBeenCalledTimes(2));
 
   visibility.mockReturnValue("hidden");
@@ -98,7 +98,7 @@ it("pauses for reduced motion and hidden documents, and cancels playback on remo
   mascot.remove();
   await waitForSolid(() => expect(cancelFrame).toHaveBeenCalledTimes(3));
   document.dispatchEvent(new Event("visibilitychange"));
-  motionQuery.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+  motionQuery.dispatchEvent(new Event("change"));
   expect(requestFrame).toHaveBeenCalledTimes(3);
   expect(warning.mock.calls.flat().join(" ")).not.toContain("STRICT_READ_UNTRACKED");
 });
