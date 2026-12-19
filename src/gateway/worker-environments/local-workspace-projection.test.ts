@@ -15,6 +15,7 @@ import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.t
 import { requireGit } from "../../agents/worktrees/git.js";
 import { deleteRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
+import { finishRetiredCheckoutForExpiryFixture } from "../../agents/worktrees/service.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -996,6 +997,7 @@ it("waits between failed scheduled expiry checks but allows immediate manual rec
   const projection = await prepare();
   const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
   expect(removed.removed).toBe(true);
+  await finishRetiredCheckoutForExpiryFixture(owner.worktree);
   expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
   const gitWorker = await import("../../infra/git-worker.js");
   using operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
