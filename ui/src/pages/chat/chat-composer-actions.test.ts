@@ -142,6 +142,61 @@ describe("renderChatComposer controls", () => {
     },
   );
 
+  const statusText = (container: Element) =>
+    container.querySelector('.agent-chat__composer-status-band[role="status"]')?.textContent;
+
+  it.each([
+    [undefined, "chat.runControls.sendMessage"],
+    ["interrupt", "chat.runControls.sendMessage"],
+    ["steer", "chat.followUpModeSteer"],
+    ["queue", "chat.runControls.queueMessage"],
+    ["collect", "chat.runControls.queueMessage"],
+    ["followup", "chat.runControls.queueMessage"],
+  ] as const)("explains a pending send and restores %s after acknowledgment", (mode, label) => {
+    const { container, props, onSend } = renderRunShortcut("Correction", mode, { sending: true });
+    expect(primaryButton(container).getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
+    expect(statusText(container)).toContain("Waiting for the previous message to send");
+    renderComposerInto(container, { ...props, sending: false });
+    expect(statusText(container)).toBeUndefined();
+    const action = primaryButton(container);
+    expect(action.getAttribute("aria-label")).toBe(t(label));
+    expect(action.disabled).toBe(false);
+    expect(textarea(container).value).toBe("Correction");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("explains an attachment-only follow-up", () => {
+    const { container } = renderComposer(
+      activeRun({
+        sending: true,
+        attachments: [{ id: "image", mimeType: "image/png", fileName: "proof.png" }],
+      }),
+    );
+    expect(statusText(container)).toContain("Waiting for the previous message to send");
+  });
+
+  it.each(["", "   "])("keeps Stop quiet for %j", (draft) => {
+    const { container } = renderComposer(activeRun({ draft, sending: true }));
+    expect(primaryButton(container).getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
+    expect(statusText(container)).toBeUndefined();
+  });
+
+  it("keeps the sending button when there is no run to stop", () => {
+    const { container } = renderComposer({ draft: "Correction", sending: true });
+    expect(primaryButton(container).disabled).toBe(true);
+    expect(statusText(container)).toBeUndefined();
+  });
+
+  it("shows the submission reason alongside Stop", () => {
+    const { container } = renderComposer(
+      activeRun({
+        draft: "/compact",
+        submitDisabledReason: "Loading conversation…",
+      }),
+    );
+    expect(statusText(container)).toContain("Loading conversation…");
+  });
+
   it("keeps desktop and mobile Stop available with a pending attachment", () => {
     const onAbort = vi.fn();
     const onTypingChange = vi.fn();
@@ -155,6 +210,7 @@ describe("renderChatComposer controls", () => {
     });
     const stop = primaryButton(container);
 
+    expect(statusText(container)).toContain(t("chat.composer.preparingAttachments"));
     expect(stop.disabled).toBe(false);
     expect(stop.getAttribute("aria-label")).toBe(t("chat.runControls.stop"));
     expect(container.querySelectorAll(".chat-desktop-primary-action")).toHaveLength(1);

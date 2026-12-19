@@ -307,11 +307,38 @@ export function ComposerTalkStartButton(props: { onStart: () => void }) {
   );
 }
 
+function hasComposedContent(controls: ChatRunControlsProps) {
+  return Boolean(controls.draft.trim() || controls.hasAttachments);
+}
+
+function sendDisabledReason(controls: ChatRunControlsProps) {
+  return controls.canSend && canSubmitBeforeChatHistory(controls.draft)
+    ? null
+    : controls.submitDisabledReason;
+}
+
+export function blockedFollowUpReason(controls: ChatRunControlsProps) {
+  if (
+    !controls.canAbort ||
+    controls.voiceActive ||
+    controls.readDictation?.()?.active ||
+    !hasComposedContent(controls)
+  ) {
+    return null;
+  }
+  if (controls.preparingAttachments) {
+    return controls.videoPreparationStatus?.message ?? t("chat.composer.preparingAttachments");
+  }
+  return (
+    sendDisabledReason(controls) ??
+    (controls.sending ? t("chat.composer.waitingForPreviousSend") : null)
+  );
+}
+
 export function renderChatPrimaryActionsSolid(
   props: ChatRunControlsProps & { recordingControls?: ChatAttachmentControlsProps },
 ) {
   const MicrophonePicker = renderMicrophonePickerSolid;
-  const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
   const labels = () =>
     props.suggestionComposer
       ? (["chat.sessionSuggestions.suggest", "chat.sessionSuggestions.suggestMessage"] as const)
@@ -325,22 +352,20 @@ export function renderChatPrimaryActionsSolid(
   const alternateLabel = () =>
     t(props.alternateFollowUpMode === "queue" ? "chat.runControls.queue" : "chat.queue.steer");
   const alternateAvailable = () =>
-    props.alternateFollowUpMode && props.canSend && hasComposedContent();
+    props.alternateFollowUpMode && props.canSend && hasComposedContent(props);
   const voiceErrored = () => props.voiceStatus === "error";
   const cameraLabel = () =>
     t(props.voiceVideoEnabled ? "chat.composer.turnCameraOff" : "chat.composer.turnCameraOn");
-  const sendDisabledReason = () =>
-    props.canSend && canSubmitBeforeChatHistory(props.draft) ? null : props.submitDisabledReason;
-  const sendBusy = () => props.sending || Boolean(sendDisabledReason() && props.submitPending);
+  const sendBusy = () => props.sending || Boolean(sendDisabledReason(props) && props.submitPending);
   const sendStatus = () =>
-    sendDisabledReason() ??
+    sendDisabledReason(props) ??
     (props.sending
       ? t("chat.composer.sendingMessage")
-      : hasComposedContent()
+      : hasComposedContent(props)
         ? null
         : t("chat.composer.emptyHint"));
   const hasSendableContent = () =>
-    hasComposedContent() && props.canSend && !props.sending && !sendDisabledReason();
+    hasComposedContent(props) && props.canSend && !props.sending && !sendDisabledReason(props);
   const showShortcutTooltip = () =>
     !isMobileBrowserPlatform() && !props.preparingAttachments && sendStatus() == null;
   const SendAction = () => (

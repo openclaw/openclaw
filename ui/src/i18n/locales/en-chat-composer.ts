@@ -43,6 +43,7 @@ const catalog = {
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
+      waitingForPreviousSend: "Waiting for the previous message to send",
       working: "{name} is working",
       runDone: "Done",
       runInterrupted: "Interrupted",
