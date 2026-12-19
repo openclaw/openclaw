@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { asOptionalRecord, expectDefined } from "@openclaw/normalization-core";
@@ -15,6 +16,15 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { createClaudeParser, joinJsonlFrames } from "../../agents/cli-output.test-helpers.js";
+import { buildPreparedCliRunContext } from "../../agents/cli-runner.test-helpers.js";
+import { resolveCliAssistantRows } from "../../agents/cli-runner/assistant-identity.js";
+import { buildCliRunResult } from "../../agents/cli-runner/cli-run-settlement.js";
+import {
+  collectCliNativeReplies,
+  persistCliAssistantTranscript,
+} from "../../agents/cli-runner/cli-run-transcript.js";
+import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import {
   bindActiveCronCreatorAuthorityResolver,
   runWithCronCreatorAuthorityCapabilityResolver,
@@ -27,6 +37,7 @@ import type {
   ReplyDispatchRun,
 } from "../../auto-reply/get-reply-options.types.js";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { getTotalPendingReplies } from "../../auto-reply/reply/dispatcher-registry.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
@@ -65,6 +76,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import * as transcriptEvents from "../../sessions/transcript-events.js";
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -73,6 +85,7 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import { markChatAbortTerminalOutcome } from "../chat-abort-lifecycle-internal.js";
 import { consumeCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
+import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
 import { createChatRunState } from "../server-chat-state.js";
 import * as gatewaySessionWorker from "../session-utils-store-worker.js";
 import { STALE_WORKER_BUILD_REASON } from "../worker-environments/admission.js";
@@ -90,6 +103,7 @@ import {
   TINY_JPEG_BASE64,
   TINY_PNG_BASE64,
 } from "./chat-message.test-fixtures.js";
+import { createAssistantCommentaryMediaCustody } from "./chat-send-commentary-media.js";
 import { handleChatSend } from "./chat-send-handler.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import { createChatSendLateReplyFinalizer } from "./chat-send-source-finalization.js";
@@ -3144,49 +3158,198 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     paired: boolean;
     usageLine?: string;
     internalBlocks?: true;
+    nativeCli?: true;
   }) {
     const first = writeSavedPng(params.fixtureDir, "first.png");
     const second = writeSavedPng(params.fixtureDir, "second.png");
     const runId = "queued-followup-run";
     mockState.sessionEntry = { lifecycleRevision: "revision-a" };
     await seedSqliteSessionEntry(mockState.sessionEntry);
-    const committed = await appendTranscriptMessage(transcriptScope(), {
-      idempotencyLookup: "scan",
-      now: 1,
-      message: {
-        role: "assistant",
-        content: [
-          ...(params.internalBlocks
-            ? [
-                { type: "thinking", thinking: "private plan" },
-                { type: "toolCall", id: "call-1", name: "render", arguments: { width: 390 } },
-              ]
-            : []),
-          { type: "text", text: `First render\nMEDIA:${first}\nSecond render\nMEDIA:${second}` },
-        ],
-        api: "openai-responses",
-        provider: "openclaw",
-        model: "worker",
-        usage: createZeroUsageFixture(),
-        stopReason: "stop",
-        timestamp: 1,
-        __openclaw: { runId: params.messageRunId },
-      },
-    });
-    const payload = setReplyPayloadMetadata(
-      {
-        text: `First render\nSecond render${params.usageLine ? `\n${params.usageLine}` : ""}`,
-        mediaUrl: first,
-        mediaUrls: [first, second],
-        trustedLocalMedia: true,
-      },
-      {
-        ...(params.paired
-          ? { assistantTranscriptSource: { committedMessageId: committed.messageId } }
-          : {}),
-        ...(params.usageLine ? { responseUsageLine: params.usageLine } : {}),
-      },
-    );
+    let payloads: ReplyPayload[];
+    let originals: unknown[] | undefined;
+    if (params.nativeCli) {
+      const actualTranscriptEvents = await vi.importActual<
+        typeof import("../../sessions/transcript-events.js")
+      >("../../sessions/transcript-events.js");
+      using _ = vi
+        .spyOn(transcriptEvents, "emitSessionTranscriptUpdate")
+        .mockImplementation((update) => {
+          mockState.emittedTranscriptUpdates.push(update);
+          actualTranscriptEvents.emitSessionTranscriptUpdate(update);
+        });
+      const progress = writeSavedPng(params.fixtureDir, "progress.png");
+      const cfg = readChatDirectiveConfig(mockState);
+      const sessionKey = "agent:main:main";
+      const context = buildPreparedCliRunContext({
+        config: cfg,
+        sessionTarget: { ...transcriptScope(), sessionKey },
+        workspaceDir: params.fixtureDir,
+        runId,
+      });
+      const custody = createAssistantCommentaryMediaCustody({
+        session: {
+          cfg,
+          sessionKey,
+          agentId: "main",
+          storePath: mockState.storePath,
+          sessionLoadOptions: { agentId: "main" },
+        },
+        accountId: undefined,
+        getRunId: () => runId,
+        isCurrent: () => params.current,
+        logGateway: createChatContext().logGateway,
+      });
+      const texts = [
+        `Working\nMEDIA:${progress}`,
+        `First render\nMEDIA:${first}`,
+        `Second render\nMEDIA:${second}`,
+      ];
+      payloads = await custody.run(async () => {
+        Object.assign(context.params, {
+          storePath: mockState.storePath,
+          persistAssistantTranscript: true,
+          prepareAssistantTranscriptMessage: custody.prepareAssistantTranscriptMessage,
+        });
+        const native = collectCliNativeReplies(context.params, context.modelId);
+        const parser = createClaudeParser(native.callbacks);
+        parser.push(
+          joinJsonlFrames(
+            {
+              type: "assistant",
+              session_id: "native",
+              uuid: "progress",
+              message: {
+                id: "work",
+                role: "assistant",
+                stop_reason: "tool_use",
+                content: [
+                  { type: "text", text: texts[0] },
+                  { type: "tool_use", id: "read", name: "Read", input: { file_path: "input.txt" } },
+                ],
+              },
+            },
+            {
+              type: "user",
+              message: {
+                role: "user",
+                content: [{ type: "tool_result", tool_use_id: "read", content: "Read." }],
+              },
+            },
+            {
+              type: "assistant",
+              session_id: "native",
+              uuid: "tool-answer",
+              message: {
+                id: "tool-answer",
+                role: "assistant",
+                stop_reason: "end_turn",
+                content: [{ type: "text", text: "Tool result." }],
+              },
+            },
+            {
+              type: "result",
+              subtype: "success",
+              result: `${texts[0]}\n\nTool result.`,
+              openclaw_interim_result: true,
+            },
+            ...texts.slice(1).map((text, index) => ({
+              type: "assistant",
+              session_id: "native",
+              uuid: `answer-${index}`,
+              message: {
+                id: "answers",
+                role: "assistant",
+                stop_reason: index === 1 ? "end_turn" : null,
+                content: [{ type: "text", text }],
+              },
+            })),
+            { type: "result", subtype: "success", result: texts.slice(1).join("\n\n") },
+          ),
+        );
+        parser.finish();
+        const parsed = parser.getOutput();
+        assert(parsed);
+        const output = {
+          ...parsed,
+          toolMediaUrls: [progress],
+          toolTrustedLocalMedia: true,
+        };
+        const receipt = await persistCliAssistantTranscript({
+          runParams: context.params,
+          ...resolveCliAssistantRows({
+            output,
+            cliSessionId: output.sessionId,
+            nativeReplies: [...native.replies.values()],
+            sourceReplyWasDelivered: false,
+          }),
+          modelId: context.modelId,
+          stopReason: "stop",
+        });
+        originals = (await readRawActiveAssistantTranscriptMessages()).map(({ content }) =>
+          structuredClone(content),
+        );
+        const result = buildCliRunResult({
+          context,
+          output,
+          preparedReply: prepareCliRunTerminalReply(context, output),
+          assistantTranscriptOwned: receipt.owned,
+          assistantTranscriptIdempotencyKey: receipt.idempotencyKey,
+          assistantTranscriptSources: receipt.sources,
+          usedHistoryPrompt: false,
+          userTurnHandled: true,
+          sessionBindingDisabled: true,
+          preparedContextAgentMeta: {},
+        });
+        expect(result.payloads?.map(({ text }) => text)).toEqual(output.textParts);
+        return (
+          await buildReplyPayloads({
+            payloads: result.payloads ?? [],
+            blockStreamingEnabled: false,
+            blockReplyPipeline: null,
+            replyToMode: "off",
+          })
+        ).replyPayloads;
+      });
+    } else {
+      const committed = await appendTranscriptMessage(transcriptScope(), {
+        idempotencyLookup: "scan",
+        now: 1,
+        message: {
+          role: "assistant",
+          content: [
+            ...(params.internalBlocks
+              ? [
+                  { type: "thinking", thinking: "private plan" },
+                  { type: "toolCall", id: "call-1", name: "render", arguments: { width: 390 } },
+                ]
+              : []),
+            { type: "text", text: `First render\nMEDIA:${first}\nSecond render\nMEDIA:${second}` },
+          ],
+          api: "openai-responses",
+          provider: "openclaw",
+          model: "worker",
+          usage: createZeroUsageFixture(),
+          stopReason: "stop",
+          timestamp: 1,
+          __openclaw: { runId: params.messageRunId },
+        },
+      });
+      const payload = setReplyPayloadMetadata(
+        {
+          text: `First render\nSecond render${params.usageLine ? `\n${params.usageLine}` : ""}`,
+          mediaUrl: first,
+          mediaUrls: [first, second],
+          trustedLocalMedia: true,
+        },
+        {
+          ...(params.paired
+            ? { assistantTranscriptSource: { committedMessageId: committed.messageId } }
+            : {}),
+          ...(params.usageLine ? { responseUsageLine: params.usageLine } : {}),
+        },
+      );
+      payloads = [payload];
+    }
     const settle = vi.fn<BoundCommittedMediaSettlement>((settlement) =>
       settleCommittedAssistantMedia({
         ...settlement,
@@ -3212,7 +3375,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     await finalize({
       runId,
       clientRunId: "queued-source",
-      payloads: [payload],
+      payloads,
       completion: { kind: "completed" },
       isCurrent: () => params.current,
     });
@@ -3220,6 +3383,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       context,
       settle,
       localPaths: [first, second],
+      originals,
       messages: await readActiveAssistantTranscriptMessages(),
     };
   }
@@ -3295,6 +3459,68 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       );
     },
   );
+
+  it("settles queued native rows separately while retaining independent same-URL tool media", async () => {
+    await withTranscriptFixtureState("openclaw-chat-send-queued-native-", async (fixtureDir) => {
+      const { context, originals } = await finalizeQueuedCommittedMedia({
+        fixtureDir,
+        messageRunId: "queued-followup-run",
+        boundRevision: "revision-a",
+        current: true,
+        paired: true,
+        nativeCli: true,
+      });
+      const raw = await readRawActiveAssistantTranscriptMessages();
+      expect(raw).toHaveLength(4);
+      expect(raw.map(({ content }) => content)).toEqual(originals);
+      expect(
+        raw.map(
+          ({ content }) => asOptionalRecord(Array.isArray(content) ? content[0] : undefined)?.text,
+        ),
+      ).toEqual([
+        `Working\nMEDIA:${path.join(fixtureDir, "progress.png")}`,
+        "Tool result.",
+        `First render\nMEDIA:${path.join(fixtureDir, "first.png")}`,
+        `Second render\nMEDIA:${path.join(fixtureDir, "second.png")}`,
+      ]);
+      const rows = loadTranscriptEventsSync(transcriptScope()).flatMap((event) => {
+        const row = asOptionalRecord(event);
+        const message = asOptionalRecord(row?.message);
+        return message?.role === "assistant" ? [{ id: row?.id, message }] : [];
+      });
+      const records = await listManagedImageRecordEntries({ sessionKey: "agent:main:main" });
+      expect(records).toHaveLength(4);
+      for (const [index, row] of rows.entries()) {
+        const labels =
+          index < 2 ? ["progress.png"] : index === 2 ? ["first.png"] : ["second.png"];
+        const owned = records.filter(({ record }) => record.messageId === row.id);
+        expect(owned).toHaveLength(labels.length);
+        expect(owned.map(({ record }) => record.alt)).toEqual(expect.arrayContaining(labels));
+        const projected = projectAssistantDisplayContent(row.message);
+        const content = Array.isArray(projected.content) ? projected.content : [];
+        expect(
+          content
+            .map(asOptionalRecord)
+            .filter((block) => block?.type === "image")
+            .map((block) => block?.alt),
+        ).toEqual(labels);
+      }
+      const broadcast = lastBroadcastPayload(context);
+      expect(broadcast?.state).toBe("final");
+      const message = asOptionalRecord(broadcast?.message);
+      const content = Array.isArray(message?.content) ? message.content : [];
+      expect(
+        content
+          .map(asOptionalRecord)
+          .filter((block) => block?.type === "image")
+          .map((block) => block?.alt),
+      ).toEqual(["progress.png", "first.png", "second.png"]);
+      expect(JSON.stringify(content)).not.toContain("Working");
+      expect(JSON.stringify(content)).not.toContain("MEDIA:");
+      expect(JSON.stringify(content)).toContain("First render");
+      expect(JSON.stringify(content)).toContain("Second render");
+    });
+  });
 
   it("keeps the queued caption and usage footer once after settling committed media", async () => {
     await withTranscriptFixtureState("openclaw-chat-send-queued-usage-", async (fixtureDir) => {

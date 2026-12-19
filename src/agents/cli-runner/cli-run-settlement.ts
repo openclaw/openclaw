@@ -1,6 +1,6 @@
-import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
-import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
+import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
@@ -517,7 +517,7 @@ function resolveCliPayloadTranscriptSource(
     source &&
     "unkeyed" in source &&
     sources.unkeyed?.kind === "terminal" &&
-    partIndex === output.replySources?.currentPartIndex
+    partIndex === (output.replySources ? output.replySources.parts.length - 1 : undefined)
   ) {
     primary = sources.unkeyed.anchor;
     rows = [primary];
@@ -623,6 +623,18 @@ export function buildCliRunResult(params: {
     toolTrustedLocalMedia: output.toolTrustedLocalMedia,
     sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
   });
+  for (const payload of payloadsWithToolMedia ?? []) {
+    if (getReplyPayloadMetadata(payload)?.assistantTranscriptSource) {
+      setReplyPayloadMetadata(payload, {
+        assistantTranscriptStructuredMediaUrls: [
+          ...(payload.mediaUrls ?? []),
+          ...(payload.mediaUrl && !payload.mediaUrls?.includes(payload.mediaUrl)
+            ? [payload.mediaUrl]
+            : []),
+        ],
+      });
+    }
+  }
   const replyExpectation = resolveReplyExpectation(runParams);
   const payloadsForVisibleCompletion = filterAgentRunTerminalPayloadsForPresentation({
     payloads: payloadsWithToolMedia,

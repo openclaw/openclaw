@@ -1,4 +1,10 @@
-import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import {
   readTranscriptEventId,
   readTranscriptEventMessage,
@@ -8,8 +14,17 @@ import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
 import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
+import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { splitMediaFromOutput } from "../../media/parse.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
-import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import {
+  ASSISTANT_DISPLAY_CONTENT_FIELD,
+  readAssistantDisplayContent,
+} from "../../shared/assistant-display-content.js";
+import { readAssistantTextBlocksForPhase } from "../../shared/chat-message-content.js";
 import type { AssistantDisplayContentBlock } from "./chat-assistant-content.js";
 import type { ResolvedAssistantTranscriptScope } from "./chat-transcript-persistence.js";
 
@@ -51,7 +66,7 @@ export async function readCommittedCliReplyMediaOwners(params: {
   abortSignal?: AbortSignal;
   assertCurrent: () => void;
 }) {
-  type Source = { anchor: TranscriptEntryAnchor; message: Record<string, unknown> };
+  type Source = CommittedCliReplyMediaSource;
   const result = new Map<ReplyPayload, { replies: Source[]; primary?: Source }>();
   const selections = params.payloads.flatMap((payload) => {
     const metadata = getReplyPayloadMetadata(payload);
@@ -109,4 +124,138 @@ export async function readCommittedCliReplyMediaOwners(params: {
     }
   }
   return result;
+}
+
+export type CommittedCliReplyMediaSource = {
+  anchor: TranscriptEntryAnchor;
+  message: Record<string, unknown>;
+};
+
+export type AssistantTranscriptMediaGroup = {
+  plan: OutboundPayloadPlan[];
+  source?: CommittedCliReplyMediaSource;
+  payloads: Set<ReplyPayload>;
+  responseUsageLine?: string;
+};
+
+export function planAssistantTranscriptMedia(params: {
+  plan: readonly OutboundPayloadPlan[];
+  owners?: Awaited<ReturnType<typeof readCommittedCliReplyMediaOwners>>;
+  originalPayloads?: readonly ReplyPayload[];
+}) {
+  const cliGroups = new Map<
+    string,
+    AssistantTranscriptMediaGroup & {
+      source: CommittedCliReplyMediaSource;
+      nativeMediaKeys: Set<string>;
+      mediaKeys: Set<string>;
+    }
+  >();
+  const uncommitted: AssistantTranscriptMediaGroup = { plan: [], payloads: new Set() };
+  for (const entry of params.plan) {
+    const owners = params.owners?.get(entry.payload);
+    if (!owners) {
+      uncommitted.plan.push(entry);
+      uncommitted.payloads.add(entry.payload);
+      continue;
+    }
+    const media = collectReplyMediaEntries(entry.payload, entry.parts.mediaUrls).map((item) =>
+      Object.assign(item, {
+        keys: [item.url, ...(item.sourceUrls ?? [])]
+          .map(normalizeMediaReferenceForComparison)
+          .filter(Boolean),
+      }),
+    );
+    const metadata = getReplyPayloadMetadata(entry.payload);
+    const explicitUrls = new Set(
+      (
+        metadata?.assistantTranscriptStructuredMediaUrls ??
+        collectReplyMediaEntries(params.originalPayloads?.[entry.sourceIndex] ?? {}).flatMap(
+          (item) => [item.url, ...(item.sourceUrls ?? [])],
+        )
+      )
+        .map(normalizeMediaReferenceForComparison)
+        .filter(Boolean),
+    );
+    const addPlan = (target: AssistantTranscriptMediaGroup, selected: typeof media) => {
+      target.payloads.add(entry.payload);
+      if (selected.length) {
+        target.plan.push(
+          ...createStructuredOutboundPayloadPlan([
+            copyReplyPayloadMetadata(entry.payload, {
+              ...entry.payload,
+              text: undefined,
+              mediaUrl: undefined,
+              mediaUrls: selected.map(({ url }) => url),
+              attachments: entry.payload.attachments
+                ? selected.map(({ attachment }) => attachment ?? {})
+                : undefined,
+            }),
+          ]),
+        );
+      }
+    };
+    for (const source of owners.replies) {
+      const { anchor, message } = source;
+      let group = cliGroups.get(anchor.entryId);
+      if (!group) {
+        const authored = new Set(
+          filterStringEntries(asOptionalRecord(message.openclawDelivery)?.mediaUrls),
+        );
+        const finalBlocks = readAssistantTextBlocksForPhase(message, "final_answer");
+        const blocks =
+          message.display === false
+            ? []
+            : finalBlocks.length
+              ? finalBlocks
+              : readAssistantTextBlocksForPhase(message);
+        const finalUrls = new Set(
+          blocks.flatMap(({ text }) =>
+            (splitMediaFromOutput(text).mediaUrls ?? [])
+              .filter((url) => authored.has(url))
+              .map(normalizeMediaReferenceForComparison),
+          ),
+        );
+        const decorated = Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD]);
+        group = {
+          source,
+          nativeMediaKeys: decorated ? new Set() : finalUrls,
+          mediaKeys: decorated ? finalUrls : new Set(),
+          plan: [],
+          payloads: new Set(),
+        };
+        cliGroups.set(anchor.entryId, group);
+      }
+      const target = group;
+      const primary = owners.primary?.anchor.entryId === anchor.entryId;
+      if (primary) {
+        target.responseUsageLine = metadata?.responseUsageLine;
+      }
+      addPlan(
+        target,
+        media.filter(({ keys }) => {
+          if (
+            keys.some((key) => target.mediaKeys.has(key)) ||
+            (!keys.some((key) => target.nativeMediaKeys.has(key)) &&
+              !(primary && keys.some((key) => explicitUrls.has(key))))
+          ) {
+            return false;
+          }
+          keys.forEach((key) => target.mediaKeys.add(key));
+          return true;
+        }),
+      );
+    }
+    if (!owners.primary) {
+      addPlan(
+        uncommitted,
+        media.filter(({ keys }) => keys.some((key) => explicitUrls.has(key))),
+      );
+    }
+  }
+  const groups: AssistantTranscriptMediaGroup[] = [...cliGroups.values()];
+  if (uncommitted.plan.some(({ parts }) => parts.mediaUrls.length > 0)) {
+    groups.push(uncommitted);
+  }
+  return groups;
 }

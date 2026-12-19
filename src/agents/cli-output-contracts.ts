@@ -57,7 +57,7 @@ export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
   textParts?: string[];
-  replySources?: { parts: readonly (CliReplySource | null)[]; currentPartIndex: number };
+  replySources?: { parts: readonly (CliReplySource | null)[] };
   answerTextParts?: number[];
   pendingNativeText?: string;
   rawText?: string;

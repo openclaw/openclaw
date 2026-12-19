@@ -277,11 +277,8 @@ describe("Claude CLI assistant snapshots", () => {
     expect(output.replySources).toBe(heldSource);
     expect(output.replySources).toEqual({
       parts: [
-        native
-          ? { nativeReplyIds: ["answer"], primaryNativeReplyId: "answer" }
-          : { unkeyed: true },
+        native ? { nativeReplyIds: ["answer"], primaryNativeReplyId: "answer" } : { unkeyed: true },
       ],
-      currentPartIndex: 0,
     });
     expect(rows.nativeReplies).toMatchObject([
       { text: "Checking.", externalId: "note", phase: "commentary" },
@@ -307,7 +304,6 @@ describe("Claude CLI assistant snapshots", () => {
     const first = parser.getOutput();
     expect(first?.replySources).toEqual({
       parts: [{ nativeReplyIds: ["first-a", "first-b"], primaryNativeReplyId: "first-b" }],
-      currentPartIndex: 0,
     });
     parser.push(
       joinJsonlFrames(
@@ -320,7 +316,6 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.text).toBe(first?.text);
     expect(parser.getOutput()?.replySources).toEqual({
       parts: [{ nativeReplyIds: ["first-a", "first-b", "second"], primaryNativeReplyId: "second" }],
-      currentPartIndex: 0,
     });
   });
 

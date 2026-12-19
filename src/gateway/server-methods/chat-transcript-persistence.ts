@@ -753,6 +753,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
   scope: ResolvedAssistantTranscriptScope;
   readSource?: CapturedSessionEntryReadSource;
+  onMessageRewritten?: (message: Record<string, unknown>, generation?: string) => void;
 }): Promise<{ messageId: string } | null> {
   const mediaOnly =
     !params.responseUsageLine &&
@@ -767,6 +768,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
       }
       return false;
     });
+  let rewrittenMessage: Record<string, unknown> | undefined;
   const rewriteMessage = (message: Record<string, unknown>) => {
     if (mediaOnly && Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD])) {
       const previous = readAssistantDisplayContent(message);
@@ -780,12 +782,13 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         content: message.content,
         [ASSISTANT_DISPLAY_CONTENT_FIELD]: [...previous, ...additions],
       };
-      return recordAssistantManagedMediaUrls(replacement, [
+      rewrittenMessage = recordAssistantManagedMediaUrls(replacement, [
         ...filterStringEntries(transcriptEventRecord(message.openclawDelivery)?.mediaUrls),
         ...params.mediaUrls,
       ]);
+      return rewrittenMessage;
     }
-    return {
+    rewrittenMessage = {
       ...buildAssistantDisplayRewrite({
         message,
         displayContent: params.content,
@@ -796,6 +799,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
       }),
       content: message.content,
     };
+    return rewrittenMessage;
   };
   const source = params.source;
   if (source) {
@@ -818,15 +822,22 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         assertCurrent: captureOwnedTranscriptWriteAssertion(params.scope),
       },
     );
+    if (rewritten && rewrittenMessage) {
+      params.onMessageRewritten?.(rewrittenMessage, rewritten.generation);
+    }
     return rewritten ? { messageId: source.anchor.entryId } : null;
   }
-  return await rewritePreparedAssistantTranscriptMessageForRun({
+  const rewritten = await rewritePreparedAssistantTranscriptMessageForRun({
     scope: params.scope,
     readSource: params.readSource,
     runId: params.runId,
     expectedLifecycleRevision: params.expectedLifecycleRevision,
     rewriteMessage,
   });
+  if (rewritten && rewrittenMessage) {
+    params.onMessageRewritten?.(rewrittenMessage);
+  }
+  return rewritten;
 }
 
 export async function publishAssistantTranscriptRewrite(params: {

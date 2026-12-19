@@ -286,8 +286,7 @@ async function runMediaTurn(
     if (final.cli) {
       for (const [index, payload] of payloadsAtFinal.entries()) {
         const attachments =
-          final.cli.attachmentsByPart?.[index] ??
-          (index === 0 ? final.cli.attachments : undefined);
+          final.cli.attachmentsByPart?.[index] ?? (index === 0 ? final.cli.attachments : undefined);
         if (attachments) {
           payload.attachments = attachments;
         }
@@ -406,7 +405,10 @@ async function runMediaTurn(
       await lifecycle.dispose();
     }
     return (
-      cliResult ?? { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } }
+      cliResult ?? {
+        payloads: [],
+        meta: { durationMs: 0, terminalReply: { disposition: "empty" } },
+      }
     );
   });
   const readMessage = () =>
@@ -780,7 +782,6 @@ it.each([
                     ? { unkeyed: true }
                     : { nativeReplyIds: [last.externalId], primaryNativeReplyId: last.externalId },
                 ],
-          currentPartIndex: scenario === "multiple finals" ? 1 : 0,
         },
         ...(scenario === "unkeyed terminal"
           ? { pendingNativeText: last.text }
@@ -839,7 +840,9 @@ it.each([
       }
       expect(turn.messages).toHaveLength(rows.length);
       if (scenario === "unkeyed terminal") {
-        expect(getReplyPayloadMetadata(turn.payloadsAtFinal[0]!)?.assistantTranscriptSource).toEqual({
+        expect(
+          getReplyPayloadMetadata(turn.payloadsAtFinal[0]!)?.assistantTranscriptSource,
+        ).toEqual({
           committedMessageId: turn.messages.at(-1)?.id,
         });
       }
@@ -1136,7 +1139,6 @@ it("preserves normalized CLI voice flags and positional attachment ownership", (
           sessionId: "native",
           replySources: {
             parts: [{ nativeReplyIds: ["answer"], primaryNativeReplyId: "answer" }],
-            currentPartIndex: 0,
           },
           toolMediaUrls: [voicePath],
           toolTrustedLocalMedia: true,
@@ -1188,7 +1190,6 @@ it.each(["before-finalization", "after-preparation"] as const)(
             sessionId: "native",
             replySources: {
               parts: [{ nativeReplyIds: ["answer"], primaryNativeReplyId: "answer" }],
-              currentPartIndex: 0,
             },
           },
           replies: [

@@ -529,7 +529,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           ? completedResponse
             ? { unkeyed: true }
             : null
-          : previous ?? null;
+          : (previous ?? null);
         if (completedResponse?.finalNativeReplyId) {
           const prior =
             !completedText && previous && "nativeReplyIds" in previous ? previous : undefined;
@@ -549,7 +549,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (
           !replySources ||
           source !== previous ||
-          replySources.currentPartIndex !== partIndex ||
           replySources.parts.length < textParts.length
         ) {
           const parts = [...(replySources?.parts ?? [])];
@@ -557,7 +556,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
             parts.push(null);
           }
           parts[partIndex] = source;
-          replySources = { parts, currentPartIndex: partIndex };
+          replySources = { parts };
         }
       }
       let accepted = output?.preToolText;

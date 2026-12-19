@@ -278,7 +278,8 @@ it.each([
     expect(
       new Set(
         result.payloads?.map(
-          (payload) => getReplyPayloadMetadata(payload)?.assistantTranscriptSource?.committedMessageId,
+          (payload) =>
+            getReplyPayloadMetadata(payload)?.assistantTranscriptSource?.committedMessageId,
         ),
       ).size,
     ).toBe(2);

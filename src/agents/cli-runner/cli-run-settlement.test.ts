@@ -590,7 +590,6 @@ it("preserves the result index when terminal formatting selects one part", async
       rawFinalText: "<final>Later</final>",
       replySources: {
         parts: [null, { unkeyed: true }],
-        currentPartIndex: 1,
       },
     },
     assistantTranscriptOwned: true,
