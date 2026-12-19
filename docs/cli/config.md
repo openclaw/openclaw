@@ -157,7 +157,7 @@ Validates the current config against the active schema without starting the Gate
 
 - Schema refusals from `config set`, `config patch`, and `config unset` explain the affected setting, confirm nothing was saved, and exit `1`.
 - Known retired core settings are reported first. `config get` and `config validate` include the `openclaw doctor --fix` repair hint; JSON errors keep `error.message` and add `repairHint`.
-- Read failures name the file and the underlying error; they do not mean the settings need repair.
+- Read failures name the file and the underlying error. If OpenClaw cannot read the config, `setup` and `configure` exit with status `1` without changing it. Fix the file access or runtime problem and retry before editing settings.
 - Human diagnostics quote literal record keys, such as `agents.defaults.models["provider/model.v1"].alias`, and use brackets for array positions, such as `agents.entries.main.skills[0]`. `issues[].path` in `--json` stays dot-joined.
 - Every registry-declared SecretRef is checked for provider/source compatibility, including disabled plugin or channel config. This can report an inactive mismatch that would not block Gateway startup.
 - Bundled channel schemas are checked without loading the channel plugin. Other plugin schemas are checked only where the plugin is available, and a channel with a missing or unreadable plugin path is kept with warnings; the running Gateway can still reject those keys on reload. Validate where the same plugins are installed.

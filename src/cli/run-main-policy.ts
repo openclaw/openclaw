@@ -196,7 +196,9 @@ export function shouldStartProxyForCli(argv: string[]): boolean {
   return resolveCliNetworkProxyPolicy(policyArgv) === "default";
 }
 
-export function resolveBareRootLaunchPolicy(target: BareRootLaunchTarget): {
+export function resolveBareRootLaunchPolicy(
+  target: Exclude<BareRootLaunchTarget, { kind: "config-read-failure" }>,
+): {
   ttyMessage: string;
   startProxy: boolean;
 } {

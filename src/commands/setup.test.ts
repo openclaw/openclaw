@@ -318,6 +318,8 @@ describe("setupCommand", () => {
           issues: expect.arrayContaining([
             expect.objectContaining({ path: "<root>", message: expect.any(String) }),
           ]),
+          repairHint:
+            "Edit the config file to correct the reported error, then rerun `openclaw config validate`. To try automatic recovery first, run `openclaw doctor --fix`.",
         });
       }
       expect(await fs.readFile(configPath)).toStrictEqual(original);
