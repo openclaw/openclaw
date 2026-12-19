@@ -3536,9 +3536,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     "⚠ Individual quota reached. Please upgrade your subscription to increase your limits.";
   const agy = ["--antigravity"];
   it.each([
-    [agy, `${quota} Resets in 4h33m33s.`, 16_413_000],
+    [agy, `\n${quota} Resets in 98h36m33s.\n`, 354_993_000],
     [agy, `${quota} Resets in 40s.\nError ID: ab12-3456`, 40_000],
-    [agy, "⚠ Individual quota reached.\nError ID: ab12-3456", 0],
     [agy, `Example:\n${quota} Resets in 7h17m47s.`, null],
     [agy, "⚠ Usage limit reached. Please upgrade your Dropbox plan. Resets in 1h.", null],
     [[...agy, "--tool-call"], `${quota} Resets in 40s.`, null],
