@@ -2037,6 +2037,26 @@ it.each([
     expect(
       (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
     ).toBe(mode === "accepted" ? "accepted" : "published");
+    if (mode === "accepted") {
+      request.mockResolvedValue({
+        sessionId: activity.sessionId,
+        messages: [
+          {
+            role: "assistant",
+            content: [originalCall, { ...originalCall, arguments: { operation: "check" } }],
+          },
+        ],
+      });
+      expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+        importSummary: { complete: false, unfinished: 1, saved: 0 },
+      });
+      expect(
+        (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+      ).toBe("accepted");
+      expect(await checkpoints.lookup(pendingKey)).toEqual(state);
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+      expect(complete).not.toHaveBeenCalled();
+    }
     if (duplicateId && !uncheckpointed) {
       request.mockResolvedValue({ sessionId: activity.sessionId, messages: [] });
       expect(await f.tool(progress, { operation: "import" })).toMatchObject({
@@ -2096,7 +2116,10 @@ it.each([
               : [
                   {
                     role: "assistant",
-                    content: [{ type: "text", text: `Later follow-up ${page}.` }],
+                    content:
+                      page === 1
+                        ? [{ ...originalCall, arguments: { operation: "check" } }]
+                        : [{ type: "text", text: `Later follow-up ${page}.` }],
                   },
                 ],
           hasMore: page < 5,
@@ -2104,13 +2127,23 @@ it.each([
         };
       });
       await expectUnfinished();
-      expect(request.mock.calls.map(([, params]) => params?.cursor)).toEqual([
+      const requestedCursors = request.mock.calls.map(([, params]) => params?.cursor);
+      expect(requestedCursors.slice(0, olderCursors.length + 1)).toEqual([
         undefined,
-        ...olderCursors.slice(0, 3),
+        ...olderCursors,
       ]);
+      expect(requestedCursors.length).toBeLessThanOrEqual(1 + 2 * olderCursors.length);
+      for (const cursor of requestedCursors.slice(olderCursors.length + 1)) {
+        expect(olderCursors).toContain(cursor);
+      }
       for (const partial of [
         { messages: [], windowReset: true },
         { messages: [], hasMore: true },
+        { messages: null },
+        { messages: [null] },
+        { messages: [], hasMore: "yes" },
+        { messages: [], olderCursor: "" },
+        { messages: [{ role: "assistant", content: [originalCall] }], hasMore: true },
         {
           messages: replaceOversizedChatHistoryMessages({
             messages: [
@@ -2130,6 +2163,14 @@ it.each([
         await expectUnfinished();
         expect(request).toHaveBeenCalledOnce();
       }
+      request.mockClear();
+      request.mockResolvedValue({
+        sessionId: activity.sessionId,
+        messages: [],
+        olderCursor: "repeated-page",
+      });
+      await expectUnfinished();
+      expect(request).toHaveBeenCalledTimes(2);
       request.mockResolvedValue({
         sessionId: activity.sessionId,
         messages: [{ role: "assistant", content: [originalCall, originalCall] }],
@@ -2196,7 +2237,7 @@ it.each([
             content: [originalCall],
           },
         ],
-        ...Array.from({ length: 201 }, (_, index): [string, Record<string, unknown>] => [
+        ...Array.from({ length: 801 }, (_, index): [string, Record<string, unknown>] => [
           `later-message-${index}`,
           { role: "assistant", timestamp: index + 2, content: `Later follow-up ${index}.` },
         ]),
@@ -2237,7 +2278,7 @@ it.each([
       request.mockClear();
       handlerResponses.length = 0;
       await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
-        "overlaps an original imported claim whose wording or identity changed",
+        "cannot safely tell which facts are new",
       );
       expect(await checkpoints.lookup(key)).toBeUndefined();
       expect(await checkpoints.lookup(pendingKey)).toMatchObject({
@@ -2252,15 +2293,24 @@ it.each([
       importSummary: { complete: true, saved: duplicateId ? 0 : 1 },
     });
     expect(complete).toHaveBeenCalledTimes(uncheckpointed ? 2 : 1);
-    expect(request).toHaveBeenCalledTimes(2);
     if (uncheckpointed) {
-      expect(handlerResponses.map((page) => page.sessionId)).toEqual([
-        activity.sessionId,
-        activity.sessionId,
+      const olderCursors = handlerResponses.slice(0, 4).map((page) => page.olderCursor);
+      expect(olderCursors).toEqual(Array.from({ length: 4 }, () => expect.any(String)));
+      const requestedCursors = request.mock.calls.map(([, params]) => params?.cursor);
+      expect(requestedCursors.slice(0, olderCursors.length + 1)).toEqual([
+        undefined,
+        ...olderCursors,
       ]);
-      expect(handlerResponses[0]?.olderCursor).toEqual(expect.any(String));
-      expect(request.mock.calls[1]?.[1]?.cursor).toBe(handlerResponses[0]?.olderCursor);
-      expect(handlerResponses[1]?.olderCursor).toBeUndefined();
+      expect(requestedCursors.length).toBeLessThanOrEqual(1 + 2 * olderCursors.length);
+      for (const cursor of requestedCursors.slice(olderCursors.length + 1)) {
+        expect(olderCursors).toContain(cursor);
+      }
+      for (const page of handlerResponses) {
+        expect(page.sessionId).toBe(activity.sessionId);
+      }
+      expect(handlerResponses[olderCursors.length]?.olderCursor).toBeUndefined();
+    } else {
+      expect(request.mock.calls.length).toBeLessThanOrEqual(duplicateId ? 3 : 2);
     }
     expect(
       (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
@@ -2481,7 +2531,7 @@ it("recovers a rejected legacy date beside a reconstructable published preferenc
     stopReason: "stop",
   }));
   await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
-    "overlaps an original imported claim",
+    "cannot safely tell which facts are new",
   );
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([]);
   expect(await checkpoints.lookup(pendingKey)).toEqual(recovered);
@@ -3198,7 +3248,7 @@ it.each([false, true])(
     };
     if (manual) {
       await expect(f.tool(progress, { operation: "import", instructions })).rejects.toThrow(
-        "overlaps an original imported claim whose wording or identity changed",
+        "cannot safely tell which facts are new",
       );
       expect(await checkpoints.lookup(key)).toBeUndefined();
       const state = await checkpoints.lookup(pendingKey);

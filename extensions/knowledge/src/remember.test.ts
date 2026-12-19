@@ -107,7 +107,7 @@ async function fixture() {
   };
 }
 
-it("covers a verified empty history source without publishing, but rejects an incomplete read", async () => {
+it("covers a verified empty history source without publishing, but propagates a failed read", async () => {
   const f = await fixture();
   f.owner.tool.sessionKey = "agent:main:history-import";
   f.owner.tool.toolBindings = {
@@ -145,8 +145,10 @@ it("covers a verified empty history source without publishing, but rejects an in
         )
       ).outcome,
     ).toBe("missing");
-    source.read.mockResolvedValue({ complete: false });
-    await expect(run()).rejects.toThrow("not completely read");
+    source.read.mockRejectedValue(
+      new Error("The selected history source could not be completely read."),
+    );
+    await expect(run()).rejects.toThrow("could not be completely read");
   } finally {
     await runtime.retire();
   }
@@ -236,16 +238,13 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
         ...(state.supersedesKey ? { supersedesKey: state.supersedesKey } : {}),
         observedAt: 1_800_000_000_000,
       };
-      const result = await onPage({
+      await onPage({
         startLine: start + 1,
         lines: pageLines,
         lineMap: pageLines.map((_, i) => start + i + state.sourceLineOffset),
         messageTimestampsMs: pageLines.map(() => state.timestamp),
         lineProvenance: pageLines.map(() => provenance),
       });
-      if (result === false) {
-        return { complete: false };
-      }
     }
     return { complete: true, lineCount: state.lines.length };
   });

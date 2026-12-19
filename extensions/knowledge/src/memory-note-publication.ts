@@ -238,36 +238,27 @@ export async function recoverNotePublications(
   dates: PendingImportDates,
 ) {
   const { api, runtime, access, tool } = context;
-  type ImportCall = {
-    id?: string;
-    arguments: unknown;
-    candidate?: NotePublication;
+  type Activity = { sessionKey: string; sessionId: string; toolCallId?: string };
+  const readHistory = async (activity: Activity, cursor?: string) => {
+    assertImportCurrent(context);
+    const history = await api.runtime.gateway.request("chat.history", {
+      sessionKey: activity.sessionKey,
+      limit: 200,
+      maxBytes: 256 * 1024,
+      maxChars: 64 * 1024,
+      cursor,
+    });
+    assertImportCurrent(context);
+    return history;
   };
-  const histories = new Map<
-    string,
-    { calls: ImportCall[]; counts: Map<string, number>; complete: boolean }
-  >();
-  const callsFor = async (activity: { sessionKey: string; sessionId: string }) => {
-    const key = canonical([activity.sessionKey, activity.sessionId]);
-    const prior = histories.get(key);
-    if (prior) {
-      return prior;
-    }
-    const calls: ImportCall[] = [];
-    const counts = new Map<string, number>();
+  const scanHistory = async (
+    activity: Activity,
+    firstPage: unknown,
+    visit: (call: Record<string, unknown>) => Promise<void>,
+  ) => {
     const seenCursors = new Set<string>();
-    let complete = false;
-    let intact = true;
-    let cursor: string | undefined;
-    for (let historyPage = 0; historyPage < 4; historyPage++) {
-      assertImportCurrent(context);
-      const history = await api.runtime.gateway.request("chat.history", {
-        sessionKey: activity.sessionKey,
-        limit: 200,
-        maxBytes: 256 * 1024,
-        maxChars: 64 * 1024,
-        cursor,
-      });
+    let history = firstPage;
+    for (;;) {
       assertImportCurrent(context);
       if (
         !isRecord(history) ||
@@ -276,12 +267,11 @@ export async function recoverNotePublications(
         history.windowReset === true ||
         (history.hasMore !== undefined && typeof history.hasMore !== "boolean")
       ) {
-        break;
+        return false;
       }
       for (const message of history.messages) {
         if (!isRecord(message)) {
-          intact = false;
-          continue;
+          return false;
         }
         const metadata = message["__openclaw"];
         if (
@@ -289,43 +279,30 @@ export async function recoverNotePublications(
           metadata.truncated === true &&
           metadata.reason !== "display-cap"
         ) {
-          intact = false;
+          return false;
         }
         if (message.role !== "assistant" || !Array.isArray(message.content)) {
           continue;
         }
         for (const part of message.content) {
-          if (
-            !isRecord(part) ||
-            part.type !== "toolCall" ||
-            part.name !== "knowledge_memory_import_progress"
-          ) {
-            continue;
-          }
-          const id = typeof part.id === "string" && part.id ? part.id : undefined;
-          calls.push({ id, arguments: part.arguments });
-          if (id !== undefined) {
-            counts.set(id, (counts.get(id) ?? 0) + 1);
+          if (isRecord(part) && part.type === "toolCall") {
+            await visit(part);
           }
         }
       }
       if (history.olderCursor === undefined) {
-        complete = intact && history.hasMore !== true && history.nextOffset === undefined;
-        break;
+        return history.hasMore !== true && history.nextOffset === undefined;
       }
       if (
         typeof history.olderCursor !== "string" ||
         !history.olderCursor ||
         seenCursors.has(history.olderCursor)
       ) {
-        break;
+        return false;
       }
       seenCursors.add(history.olderCursor);
-      cursor = history.olderCursor;
+      history = await readHistory(activity, history.olderCursor);
     }
-    const result = { calls, counts, complete };
-    histories.set(key, result);
-    return result;
   };
   const originals: NoteImportOriginal[] = [];
   const unresolvedPublications = new Set<string>();
@@ -339,63 +316,84 @@ export async function recoverNotePublications(
       sourceHash: dates.sourceHash,
       before,
     });
-    for (const publication of page.publications) {
-      let input = publication.input;
-      let staged: NotePublication | undefined;
-      const pendingProposal = dates.pendingDates.some((row) => !row.settled);
-      const activity =
+    const pendingProposal = dates.pendingDates.some((row) => !row.settled);
+    const recoveries = page.publications.map((publication) => ({
+      publication,
+      activity:
         publication.activity ??
         (publication.duplicateOnly && tool.sessionKey && tool.sessionId
           ? { sessionKey: tool.sessionKey, sessionId: tool.sessionId, toolCallId: undefined }
-          : undefined);
-      let affected = false;
-      if ((!input || pendingProposal) && activity) {
-        const { calls, counts: callCounts, complete } = await callsFor(activity);
-        affected = !complete;
-        let matched: NotePublication | undefined;
-        let ambiguous = false;
-        for (const call of calls) {
-          if (activity.toolCallId && call.id !== activity.toolCallId) {
-            continue;
+          : undefined),
+      affected: false,
+      ambiguous: false,
+      occurrences: 0,
+      matched: undefined as NotePublication | undefined,
+    }));
+    const groups = new Map<string, typeof recoveries>();
+    for (const recovery of recoveries) {
+      if ((recovery.publication.input && !pendingProposal) || !recovery.activity) {
+        continue;
+      }
+      const key = canonical([recovery.activity.sessionKey, recovery.activity.sessionId]);
+      const group = groups.get(key) ?? [];
+      group.push(recovery);
+      groups.set(key, group);
+    }
+    for (const group of groups.values()) {
+      const activity = group[0]!.activity!;
+      const firstPage = await readHistory(activity);
+      const complete = await scanHistory(activity, firstPage, async (call) => {
+        const id = typeof call.id === "string" && call.id ? call.id : undefined;
+        const relevant = group.filter((recovery) => {
+          const knownId = recovery.activity!.toolCallId;
+          if (knownId && id !== knownId) {
+            return false;
           }
-          const args = call.arguments;
+          if (knownId) {
+            recovery.occurrences++;
+          }
+          return !recovery.ambiguous;
+        });
+        if (!relevant.length || call.name !== "knowledge_memory_import_progress") {
+          return;
+        }
+        const args = call.arguments;
+        for (const recovery of relevant) {
           if (
-            activity.toolCallId &&
+            recovery.activity!.toolCallId &&
             isRecord(args) &&
             (args.operation === "save" || args.operation === "complete") &&
             isRecord(args.file) &&
             args.file.path === sourcePath
           ) {
-            affected = true;
+            recovery.affected = true;
           }
-          if (
-            !Check(MemoryImportProgressInput, args) ||
-            (args.operation !== "save" && args.operation !== "complete") ||
-            args.file.path !== sourcePath ||
-            !args.result ||
-            !("items" in args.result)
-          ) {
+        }
+        if (
+          !Check(MemoryImportProgressInput, args) ||
+          (args.operation !== "save" && args.operation !== "complete") ||
+          args.file.path !== sourcePath ||
+          !args.result ||
+          !("items" in args.result)
+        ) {
+          return;
+        }
+        const candidate = await prepareNotePublication({
+          runtime,
+          access,
+          path: sourcePath,
+          sourceKey,
+          sha256: args.file.sha256 ?? dates.sourceHash,
+          dates,
+          learning: args.result,
+        });
+        for (const recovery of relevant) {
+          if (candidate.input?.requestId !== recovery.publication.requestId) {
             continue;
           }
-          const candidate = (call.candidate ??= await prepareNotePublication({
-            runtime,
-            access,
-            path: sourcePath,
-            sourceKey,
-            sha256: args.file.sha256 ?? dates.sourceHash,
-            dates,
-            learning: args.result,
-          }));
-          if (candidate.input?.requestId !== publication.requestId) {
-            continue;
-          }
-          affected = true;
-          if (
-            (args.file.sha256 && args.file.sha256 !== dates.sourceHash) ||
-            call.id === undefined ||
-            callCounts.get(call.id) !== 1
-          ) {
-            ambiguous = true;
+          recovery.affected = true;
+          if ((args.file.sha256 && args.file.sha256 !== dates.sourceHash) || id === undefined) {
+            recovery.ambiguous = true;
             continue;
           }
           const checked = await runtime.client.call("noteImportPublications", access, {
@@ -405,20 +403,36 @@ export async function recoverNotePublications(
           });
           if (
             !checked.publications[0]?.input ||
-            (matched && canonical(matched) !== canonical(candidate))
+            (recovery.matched && canonical(recovery.matched) !== canonical(candidate))
           ) {
-            ambiguous = true;
+            recovery.ambiguous = true;
             continue;
           }
-          matched = candidate;
+          if (!recovery.activity!.toolCallId) {
+            let occurrences = 0;
+            const verified = await scanHistory(activity, firstPage, async (other) => {
+              if (other.id === id) {
+                occurrences++;
+              }
+            });
+            if (!verified || occurrences !== 1) {
+              recovery.ambiguous = true;
+              continue;
+            }
+          }
+          recovery.matched = candidate;
         }
-        if (ambiguous) {
-          input = undefined;
-        } else if (matched) {
-          staged = matched;
-          input = matched.input;
+      });
+      for (const recovery of group) {
+        if (!complete || recovery.occurrences > 1) {
+          recovery.affected = true;
+          recovery.ambiguous = true;
         }
       }
+    }
+    for (const { publication, affected, ambiguous, matched } of recoveries) {
+      let staged = ambiguous ? undefined : matched;
+      const input = ambiguous ? undefined : (staged?.input ?? publication.input);
       if (!input) {
         if (affected) {
           unresolvedPublications.add(publication.requestId);

@@ -155,15 +155,11 @@ export async function openMemoryHistoryReader(
         assertUnchanged,
         async read(onPage) {
           await assertUnchanged();
-          let stopped = false;
           const result = await readMemorySessionSource(
             { entry: source, signal: context.signal },
             async (page) => {
               assertCurrent();
-              if (!stopped) {
-                stopped =
-                  (await racePromiseWithAbortSignal(() => onPage(page), context.signal)) === false;
-              }
+              await racePromiseWithAbortSignal(() => onPage(page), context.signal);
               assertCurrent();
             },
           );
@@ -174,9 +170,7 @@ export async function openMemoryHistoryReader(
           if (!result.indexable) {
             return null;
           }
-          return stopped
-            ? { complete: false as const }
-            : { complete: true as const, lineCount: result.summary.lineCount };
+          return { complete: true as const, lineCount: result.summary.lineCount };
         },
       };
     },

@@ -612,9 +612,8 @@ export async function listMemoryImportPaths(
   });
 }
 
-export async function selectedMemoryFilePage(
+export async function selectedMemoryFiles(
   scope: unknown,
-  cursor: string | undefined,
   listDaily: () => Promise<string[] | undefined>,
 ) {
   if (!hasMemorySourceSelection(scope)) {
@@ -628,16 +627,24 @@ export async function selectedMemoryFilePage(
       "List the dated notes in the authorized workspace and pass their paths in check.files.",
     );
   }
-  const paths = [
+  return [
     ...new Set([
       ...(scope.sources.includes("memory-md") ? ["MEMORY.md"] : []),
       ...notes.filter((file) =>
         scope.sources.includes(memoryImportSourceForPath(file) ?? "daily-notes"),
       ),
     ]),
-  ]
-    .filter((sourcePath) => cursor === undefined || sourcePath > cursor)
-    .toSorted();
+  ].toSorted();
+}
+
+export async function selectedMemoryFilePage(
+  scope: unknown,
+  cursor: string | undefined,
+  listDaily: () => Promise<string[] | undefined>,
+) {
+  const paths = (await selectedMemoryFiles(scope, listDaily)).filter(
+    (sourcePath) => cursor === undefined || sourcePath > cursor,
+  );
   const page = paths.slice(0, MEMORY_IMPORT_CHECK_LIMIT);
   return { paths: page, nextCursor: paths.length > page.length ? page.at(-1) : undefined };
 }

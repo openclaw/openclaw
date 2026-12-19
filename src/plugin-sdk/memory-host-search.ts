@@ -73,8 +73,8 @@ export type MemoryHistorySource = {
   assertCurrent(): void;
   assertUnchanged(): Promise<void>;
   read(
-    onPage: (page: MemoryHistoryPage) => Promise<void | false>,
-  ): Promise<{ complete: false } | { complete: true; lineCount: number } | null>;
+    onPage: (page: MemoryHistoryPage) => Promise<void>,
+  ): Promise<{ complete: true; lineCount: number } | null>;
 };
 
 export type MemoryHistoryOpenParams = {

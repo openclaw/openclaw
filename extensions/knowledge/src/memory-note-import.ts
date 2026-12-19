@@ -6,7 +6,7 @@ import {
   listMemoryImportPaths,
   pendingImportDates,
   resolveMemoryImportFile,
-  selectedMemoryFilePage,
+  selectedMemoryFiles,
   verifyMemoryImportSource,
   type PendingImportDates,
 } from "./memory-import-sources.js";
@@ -119,17 +119,10 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
   if (!inventory) {
     throw new Error("The selected memory file inventory is unavailable.");
   }
-  const files: string[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await selectedMemoryFilePage(
-      tool.toolBindings?.knowledge_scribe,
-      cursor,
-      async () => inventory,
-    );
-    files.push(...page.paths.filter((sourcePath) => inventory.includes(sourcePath)));
-    cursor = page.nextCursor;
-  } while (cursor);
+  const available = new Set(inventory);
+  const files = (
+    await selectedMemoryFiles(tool.toolBindings?.knowledge_scribe, async () => inventory)
+  ).filter((sourcePath) => available.has(sourcePath));
   assertMemoryImportPathsSelected(tool.toolBindings?.knowledge_scribe, files, inventory);
   const recovered = new Map<string, MemoryImportCounts & { unresolved: boolean }>();
   for (const sourcePath of files) {
@@ -432,7 +425,7 @@ export async function* memoryNoteSources(
             );
             if (candidates.length && matches.size !== 1) {
               throw new Error(
-                "This lesson overlaps an original imported claim whose wording or identity changed. Reconcile that publication before continuing; the original claim has not been recreated.",
+                "This note remains unfinished because the import cannot safely tell which facts are new. Earlier facts have not been recreated.",
               );
             }
             if (matches.size && !prepared.recovered.has(sourcePath)) {

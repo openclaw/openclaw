@@ -384,9 +384,6 @@ export async function* memoryHistorySources(
         if (validationRead === null) {
           return { complete: true, skipped: true };
         }
-        if (!validationRead.complete) {
-          throw new Error("The selected history source was not completely read.");
-        }
         if (!verified) {
           throw changed();
         }
@@ -618,7 +615,7 @@ export async function* memoryHistorySources(
         });
         assertCurrent();
         if (
-          !read?.complete ||
+          read === null ||
           read.lineCount !== validationRead.lineCount ||
           prefix.digest() !== validation.digest()
         ) {
