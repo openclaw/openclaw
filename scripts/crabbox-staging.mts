@@ -2406,9 +2406,9 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         reason: witness.reason,
       };
     }
-    await witness.revalidate();
     await checkClaims();
     await checkUsers(receipt, Boolean(releaseMirror));
+    await witness.revalidate();
     options.signal?.throwIfAborted();
     validatePayload(root, receipt, manifest, witness.witness, retainedOutputs);
     if (manifest.artifacts) {

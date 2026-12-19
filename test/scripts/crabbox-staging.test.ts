@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { deflateSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { hasUnjoinedWork, runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { resolveNodeCompilerArgs } from "../../scripts/lib/vitest-node-args.mts";
@@ -1463,6 +1464,60 @@ syncBuiltinESMExports();
         }),
       60_000,
     );
+
+    it("preserves staging when retained object content changes during final claim verification", async () =>
+      withFixture(async (f) => {
+        f.git("-c", "pack.compression=0", "repack", "-ad", "--window=0");
+        const stage = await f.prepare();
+        const packs = join(f.source, ".git/objects/pack");
+        const pack = join(
+          packs,
+          readdirSync(packs).find((name) => name.endsWith(".pack"))!,
+        );
+        const bytes = readFileSync(pack);
+        const encoded = deflateSync(Buffer.from("retained source\n"), { level: 0 });
+        const replacement = deflateSync(Buffer.from("modified source\n"), { level: 0 });
+        const offset = bytes.indexOf(encoded);
+        expect(offset).toBeGreaterThanOrEqual(0);
+        expect(replacement.length).toBe(encoded.length);
+        replacement.copy(bytes, offset);
+        const corrupted = join(f.root, "changed-pack");
+        writeFileSync(corrupted, bytes);
+        const marker = join(f.root, "object-changed");
+        const preload = join(f.root, "change-retained-object.mjs");
+        writeFileSync(
+          preload,
+          `import fs from "node:fs";
+import cp from "node:child_process";
+import {basename} from "node:path";
+import {syncBuiltinESMExports} from "node:module";
+const spawn=cp.spawn;let claims=0;
+cp.spawn=(binary,args,options)=>{
+  if(basename(binary)==="crabbox"&&args[0]==="claims"&&++claims===2){
+    const pack=${JSON.stringify(pack)};
+    fs.chmodSync(pack,0o644);
+    fs.copyFileSync(${JSON.stringify(corrupted)},pack);
+    fs.chmodSync(pack,0o444);
+    fs.writeFileSync(${JSON.stringify(marker)},"required object changed");
+  }
+  return spawn(binary,args,options);
+};
+syncBuiltinESMExports();
+`,
+        );
+        const result = await f.recover(stage, [], {
+          NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
+            .filter(Boolean)
+            .join(" "),
+        });
+        expect(existsSync(marker)).toBe(true);
+        expect(result.report).toMatchObject({
+          recovered: false,
+          reason: expect.stringContaining("raw object identity mismatch"),
+        });
+        expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe("retained source\n");
+        expect(existsSync(join(stage.root, "recovery.lock"))).toBe(false);
+      }));
 
     it(
       "recovers legacy capsules after native sync writes their final transport tree",
