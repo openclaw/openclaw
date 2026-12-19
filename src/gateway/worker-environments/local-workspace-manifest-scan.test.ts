@@ -153,6 +153,46 @@ it("scans selected paths to the same result in any order", async () => {
   expect(ignoreDiscovery).toHaveBeenCalledTimes(1);
 });
 
+it("queries Git ignores only when a guest scan reaches a build output", async () => {
+  using db = new DatabaseSync(":memory:");
+  const canonicalRoot = dirs.make("workspace-guest-canonical-");
+  const row = localWorkspaceProjectionFixture("guest", dirs.make("workspace-guest-scan-"));
+  await fs.mkdir(row.projection_path, { recursive: true });
+  await requireGit(canonicalRoot, ["init", "--quiet"]);
+  await fs.writeFile(
+    path.join(row.projection_path, ".gitignore"),
+    "/dist/\n/.cache/openclaw-bun/\n",
+  );
+  await fs.writeFile(path.join(row.projection_path, "edit.txt"), "include\n");
+  mutateLocalWorkspaceProjection(db, row.worktree_id, { kind: "create", row });
+  const ignoreDiscovery = vi.spyOn(inventory, "readLocalWorkspaceGitExclusions");
+  const scan = async () => {
+    const action = { kind: "scan", target: "canonical", canonicalRoot } as const;
+    const result = await executeLocalWorkspaceManifestRead(
+      readLocalWorkspaceManifestRows(db, { id: row.worktree_id, revision: 0, action }),
+      action,
+    );
+    assert(result.kind === "scan");
+    return result.currentManifestRaw;
+  };
+  expect(await scan()).toContain("edit.txt");
+  expect(ignoreDiscovery).not.toHaveBeenCalled();
+
+  await fs.mkdir(path.join(row.projection_path, "dist"));
+  await fs.mkdir(path.join(row.projection_path, ".cache/openclaw-bun"), { recursive: true });
+  await fs.writeFile(path.join(row.projection_path, "dist/new.txt"), "generated\n");
+  await fs.writeFile(path.join(row.projection_path, ".cache/openclaw-bun/new.txt"), "generated\n");
+  await fs.writeFile(path.join(row.projection_path, "dist/retained.txt"), "tracked\n");
+  await fs.mkdir(path.join(canonicalRoot, "dist"));
+  await fs.writeFile(path.join(canonicalRoot, "dist/retained.txt"), "tracked\n");
+  await requireGit(canonicalRoot, ["add", "--", "dist/retained.txt"]);
+
+  const manifest = await scan();
+  expect(manifest).toContain("dist/retained.txt");
+  expect(manifest).not.toContain("new.txt");
+  expect(ignoreDiscovery).toHaveBeenCalledTimes(1);
+});
+
 it.each(["edit", "delete one-child root", "delete two-sided root"])(
   "keeps a complete incremental pack graph through acceptance and GC after %s",
   async (operation) => {
