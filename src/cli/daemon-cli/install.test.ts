@@ -453,26 +453,6 @@ describe("runDaemonInstall", () => {
     );
   });
 
-  it.each([
-    { loaded: true, force: false, expected: false },
-    { loaded: true, force: true, expected: true },
-    { loaded: false, force: false, expected: true },
-  ])(
-    "passes explicit install intent only to a new or forced install (loaded=$loaded force=$force)",
-    async ({ loaded, force, expected }) => {
-      if (loaded) {
-        loadedService({
-          programArguments: ["/usr/bin/node", "/usr/local/bin/openclaw", "gateway"],
-        });
-      }
-      await runDaemonInstall({ json: true, force, explicitInstall: true }).catch(() => {});
-      expect(buildGatewayInstallPlanMock).toHaveBeenCalled();
-      for (const [options] of buildGatewayInstallPlanMock.mock.calls) {
-        expect(Boolean(options.explicitInstall)).toBe(expected);
-      }
-    },
-  );
-
   it("rejects an unsupported --runtime bun before replacing the durable copy a service runs", async () => {
     const root = tempDirs.make("openclaw-npx-bun-");
     const npxPackage = path.join(root, ".npm", "_npx", "abc", "node_modules", "openclaw");

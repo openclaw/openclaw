@@ -122,9 +122,6 @@ describe("addGatewayServiceCommands", () => {
     ]);
     expect(ensureConfigReady).not.toHaveBeenCalled();
     expect(runDaemonInstall).toHaveBeenCalledOnce();
-    expect(runDaemonInstall).toHaveBeenCalledWith(
-      expect.objectContaining({ explicitInstall: true }),
-    );
   });
 
   it.each([

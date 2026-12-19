@@ -24,9 +24,7 @@ terminal command. `<state>` below is `~/.openclaw`; for a named profile, use
    Removing the LaunchAgent drops its environment, so move any settings that
    exist only there into your config or `<state>/.env` first.
 
-2. **Let any app update finish, quit OpenClaw.app, then remove its service.**
-   If `openclaw update status` shows a release trial that is `pending`, `trial`
-   or `restoring`, keep the app running until it settles first.
+2. **Quit OpenClaw.app, then remove its service.**
 
    ```bash
    openclaw uninstall --service --yes --non-interactive
@@ -41,10 +39,10 @@ terminal command. `<state>` below is `~/.openclaw`; for a named profile, use
    test ! -e ~/.openclaw.app-release && mv ~/.openclaw/git-install ~/.openclaw.app-release
    ```
 
-   `git-install` holds the release the app selected. `openclaw gateway install`
-   from the npm CLI runs the npm package either way, but while `git-install`
-   stays there `openclaw update` cannot take over updates, and `openclaw update
-   status` points to this page. If
+   `git-install` holds the release the app selected. While it stays there,
+   `openclaw gateway install` reattaches the new service to the app's release and
+   `openclaw update` refuses with `Managed by OpenClaw.app`; `openclaw update
+   status` names the app and links this page. If
    `<state>.app-release` already exists, use another unused path. Keep the copy
    until you have verified the switch.
 

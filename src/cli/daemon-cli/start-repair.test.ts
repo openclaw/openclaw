@@ -162,7 +162,6 @@ describe("repairLoadedGatewayServiceForStart", () => {
           : await repairLoadedGatewayServiceForStart({ ...params, beforeServiceMutation });
 
       expect(result.lifecycle.config).toBe(config);
-      expect(installPlan()).not.toHaveProperty("explicitInstall");
       expect(result.lifecycle).toMatchObject({
         command: {
           programArguments: ["/usr/bin/openclaw", "gateway", "run"],

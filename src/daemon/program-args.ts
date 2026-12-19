@@ -12,13 +12,8 @@ import {
   resolveGitReleasePrefix,
   servingGitReleaseSlot,
 } from "../infra/git-release-paths.js";
-import { readInstallOwnerSync } from "../infra/install-owner.js";
-import {
-  resolveOpenClawPackageRoot,
-  resolveOpenClawPackageRootSync,
-} from "../infra/openclaw-root.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
-import { hasReleaseUpdateOwner, readTrial } from "../update/store.js";
+import { hasReleaseUpdateOwner } from "../update/store.js";
 import {
   buildGatewayDistEntrypointCandidates,
   buildGatewayInstallEntrypointCandidates,
@@ -36,8 +31,6 @@ type GatewayProgramArgs = {
 export const OPENCLAW_WRAPPER_ENV_KEY = "OPENCLAW_WRAPPER";
 
 export type PlannedCliEntrypoint = { planned: string };
-
-const ACTIVE_TRIAL_PHASES = new Set(["pending", "trial", "restoring"]);
 
 export async function planCliEntrypoint(params: {
   sourceEntrypoint: string;
@@ -85,6 +78,7 @@ async function resolveCliEntrypointPathForService(
   const normalized = path.resolve(argv1);
   const resolvedPath = await fs.realpath(normalized).catch(() => normalized);
   if (resolvedPath.includes(`${path.sep}.pnpm${path.sep}`)) {
+    const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
     const { resolvePnpmGlobalInstallOwner } = await import("../infra/update-global.js");
     const packageRoot = await resolveOpenClawPackageRoot({ argv1: normalized });
     const owner = packageRoot ? await resolvePnpmGlobalInstallOwner(packageRoot) : null;
@@ -217,7 +211,6 @@ async function resolveCliProgramArguments(params: {
   runtime: GatewayDaemonRuntime;
   runtimePath?: string;
   wrapperPath?: string;
-  explicitInstall?: boolean;
 }): Promise<GatewayProgramArgs> {
   const wrapperPath = await resolveOpenClawWrapperPath(params.wrapperPath);
   if (wrapperPath) {
@@ -256,7 +249,6 @@ async function resolveCliProgramArguments(params: {
     };
   }
 
-  const prefix = resolveGitReleasePrefix(params.env);
   const launcher =
     params.service === "node"
       ? null
@@ -264,16 +256,15 @@ async function resolveCliProgramArguments(params: {
         ? resolveGitReleaseEntrypointForLauncher(params.cliEntrypoint)
           ? params.cliEntrypoint
           : null
-        : params.explicitInstall &&
-            readInstallOwnerSync(servingGitReleaseSlot(prefix)) &&
-            !readInstallOwnerSync(resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })) &&
-            !ACTIVE_TRIAL_PHASES.has((await readTrial(prefix))?.phase ?? "")
-          ? null
-          : (await hasReleaseUpdateOwner(params.env))
-            ? path.join(prefix, GIT_RELEASE_LAUNCHER)
-            : resolveGitReleaseLauncherForEntrypoint(
-                path.join(servingGitReleaseSlot(prefix), "dist", "index.js"),
-              );
+        : (await hasReleaseUpdateOwner(params.env))
+          ? path.join(resolveGitReleasePrefix(params.env), GIT_RELEASE_LAUNCHER)
+          : resolveGitReleaseLauncherForEntrypoint(
+              path.join(
+                servingGitReleaseSlot(resolveGitReleasePrefix(params.env)),
+                "dist",
+                "index.js",
+              ),
+            );
   const cliEntrypointPath =
     launcher && (await canAccessEntrypoint(launcher))
       ? launcher
@@ -302,7 +293,6 @@ export async function resolveGatewayProgramArguments(params: {
   runtimePath?: string;
   wrapperPath?: string;
   existingCommand?: GatewayServiceCommandConfig | null;
-  explicitInstall?: boolean;
 }): Promise<GatewayProgramArgs> {
   const gatewayArgs = ["gateway", "--port", String(params.port)];
   if (params.allowUnconfigured) {

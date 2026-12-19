@@ -26,7 +26,6 @@ export type DaemonInstallOptions = {
   allowUnconfigured?: boolean;
   force?: boolean;
   json?: boolean;
-  explicitInstall?: boolean;
 };
 
 export type DaemonLifecycleOptions = {
