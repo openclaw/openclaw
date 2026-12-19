@@ -92,7 +92,9 @@ function meta(bus: SR01Bus) {
   return new Int32Array(bus.data, 0, SR01_HEADER);
 }
 function lost(bus: SR01Bus) {
-  Atomics.store(meta(bus), 1, 1);
+  const m = meta(bus);
+  Atomics.store(m, 1, 1);
+  if ("lane" in bus.plan && bus.plan.lane === "healthy-answer") Atomics.notify(m, 3);
 }
 function safely<T>(bus: SR01Bus, fn: () => T): T | undefined {
   try {
@@ -799,6 +801,7 @@ export function sr01Recovery(db: object, outcome: "auto-rollback" | "rollback" |
 // Independent, bounded, answer-only capture. Not registered as an F host or writer endpoint.
 // Its own header[3] counts dispatched execute/execute-start credits plus a close bit. No writer waits.
 export type SR01Answers = {
+  credit?: Readonly<{ actor: number; request: number; nonce: string; state: SharedArrayBuffer }>;
   bus: SR01Bus;
   key: string;
   digests: readonly string[];
@@ -854,6 +857,73 @@ function healthyBus(v: unknown): v is SR01Bus & { plan: SR01Plan & { lane: "heal
   );
 }
 
+const CREDIT_COUNT = ANSWER_CLOSED - 1;
+const ISSUED = 0,
+  ENTERED = 1,
+  RETIRING = 2,
+  RETIRED = 3;
+
+function creditCell(o: SR01Answers, actor: number, request: number) {
+  const c = o.credit;
+  if (
+    !c ||
+    c.actor !== actor ||
+    c.request !== request ||
+    c.nonce !== o.bus.plan.nonce ||
+    !(c.state instanceof SharedArrayBuffer) ||
+    c.state.byteLength !== Int32Array.BYTES_PER_ELEMENT
+  ) {
+    lost(o.bus);
+    return;
+  }
+  return new Int32Array(c.state);
+}
+
+function retireCredit(o: SR01Answers, cell: Int32Array, from: number) {
+  if (Atomics.compareExchange(cell, 0, from, RETIRING) !== from) return;
+  const m = meta(o.bus);
+  for (;;) {
+    const word = Atomics.load(m, 3);
+    if (word < 0 || (word & CREDIT_COUNT) === 0) {
+      lost(o.bus);
+      return;
+    }
+    if (Atomics.compareExchange(m, 3, word, word - 1) === word) break;
+  }
+  Atomics.store(cell, 0, RETIRED);
+  Atomics.notify(m, 3);
+}
+
+export function srAnswerNotEntered(o: SR01Answers | undefined, actor: number, request: number) {
+  if (!o?.credit) return;
+  const cell = creditCell(o, actor, request);
+  if (cell) retireCredit(o, cell, ISSUED);
+}
+
+export function srAnswerCheckTerminal(o: SR01Answers | undefined, actor: number, request: number) {
+  if (!o?.credit) return false;
+  const cell = creditCell(o, actor, request);
+  // A reply or a slot failure is not another writer completion.
+  if (cell && Atomics.load(cell, 0) === RETIRED) return true;
+  lost(o.bus);
+  return false;
+}
+
+export function srAnswerSlotLost(o: SR01Answers | undefined) {
+  if (o?.credit) lost(o.bus);
+}
+
+export function srAnswerAfterStop(o: SR01Answers | undefined, actor: number, request: number) {
+  if (!o?.credit) return;
+  const cell = creditCell(o, actor, request);
+  if (!cell) return;
+  const state = Atomics.load(cell, 0);
+  if (state === RETIRED) return;
+  lost(o.bus);
+  // Only called after confirmed retirement of this slot. A half-finished debit is never repeated.
+  if (state === ISSUED || state === ENTERED) retireCredit(o, cell, state);
+}
+
 export function srHealthyAnswerCarrier(attempt: string, key: string, digest: string) {
   if (
     !isMainThread ||
@@ -884,7 +954,8 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
     digests = Object.freeze([digest]);
   answers.carrier = bus;
   answers.offer = { bus, key, digests }; // Warming requests participate in in-flight accounting too.
-  let armed = false,
+  let armRequested = false,
+    armed = false,
     closed = false;
   const snapshot = (n: number) =>
     Array.from({ length: n }, (_, i) => {
@@ -893,21 +964,65 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
       return row;
     });
   return {
-    arm(session: string, mainFile: string) {
+    async arm(
+      session: string,
+      mainFile: string,
+      untilNs: string,
+      acknowledge: (cut: {
+        prefix: string;
+        count: number;
+        source: string;
+        readySlot: number;
+        routeSlot: number;
+        firstCount: number;
+        finalWord: number;
+        cutNs: string;
+      }) => void,
+    ) {
       if (
         closed ||
+        armRequested ||
         armed ||
         answers.carrier !== bus ||
         !token(session) ||
         !/^\d{1,20}:\d{1,20}$/u.test(mainFile)
       )
         throw new Error("arm-state-or-input");
+      armRequested = true;
+      if (typeof untilNs !== "string" || !/^[1-9]\d{0,19}$/u.test(untilNs))
+        throw new Error("arm-clock-invalid");
+      const end = BigInt(untilNs);
+      if (end - process.hrtime.bigint() > 160_000_000_000n) throw new Error("arm-clock-invalid");
+      const readWord = () => {
+        const word = Atomics.load(m, 3);
+        if (closed || answers.carrier !== bus || Atomics.load(m, 2) || (word & ANSWER_CLOSED) !== 0)
+          throw new Error("arm-ledger-closed");
+        if (Atomics.load(m, 1) || word < 0) throw new Error("arm-ledger-loss");
+        return word;
+      };
+      let firstCount: number | undefined;
+      for (;;) {
+        const word = readWord();
+        firstCount ??= word & CREDIT_COUNT;
+        const left = end - process.hrtime.bigint();
+        if (left <= 0n)
+          throw new Error(word & CREDIT_COUNT ? "arm-drain-unconfirmed" : "arm-work-deadline");
+        if ((word & CREDIT_COUNT) === 0) break;
+        const wake = Atomics.waitAsync(m, 3, word, Number(left) / 1e6);
+        // Loss uses a separate latch; recheck it after registration to cover notify-before-wait.
+        try {
+          readWord();
+        } catch (error) {
+          if (wake.async) Atomics.notify(m, 3);
+          throw error;
+        }
+        if (wake.async) await wake.value;
+      }
+      // No await from this fresh prefix through publication and ACK enqueue. Only the
+      // Gateway isolate issues healthy offers; worker isolates can only finish their existing tickets.
       const n = Atomics.load(m, 0);
       if (n < 2) throw new Error("arm-no-writer");
       if (n >= 32) throw new Error("arm-slot-cap");
-      if (Atomics.load(m, 1)) throw new Error("arm-ledger-loss");
-      if (Atomics.load(m, 2)) throw new Error("arm-ledger-closed");
-      if (Atomics.load(m, 3)) throw new Error("arm-credit-outstanding");
       const prefix = snapshot(n);
       if (prefix.some((row) => row.kind !== "ready" && row.kind !== "endpoint-target"))
         throw new Error("arm-prefix-kind");
@@ -947,6 +1062,12 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
         selected.source !== route.source
       )
         throw new Error("arm-ready-mismatch");
+      const prefixSha256 = createHash("sha256").update(JSON.stringify(prefix)).digest("hex");
+      const finalWord = readWord(),
+        cut = process.hrtime.bigint();
+      if (finalWord !== 0 || firstCount === undefined || Atomics.load(m, 0) !== n)
+        throw new Error("arm-boundary-changed");
+      if (cut >= end) throw new Error("arm-work-deadline");
       const scoped = { data: bus.data, plan: Object.freeze({ ...plan, session, mainFile }) };
       armed = true;
       answers.offer = {
@@ -957,7 +1078,16 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
         selectedSource: route.source,
         selectedReadySlot: route.readySlot,
       };
-      return { prefix, source: route.source, readySlot: route.readySlot, routeSlot: route.seq };
+      acknowledge({
+        prefix: prefixSha256,
+        count: n,
+        source: route.source,
+        readySlot: route.readySlot,
+        routeSlot: route.seq,
+        firstCount,
+        finalWord,
+        cutNs: cut.toString(),
+      });
     },
     close() {
       if (closed || answers.carrier !== bus) throw new Error("healthy seal reused");
@@ -966,6 +1096,7 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
       answers.carrier = undefined;
       const pending = Atomics.or(m, 3, ANSWER_CLOSED);
       Atomics.store(m, 2, 1);
+      Atomics.notify(m, 3);
       const n = Atomics.load(m, 0);
       if (!armed || pending !== 0 || n < 2 || n > 32 || Atomics.load(m, 1))
         throw new Error("incomplete healthy seal");
@@ -975,11 +1106,31 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
     },
   };
 }
-export function srAnswerOffer() {
+export function srAnswerOffer(actor: number, request: number) {
   const o = answers.offer;
   if (!o) return;
-  const m = meta(o.bus),
-    prev = Atomics.add(m, 3, 1);
+  const m = meta(o.bus);
+  if (answers.carrier && healthyBus(o.bus)) {
+    const copy: SR01Answers = {
+      ...o,
+      credit: {
+        actor,
+        request,
+        nonce: o.bus.plan.nonce,
+        state: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+      },
+    };
+    for (;;) {
+      const word = Atomics.load(m, 3);
+      if ((word & ANSWER_CLOSED) !== 0) return;
+      if (word < 0 || (word & CREDIT_COUNT) === CREDIT_COUNT) {
+        lost(o.bus);
+        return;
+      }
+      if (Atomics.compareExchange(m, 3, word, word + 1) === word) return copy;
+    }
+  }
+  const prev = Atomics.add(m, 3, 1);
   if (prev < 0 || (prev & ANSWER_CLOSED) !== 0) {
     Atomics.sub(m, 3, 1);
     return;
@@ -1045,19 +1196,37 @@ export function srAnswerEnter(
     answers.flight = previous;
   };
   if (!offer) return restore;
+  const b = offer.bus;
+  let cell: Int32Array | undefined;
+  const restoreClaim = () => {
+    restore();
+    if (cell) retireCredit(offer, cell, ENTERED);
+  };
   try {
+    const healthy = healthyBus(b);
+    if (healthy) {
+      const c = creditCell(offer, actor, request);
+      if (!c || Atomics.compareExchange(c, 0, ISSUED, ENTERED) !== ISSUED) {
+        lost(b);
+        return restore;
+      }
+      cell = c;
+    }
     if (
-      !(validSR01Bus(offer.bus) || healthyBus(offer.bus)) ||
+      (!healthy && !validSR01Bus(b)) ||
       !token(offer.key) ||
       !Array.isArray(offer.digests) ||
-      offer.digests.length !== (healthyBus(offer.bus) ? 1 : 3)
-    )
-      return restore;
+      offer.digests.length !== (healthy ? 1 : 3) ||
+      (!healthy && offer.credit)
+    ) {
+      if (healthy || offer.credit) lost(b);
+      return restoreClaim;
+    }
   } catch {
-    return restore;
+    if (cell) lost(b);
+    return restoreClaim;
   }
-  const b = offer.bus,
-    m = meta(b);
+  const m = meta(b);
   let thisFlight: AF | undefined;
   let warmReturn: ((returned: boolean, outcome: unknown) => void) | undefined;
   safely(b, () => {
@@ -1266,8 +1435,8 @@ export function srAnswerEnter(
           });
         });
     } finally {
-      answers.flight = previous;
-      Atomics.sub(m, 3, 1);
+      restoreClaim();
+      if (!cell) Atomics.sub(m, 3, 1); // separate legacy answer-only ledger
     }
   };
 }

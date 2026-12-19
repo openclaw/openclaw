@@ -603,13 +603,13 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$GITHUB_SHA" == "$REQUESTED" ]]
-          [[ "$PARENT" == 291d12ced34115db1f629a11fa7b81433fc053fc ]]
+          [[ "$PARENT" == 1152d2c2e2dbe0dcff87f6eb843488fc4c2ba89b ]]
           mkdir -m 0700 "$RUNNER_TEMP/cc-healthy"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$RUNNER_TEMP/cc-healthy/job"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 11
+          fetch-depth: 12
           persist-credentials: false
       - name: Verify exact input scope
         env:
@@ -618,7 +618,8 @@ jobs:
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-healthy"
-          [[ "$(git show -s --format=%P "$PARENT")" == c99932b4985f2b0d0cfc550400d9f276333a5ef0 ]]
+          [[ "$(git show -s --format=%P "$PARENT")" == 291d12ced34115db1f629a11fa7b81433fc053fc ]]
+          [[ "$(git show -s --format=%P 291d12ced34115db1f629a11fa7b81433fc053fc)" == c99932b4985f2b0d0cfc550400d9f276333a5ef0 ]]
           [[ "$(git show -s --format=%P c99932b4985f2b0d0cfc550400d9f276333a5ef0)" == 28ff416ffff5dd25a984dfbe66cad61187820e12 ]]
           [[ "$(git show -s --format=%P 28ff416ffff5dd25a984dfbe66cad61187820e12)" == 9649f55dacb1bb691cb502e81194b59100e2bcc6 ]]
           [[ "$(git show -s --format=%P 9649f55dacb1bb691cb502e81194b59100e2bcc6)" == 3d91bfb134a269896b8e7327da9b66c5c31c4fd5 ]]
@@ -628,7 +629,7 @@ jobs:
           [[ "$(git show -s --format=%P 0f66ba78d53ff23da8ae9063f075e8f93535ff72)" == ba671d3a7419583e16220a4050ffee42e930a44a ]]
           [[ "$(git show -s --format=%P ba671d3a7419583e16220a4050ffee42e930a44a)" == abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 ]]
           git diff --name-only abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml extensions/qa-lab/src/gateway-child-setup.ts extensions/qa-lab/src/gateway-child.ts scripts/qa/chaos-claw/healthy-browser.mjs scripts/qa/chaos-claw/healthy-guest.py scripts/qa/chaos-claw/healthy-readback.py scripts/qa/chaos-claw/healthy-storage-nomination.test.ts scripts/qa/chaos-claw/healthy-storage-nomination.ts scripts/qa/chaos-claw/one-chat-baseline.mts scripts/qa/chaos-claw/pressure-frontier.ts scripts/qa/chaos-claw/prospective-storage-admission.ts scripts/qa/chaos-claw/storage-driver.ts scripts/qa/chaos-claw/storage-gateway-link.ts scripts/qa/chaos-claw/storage-gateway-preload.mjs scripts/qa/chaos-claw/storage-gateway-wire.ts scripts/qa/chaos-claw/storage-io.test.ts scripts/qa/chaos-claw/storage-io.ts scripts/qa/chaos-claw/storage-outcome.test.ts scripts/qa/chaos-claw/storage-outcome.ts src/config/sessions/session-actor.worker.ts src/infra/sqlite-append-witness.ts src/infra/sqlite-store.worker.ts > "$out/expected"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml extensions/qa-lab/src/gateway-child-setup.ts extensions/qa-lab/src/gateway-child.ts scripts/qa/chaos-claw/healthy-browser.mjs scripts/qa/chaos-claw/healthy-guest.py scripts/qa/chaos-claw/healthy-readback.py scripts/qa/chaos-claw/healthy-storage-nomination.test.ts scripts/qa/chaos-claw/healthy-storage-nomination.ts scripts/qa/chaos-claw/one-chat-baseline.mts scripts/qa/chaos-claw/pressure-frontier.ts scripts/qa/chaos-claw/prospective-storage-admission.ts scripts/qa/chaos-claw/storage-driver.ts scripts/qa/chaos-claw/storage-gateway-link.ts scripts/qa/chaos-claw/storage-gateway-preload.mjs scripts/qa/chaos-claw/storage-gateway-wire.ts scripts/qa/chaos-claw/storage-io.test.ts scripts/qa/chaos-claw/storage-io.ts scripts/qa/chaos-claw/storage-outcome.test.ts scripts/qa/chaos-claw/storage-outcome.ts src/config/sessions/session-actor.worker.ts src/infra/sqlite-append-witness.ts src/infra/sqlite-store.worker.ts src/infra/sqlite-worker-broker-reply.ts > "$out/expected"
           cmp "$out/changed" "$out/expected"
           while read -r p; do [[ -f "$p" && ! -L "$p" ]]; done < "$out/expected"
           mapfile -t owned < "$out/expected"

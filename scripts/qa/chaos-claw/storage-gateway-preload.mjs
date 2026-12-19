@@ -86,33 +86,42 @@ if (
         config.attempt,
         (m) => {
           if (state === "warm" && m.kind === "arm") {
-            let arm;
-            try {
-              arm = carrier.arm(m.session, m.mainFile);
-            } catch (e) {
-              const code =
-                e instanceof Error && knownAnswerRefusal(e.message) && e.message.startsWith("arm-")
-                  ? e.message
-                  : "arm-unclassified";
-              refuse("arm", code);
-              return;
-            }
-            const rows = arm.prefix;
-            state = "armed";
-            void link
-              .send("armed", {
-                pid: process.pid,
-                session: m.session,
-                mainFile: m.mainFile,
-                key: config.key,
-                digest: config.digest,
-                count: rows.length,
-                source: arm.source,
-                readySlot: arm.readySlot,
-                routeSlot: arm.routeSlot,
-                prefix: createHash("sha256").update(JSON.stringify(rows)).digest("hex"),
+            state = "arming";
+            void carrier
+              .arm(m.session, m.mainFile, m.untilNs, (arm) => {
+                if (state !== "arming") throw new Error("arm-ledger-closed");
+                if (process.hrtime.bigint() >= BigInt(m.untilNs))
+                  throw new Error("arm-work-deadline");
+                state = "armed";
+                void link
+                  .send("armed", {
+                    pid: process.pid,
+                    session: m.session,
+                    mainFile: m.mainFile,
+                    untilNs: m.untilNs,
+                    key: config.key,
+                    digest: config.digest,
+                    count: arm.count,
+                    source: arm.source,
+                    readySlot: arm.readySlot,
+                    routeSlot: arm.routeSlot,
+                    prefix: arm.prefix,
+                    firstCount: arm.firstCount,
+                    finalWord: arm.finalWord,
+                    cutNs: arm.cutNs,
+                  })
+                  .catch(lost);
               })
-              .catch(lost);
+              .catch((e) => {
+                if (state !== "arming") return;
+                const code =
+                  e instanceof Error &&
+                  knownAnswerRefusal(e.message) &&
+                  e.message.startsWith("arm-")
+                    ? e.message
+                    : "arm-unclassified";
+                refuse("arm", code);
+              });
           } else if (state === "armed" && m.kind === "seal") {
             state = "sealing";
             const packet = carrier.close();

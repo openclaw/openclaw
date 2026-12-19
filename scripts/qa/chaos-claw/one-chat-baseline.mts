@@ -186,8 +186,11 @@ async function gatewayStartTicks(pid: number) {
 }
 
 async function once() {
+  const workMs = 160_000;
+  // Sample the cross-process monotonic clock first: this cutoff is no later than the existing work cut.
+  const armEndNs = process.hrtime.bigint() + BigInt(workMs) * 1_000_000n;
   const begun = performance.now(),
-    deadline = begun + 160_000;
+    deadline = begun + workMs;
   need(
     process.platform === "linux" && process.getuid && process.getuid() !== 0,
     "nonroot-linux-required",
@@ -752,9 +755,11 @@ async function once() {
       );
       const beforeArmFailure = firstPeerFailure();
       if (beforeArmFailure) throw new BaselineGap("answer-peer-" + beforeArmFailure.code);
+      const armQuery = process.hrtime.bigint();
+      need(armQuery < armEndNs, "late-pre-send-arm");
       linkState = "arming";
       try {
-        await work(peer.send("arm", { session, mainFile }));
+        await work(peer.send("arm", { session, mainFile, untilNs: armEndNs.toString() }));
       } catch (e) {
         const first = firstPeerFailure();
         if (first) throw new BaselineGap("answer-peer-" + first.code);
@@ -762,9 +767,30 @@ async function once() {
         rejectPeer("arm-send-failed");
         throw new BaselineGap("answer-peer-arm-send-failed");
       }
-      const ack = await work(armAck.promise);
+      const ack = await work(armAck.promise).catch((error: unknown) => {
+        const first = firstPeerFailure();
+        if (first) throw new BaselineGap("answer-peer-" + first.code);
+        if (abort.signal.aborted || process.hrtime.bigint() >= armEndNs) {
+          const code = cancelled ? "arm-wait-cancelled" : "arm-ack-unconfirmed";
+          rejectPeer(code);
+          throw new BaselineGap("answer-peer-" + code);
+        }
+        throw error;
+      });
+      need(process.hrtime.bigint() < armEndNs, "late-pre-send-arm");
       need(
-        ack.session === session &&
+        ack.untilNs === armEndNs.toString() &&
+          typeof ack.firstCount === "number" &&
+          Number.isSafeInteger(ack.firstCount) &&
+          ack.firstCount >= 0 &&
+          ack.firstCount < 0x40000000 &&
+          ack.finalWord === 0 &&
+          typeof ack.cutNs === "string" &&
+          /^[1-9]\d{0,19}$/u.test(ack.cutNs) &&
+          armQuery <= BigInt(ack.cutNs) &&
+          BigInt(ack.cutNs) <= process.hrtime.bigint() &&
+          BigInt(ack.cutNs) < armEndNs &&
+          ack.session === session &&
           ack.key === key &&
           ack.mainFile === mainFile &&
           ack.digest === hash(answer) &&
@@ -798,6 +824,11 @@ async function once() {
           prefix: ack.prefix,
           count: ack.count,
           answerDigest: ack.digest,
+          armQueryNs: armQuery.toString(),
+          firstCount: ack.firstCount,
+          finalWord: ack.finalWord,
+          cutNs: ack.cutNs,
+          armDeadlineNs: armEndNs.toString(),
           armedNs: process.hrtime.bigint().toString(),
         }),
       );
@@ -806,6 +837,7 @@ async function once() {
     const beforeClickFailure = firstPeerFailure();
     if (witness && beforeClickFailure)
       throw new BaselineGap("answer-peer-" + beforeClickFailure.code);
+    if (witness) need(process.hrtime.bigint() < armEndNs, "late-pre-send-arm");
     phase = "one-send";
     const clickMs = Math.min(left(), 10_000);
     sendStartNs = process.hrtime.bigint().toString();

@@ -163,7 +163,9 @@ def check_answer_writer(held,opening,ready):
  check(isinstance(rows,list) and nonneg(packet['count']) and 1<=len(rows)==packet['count']<=32 and
        line_hash(rows)==packet['rowsSha256'] and nonneg(arm['count']) and 2<=arm['count']<len(rows) and
        line_hash(rows[:arm['count']])==arm['prefix'] and
-       ns(arm['armedNs'])<ns(packet['sendStartNs']), 'pre-send prefix and sealed loss-free writer census')
+       nonneg(arm['firstCount']) and arm['firstCount']<0x40000000 and nonneg(arm['finalWord']) and arm['finalWord']==0 and
+       ns(arm['armQueryNs'])<=ns(arm['cutNs'])<=ns(arm['armedNs'])<ns(packet['sendStartNs'])<ns(arm['armDeadlineNs']) and
+       0<ns(arm['armDeadlineNs'])-ns(arm['armQueryNs'])<=160_000_000_000,'pre-send prefix and bounded credit drain')
  check(all(nonneg(x['seq']) and x['seq']==i and x['attempt']==trial and uid(x['source']) and ns(x['monoNs'])>0
            for i,x in enumerate(rows)), 'writer sequence')
  ready_rows=[x for x in rows if x['kind']=='ready']
