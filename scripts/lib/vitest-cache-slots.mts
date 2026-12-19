@@ -46,8 +46,11 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   spec: T,
   run: (assigned: T) => Promise<R>,
 ): Promise<R> {
+  const configName = path.basename(spec.config);
   if (
-    !spec.env.OPENCLAW_VITEST_OBSERVATION_DIR ||
+    (!spec.env.OPENCLAW_VITEST_OBSERVATION_DIR &&
+      configName !== "vitest.unit-fast.config.ts" &&
+      configName !== "vitest.markdown.config.ts") ||
     !(spec.fsModuleCache ?? loadVitestPerformanceConfig(spec.env).fsModuleCache)
   ) {
     return run(spec);

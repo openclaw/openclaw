@@ -169,39 +169,43 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32")("replaces native Vitest records for each capture", () => {
-  const spec = fixture();
-  const root = path.dirname(spec.cacheAssignment.root);
-  const receipt = path.join(root, "capture-directory.txt");
-  fs.writeFileSync(path.join(root, "package.json"), '{"type":"module","workspaces":[]}');
-  fs.mkdirSync(path.join(root, "node_modules"));
-  for (const name of ["first", "second"]) {
-    fs.writeFileSync(
-      path.join(root, `${name}.test.js`),
-      `test("${name}", () => expect(1).toBe(1));`,
-    );
-  }
-  const result = spawnSync(
-    process.execPath,
-    createNodeEvalArgs(`
+it.skipIf(process.platform === "win32")(
+  "seeds normal transforms and replaces native records for each capture",
+  () => {
+    const spec = fixture();
+    const root = path.dirname(spec.cacheAssignment.root);
+    const receipt = path.join(root, "capture-directory.txt");
+    fs.writeFileSync(path.join(root, "package.json"), '{"type":"module","workspaces":[]}');
+    fs.mkdirSync(path.join(root, "node_modules"));
+    for (const name of ["first", "second"]) {
+      fs.writeFileSync(
+        path.join(root, `${name}.test.js`),
+        `test("${name}", () => expect(1).toBe(1));`,
+      );
+    }
+    const result = spawnSync(
+      process.execPath,
+      createNodeEvalArgs(`
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createVitest } from ${JSON.stringify(vitest)};
 import { createVitestCacheSlots } from ${JSON.stringify(owner)};
 for (const name of ["first", "second"]) {
-  await createVitestCacheSlots()(${JSON.stringify(spec)}, async ({ env }) => {
+  await createVitestCacheSlots()({ ...${JSON.stringify(spec)}, env: name === "first" ? {} : ${JSON.stringify(spec.env)} }, async ({ env }) => {
     fs.writeFileSync(${JSON.stringify(receipt)}, env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR);
     const context = await createVitest("test", {
       root: ${JSON.stringify(root)}, config: false, watch: false, globals: true,
-      pool: "threads", maxWorkers: 1, experimental: { recordDependencies: true },
+      pool: "threads", maxWorkers: 1, experimental: { recordDependencies: name !== "first" },
       fsModuleCache: true, fsModuleCachePath: env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH,
     }, { cacheDir: env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR });
     try {
       await context.start([name + ".test.js"]);
-      const native = JSON.parse(fs.readFileSync(path.join(context.vite.config.cacheDir, "dependencies.json"), "utf8"));
-      const files = Object.values(native.projects).flatMap(project => Object.keys(project.files));
-      assert.deepEqual(files, [name + ".test.js"], "native records must describe only the current capture");
+      if (name !== "first") {
+        const native = JSON.parse(fs.readFileSync(path.join(context.vite.config.cacheDir, "dependencies.json"), "utf8"));
+        const files = Object.values(native.projects).flatMap(project => Object.keys(project.files));
+        assert.deepEqual(files, [name + ".test.js"], "native records must describe only the current capture");
+      }
     } finally {
       await context.close();
     }
@@ -209,10 +213,11 @@ for (const name of ["first", "second"]) {
   });
 }
 `),
-    { encoding: "utf8", timeout: 20_000 },
-  );
-  if (fs.existsSync(receipt)) {
-    observationPaths.add(fs.readFileSync(receipt, "utf8"));
-  }
-  expect(result.status, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`).toBe(0);
-});
+      { encoding: "utf8", timeout: 20_000 },
+    );
+    if (fs.existsSync(receipt)) {
+      observationPaths.add(fs.readFileSync(receipt, "utf8"));
+    }
+    expect(result.status, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`).toBe(0);
+  },
+);

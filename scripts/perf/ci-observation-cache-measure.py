@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import statistics
+import shutil
 import subprocess
 import sys
 import time
@@ -48,11 +49,11 @@ process.stdout.write(JSON.stringify(rows));
 """
 
 
-def measure(mode, sample):
+def measure(mode, sample, *, capture=True, seed_phase="seed"):
     global expected, expected_dependencies
-    directory = output / f"{mode}-{sample}"
+    directory = output / f"{mode}-{sample}-{'capture' if capture else seed_phase}"
     directory.mkdir()
-    cache = output / f"{mode}-transforms"
+    cache = output / f"{mode}-{sample}-transforms"
     env = dict(os.environ)
     for name in [
         "OPENCLAW_VITEST_FS_MODULE_CACHE_PATH",
@@ -64,8 +65,10 @@ def measure(mode, sample):
     ]:
         env.pop(name, None)
     env.update(CI="1", FORCE_COLOR="0", OPENCLAW_VITEST_RUNTIME="node",
-               OPENCLAW_VITEST_MAX_WORKERS="1", OPENCLAW_VITEST_FS_MODULE_CACHE="1",
-               OPENCLAW_VITEST_OBSERVATION_DIR=str(directory))
+               OPENCLAW_VITEST_MAX_WORKERS="1", OPENCLAW_VITEST_FS_MODULE_CACHE="1")
+    env.pop("OPENCLAW_VITEST_OBSERVATION_DIR", None)
+    if capture:
+        env["OPENCLAW_VITEST_OBSERVATION_DIR"] = str(directory)
     key = "PATH" if mode == "isolated" else "ROOT"
     env[f"OPENCLAW_VITEST_FS_MODULE_CACHE_{key}"] = str(cache)
     metrics = directory / "time.tsv"
@@ -74,7 +77,7 @@ def measure(mode, sample):
                "--maxWorkers=1", "--reporter=verbose",
                "--reporter=./scripts/lib/vitest-resource-reporter.mts", "--reporter=json",
                f"--outputFile={directory / 'results.json'}",
-               "--experimental.recordDependencies=true", *files]
+               *(["--experimental.recordDependencies=true"] if capture else []), *files]
     before = {p for p in cache.rglob("*") if p.is_file() and len(p.name) == 40}
     load = os.getloadavg()
     started = time.perf_counter()
@@ -92,25 +95,31 @@ def measure(mode, sample):
         expected = identities
     if not result["success"] or identities != expected or len(identities) != len(files):
         raise RuntimeError(f"{mode} sample {sample}: test inventory or outcomes changed")
-    observed = json.loads(subprocess.check_output(
-        [args.node, "--input-type=module", "--eval", decode,
-         str(directory / "observations.json")], cwd=source, text=True))
-    if (sorted(row[0] for row in observed) != sorted(files)
-            or any(not row[3] or row[4] != "passed" or not row[5] for row in observed)):
-        raise RuntimeError(f"{mode} sample {sample}: dependency capture is incomplete")
-    if expected_dependencies is None:
-        expected_dependencies = observed
-    if observed != expected_dependencies:
-        raise RuntimeError(f"{mode} sample {sample}: captured dependency sets changed")
+    observed = []
+    if capture:
+        observed = json.loads(subprocess.check_output(
+            [args.node, "--input-type=module", "--eval", decode,
+             str(directory / "observations.json")], cwd=source, text=True))
+        if (sorted(row[0] for row in observed) != sorted(files)
+                or any(not row[3] or row[4] != "passed" or not row[5] for row in observed)):
+            raise RuntimeError(f"{mode} sample {sample}: dependency capture is incomplete")
+        if expected_dependencies is None:
+            expected_dependencies = observed
+        if observed != expected_dependencies:
+            raise RuntimeError(f"{mode} sample {sample}: captured dependency sets changed")
     after = {p for p in cache.rglob("*") if p.is_file() and len(p.name) == 40}
-    row = dict(mode=mode, sample=sample, phase="cold" if sample == 0 else "warm",
+    row = dict(mode=mode, sample=sample, phase=seed_phase if not capture else "cold" if sample == 0 else "warm",
                elapsed=elapsed, cpu=user+system, maxRssKiB=rss,
                newTransforms=len(after-before), tests=result["numTotalTests"],
                capturedFiles=len(observed),
-               dependencySha256=hashlib.sha256(json.dumps(observed).encode()).hexdigest(),
+               dependencySha256=hashlib.sha256(json.dumps(observed).encode()).hexdigest() if capture else None,
                load=load)
     rows.append(row)
     print(json.dumps(row), flush=True)
+    if not capture:
+        archive = shutil.make_archive(str(directory / "published-cache"), "tar", cache.parent, cache.name)
+        shutil.rmtree(cache)
+        shutil.unpack_archive(archive, cache.parent)
 
 
 for sample in range(args.samples + 1):
@@ -118,6 +127,9 @@ for sample in range(args.samples + 1):
     if sample > 0 and sample % 2 == 0:
         modes.reverse()
     for mode in modes:
+        if sample > 0:
+            measure(mode, sample, capture=False)
+            measure(mode, sample, capture=False, seed_phase="seed-warm")
         measure(mode, sample)
 
 summary = {}
@@ -129,12 +141,21 @@ for mode in ["isolated", "scheduled"]:
         summary[mode][metric] = dict(median=statistics.median(values),
                                      p95=values[math.ceil(0.95 * len(values)) - 1],
                                      minimum=values[0], maximum=values[-1])
-report = dict(scope="Node unit-fast observation capture; one worker; fresh processes",
+seed_summary = {}
+for mode in ["isolated", "scheduled"]:
+    seed_summary[mode] = {}
+    for phase in ["seed", "seed-warm"]:
+        seed_summary[mode][phase] = {}
+        for metric in ["elapsed", "cpu", "maxRssKiB", "newTransforms"]:
+            values = sorted(row[metric] for row in rows if row["mode"] == mode and row["phase"] == phase)
+            seed_summary[mode][phase][metric] = dict(median=statistics.median(values),
+                p95=values[math.ceil(0.95 * len(values)) - 1], minimum=values[0], maximum=values[-1])
+report = dict(scope="Node unit-fast capture after ordinary seed publication/restore; one worker; fresh processes",
               acceptance="Equal tests and outcomes; warm scheduled transforms approach zero; "
                          "at least 15% or 100ms less wall time; no 20% cold/CPU/RSS regression",
               revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source,
                                                text=True).strip(),
               node=subprocess.check_output([args.node, "--version"], text=True).strip(),
-              cpus=os.cpu_count(), files=files, rows=rows, summary=summary)
+              cpus=os.cpu_count(), files=files, rows=rows, summary=summary, seedSummary=seed_summary)
 (output / "measurements.json").write_text(json.dumps(report, indent=2) + "\n")
-print(json.dumps(summary), flush=True)
+print(json.dumps(dict(capture=summary, seed=seed_summary)), flush=True)

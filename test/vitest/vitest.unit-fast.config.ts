@@ -36,11 +36,11 @@ export function createUnitFastVitestConfig(
 
   return defineConfig({
     ...sharedVitestConfig,
-    ...(env.OPENCLAW_VITEST_OBSERVATION_DIR
+    ...(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR || env.OPENCLAW_VITEST_OBSERVATION_DIR
       ? {
           cacheDir:
             env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR ??
-            path.join(env.OPENCLAW_VITEST_OBSERVATION_DIR, "vite"),
+            path.join(env.OPENCLAW_VITEST_OBSERVATION_DIR!, "vite"),
         }
       : {}),
     test: {

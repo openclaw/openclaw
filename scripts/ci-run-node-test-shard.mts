@@ -289,7 +289,6 @@ export function pruneFsModuleCache(root: string, maxBytes = FS_MODULE_CACHE_MAX_
   let totalBytes = 0;
   const observationSegment = `${sep}${VITEST_OBSERVATION_CACHE_SUBDIR}`;
   const visit = (directory: string) => {
-    // A configured root can include observation leases from several checkouts.
     if (
       directory.endsWith(observationSegment) ||
       directory.includes(`${observationSegment}${sep}`)

@@ -15,11 +15,12 @@ const { sourcePackageAliasesFromExports } = createVitestSourcePackageAliases(rep
 
 export default defineConfig({
   ...nodeVitestConfig,
-  ...(process.env.OPENCLAW_VITEST_OBSERVATION_DIR
+  ...(process.env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR ||
+  process.env.OPENCLAW_VITEST_OBSERVATION_DIR
     ? {
         cacheDir:
           process.env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR ??
-          path.join(process.env.OPENCLAW_VITEST_OBSERVATION_DIR, "vite"),
+          path.join(process.env.OPENCLAW_VITEST_OBSERVATION_DIR!, "vite"),
       }
     : {}),
   resolve: {
