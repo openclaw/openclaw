@@ -96,8 +96,26 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
   }
 }
 
-// A terminal answer the user saw: not progress commentary, a streamed segment, an async delivery,
-// or a failed attempt (the same marks the recent-conversation reader treats as unfinished).
+// The Responses transport can record a text block's phase only in its textSignature, as
+// {"v":1,"id":...,"phase":"commentary"}; core reads it the same way.
+function readTextSignaturePhase(part: object): unknown {
+  const signature = Reflect.get(part, "textSignature");
+  if (typeof signature !== "string" || !signature.startsWith("{")) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(signature);
+    return parsed && typeof parsed === "object" && Reflect.get(parsed, "v") === 1
+      ? Reflect.get(parsed, "phase")
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// A terminal answer the user saw: not progress commentary (top-level or signature phase), a
+// streamed segment, an async delivery, or a failed attempt (the same marks the recent-conversation
+// reader treats as unfinished).
 function isTerminalAssistantAnswer(message: AgentMessage) {
   return (
     message.role === "assistant" &&
@@ -106,7 +124,9 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
     Reflect.get(message, "phase") !== "commentary" &&
     Reflect.get(message, "openclawStreamFallback") === undefined &&
     Reflect.get(message, "openclawAsyncDelivery") === undefined &&
-    message.content.every((part) => part.type !== "toolCall") &&
+    message.content.every(
+      (part) => part.type !== "toolCall" && readTextSignaturePhase(part) !== "commentary",
+    ) &&
     message.content.some((part) => part.type === "text" && part.text.trim())
   );
 }

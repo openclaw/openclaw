@@ -725,6 +725,21 @@ it.each([
     "only phase commentary after the result",
     { answer: false, commentaryAfterResult: { phase: "commentary" } },
   ],
+  [
+    "only signature-marked commentary after the result",
+    {
+      answer: false,
+      commentaryAfterResult: {
+        content: [
+          {
+            type: "text",
+            text: "STILL_ANALYZING",
+            textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+          },
+        ],
+      },
+    },
+  ],
 ] as const)("still fails an oversized tool exchange with %s", async (_case, options) => {
   const seed = hostSeedParams();
   const { params } = seed;
@@ -769,6 +784,20 @@ it("omits tool details only from exchanges that completed with a visible answer"
     answer,
   ]);
   expect(omitted?.exchanges).toBe(1);
+  const signedAnswer = {
+    ...answer,
+    content: [
+      {
+        type: "text" as const,
+        text: "ANSWER",
+        textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+      },
+    ],
+  };
+  expect(
+    omitCompletedCodexToolExchanges([question, call("a", 2), result("a", 3), signedAnswer])
+      ?.exchanges,
+  ).toBe(1);
   expect(JSON.stringify(omitted?.messages)).not.toContain("toolCall");
   expect(JSON.stringify(omitted?.messages)).not.toContain("RESULT");
   expect(JSON.stringify(omitted?.messages)).toContain("CHECKING");
@@ -780,6 +809,21 @@ it("omits tool details only from exchanges that completed with a visible answer"
     [question, result("a", 3), answer],
     [question, call("a", 2), result("a", 3), call("a", 4), result("a", 5), answer],
     [question, call("a", 2), result("a", 3), { ...answer, phase: "commentary" }],
+    [
+      question,
+      call("a", 2),
+      result("a", 3),
+      {
+        ...answer,
+        content: [
+          {
+            type: "text",
+            text: "ANSWER",
+            textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+          },
+        ],
+      },
+    ],
     [question, call("a", 2), result("a", 3), { ...answer, stopReason: "error" }],
   ]) {
     expect(omitCompletedCodexToolExchanges(rows as AgentMessage[])).toBeUndefined();
