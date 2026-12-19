@@ -27,7 +27,30 @@ const snapshot = {
   ],
 };
 
+const chromiumTest = it.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1");
+chromiumTest("keeps clickable divs with non-ARIA Chromium roles", async () => {
+  const { snapshotRoleViaCdpSession } = await import("./cdp-role-snapshot.js");
+  const { withMcpBrowser } = await import("./chrome-mcp.chromium.test-support.js");
+  await withMcpBrowser(async ({ page, context }) => {
+    await page.setContent(
+      '<div role="colorwell" onclick="">Paint</div><div role="disclosuretriangle" onclick="">Expand</div>',
+    );
+    const session = await context.newCDPSession(page);
+    const send = session.send.bind(session);
+    const { refs } = await snapshotRoleViaCdpSession({ send, options: { interactive: true } });
+    expect(Object.values(refs).map((ref) => ref.name)).toEqual(["Paint", "Expand"]);
+  });
+});
+
 describe("chrome MCP snapshot conversion", () => {
+  it.each(["DisclosureTriangle", "ColorWell"])("keeps interactive %s refs", (role) => {
+    const root = { id: "control", role };
+    const options = { interactive: true };
+    const result = buildAiSnapshotFromChromeMcpSnapshot({ root, options });
+    expect(result.snapshot).toBe(`- ${role.toLowerCase()} [ref=control]`);
+    expect(result.refs.control?.role).toBe(role.toLowerCase());
+  });
+
   it.each(
     ["value", "description"].flatMap((field) =>
       ["text [ref=actual]", 'text "[ref=actual]"', "text [[ref=actual]]"].flatMap((text) =>

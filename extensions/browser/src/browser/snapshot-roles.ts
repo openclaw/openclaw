@@ -1,4 +1,4 @@
-export const INTERACTIVE_ROLES = new Set([
+export const ARIA_INTERACTIVE_ROLES = new Set([
   "button",
   "checkbox",
   "combobox",
@@ -17,6 +17,9 @@ export const INTERACTIVE_ROLES = new Set([
   "textbox",
   "treeitem",
 ]);
+
+const NATIVE_AX_ROLES = ["colorwell", "disclosuretriangle"];
+export const INTERACTIVE_ROLES = new Set([...ARIA_INTERACTIVE_ROLES, ...NATIVE_AX_ROLES]);
 
 export const CONTENT_ROLES = new Set([
   "article",
