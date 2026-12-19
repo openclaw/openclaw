@@ -542,6 +542,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         completedResponse &&
         params.onNativeReplyPhase &&
         (!finalNativeReplyId ||
+          pendingBeforeResult?.trim() ||
           (representedFinalText !== undefined && finalMessageText.trim() !== representedFinalText))
       ) {
         pendingNativeText = completedText ? finalMessageText : pendingBeforeResult;
