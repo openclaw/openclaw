@@ -309,7 +309,7 @@ export class CodexNativeSubagentAssignmentInventory {
       readHistory: (
         state: ParentState,
         assignment: Pending,
-        savedTurnIds: readonly string[],
+        savedAssignments: readonly Pending[],
       ) => Promise<ThreadRecovery | undefined>;
       pendingReceiptPeers: (
         state: ParentState,
@@ -884,15 +884,7 @@ export class CodexNativeSubagentAssignmentInventory {
               (await this.dependencies.readHistory(
                 state,
                 assignment,
-                worker
-                  .concat(claims.filter((row) => sameWorker(row, assignment)))
-                  .flatMap(({ nativeTurnId, submission }) =>
-                    nativeTurnId
-                      ? submission
-                        ? [submission.predecessorNativeTurnId, nativeTurnId]
-                        : [nativeTurnId]
-                      : [],
-                  ),
+                worker.concat(claims.filter((row) => sameWorker(row, assignment))),
               ));
           } catch (error) {
             if (unbound) {

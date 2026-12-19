@@ -47,6 +47,7 @@ export type ResolvedRunEntryModelSelection = {
 } & Pick<PluginHookBeforeModelResolveResult, "fallbacksOverride">;
 
 export type RunEntryCandidateOptions = ModelFallbackProbeOptions & {
+  previousAttempts?: readonly FallbackAttempt[];
   modelWorkState?: RunModelWorkState;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   modelFallbacksOverride?: string[];

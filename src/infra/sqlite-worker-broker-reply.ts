@@ -371,6 +371,7 @@ export function receiveSqliteWorkerReply(
   }
   if (job.observation.timing && reply.timing) {
     Object.assign(job.observation.timing, reply.timing, { replyReceived: performance.now() });
+    job.observation.lockHolderOperation ??= reply.lockHolderOperation;
   }
   publishSqliteWorkerWalCheckpoint(job, slot.actors, reply.walCheckpoint);
   if (!reply.ok) {
