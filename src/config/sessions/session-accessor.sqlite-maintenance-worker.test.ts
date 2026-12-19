@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { statSync, symlinkSync } from "node:fs";
+import { readFileSync, statSync, symlinkSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -50,6 +51,7 @@ import { observeSessionMaintenanceCompletion } from "./session-accessor.sqlite-m
 import * as maintenanceKick from "./session-accessor.sqlite-maintenance-kick.js";
 import { registerSessionMaintenancePreparationTests } from "./session-accessor.sqlite-maintenance-preparation.test-support.js";
 import { registerSessionMaintenanceProtectionTests } from "./session-accessor.sqlite-maintenance-protection.test-support.js";
+import { emptySessionEntryMaintenancePlan } from "./session-accessor.sqlite-maintenance-store.js";
 import * as maintenance from "./session-accessor.sqlite-maintenance.js";
 import {
   maintenanceFixture,
@@ -700,6 +702,55 @@ it("publishes only committed removal keys after Worker finalization", async () =
       dispatch.mockRestore();
       unsubscribeIdentities();
       unsubscribe();
+    }
+  });
+});
+
+it("keeps SQLite cleanup failures distinguishable in the maintenance log", async () => {
+  await withMaintenanceFixture(async ({ state, databaseOptions }) => {
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const file = state.path("maintenance.log");
+    const fixture = state.path("cleanup.sqlite");
+    using writer = new DatabaseSync(fixture);
+    using peer = new DatabaseSync(fixture);
+    writer.exec("CREATE TABLE items (id INTEGER); BEGIN IMMEDIATE");
+    const plan = emptySessionEntryMaintenancePlan();
+    plan.entryRemovals.push({ sessionKey: "agent:main:expired", expectedEntry: undefined });
+    const deleteSessions = vi.spyOn(deletion, "withSqliteSessionDeletions");
+    logging.setLoggerOverride({ level: "warn", file });
+    try {
+      deleteSessions.mockImplementationOnce(async () => {
+        peer.exec("INSERT INTO items VALUES (1)");
+        throw new Error("expected a write lock");
+      });
+      deleteSessions.mockImplementationOnce(async () => {
+        try {
+          peer.exec("SELECT * FROM missing");
+        } catch (cause) {
+          throw new Error("deletion failed", { cause });
+        }
+        throw new Error("expected a missing table");
+      });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await maintenance.finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+          { ...databaseOptions, path: database.path },
+          [plan],
+        );
+      }
+      await logging.flushLogger();
+      const warnings = readFileSync(file, "utf8")
+        .split("\n")
+        .filter((line) => line.includes("SQLite session maintenance cleanup failed"))
+        .map((line) => JSON.parse(line)["2"].error);
+      expect(warnings).toMatchObject([
+        { message: "database is locked", code: "ERR_SQLITE_ERROR", errcode: 5 },
+        {
+          message: "deletion failed",
+          cause: { message: "no such table: missing", code: "ERR_SQLITE_ERROR", errcode: 1 },
+        },
+      ]);
+    } finally {
+      logging.setLoggerOverride(null);
     }
   });
 });

@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { captureSessionMaintenanceMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
+import { serializeNativeErrorResponse } from "../../infra/native-error-response.js";
 import type { captureRuntimeWorkerGenerationContext } from "../../infra/runtime-worker-generation.js";
 import { getChildLogger } from "../../logging/logger.js";
 import { emitMaintenanceWorktreeArchive } from "../../sessions/session-lifecycle-events.js";
@@ -364,7 +365,7 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
   ) => {
     getChildLogger({ subsystem: "session-sqlite" }).warn(message, {
       agentId: scope.agentId,
-      error,
+      error: error instanceof Error ? serializeNativeErrorResponse(error) : error,
       path: scope.path,
       sessionIds: uniqueStrings(warnedStateDeletePlans.map((plan) => plan.sessionId)),
     });
