@@ -572,13 +572,13 @@ registerHooks({resolve(specifier, context, nextResolve) {
   it.each<[string[], string[] | null]>([
     [
       ["--reporter=verbose", "run", file, "--", "--watch"],
-      ["run", file, "--", "--reporter=verbose", "--watch"],
+      ["--reporter=verbose", "run", file, "--", "--watch"],
     ],
     [["extensions/telegram/src/format"], ["extensions/telegram/src/format"]],
     [["extensions/codex"], ["extensions/codex"]],
     [
       [agentDir, "--sequence.shuffle", "--sequence.seed", "3"],
-      [agentDir, "--", "--sequence.shuffle", "--sequence.seed", "3"],
+      [agentDir, "--sequence.shuffle", "--sequence.seed", "3"],
     ],
     [["extensions/codex/src"], null],
     [

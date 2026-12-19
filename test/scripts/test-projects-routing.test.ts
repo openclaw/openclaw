@@ -265,15 +265,15 @@ describe("test-projects args", () => {
     const output = "test/results.json";
     expect(parseArgs(["--json", output, "list", config])).toMatchObject({
       targetArgs: [config],
-      nonTargetArgs: ["--json", output, "list"],
+      nonTargetArgs: ["list", "--json", output],
     });
     expect(runSpecs(["--json", output, "list", config])[0]?.pnpmArgs).toEqual([
       ...VITEST_NODE_PREFIX,
       "--config",
       config,
+      "list",
       "--json",
       output,
-      "list",
     ]);
   });
 
@@ -283,9 +283,9 @@ describe("test-projects args", () => {
     expect(spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)).toEqual([
       "--config",
       config,
+      "list",
       "-p",
       "unit-fast-isolated",
-      "list",
       "--filesOnly",
     ]);
   });
@@ -308,7 +308,7 @@ describe("test-projects args", () => {
       const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
       const [spec] = runSpecs([config, "--", ...option, "list", "--filesOnly"]);
       const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
-      expect(args).toEqual(["--config", config, ...option, "list", "--filesOnly"]);
+      expect(args).toEqual(["--config", config, "list", ...option, "--filesOnly"]);
       expect(parseCLI(["vitest", ...args]).options.staticParseConcurrency).toBe(2);
     },
   );
@@ -329,8 +329,8 @@ describe("test-projects args", () => {
     expect(spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)).toEqual([
       "--config",
       config,
-      ...option,
       "list",
+      ...option,
       "--filesOnly",
     ]);
   });
@@ -361,6 +361,33 @@ describe("test-projects args", () => {
     expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
     expect(plans).not.toHaveLength(0);
     expect(plans[0]?.forwardedArgs[0]).toBe("list");
+  });
+
+  it("keeps a literal list after the native separator in execution mode", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", "--", "list"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    expect(args[0]).toBe("run");
+    expect(args.slice(-2)).toEqual(["--", "list"]);
+  });
+
+  it("keeps a forwarded list out of an earlier optional option", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--silent", "--", "list", "--filesOnly"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    expect(parseCLI(["vitest", ...args]).options.silent).toBe(true);
+    expect(args).toContain("list");
+    expect(args.indexOf("list")).toBeLessThan(args.indexOf("--silent"));
+  });
+
+  it("binds changed before removing watch in a native list", () => {
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    changedArgs(
+      ["list", "--changed", "--watch", "update-command-lease"],
+      process.cwd(),
+      listChangedPaths,
+    );
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
   });
 
   it("keeps implicit execution after extracting a file target", () => {

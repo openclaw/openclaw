@@ -138,6 +138,7 @@ import {
   appendVitestFileFilters,
   collectVitestFileFilters,
   getVitestSubcommand,
+  getVitestSubcommandIndex,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
   vitestOptionConsumesNextArg,
@@ -4424,18 +4425,26 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
   const targetArgs: string[] = [];
   let watchMode = false;
   let passthrough = false;
-  let nativeCommand = getVitestSubcommand(args);
+  let commandIndex = getVitestSubcommandIndex(args);
+  let nativeCommand = commandIndex < 0 ? undefined : args[commandIndex];
+  let wrapperSeparatorSeen = false;
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
+    if (nativeCommand === "list" && index === commandIndex) {
+      continue;
+    }
     if (arg === "--") {
-      if (nativeCommand === "list") {
+      if (nativeCommand === "list" || nativeCommand === "run" || wrapperSeparatorSeen) {
         forwardedArgs.push(...args.slice(index));
         nonTargetArgs.push(...args.slice(index));
         break;
       }
-      if (!nativeCommand && getVitestSubcommand(args.slice(index + 1)) === "list") {
+      wrapperSeparatorSeen = true;
+      const forwardedCommandIndex = getVitestSubcommandIndex(args.slice(index + 1));
+      if (forwardedCommandIndex >= 0 && args[index + 1 + forwardedCommandIndex] === "list") {
         nativeCommand = "list";
+        commandIndex = index + 1 + forwardedCommandIndex;
       }
       passthrough = targetArgs.length > 0;
       continue;
@@ -4451,8 +4460,8 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     if (
       arg === "--changed" &&
       !passthrough &&
-      nativeCommand !== "list" &&
-      (!next || next.startsWith("-"))
+      ((!wrapperSeparatorSeen && !nativeCommand && next === "--") ||
+        (next === "--watch" && args[index + 2] !== "true" && args[index + 2] !== "false"))
     ) {
       forwardedArgs.push("--changed=HEAD");
       nonTargetArgs.push("--changed=HEAD");
@@ -4471,8 +4480,8 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
   }
 
   return {
-    forwardedArgs,
-    nonTargetArgs,
+    forwardedArgs: nativeCommand === "list" ? ["list", ...forwardedArgs] : forwardedArgs,
+    nonTargetArgs: nativeCommand === "list" ? ["list", ...nonTargetArgs] : nonTargetArgs,
     targetArgs,
     watchMode,
     ...(nativeCommand ? { nativeCommand } : {}),

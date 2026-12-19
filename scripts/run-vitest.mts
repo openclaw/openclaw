@@ -477,52 +477,6 @@ function hasExplicitDisabledRunFlag(argv: string[]): boolean {
   return false;
 }
 
-function resolveDelegatedVitestArgs(argv: string[]): string[] {
-  const positionalArgs: string[] = [];
-  const optionArgs: string[] = [];
-  let canRemoveRunSubcommand = true;
-  let hasRunSubcommand = false;
-  let passthrough = false;
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === undefined) {
-      break;
-    }
-    if (arg === "--") {
-      passthrough = true;
-      canRemoveRunSubcommand = false;
-      continue;
-    }
-    if (passthrough) {
-      optionArgs.push(arg);
-      continue;
-    }
-    if (vitestOptionConsumesNextArg(arg, argv[index + 1])) {
-      optionArgs.push(arg);
-      const optionValue = argv[index + 1];
-      if (optionValue !== undefined) {
-        optionArgs.push(optionValue);
-        index += 1;
-      }
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      optionArgs.push(arg);
-      continue;
-    }
-    if (canRemoveRunSubcommand && arg === "run") {
-      hasRunSubcommand = true;
-      canRemoveRunSubcommand = false;
-      continue;
-    }
-    canRemoveRunSubcommand = false;
-    positionalArgs.push(arg);
-  }
-  const delegated =
-    optionArgs.length > 0 ? [...positionalArgs, "--", ...optionArgs] : positionalArgs;
-  return hasRunSubcommand ? ["run", ...delegated] : delegated;
-}
-
 export function resolveTestProjectsDelegationArgs(
   argv: string[],
   cwd = process.cwd(),
@@ -541,7 +495,7 @@ export function resolveTestProjectsDelegationArgs(
   ) {
     return null;
   }
-  return resolveDelegatedVitestArgs(argv);
+  return argv;
 }
 
 export function resolveMissingExplicitTestFiles(

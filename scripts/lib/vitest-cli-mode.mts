@@ -110,10 +110,14 @@ function* vitestPositionals(argv: string[]) {
   }
 }
 
-export function getVitestSubcommand(argv: string[]): string | undefined {
+export function getVitestSubcommandIndex(argv: string[]): number {
   const first = vitestPositionals(argv).next();
-  const command = first.done ? undefined : argv[first.value];
-  return command !== undefined && VITEST_SUBCOMMANDS.has(command) ? command : undefined;
+  return !first.done && VITEST_SUBCOMMANDS.has(argv[first.value]!) ? first.value : -1;
+}
+
+export function getVitestSubcommand(argv: string[]): string | undefined {
+  const index = getVitestSubcommandIndex(argv);
+  return index < 0 ? undefined : argv[index];
 }
 
 export function withoutVitestRunSubcommand(args: string[], command?: string): string[] {

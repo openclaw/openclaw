@@ -302,6 +302,19 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
+  reportTest("preserves the direct runner native list separator", async ({ expect, reports }) => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const result = await reports.run("file-list", {
+      implicitRun: true,
+      report: false,
+      nativeArgs: ["--", "list", "--filesOnly", "--json", "--", file],
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toBeDefined();
+    expect(fs.readFileSync(path.join(reports.root, file))).toEqual(result.originalSource);
+    expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+  });
+
   reportTest(
     "preserves the existing native list report on a project collision",
     async ({ expect, reports }) => {
