@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { rename, rm } from "node:fs/promises";
+import { lstat, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
@@ -129,9 +129,65 @@ type FileLogQueueEntry = {
   targetPreparation?: FileLogTargetPreparation;
 };
 
+export function fileLogRevision(info: fs.BigIntStats) {
+  return [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+}
+
+type FileLogPrefix = {
+  bytes: number;
+  revision: string;
+  suffix: Iterable<Uint8Array>;
+};
+
+async function cloneFileLogPrefix(file: string, temp: string, prefix: FileLogPrefix) {
+  const info = await lstat(file, { bigint: true });
+  if (
+    !info.isFile() ||
+    info.nlink !== 1n ||
+    (info.mode & 0o777n) !== 0o600n ||
+    prefix.bytes <= 0 ||
+    prefix.bytes >= info.size
+  ) {
+    return false;
+  }
+  if (fileLogRevision(info) !== prefix.revision) {
+    throw new Error("File log changed before its replacement");
+  }
+  // The full source may exceed a quota even when the rolled file fits. Only the
+  // optional clone may fail here. The ordinary writer still reports write errors.
+  let cloned = true;
+  try {
+    await fs.promises.copyFile(
+      file,
+      temp,
+      fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE,
+    );
+  } catch {
+    cloned = false;
+  }
+  if (fileLogRevision(await lstat(file, { bigint: true })) !== prefix.revision) {
+    throw new Error("File log changed while preparing its replacement");
+  }
+  if (!cloned) {
+    return false;
+  }
+  await using clone = await open(temp, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
+  const staged = await clone.stat({ bigint: true });
+  if (
+    !staged.isFile() ||
+    staged.nlink !== 1n ||
+    staged.size !== info.size ||
+    staged.ino === info.ino
+  ) {
+    throw new Error("Invalid file log replacement");
+  }
+  await clone.truncate(prefix.bytes);
+  return true;
+}
+
 type FileLogBatch = { file: string; assertCurrent: () => void } & (
   | { append: Uint8Array }
-  | { replace: Iterable<Uint8Array> }
+  | { replace: Iterable<Uint8Array>; prefix?: FileLogPrefix }
 );
 type QueuedWrite =
   | FileLogQueueEntry
@@ -146,8 +202,12 @@ async function writeBatch(batch: FileLogBatch) {
   }
   const temp = file + ".tmp";
   try {
-    for (const block of fileLogBlocks(temp, batch.replace)) {
-      await runFileLogIO(block);
+    const cloned =
+      batch.prefix && (await cloneFileLogPrefix(file, temp, batch.prefix))
+        ? batch.prefix
+        : undefined;
+    for (const block of fileLogBlocks(temp, cloned?.suffix ?? batch.replace)) {
+      await runFileLogIO(cloned ? { ...block, create: false } : block);
     }
     assertCurrent();
     await rename(temp, file);
