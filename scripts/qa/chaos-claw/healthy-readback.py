@@ -51,6 +51,7 @@ else:
  check(t['clickState']=='returned' and t['wireCounts']==o['wireCounts'],'single send and final')
  check(t['cleanup']==dict(gateway='confirmed-stopped',browser='closed',mock='closed'),'close')
  if want_writer:
+  check('writerPeerFailure' in t and t['writerPeerFailure'] is None,'writer peer loss during selected capture')
   child=t['writerChild'];c=child.get('close')
   check(child.get('registered') is True and type(child.get('pid')) is int and child['pid']==o['pid'] and
         child.get('attachment')=='attached' and 'nativeError' in child and child['nativeError'] is None and
@@ -266,6 +267,28 @@ if has_live:
         done['readySha256']==ready_sha and done['reportSha256']==member_hashes['healthy-live-known-cuts.json'] and
         t.get('liveCheckpoint')==dict(readySha256=ready_sha,reportSha256=done['reportSha256'],
                                       joinedSha256=member_hashes['live-joined.json']),'live-to-close custody')
+  if want_writer or 'answerWriter' in o or (A/'writer-arm.json').exists():
+   import base64
+   selection=js('healthy-nomination'); chosen=selection['result']['nomination']; nom_control=chosen['control']
+   report_sha=member_hashes['healthy-live-known-cuts.json']; selection_sha=member_hashes['healthy-nomination.json']
+   canon=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode('ascii')
+   payload=canon(chosen)
+   frame=('CC_HEALTHY_LIVE_DECISION_V2 '+ready_sha+' INSPECTED_CLOSE '+report_sha+' '+selection_sha+' '+
+          storage['fsid']+' ').encode('ascii')+base64.urlsafe_b64encode(payload).rstrip(b'=')+b'\n'
+   check(0<len(payload)<=2816 and len(frame)<=4096 and done['frameSha256']==sha(frame) and
+         done['nominationSha256']==selection_sha and done['supervisorFsid']==held_db['fsid']==storage['fsid'] and
+         canon(done['continuation'])==canon(dict(decision='INSPECTED_CLOSE',admittedMenu=[],nomination=chosen)) and
+         canon(selection['result'])==canon(done['continuation']) and
+         selection['pins']['reportSha256']==chosen['report']==report_sha and
+         selection['pins']['readySha256']==chosen['ready']==ready_sha and
+         selection['pins']['observationSha256']==chosen['observation']==sha(ob) and
+         selection['pins']['trial']==trial and selection['pins']['revision']==head and
+         nom_control['attempt']==trial and nom_control['revision']==head and nom_control['source']==writer_join['writerSource'] and
+         nom_control['generation']==writer_join['generation'] and nom_control['command']==writer_join['command'] and
+         nom_control['event']==writer_join['event']==opening['domEntry']==opening['read']['leaf'] and
+         all(nom_control[k]==o[k] for k in ('pid','session','key','rpc','run','epoch','mainFile')) and
+         nom_control['birth']==held_db['startTicks'] and nom_control['fsid']==storage['fsid'],
+         'supervisor nomination was not bound to the original live C continuation')
   ending=done['ending']; equal_sample(ending,opening['read'])
   check(ending['read']['request']!=r['request'] and ending['read']['connection']!=r['connection'] and
         held_db['end']<=ns(ending['read']['begin']) and ns(ending['sampledNs'])<ns(ready['untilNs']) and

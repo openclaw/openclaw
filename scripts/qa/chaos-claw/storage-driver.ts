@@ -21,6 +21,7 @@ import { startOpenAiResponsesModelServer } from "../../../test/helpers/openai-re
 import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
 import {
+  continueAfterVerifiedC,
   nominateStorage,
   type EligibleChoice,
   type LiveCheckpoint,
@@ -1892,53 +1893,70 @@ export async function runStorageDriver(o: StorageDriverOptions) {
       if (!checkpoint || checkpoint.pins.trial !== attempt)
         throw new DriverIssue("missing current live checkpoint");
       const proposed = nominateStorage(checkpoint, o.eligibleObservations ?? []).nomination;
-      if (
-        !proposed ||
-        proposed.control.attempt !== attempt ||
-        proposed.control.session !== session ||
-        proposed.control.key !== s.key ||
-        proposed.control.rpc !== cWire.rpc ||
-        proposed.control.epoch !== cWire.epoch ||
-        proposed.control.run !== cWire.run ||
-        proposed.control.event !== cKey ||
-        proposed.control.command !== writerReady.commandId ||
-        proposed.control.pid !== s.pid ||
-        proposed.control.source !== writerReady.source ||
-        proposed.control.generation !== writerReady.generation ||
-        proposed.control.mainFile !== armed.mainFile ||
-        proposed.control.fsid !== pre.fsid
-      )
-        throw new DriverIssue("no bound nomination for this C cut");
-      nomination = proposed;
-      const authority = controller.prospective;
-      if (!authority) throw new DriverIssue("inspected close; no independent release owner");
-      const spendFor = selectReleasedStorage(
-        authority,
-        nomination,
+      const decision = continueAfterVerifiedC(
+        proposed,
         {
-          attempt,
-          session,
-          key: s.key,
-          store: s.store,
-          volume: pre.volume,
-          fsid: pre.fsid,
-          pid: s.pid,
-          processBirth: proposed.control.birth,
-          bootProcess: pre.bootProcess,
-          mount: pre.mount,
-          mainFile: armed.mainFile,
-          writer: writerReady.source,
-          generation: writerReady.generation,
-          inventory: armed.fileInventoryRef,
-          call: s.call,
-          nonce: s.nonce,
+          ready: checkpoint.pins.readySha256,
+          report: checkpoint.pins.reportSha256,
+          observation: checkpoint.pins.observationSha256,
+          visibleEvent: controlView.entry,
+          durableEvent: cKey,
+          control: {
+            attempt,
+            revision: checkpoint.pins.revision,
+            session,
+            key: s.key,
+            run: cWire.run,
+            rpc: cWire.rpc,
+            epoch: cWire.epoch,
+            event: writerReady.answerEventId,
+            command: writerReady.commandId,
+            pid: s.pid,
+            birth: writerReady.processBirth,
+            source: writerReady.source,
+            generation: writerReady.generation,
+            mainFile: armed.mainFile,
+            fsid: pre.fsid,
+          },
         },
-        cap.nodeClock,
-        performance.now(),
-        (entry) => {
-          choiceAudit = entry;
+        (verified) => {
+          nomination = verified;
+          const authority = controller.prospective;
+          if (!authority) return;
+          const spendFor = selectReleasedStorage(
+            authority,
+            verified,
+            {
+              attempt,
+              session,
+              key: s.key,
+              store: s.store,
+              volume: pre.volume,
+              fsid: pre.fsid,
+              pid: s.pid,
+              processBirth: writerReady.processBirth,
+              bootProcess: pre.bootProcess,
+              mount: pre.mount,
+              mainFile: armed.mainFile,
+              writer: writerReady.source,
+              generation: writerReady.generation,
+              inventory: armed.fileInventoryRef,
+              call: s.call,
+              nonce: s.nonce,
+            },
+            cap.nodeClock,
+            performance.now(),
+            (entry) => {
+              choiceAudit = entry;
+            },
+          );
+          return { authority, spendFor };
         },
       );
+      nomination = decision.nomination;
+      if (decision.decision === "INSPECTED_CLOSE")
+        throw new DriverIssue("inspected close; no independent release owner");
+      const { authority, spendFor } = decision.prepared;
       liveClick("F");
       stage = "fault-admission";
       if ((await box.inputValue()) !== "") throw new DriverIssue("Unsent input before F");

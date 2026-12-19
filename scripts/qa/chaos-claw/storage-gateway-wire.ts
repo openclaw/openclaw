@@ -1,6 +1,40 @@
 import type { Duplex } from "node:stream";
 
 export type Frame = Record<string, unknown>;
+const armReasons = new Set([
+  "arm-state-or-input",
+  "arm-no-writer",
+  "arm-slot-cap",
+  "arm-ledger-loss",
+  "arm-ledger-closed",
+  "arm-credit-outstanding",
+  "arm-unpublished-slot",
+  "arm-prefix-kind",
+  "arm-route-missing",
+  "arm-route-competing",
+  "arm-route-operation",
+  "arm-route-key",
+  "arm-route-session",
+  "arm-route-file",
+  "arm-route-identity",
+  "arm-source-competing",
+  "arm-ready-mismatch",
+  "arm-unclassified",
+  "bootstrap-unavailable",
+  "bootstrap-no-host-slot",
+  "bootstrap-unclassified",
+]);
+export function knownAnswerRefusal(value: unknown): value is string {
+  return typeof value === "string" && armReasons.has(value);
+}
+export type WireLoss =
+  | "stream-error"
+  | "stream-end"
+  | "stream-close"
+  | "frame-invalid"
+  | "receive-rejected"
+  | "write-failed"
+  | "send-invalid";
 export const record = (v: unknown): v is Frame => !!v && typeof v === "object" && !Array.isArray(v);
 export const id = (v: unknown): v is string =>
   typeof v === "string" && /^[A-Za-z0-9_:-]{1,128}$/u.test(v);
@@ -45,22 +79,25 @@ export function wire(
   stream: Duplex,
   attempt: string,
   receive: (m: Frame) => void,
-  fail: () => void,
+  fail: (reason: WireLoss) => void,
 ) {
   let tail = Buffer.alloc(0),
     incoming = 0,
     outgoing = 0,
     dead = false;
-  function bad() {
+  function bad(reason: WireLoss) {
     if (!dead) {
       dead = true;
-      fail();
-      stream.destroy();
+      try {
+        fail(reason);
+      } finally {
+        stream.destroy();
+      }
     }
   }
-  stream.once("error", bad);
-  stream.once("end", bad);
-  stream.once("close", bad);
+  stream.once("error", () => bad("stream-error"));
+  stream.once("end", () => bad("stream-end"));
+  stream.once("close", () => bad("stream-close"));
   stream.on("data", (chunk: Buffer) => {
     try {
       must(!dead && Buffer.isBuffer(chunk) && chunk.length <= 65536);
@@ -78,11 +115,16 @@ export function wire(
             row.n === incoming &&
             id(row.kind),
         );
-        receive(row);
+        try {
+          receive(row);
+        } catch {
+          bad("receive-rejected");
+          return;
+        }
       }
       must(tail.length <= 8192);
     } catch {
-      bad();
+      bad("frame-invalid");
     }
   });
   return {
@@ -94,13 +136,13 @@ export function wire(
         return new Promise<void>((yes, no) =>
           stream.write(b, (e) => {
             if (e) {
-              bad();
+              bad("write-failed");
               no(new Error("link write failed"));
             } else yes();
           }),
         );
       } catch (e) {
-        bad();
+        bad("send-invalid");
         return Promise.reject(e);
       }
     },

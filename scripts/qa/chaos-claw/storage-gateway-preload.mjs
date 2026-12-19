@@ -56,7 +56,7 @@ if (
       "../../../src/infra/sqlite-append-witness.ts",
       options,
     );
-    const { wire } = await tsImport("./storage-gateway-wire.ts", options);
+    const { wire, knownAnswerRefusal } = await tsImport("./storage-gateway-wire.ts", options);
     const pipe = new Socket({ fd: 3, readable: true, writable: true });
     let carrier,
       state = "warm";
@@ -70,14 +70,34 @@ if (
       pipe.destroy();
     };
     try {
-      carrier = srHealthyAnswerCarrier(config.attempt, config.key, config.digest);
+      const refuse = (stage, code) => {
+        state = "refusing";
+        void link.send("refused", { pid: process.pid, stage, code }).then(() => {
+          try {
+            carrier?.close();
+          } catch {
+            /* never a successful seal */
+          }
+          link.end();
+        }, lost);
+      };
       const link = wire(
         pipe,
         config.attempt,
         (m) => {
           if (state === "warm" && m.kind === "arm") {
-            const arm = carrier.arm(m.session, m.mainFile),
-              rows = arm.prefix;
+            let arm;
+            try {
+              arm = carrier.arm(m.session, m.mainFile);
+            } catch (e) {
+              const code =
+                e instanceof Error && knownAnswerRefusal(e.message) && e.message.startsWith("arm-")
+                  ? e.message
+                  : "arm-unclassified";
+              refuse("arm", code);
+              return;
+            }
+            const rows = arm.prefix;
             state = "armed";
             void link
               .send("armed", {
@@ -109,6 +129,17 @@ if (
         },
         lost,
       );
+      try {
+        carrier = srHealthyAnswerCarrier(config.attempt, config.key, config.digest);
+      } catch (e) {
+        const code =
+          e instanceof Error && e.message === "unavailable healthy witness"
+            ? "bootstrap-unavailable"
+            : e instanceof Error && e.message === "no healthy Gateway readiness"
+              ? "bootstrap-no-host-slot"
+              : "bootstrap-unclassified";
+        refuse("bootstrap", code);
+      }
     } catch {
       lost();
     }

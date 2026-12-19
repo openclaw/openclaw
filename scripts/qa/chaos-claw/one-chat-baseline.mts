@@ -39,9 +39,15 @@ import { withFreshOpenClawAgentDatabaseReadOnly } from "../../../src/state/openc
 import { resolveOpenClawAgentSqlitePath } from "../../../src/state/openclaw-agent-db.paths.ts";
 import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
+import { continueAfterVerifiedC } from "./healthy-storage-nomination.ts";
 import { watchChatSocket } from "./mounted-chat.ts";
 import { captureStorage } from "./storage-fresh-reader.ts";
-import { defer, wire as answerWire, type Frame } from "./storage-gateway-wire.ts";
+import {
+  defer,
+  wire as answerWire,
+  knownAnswerRefusal,
+  type Frame,
+} from "./storage-gateway-wire.ts";
 
 // The external owner verifies checkout ancestry and tracked source hashes before this process starts.
 const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
@@ -93,36 +99,74 @@ async function directory(v: string | undefined) {
 }
 
 // Only the supervisor owns stdin. One bounded ASCII frame; nothing here can issue a send or fault.
-function inspectedClose(ready: string, signal: AbortSignal): Promise<string> {
+type InspectedFrame = Readonly<{
+  reportSha256: string;
+  nominationSha256: string;
+  fsid: string;
+  nomination: unknown;
+  frameSha256: string;
+}>;
+function inspectedClose(ready: string, signal: AbortSignal): Promise<InspectedFrame> {
   return new Promise((resolve, reject) => {
     const stream = process.stdin;
-    let buf = "";
+    const v2 = "CC_HEALTHY_LIVE_DECISION_V2 " + ready + " ";
+    let buf = "",
+      settled = false,
+      parsed: InspectedFrame | undefined;
     const release = () => {
       stream.pause();
-      stream.off("data", data).off("end", lost).off("close", lost).off("error", lost);
+      stream.off("data", data).off("end", end).off("close", lost).off("error", lost);
       signal.removeEventListener("abort", lost);
     };
-    const fail = (label: string) => {
+    const fail = (why: string) => {
+      if (settled) return;
+      settled = true;
       release();
-      reject(new BaselineGap(label));
+      reject(new BaselineGap(why));
     };
     const lost = () => fail("live-supervisor-lost");
+    const end = () => {
+      if (!parsed || signal.aborted) return lost();
+      if (!settled) {
+        settled = true;
+        release();
+        resolve(parsed);
+      }
+    };
     const data = (chunk: Buffer) => {
-      if (!Buffer.isBuffer(chunk) || buf.length + chunk.length > 192) return fail("live-frame");
-      // latin1 is one byte per character; high bits cannot alias valid ASCII tokens.
+      if (!Buffer.isBuffer(chunk) || parsed || buf.length + chunk.length > 4096)
+        return fail("live-frame-size-or-extra");
       buf += chunk.toString("latin1");
       if (!buf.includes("\n")) return;
-      release();
-      const prefix = "CC_HEALTHY_LIVE_DECISION_V1 " + ready + " ";
-      if (buf === prefix + "STOP\n") return reject(new BaselineGap("live-stopped"));
-      const tag = prefix + "INSPECTED_CLOSE ";
-      const digest = buf.slice(tag.length, -1);
-      if (digest.length !== 64 || !/^[0-9a-f]{64}$/.test(digest) || buf !== tag + digest + "\n") {
-        return reject(new BaselineGap("live-frame"));
+      if (buf === v2 + "STOP\n" || buf === "CC_HEALTHY_LIVE_DECISION_V1 " + ready + " STOP\n")
+        return fail("live-stopped");
+      if (!buf.startsWith(v2) || buf.indexOf("\n") !== buf.length - 1) return fail("live-frame");
+      const m =
+        /^INSPECTED_CLOSE ([a-f0-9]{64}) ([a-f0-9]{64}) ([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}) ([A-Za-z0-9_-]+)$/.exec(
+          buf.slice(v2.length, -1),
+        );
+      if (!m) return fail("live-frame-fields");
+      try {
+        const bytes = Buffer.from(m[4]!, "base64url");
+        if (!bytes.length || bytes.length > 2816 || bytes.toString("base64url") !== m[4])
+          return fail("live-frame-payload");
+        const raw = bytes.toString("latin1");
+        if (!/^[\x20-\x7e]+$/.test(raw)) return fail("live-frame-ascii");
+        const nomination: unknown = JSON.parse(raw);
+        if (!obj(nomination) || JSON.stringify(nomination) !== raw)
+          return fail("live-frame-nomination");
+        parsed = {
+          reportSha256: m[1]!,
+          nominationSha256: m[2]!,
+          fsid: m[3]!,
+          nomination,
+          frameSha256: hash(buf),
+        };
+      } catch {
+        fail("live-frame-json");
       }
-      resolve(digest);
     };
-    stream.on("data", data).once("end", lost).once("close", lost).once("error", lost);
+    stream.on("data", data).once("end", end).once("close", lost).once("error", lost);
     signal.addEventListener("abort", lost, { once: true });
     if (signal.aborted || stream.readableEnded || stream.destroyed) return lost();
     stream.resume();
@@ -283,6 +327,15 @@ async function once() {
   const writerRows: Frame[] = [];
   let peer: ReturnType<typeof answerWire> | undefined, pipePid: number | undefined;
   let linkState: "new" | "attached" | "arming" | "armed" | "sealing" | "sealed" | "lost" = "new";
+  let peerFailure: Readonly<{ code: string; phase: string; linkState: string }> | undefined;
+  function rejectPeer(code: string) {
+    peerFailure ??= Object.freeze({ code, phase, linkState });
+    linkState = "lost";
+    const why = new BaselineGap("answer-peer-" + peerFailure.code);
+    armAck.reject(why);
+    sealAck.reject(why);
+  }
+  const firstPeerFailure = () => peerFailure;
   function attachAnswer(pid: number, pipe: Duplex) {
     need(!peer && linkState === "new", "answer-peer-reused");
     pipePid = pid;
@@ -291,6 +344,18 @@ async function once() {
       pipe,
       attempt!,
       (m) => {
+        if (
+          m.kind === "refused" &&
+          m.pid === pipePid &&
+          knownAnswerRefusal(m.code) &&
+          ((m.stage === "bootstrap" &&
+            (linkState === "attached" || linkState === "arming") &&
+            m.code.startsWith("bootstrap-")) ||
+            (m.stage === "arm" && linkState === "arming" && m.code.startsWith("arm-")))
+        ) {
+          rejectPeer(m.code);
+          return;
+        }
         if (linkState === "arming" && m.kind === "armed" && m.pid === pipePid) {
           linkState = "armed";
           armAck.resolve(m);
@@ -363,12 +428,7 @@ async function once() {
           sealAck.resolve(m);
         } else throw new BaselineGap("answer-peer-order");
       },
-      () => {
-        linkState = "lost";
-        const why = new BaselineGap("answer-peer-lost");
-        armAck.reject(why);
-        sealAck.reject(why);
-      },
+      (reason) => rejectPeer(reason),
     );
   }
   let armRef: string | undefined;
@@ -690,8 +750,18 @@ async function once() {
           (await work(gatewayStartTicks(pid))) === originalTicks,
         "no-owned-answer-peer",
       );
+      const beforeArmFailure = firstPeerFailure();
+      if (beforeArmFailure) throw new BaselineGap("answer-peer-" + beforeArmFailure.code);
       linkState = "arming";
-      await work(peer.send("arm", { session, mainFile }));
+      try {
+        await work(peer.send("arm", { session, mainFile }));
+      } catch (e) {
+        const first = firstPeerFailure();
+        if (first) throw new BaselineGap("answer-peer-" + first.code);
+        if (abort.signal.aborted) throw e;
+        rejectPeer("arm-send-failed");
+        throw new BaselineGap("answer-peer-arm-send-failed");
+      }
       const ack = await work(armAck.promise);
       need(
         ack.session === session &&
@@ -733,6 +803,9 @@ async function once() {
       );
       need(total === 0 && gateway.pid === pid, "send-before-arm");
     }
+    const beforeClickFailure = firstPeerFailure();
+    if (witness && beforeClickFailure)
+      throw new BaselineGap("answer-peer-" + beforeClickFailure.code);
     phase = "one-send";
     const clickMs = Math.min(left(), 10_000);
     sendStartNs = process.hrtime.bigint().toString();
@@ -1212,6 +1285,8 @@ async function once() {
       linkState = "sealing";
       await work(peer.send("seal"));
       const seal = await work(sealAck.promise);
+      const sealFailure = firstPeerFailure();
+      if (sealFailure) throw new BaselineGap("answer-peer-" + sealFailure.code);
       const expected = snap.control.answers[0];
       const cutBegin = process.hrtime.bigint().toString();
       const lookup = withFreshOpenClawAgentDatabaseReadOnly(
@@ -1451,7 +1526,81 @@ async function once() {
         });
         assertTime();
         process.stdout.write("CC_HEALTHY_LIVE_READY_V1 " + readySha256 + "\n");
-        const reportSha256 = await inspectedClose(readySha256, abort.signal);
+        const reply = await inspectedClose(readySha256, abort.signal);
+        assertTime();
+        const grants = writerRows.filter((row) => row.kind === "granted");
+        const grant = grants[0];
+        need(
+          witness &&
+            writer &&
+            writer.complete === true &&
+            writer.armSha256 === armRef &&
+            writer.rowsSha256 === hash(JSON.stringify(writerRows)) &&
+            grant &&
+            grants.length === 1 &&
+            grant.turn === "C" &&
+            grant.openedRole === "main" &&
+            grant.attempt === attempt &&
+            grant.run === run &&
+            grant.session === session &&
+            grant.key === key &&
+            grant.mainFile === mainFile &&
+            grant.event === answerId &&
+            grant.digest === opening.renderDigest &&
+            id(grant.source) &&
+            id(grant.generation) &&
+            id(grant.command) &&
+            writer.read.event === answerId &&
+            writer.read.leaf === answerId &&
+            writer.read.mainFile === mainFile &&
+            opening.domEntry === answerId &&
+            opening.read.leaf === answerId &&
+            typeof opening.startTicks === "string" &&
+            writer.processBirth === opening.startTicks &&
+            writer.pid === pid &&
+            gateway.pid === pid &&
+            !page.isClosed() &&
+            proof,
+          "live-original-C-unbound",
+        );
+        const { reportSha256, nominationSha256, frameSha256 } = reply;
+        let inspected;
+        try {
+          inspected = continueAfterVerifiedC(reply.nomination, {
+            ready: readySha256,
+            report: reportSha256,
+            observation: proof,
+            visibleEvent: opening.domEntry,
+            durableEvent: writer.read.event,
+            control: {
+              attempt,
+              revision: pin,
+              session,
+              key,
+              run,
+              rpc,
+              epoch: s.epoch,
+              event: answerId,
+              command: grant.command,
+              pid,
+              birth: opening.startTicks,
+              source: grant.source,
+              generation: grant.generation,
+              mainFile,
+              fsid: reply.fsid,
+            },
+          });
+        } catch {
+          throw new BaselineGap("live-C-nomination-mismatch");
+        }
+        need(
+          inspected.decision === "INSPECTED_CLOSE" &&
+            !inspected.admittedMenu.length &&
+            inspected.nomination.choice === "inspect-main-writer" &&
+            inspected.nomination.cut === "store/sqlite-main",
+          "live-inspect-only",
+        );
+        assertTime();
         const ending = await sample();
         need(
           opening.read.request !== ending.read.request &&
@@ -1470,6 +1619,10 @@ async function once() {
           challenge,
           readySha256,
           reportSha256,
+          nominationSha256,
+          frameSha256,
+          supervisorFsid: reply.fsid,
+          continuation: inspected,
           observationSha256: proof,
           ending,
           action: "inspected-close",
@@ -1564,6 +1717,7 @@ async function once() {
         !!proof &&
         !problem &&
         !cancelled &&
+        (!witness || !firstPeerFailure()) &&
         cleanup.gateway === "confirmed-stopped" &&
         cleanup.browser === "closed" &&
         cleanup.mock === "closed" &&
@@ -1598,7 +1752,7 @@ async function once() {
       observationSha256: proof ?? null,
       ...(live ? { liveCheckpoint: liveJoin ?? null } : {}),
       ...(browserFailure ? { browserFailure } : {}),
-      ...(witness ? { writerChild: childReceipt() } : {}),
+      ...(witness ? { writerChild: childReceipt(), writerPeerFailure: peerFailure ?? null } : {}),
       clickState,
       wireCounts: counts(),
       cleanup: { ...cleanup },

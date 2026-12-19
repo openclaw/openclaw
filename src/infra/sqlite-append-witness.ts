@@ -889,7 +889,7 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
   const snapshot = (n: number) =>
     Array.from({ length: n }, (_, i) => {
       const row = sr01Read(bus, i);
-      if (!row) throw new Error("unpublished healthy slot");
+      if (!row) throw new Error("arm-unpublished-slot");
       return row;
     });
   return {
@@ -901,24 +901,27 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
         !token(session) ||
         !/^\d{1,20}:\d{1,20}$/u.test(mainFile)
       )
-        throw new Error("invalid healthy arm");
+        throw new Error("arm-state-or-input");
       const n = Atomics.load(m, 0);
-      if (n < 2 || n >= 32 || Atomics.load(m, 1) || Atomics.load(m, 2) || Atomics.load(m, 3))
-        throw new Error("no writer readiness");
+      if (n < 2) throw new Error("arm-no-writer");
+      if (n >= 32) throw new Error("arm-slot-cap");
+      if (Atomics.load(m, 1)) throw new Error("arm-ledger-loss");
+      if (Atomics.load(m, 2)) throw new Error("arm-ledger-closed");
+      if (Atomics.load(m, 3)) throw new Error("arm-credit-outstanding");
       const prefix = snapshot(n);
       if (prefix.some((row) => row.kind !== "ready" && row.kind !== "endpoint-target"))
-        throw new Error("unexpected pre-send slot");
+        throw new Error("arm-prefix-kind");
       const readyRows = prefix.filter((row) => row.kind === "ready");
       const routes = prefix.filter((row) => row.kind === "endpoint-target");
       const route = routes[0];
       // One completed empty-session creation, not a census of plausible writers.
+      if (!route || routes.length === 0) throw new Error("arm-route-missing");
+      if (routes.length !== 1) throw new Error("arm-route-competing");
+      if (route.operation !== "creation-replace") throw new Error("arm-route-operation");
+      if (route.key !== key) throw new Error("arm-route-key");
+      if (route.session !== session) throw new Error("arm-route-session");
+      if (route.mainFile !== mainFile) throw new Error("arm-route-file");
       if (
-        routes.length !== 1 ||
-        !route ||
-        route.operation !== "creation-replace" ||
-        route.key !== key ||
-        route.session !== session ||
-        route.mainFile !== mainFile ||
         !uuid(route.source) ||
         typeof route.readySlot !== "number" ||
         !Number.isSafeInteger(route.readySlot) ||
@@ -930,10 +933,11 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
         route.actor < 0 ||
         typeof route.request !== "number" ||
         !Number.isSafeInteger(route.request) ||
-        route.request < 0 ||
-        new Set(readyRows.map((row) => row.source)).size !== readyRows.length
+        route.request < 0
       )
-        throw new Error("no unique pre-send creation route");
+        throw new Error("arm-route-identity");
+      if (new Set(readyRows.map((row) => row.source)).size !== readyRows.length)
+        throw new Error("arm-source-competing");
       const selected = prefix[route.readySlot];
       if (
         !selected ||
@@ -942,7 +946,7 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
         (selected.role !== "thread" && selected.role !== "shared-host") ||
         selected.source !== route.source
       )
-        throw new Error("creation route has no matching ready writer");
+        throw new Error("arm-ready-mismatch");
       const scoped = { data: bus.data, plan: Object.freeze({ ...plan, session, mainFile }) };
       armed = true;
       answers.offer = {

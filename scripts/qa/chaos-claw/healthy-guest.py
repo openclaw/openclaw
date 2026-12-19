@@ -373,8 +373,11 @@ process.stdout.write(JSON.stringify(choice));"""
     need(chosen and chosen["report"]==report_hash and chosen["ready"]==challenge and
          chosen["observation"]==observation_sha and
          dict(id=chosen["choice"],member=chosen["cut"]) in eligible,"missing bound nomination")
-    return report_hash
-
+    raw=json.dumps(chosen,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode("ascii")
+    need(0<len(raw)<=2816,"nomination exceeds private frame")
+    payload=base64.urlsafe_b64encode(raw).rstrip(b"=")
+    selection_sha=sha(out/"healthy-nomination.json")
+    return report_hash,selection_sha,payload
 
 
 def live_check(line,started):
@@ -402,10 +405,14 @@ def live_check(line,started):
          result["structure"]["scope"]=="known-only" and result["trial"]==trial and
          result["commit"]==head and result["membersSha256"]["observation.json"]==digest,
          "unverified live selection")
-    selection_hash=nominate_live(report,challenge,digest,int(live["untilNs"]))
+    selection_hash,selection_sha,payload=nominate_live(report,challenge,digest,int(live["untilNs"]))
     need(sha(report)==selection_hash and time.monotonic_ns()<int(live["untilNs"]) and
          output("systemctl","is-active",unit+".service")=="active","live checkpoint expired")
-    return ("CC_HEALTHY_LIVE_DECISION_V1 "+challenge+" INSPECTED_CLOSE "+sha(report)+"\n").encode("ascii")
+    need(seen["fsid"]==fsid,"changed supervisor FSID")
+    frame=("CC_HEALTHY_LIVE_DECISION_V2 "+challenge+" INSPECTED_CLOSE "+selection_hash+" "+
+           selection_sha+" "+fsid+" ").encode("ascii")+payload+b"\n"
+    need(0<len(frame)<=4096,"supervisor frame exceeds cap")
+    return frame
 
 
 def supervise_chat(action,budget):
@@ -420,6 +427,9 @@ def supervise_chat(action,budget):
     with subprocess.Popen(action,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL,bufsize=0) as child:
         try:
+            fd=child.stdin.fileno()
+            need(os.fpathconf(fd,"PC_PIPE_BUF")>=4096,"bounded atomic decision pipe unavailable")
+            os.set_blocking(fd,False)
             with selectors.DefaultSelector() as wait:
                 wait.register(child.stdout,selectors.EVENT_READ)
                 scan=0
@@ -439,7 +449,7 @@ def supervise_chat(action,budget):
                             reply=live_check(line,started)
                             need(time.monotonic()<started+160 and child.poll() is None,
                                  "late live checkpoint")
-                            need(child.stdin.write(reply)==len(reply),"short supervisor reply")
+                            need(os.write(fd,reply)==len(reply),"short supervisor reply")
                             released=True
                         except Exception as exc:
                             raised=exc

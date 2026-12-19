@@ -386,3 +386,116 @@ export function nominateStorage(
     return close(null);
   }
 }
+
+export type HeldCloseEvidence = Readonly<{
+  ready: string;
+  report: string;
+  observation: string;
+  control: CBinding;
+  visibleEvent: string;
+  durableEvent: string;
+}>;
+
+export function continueAfterVerifiedC<T = never>(
+  value: unknown,
+  held: HeldCloseEvidence,
+  independent?: (nomination: Nomination) => T | undefined,
+):
+  | Readonly<{ decision: "INSPECTED_CLOSE"; admittedMenu: readonly []; nomination: Nomination }>
+  | Readonly<{ decision: "SEPARATE_HANDOFF"; nomination: Nomination; prepared: T }> {
+  const n = obj(value),
+    c = obj(n.control),
+    known = held.control;
+  const exact = (x: Obj, keys: readonly string[]) =>
+    Object.keys(x).length === keys.length && keys.every((k) => Object.hasOwn(x, k));
+  must(
+    exact(n, [
+      "cut",
+      "choice",
+      "cutRef",
+      "supportRefs",
+      "witnessRef",
+      "sources",
+      "report",
+      "ready",
+      "observation",
+      "control",
+    ]),
+  );
+  const fields = [
+    "attempt",
+    "revision",
+    "session",
+    "key",
+    "run",
+    "rpc",
+    "epoch",
+    "event",
+    "command",
+    "pid",
+    "birth",
+    "source",
+    "generation",
+    "mainFile",
+    "fsid",
+  ] as const;
+  must(
+    exact(c, fields) &&
+      fields.every(
+        (k) =>
+          c[k] === known[k] &&
+          (k === "pid" || k === "epoch"
+            ? Number.isSafeInteger(c[k]) && Number(c[k]) > 0
+            : text(c[k])),
+      ) &&
+      /^[a-f0-9]{40}$/.test(known.revision) &&
+      /^[1-9][0-9]*$/.test(known.birth) &&
+      /^\d+:[1-9]\d*$/.test(known.mainFile) &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(known.fsid) &&
+      known.event === held.visibleEvent &&
+      known.event === held.durableEvent,
+  );
+  must(
+    digest(held.ready) &&
+      n.ready === held.ready &&
+      digest(held.report) &&
+      n.report === held.report &&
+      digest(held.observation) &&
+      n.observation === held.observation,
+  );
+  const cut = text(n.cut),
+    choice = text(n.choice),
+    cutRef = text(n.cutRef),
+    witnessRef = text(n.witnessRef);
+  const supportRefs = strings(n.supportRefs),
+    sources = strings(n.sources);
+  must(
+    /^\/structure\/cuts\/(?:0|[1-9][0-9]*)$/.test(cutRef) &&
+      witnessRef === "/witnesses/" + esc(cut) &&
+      supportRefs.length <= 24 &&
+      supportRefs.every((x) => /^\/knownSupports\/(?:0|[1-9][0-9]*)$/.test(x)) &&
+      sources.every((x) =>
+        /^(?:live-ready|observation|store-live|storage|writer-arm)\.json#\/[!-~]+$/.test(x),
+      ),
+  );
+  const nomination = Object.freeze({
+    cut,
+    choice,
+    cutRef,
+    witnessRef,
+    supportRefs: Object.freeze(supportRefs),
+    sources: Object.freeze(sources),
+    report: held.report,
+    ready: held.ready,
+    observation: held.observation,
+    control: Object.freeze({ ...known }),
+  });
+  const prepared = independent?.(nomination);
+  return prepared === undefined
+    ? Object.freeze({
+        decision: "INSPECTED_CLOSE" as const,
+        admittedMenu: Object.freeze([] as const),
+        nomination,
+      })
+    : Object.freeze({ decision: "SEPARATE_HANDOFF" as const, nomination, prepared });
+}
