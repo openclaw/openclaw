@@ -53,6 +53,7 @@ const completionMocks = vi.hoisted(() => ({
 vi.mock("../../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: () => hookMocks,
 }));
+// mock-isolation: Migration must resolve only the test adapter, without bootstrapping installed channels.
 vi.mock("./channel-resolution.js", () => ({
   resolveOutboundDeliveryChannel: async (...args: unknown[]) => ({
     adapter: await channelMocks.resolveOutboundChannelMessageAdapter(...args),

@@ -59,6 +59,7 @@ const COMPLETION_RETENTION = {
 const resolveOutboundChannelMessageAdapterMock = vi.hoisted(() => vi.fn());
 const resolveDeliveryPluginMock = vi.hoisted(() => vi.fn());
 const sleepMock = vi.hoisted(() => vi.fn<(ms: number) => Promise<void>>());
+// mock-isolation: Recovery tests control both plugin admission and replay without bootstrapping channels.
 vi.mock("./channel-resolution.js", () => ({
   resolveOutboundDeliveryChannel: async (...args: unknown[]) => ({
     plugin: resolveDeliveryPluginMock(),

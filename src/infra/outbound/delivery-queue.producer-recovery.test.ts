@@ -34,6 +34,7 @@ import {
 } from "./delivery-queue.test-helpers.js";
 
 const resolveAdapter = vi.hoisted(() => vi.fn());
+// mock-isolation: Producer recovery must see only the adapter supplied for the exhausted entry.
 vi.mock("./channel-resolution.js", () => ({
   resolveOutboundDeliveryChannel: async (...args: unknown[]) => ({
     adapter: await resolveAdapter(...args),
