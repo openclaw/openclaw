@@ -94,9 +94,20 @@ async function removeDurableRecord(
     }
   }).catch(warn);
 }
+let lastFullObserveAt = 0;
 async function observe() {
+  const now = performance.now();
+  const full = now - lastFullObserveAt >= 5_000;
+  if (full) {
+    lastFullObserveAt = now;
+  }
   for (const session of sessions()) {
-    await session.durable!.observe().catch(warn);
+    if (full || session.durable!.needsObserve?.()) {
+      await session.durable!.observe().catch(warn);
+    }
+  }
+  if (full) {
+    lastFullObserveAt = performance.now();
   }
 }
 
@@ -698,8 +709,31 @@ function bind(
   );
   const removeRecord = () =>
     (removal ??= exit.promise.then(() => enqueue(() => removeDurableRecord(record, persistence))));
+  let probedPid: number | undefined | null = null;
+  const needsObserve = () => {
+    if (terminal) {
+      return false;
+    }
+    const pid = session.pid;
+    if (pid === probedPid) {
+      return false;
+    }
+    if (pid) {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        if (!hasErrnoCode(error, "ESRCH")) {
+          return false;
+        }
+      }
+    }
+    probedPid = pid;
+    return true;
+  };
   session.durable = {
     restoredResult: record.result !== undefined,
+    needsObserve,
     observe: observeStatus,
     setTaskRunId: (task) =>
       enqueue(async () => {

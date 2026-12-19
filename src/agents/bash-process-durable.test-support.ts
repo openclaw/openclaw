@@ -1059,3 +1059,130 @@ void it("wakes a restored hidden worker only when it yielded on the command", as
     }
   });
 });
+
+async function makeFakeCgroupDir(root: string, name: string) {
+  const dir = path.join(root, name);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "memory.current"), "1024\n");
+  await fs.writeFile(path.join(dir, "memory.swap.current"), "0\n");
+  return dir;
+}
+
+void it("observes durable exit within 250ms when the main PID exits", async (t) => {
+  await scenario(async (state) => {
+    const cgroupDir = await makeFakeCgroupDir(state.workspaceDir, "cgroup");
+    let now = Math.floor(performance.now());
+    t.mock.method(performance, "now", () => now);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], {
+      stdio: "ignore",
+    });
+    assert.ok(child.pid && child.pid > 0);
+    let exited = false;
+    let reads = 0;
+    t.mock.method(systemdDurableSupervisor, "read", async () => {
+      reads += 1;
+      if (!exited) {
+        return { state: "running" as const, pid: child.pid, cgroupDirectory: cgroupDir };
+      }
+      return {
+        state: "exited" as const,
+        exitCode: 0,
+        exitSignal: null,
+        reason: "exit" as const,
+        result: "success",
+        survivors: [],
+      };
+    });
+    try {
+      await initializeDurableProcesses();
+      const { id } = await launch(state, false);
+      const session = getSession(id)!;
+      now += 5_000;
+      t.mock.timers.tick(250);
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      const readsAfterInitial = reads;
+      for (let i = 0; i < 4; i += 1) {
+        now += 250;
+        t.mock.timers.tick(250);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      assert.equal(reads, readsAfterInitial, "alive PID should not trigger extra status reads");
+      assert.equal(session.exited, false);
+
+      exited = true;
+      child.kill("SIGKILL");
+      await once(child, "exit");
+      now += 300;
+      t.mock.timers.tick(300);
+      t.mock.timers.reset();
+      await Promise.race([waitForExecSession(session), delay(500)]);
+      assert.equal(session.exited, true, "exited PID should be observed within 300ms");
+    } finally {
+      child.kill("SIGKILL");
+      t.mock.timers.reset();
+      t.mock.restoreAll();
+    }
+  });
+});
+
+void it("does not spin-loop status reads when a running unit reports an unreachable PID", async (t) => {
+  await scenario(async (state) => {
+    const cgroupDir = await makeFakeCgroupDir(state.workspaceDir, "cgroup-unreachable");
+    let now = Math.floor(performance.now());
+    t.mock.method(performance, "now", () => now);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let reads = 0;
+    t.mock.method(systemdDurableSupervisor, "read", async () => {
+      reads += 1;
+      return { state: "running" as const, pid: 99_999_999, cgroupDirectory: cgroupDir };
+    });
+    try {
+      await initializeDurableProcesses();
+      await launch(state, false);
+      now += 5_000;
+      t.mock.timers.tick(250);
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      const readsAfterInitial = reads;
+      for (let i = 0; i < 4; i += 1) {
+        now += 250;
+        t.mock.timers.tick(250);
+        for (let j = 0; j < 4; j += 1) {
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+        }
+      }
+      assert.equal(
+        reads,
+        readsAfterInitial + 1,
+        `expected exactly 1 extra read for unreachable PID, got ${reads - readsAfterInitial}`,
+      );
+      now += 5_000;
+      t.mock.timers.tick(250);
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      assert.equal(
+        reads,
+        readsAfterInitial + 2,
+        `expected 5s full pass to trigger 1 more read, got ${reads - readsAfterInitial}`,
+      );
+    } finally {
+      t.mock.timers.reset();
+      t.mock.restoreAll();
+    }
+  });
+});
