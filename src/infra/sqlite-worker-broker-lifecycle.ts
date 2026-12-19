@@ -139,9 +139,7 @@ export function createSqliteWorkerLifecycle({
           "SQLite store worker left without a retirement request",
           { reason },
         );
-      } catch {
-        return;
-      }
+      } catch {}
     };
     worker.on("message", (reply: SqliteWorkerReply) => slot.receiveReply(reply));
     worker.on("error", (error) => {
