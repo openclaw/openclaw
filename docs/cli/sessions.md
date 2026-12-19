@@ -388,6 +388,23 @@ For stored keys without an agent prefix, such as `global`, export uses the
 configured default or sole agent. Pass `--agent <id>` when multiple agents are
 configured without a default.
 
+## Archive completed runs
+
+Use `sessions export-trajectory` for a redacted support bundle from one session.
+Use `sessions export-trajectories` to archive **unredacted** runtime events
+from an agent's dedicated SQLite database. Follow the
+[bulk archive setup](/tools/trajectory#bulk-archives) first. To write files,
+pass `--agent`, `--raw`, and `--output-dir`. Keep the output directory private.
+
+```bash
+openclaw sessions export-trajectories --agent main --raw --output-dir ./private-archive --limit-runs 1 --json
+```
+
+The exporter keeps runs whole. Each batch can contain up to 128 runs
+(`--limit-runs`) and `128mb` of uncompressed data (`--max-logical-bytes`).
+Both limits default to their maximum. If the first run exceeds a smaller
+byte limit, raise that limit and retry from the same cursor.
+
 ## Cleanup maintenance
 
 Run maintenance now instead of waiting for the next write cycle. Without
