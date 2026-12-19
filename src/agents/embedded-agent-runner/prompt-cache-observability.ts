@@ -335,9 +335,12 @@ export function beginPromptCacheObservation(
     }
   }
   const immediate = (previous && diffSnapshots(previous.snapshot, snapshot)) || [];
+  const declaredRewrite = Boolean(previous?.declaredRewrites?.size);
   const changes = previous
     ? [
-        ...(previous.unmeasuredChanges ?? []),
+        ...(previous.unmeasuredChanges?.filter(
+          (change) => !declaredRewrite || change.code !== "historyRewrite",
+        ) ?? []),
         ...(previous.pendingChanges?.filter(
           (change) => change.code === "aggregateToolResultTruncation",
         ) ?? []),
@@ -354,7 +357,7 @@ export function beginPromptCacheObservation(
     ? previous.history.findIndex((message, index) => message !== history[index])
     : -1;
   const violation =
-    previous && divergence >= 0 && !restarted && !previous.declaredRewrites?.size
+    previous && divergence >= 0 && !restarted && !declaredRewrite
       ? findHistoryRewrite(previous, history, divergence)
       : undefined;
   if (violation) {
