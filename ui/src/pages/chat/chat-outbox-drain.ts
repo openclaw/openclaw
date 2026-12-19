@@ -23,16 +23,11 @@ import {
   visibleStoredSessionMatches,
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import {
-  areStoredUiSessionKeysEquivalent,
-  areUiSessionKeysEquivalent,
-  isUiGlobalSessionKey,
-} from "../../lib/sessions/session-key.ts";
+import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import type { StoredChatOutboxReadiness } from "./chat-outbox-readiness.ts";
 import {
   consumeChatOutboxRetry,
   type RetryGuard,
@@ -42,6 +37,7 @@ import {
 import {
   captureOfflineDelivery,
   chatOutboxConversationKey,
+  chatOutboxDeliveryTarget,
   collectChatOutboxes,
   noteRecoveryPane,
   readChatOutboxLane,
@@ -65,6 +61,17 @@ import {
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { isChatBusy } from "./run-lifecycle.ts";
 
+export type StoredChatOutboxReadiness =
+  | "stop"
+  | "blocked"
+  | "continue"
+  | {
+      status: "send";
+      item: ChatQueueItem;
+      admission?: "described" | "guarded";
+      backgroundRetryLeaf?: string | null;
+    };
+
 export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
@@ -77,6 +84,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
     isCurrent: () => boolean;
   };
   expectedLeafEntryId?: string | null;
+  verifyBackgroundRetry?: (item: ChatQueueItem) => Promise<StoredChatOutboxReadiness>;
   pendingSettings?: Promise<boolean>;
   restoreOnTerminalFailure?: boolean;
   routingSessionKey?: string;
@@ -138,6 +146,7 @@ async function reconcileStoredChatOutboxHead(
   dependencies: ChatOutboxDrainDependencies,
   reconcileActiveRun = false,
   ownsOfflineDelivery?: () => boolean,
+  verifyRetry = false,
 ): Promise<StoredChatOutboxReadiness> {
   const client = host.client;
   const connectionEpoch = host.connectionEpoch;
@@ -170,9 +179,7 @@ async function reconcileStoredChatOutboxHead(
     );
     return "stop";
   }
-  const route = routingSessionKey ?? outbox.sessionKey;
-  const keysMatch =
-    routingSessionKey === undefined ? areStoredUiSessionKeysEquivalent : areUiSessionKeysEquivalent;
+  const { route, keysMatch } = chatOutboxDeliveryTarget(outbox, item);
   if (
     (routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason)(
       host,
@@ -183,10 +190,11 @@ async function reconcileStoredChatOutboxHead(
   ) {
     return "blocked";
   }
-  if (!chatOutboxRequiresIdle(item)) {
+  const requiresIdle = chatOutboxRequiresIdle(item);
+  if (!requiresIdle && !verifyRetry) {
     return { status: "send", item };
   }
-  if (!reconcileActiveRun) {
+  if (requiresIdle && !reconcileActiveRun) {
     const row =
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
@@ -197,6 +205,7 @@ async function reconcileStoredChatOutboxHead(
   }
   // An anchored offline send carries its saved conversation and branch for the Gateway to check.
   const anchored = Boolean(
+    !verifyRetry &&
     item.offlineTarget &&
     item.sessionId &&
     item.expectedLeafEntryId?.trim() &&
@@ -325,9 +334,7 @@ async function drainStoredChatOutbox(
       continue;
     }
     const routingSessionKey = item.routingSessionKey;
-    const route = routingSessionKey ?? outbox.sessionKey;
-    const matches =
-      routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+    const { route, reviewedRetry, matches } = chatOutboxDeliveryTarget(outbox, item);
     const holdReason =
       routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
     const readReview =
@@ -521,9 +528,14 @@ async function drainStoredChatOutbox(
     }
     let acceptedItem = item;
     let offlineAdmission: QueuedChatSendOptions["offlineAdmission"];
+    const backgroundRetry = !visible && reviewedRetry;
+    const retryPane =
+      visible && reviewedRetry ? (pendingOptions?.routingSessionKey ?? host.sessionKey) : undefined;
+    const reconcileActiveRun = lane.reconcileActiveRun;
     if (!freshAdmission || !visible) {
-      const reconcileActiveRun = lane.reconcileActiveRun;
       lane.reconcileActiveRun = false;
+    }
+    if (!backgroundRetry && (!freshAdmission || !visible)) {
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
         outbox,
@@ -572,13 +584,30 @@ async function drainStoredChatOutbox(
     const sendOwnerIsCurrent = captureChatConnectionOwner(host);
     const sendOwnerKey = outboxOwnerKey(host);
     const sendingClient = host.client;
+    const verifyBackgroundRetry = backgroundRetry
+      ? (current: ChatQueueItem) =>
+          sendOwnerIsCurrent() && outboxOwnerKey(host) === sendOwnerKey
+            ? reconcileStoredChatOutboxHead(
+                host,
+                outbox,
+                current,
+                dependencies,
+                reconcileActiveRun,
+                offline?.isCurrent,
+                true,
+              )
+            : Promise.resolve("stop" as const)
+      : undefined;
     const result = await dependencies.sendQueuedChatMessage(
       host,
       item.id,
       {
         ...pendingOptions,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
-        ...(!visible ? { routingSessionKey: undefined } : {}),
+        ...(retryPane ? { routingSessionKey: retryPane } : {}),
+        ...(!visible
+          ? { routingSessionKey: backgroundRetry ? route : undefined, verifyBackgroundRetry }
+          : {}),
         ...(chatOutboxOwner(host).hasVolatile(host, item.id) ? { storageMode: "memory" } : {}),
       },
       outbox.sessionKey,
