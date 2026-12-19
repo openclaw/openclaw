@@ -10,7 +10,7 @@ import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
 it(
-  "keeps the chat's client capabilities when its queued message replays after a restart",
+  "recovers a completed script's follow-up before the queued chat message after restart",
   { timeout: 90_000 },
   async ({ signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("queued-input-restart"), async () => {
@@ -24,6 +24,7 @@ it(
         configure: (cfg) => ({
           ...cfg,
           agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
+          cron: { ...cfg.cron, enabled: true },
           plugins: { slots: { memory: "none" } },
           tools: { profile: "minimal" },
         }),
@@ -46,6 +47,29 @@ it(
             }),
           ).toMatchObject({ status: "started" });
           await withinTest(reached.promise, signal);
+          const job = await fixture.client.request<{ id: string }>("cron.add", {
+            name: "Garden check",
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+            owner: target,
+            enabled: false,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: {
+              kind: "script",
+              toolsAllow: [],
+              script: 'return { wake: "now", notify: "The tomatoes need watering." };',
+            },
+            delivery: { mode: "none" },
+          });
+          expect(
+            await fixture.client.request("cron.run", {
+              id: job.id,
+              mode: "force",
+              waitTimeoutMs: 30_000,
+            }),
+          ).toMatchObject({ run: { status: "ok" } });
           await fixture.client.request("chat.send", {
             ...target,
             message: "OWNER_QUEUED",
@@ -71,7 +95,17 @@ it(
             "chat.history",
             target,
           );
-          expect(JSON.stringify(history.messages)).toContain("OWNER_QUEUED");
+          const messages = history.messages.map((message) => JSON.stringify(message));
+          const wake = "The tomatoes need watering.";
+          expect(messages.filter((message) => message.includes(wake))).toHaveLength(1);
+          expect(messages.findIndex((message) => message.includes(wake))).toBeLessThan(
+            messages.findIndex((message) => message.includes("OWNER_QUEUED")),
+          );
+          expect(
+            await fixture.client.request("cron.runs", { id: job.id, limit: 10 }),
+          ).toMatchObject({
+            total: 1,
+          });
           expect(JSON.stringify(history.messages)).toContain(answer);
           expect(
             fixture.requests.slice(before).some((body) => body.includes(restartNotice)),

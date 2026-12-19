@@ -249,7 +249,11 @@ export function projectChatSystemNotice(
   const notice = (
     timestamp: number,
     fields: Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">,
-  ): ChatItem[] => [{ kind: "notice", key: item.key, timestamp, ...fields }, ...pendingItems];
+    showPendingState = true,
+  ): ChatItem[] => [
+    { kind: "notice", key: item.key, timestamp, ...fields },
+    ...(showPendingState ? pendingItems : []),
+  ];
   const skillChanges = readSkillWorkshopChangeNotice(item.message);
   const runError = readRunFailureNotice(item.message, { audience: "desktop" });
   if (runError) {
@@ -331,21 +335,29 @@ export function projectChatSystemNotice(
       .trim() ?? "";
   const fields = readNoticeContent().eventNotice(sourceTool, text, item.key);
   if (sourceTool === "plugin" && !fields) {
-    return notice(message.timestamp, {
-      text: "",
-      startsTurn: true,
-      handoffBoundary: true,
-      ...optionalBoundaryIdentity(userTurnRunId(item.message)),
-    });
+    return notice(
+      message.timestamp,
+      {
+        text: "",
+        startsTurn: true,
+        handoffBoundary: true,
+        ...optionalBoundaryIdentity(userTurnRunId(item.message)),
+      },
+      false,
+    );
   }
   if (sourceTool === "cli_harness_context" || !fields || "activity" in fields) {
-    const items = notice(message.timestamp, {
-      text: "",
-      activityBoundary: true,
-      ...(sourceTool === "cli_harness_context" || sourceTool === "claude_cli_task_notification"
-        ? {}
-        : { startsTurn: true }),
-    });
+    const items = notice(
+      message.timestamp,
+      {
+        text: "",
+        activityBoundary: true,
+        ...(sourceTool === "cli_harness_context" || sourceTool === "claude_cli_task_notification"
+          ? {}
+          : { startsTurn: true }),
+      },
+      false,
+    );
     if (fields && "activity" in fields && showToolCalls) {
       items.splice(1, 0, {
         ...item,
@@ -360,7 +372,7 @@ export function projectChatSystemNotice(
     return items;
   }
   if (!text) {
-    return pendingItems;
+    return [];
   }
   const plugin = sourceTool?.startsWith("plugin:") ? sourceTool.slice("plugin:".length) : undefined;
   const steering = plugin ? asRecord(asRecord(raw?.["__openclaw"])?.pluginSteering) : null;

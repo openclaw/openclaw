@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -20,6 +21,7 @@ import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
@@ -61,6 +63,7 @@ import {
   stageSessionEventInput,
 } from "./session-event-context.js";
 import type {
+  ScriptWakeOrigin,
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
@@ -77,6 +80,7 @@ import {
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetPermissionCeiling,
   readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
   readSessionEventTargetRequesterSteerEligible,
@@ -146,9 +150,14 @@ const loadTurnReadmission = createLazyRuntimeNamedExport(
 
 export function enqueueSessionEventForHost(
   text: string,
-  options: SessionEventOptions,
+  eventOptions: SessionEventOptions,
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
+  const scriptWake =
+    eventOptions.source === "cron" ? eventOptions.expectedTarget?.retainedScriptWake : undefined;
+  const recovery = eventOptions.recoverScriptWake;
+  const options =
+    scriptWake?.deliver === false ? { ...eventOptions, deliver: false } : eventOptions;
   const beforeNoticeExposure = options.scheduledAutomation
     ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
     : undefined;
@@ -587,6 +596,32 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
+    const scriptOrigin: ScriptWakeOrigin | undefined = scriptWake && {
+      kind: "script-wake",
+      jobId: scriptWake.jobId,
+      jobRevision: scriptWake.jobRevision,
+      policy: sha256Base64Url(
+        stableStringify({
+          lifecycleRevision: target.lifecycleRevision,
+          route,
+          chatType: target.chatType,
+          deliver: options.deliver === false || target.deliver === false,
+          settings,
+          toolsAllow,
+          grant:
+            operatorAuthority?.grant ?? readSessionEventTargetScheduledRequester(target)?.grant,
+          scopes: operatorAuthority?.scopes.toSorted(),
+          rolePolicy: operatorAuthority?.rolePolicy,
+          hasCaller: hasSessionEventOriginatingCaller(target),
+          permissionCeiling: readSessionEventTargetPermissionCeiling(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
+          requesterOrigin: readSessionEventTargetRequesterOrigin(target),
+        }),
+      ),
+    };
+    if (recovery && (!scriptOrigin || scriptOrigin.policy !== recovery.origin.policy)) {
+      throw new Error("The automation follow-up's original conversation or permissions changed.");
+    }
     if (
       options.source === "plugin" &&
       options.sourceTurnId &&
@@ -753,6 +788,9 @@ export function enqueueSessionEventForHost(
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
+                recovery
+                  ? { recoverQueuedInput: recovery.row }
+                  : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
               assertInputCurrent();
               inputRecorder = recorder;

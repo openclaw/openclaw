@@ -132,10 +132,15 @@ export async function stageSessionEventInput(
   runId: string,
   assertCurrent: SessionSourceAssertion,
   readmissionAttempt: number,
+  recovery?: Pick<
+    Parameters<NonNullable<UserTurnTranscriptRecorder["stageApproved"]>>[0],
+    "scriptWakeOrigin" | "recoverQueuedInput"
+  >,
 ): Promise<void> {
   if (
     !recorder.stageApproved ||
     !(await recorder.stageApproved({
+      ...recovery,
       runId,
       assertCurrent,
       retryCancelled: readmissionAttempt > 0,
@@ -180,7 +185,9 @@ export function claimSessionEventOccurrenceInput(params: {
           execRequestOwners,
         ),
         {
-          occurrenceId: options.source === "plugin" ? options.sourceTurnId : undefined,
+          occurrenceId:
+            options.recoverScriptWake?.row.idempotency_key ??
+            (options.source === "plugin" ? options.sourceTurnId : undefined),
           allowDuplicate:
             (options.source === "plugin" && Boolean(options.sourceTurnId)) ||
             (options.source !== "plugin" && options.source !== "tool_handoff") ||

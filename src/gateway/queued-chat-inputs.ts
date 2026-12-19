@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.exec-notify.js";
+import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -14,6 +15,7 @@ import {
   readOwedKind,
 } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -61,6 +63,57 @@ async function failQueuedInput(
 
 type QueuedInputReplayFailure = { error: unknown };
 type DeferredQueuedInputReplay = QueuedInputReplayFailure & { resume: () => Promise<void> };
+
+async function recoverScriptWake(
+  context: GatewayRequestContext,
+  target: Target,
+  row: SessionPendingInputRow,
+  origin: ScriptWakeOrigin,
+  text: string,
+  signal: AbortSignal,
+  assertCurrent: () => void,
+) {
+  const job = await context.cron.readJob(origin.jobId);
+  assertCurrent();
+  if (
+    !job ||
+    job.payload.kind !== "script" ||
+    resolveCronJobConfigRevision(job) !== origin.jobRevision
+  ) {
+    throw new Error("The automation for this follow-up changed or no longer exists.");
+  }
+  const { captureCronJobTurnTarget } = await import("./cron-job-turn-target.js");
+  const expectedTarget = await captureCronJobTurnTarget({
+    job,
+    context,
+    agentId: target.agentId,
+    sessionKey: target.sessionKey,
+    purpose: "followup",
+  });
+  assertCurrent();
+  if (
+    expectedTarget.retainedScriptWake?.jobRevision !== origin.jobRevision ||
+    expectedTarget.sessionId !== target.sessionId ||
+    expectedTarget.sessionKey !== target.sessionKey
+  ) {
+    throw new Error("The automation or its original conversation changed.");
+  }
+  const { enqueueSessionEventForHost } =
+    await import("../auto-reply/reply/session-event-handoff.js");
+  const receipt = enqueueSessionEventForHost(text, {
+    agentId: target.agentId,
+    sessionKey: target.sessionKey,
+    source: "cron",
+    expectedTarget,
+    recoverScriptWake: { row, origin },
+    assertCurrent,
+    abortSignal: signal,
+  });
+  const result = await receipt.accepted;
+  if (!result.ok) {
+    throw result.cause ?? new Error(result.error);
+  }
+}
 
 export async function continueSessionQueuedInputs(
   context: GatewayRequestContext,
@@ -132,6 +185,36 @@ export async function continueSessionQueuedInputs(
       }
       if (options.ownsInput?.(row)) {
         return undefined;
+      }
+      if (
+        message.provenance?.kind === "internal_system" &&
+        message.provenance.sourceTool === "cron" &&
+        row.origin_source_json
+      ) {
+        const origin = asOptionalRecord(JSON.parse(row.origin_source_json));
+        if (
+          origin?.kind === "script-wake" &&
+          typeof origin.jobId === "string" &&
+          typeof origin.jobRevision === "string" &&
+          typeof origin.policy === "string" &&
+          row.run_id === row.idempotency_key
+        ) {
+          const text =
+            extractTextFromChatContent(message.content, {
+              joinWith: "\n",
+              normalizeText: (value) => value,
+            }) || MEDIA_ONLY_USER_TEXT;
+          const source: ScriptWakeOrigin = {
+            kind: "script-wake",
+            jobId: origin.jobId,
+            jobRevision: origin.jobRevision,
+            policy: origin.policy,
+          };
+          await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+            recoverScriptWake(context, target, row, source, text, options.signal, assertCurrent),
+          );
+          return undefined;
+        }
       }
       if (
         message.provenance?.kind === "inter_session" &&

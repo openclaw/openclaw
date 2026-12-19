@@ -21,7 +21,10 @@ import { loadChatHistory } from "./chat-history.ts";
 import { expectRequestCounts, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
-import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
+import {
+  buildPendingInputItems,
+  buildPendingInputQueueItems,
+} from "./chat-pending-input-presentation.ts";
 import {
   input,
   makeChatPageHost,
@@ -45,6 +48,7 @@ import {
   cacheChatSessionSnapshot,
   type ChatMessageCache,
 } from "./session-message-cache.ts";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { buildInitialChatSubmission, buildLocalUserMessage } from "./user-message-content.ts";
 
 const pendingScope = { sessionKey, currentSessionId: sessionId };
@@ -127,6 +131,31 @@ afterEach(() => {
 });
 
 describe("server-owned pending input display", () => {
+  it("keeps visible automation updates without offering to resend invisible input", async () => {
+    const wake = (content: string) => ({
+      ...input,
+      endCause: "restart-unrecoverable" as const,
+      message: {
+        ...input.message,
+        content,
+        provenance: { kind: "internal_system", sourceTool: "cron" },
+      },
+    });
+    const hidden = wake("script job Garden check completed");
+    const queued = { ...hidden, state: "queued" as const, queued: true };
+    expect(
+      buildPendingInputQueueItems([queued, { ...input, state: "queued", queued: true }]).map(
+        (item) => item.pendingRunId,
+      ),
+    ).toEqual([input.runId]);
+    await loadNoticeContent.preload();
+    const options = { canResend: true };
+    expect(noticeText(buildPendingInputItems([hidden], options)).filter(Boolean)).toEqual([]);
+    const visible = buildPendingInputItems([wake("The tomatoes need watering.")], options);
+    expect(noticeText(visible)).toContain("The tomatoes need watering.");
+    expect(JSON.stringify(visible)).not.toMatch(/send it again|retiredPendingInput/i);
+  });
+
   it("publishes custody changes through the run projection while retaining the pending view", () => {
     const rendered: (readonly string[])[] = [];
     const { host, dispose } = createRoot((stop) => {

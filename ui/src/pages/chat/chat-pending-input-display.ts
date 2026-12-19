@@ -3,6 +3,10 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
+import {
+  isHostGeneratedInputProvenance,
+  normalizeInputProvenance,
+} from "../../../../src/sessions/input-provenance.js";
 import { isSubagentCompletionMessage } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
@@ -19,6 +23,14 @@ type PendingInputPreparation = {
   describeChatQueueAttachmentLabels: typeof import("./chat-send-presentation.ts").describeChatQueueAttachmentLabels;
   projectChatSystemNotice: typeof import("./chat-system-notice.ts").projectChatSystemNotice;
 };
+
+function hasHumanPendingInput(message: unknown): boolean {
+  const raw = asNullableRecord(message);
+  return (
+    raw?.display !== false &&
+    !isHostGeneratedInputProvenance(normalizeInputProvenance(raw?.provenance))
+  );
+}
 
 function describePendingInputMessage(
   message: unknown,
@@ -61,7 +73,7 @@ export function preparePendingInputQueueItems(
         ((input.queued && input.state === "queued") ||
           (input.state === "cancelled" && input.endCause === "revoked")) &&
         input.runId &&
-        asNullableRecord(input.message)?.display !== false &&
+        hasHumanPendingInput(input.message) &&
         !isSubagentCompletionMessage(input.message),
     )
     .toSorted((left, right) => left.acceptedAt - right.acceptedAt)
@@ -105,7 +117,7 @@ function isDismissablePendingInput(input: ChatPendingInputsPage["items"][number]
     !input.queued &&
     input.state === "cancelled" &&
     input.endCause !== "user-stop" &&
-    asNullableRecord(input.message)?.display !== false
+    hasHumanPendingInput(input.message)
   );
 }
 
@@ -133,7 +145,11 @@ export function preparePendingInputItems(
 ): ChatItem[] {
   const items: ChatItem[] = [];
   for (const input of inputs) {
-    if (input.endCause === "revoked" || (input.state !== "queued" && input.state !== "cancelled")) {
+    if (
+      asNullableRecord(input.message)?.display === false ||
+      input.endCause === "revoked" ||
+      (input.state !== "queued" && input.state !== "cancelled")
+    ) {
       continue;
     }
     const pendingStatus: PendingInputStatus =
@@ -150,7 +166,7 @@ export function preparePendingInputItems(
       ).flatMap((item) =>
         preparation.projectChatSystemNotice({ ...item, startsTurn: true }, undefined, {
           status: pendingStatus,
-          canResend: options.canResend,
+          canResend: options.canResend && hasHumanPendingInput(input.message),
           key: `pending-input:${input.id}:state`,
           timestamp: input.acceptedAt,
           endCause: input.endCause,
