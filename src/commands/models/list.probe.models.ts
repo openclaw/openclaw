@@ -88,9 +88,9 @@ export async function isAudioOnlyProbeProfile(params: {
   if (
     modelCandidates.some((raw) => {
       const split = splitTrailingAuthProfile(raw);
+      const ref = parseModelRef(split.model, DEFAULT_PROVIDER);
       return (
-        split.profile === profileId &&
-        parseModelRef(split.model, DEFAULT_PROVIDER)?.provider === provider
+        split.profile === profileId && ref?.provider === provider && ref.model === params.model
       );
     })
   ) {
@@ -128,7 +128,10 @@ export async function isAudioOnlyProbeProfile(params: {
       workspaceDir: params.workspaceDir,
     })
       .filter(
-        (row) => normalizeProviderId(row.provider) === provider && row.inference?.chat !== false,
+        (row) =>
+          normalizeProviderId(row.provider) === provider &&
+          row.inference?.chat !== false &&
+          (!params.model || surface?.resolveModelRoutes !== undefined || row.id === params.model),
       )
       .map(({ api, baseUrl }) => ({ api, baseUrl }));
     resolution = resolveRoutes({ modelId: params.model, observedRoutes });
@@ -202,6 +205,7 @@ export async function loadProbeModelCatalog(
   }
   const [
     { cloneAuthProfileStore },
+    { resolveAuthProfileOrder },
     { createProviderAuthResolver },
     { planOpenClawModelsJsonSourceWithInput },
     { discoverModelsFromCapturedSources },
@@ -211,6 +215,7 @@ export async function loadProbeModelCatalog(
     { isModelInCredentialListing },
   ] = await Promise.all([
     import("../../agents/auth-profiles/clone.js"),
+    import("../../agents/auth-profiles/order.js"),
     import("../../agents/models-config.providers.secrets.js"),
     import("../../agents/models-config.core.js"),
     import("../../agents/agent-model-discovery.js"),
@@ -225,6 +230,18 @@ export async function loadProbeModelCatalog(
   });
   for (const provider of scoped) {
     const authStore = cloneAuthProfileStore(store);
+    const authProvider = resolveProviderIdForAuth(provider, { config, env: process.env });
+    authStore.order = {
+      ...authStore.order,
+      [authProvider]: resolveAuthProfileOrder({
+        cfg: config,
+        store,
+        provider,
+        authAliasLookupParams: { config, env: process.env },
+        cooldownScope: "all-models",
+        readinessMode: "read-only",
+      }).filter((profileId) => !excludedProfiles.get(provider)?.has(profileId)),
+    };
     for (const profileId of excludedProfiles.get(provider) ?? []) {
       delete authStore.profiles[profileId];
     }
