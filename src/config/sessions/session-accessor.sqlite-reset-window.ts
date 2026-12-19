@@ -9,7 +9,7 @@ import {
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
-import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import {
   iterateUnindexedActiveTranscriptNavigation,
@@ -682,8 +682,8 @@ export function readVisibleTranscriptStats(
   const metadata = selectActiveTranscriptMetadataRows(projection.database)
     .where("active.session_id", "=", projection.resolved.sessionId)
     .where("active.context_eligible", "=", 1)
-    .where((eb) =>
-      eb.not(
+    .where((eb) => {
+      const notCustom = eb.not(
         eb.exists(
           eb
             .selectFrom("transcript_events as event")
@@ -696,8 +696,16 @@ export function readVisibleTranscriptStats(
               "custom",
             ),
         ),
-      ),
-    )
+      );
+      return isPostgresSqlConnection(projection.database.db)
+        ? notCustom
+        : eb
+            .case()
+            .when("facts.dependency_navigation_json", "=", "{}")
+            .then(true)
+            .else(notCustom)
+            .end();
+    })
     .$if(window !== null, (query) =>
       query.where("active.active_position", ">", window!.boundaryActivePosition),
     );
