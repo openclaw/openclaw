@@ -65,22 +65,34 @@ function resolveSupportBundleFilePath(outputDir: string, pathName: string): stri
   return resolvedFile;
 }
 
+const DIRECTORY_WRITE_BUFFER_BYTES = 512 * 1024;
+
 export async function writeSupportBundleDirectory(params: {
   outputDir: string;
   files: readonly DiagnosticSupportBundleFile[];
 }) {
   await fsp.mkdir(path.dirname(params.outputDir), { recursive: true, mode: 0o700 });
   await fsp.mkdir(params.outputDir, { mode: 0o700 });
-  for (const file of params.files) {
+  const contents = supportBundleContents(params.files);
+  let buffer: Uint8Array | undefined;
+  for (const [index, file] of params.files.entries()) {
     const filePath = resolveSupportBundleFilePath(params.outputDir, file.path);
     await fsp.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    await fsp.writeFile(filePath, file.content, {
-      encoding: "utf8",
-      flag: "wx",
-      mode: 0o600,
-    });
+    if (contents[index].bytes <= DIRECTORY_WRITE_BUFFER_BYTES) {
+      await fsp.writeFile(filePath, file.content, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      continue;
+    }
+    const encoder = new TextEncoder();
+    buffer ??= new Uint8Array(DIRECTORY_WRITE_BUFFER_BYTES);
+    await using handle = await fsp.open(filePath, "wx", 0o600);
+    let offset = 0;
+    while (offset < file.content.length) {
+      const { read, written } = encoder.encodeInto(file.content.slice(offset), buffer);
+      await handle.writeFile(buffer.subarray(0, written));
+      offset += read;
+    }
   }
-  return supportBundleContents(params.files);
+  return contents;
 }
 
 export async function writeSupportBundleZip(params: {

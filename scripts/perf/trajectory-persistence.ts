@@ -23,7 +23,11 @@ const { values } = parseArgs({
 });
 assert(global.gc, "Use --expose-gc");
 assert(values["state-dir"], "Use a new isolated --state-dir");
-assert(["timing", "allocation", "contention", "rolling", "rolling-save"].includes(values.mode));
+assert(
+  ["timing", "allocation", "contention", "rolling", "rolling-save", "export-write"].includes(
+    values.mode,
+  ),
+);
 const turns = parseStrictIntegerOption({
   raw: values.turns,
   fallback: 30,
@@ -64,6 +68,49 @@ const { closeOpenClawAgentDatabasesAsync } = await import("../../src/state/openc
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
 const { loadSqliteTrajectoryRuntimeEventRowsSync } =
   await import("../../src/trajectory/runtime-store.sqlite.js");
+
+async function measureExportWrite() {
+  const { jsonSupportBundleFile, jsonlSupportBundleFile, writeSupportBundleDirectory } =
+    await import("../../src/logging/diagnostic-support-bundle.js");
+  const text = "x".repeat(60 * 1024);
+  const entries = Array.from({ length: turns }, (_, seq) => ({ seq, text }));
+  const events = [...entries, ...entries].map((entry) => JSON.stringify(entry));
+  const files = [
+    jsonlSupportBundleFile("events.jsonl", events),
+    jsonSupportBundleFile("session-branch.json", { entries }),
+  ];
+  const expected = files.map((file) => hash("sha256", file.content));
+  for (const phase of ["cold", "warm"]) {
+    const outputDir = path.join(root, phase);
+    global.gc?.();
+    const load = loadavg();
+    const before = process.memoryUsage();
+    const cpu = process.cpuUsage();
+    const start = performance.now();
+    const contents = await writeSupportBundleDirectory({ outputDir, files });
+    const wallMs = performance.now() - start;
+    const { user, system } = process.cpuUsage(cpu);
+    const after = process.memoryUsage();
+    assert.equal(contents.length, files.length);
+    for (const [index, item] of contents.entries()) {
+      const bytes = fs.readFileSync(path.join(outputDir, item.path));
+      assert.equal(bytes.length, item.bytes);
+      assert.equal(hash("sha256", bytes), expected[index]);
+    }
+    console.log(
+      JSON.stringify({
+        phase,
+        turns,
+        load,
+        wallMs,
+        cpuMs: (user + system) / 1000,
+        bufferBytes: after.arrayBuffers - before.arrayBuffers,
+        rssBytes: after.rss - before.rss,
+        contents,
+      }),
+    );
+  }
+}
 
 async function measureRolling(readEachTurn: boolean) {
   const { getLogger, setLoggerOverride, flushLogger } = await import("../../src/logging/logger.js");
@@ -476,7 +523,9 @@ async function measureIndependentTurns() {
 }
 
 try {
-  if (values.mode === "rolling" || values.mode === "rolling-save") {
+  if (values.mode === "export-write") {
+    await measureExportWrite();
+  } else if (values.mode === "rolling" || values.mode === "rolling-save") {
     await measureRolling(values.mode === "rolling");
   } else {
     await measureIndependentTurns();

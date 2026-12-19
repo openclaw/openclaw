@@ -49,6 +49,31 @@ it("writes directory bundles with restrictive file permissions and byte inventor
   expect(fs.statSync(path.join(outputDir, "nested", "summary.md")).mode & 0o777).toBe(0o600);
 });
 
+it("writes large directory files without submitting whole UTF-8 strings to the filesystem", async () => {
+  const outputDir = path.join(tempDir, "bundle");
+  const limit = 512 * 1024;
+  const files = [
+    textSupportBundleFile("events.jsonl", "a".repeat(limit - 1) + "🦞" + "中".repeat(limit / 2)),
+    textSupportBundleFile("nested/branch.txt", "b".repeat(limit) + "\ud800"),
+  ];
+
+  using writes = vi.spyOn(fsp, "writeFile");
+  const contents = await writeSupportBundleDirectory({ outputDir, files });
+
+  for (const [, data] of writes.mock.calls) {
+    if (typeof data === "string") {
+      expect(Buffer.byteLength(data)).toBeLessThanOrEqual(limit);
+    }
+  }
+  for (const [index, file] of files.entries()) {
+    const target = path.join(outputDir, file.path);
+    const expected = Buffer.from(file.content);
+    expect(fs.readFileSync(target).equals(expected)).toBe(true);
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+    expect(contents[index].bytes).toBe(expected.length);
+  }
+});
+
 it("rejects absolute and traversal bundle paths", async () => {
   expect(() => jsonSupportBundleFile("../escape.json", {})).toThrow(/Invalid bundle/u);
   expect(() => textSupportBundleFile("/tmp/escape.txt", "nope")).toThrow(/Invalid bundle/u);
