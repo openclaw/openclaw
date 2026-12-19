@@ -114,10 +114,10 @@ Inbound events that exhaust their retry policy remain in the shared state databa
 
 ```bash
 openclaw channels dead-letters list --channel telegram --account default
-openclaw channels dead-letters list --channel telegram --account default --json
+openclaw channels dead-letters list --channel telegram --account default --limit 25 --json
 ```
 
-The text view shows event ids, failure reasons, attempt counts, and failure ages. JSON output also includes the retained payload, metadata, lane, and attempt timestamps for diagnostics.
+The text view shows event ids, failure reasons, attempt counts, and failure ages. JSON output also includes the retained payload, metadata, lane, and attempt timestamps for diagnostics. Pass `--limit <n>` (positive integer, default `100`) to cap the number of returned entries.
 
 Omitting `--account` inspects the `default` account. Both dead-letter commands reject a blank value instead of falling back to `default`, so an unset shell variable cannot silently select an account you did not name. You can place `--account` before or after `list` or `resubmit`; a value after the leaf command takes precedence.
 
