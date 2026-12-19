@@ -96,6 +96,10 @@ function detectInsertion(path: OcPath, kind: OcAst["kind"]): InsertionInfo | nul
   return { parentPath, marker };
 }
 
+function isJsonlAppendTarget({ parentPath, marker }: InsertionInfo): boolean {
+  return parentPath.section === undefined && marker === "+";
+}
+
 export function resolveOcPath(ast: OcAst, path: OcPath): OcMatch | null {
   if (isPattern(path)) {
     throw new OcPathError(
@@ -126,7 +130,7 @@ export function resolveOcPath(ast: OcAst, path: OcPath): OcMatch | null {
       return resolveJsoncInsertion(ast, insertion);
     }
     if (ast.kind === "jsonl") {
-      if (insertion.parentPath.section !== undefined) {
+      if (!isJsonlAppendTarget(insertion)) {
         return null;
       }
       const lastLine = ast.lines.at(-1)?.line ?? 0;
@@ -294,7 +298,7 @@ export function setOcPath(
       return setJsoncInsertion(ast, insertion, value);
     }
     if (ast.kind === "jsonl") {
-      if (insertion.parentPath.section !== undefined || insertion.marker !== "+") {
+      if (!isJsonlAppendTarget(insertion)) {
         throw new OcPathEditError(
           "not-writable",
           "jsonl insertion only supports oc://FILE/+ append",
