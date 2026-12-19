@@ -52,7 +52,7 @@ it.each(["none", "same", "other", "unloaded"] as const)(
       },
     };
     if (pin === "unloaded") {
-      delete authStore.profiles["synthetic-first:backup"];
+      config.models!.providers!["synthetic-first"]!.apiKey = "limited-key";
     }
     withPluginRuntimeRegistryScope(fixture.generation.pluginRegistry!, () =>
       withPluginMetadataSnapshotScope(
@@ -77,7 +77,7 @@ it.each(["none", "same", "other", "unloaded"] as const)(
           });
           const result = prepareModelFallbackRateLimit(chain, {
             cfg: config,
-            authStore,
+            authStore: pin === "unloaded" ? null : authStore,
             userLockedAuthProfileId:
               pin === "same"
                 ? "synthetic-first:default"

@@ -197,9 +197,6 @@ function prepareFallbackCandidateAuth(
   }
   const authProfileId =
     userProfileId && userProfileApplies ? userProfileId : candidate.configuredFallbackProfileId;
-  if (authProfileId && !authStore?.profiles[authProfileId]) {
-    return undefined;
-  }
   const preparation = resolveAgentRuntimeAuthPreparation({
     provider: candidate.provider,
     modelId: candidate.model,

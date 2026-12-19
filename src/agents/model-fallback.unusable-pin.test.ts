@@ -43,7 +43,7 @@ it("rejects a linked account with a conflicting provider declaration instead of 
   ).toThrow(`Auth profile "${selected}" is not configured for ${provider}.`);
 });
 
-it.each(["expired-token", "failed-refresh"] as const)(
+it.each(["missing", "expired-token", "failed-refresh"] as const)(
   "does not shorten primary recovery for a backup with a %s account",
   (failure) => {
     const provider = "pin-recovery-fixture";
@@ -89,8 +89,20 @@ it.each(["expired-token", "failed-refresh"] as const)(
               ),
       },
     };
-    const prepare = () => prepareModelFallbackRateLimit(candidates, { cfg, authStore: store });
+    if (failure === "missing") {
+      delete store.profiles[profileId];
+    }
+    const prepare = (authStore: AuthProfileStore | null = store, runtime?: string) =>
+      prepareModelFallbackRateLimit(candidates, {
+        cfg,
+        authStore,
+        resolveAgentHarnessRuntimeOverride: runtime ? () => runtime : undefined,
+      });
     expect(prepare().isFinalAttempt(candidates, 0, new Set())).toBe(true);
+    if (failure === "missing") {
+      expect(prepare(null).isFinalAttempt(candidates, 0, new Set())).toBe(false);
+      expect(prepare(store, "external-harness").isFinalAttempt(candidates, 0, new Set())).toBe(false);
+    }
     store.profiles[profileId] = { type: "token", provider, token: "synthetic-reconnected-token" };
     expect(prepare().isFinalAttempt(candidates, 0, new Set())).toBe(false);
   },
@@ -139,7 +151,7 @@ it.each(["known", "unknown"] as const)(
 
     const named = resolve("scope-last/model@named-backup-account");
     const prepare = () => prepareModelFallbackRateLimit(named, context);
-    expect(prepare().isFinalAttempt(named, 1, new Set())).toBe(false);
+    expect(prepare().isFinalAttempt(named, 1, new Set())).toBe(true);
     store.profiles["named-backup-account"] = {
       type: "token",
       provider: "scope-last",
