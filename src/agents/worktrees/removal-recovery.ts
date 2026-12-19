@@ -26,7 +26,6 @@ import {
   assertWorktreeRemovable,
   prepareSnapshotBranchDeletion,
   removeManagedCheckout,
-  removeUnverifiedEmptyWorktreeDirs,
   withExactStateGitLocks,
 } from "./removal-git.js";
 import { createRemovalRecoveryInventory } from "./removal-recovery-inventory.js";
@@ -422,7 +421,7 @@ async function recoverRemovalWithAllocation(params: {
       });
       const missing = await inventory.verify();
       await assertRefs();
-      const removalPreflight = await assertWorktreeRemovable(record.path, params.signal);
+      await assertWorktreeRemovable(record.path, params.signal);
       await params.requireDiskSpace(
         [
           {
@@ -466,12 +465,6 @@ async function recoverRemovalWithAllocation(params: {
           }
           await assertRefs();
           assertIdentity();
-          if (removalPreflight.unverifiedEmptyDirs.length > 0) {
-            await removeUnverifiedEmptyWorktreeDirs(
-              removalPreflight.unverifiedEmptyDirs,
-              params.signal,
-            );
-          }
           await withWorktreeGitConfig(
             record.path,
             true,

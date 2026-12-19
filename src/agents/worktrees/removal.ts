@@ -37,7 +37,6 @@ import {
   assertWorktreeRemovable,
   prepareSnapshotBranchDeletion,
   removeManagedCheckout,
-  removeUnverifiedEmptyWorktreeDirs,
   requireExactManagedWorktreeHead,
   requireManagedWorktreeHead,
   retireExactWorktree,
@@ -286,9 +285,9 @@ async function removeSettledManagedWorktree(
           : `worktree has a foreign lock${state.reason ? `: ${state.reason}` : ""}`,
       );
     }
-    const removalPreflight = params.requireLossless
-      ? await assertWorktreeRemovable(record.path, params.signal)
-      : undefined;
+    if (params.requireLossless) {
+      await assertWorktreeRemovable(record.path, params.signal);
+    }
     if (state.kind !== "none") {
       params.commitGuard?.();
       await git.require(record.repoRoot, ["worktree", "unlock", record.path], {
@@ -427,13 +426,6 @@ async function removeSettledManagedWorktree(
         );
         return { removed: false };
       }
-    }
-    if (
-      params.requireLossless &&
-      !params.exactState &&
-      removalPreflight?.unverifiedEmptyDirs.length
-    ) {
-      await removeUnverifiedEmptyWorktreeDirs(removalPreflight.unverifiedEmptyDirs, params.signal);
     }
     if (snapshot) {
       await archiveSnapshot?.(snapshot);
