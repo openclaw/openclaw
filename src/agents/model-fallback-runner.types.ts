@@ -19,7 +19,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   model: string;
   runId?: string;
   sessionId?: string;
-  stickySessionFallback?: boolean;
+  stickySessionFallback?: boolean | "peek";
   stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;

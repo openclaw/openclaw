@@ -17,7 +17,10 @@ import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/sc
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
-import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isProgressCardRefreshInputProvenance,
+  shouldPreserveUserFacingSessionStateForInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
@@ -166,6 +169,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
         modelSelectionLocked: explicitCli || queuedRun.modelSelectionLocked,
+        useActiveSessionModel: isProgressCardRefreshInputProvenance(queuedRun.inputProvenance),
         context: buildModelResolveContext({
           run: turn.followupRun.run,
           replyRoute: turn.followupRun,

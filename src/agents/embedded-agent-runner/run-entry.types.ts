@@ -37,6 +37,7 @@ export type RunEntryModelResolve = {
   images?: readonly { mimeType?: string }[];
   cwd?: string;
   modelSelectionLocked?: boolean;
+  useActiveSessionModel?: boolean;
   context?: PluginHookAgentContext;
 };
 

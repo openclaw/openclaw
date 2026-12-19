@@ -165,7 +165,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertCurrent,
   });
   const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
+  const useActiveSessionModel = params.modelResolve?.useActiveSessionModel;
   const stickySessionFallback =
+    !useActiveSessionModel &&
     params.behavior.kind !== "maintenance" &&
     !hookOwnsFallbacks &&
     (!hookSelection ||
@@ -368,7 +370,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...params.identity,
         operatorAuthority,
         stickyRefusalFallback: cyberFailover.mode === "auto",
-        stickySessionFallback,
+        stickySessionFallback:
+          useActiveSessionModel &&
+          !selection.sessionEntry?.modelSelectionLocked &&
+          !runOptions.forceFallbackRetry
+            ? "peek"
+            : stickySessionFallback,
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
         prepareCandidateChain: async (candidates) => {

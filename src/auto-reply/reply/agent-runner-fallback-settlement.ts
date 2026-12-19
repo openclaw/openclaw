@@ -12,6 +12,7 @@ import {
 } from "../../agents/reply-completion.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
@@ -65,7 +66,11 @@ export async function settleAgentFallbackCycle(params: {
     status: attempt.status,
     code: attempt.code || undefined,
   }));
-  if (!fallbackExhausted) {
+  if (
+    !fallbackExhausted &&
+    !cycle.effectiveRun.modelSelectionLocked &&
+    !isModelSelectionLocked(turn.getActiveSessionEntry())
+  ) {
     await fallbackResult.settleSessionOverride();
   }
   const embeddedError = runResult.meta?.error;

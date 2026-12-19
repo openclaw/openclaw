@@ -113,15 +113,12 @@ async function executeAgentTurnInternalLoop(
 ): Promise<AgentTurnInternalResult> {
   let params = inputParams;
   const directBlockDeliveries: DirectBlockDelivery[] = [];
-  const runnableRun =
-    params.replyOperation?.turnKind === "queued_followup"
-      ? params.followupRun.run
-      : resolveRunAfterAutoFallbackPrimaryProbeRecheck({
-          run: params.followupRun.run,
-          entry:
-            params.activeSessionStore?.[params.sessionKey ?? ""] ?? params.getActiveSessionEntry(),
-          sessionKey: params.sessionKey,
-        });
+  const runnableRun = resolveRunAfterAutoFallbackPrimaryProbeRecheck({
+    run: params.followupRun.run,
+    entry: params.activeSessionStore?.[params.sessionKey ?? ""] ?? params.getActiveSessionEntry(),
+    sessionKey: params.sessionKey,
+    alreadyChecked: params.replyOperation?.turnKind === "queued_followup",
+  });
   if (runnableRun !== params.followupRun.run) {
     params.followupRun.run = runnableRun;
   }

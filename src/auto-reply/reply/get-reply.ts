@@ -88,7 +88,10 @@ import { SessionResetCleanupError } from "./session-reset-cleanup.js";
 import { initSessionState, resolveReplySessionPreprocessingState } from "./session.js";
 import { mergeSkillFilters } from "./skill-filter.js";
 import { stageRemoteInboundMediaIfNeeded } from "./stage-remote-inbound-media.js";
-import { resolveReplyStoredModelSelection } from "./stored-model-override.js";
+import {
+  isReplyModelSelectionLocked,
+  resolveReplyStoredModelSelection,
+} from "./stored-model-override.js";
 import { createTypingController } from "./typing.js";
 
 const stageReplyMediaRuntimeLoader = createLazyImportLoader(() => import("./stage-reply-media.js"));
@@ -499,7 +502,10 @@ async function resolveReplyFromConfig(
     } = sessionState;
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
-    const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
+    const sessionModelSelectionLocked = isReplyModelSelectionLocked(
+      sessionEntry,
+      finalized.InputProvenance,
+    );
     const scheduledModel = opts?.scheduledAutomation
       ? await resolveScheduledSessionModelSelection({
           automation: opts.scheduledAutomation,
