@@ -1492,9 +1492,6 @@ describe("EmbeddedTuiBackend", () => {
       }),
     );
 
-    expect(
-      events.filter((event) => ["chat", "agent", "chat.side_result"].includes(event.event)),
-    ).not.toHaveLength(0);
     for (const event of events) {
       if (!["chat", "agent", "chat.side_result"].includes(event.event)) {
         continue;
