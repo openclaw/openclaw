@@ -120,16 +120,24 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
       }
     });
     let jsonStdout = false;
-    const destinations = parsedListings.flatMap((entry) => {
+    const destinations = parsedListings.flatMap((entry, index) => {
       if (!entry) {
         return [];
       }
       const { options } = entry;
       jsonStdout ||=
         ("json" in options && typeof options.json === "boolean") || options.listTags === "json";
-      return "json" in options && typeof options.json === "string" && options.json
-        ? [path.resolve(cwd, options.root ?? ".", options.json)]
-        : [];
+      const outputs =
+        getVitestSubcommand(invocations[index]!.args) === "list"
+          ? "json" in options && typeof options.json === "string" && options.json
+            ? [options.json]
+            : []
+          : typeof options.outputFile === "string"
+            ? [options.outputFile]
+            : Object.values(options.outputFile ?? {}).filter(
+                (value): value is string => typeof value === "string",
+              );
+      return outputs.map((output) => path.resolve(cwd, options.root ?? ".", output));
     });
     assert(
       !jsonStdout,

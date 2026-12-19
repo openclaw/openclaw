@@ -851,24 +851,24 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
     getVitestSubcommand(vitestExtraArgs) === "list"
       ? appendVitestFileFilters(vitestExtraArgs, selection.vitestArgs ?? [])
       : [...(selection.vitestArgs ?? []), ...vitestExtraArgs];
-  const listingInvocations: { config: string; args: string[] }[] = [];
-  for (const entry of admittedPlans) {
-    const vitestExtraArgs = extraArgs(entry);
-    if (getVitestSubcommand(vitestExtraArgs) !== "list") {
-      continue;
+  if (admittedPlans.some((entry) => getVitestSubcommand(extraArgs(entry)) === "list")) {
+    const reportInvocations: { config: string; args: string[] }[] = [];
+    for (const entry of admittedPlans) {
+      const vitestExtraArgs = extraArgs(entry);
+      const selections = runtimeSelectionsFor(entry, vitestExtraArgs);
+      preparedRuntimeSelections.set(entry, selections);
+      for (const selection of selectRuntime(selections)) {
+        const args = runtimeVitestArgs(selection, vitestExtraArgs);
+        reportInvocations.push({
+          config: entry.name,
+          args: getVitestSubcommand(args) === "list" ? args : ["run", ...args],
+        });
+      }
     }
-    const selections = runtimeSelectionsFor(entry, vitestExtraArgs);
-    preparedRuntimeSelections.set(entry, selections);
-    for (const selection of selectRuntime(selections)) {
-      listingInvocations.push({
-        config: entry.name,
-        args: runtimeVitestArgs(selection, vitestExtraArgs),
-      });
+    if (reportInvocations.length > 1) {
+      const { createVitestReportOwner } = await import("./lib/vitest-report-owner.mts");
+      await createVitestReportOwner(reportInvocations, process.cwd());
     }
-  }
-  if (listingInvocations.length > 1) {
-    const { createVitestReportOwner } = await import("./lib/vitest-report-owner.mts");
-    await createVitestReportOwner(listingInvocations, process.cwd());
   }
   const scratchDir = options.scratchDir ?? mkdtempSync(join(tmpdir(), "openclaw-node-shard-"));
   const persistentCacheRoot =

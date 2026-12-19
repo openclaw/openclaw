@@ -446,6 +446,37 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
+  it("rejects a list destination shared with a test report", async () => {
+    vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(false);
+    const output = path.join(makeScratchDir(), "shared-report.json");
+    writeFileSync(output, "retained inventory");
+    const runChild = vi.fn().mockResolvedValue(0);
+    await expect(
+      runPlans(
+        groupPlans([
+          {
+            configs: ["test/vitest/vitest.unit-fast.config.ts"],
+            env: {
+              OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify(["list", `--json=${output}`]),
+            },
+          },
+          {
+            configs: ["test/vitest/vitest.tooling.config.ts"],
+            env: {
+              OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify([
+                "--reporter=json",
+                `--outputFile=${output}`,
+              ]),
+            },
+          },
+        ]),
+        { runChild },
+      ),
+    ).rejects.toThrow("distinct report destinations");
+    expect(runChild).not.toHaveBeenCalled();
+    expect(readFileSync(output, "utf8")).toBe("retained inventory");
+  });
+
   function workerGroup(
     preset: "runtime" | "tooling" | "full",
     config: string,

@@ -4041,6 +4041,7 @@ jobs:
             scripts/lib/managed-child-process.mts
             scripts/lib/managed-cleanup-handoff.mts
             scripts/lib/numeric-options.mjs
+            scripts/lib/vitest-cli-mode.mts
             scripts/lib/vitest-outcome.mts
             scripts/lib/vitest-plan-scheduling.mts
             scripts/lib/vitest-local-scheduling.mts
