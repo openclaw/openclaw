@@ -476,12 +476,12 @@ it("recovers an exact original report beyond the display history budget", async 
     });
   await expect(invoke()).resolves.toBeUndefined();
   expect(history.mock.calls.map(([params]) => params)).toEqual(
-    [undefined, cursor("newest"), cursor("middle")].map((value) => ({
-      sessionKey: original.sessionKey,
-      agentId: "ember",
-      limit: 100,
-      ...(value ? { cursor: value } : {}),
-    })),
+    [undefined, cursor("newest"), cursor("middle")].map((value) =>
+      Object.assign(
+        { sessionKey: original.sessionKey, agentId: "ember", limit: 100 },
+        value ? { cursor: value } : {},
+      ),
+    ),
   );
   expect(create).toHaveBeenCalledTimes(2);
   expect(preflight).toHaveBeenCalledTimes(2);
@@ -511,9 +511,10 @@ it("recovers an exact original report beyond the display history budget", async 
     inputCompletion: "success",
   });
   history.mockResolvedValueOnce(newest).mockResolvedValueOnce({
-    sessionId: "replacement-session",
+    sessionId,
     sessionInfo,
-    messages: [importReport(original.idempotencyKey)],
+    messages: [],
+    windowReset: true,
   });
   await expect(invoke()).rejects.not.toMatchObject({ name: "MemoryImportError" });
   expect(history).toHaveBeenCalledTimes(8);

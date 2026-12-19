@@ -224,6 +224,7 @@ const lastSent = (messages: readonly unknown[]) => messages.findLastIndex(isUser
 
 type ScribeHistory = {
   sessionId?: string;
+  windowReset?: boolean;
   olderCursor?: string;
   messages?: unknown[];
   pendingInputs?: {
@@ -449,6 +450,7 @@ export async function memoryReport(
       if (
         !session.sessionId ||
         page.sessionId !== session.sessionId ||
+        page.windowReset ||
         !Array.isArray(page.messages)
       ) {
         break;
