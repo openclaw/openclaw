@@ -21,6 +21,7 @@ import { buildGroupDisplayName } from "./group-display.js";
 import {
   deliveryThreadTitleRoute,
   deliveryWithoutMirroredTitle,
+  mayHavePrivateThreadTitle,
   sessionThreadTitleRoute,
 } from "./thread-title.js";
 import type {
@@ -274,8 +275,7 @@ export function projectSessionDeliveryChange(
   if (!existing) {
     return { delivery };
   }
-  const kind = existing.chatType ?? sessionDeliveryOrigin(existing)?.chatType;
-  if (kind && kind !== "direct") {
+  if (!mayHavePrivateThreadTitle(existing)) {
     return { delivery };
   }
   const owner = sessionThreadTitleRoute(existing);
@@ -332,10 +332,10 @@ export function projectSessionMetaPatch(params: {
     title.route !== deliveryThreadTitleRoute(sourceDelivery);
   if (title && !internalTurn) {
     const existing = params.existing;
-    const activeRoute = sessionThreadTitleRoute(existing);
+    const titleOwner = sessionThreadTitleRoute(existing);
     const stored = title.route ? existing?.otherThreadTitles?.[title.route] : undefined;
-    const matches = stored === undefined && activeRoute === title.route;
-    const prior = matches ? existing : stored;
+    const ownsTitle = stored === undefined && titleOwner === title.route;
+    const prior = ownsTitle ? existing : stored;
     const replacement =
       title.name &&
       (!prior?.topicName ||
@@ -350,7 +350,11 @@ export function projectSessionMetaPatch(params: {
                   (prior?.topicName === title.name ? prior?.topicNameSource : undefined)),
           }
         : undefined;
-    if (title.matchExisting && (!title.route || !matches)) {
+    // A legacy name can have no owner even after delivery is known. An explicit
+    // rename for that delivery can replace it without inheriting its provenance.
+    const confirmedRename =
+      title.source === "explicit" && replacement !== undefined && !privateThreadChanged;
+    if (title.matchExisting && (!title.route || (!ownsTitle && !confirmedRename))) {
       return title.route && stored !== undefined && replacement
         ? {
             ...clientPatch,
@@ -358,11 +362,11 @@ export function projectSessionMetaPatch(params: {
           }
         : clientPatch;
     }
-    if (replacement || stored !== undefined || (!matches && existing?.topicName)) {
+    if (replacement || stored !== undefined || (!ownsTitle && existing?.topicName)) {
       sourceDelivery = deliveryWithoutMirroredTitle(existing);
       metadataPatch = {
         ...clientPatch,
-        ...projectThreadTitle(existing, activeRoute, title.route, replacement ?? stored),
+        ...projectThreadTitle(existing, titleOwner, title.route, replacement ?? stored),
       };
     }
   }

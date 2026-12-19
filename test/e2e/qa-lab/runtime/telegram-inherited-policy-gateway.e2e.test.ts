@@ -54,7 +54,7 @@ test.each(["allowlist", "open"] as const)(
       updates.enqueue(update);
     };
     await withServer(
-      telegramRequestHandler(api.handle.bind(api)),
+      telegramRequestHandler(api.handle),
       async (apiRoot) =>
         await withTempDir("openclaw-telegram-policy-", async (workspace) => {
           const mock = await startQaMockOpenAiServer();

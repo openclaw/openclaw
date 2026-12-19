@@ -36,7 +36,7 @@ vi.mock("openclaw/plugin-sdk/thread-bindings-session-runtime", async (importOrig
 export { acpHost };
 
 export const TELEGRAM_THREAD_BINDINGS_TEST_CFG: OpenClawConfig = {
-  channels: { telegram: { botToken: "test-token" } },
+  channels: { telegram: { botToken: "123456:test-token" } },
 };
 
 export function useTelegramThreadBindingsFixture() {
@@ -57,8 +57,20 @@ export function useTelegramThreadBindingsFixture() {
       }
       return stateRuntime.createPluginStateSyncKeyedStoreForTests<T>("telegram", options);
     };
-    // SAFETY: This fixture serves only the thread-binding namespace and its canonical record type.
-    runtime.state.openKeyedStoreV2 = (() => store) as TelegramRuntime["state"]["openKeyedStoreV2"];
+    runtime.state.openKeyedStoreV2 = <T>(
+      options: Parameters<TelegramRuntime["state"]["openKeyedStoreV2"]>[0],
+      authority?: Parameters<TelegramRuntime["state"]["openKeyedStoreV2"]>[1],
+    ) => {
+      if (options.namespace === TELEGRAM_THREAD_BINDINGS_NAMESPACE) {
+        // SAFETY: Only this namespace uses the canonical binding record fixture.
+        return store as unknown as PluginStateKeyedStore<T, 2>;
+      }
+      return stateRuntime.createPluginStateKeyedStoreV2ForTests<T>(
+        "telegram",
+        options,
+        authority ?? { assertCurrent() {} },
+      );
+    };
     setTelegramRuntime(runtime);
   };
   beforeEach(async () => {

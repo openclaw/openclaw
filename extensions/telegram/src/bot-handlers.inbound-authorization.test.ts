@@ -36,13 +36,17 @@ const topicId = 99;
 const ownerId = "42";
 const forumConfig = { allowFrom: [ownerId], groupPolicy: "allowlist" as const };
 const listedConfig = { requireMention: false };
+const bots = {
+  default: { id: 7, token: "7:default-test" },
+  ops: { id: 8, token: "8:ops-test" },
+};
 const telegram = {
   dmPolicy: "allowlist" as const,
   allowFrom: [ownerId],
   groupAllowFrom: [],
   groupPolicy: "allowlist" as const,
   groups: { [String(forumChatId)]: forumConfig, [String(listedChatId)]: listedConfig },
-  accounts: { default: { botToken: "default-token" }, ops: { botToken: "ops-token" } },
+  accounts: { default: { botToken: bots.default.token }, ops: { botToken: bots.ops.token } },
 };
 const cfg: OpenClawConfig = {
   agents: { defaults: { model: "anthropic/claude-opus-4-5", workspace: "/tmp/openclaw" } },
@@ -99,11 +103,12 @@ it.each([
     topic: topicId,
     messageIds: [7, 8],
   },
-])("binds the sender's identity for a $name message", (row) =>
+] as const)("binds the sender's identity for a $name message", (row) =>
   withRegisteredChannelIngress(
     { plugin: telegramPlugin, config: cfg, setRuntime: setTelegramRuntime },
     async (runtime) => {
       const { accountId, chat, topic, messageIds } = row;
+      const bot = bots[accountId];
       const senderId = ("senderId" in row && row.senderId) || ownerId;
       const isGroup = chat.type === "supergroup";
       const authorization = createTelegramHandlerAuthorization({
@@ -111,7 +116,7 @@ it.each([
         ownerAgentId: "main",
         bot: {} as RegisterTelegramHandlerParams["bot"],
         cfg,
-        opts: { token: "test-token", buildContext: runtime.channel.inbound.buildContext },
+        opts: { token: bot.token, buildContext: runtime.channel.inbound.buildContext },
         runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
         telegramCfg: telegram,
         logger: getChildLogger({ module: "telegram/admission-test" }),
@@ -159,6 +164,7 @@ it.each([
         message: messages.at(-1) as unknown as Record<string, unknown>,
         cfg,
         accountId,
+        configuredBotId: bot.id,
         buildContext: runtime.channel.inbound.buildContext,
         options: { channelIngressResolvers },
         resolveTelegramGroupConfig,
@@ -201,7 +207,7 @@ it.each([
         ownerAgentId: "main",
         bot: {} as RegisterTelegramHandlerParams["bot"],
         cfg,
-        opts: { token: "test-token", buildContext: runtime.channel.inbound.buildContext },
+        opts: { token: bots.default.token, buildContext: runtime.channel.inbound.buildContext },
         runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
         telegramCfg: telegram,
         logger: getChildLogger({ module: "telegram/admission-test" }),
@@ -247,6 +253,7 @@ it.each([
         message: pressed as unknown as Record<string, unknown>,
         cfg,
         accountId: "default",
+        configuredBotId: bots.default.id,
         buildContext: runtime.channel.inbound.buildContext,
         options: {
           threadSpec: context.threadSpec,
