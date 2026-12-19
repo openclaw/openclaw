@@ -54,7 +54,7 @@ type Interaction = {
  * exists only once a request starts inside its window, so typing and idle clicks export nothing.
  * Accepted edge case: a request started by a push event inside the window joins that click.
  */
-export function createInteractionTracker(
+function createInteractionTracker(
   basePath: string,
   getTracer: () => Tracer | undefined,
   otel: () => OTELApi | undefined,
