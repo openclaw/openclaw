@@ -34,6 +34,7 @@ async function registerChannels(ids: string) {
     }),
   );
   setActivePluginRegistry(createTestRegistry(channels));
+  return channels;
 }
 
 afterEach(() => {
@@ -251,6 +252,38 @@ it.each([
     ["read", "edit", "write"],
     { accounts: { Work: { groups: { oc_empty_deny: { tools: { deny: [] } } } } } },
   ],
+  [
+    "work",
+    "oc_selected:topic:om_topic",
+    ["read", "edit", "write"],
+    {
+      groups: undefined,
+      accounts: {
+        Work: {
+          groups: {
+            "oc_selected:topic:om_topic": { requireMention: true },
+            oc_selected: { tools: { deny: ["write"] } },
+          },
+        },
+      },
+    },
+  ],
+  [
+    "work",
+    "oc_selected_empty:topic:om_topic",
+    ["read", "edit", "write"],
+    {
+      groups: undefined,
+      accounts: {
+        Work: {
+          groups: {
+            "oc_selected_empty:topic:om_topic": { tools: {} },
+            oc_selected_empty: { tools: { deny: ["write"] } },
+          },
+        },
+      },
+    },
+  ],
 ] as const)(
   "limits Feishu coding tools for account %s in %s to %j",
   async (accountId, groupId, expectedTools, overrides) => {
@@ -259,7 +292,7 @@ it.each([
       tools: { allow: ["read", "write", "edit"] },
       channels: {
         feishu: {
-          defaultAccount: "work",
+          defaultAccount: overrides ? undefined : "personal",
           groups: {
             "*": { tools: { allow: ["read", "write"] } },
             OC_TEAM: { tools: { deny: ["write"] } },
@@ -280,7 +313,10 @@ it.each([
       },
     };
     setRuntimeConfigSnapshot(cfg);
-    await registerChannels("feishu");
+    const [feishu] = await registerChannels("feishu");
+    assert(feishu);
+    const validation = feishu.plugin.configSchema?.runtime?.safeParse(cfg.channels?.feishu);
+    expect(validation).toMatchObject({ success: true });
     const tools = await createOpenClawCodingToolsInternalAsync({
       config: cfg,
       sessionKey: `agent:main:feishu:group:${groupId}`,

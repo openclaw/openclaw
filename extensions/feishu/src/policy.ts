@@ -10,6 +10,7 @@ import {
   type ResolveChannelMessageIngressParams,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
+  type GroupToolPolicyConfig,
   resolveChannelGroups,
   resolveChannelGroupToolsPolicy,
 } from "openclaw/plugin-sdk/channel-policy";
@@ -262,6 +263,12 @@ export function hasExplicitFeishuGroupConfig(params: {
   return resolveFeishuExplicitGroupConfigKey(params) !== undefined;
 }
 
+function hasFeishuGroupToolLists(
+  tools: GroupToolPolicyConfig | undefined,
+): tools is GroupToolPolicyConfig {
+  return Array.isArray(tools?.allow) || Array.isArray(tools?.deny);
+}
+
 export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
   const groupId = params.groupId?.trim();
   if (!groupId) {
@@ -279,30 +286,39 @@ export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
       ...(conversation?.parentConversationCandidates ?? []),
     ]),
   ];
+  const accountCfg = { groups };
+  const explicitGroupId = accountOverride
+    ? groupIds.find((id) => resolveFeishuExplicitGroupConfigKey({ cfg: accountCfg, groupId: id }))
+    : undefined;
   if (accountOverride) {
-    const cfg = { groups };
-    const accountGroupId =
-      groupIds.find((id) => resolveFeishuExplicitGroupConfigKey({ cfg, groupId: id })) ?? groupId;
-    const tools = resolveFeishuGroupConfig({ cfg, groupId: accountGroupId })?.tools;
-    if (Array.isArray(tools?.allow) || Array.isArray(tools?.deny)) {
+    const tools = resolveFeishuGroupConfig({
+      cfg: accountCfg,
+      groupId: explicitGroupId ?? groupId,
+    })?.tools;
+    if (hasFeishuGroupToolLists(tools)) {
       return tools;
     }
   }
   for (const candidate of groupIds) {
     const tools = resolveFeishuGroupConfig({ cfg: rootCfg, groupId: candidate })?.tools;
-    if (Array.isArray(tools?.allow) || Array.isArray(tools?.deny)) {
+    if (hasFeishuGroupToolLists(tools)) {
       return tools;
     }
   }
-  return accountOverride
-    ? resolveChannelGroupToolsPolicy({
-        ...params,
-        channel: "feishu",
-        accountId,
-        groupId,
-        groupIdCandidates: groupIds.slice(1),
-      })
-    : undefined;
+  if (!accountOverride) {
+    return undefined;
+  }
+  const tools = resolveChannelGroupToolsPolicy({
+    ...params,
+    channel: "feishu",
+    accountId,
+    groupId,
+    groupIdCandidates: groupIds.slice(1),
+  });
+  if (hasFeishuGroupToolLists(tools)) {
+    return tools;
+  }
+  return explicitGroupId ? { allow: [] } : undefined;
 }
 
 export function resolveFeishuReplyPolicy(params: {
