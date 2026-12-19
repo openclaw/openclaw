@@ -1,7 +1,7 @@
 export { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
-export { clamp } from "../utils.js";
 export { formatByteSize } from "../../packages/normalization-core/src/format.js";
 export {
+  clamp,
   asDateTimestampMs,
   asNonNegativeFiniteNumber,
   asPositiveFiniteNumber,

@@ -1,10 +1,10 @@
 import type { AcpAgentSessionInfo, AcpAgentSessionPage } from "acpx/runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/account-core";
 import type {
   OpenClawPluginCommandDefinition,
   PluginCommandContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
-import { resolveUserPath } from "openclaw/plugin-sdk/state-paths";
 import {
   escapeChatDisplayText,
   sanitizeChatDisplayText,
