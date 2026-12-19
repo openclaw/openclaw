@@ -20,7 +20,11 @@ import {
   type GatewayExecApprovalDetails,
   type GatewayExecApprovalEvent,
 } from "./permission-relay.js";
-import type { AcpPendingApprovalRelay, AcpPendingPrompt } from "./translator.prompt-state.js";
+import {
+  ownedRunId,
+  type AcpPendingApprovalRelay,
+  type AcpPendingPrompt,
+} from "./translator.prompt-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
 export class AcpTranslatorAgentEvents {
@@ -306,15 +310,18 @@ export class AcpTranslatorAgentEvents {
     approvalEvent: GatewayExecApprovalEvent;
   }): AcpPendingPrompt | undefined {
     if (params.runId) {
-      return this.findPendingBySessionKey(params.sessionKey, params.runId);
+      const owner = this.findPendingBySessionKey(params.sessionKey, params.runId);
+      return owner?.yieldWait ? undefined : owner;
     }
     const { runId, toolCallId } = params.approvalEvent;
     let match: AcpPendingPrompt | undefined;
     for (const pending of this.pendingPrompts.values()) {
       if (
         pending.sessionKey !== params.sessionKey ||
+        pending.yieldWait ||
+        (pending.yieldedChildren && !runId && !toolCallId) ||
         (runId
-          ? pending.idempotencyKey !== runId
+          ? ownedRunId(pending) !== runId
           : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;

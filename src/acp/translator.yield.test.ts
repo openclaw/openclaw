@@ -1,0 +1,406 @@
+import { expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
+import { prepareChatHistoryRecoveryMessages } from "../gateway/chat-display-projection.core.js";
+import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import { createPromptScenario } from "./translator.scenario.test-support.js";
+
+function spawn(parent: string, runId: string) {
+  const receipt = {
+    status: "accepted",
+    runId,
+    childSessionKey: "child:" + runId,
+    expectsCompletionMessage: true,
+  };
+  return {
+    role: "toolResult",
+    toolName: "sessions_spawn",
+    __openclaw: { runId: parent },
+    content: [{ type: "text", text: JSON.stringify(receipt) }],
+  };
+}
+
+function completion(runId: string, child: string) {
+  return {
+    role: "assistant",
+    runId,
+    __openclaw: { runId, continuation: { source: "subagent" } },
+    content: [{ type: "subagent_completion" }],
+    subagentCompletions: [{ runId: child, sessionKey: "child:" + child }],
+  };
+}
+
+function answer(runId: string, text: string) {
+  return { role: "assistant", __openclaw: { runId }, content: [{ type: "text", text }] };
+}
+
+it("follows a Code Mode spawn only under the yielded run's history envelope", async () => {
+  const messages: unknown[] = [];
+  const h = createPromptScenario({
+    request: (method) => (method === "chat.history" ? { messages } : { status: "ok" }),
+  });
+  const { runId, result, settlement } = await h.active();
+  const nested = (parent: string, child: string) =>
+    createNestedToolActivity({
+      runId: parent,
+      scopeId: "cell",
+      afterEntryId: null,
+      startOrder: 0,
+      parentToolCallId: "exec",
+      toolCallId: child,
+      toolName: "sessions_spawn",
+      input: {},
+      result: { content: spawn(parent, child).content },
+      isError: false,
+      startedAt: 1,
+      timestamp: 2,
+    });
+  messages.push(
+    ...prepareChatHistoryRecoveryMessages([nested("other", "a"), nested(runId, "b")]),
+    completion("unrelated", "a"),
+  );
+  await h.chat(runId, { yielded: true });
+  await nextEventLoopTurn();
+  expect(settlement).not.toHaveBeenCalled();
+  const receipt = completion("resume", "b");
+  messages.push(receipt, answer("resume", "done"));
+  await h.event("session.message", { message: receipt });
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.sessionUpdate.mock.calls.map(([{ update }]) => update)).toContainEqual(
+    expect.objectContaining({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "done" },
+    }),
+  );
+});
+
+it("follows only the yielded prompt's children across a second yield and one missed receipt", async () => {
+  const messages: unknown[] = [];
+  const waits: unknown[] = [];
+  const { active, chat, event, sessionUpdate } = createPromptScenario({
+    request: (method, params) => {
+      if (method === "chat.history") {
+        return { messages };
+      }
+      if (method === "agent.wait") {
+        waits.push(params?.runId);
+        return { status: "ok", yielded: params?.runId === "first" };
+      }
+      return {};
+    },
+  });
+  const { runId, result, settlement } = await active();
+  messages.push(spawn(runId, "a"), spawn(runId, "b"));
+  await chat(runId, { yielded: true });
+  await event("agent", { stream: "lifecycle", data: { phase: "start" }, runId: "unrelated" });
+  await event("session.message", { message: completion("other", "c") });
+  await chat("unrelated", { message: answer("unrelated", "unrelated") });
+  expect(settlement).not.toHaveBeenCalled();
+  expect(waits).toEqual([]);
+  const receipt = completion("first", "a");
+  messages.push(receipt, completion("second", "b"), answer("second", "A=20100 B=29"));
+  await event("session.message", { message: receipt });
+  await event("session.message", { message: receipt });
+  await vi.waitFor(() => expect(settlement).toHaveBeenCalledTimes(1));
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(waits).toEqual(["first", "second"]);
+  expect(
+    sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+      update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+        ? [update.content.text]
+        : [],
+    ),
+  ).toEqual(["A=20100 B=29"]);
+});
+
+function pendingYield(child: string, overrides: Record<string, unknown> = {}) {
+  const details = {
+    status: "already_pending",
+    pendingChildren: [
+      {
+        runId: child,
+        childSessionKey: "child:" + child,
+        state: "running",
+        wakeArmed: true,
+        ...overrides,
+      },
+    ],
+  };
+  return {
+    role: "toolResult",
+    toolName: "sessions_yield",
+    __openclaw: { runId: "early" },
+    content: [{ type: "text", text: JSON.stringify(details) }],
+  };
+}
+
+async function staggeredPrompt(earlyMessages: unknown[], visible = false) {
+  const messages: unknown[] = [];
+  const waits: unknown[] = [];
+  const h = createPromptScenario({
+    request: (method, params) => {
+      if (method === "chat.history") {
+        return { messages };
+      }
+      if (method === "agent.wait") {
+        waits.push(params?.runId);
+        if (params?.runId === "early" && !visible) {
+          return { status: "ok", stopReason: "toolUse", terminalReply: { disposition: "silent" } };
+        }
+        return { status: "ok" };
+      }
+      return {};
+    },
+  });
+  const active = await h.active();
+  messages.push(spawn(active.runId, "a"), spawn(active.runId, "b"));
+  await h.chat(active.runId, { yielded: true });
+  const early = completion("early", "b");
+  messages.push(early, ...earlyMessages);
+  await h.event("session.message", { message: early });
+  await nextEventLoopTurn();
+  const chunks = () =>
+    h.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+      update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+        ? [update.content.text]
+        : [],
+    );
+  return { ...h, ...active, messages, waits, chunks };
+}
+
+it("waits for the remaining child when a continuation quietly reports already_pending", async () => {
+  const h = await staggeredPrompt([pendingYield("a")]);
+  expect(h.settlement).not.toHaveBeenCalled();
+  const late = completion("late", "a");
+  h.messages.push(late, answer("late", "both done"));
+  await h.event("session.message", { message: late });
+  await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.waits).toEqual(["early", "late"]);
+  expect(h.chunks()).toEqual(["both done"]);
+});
+
+it("delivers a finished answer even when another child is still running", async () => {
+  const h = await staggeredPrompt([pendingYield("a"), answer("early", "enough")], true);
+  await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.chunks()).toEqual(["enough"]);
+});
+
+it("keeps a late completion that arrives during reconnect history recovery", async () => {
+  const h = await staggeredPrompt([pendingYield("a")]);
+  const reading = createDeferred();
+  const history = createDeferred<{ messages: unknown[] }>();
+  const successor = createDeferred<{ status: string }>();
+  const snapshot = h.messages.slice();
+  h.request.mockImplementation(async (method, params) => {
+    if (method === "agent.wait") {
+      return params?.runId === "late"
+        ? successor.promise
+        : { status: "ok", terminalReply: { disposition: "silent" } };
+    }
+    if (method === "chat.history" && params?.limit !== 1) {
+      if (h.messages.length === snapshot.length) {
+        reading.resolve();
+        return history.promise;
+      }
+      return { messages: h.messages };
+    }
+    return {};
+  });
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await reading.promise;
+  const late = completion("late", "a");
+  h.messages.push(late, answer("late", "recovered"));
+  const arrival = h.event("session.message", { message: late });
+  await nextEventLoopTurn();
+  history.resolve({ messages: snapshot });
+  await arrival;
+  await nextEventLoopTurn();
+  expect(h.settlement).not.toHaveBeenCalled();
+  successor.resolve({ status: "ok" });
+  await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.chunks()).toEqual(["recovered"]);
+});
+
+it.each([
+  { wakeArmed: false },
+  { state: "paused" },
+  { childSessionKey: "foreign" },
+  { runId: "other" },
+])("does not wait on an unrelated or inactive wake %j", async (overrides) => {
+  const h = await staggeredPrompt([pendingYield("a", overrides)]);
+  await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.waits).toEqual(["early"]);
+});
+
+it("honors a stop for the original yield while waiting on the remaining child", async () => {
+  const h = await staggeredPrompt([pendingYield("a")]);
+  await h.chat("unrelated", { state: "aborted" });
+  expect(h.settlement).not.toHaveBeenCalled();
+  await h.chat(h.runId, { state: "aborted" });
+  await expect(h.result).resolves.toEqual({ stopReason: "cancelled" });
+  await h.event("session.message", { message: completion("late", "a") });
+  expect(h.waits).toEqual(["early"]);
+});
+
+it("cancels a yielded prompt without following late session messages", async () => {
+  const messages: unknown[] = [];
+  const { active, chat, event, agent, request } = createPromptScenario({
+    request: (method) => (method === "chat.history" ? { messages } : {}),
+  });
+  const { runId, result } = await active();
+  messages.push(spawn(runId, "a"));
+  await chat(runId, { yielded: true });
+  await agent.cancel({ sessionId: "session-1" });
+  await event("session.message", { message: completion("after-cancel", "a") });
+  await nextEventLoopTurn();
+  await expect(result).resolves.toEqual({ stopReason: "cancelled" });
+  expect(request.mock.calls.map(([name]) => name)).not.toContain("agent.wait");
+});
+
+it("ignores the predecessor's reconnect result after its successor starts", async () => {
+  const messages: unknown[] = [];
+  const predecessor = createDeferred<Record<string, unknown>>();
+  const successor = createDeferred<Record<string, unknown>>();
+  const { active, chat, event, agent, request } = createPromptScenario({
+    request: (method, params) => {
+      if (method === "chat.history") {
+        return { messages };
+      }
+      return method === "agent.wait"
+        ? params?.runId === "resume"
+          ? successor.promise
+          : predecessor.promise
+        : {};
+    },
+  });
+  const { runId, result, settlement } = await active();
+  messages.push(spawn(runId, "a"));
+  await chat(runId, { yielded: true });
+  agent.handleGatewayDisconnect("socket closed");
+  agent.handleGatewayReconnect();
+  await vi.waitFor(() =>
+    expect(
+      request.mock.calls.some(([name, args]) => name === "agent.wait" && args?.runId === runId),
+    ).toBe(true),
+  );
+  await event("session.message", { message: completion("resume", "a") });
+  predecessor.resolve({ status: "ok", yielded: true, terminalReply: { disposition: "empty" } });
+  await nextEventLoopTurn();
+  expect(settlement).not.toHaveBeenCalled();
+  messages.push(answer("resume", "done"));
+  successor.resolve({ status: "ok" });
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+});
+
+it("recovers a paged spawn receipt and waits through queue admission", async () => {
+  const messages: unknown[] = [];
+  let polls = 0;
+  const h = createPromptScenario({
+    request: (method, params) => {
+      if (method === "chat.history") {
+        return params?.offset === 1
+          ? { messages }
+          : { messages: [completion("resume", "a")], hasMore: true, nextOffset: 1 };
+      }
+      if (method === "agent.wait") {
+        if (++polls === 1) {
+          return { status: "pending" };
+        }
+        messages.push(answer("resume", "finished"));
+        return { status: "ok" };
+      }
+      return {};
+    },
+  });
+  const { runId, result } = await h.active();
+  messages.push(spawn(runId, "a"));
+  await h.chat(runId, { yielded: true });
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(polls).toBe(2);
+});
+
+it("routes approvals and a stop only to the owned continuation", async () => {
+  const messages: unknown[] = [];
+  const requestPermission = vi.fn(async () => ({ outcome: { outcome: "cancelled" } }));
+  const resumed = createDeferred<Record<string, unknown>>();
+  const h = createPromptScenario({
+    requestPermission,
+    request: (method) => {
+      if (method === "chat.history") {
+        return { messages };
+      }
+      if (method === "agent.wait") {
+        return resumed.promise;
+      }
+      if (method === "exec.approval.get") {
+        return { commandText: "echo test", allowedDecisions: ["deny"], host: "gateway" };
+      }
+      return {};
+    },
+  });
+  const { runId, result, settlement } = await h.active();
+  messages.push(spawn(runId, "a"), spawn(runId, "b"));
+  await h.chat(runId, { yielded: true });
+  const request = { command: "echo test", host: "gateway", sessionKey: h.sessionKey };
+  await h.event("exec.approval.requested", { id: "unrelated", request });
+  await nextEventLoopTurn();
+  expect(requestPermission).not.toHaveBeenCalled();
+  await h.event("session.message", { message: completion("resume", "a") });
+  await h.event("exec.approval.requested", {
+    id: "owned",
+    request: { ...request, runId: "resume" },
+  });
+  await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1));
+  resumed.resolve({ status: "ok", yielded: true });
+  await nextEventLoopTurn();
+  await h.chat("other", { state: "aborted" });
+  expect(settlement).not.toHaveBeenCalled();
+  await h.chat("resume", { state: "aborted" });
+  await expect(result).resolves.toEqual({ stopReason: "cancelled" });
+});
+
+it("recovers a missed follow-up and its tools after the yielded job leaves the Gateway cache", async () => {
+  const messages: unknown[] = [];
+  const h = createPromptScenario({
+    request: (method, params) => {
+      if (method === "chat.history") {
+        return { messages };
+      }
+      if (method === "agent.wait") {
+        return params?.runId === "resume" ? { status: "ok" } : { status: "timeout" };
+      }
+      return {};
+    },
+  });
+  const { runId, result, settlement } = await h.active();
+  messages.push(spawn(runId, "a"));
+  await h.chat(runId, { yielded: true });
+  h.agent.handleGatewayDisconnect("closed");
+  const metadata = { runId: "resume" };
+  messages.push(
+    completion("resume", "a"),
+    {
+      role: "assistant",
+      __openclaw: metadata,
+      content: [{ type: "toolCall", id: "call", name: "read", arguments: { path: "note" } }],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call",
+      toolName: "read",
+      __openclaw: metadata,
+      content: [{ type: "text", text: "data" }],
+    },
+    answer("resume", "done"),
+  );
+  h.agent.handleGatewayReconnect();
+  await vi.waitFor(() => expect(settlement).toHaveBeenCalledTimes(1));
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.sessionUpdate.mock.calls.map(([{ update }]) => update)).toContainEqual(
+    expect.objectContaining({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call",
+      status: "completed",
+    }),
+  );
+});
