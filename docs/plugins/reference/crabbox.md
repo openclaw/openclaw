@@ -95,12 +95,13 @@ for these commands and the CLI for background jobs, cleanup and terminal actions
 In the other modes, when `transport` is `auto` (default), supported brokered control-plane commands
 (`status` with a lease ID, `inspect`, `whoami`, `capacity` without
 `--provider`, `usage`, `heartbeat`, `share` read, `unshare`, `history`, `logs`,
-`events`, and `checkpoint` list/inspect/delete) talk directly to the Crabbox
+and `events`) talk directly to the Crabbox
 coordinator over HTTPS. Credentials are resolved in order: explicit
 `console.coordinator`, layered `<workspace>/.crabbox.yaml`/`<workspace>/crabbox.yaml`
 over `$XDG_CONFIG_HOME/crabbox/config.yaml` (default `~/.config/crabbox/config.yaml`),
 and on macOS `~/Library/Application Support/crabbox/config.yaml`. Commands that
 require local workspace state, complete paginated lease listing (`list`),
+checkpoint lifecycle operations (`checkpoint`),
 Cloudflare Access service-token authentication, SSH, sync, `stop`/`release`
 cleanup, or direct local providers fall back transparently to the Crabbox CLI
 binary (preferring the installed managed `0.85.1` binary, then `crabbox` on

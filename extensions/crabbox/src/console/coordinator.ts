@@ -576,52 +576,25 @@ export function planCoordinatorRequest(
       path: withQuery("/v1/runs", {
         limit: stringFlag(flags, "limit"),
         provider: stringFlag(flags, "provider"),
-        lease: stringFlag(flags, "lease"),
+        leaseID: stringFlag(flags, "lease"),
       }),
     };
   }
   if (spec.action === "logs" || spec.action === "events") {
-    const runSegment = safePathSegment(
-      stringFlag(flags, "run") ?? stringFlag(flags, "id") ?? positionals[0],
-    );
+    const rawRunId = stringFlag(flags, "run") ?? stringFlag(flags, "id") ?? positionals[0];
+    const runSegment = safePathSegment(rawRunId);
     if (!runSegment || positionals.length > 1 || !onlyAllowedFlags(flags, ["json", "run", "id"])) {
       return undefined;
+    }
+    if (spec.action === "events" && rawRunId?.startsWith("cbx_")) {
+      return {
+        method: "GET",
+        path: `/v1/leases/${runSegment}/events`,
+      };
     }
     return {
       method: "GET",
       path: `/v1/runs/${runSegment}/${spec.action}`,
-    };
-  }
-  if (spec.action === "checkpoint list") {
-    if (positionals.length > 0 || !onlyAllowedFlags(flags, ["json", "limit", "provider"])) {
-      return undefined;
-    }
-    return {
-      method: "GET",
-      path: withQuery("/v1/checkpoints", {
-        limit: stringFlag(flags, "limit"),
-        provider: stringFlag(flags, "provider"),
-      }),
-    };
-  }
-  if (spec.action === "checkpoint inspect") {
-    const checkpointSegment = safePathSegment(stringFlag(flags, "id") ?? positionals[0]);
-    if (!checkpointSegment || positionals.length > 1 || !onlyAllowedFlags(flags, ["json", "id"])) {
-      return undefined;
-    }
-    return {
-      method: "GET",
-      path: `/v1/checkpoints/${checkpointSegment}`,
-    };
-  }
-  if (spec.action === "checkpoint delete") {
-    const checkpointSegment = safePathSegment(stringFlag(flags, "id") ?? positionals[0]);
-    if (!checkpointSegment || positionals.length > 1 || !onlyAllowedFlags(flags, ["json", "id"])) {
-      return undefined;
-    }
-    return {
-      method: "DELETE",
-      path: `/v1/checkpoints/${checkpointSegment}`,
     };
   }
   if (

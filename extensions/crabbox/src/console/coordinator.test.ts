@@ -208,6 +208,33 @@ describe("Crabbox coordinator HTTPS client", () => {
       path: "/v1/runs?limit=10",
     });
     expect(
+      planCoordinatorRequest(planCommand({ action: "history", id: "cbx_abcdef123456" }), auth),
+    ).toEqual({
+      method: "GET",
+      path: "/v1/runs?leaseID=cbx_abcdef123456",
+    });
+    expect(
+      planCoordinatorRequest(planCommand({ action: "events", runId: "cbx_abcdef123456" }), auth),
+    ).toEqual({
+      method: "GET",
+      path: "/v1/leases/cbx_abcdef123456/events",
+    });
+    expect(
+      planCoordinatorRequest(planCommand({ action: "events", runId: "run_123" }), auth),
+    ).toEqual({
+      method: "GET",
+      path: "/v1/runs/run_123/events",
+    });
+    expect(
+      planCoordinatorRequest(planCommand({ action: "checkpoint list" }), auth),
+    ).toBeUndefined();
+    expect(
+      planCoordinatorRequest(planCommand({ action: "checkpoint inspect", args: ["cp-1"] }), auth),
+    ).toBeUndefined();
+    expect(
+      planCoordinatorRequest(planCommand({ action: "checkpoint delete", id: "cp-1" }), auth),
+    ).toBeUndefined();
+    expect(
       planCoordinatorRequest(
         { ...planCommand({ action: "status", id: "lease-1" }), argv: ["status", "--json"] },
         auth,
