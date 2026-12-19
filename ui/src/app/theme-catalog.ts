@@ -244,6 +244,9 @@ export function createThemeCatalog(
 
   return {
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
+      if (gateway.connection.gatewayUrl !== ownerScope) {
+        return { themes: [], error: null };
+      }
       for (const entry of snapshot.themes) {
         ensureDefinition(entry.id);
       }
@@ -266,6 +269,9 @@ export function createThemeCatalog(
       return { ...value, read };
     },
     theme(id: ThemeName) {
+      if (gateway.connection.gatewayUrl !== ownerScope) {
+        return undefined;
+      }
       ensureDefinition(id);
       return (
         definitions.get(id) ??

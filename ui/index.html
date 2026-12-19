@@ -85,8 +85,7 @@
         try {
           var bootScope =
             (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
-          var selected = bootTheme.readSettings(bootScope);
-          s = selected.settings;
+          s = bootTheme.readSettings(bootScope);
           if (
             bootRoute === "chat" &&
             localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)
@@ -115,7 +114,7 @@
           if (!nativeIOS) return;
         }
         try {
-          bootTheme.restore(selected ? selected.gatewayUrl : bootScope, s || {}, true);
+          bootTheme.restore(s || {}, true);
         } catch (e) {}
       })();
     </script>

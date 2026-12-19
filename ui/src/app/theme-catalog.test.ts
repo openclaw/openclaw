@@ -27,7 +27,12 @@ import {
   createGatewayStoreTestStore,
   GATEWAY_STORE_TEST_HELLO,
 } from "./gateway-store.test-support.ts";
-import { loadSettings, patchSettings } from "./settings.ts";
+import {
+  loadSettings,
+  patchSettings,
+  readSavedThemePalette,
+  writeSavedThemePalette,
+} from "./settings.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
 import { normalizeThemePalette } from "./theme-palette.ts";
 
@@ -281,6 +286,40 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     expect(document.documentElement.dataset.themeId).toBe("claw");
     patchSettings({ theme: descriptor.id });
     expect(document.documentElement.dataset.themeId).toBe(descriptor.id);
+    const origin = gateway.connection.gatewayUrl;
+    const original = expectDefined(readSavedThemePalette(origin, descriptor.id), "saved palette");
+    const destination = "wss://destination.example.test";
+    patchSettings(
+      {
+        gatewayUrl: destination,
+        theme: descriptor.id,
+        themeMode: applicationTheme.settings.themeMode,
+      },
+      { selectGateway: false },
+    );
+    const saved = expectDefined(
+      writeSavedThemePalette(destination, {
+        ...original,
+        profileId: "destination",
+        palette: {
+          light: { ...original.palette.light, bg: "#331144" },
+          dark: { ...original.palette.dark, bg: "#331144" },
+        },
+      }),
+      "saved destination palette",
+    );
+    gateway.connect({ gatewayUrl: destination });
+    expect(applicationTheme.settings.gatewayUrl).toBe(destination);
+    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #331144;",
+    );
+    expect(current().request).not.toHaveBeenCalled();
+    expect(readSavedThemePalette(destination, descriptor.id)).toEqual(saved);
+    expect(readSavedThemePalette(origin, descriptor.id)).toEqual(original);
+    gateway.connect({ gatewayUrl: origin });
+    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #111122;",
+    );
   } finally {
     applicationTheme.dispose();
     gateway.stop();
@@ -331,41 +370,69 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
   }
 });
 
-it("retries a failed selected palette only after an explicit catalog retry", async () => {
-  const { gateway, current } = createGatewayStoreTestStore();
-  const applicationTheme = createApplicationTheme(loadSettings(), gateway);
-  gateway.start();
+it("keeps saved and live colors through failed reads and explicit retries", async () => {
+  const initial = loadSettings();
+  const { gateway, current } = createGatewayStoreTestStore({ settings: initial });
+  const palette = normalizeThemePalette(
+    "dark",
+    expectDefined(definition.dark, "dark palette"),
+    undefined,
+  );
+  writeSavedThemePalette(initial.gatewayUrl, {
+    id: descriptor.id,
+    mode: "dark",
+    palette: { light: palette, dark: palette },
+  });
+  const applicationTheme = createApplicationTheme(initial, gateway);
+  const profile = createDeferred<UsersSelfResult>();
+  let response = Promise.resolve(builtinCatalog());
   let paletteReads = 0;
+  gateway.start();
   current().request.mockImplementation(async (method) => {
-    if (method === "themes.list") {
-      return builtinCatalog();
-    }
+    if (method === "users.self") return profile.promise;
+    if (method === "themes.list") return response;
     if (method === "themes.get") {
       paletteReads += 1;
-      if (paletteReads === 1) {
-        throw new Error("Theme palette temporarily unavailable");
-      }
-      return catalog();
+      if (paletteReads === 1) throw new Error("Theme palette temporarily unavailable");
+      return catalog({ ...definition, dark: createThemePaletteFixture({ background: "#223344" }) });
     }
-    throw new Error(`Unexpected request ${method}`);
+    throw new Error("Unexpected request " + method);
   });
-  current().testOptions.onHello?.({ ...GATEWAY_STORE_TEST_HELLO });
+  current().testOptions.onHello?.({
+    ...GATEWAY_STORE_TEST_HELLO,
+    auth: { role: "operator", scopes: ["operator.read"], recoveryScope: "account-a" },
+    features: { methods: ["users.self"], events: [] },
+  });
   try {
     await vi.waitFor(() =>
       expect(applicationTheme.catalog?.error).toBe("Theme palette temporarily unavailable"),
     );
-    expect(document.documentElement.dataset.themeId).toBe("claw");
+    expect(document.documentElement.dataset.themeId).toBe(descriptor.id);
+    expect(gateway.snapshot.selfUser).toBeUndefined();
     patchSettings({ textScale: 110 });
-    expect(applicationTheme.resolvedMode).toBe("light");
+    expect(applicationTheme.resolvedMode).toBe("dark");
     expect(paletteReads).toBe(1);
-
     expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
-    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
-    expect(applicationTheme.catalog?.error).toBeNull();
-    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-      "--bg: #111122;",
+    await vi.waitFor(() =>
+      expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+        "--bg: #223344;",
+      ),
     );
+    expect(applicationTheme.catalog?.error).toBeNull();
     expect(paletteReads).toBe(2);
+    const revalidation = createDeferred<ThemesListResult>();
+    response = revalidation.promise;
+    const self = gateway.loadSelfProfile();
+    profile.resolve(selfProfile("viewer"));
+    await self;
+    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #223344;",
+    );
+    revalidation.reject(new Error("Catalog revalidation temporarily unavailable"));
+    await vi.waitFor(() => expect(applicationTheme.catalog?.error).toBeTruthy());
+    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #223344;",
+    );
   } finally {
     applicationTheme.dispose();
     gateway.stop();
@@ -683,98 +750,6 @@ it("preserves startup palette validation errors until Settings can localize them
   try {
     await vi.waitFor(() => expect(applicationTheme.catalog?.error).toBeInstanceOf(Error));
     expect(applicationTheme.catalog?.error).toMatchObject({ message: "background" });
-  } finally {
-    applicationTheme.dispose();
-    gateway.stop();
-  }
-});
-
-it("keeps the latest palette while self-profile fails and later resolves", async () => {
-  const { gateway, current } = createGatewayStoreTestStore();
-  const pending = createDeferred<ThemesListResult>();
-  const profile = createDeferred<UsersSelfResult>();
-  const live = createDeferred<ThemesGetResult>();
-  const palette = normalizeThemePalette(
-    "dark",
-    expectDefined(definition.dark, "fixture dark palette"),
-    undefined,
-  );
-  const applicationTheme = createApplicationTheme(loadSettings(), gateway, {
-    profileId: "viewer",
-    savedAt: Date.now(),
-    id: descriptor.id,
-    mode: "dark",
-    palette: { light: palette, dark: palette },
-  });
-  expect(document.documentElement.dataset.theme).toBe("custom");
-  gateway.start();
-  let response = pending.promise;
-  let selfResponse = profile.promise;
-  current().request.mockImplementation((method) =>
-    method === "users.self" ? selfResponse : method === "themes.get" ? live.promise : response,
-  );
-  current().testOptions.onHello?.({
-    ...GATEWAY_STORE_TEST_HELLO,
-    auth: { role: "operator", scopes: ["operator.read"], recoveryScope: "account-a" },
-    features: { methods: ["users.self"], events: [] },
-  });
-  try {
-    const self = gateway.loadSelfProfile();
-    await vi.waitFor(() => expect(current().request).toHaveBeenCalledWith("themes.list", {}));
-    expect(gateway.snapshot.selfUser).toBeUndefined();
-    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-      "--bg: #111122;",
-    );
-    const selfFailure = expect(self).rejects.toThrow("terminal self-profile failure");
-    profile.reject(new Error("terminal self-profile failure"));
-    await selfFailure;
-    pending.reject(new Error("catalog temporarily unavailable"));
-    await vi.waitFor(() => expect(applicationTheme.catalog?.error).toBeTruthy());
-    expect(gateway.snapshot.selfUser).toBeUndefined();
-    expect(document.documentElement.dataset.theme).toBe("custom");
-    response = Promise.resolve(builtinCatalog());
-    expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
-    await vi.waitFor(() =>
-      expect(current().request).toHaveBeenCalledWith("themes.get", { id: descriptor.id }),
-    );
-    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-      "--bg: #111122;",
-    );
-    live.resolve({
-      current: builtinCatalog().current,
-      theme: descriptor,
-      definition: { ...definition, dark: createThemePaletteFixture({ background: "#223344" }) },
-    });
-    await vi.waitFor(() =>
-      expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-        "--bg: #223344;",
-      ),
-    );
-    const revalidation = createDeferred<ThemesListResult>();
-    response = revalidation.promise;
-    selfResponse = Promise.resolve(selfProfile("viewer"));
-    await gateway.loadSelfProfile();
-    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-      "--bg: #223344;",
-    );
-    revalidation.reject(new Error("catalog revalidation unavailable"));
-    await vi.waitFor(() => expect(applicationTheme.catalog?.error).toBeTruthy());
-    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-      "--bg: #223344;",
-    );
-    response = Promise.resolve(
-      catalog({ ...definition, dark: createThemePaletteFixture({ background: "#334455" }) }),
-    );
-    expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
-    await vi.waitFor(() =>
-      expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-        "--bg: #334455;",
-      ),
-    );
-    response = Promise.resolve(builtinCatalog([]));
-    expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
-    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
-    expect(applicationTheme.settings.theme).toBe(descriptor.id);
   } finally {
     applicationTheme.dispose();
     gateway.stop();

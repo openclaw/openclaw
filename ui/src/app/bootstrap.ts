@@ -82,7 +82,6 @@ import {
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
-  readSavedThemePalette,
   resolveGatewayCredentialsForUrlEdit,
 } from "./settings.ts";
 import { createSidebarAttentionStore } from "./sidebar-attention-store.ts";
@@ -232,16 +231,7 @@ export function bootstrapApplication(
       seedUserPreferences(snapshot.client, profileId, PROFILE_UI_PREFERENCE_KEYS, entries);
     }
   });
-  const theme = createApplicationTheme(
-    settings,
-    gateway,
-    ownsWarmBoot &&
-      !hasPendingGateway &&
-      !gateway.connection.bootstrapToken &&
-      !gateway.connection.password
-      ? readSavedThemePalette(settings.gatewayUrl, settings.theme)
-      : null,
-  );
+  const theme = createApplicationTheme(settings, gateway);
   const agentSelection = createAgentSelectionCapability(
     gateway,
     agents,

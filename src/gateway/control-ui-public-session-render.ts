@@ -565,7 +565,7 @@ ${player.site ? `<meta name="twitter:site" content="${escapeHtml(player.site)}">
 ${
   params.themeScript
     ? `<script>${params.themeScript}
-try{const base=document.documentElement.getAttribute("data-openclaw-control-ui-base-path")||"";const selected=bootTheme.readSettings((location.protocol==="https:"?"wss:":"ws:")+"//"+location.host+base);bootTheme.restore(selected.gatewayUrl,selected.settings)}catch{}
+try{const base=document.documentElement.getAttribute("data-openclaw-control-ui-base-path")||"";bootTheme.restore(bootTheme.readSettings((location.protocol==="https:"?"wss:":"ws:")+"//"+location.host+base))}catch{}
 </script>`
     : ""
 }

@@ -160,7 +160,7 @@ it.each([
   "same-gateway",
   "different-gateway",
   "bootstrap-token",
-])("restores only an eligible saved palette before first paint: %s", (kind) => {
+])("restores valid saved palettes with builtin launch rules: %s", (kind) => {
   const page = new JSDOM(themeHtml, {
     url:
       "https://gateway.example" +
@@ -205,7 +205,7 @@ it.each([
     },
   });
   try {
-    const eligible = ["saved", "single-mode", "empty-gateway", "same-gateway"].includes(kind);
+    const eligible = !["wrong-selection", "unsafe-palette", "expired"].includes(kind);
     expect(page.window.document.documentElement.dataset.theme).toBe(
       eligible ? (kind === "single-mode" ? "custom" : "custom-light") : "light",
     );
@@ -223,27 +223,64 @@ it.each([
   }
 });
 
-it("uses the selected gateway's local custom palette, not storage insertion order", () => {
-  const page = new JSDOM(themeHtml, {
-    url: "https://gateway.example/settings/appearance",
-    runScripts: "dangerously",
-    beforeParse(window) {
-      window.localStorage.setItem(
-        "openclaw.control.settings.v1:wss://other.example",
-        JSON.stringify({ theme: "rose", themeMode: "dark" }),
+it.each(["page", "remembered", "native", "native-port", "remote", "approval", "native-missing"])(
+  "uses the active Gateway's first-paint appearance: %s",
+  (kind) => {
+    const other = "wss://destination.example.test";
+    const pageBound = kind === "page" || kind === "remote" || kind === "approval";
+    const html =
+      kind === "remote"
+        ? themeHtml.replace(
+            '<html lang="en">',
+            '<html lang="en" data-openclaw-remote-ingress="true">',
+          )
+        : themeHtml;
+    const page = new JSDOM(html, {
+      url:
+        "https://gateway.example" +
+        (kind === "approval" ? "/approve/synthetic-request" : "/settings/appearance") +
+        (kind === "native-port" ? "#nativeControlAuth=" + encodeURIComponent(other) : ""),
+      runScripts: "dangerously",
+      beforeParse(window) {
+        const save = (gatewayUrl: string, bg: string) =>
+          window.localStorage.setItem(
+            "openclaw.control.settings.v1:" + gatewayUrl,
+            JSON.stringify({
+              gatewayUrl,
+              theme: "custom",
+              themeMode: "light",
+              customTheme: { ...localCustom, light: { ...tokens, bg }, dark: { ...tokens, bg } },
+            }),
+          );
+        if (kind === "page") save(other, "#ddeeff");
+        save(scope, "#ffeecc");
+        if (kind !== "page" && kind !== "native-missing") save(other, "#ddeeff");
+        if (kind !== "page") {
+          window.localStorage.setItem(
+            "openclaw.control.currentGateway.v1:" + scope,
+            kind === "remembered" || pageBound ? other : scope,
+          );
+        }
+        if (kind === "native" || kind === "native-missing") {
+          Reflect.set(window, "__OPENCLAW_NATIVE_CONTROL_AUTH__", {
+            gatewayUrl: other,
+            token: null,
+          });
+        }
+      },
+    });
+    try {
+      const style = page.window.document.getElementById("openclaw-custom-theme");
+      expect(page.window.document.documentElement.dataset.theme).toBe(
+        kind === "native-missing" ? "light" : "custom-light",
       );
-      window.localStorage.setItem(
-        settingsKey,
-        JSON.stringify({ theme: "custom", themeMode: "light", customTheme: localCustom }),
-      );
-    },
-  });
-  try {
-    expect(page.window.document.documentElement.dataset.theme).toBe("custom-light");
-    expect(page.window.document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-      "--bg: #ffeecc;",
-    );
-  } finally {
-    page.window.close();
-  }
-});
+      if (kind === "native-missing") {
+        expect(style).toBeNull();
+      } else {
+        expect(style?.textContent).toContain(pageBound ? "--bg: #ffeecc;" : "--bg: #ddeeff;");
+      }
+    } finally {
+      page.window.close();
+    }
+  },
+);

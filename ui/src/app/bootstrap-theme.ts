@@ -8,7 +8,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
-import { syncCustomThemeStyleTag, type SavedThemePalette } from "./custom-theme.ts";
+import { syncCustomThemeStyleTag } from "./custom-theme.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
 import {
@@ -16,6 +16,7 @@ import {
   clearSavedThemePalette,
   loadUiPreferences,
   patchSettings,
+  readSavedThemePalette,
   settingsKeyForGateway,
   writeSavedThemePalette,
   type UiPreferences,
@@ -95,7 +96,6 @@ function appearanceKey(settings: UiPreferences): string {
 export function createApplicationTheme(
   initialSettings: UiSettings,
   gateway: ApplicationGateway,
-  savedPalette?: SavedThemePalette | null,
 ): ApplicationTheme & { dispose: () => void } {
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
@@ -112,20 +112,22 @@ export function createApplicationTheme(
           customTheme: undefined,
         }
       : settings;
-  const saved = nativeIOS ? undefined : savedPalette;
-  let cacheOwner = saved ?? undefined;
+  let cacheOwner = nativeIOS
+    ? undefined
+    : (readSavedThemePalette(initialSettings.gatewayUrl, settings.theme) ?? undefined);
   let cacheScope = initialSettings.gatewayUrl;
-  let bootTheme: { id: ThemeId; value: CatalogTheme } | undefined =
-    saved?.id === settings.theme
+  const cachedTheme = (): { id: ThemeId; value: CatalogTheme } | undefined =>
+    cacheOwner
       ? {
-          id: saved.id,
+          id: cacheOwner.id,
           value: {
-            palette: saved.palette,
-            mode: saved.mode,
+            palette: cacheOwner.palette,
+            mode: cacheOwner.mode,
             branding: resolveThemeBranding(undefined),
           },
         }
       : undefined;
+  let bootTheme = cachedTheme();
   const selectedTheme = (id: UiPreferences["theme"]) => {
     const live = catalog?.theme(id);
     if (live && bootTheme?.id === id) {
@@ -300,14 +302,23 @@ export function createApplicationTheme(
     const next = loadUiPreferences(gateway.connection.gatewayUrl);
     const changed = livePreferencesKey(next) !== livePreferencesKey(settings);
     const appearanceChanged = appearanceKey(next) !== appearanceKey(settings);
-    if (next.theme !== settings.theme) {
+    const scopeChanged = next.gatewayUrl !== settings.gatewayUrl;
+    if (scopeChanged) {
+      cacheScope = next.gatewayUrl;
+      cacheOwner = nativeIOS
+        ? undefined
+        : (readSavedThemePalette(next.gatewayUrl, next.theme) ?? undefined);
+      bootTheme = cachedTheme();
+      appliedCatalog = undefined;
+    }
+    if (scopeChanged || next.theme !== settings.theme) {
       persistedCatalog = undefined;
     }
     settings = next;
     if (changed) {
       void loadCatalog();
     }
-    if (appearanceChanged) {
+    if (scopeChanged || appearanceChanged) {
       publish();
       syncSystemThemeListener();
     } else if (changed || options?.notify) {
@@ -341,11 +352,7 @@ export function createApplicationTheme(
       previousConnection.bootstrapToken !== connection.bootstrapToken;
     previousConnection = connection;
     if (targetChanged) {
-      bootTheme = undefined;
-      cacheOwner = undefined;
-      appliedCatalog = undefined;
-      persistedCatalog = undefined;
-      cacheScope = connection.gatewayUrl;
+      refresh();
     } else if (
       authChanged ||
       snapshot.lastErrorAuthReason ||
