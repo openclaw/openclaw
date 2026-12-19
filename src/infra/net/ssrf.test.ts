@@ -215,6 +215,25 @@ describe("SSRF policy and pinning", () => {
     expect(lookupFn).toHaveBeenCalledTimes(calls);
   });
 
+  it("lets wildcard allowedHostnames reach private addresses, but not metadata", async () => {
+    const policy = { allowedHostnames: ["*.nexus.lan"] };
+    const lookupFn = async () => [{ address: "192.168.15.250", family: 4 }];
+    await expect(
+      resolvePinnedHostnameWithPolicy("observatory.nexus.lan", { lookupFn, policy }),
+    ).resolves.toMatchObject({ addresses: ["192.168.15.250"] });
+    // The wildcard does not cover the apex, so its private answer stays blocked.
+    await expect(
+      resolvePinnedHostnameWithPolicy("nexus.lan", { lookupFn, policy }),
+    ).rejects.toThrow(SsrFBlockedError);
+    // Trusted-host checks still reject cloud metadata for wildcard matches.
+    await expect(
+      resolvePinnedHostnameWithPolicy("metadata.nexus.lan", {
+        lookupFn: async () => [{ address: "169.254.169.254", family: 4 }],
+        policy,
+      }),
+    ).rejects.toThrow(SsrFBlockedError);
+  });
+
   it("fails loud when a pinned lookup is created without any addresses", () => {
     expect(() => createPinnedLookup({ hostname: "example.com", addresses: [] })).toThrow(
       "Pinned lookup requires at least one address for example.com",

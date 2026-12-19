@@ -188,9 +188,10 @@ export function isPrivateNetworkAllowedByPolicy(policy?: SsrFPolicy): boolean {
 }
 
 function shouldSkipPrivateNetworkChecks(hostname: string, policy?: SsrFPolicy): boolean {
+  const allowedHostnames = normalizeHostnameAllowlist(policy?.allowedHostnames);
   return (
     isPrivateNetworkAllowedByPolicy(policy) ||
-    normalizePolicyHostnames(policy?.allowedHostnames).includes(hostname)
+    (allowedHostnames.length > 0 && matchesHostnameAllowlist(hostname, allowedHostnames))
   );
 }
 
