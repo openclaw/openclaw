@@ -13,6 +13,29 @@ composer to create a Gateway session with the selected settings and start Talk
 without sending a first message. If you select a cloud or device placement,
 start the session with a message or attachment and use Talk from the chat.
 
+## Stream dictation to a self-hosted server
+
+To see text while speaking into the Control UI dictation mic, enable the bundled
+OpenAI plugin and set `talk.transcription.provider` to `openai-compatible`.
+Set these variables in the Gateway's environment, using the model ID your server serves:
+
+```bash
+OPENAI_COMPATIBLE_TRANSCRIPTION_URL=ws://127.0.0.1:8080/v1/realtime
+OPENAI_COMPATIBLE_TRANSCRIPTION_MODEL=cohere-transcribe-2.0
+```
+
+Use `wss://` outside loopback. Append `?intent=transcription` only if the server
+requires it. Other query parameters, URL credentials, and fragments are not
+supported. If the server requires a bearer token, set
+`OPENAI_COMPATIBLE_TRANSCRIPTION_API_KEY` separately. This route never uses
+OpenAI credentials or falls back to hosted OpenAI. It does not change uploaded
+voice notes.
+
+The server must support
+[Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription)
+with `session.update`, 24 kHz mono PCM16, partial transcript events, and manual
+commit when you press Stop. A compatible file upload endpoint alone isn't enough.
+
 ## Split speech in the browser
 
 With `talk.realtime.mode: "stt-tts"`, browser Talk uses separate transcription,

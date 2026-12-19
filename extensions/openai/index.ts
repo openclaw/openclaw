@@ -12,7 +12,10 @@ import {
   releaseOpenAIQuicksilverBrowserSessionBroker,
 } from "./realtime-quicksilver-session-owner.js";
 import { OPENAI_QUICKSILVER_OFFER_PATH } from "./realtime-quicksilver-session.js";
-import { buildOpenAIRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
+import {
+  buildOpenAICompatibleTranscriptionProvider,
+  buildOpenAIRealtimeTranscriptionProvider,
+} from "./realtime-transcription-provider-factory.js";
 import { buildOpenAIRealtimeVoiceProvider } from "./realtime-voice-provider-factory.js";
 import { buildOpenAISpeechProvider } from "./speech-provider.js";
 
@@ -44,6 +47,7 @@ export default definePluginEntry({
     api.registerDecisionProvider(buildOpenAIDecisionProvider());
     api.registerImageGenerationProvider(buildOpenAIImageGenerationProvider(api.runtime.modelAuth));
     api.registerRealtimeTranscriptionProvider(buildOpenAIRealtimeTranscriptionProvider);
+    api.registerRealtimeTranscriptionProvider(buildOpenAICompatibleTranscriptionProvider);
     api.registerRealtimeVoiceProvider((context) => {
       const quicksilverSession =
         api.registrationMode === "full"
