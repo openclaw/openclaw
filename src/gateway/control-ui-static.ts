@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -12,7 +13,7 @@ import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { buildPdfPreviewWorkerCspHeader } from "./control-ui-csp.js";
 import { isControlUiCompressibleAsset, type ControlUiRootAsset } from "./control-ui-file.js";
 import { respondPlainText } from "./control-ui-http-utils.js";
-import { matchesHttpIfModifiedSince } from "./http-conditional.js";
+import { matchesHttpIfModifiedSince, matchesHttpIfNoneMatch } from "./http-conditional.js";
 import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
@@ -24,6 +25,8 @@ const CONTROL_UI_ASSETS_MISSING_MESSAGE =
 
 const CONTROL_UI_IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const CONTROL_UI_HTML_COMPRESSION_CACHE_MAX_ENTRIES = 4;
+// Large HEAD requests retain only encoded lengths, never the compressed widget bodies.
+const CONTROL_UI_HTML_COMPRESSION_LENGTH_CACHE_MAX_ENTRIES = 64;
 
 const CONTROL_UI_CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -53,6 +56,7 @@ type ControlUiEncodingSelection = ControlUiRepresentationEncoding | "not-accepta
 
 const CONTROL_UI_DYNAMIC_ENCODINGS = new Set<ControlUiContentEncoding>(["br", "gzip"]);
 const controlUiHtmlCompressionCache = new Map<string, Promise<Buffer>>();
+const controlUiHtmlCompressionLengthCache = new Map<string, Promise<number>>();
 const compressBrotli = promisify(brotliCompress);
 const compressGzip = promisify(gzip);
 
@@ -252,29 +256,66 @@ export function respondControlUiStaticAsset(
   return true;
 }
 
+function compressControlUiHtml(body: string, encoding: ControlUiContentEncoding): Promise<Buffer> {
+  return encoding === "br"
+    ? compressBrotli(Buffer.from(body), { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
+    : compressGzip(Buffer.from(body), { level: 6 });
+}
+
 function cachedCompressedControlUiHtml(
   body: string,
   encoding: ControlUiContentEncoding,
-): Promise<Buffer> {
+  maxCachedBodyBytes = Number.POSITIVE_INFINITY,
+  cache = controlUiHtmlCompressionCache,
+  reuseOnly = false,
+): Promise<Buffer | undefined> {
+  if (Number.isFinite(maxCachedBodyBytes) && Buffer.byteLength(body, "utf8") > maxCachedBodyBytes) {
+    return reuseOnly ? Promise.resolve(undefined) : compressControlUiHtml(body, encoding);
+  }
   const key = `${encoding}\0${body}`;
-  const cached = controlUiHtmlCompressionCache.get(key);
+  const cached = cache.get(key);
   if (cached) {
-    controlUiHtmlCompressionCache.delete(key);
-    controlUiHtmlCompressionCache.set(key, cached);
+    cache.delete(key);
+    cache.set(key, cached);
     return cached;
   }
+  if (reuseOnly) {
+    return Promise.resolve(undefined);
+  }
 
-  const compression = getOrCreatePromise(
-    controlUiHtmlCompressionCache,
+  // Share in-flight encodes and keep this cache bounded by entries. Callers
+  // with dynamic documents can also cap cacheable body bytes; large hashed
+  // assets use build-time sidecars instead.
+  const compression = getOrCreatePromise(cache, key, () => compressControlUiHtml(body, encoding), {
+    cacheRejections: false,
+  });
+  pruneMapToMaxSize(cache, CONTROL_UI_HTML_COMPRESSION_CACHE_MAX_ENTRIES);
+  return compression;
+}
+
+function cachedCompressedControlUiHtmlLength(
+  body: string,
+  encoding: ControlUiContentEncoding,
+  etag: string,
+): Promise<number> {
+  const key = `${encoding}\0${etag}`;
+  const cached = controlUiHtmlCompressionLengthCache.get(key);
+  if (cached) {
+    controlUiHtmlCompressionLengthCache.delete(key);
+    controlUiHtmlCompressionLengthCache.set(key, cached);
+    return cached;
+  }
+  const length = getOrCreatePromise(
+    controlUiHtmlCompressionLengthCache,
     key,
-    () =>
-      encoding === "br"
-        ? compressBrotli(Buffer.from(body), { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
-        : compressGzip(Buffer.from(body), { level: 6 }),
+    async () => (await compressControlUiHtml(body, encoding)).byteLength,
     { cacheRejections: false },
   );
-  pruneMapToMaxSize(controlUiHtmlCompressionCache, CONTROL_UI_HTML_COMPRESSION_CACHE_MAX_ENTRIES);
-  return compression;
+  pruneMapToMaxSize(
+    controlUiHtmlCompressionLengthCache,
+    CONTROL_UI_HTML_COMPRESSION_LENGTH_CACHE_MAX_ENTRIES,
+  );
+  return length;
 }
 
 export function respondControlUiAssetsUnavailable(res: ServerResponse, root?: ControlUiRootState) {
@@ -293,10 +334,10 @@ export function respondControlUiAssetsUnavailable(res: ServerResponse, root?: Co
   respondPlainText(res, 503, message);
 }
 
-export function respondControlUiNotAcceptable(res: ServerResponse) {
+export function respondControlUiNotAcceptable(res: ServerResponse, message = "Not Acceptable") {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Vary", "Accept-Encoding");
-  respondPlainText(res, 406, "Not Acceptable");
+  respondPlainText(res, 406, message);
 }
 
 export async function sendControlUiHtmlBody(
@@ -304,26 +345,132 @@ export async function sendControlUiHtmlBody(
   res: ServerResponse,
   body: string,
   isCurrent?: () => boolean,
+  options: {
+    conditional?: boolean;
+    head?: boolean;
+    ingressCheck?: "current" | "cancellation-only";
+    maxCachedBodyBytes?: number;
+    compressionCache?: Map<string, Promise<Buffer>>;
+    cacheCompressedBody?: boolean;
+    etag?: string;
+    notAcceptableMessage?: string;
+  } = {},
 ) {
   const encoding = resolveControlUiHtmlEncoding(req);
   if (encoding === "not-acceptable") {
-    respondControlUiNotAcceptable(res);
+    respondControlUiNotAcceptable(res, options.notAcceptableMessage);
     return;
   }
   setControlUiEncodingHeaders(res, "index.html", encoding);
-  const encoded =
-    encoding === "identity" ? body : await cachedCompressedControlUiHtml(body, encoding);
-  const ingress = getRemoteControlUiIngressContext(req);
-  if (ingress) {
-    assertRemoteControlUiIngressCurrent(ingress);
+  const etag = options.conditional
+    ? (options.etag ?? `W/"${createHash("sha256").update(body, "utf8").digest("base64url")}"`)
+    : undefined;
+  if (etag) {
+    res.setHeader("ETag", etag);
   }
-  if (isCurrent && !isCurrent()) {
-    res.removeHeader("Content-Encoding");
-    res.setHeader("Cache-Control", "no-store");
-    res.removeHeader("Content-Security-Policy");
-    res.removeHeader("X-OpenClaw-Session-Entry");
-    respondPlainText(res, 403, "Session access changed. Reload the conversation or log in again.");
+
+  const assertCurrent = () => {
+    const ingress = getRemoteControlUiIngressContext(req);
+    if (ingress) {
+      if (options.ingressCheck === "cancellation-only") {
+        ingress.signal.throwIfAborted();
+      } else {
+        assertRemoteControlUiIngressCurrent(ingress);
+      }
+    }
+    if (isCurrent && !isCurrent()) {
+      res.removeHeader("Content-Encoding");
+      res.removeHeader("ETag");
+      res.setHeader("Cache-Control", "no-store");
+      res.removeHeader("Content-Security-Policy");
+      res.removeHeader("X-OpenClaw-Session-Entry");
+      respondPlainText(
+        res,
+        403,
+        "Session access changed. Reload the conversation or log in again.",
+      );
+      return false;
+    }
+    return true;
+  };
+
+  if (etag && matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)) {
+    if (!assertCurrent()) {
+      return;
+    }
+    res.statusCode = 304;
+    res.end();
     return;
   }
-  res.end(encoded);
+
+  let encoded: string | Buffer | undefined;
+  let encodedLength: number | undefined;
+  try {
+    if (encoding === "identity") {
+      encoded = body;
+    } else if (options.head) {
+      const cached =
+        options.cacheCompressedBody === false
+          ? undefined
+          : await cachedCompressedControlUiHtml(
+              body,
+              encoding,
+              options.maxCachedBodyBytes,
+              options.compressionCache,
+              true,
+            );
+      if (cached !== undefined) {
+        encoded = cached;
+      } else if (options.conditional) {
+        const maxCachedBodyBytes = options.maxCachedBodyBytes ?? Number.POSITIVE_INFINITY;
+        if (options.cacheCompressedBody === false) {
+          encodedLength = (await compressControlUiHtml(body, encoding)).byteLength;
+        } else if (
+          Number.isFinite(maxCachedBodyBytes) &&
+          Buffer.byteLength(body, "utf8") > maxCachedBodyBytes
+        ) {
+          const lengthKey =
+            options.etag ?? `W/"${createHash("sha256").update(body, "utf8").digest("base64url")}"`;
+          encodedLength = await cachedCompressedControlUiHtmlLength(body, encoding, lengthKey);
+        } else {
+          encoded = await cachedCompressedControlUiHtml(
+            body,
+            encoding,
+            options.maxCachedBodyBytes,
+            options.compressionCache,
+          );
+        }
+      }
+    } else if (options.cacheCompressedBody === false) {
+      encoded = await compressControlUiHtml(body, encoding);
+    } else {
+      encoded = await cachedCompressedControlUiHtml(
+        body,
+        encoding,
+        options.maxCachedBodyBytes,
+        options.compressionCache,
+      );
+    }
+  } catch (error) {
+    res.removeHeader("Content-Encoding");
+    res.removeHeader("ETag");
+    res.removeHeader("Content-Length");
+    res.setHeader("Cache-Control", "no-store");
+    throw error;
+  }
+  if (encoded === undefined && encodedLength === undefined) {
+    if (!assertCurrent()) {
+      return;
+    }
+    res.removeHeader("Content-Length");
+    res.end();
+    return;
+  }
+  if (!assertCurrent()) {
+    return;
+  }
+  if (options.conditional) {
+    res.setHeader("Content-Length", String(encodedLength ?? Buffer.byteLength(encoded!)));
+  }
+  res.end(options.head ? undefined : encoded);
 }
