@@ -127,7 +127,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           await page.evaluate(() => {
             document.body.insertAdjacentHTML(
               "beforeend",
-              '<input name="username"><input type="tel" name="code"><input name="otp" inputmode="numeric"><input name="username" value="member"><input type="email" name="contact"><input type="email" name="delivery"><form><input name="code" placeholder="Discount"></form>',
+              '<input name="username"><input type="tel" name="code"><input name="otp" inputmode="numeric"><input name="username" value="member"><input type="email" name="contact"><input type="email" name="delivery"><form><input name="code" placeholder="Discount"></form><form><input type="email" name="identifier" autocomplete="email"><input type="password" autocomplete="current-password"></form>',
             );
           });
           await page.locator("[name=contact]").evaluate((input) => {
@@ -154,6 +154,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
             .locator("[name=user]")
             .evaluate((input) => input.setAttribute("name", "email"));
           await page.locator("[name=email]").fill("member@example.test");
+          await page.locator("[name=identifier]").fill("member@example.test");
           await page.locator("[name=pass]").fill("test-only");
           await state.browserLoginForSession(sessionKey)?.clearInputs?.();
           expect.soft(await page.locator("[name=username]").last().inputValue()).toBe("member");
@@ -166,6 +167,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect.soft(await page.locator("[type=tel]").inputValue()).toBe("");
           expect.soft(await page.getByPlaceholder("Discount").inputValue()).toBe("discount");
           expect.soft(await page.locator("[name=email]").inputValue()).toBe("");
+          expect.soft(await page.locator("[name=identifier]").inputValue()).toBe("");
           expect.soft(await page.locator("[name=otp]").inputValue()).toBe("");
           expect.soft(await page.locator("[name=shipping]").inputValue()).toBe("Sample Street");
 

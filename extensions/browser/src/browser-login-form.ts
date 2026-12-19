@@ -185,7 +185,6 @@ function trackManualEntry(id: string) {
       ["text", "email"].includes(input.type) &&
       (input.matches('[name="email" i], [name="user" i], [name="login" i]') ||
         (password.matches('[autocomplete~="current-password"]') &&
-          input.matches(':not([autocomplete]), [autocomplete="off"]') &&
           Boolean(input.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING) &&
           Array.from(form.elements).filter(
             (element) =>
