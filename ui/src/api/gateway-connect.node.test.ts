@@ -500,6 +500,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS,
       GATEWAY_CLIENT_CAPS.UI_COMMANDS,
       GATEWAY_CLIENT_CAPS.ULTRAFAST,
+      GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL,
       GATEWAY_CLIENT_CAPS.USAGE_REFRESHING,
       GATEWAY_CLIENT_CAPS.HELLO_FEATURE_CATALOG,
     ]);
@@ -570,6 +571,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     });
     const { connectFrame } = await startConnect(client);
     expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES);
+    expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);

@@ -14,7 +14,12 @@ import {
   type CodexNativeSubagentSubmission,
 } from "./native-subagent-submission.js";
 
+type RunKey = Pick<NativeSubagentAssignment, "runId">;
 type AssignmentKey = Pick<NativeSubagentAssignment, "childThreadId" | "runId">;
+
+export function sameRunId(entry: RunKey, assignment: RunKey): boolean {
+  return entry.runId === assignment.runId;
+}
 
 export function hasCanonicalRunId(entry: AssignmentKey, turnId: string | undefined): boolean {
   return entry.runId === codexNativeSubagentRunId(entry.childThreadId, turnId);
@@ -235,7 +240,7 @@ function mergeNativeAssignmentMetadata(
   current: CodexNativeSubagentPendingAssignment,
   incoming: CodexNativeSubagentPendingAssignment,
 ): void {
-  const adoptIncomingRun = current.runId !== incoming.runId && !hasGenericRunId(incoming);
+  const adoptIncomingRun = !sameRunId(current, incoming) && !hasGenericRunId(incoming);
   if (
     (adoptIncomingRun && !hasGenericRunId(current)) ||
     (current.submission &&
@@ -273,7 +278,7 @@ function mergeNativePendingAssignments(entries: CodexNativeSubagentPendingAssign
       (saved) =>
         saved.childThreadId === entry.childThreadId &&
         saved.nativeTurnId === entry.nativeTurnId &&
-        (entry.nativeTurnId !== undefined || saved.runId === entry.runId),
+        (entry.nativeTurnId !== undefined || sameRunId(saved, entry)),
     );
     if (!existing) {
       assignments.push(entry);
@@ -328,7 +333,7 @@ export function mutateNativePendingAssignments(params: {
   }
   const assignments = mergeNativePendingAssignments(current?.inventory.assignments ?? []);
   const existing =
-    assignments.find((entry) => entry.runId === assignment.runId) ??
+    assignments.find((entry) => sameRunId(entry, assignment)) ??
     assignments.find(
       (entry) =>
         assignment.nativeTurnId !== undefined &&
@@ -404,7 +409,7 @@ export function mutateNativePendingAssignments(params: {
       !params.retiredTurnId ||
       (assignment.nativeTurnId !== undefined && assignment.nativeTurnId !== params.retiredTurnId) ||
       !successor.nativeTurnId ||
-      assignment.runId === successor.runId ||
+      sameRunId(assignment, successor) ||
       assignment.childThreadId !== successor.childThreadId ||
       assignment.nativeParentThreadId !== successor.nativeParentThreadId ||
       !isDeepStrictEqual(assignment.owner, successor.owner) ||
@@ -414,7 +419,7 @@ export function mutateNativePendingAssignments(params: {
         ? !acknowledgements.some((entry) => isDeepStrictEqual(entry, successor)) ||
           assignments.some(
             (entry) =>
-              entry.runId === successor.runId ||
+              sameRunId(entry, successor) ||
               (entry.childThreadId === successor.childThreadId &&
                 entry.nativeTurnId === successor.nativeTurnId),
           )
@@ -453,7 +458,7 @@ export function mutateNativePendingAssignments(params: {
   }
   const retained = acknowledgements.filter(
     (ack) =>
-      !next.some((row) => row.runId === ack.runId || row.nativeTurnId === ack.nativeTurnId) &&
+      !next.some((row) => sameRunId(row, ack) || row.nativeTurnId === ack.nativeTurnId) &&
       next.some(
         (row) =>
           !row.recordedCompletion &&
