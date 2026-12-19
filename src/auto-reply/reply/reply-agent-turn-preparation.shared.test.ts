@@ -1,6 +1,7 @@
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import type { SessionControllerMailboxClaim } from "../../sessions/session-controller.mailbox.js";
+import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import { createPreparationRun as createRun } from "./reply-agent-turn-preparation.test-support.js";
 import { createMockReplyOperation, createMockTypingController } from "./test-helpers.js";
 
@@ -70,6 +71,37 @@ it.each([
     );
     await result.turn.releaseSourceAdmission?.();
     expect(result.turn.operation.acquireSourceReplySendSlot).toBeUndefined();
+  },
+);
+
+it.each([
+  ["matrix", "message_tool_only", true],
+  ["matrix", "automatic", false],
+  ["discord", "message_tool_only", false],
+] as const)(
+  "opens a fresh progress group only for the queued source (%s/%s)",
+  async (channel, mode, opens) => {
+    const progress = {
+      acquireSourceReplySendSlot: vi.fn(async () => () => {}),
+      render: vi.fn(),
+      close: vi.fn(),
+      isFinalDelivered: () => false,
+    };
+    const createQueuedToolProgress = vi.fn(() => progress);
+    const queued = createRun({
+      originatingChannel: channel,
+      originatingTo: "room:!dm:example.org",
+      ...prepareQueuedOriginDelivery({ groupedToolProgress: true, createQueuedToolProgress }),
+      run: { messageProvider: "matrix", sourceReplyDeliveryMode: mode },
+    });
+    const result = await prepare({ kind: "queued_followup", queued });
+    assert(result.kind === "admitted", "Expected queued turn admission");
+    expect(result.turn.queuedToolProgress).toBe(opens ? progress : undefined);
+    expect(result.turn.operation.acquireSourceReplySendSlot).toBe(
+      opens ? progress.acquireSourceReplySendSlot : undefined,
+    );
+    await result.turn.releaseSourceAdmission?.();
+    expect(progress.close).toHaveBeenCalledTimes(opens ? 1 : 0);
   },
 );
 

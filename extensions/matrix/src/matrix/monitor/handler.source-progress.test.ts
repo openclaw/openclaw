@@ -258,6 +258,34 @@ it.each([
         expect.stringMatching(/Bash.*× 1 · 1 done/i),
         "Here is the final answer.",
       ]);
+      const options = resolver.mock.calls[0]?.[1];
+      const queued = options?.createQueuedToolProgress?.();
+      if (!queued) {
+        throw new Error("Missing queued tool progress after the original handler returned");
+      }
+      try {
+        const render = (id: string, outcome: string) =>
+          queued.render({
+            text: "Bash",
+            channelData: {
+              openclawToolProgressId: "tool:" + id,
+              openclawToolActivity: { name: "bash", outcome },
+            },
+          });
+        expect(await render("a", "running")).toBe("delivered");
+        expect(await render("b", "done")).toBe("delivered");
+        const release = await queued.acquireSourceReplySendSlot();
+        release(true);
+        expect(await render("a", "done")).toBe("delivered");
+        expect(await render("late", "done")).toBe("suppressed");
+        expect([...messages.values()]).toEqual([
+          ...visible,
+          expect.stringMatching(/Bash.*× 2 · 2 done/),
+        ]);
+        expect(kinds.at(-1)).toBe("m.notice");
+      } finally {
+        queued.close();
+      }
     }
   },
 );

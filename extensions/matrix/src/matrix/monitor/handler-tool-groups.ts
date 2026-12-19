@@ -65,6 +65,7 @@ export function createMatrixToolGroups(
   const calls = new Map<string, { group: Group; state?: Outcome }>();
   return {
     acquireSendSlot,
+    isFinalDelivered: () => finalDelivered,
     acquireSourceReplySendSlot: async (signal?: AbortSignal) => {
       const release = await acquireSendSlot(signal);
       return (acceptedFinal: boolean) => {

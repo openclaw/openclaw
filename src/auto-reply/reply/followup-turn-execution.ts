@@ -27,6 +27,7 @@ import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js
 import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
 import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.js";
+import { createDispatchCommentaryProgress } from "./dispatch-from-config.commentary.js";
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
@@ -234,8 +235,37 @@ export async function executeFollowupTurn(params: {
         quietUntilText && !defaults.typing.isActive() ? undefined : signalExecutionActivity(),
       ),
   };
+  const grouped = turn.queuedToolProgress;
+  const commentary =
+    grouped && !draftOwnsCommentaryProgress
+      ? createDispatchCommentaryProgress({
+          usePlainCommentary: () => true,
+          shouldSendToolSummaries: async () =>
+            shouldEmitVerboseToolResult() && !sourceOpts?.suppressToolProgressMessages,
+          shouldSuppressDelivery: async () => !progressAllowed(),
+          isAborted: () => turn.operation.abortSignal.aborted,
+          isFinalDeliveryStarted: grouped.isFinalDelivered,
+          assertCurrent: () => turn.operation.abortSignal.throwIfAborted(),
+          send: async (payload) => {
+            const release = await grouped.acquireSourceReplySendSlot(turn.operation.abortSignal);
+            try {
+              if (
+                !grouped.isFinalDelivered() &&
+                progressAllowed() &&
+                shouldEmitVerboseToolResult()
+              ) {
+                turn.operation.abortSignal.throwIfAborted();
+                await params.onToolResult(payload);
+              }
+            } finally {
+              release(false);
+            }
+          },
+        })
+      : undefined;
   const progressOpts: InternalGetReplyOptions = {
     ...sourceOpts,
+    groupedToolProgress: Boolean(grouped),
     cronCreatorAuthorityCapability: undefined,
     sourceReplyDeliveryMode: turn.queued.run.sourceReplyDeliveryMode,
     bootstrapContextMode: turn.queued.run.bootstrapContextMode,
@@ -266,7 +296,20 @@ export async function executeFollowupTurn(params: {
     onToolStart: wrapVisibility(sourceOpts?.onToolStart, shouldEmitToolLifecycle),
     onCommandOutput: wrapVisibility(sourceOpts?.onCommandOutput, shouldEmitStructuredProgress),
     onItemEvent: wrapVisibility<Parameters<NonNullable<InternalGetReplyOptions["onItemEvent"]>>>(
-      sourceOpts?.onItemEvent ? (item) => sourceOpts.onItemEvent!(item) : undefined,
+      commentary || sourceOpts?.onItemEvent
+        ? async (item) => {
+            if (
+              commentary &&
+              item.kind === "preamble" &&
+              shouldEmitVerboseToolResult() &&
+              !item.suppressDurableProgress
+            ) {
+              await commentary.noteCommentaryProgress(item);
+              return false;
+            }
+            return sourceOpts?.onItemEvent?.(item);
+          }
+        : undefined,
       (item) =>
         item.kind === "model-wait"
           ? progressAllowed()
@@ -285,6 +328,7 @@ export async function executeFollowupTurn(params: {
     onReasoningEnd: wrapVisibility(sourceOpts?.onReasoningEnd),
     onToolResult: async (payload) => {
       return await enqueueProgressResult(async () => {
+        await commentary?.flushPendingCommentaryProgress();
         const requiresDurableToolResult = requiresDurableToolResultDelivery(payload);
         if (!deliveryAllowed() || (!requiresDurableToolResult && !progressAllowed())) {
           return false;
@@ -565,6 +609,7 @@ export async function executeFollowupTurn(params: {
     progress: {
       drain: async () => {
         await drainPendingWork();
+        await commentary?.flushPendingCommentaryProgress();
         const firstFailure: unknown = pendingTaskFailures.progress ?? pendingTaskFailures.tool;
         if (firstFailure !== undefined) {
           throw firstFailure instanceof Error

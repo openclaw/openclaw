@@ -284,6 +284,12 @@ export type GetReplyOptions = {
   onVerboseProgressVisibilityAsync?: (isActive: () => Promise<boolean>) => Promise<void> | void;
   preserveProgressCallbackStartOrder?: boolean;
   groupedToolProgress?: boolean;
+  createQueuedToolProgress?: () => {
+    acquireSourceReplySendSlot: AcquireSourceReplySendSlot;
+    isFinalDelivered: () => boolean;
+    render: (payload: ReplyPayload) => Promise<"delivered" | "suppressed" | undefined>;
+    close: () => void;
+  };
   onPartialReply?: (
     payload: PartialReplyPayload,
   ) => Promise<ProgressCallbackResult> | ProgressCallbackResult;

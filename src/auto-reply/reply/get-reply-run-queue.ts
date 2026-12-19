@@ -10,6 +10,7 @@ const REPLY_RUN_WRITER_FENCE_BLOCKED_TEXT =
 export function prepareQueuedOriginDelivery(opts: GetReplyOptions | undefined) {
   return {
     deliveryCorrelations: opts?.queuedDeliveryCorrelations,
+    createQueuedToolProgress: opts?.groupedToolProgress ? opts.createQueuedToolProgress : undefined,
     prepareQueuedOriginReply: opts?.prepareQueuedOriginReply,
     queuedOriginReply: opts?.queuedOriginReply,
     ...(opts && "onQueuedFollowupReplyBatch" in opts

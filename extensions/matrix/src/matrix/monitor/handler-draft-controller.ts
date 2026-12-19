@@ -68,47 +68,70 @@ export async function createMatrixDraftController(params: {
         }),
       )
     : undefined;
-  const toolGroups =
-    params.groupDirectToolProgress && draftStream
-      ? createMatrixToolGroups(async (text, eventId) => {
-          const api = await loadMatrixSendModule();
-          const options = {
-            client,
-            cfg,
-            accountId,
-            threadId: threadTarget,
-            msgtype: "m.notice" as const,
-            includeMentions: false,
-            groupedToolProgress: true,
-          };
-          try {
-            if (eventId) {
-              return (await api.editMessageMatrix(roomId, eventId, text, options))
-                ? eventId
-                : undefined;
-            }
-            return (
-              await api.sendSingleTextMessageMatrix(roomId, text, {
-                ...options,
-                replyToId: draftReplyToId,
-              })
-            ).messageId;
-          } catch (err) {
-            logVerboseMessage(`matrix: grouped tool progress delivery failed: ${String(err)}`);
-            return undefined;
-          }
-        })
-      : undefined;
-  const registerGroupBoundary = () =>
-    toolGroups
-      ? onMatrixMessageBoundary(roomId, accountId, threadTarget, () => toolGroups.boundary())
-      : undefined;
-  let removeBoundaryListener = registerGroupBoundary();
+  const createGroups = () =>
+    createMatrixToolGroups(async (text, eventId) => {
+      const api = await loadMatrixSendModule();
+      const options = {
+        client,
+        cfg,
+        accountId,
+        threadId: threadTarget,
+        msgtype: "m.notice" as const,
+        includeMentions: false,
+        groupedToolProgress: true,
+      };
+      try {
+        if (eventId) {
+          return (await api.editMessageMatrix(roomId, eventId, text, options))
+            ? eventId
+            : undefined;
+        }
+        return (
+          await api.sendSingleTextMessageMatrix(roomId, text, {
+            ...options,
+            replyToId: draftReplyToId,
+          })
+        ).messageId;
+      } catch (err) {
+        logVerboseMessage(`matrix: grouped tool progress delivery failed: ${String(err)}`);
+        return undefined;
+      }
+    });
+  const toolGroups = params.groupDirectToolProgress && draftStream ? createGroups() : undefined;
+  const registerGroupBoundary = (groups: ReturnType<typeof createGroups>) =>
+    onMatrixMessageBoundary(roomId, accountId, threadTarget, groups.boundary);
+  const removeBoundaryListener = toolGroups && registerGroupBoundary(toolGroups);
   const finishToolGroups = () => {
     removeBoundaryListener?.();
-    removeBoundaryListener = undefined;
     toolGroups?.clear();
   };
+  const createQueuedToolProgress: GetReplyOptions["createQueuedToolProgress"] = toolGroups
+    ? () => {
+        const groups = createGroups();
+        const unregister = registerGroupBoundary(groups);
+        return {
+          acquireSourceReplySendSlot: groups.acquireSourceReplySendSlot,
+          isFinalDelivered: groups.isFinalDelivered,
+          render: async (payload) => {
+            const release = await groups.acquireSendSlot();
+            try {
+              const result = await groups.render(payload);
+              if (!result) {
+                groups.boundary();
+                return undefined;
+              }
+              return result === "suppressed" ? result : "delivered";
+            } finally {
+              release();
+            }
+          },
+          close: () => {
+            unregister();
+            groups.clear();
+          },
+        };
+      }
+    : undefined;
   const shouldSuppressDefaultToolProgressMessages =
     Boolean(draftStream) && (previewToolProgressEnabled || progressDraftStreaming);
   let currentDraftMessageGeneration = 0;
@@ -208,8 +231,6 @@ export async function createMatrixDraftController(params: {
   };
 
   const resetDraftDeliveryState = async () => {
-    finishToolGroups();
-    removeBoundaryListener = registerGroupBoundary();
     await draftStream?.discardPending();
     draftStream?.reset();
     previewLifecycle.reset();
@@ -224,6 +245,7 @@ export async function createMatrixDraftController(params: {
     draftStream,
     previewLifecycle,
     toolGroups,
+    createQueuedToolProgress,
     finishToolGroups,
     cancelProgressDraft: () => progressDraft.cancel(),
     buildPreviewToolProgressReplyOptions,

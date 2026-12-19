@@ -451,6 +451,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             },
             replyOptions: {
               groupedToolProgress: Boolean(draftController.toolGroups),
+              createQueuedToolProgress: draftController.createQueuedToolProgress,
               acquireSourceReplySendSlot: draftController.toolGroups?.acquireSourceReplySendSlot,
               skillFilter: roomConfig?.skills,
               disableBlockStreaming: !blockStreamingEnabled,
@@ -466,9 +467,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
                 : undefined,
               onQueuedFollowupAdmitted: draftStream
                 ? draftController.resetDraftDeliveryState
-                : undefined,
-              onQueuedFollowupSettled: draftController.toolGroups
-                ? draftController.finishToolGroups
                 : undefined,
               ...draftController.buildPreviewToolProgressReplyOptions(),
               onObservedReplyDelivery: draftStream
