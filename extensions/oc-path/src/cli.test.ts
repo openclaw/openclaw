@@ -433,6 +433,29 @@ describe("openclaw path CLI", () => {
       expect(after).toContain("label: keep\n");
     });
 
+    it.each([
+      ["+timeout", "1e400"],
+      ["steps/+", '{"wait":[1e400]}'],
+      ["steps/+0", '{"delay":-1e400}'],
+    ])(
+      "rejects overflowing numbers at YAML insertion target %s without writing",
+      async (target, value) => {
+        const { filePath } = fileFixture("workflow.yaml");
+        const before = "name: demo\nsteps: []\n";
+        writeFileSync(filePath, before);
+        const runtime = createTestRuntime();
+        await pathSetCommand(
+          `oc://workflow.yaml/${target}`,
+          value,
+          { file: filePath, json: true },
+          runtime,
+        );
+        expect(runtime.exitCode).toBe(1);
+        expect(JSON.parse(stdoutText(runtime))).toMatchObject({ ok: false, reason: "parse-error" });
+        expect(readFileSync(filePath, "utf8")).toBe(before);
+      },
+    );
+
     it.each(["1e", "1e999", "0x10", "1,5"])(
       "refuses invalid YAML numeric value %s without writing",
       async (value) => {
