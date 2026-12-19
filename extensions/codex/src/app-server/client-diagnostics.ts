@@ -14,7 +14,7 @@ export function observeCodexAppServerStderr(
 }
 
 export function appendBoundedTail(current: string, next: string, maxLength: number): string {
-  const combined = `${current}${next}`;
+  const combined = (current + next).replace(/data:audio\/[^\r\n]*/gi, "data:audio/");
   return combined.length > maxLength ? sliceUtf16Safe(combined, -maxLength) : combined;
 }
 

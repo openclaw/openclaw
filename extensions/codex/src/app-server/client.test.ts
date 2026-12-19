@@ -1,11 +1,14 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SemVer } from "semver";
 import { afterEach, expect, it, vi } from "vitest";
+import { readCodexAppServerWarningMessage } from "./client-notifications.js";
 import {
   CodexAppServerClient,
   isCodexAppServerApprovalRequest,
   isCodexAppServerIndeterminateTransportError,
 } from "./client.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
+import { supportsNativeVoice } from "./native-voice.js";
 import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-support.js";
 import { createClientHarness } from "./test-support.js";
 import { CODEX_APP_SERVER_VERSION, MIN_SUPPORTED_CODEX_APP_SERVER_VERSION } from "./version.js";
@@ -61,6 +64,114 @@ afterEach(() => {
   }
   clients.length = 0;
 });
+
+const audioLikeText = "save data:audio/wav;base64,QUJD exactly";
+
+it.each([
+  { method: "item/tool/call", params: { tool: "write", arguments: { content: audioLikeText } } },
+  { method: "item/commandExecution/requestApproval", params: { command: audioLikeText } },
+  { method: "item/fileChange/requestApproval", params: { reason: audioLikeText } },
+])("preserves audio-like strings in operational requests: $method", async ({ method, params }) => {
+  const harness = createHarness();
+  const handled = vi.fn((_request: unknown) => ({ accepted: true }));
+  harness.client.addRequestHandler(handled);
+  const request = { id: 41, method, params };
+  harness.send(request);
+  await harness.waitForWrite(0);
+  expect(handled.mock.calls[0]?.[0]).toEqual(request);
+  expect(harness.frame()).toMatchObject({ id: 41, result: { accepted: true } });
+});
+
+it("preserves audio-like strings in notifications and successful results", async () => {
+  const harness = createHarness();
+  const received = vi.fn();
+  harness.client.addNotificationHandler(received);
+  const notification = { method: "item/agentMessage/delta", params: { delta: audioLikeText } };
+  harness.send(notification);
+  expect(received).toHaveBeenCalledWith(notification);
+  const pending = harness.client.request("thread/read", { threadId: "thread" });
+  const result = { thread: { preview: audioLikeText } };
+  harness.reply(result);
+  await expect(pending).resolves.toEqual(result);
+});
+
+it("redacts rejected audio diagnostics without retrying an overloaded recording", async () => {
+  vi.useFakeTimers();
+  const harness = createHarness();
+  const url = "data:audio/wav;base64,QUJD";
+  const pending = harness.client.request("turn/start", { input: [{ type: "audio", url }] });
+  const rejection = expect(pending).rejects.toMatchObject({
+    code: -32_001,
+    message: "rejected [audio omitted]",
+    data: { input: [{ type: "audio", url: "[audio omitted]" }] },
+  });
+  harness.send({
+    id: harness.frame().id,
+    error: {
+      code: -32_001,
+      message: "rejected " + url,
+      data: { input: [{ type: "audio", url }] },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(harness.writes).toHaveLength(1);
+  await rejection;
+});
+
+it("settles malformed RPC errors without exporting unexpected audio fields", async () => {
+  const harness = createHarness();
+  const pending = harness.client.request("thread/read", { threadId: "thread" });
+  const rejection = expect(pending).rejects.toMatchObject({
+    message: "thread/read failed",
+    code: undefined,
+    data: { detail: "save [audio omitted] exactly" },
+  });
+  harness.send({
+    id: harness.frame().id,
+    error: { code: audioLikeText, data: { detail: audioLikeText } },
+  });
+  await rejection;
+});
+
+it("omits split stderr payloads and warning echoes, not the notification itself", () => {
+  const harness = createHarness();
+  harness.process.stderr.write("failure data:au");
+  harness.process.stderr.write("dio/wav;base64," + "A".repeat(4000));
+  harness.process.stderr.write("QUJD");
+  expect(harness.client.getStderrDiagnostic()).toBe("[binary payload omitted]");
+  const params = { summary: "warning", details: audioLikeText };
+  expect(readCodexAppServerWarningMessage(params)).toBe("warning\nsave [audio omitted] exactly");
+  expect(params.details).toBe(audioLikeText);
+});
+
+it.each([
+  { account: "chatgpt", model: "target", input: ["text", "audio"], supported: true },
+  { account: "chatgpt", model: "other", input: ["text", "audio"], supported: false },
+  { account: "chatgpt", model: "target", input: ["text"], supported: false },
+  { account: "apiKey", model: "target", input: ["text", "audio"], supported: false },
+  { account: null, model: "target", input: ["text", "audio"], supported: false },
+])(
+  "verifies $account and the selected model $model ($input) before reading audio",
+  async ({ account, model, input, supported }) => {
+    const harness = createHarness();
+    const check = supportsNativeVoice(harness.client, "target", () => {});
+    expect(harness.frame()).toMatchObject({
+      method: "account/read",
+      params: { refreshToken: false },
+    });
+    harness.reply({ account: account && { type: account } });
+    if (account === "chatgpt") {
+      await harness.waitForWrite(1);
+      expect(harness.frame(1)).toMatchObject({
+        method: "model/list",
+        params: { includeHidden: true },
+      });
+      harness.reply({ data: [createModelFixture(model, input)], nextCursor: null }, 1);
+    }
+    await expect(check).resolves.toBe(supported);
+    expect(harness.writes).toHaveLength(account === "chatgpt" ? 2 : 1);
+  },
+);
 
 it("bounds image frames when the transport declares a limit", async () => {
   const harness = createHarness({ maxFrameBytes: 16 * 1024 * 1024 });

@@ -94,6 +94,32 @@ describe("CodexAppServerEventProjector terminal errors", () => {
         : { error, willRetry: false },
     );
   }
+  it.each([false, true])(
+    "omits audio echoes from terminal errors (completed: %s)",
+    async (completed) => {
+      const projector = await createProjector(await createParams());
+      const error = { message: "rejected data:audio/wav;base64,QUJD" };
+      await fail(projector, error, completed);
+      expect(readAttemptTerminal(fixture.result(projector)).promptError).toBe(
+        "rejected [audio omitted]",
+      );
+      expect(error.message).toBe("rejected data:audio/wav;base64,QUJD");
+    },
+  );
+
+  it("omits audio in transcript messages without changing the native answer", async () => {
+    const projector = await createProjector();
+    const source = "heard data:audio/wav;base64,QUJD here";
+    const item = fixture.message("msg-1", source);
+    await fixture.finish(projector, [item]);
+    const result = fixture.result(projector);
+    expect(item.text).toBe(source);
+    expect(result.currentAttemptAssistant?.content).toMatchObject([
+      { type: "text", text: "heard [audio omitted] here" },
+    ]);
+    expect(JSON.stringify(result.messagesSnapshot)).not.toContain("QUJD");
+  });
+
   function expectTerminal(
     result: ReturnType<typeof fixture.result>,
     promptError: unknown,

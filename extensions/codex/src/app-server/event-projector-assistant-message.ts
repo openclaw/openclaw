@@ -16,6 +16,7 @@ import {
   resolveCodexLocalRuntimeAttribution,
   type CodexLocalRuntimeAttributionParams,
 } from "./local-runtime-attribution.js";
+import { redactAudioText } from "./voice-privacy.js";
 
 type CodexAssistantMessageParams = CodexLocalRuntimeAttributionParams &
   Pick<AgentHarnessAttemptParamsV2, "modelId">;
@@ -56,7 +57,7 @@ export function applyCodexAssistantTerminalOutcome(
   } else if (message.errorCode === "model_request_policy_denied") {
     delete message.errorCode;
   }
-  message.errorMessage = promptError ? formatErrorMessage(promptError) : undefined;
+  message.errorMessage = promptError ? redactAudioText(formatErrorMessage(promptError)) : undefined;
 }
 
 export function createAssistantMessage(
@@ -80,7 +81,7 @@ export function createAttributedCodexAssistantMessage(
   const refusal = options.providerRefusal;
   return createAgentHarnessAssistantMessage(
     { ...attribution, api: attribution.api ?? "openai-chatgpt-responses" },
-    text,
+    redactAudioText(text),
     {
       tokenUsage: options.tokenUsage,
       aborted: options.aborted,
@@ -97,12 +98,17 @@ export function createAssistantCommentaryMessage(
   itemId: string,
   timestamp: number,
 ): AssistantMessage {
+  const projectedText = redactAudioText(text);
   const message: AssistantMessage & {
     openclawStreamFallback: { replacementText: string; source: "segment"; itemId: string };
   } = {
-    ...createNonterminalAssistantMessage(params, [{ type: "text", text }], timestamp),
+    ...createNonterminalAssistantMessage(
+      params,
+      [{ type: "text", text: projectedText }],
+      timestamp,
+    ),
     openclawStreamFallback: {
-      replacementText: text,
+      replacementText: projectedText,
       source: "segment",
       itemId,
     },
@@ -123,7 +129,11 @@ export function createAssistantAsyncDelivery(
   return {
     itemId,
     message: {
-      ...createNonterminalAssistantMessage(params, [{ type: "text", text }], timestamp),
+      ...createNonterminalAssistantMessage(
+        params,
+        [{ type: "text", text: redactAudioText(text) }],
+        timestamp,
+      ),
       openclawAsyncDelivery: { itemId, ...(questions ? { questions } : {}) },
     },
     text,
@@ -137,7 +147,7 @@ export function createAssistantReasoningMessage(
 ): AssistantMessage {
   return createNonterminalAssistantMessage(
     params,
-    [{ type: "thinking", thinking: text }],
+    [{ type: "thinking", thinking: redactAudioText(text) }],
     timestamp,
   );
 }

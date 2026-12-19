@@ -366,6 +366,10 @@ export class CodexAppServerClient {
       } catch (error) {
         if (
           !isCodexAppServerOverloadError(error) ||
+          (method === "turn/start" &&
+            isJsonObject(params) &&
+            Array.isArray(params.input) &&
+            params.input.some((part) => isJsonObject(part) && part.type === "audio")) ||
           retry >= CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES
         ) {
           throw error;

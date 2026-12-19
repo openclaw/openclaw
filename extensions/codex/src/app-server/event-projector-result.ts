@@ -33,6 +33,7 @@ import type { CodexTurn, JsonValue } from "./protocol.js";
 import { CodexTranscriptCheckpoint } from "./transcript-checkpoint.js";
 import { attachCodexAssistantItemIds } from "./upstream-prompt-provenance.js";
 import { resolveCodexPromptError } from "./usage-limit-error.js";
+import { redactAudioText } from "./voice-privacy.js";
 
 const TERMINAL_REPLY_SNAPSHOT_MAX_CHARS = 4_096;
 
@@ -490,7 +491,8 @@ export abstract class CodexTurnProjection {
     fallbackMessage: string;
     promptErrorSource: AttemptFailureSource;
   }): void {
-    const refusal = readCodexProviderRefusal(params.message, params.codexErrorInfo, params);
+    const message = params.message && redactAudioText(params.message);
+    const refusal = readCodexProviderRefusal(message, params.codexErrorInfo, params);
     if (
       !this.providerRefusal ||
       (refusal?.category === "misalignment" &&
@@ -511,14 +513,14 @@ export abstract class CodexTurnProjection {
       (this.promptError instanceof AgentHarnessModelRequestPolicyError ||
         this.promptError instanceof AgentHarnessRuntimeUpdateRequiredError) &&
       params.codexErrorInfo == null &&
-      (!params.message || params.message === this.hostPromptErrorMessage)
+      (!message || message === this.hostPromptErrorMessage)
     ) {
       return;
     }
     this.promptError =
       resolveCodexPromptError(
         {
-          message: params.message,
+          message,
           codexErrorInfo: params.codexErrorInfo,
           rateLimits: params.rateLimits,
         },
@@ -527,7 +529,7 @@ export abstract class CodexTurnProjection {
     this.hostPromptErrorMessage =
       this.promptError instanceof AgentHarnessModelRequestPolicyError ||
       this.promptError instanceof AgentHarnessRuntimeUpdateRequiredError
-        ? params.message
+        ? message
         : undefined;
     this.promptErrorSource = params.promptErrorSource;
   }

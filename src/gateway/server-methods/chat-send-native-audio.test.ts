@@ -438,3 +438,43 @@ it.each([[17], [9, 8]])(
     });
   },
 );
+
+it.each([
+  { nativeRuntime: "codex", provider: "openai", audio: true, accepted: true },
+  { nativeRuntime: "codex", provider: "openai", audio: false, accepted: false },
+  { nativeRuntime: "codex", provider: "other", audio: true, accepted: false },
+  { nativeRuntime: "other", provider: "openai", audio: true, accepted: false },
+])(
+  "checks $provider/$nativeRuntime (audio: $audio) before dispatch",
+  async ({ nativeRuntime, provider, audio, accepted }) => {
+    await withOpenClawTestState({ label: "native-runtime-clip" }, async (state) => {
+      const params = attachmentParams("recording", "clip.wav", wav, { message: "Listen" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: {
+          cfg: enabledConfig(state, { mode: "off" }),
+          resolvedSessionModel: { provider, model: "fixture" },
+        },
+        abortCleanup: () => {},
+        context: {
+          logGateway: createSubsystemLogger("test/native-audio"),
+          loadGatewayModelCatalog: async () => [
+            {
+              id: "fixture",
+              provider,
+              name: "fixture",
+              nativeRuntime,
+              input: audio ? ["text", "audio"] : ["text"],
+            },
+          ],
+        },
+      });
+      expect(result.ok).toBe(accepted);
+      if (result.ok) {
+        expect(result.value.offloadedRefs[0]?.nativeAudio).toBe(true);
+      }
+    });
+  },
+);

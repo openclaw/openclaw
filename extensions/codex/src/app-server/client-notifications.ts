@@ -1,6 +1,7 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isJsonObject, type CodexServerNotification, type JsonObject } from "./protocol.js";
+import { redactAudioText } from "./voice-privacy.js";
 
 const CODEX_APP_SERVER_PENDING_STARTUP_WARNINGS_MAX = 32;
 
@@ -25,7 +26,7 @@ const CODEX_LOG_WRITE_WARNINGS = new Set([
 export function readCodexAppServerWarningMessage(params: JsonObject): string {
   const summary = readStringField(params, "summary") ?? readStringField(params, "message");
   const details = readStringField(params, "details");
-  return [summary, details].filter(Boolean).join("\n");
+  return redactAudioText([summary, details].filter(Boolean).join("\n"));
 }
 
 function logCodexAppServerManagedWarning(notification: CodexServerNotification): boolean {

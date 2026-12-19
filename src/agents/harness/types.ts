@@ -552,6 +552,7 @@ type AgentHarnessContract<
     assertCurrent: () => void;
   }): Promise<AgentHarnessNativeSubagents | undefined>;
   authBootstrap?: "harness";
+  supportsRecordedAudio?: boolean;
   supportsTurnScopedToolRestrictions?: boolean;
   runAttempt(params: TAttemptParams): Promise<AgentHarnessAttemptResult>;
   finalizeSettledTurn?(

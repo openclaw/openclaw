@@ -142,11 +142,14 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Turn on **Settings → Labs → Audio recordings** (off by default). In Chat or New Session, click the microphone and speak. Select **Send** while recording to send the clip, or click the microphone again to stop and review it first. You can play or remove the clip before sending. **Escape** cancels recording. Recordings in one message share a 16 MiB limit. Recording stops sooner if you reach the attachment limit.
+Turn on **Settings → Labs → Audio recordings** (off by default). In Chat or New Session, click the microphone. Select **Send** while recording, or click the microphone again to stop and review, play, or remove the clip. **Escape** cancels. Recording stops at the attachment limit or 16 MiB per message, whichever comes first.
 
-Use the Gateway’s built-in runtime with a model whose Responses endpoint accepts audio input. Remote workers, CLI backends and plugin runtimes cannot forward recordings. The model receives the WAV file and any text you type, not a transcript. Chat shows the waveform and, when available, a transcript below it. **Settings → Talk → Voice notes** selects the transcriber. **Automatic** uses a ready local Talk transcriber that can also transcribe files. If none is available, you can still send and play the clip. When OpenClaw resends conversation history, it includes the newest recordings that fit in 16 MiB, starting with the current message. It marks older clips that do not fit as omitted rather than sending their captions.
+The model receives the WAV and your text, not a transcript. Chat shows a waveform and any transcript. Choose a transcriber in **Settings → Talk → Voice notes**. **Automatic** uses a ready local Talk file transcriber. Recording works without one.
 
-To use the microphone for editable text instead, turn **Audio recordings** off.
+- **Built-in Gateway runtime:** Choose a Responses model with audio input. History replay includes the newest recordings that fit in 16 MiB, current message first. Older clips are marked omitted, not replaced by captions.
+- **Local Codex:** Owners can send one recording up to 3 MiB in a regular chat with a ChatGPT subscription and an audio-capable model. OpenClaw sends only the current clip. Codex may retain it in thread history. Ordinary file attachments do not opt in.
+
+Remote workers, CLI backends and other plugin runtimes cannot forward recordings. Turn **Audio recordings** off to dictate editable text.
 
 ### Voice dictation
 
