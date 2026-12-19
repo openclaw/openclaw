@@ -2,7 +2,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
-import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import type { GatewaySessionStoreTargetWithStore } from "../../gateway/session-utils-store.types.js";
@@ -226,10 +225,7 @@ export function prepareSessionsSendReplyContext(params: {
   ownedTask: boolean;
   isIsolatedCronRequester: boolean;
   targetIsSubagent: boolean;
-  targetAcpMode?: SessionAcpMeta["mode"];
-  requesterSessionKey: string;
   sameSession: boolean;
-  targetSession: Pick<SessionEntry, "spawnedBy" | "parentSessionKey"> | undefined;
   requesterTarget: GatewaySessionStoreTargetWithStore;
   requesterSessionId?: string;
   context: Omit<
@@ -264,16 +260,11 @@ export function prepareSessionsSendReplyContext(params: {
           sessionKey: params.requesterTarget.canonicalKey,
         })
       : undefined;
-  const persistentParent =
-    params.targetAcpMode === "persistent" &&
-    (params.targetSession?.spawnedBy === params.requesterSessionKey ||
-      params.targetSession?.parentSessionKey === params.requesterSessionKey);
   const taskOwned =
     params.callerOwnsCompletion ||
     params.requesterIsSubagent ||
     params.ownedTask ||
-    params.isIsolatedCronRequester ||
-    persistentParent;
+    params.isIsolatedCronRequester;
   return {
     ...params.context,
     requester,
