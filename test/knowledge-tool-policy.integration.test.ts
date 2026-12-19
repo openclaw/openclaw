@@ -1829,11 +1829,25 @@ it.each([
   },
 );
 
-it.each(["accepted", "withdrawn duplicate", "corrected duplicate"])(
+it.each([
+  "accepted",
+  "withdrawn duplicate",
+  "corrected duplicate",
+  "withdrawn duplicate before checkpoint",
+  "corrected duplicate before checkpoint",
+])(
   "recovers the exact legacy import tool call under the bound history reader (%s) without a denial fallback",
   async (mode) => {
     const text = "The workshop uses copper labels.";
-    const { f, file, key, checkpoints } = await openImport(text);
+    const uncheckpointed = mode.endsWith("before checkpoint");
+    const sourceText = uncheckpointed ? text + "\nThe workshop closes on Sundays." : text;
+    const { f, file, key, checkpoints, workspace } = await openImport(sourceText);
+    const pendingKey = JSON.stringify([
+      f.f.manifest.vaultId,
+      "main",
+      "private",
+      file.path + ":pending-dates",
+    ]);
     const learning = {
       excerpt: text,
       items: [{ infer_subject: false, kind: "fact" as const, text }],
@@ -1848,23 +1862,69 @@ it.each(["accepted", "withdrawn duplicate", "corrected duplicate"])(
       operation: "knowledge",
       at: "2026-11-01T00:00:00Z",
     };
+    const originalCall = {
+      type: "toolCall",
+      id: activity.toolCallId,
+      name: progress,
+      arguments: { operation: "save", file, result: learning },
+    };
+    Object.assign(f.context, { sessionKey: activity.sessionKey, sessionId: activity.sessionId });
     let duplicateId: string | undefined;
     if (mode === "accepted") {
       await expect(
         f.seedRemember({ ...learning, attribution: file.path, requestId }, true, activity),
       ).rejects.toThrow("interrupted after acceptance");
     } else {
-      await f.seedRemember({ ...learning, attribution: file.path, requestId: randomUUID() });
-      const saved = await f.seedRemember({ ...learning, attribution: file.path, requestId });
-      expect(saved.items).toMatchObject([{ status: "duplicate" }]);
-      duplicateId = saved.items[0]!.id;
+      const known = await f.seedRemember({
+        ...learning,
+        attribution: uncheckpointed ? "Workshop reference" : file.path,
+        requestId: randomUUID(),
+      });
+      duplicateId = known.items[0]!.id;
+      if (uncheckpointed) {
+        const unrelated = await f.seedRemember({
+          ...learning,
+          attribution: "Unrelated reference",
+          requestId: randomUUID(),
+        });
+        expect(unrelated.items).toMatchObject([{ status: "duplicate", id: duplicateId }]);
+        await f.tool(progress, { operation: "check", files: [file] });
+        const open = f.f.api.runtime.state.openKeyedStoreV2.bind(f.f.api.runtime.state);
+        {
+          using checkpoint = vi
+            .spyOn(f.f.api.runtime.state, "openKeyedStoreV2")
+            .mockImplementation(<T>(...args: Parameters<typeof open<T>>) => {
+              const store = open<T>(...args);
+              const registerCheckpoint = store.register.bind(store);
+              store.register = async (source, value, options) => {
+                if (source === pendingKey) {
+                  throw new Error("checkpoint interrupted after duplicate publication");
+                }
+                return registerCheckpoint(source, value, options);
+              };
+              return store;
+            });
+          await expect(f.call(progress, originalCall.arguments, originalCall.id)).rejects.toThrow(
+            "checkpoint interrupted after duplicate publication",
+          );
+          expect(checkpoint).toHaveBeenCalled();
+        }
+        expect(
+          (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt,
+        ).toMatchObject({ requestId, state: "published", items: [] });
+        expect(await checkpoints.lookup(pendingKey)).toBeUndefined();
+        expect(await checkpoints.lookup(key)).toBeUndefined();
+      } else {
+        const saved = await f.seedRemember({ ...learning, attribution: file.path, requestId });
+        expect(saved.items).toMatchObject([{ status: "duplicate", id: duplicateId }]);
+      }
       const original = await f.detail(duplicateId);
       const fence = {
         id: original.id,
         expectedRevision: original.revision,
         expectedHash: original.hash,
       };
-      if (mode === "withdrawn duplicate") {
+      if (mode.startsWith("withdrawn duplicate")) {
         await f.write("knowledge_withdraw", { ...fence, reason: "Withdraw the original claim." });
       } else {
         const correction = "The workshop uses silver labels.";
@@ -1885,19 +1945,14 @@ it.each(["accepted", "withdrawn duplicate", "corrected duplicate"])(
         });
       }
     }
-    const pendingKey = JSON.stringify([
-      f.f.manifest.vaultId,
-      "main",
-      "private",
-      file.path + ":pending-dates",
-    ]);
     const state = {
       sourceHash: file.sha256,
       pendingDates: [],
       settledClaims: duplicateId ? [duplicateId] : [],
     };
-    await checkpoints.register(pendingKey, state);
-    Object.assign(f.context, { sessionKey: activity.sessionKey, sessionId: activity.sessionId });
+    if (!uncheckpointed) {
+      await checkpoints.register(pendingKey, state);
+    }
     Object.assign(f.context.toolBindings, {
       knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
     });
@@ -1907,16 +1962,28 @@ it.each(["accepted", "withdrawn duplicate", "corrected duplicate"])(
       },
     );
     Object.assign(f.f.api.runtime, { gateway: { request } });
-    const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async () => ({
-      text: JSON.stringify({ lessons: [{ kind: "fact", text, excerpt: text }] }),
-      provider: "fixture",
-      model: "fake-control-flow",
-      agentId: "main",
-      usage: {},
-      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
-      audit: { caller: { kind: "plugin", id: "knowledge" } },
-      stopReason: "stop",
-    }));
+    let reworded = uncheckpointed;
+    const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
+      expect(JSON.parse(input.messages[0]!.content).text).toBe(sourceText);
+      return {
+        text: JSON.stringify({
+          lessons: [
+            {
+              kind: "fact",
+              text: reworded ? "Copper labels are used in the workshop." : text,
+              excerpt: sourceText,
+            },
+          ],
+        }),
+        provider: "fixture",
+        model: "fake-control-flow",
+        agentId: "main",
+        usage: {},
+        execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+        audit: { caller: { kind: "plugin", id: "knowledge" } },
+        stopReason: "stop",
+      };
+    });
     f.f.api.runtime.llm = {
       complete,
       acquireLocalService: async () => {
@@ -1931,7 +1998,7 @@ it.each(["accepted", "withdrawn duplicate", "corrected duplicate"])(
     expect(
       (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
     ).toBe(mode === "accepted" ? "accepted" : "published");
-    if (duplicateId) {
+    if (duplicateId && !uncheckpointed) {
       request.mockResolvedValue({ sessionId: activity.sessionId, messages: [] });
       expect(await f.tool(progress, { operation: "import" })).toMatchObject({
         importSummary: { complete: false, unfinished: 1, saved: 0 },
@@ -1940,41 +2007,78 @@ it.each(["accepted", "withdrawn duplicate", "corrected duplicate"])(
       expect(await checkpoints.lookup(key)).toBeUndefined();
       expect(complete).not.toHaveBeenCalled();
     }
+    if (uncheckpointed) {
+      request.mockResolvedValue({
+        sessionId: activity.sessionId,
+        messages: [{ role: "assistant", content: [originalCall, originalCall] }],
+      });
+      expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+        importSummary: { complete: false, unfinished: 1, saved: 0 },
+      });
+      expect(await checkpoints.lookup(pendingKey)).toBeUndefined();
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+      expect(complete).not.toHaveBeenCalled();
+      request.mockResolvedValue({
+        sessionId: activity.sessionId,
+        messages: [{ role: "assistant", content: [originalCall] }],
+      });
+      await writeFile(path.join(workspace, file.path), sourceText + " Changed source.");
+      expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+        importSummary: { complete: false, unfinished: 1, saved: 0 },
+      });
+      expect(await checkpoints.lookup(pendingKey)).toBeUndefined();
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+      expect(complete).not.toHaveBeenCalled();
+      await writeFile(path.join(workspace, file.path), sourceText);
+    }
+    request.mockClear();
     request.mockImplementation(async (method, params) => {
       expect(method).toBe("chat.history");
       expect(params).toMatchObject({
         sessionKey: activity.sessionKey,
         sessionId: activity.sessionId,
+        limit: 200,
+        maxBytes: 256 * 1024,
+        maxChars: 64 * 1024,
       });
       return {
         sessionId: activity.sessionId,
-        messages: [
-          {
-            role: "assistant",
-            content: [
-              {
-                type: "toolCall",
-                id: activity.toolCallId,
-                name: progress,
-                arguments: { operation: "save", file, result: learning },
-              },
-            ],
-          },
-        ],
+        messages: params?.cursor ? [{ role: "assistant", content: [originalCall] }] : [],
+        ...(!params?.cursor && { olderCursor: "original-call-page" }),
       };
     });
+    if (uncheckpointed) {
+      await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+        "overlaps an original imported claim whose wording or identity changed",
+      );
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+      expect(await checkpoints.lookup(pendingKey)).toMatchObject({
+        sourceHash: file.sha256,
+        settledClaims: [duplicateId],
+        coverage: { offset: 0, originals: [{ requestId }] },
+      });
+      expect(complete).toHaveBeenCalledOnce();
+      reworded = false;
+    }
     expect(await f.tool(progress, { operation: "import" })).toMatchObject({
       importSummary: { complete: true, saved: duplicateId ? 0 : 1 },
     });
-    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledTimes(uncheckpointed ? 2 : 1);
+    expect(request).toHaveBeenCalledTimes(2);
     expect(
       (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
     ).toBe("published");
     expect(await checkpoints.lookup(key)).toBe(file.sha256);
     expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject(
-      mode === "withdrawn duplicate"
+      mode.startsWith("withdrawn duplicate")
         ? []
-        : [{ text: mode === "corrected duplicate" ? "The workshop uses silver labels." : text }],
+        : [
+            {
+              text: mode.startsWith("corrected duplicate")
+                ? "The workshop uses silver labels."
+                : text,
+            },
+          ],
     );
   },
 );

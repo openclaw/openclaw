@@ -106,7 +106,7 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
     cursor = page.nextCursor;
   } while (cursor);
   assertMemoryImportPathsSelected(tool.toolBindings?.knowledge_scribe, files, inventory);
-  const recovered = new Map<string, MemoryImportCounts>();
+  const recovered = new Map<string, MemoryImportCounts & { unresolved: boolean }>();
   for (const sourcePath of files) {
     const state = await call(() => store.lookup(key(sourcePath + ":pending-dates")));
     const staged = typeof state === "object" ? state.coverage?.inFlight?.prepared : undefined;
@@ -133,6 +133,9 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
       const result = await call(() =>
         recoverNotePublications(context, sourcePath, key(sourcePath), dates),
       );
+      if (result.unresolved) {
+        recovered.set(sourcePath, result);
+      }
       if (result.originals.length || typeof state === "object") {
         if (!result.unresolved && result.originals.length) {
           dates.coverage = { offset: 0, originals: result.originals };
@@ -174,6 +177,10 @@ export async function* memoryNoteSources(
     yield {
       read: async (consume) => {
         assertCurrent();
+        const recovered = prepared.recovered.get(sourcePath);
+        if (recovered?.unresolved) {
+          return { complete: false, saved: recovered.saved, alreadyKnown: recovered.alreadyKnown };
+        }
         const sourceKey = key(sourcePath);
         const pendingKey = key(sourcePath + ":pending-dates");
         const prior = await call(() => store.lookup(pendingKey));

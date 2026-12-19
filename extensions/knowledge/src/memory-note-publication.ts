@@ -238,7 +238,71 @@ export async function recoverNotePublications(
   dates: PendingImportDates,
 ) {
   const { api, runtime, access, tool } = context;
+  type ImportCall = {
+    id?: string;
+    arguments: unknown;
+    candidate?: NotePublication;
+  };
+  const histories = new Map<string, { calls: ImportCall[]; counts: Map<string, number> }>();
+  const callsFor = async (activity: { sessionKey: string; sessionId: string }) => {
+    const key = canonical([activity.sessionKey, activity.sessionId]);
+    const prior = histories.get(key);
+    if (prior) {
+      return prior;
+    }
+    const calls: ImportCall[] = [];
+    const counts = new Map<string, number>();
+    let cursor: string | undefined;
+    for (let historyPage = 0; historyPage < 4; historyPage++) {
+      assertImportCurrent(context);
+      const history = await api.runtime.gateway.request("chat.history", {
+        sessionKey: activity.sessionKey,
+        sessionId: activity.sessionId,
+        limit: 200,
+        maxBytes: 256 * 1024,
+        maxChars: 64 * 1024,
+        cursor,
+      });
+      assertImportCurrent(context);
+      if (
+        !isRecord(history) ||
+        history.sessionId !== activity.sessionId ||
+        !Array.isArray(history.messages)
+      ) {
+        calls.length = 0;
+        counts.clear();
+        break;
+      }
+      for (const message of history.messages) {
+        if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content)) {
+          continue;
+        }
+        for (const part of message.content) {
+          if (
+            !isRecord(part) ||
+            part.type !== "toolCall" ||
+            part.name !== "knowledge_memory_import_progress"
+          ) {
+            continue;
+          }
+          const id = typeof part.id === "string" && part.id ? part.id : undefined;
+          calls.push({ id, arguments: part.arguments });
+          if (id !== undefined) {
+            counts.set(id, (counts.get(id) ?? 0) + 1);
+          }
+        }
+      }
+      if (typeof history.olderCursor !== "string" || history.olderCursor === cursor) {
+        break;
+      }
+      cursor = history.olderCursor;
+    }
+    const result = { calls, counts };
+    histories.set(key, result);
+    return result;
+  };
   const originals: NoteImportOriginal[] = [];
+  const unresolvedPublications = new Set<string>();
   const unresolved = new Set(dates.settledClaims);
   const counts = { saved: 0, alreadyKnown: 0 };
   let before: number | undefined;
@@ -255,89 +319,83 @@ export async function recoverNotePublications(
       const pendingProposal = dates.pendingDates.some((row) => !row.settled);
       const activity =
         publication.activity ??
-        (publication.duplicateOnly &&
-        publication.ids.some((id) => unresolved.has(id)) &&
-        tool.sessionKey &&
-        tool.sessionId
+        (publication.duplicateOnly && tool.sessionKey && tool.sessionId
           ? { sessionKey: tool.sessionKey, sessionId: tool.sessionId, toolCallId: undefined }
           : undefined);
+      let affected = false;
       if ((!input || pendingProposal) && activity) {
-        let cursor: string | undefined;
-        for (let historyPage = 0; historyPage < 4; historyPage++) {
-          assertImportCurrent(context);
-          const history = await api.runtime.gateway.request("chat.history", {
-            sessionKey: activity.sessionKey,
-            sessionId: activity.sessionId,
-            limit: 200,
-            maxBytes: 256 * 1024,
-            maxChars: 64 * 1024,
-            cursor,
-          });
-          assertImportCurrent(context);
+        const { calls, counts: callCounts } = await callsFor(activity);
+        let matched: NotePublication | undefined;
+        let ambiguous = false;
+        for (const call of calls) {
+          if (activity.toolCallId && call.id !== activity.toolCallId) {
+            continue;
+          }
+          const args = call.arguments;
           if (
-            !isRecord(history) ||
-            history.sessionId !== activity.sessionId ||
-            !Array.isArray(history.messages)
+            activity.toolCallId &&
+            isRecord(args) &&
+            (args.operation === "save" || args.operation === "complete") &&
+            isRecord(args.file) &&
+            args.file.path === sourcePath
           ) {
-            break;
+            affected = true;
           }
-          const calls = history.messages.flatMap((message) =>
-            isRecord(message) && message.role === "assistant" && Array.isArray(message.content)
-              ? message.content.filter(
-                  (part) =>
-                    isRecord(part) &&
-                    part.type === "toolCall" &&
-                    (!activity.toolCallId || part.id === activity.toolCallId) &&
-                    part.name === "knowledge_memory_import_progress",
-                )
-              : [],
-          );
-          if (activity.toolCallId && calls.length > 1) {
-            break;
+          if (
+            !Check(MemoryImportProgressInput, args) ||
+            (args.operation !== "save" && args.operation !== "complete") ||
+            args.file.path !== sourcePath ||
+            !args.result ||
+            !("items" in args.result)
+          ) {
+            continue;
           }
-          for (const call of calls) {
-            const args: unknown = isRecord(call) ? call.arguments : undefined;
-            if (
-              Check(MemoryImportProgressInput, args) &&
-              (args.operation === "save" || args.operation === "complete") &&
-              args.file.path === sourcePath &&
-              (!args.file.sha256 || args.file.sha256 === dates.sourceHash) &&
-              args.result &&
-              "items" in args.result
-            ) {
-              const candidate = await prepareNotePublication({
-                runtime,
-                access,
-                path: sourcePath,
-                sourceKey,
-                sha256: dates.sourceHash,
-                dates,
-                learning: args.result,
-              });
-              if (candidate.input?.requestId === publication.requestId) {
-                const checked = await runtime.client.call("noteImportPublications", access, {
-                  path: sourcePath,
-                  sourceHash: dates.sourceHash,
-                  original: candidate.input,
-                });
-                input = checked.publications[0]?.input;
-                if (input) {
-                  staged = candidate;
-                  break;
-                }
-              }
-            }
+          const candidate = (call.candidate ??= await prepareNotePublication({
+            runtime,
+            access,
+            path: sourcePath,
+            sourceKey,
+            sha256: args.file.sha256 ?? dates.sourceHash,
+            dates,
+            learning: args.result,
+          }));
+          if (candidate.input?.requestId !== publication.requestId) {
+            continue;
           }
-          if (staged || (activity.toolCallId && calls.length)) {
-            break;
+          affected = true;
+          if (
+            (args.file.sha256 && args.file.sha256 !== dates.sourceHash) ||
+            call.id === undefined ||
+            callCounts.get(call.id) !== 1
+          ) {
+            ambiguous = true;
+            continue;
           }
-          if (typeof history.olderCursor !== "string" || history.olderCursor === cursor) {
-            break;
+          const checked = await runtime.client.call("noteImportPublications", access, {
+            path: sourcePath,
+            sourceHash: dates.sourceHash,
+            original: candidate.input,
+          });
+          if (
+            !checked.publications[0]?.input ||
+            (matched && canonical(matched) !== canonical(candidate))
+          ) {
+            ambiguous = true;
+            continue;
           }
-          cursor = history.olderCursor;
+          matched = candidate;
+        }
+        if (ambiguous) {
+          input = undefined;
+        } else if (matched) {
+          staged = matched;
+          input = matched.input;
         }
       }
       if (!input) {
+        if (affected) {
+          unresolvedPublications.add(publication.requestId);
+        }
         continue;
       }
       staged ??= {
@@ -384,6 +442,7 @@ export async function recoverNotePublications(
   return {
     originals,
     unresolved:
+      unresolvedPublications.size > 0 ||
       unresolved.size > 0 ||
       dates.pendingDates.some((row) => !row.settled && (row.number === undefined || !row.proposal)),
     ...counts,
