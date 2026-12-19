@@ -75,6 +75,7 @@ export type RunCliAgentParams = Pick<
   | "toolExecutionAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
+  | "progressCardVisibleInChat"
   | "toolBindings"
 > & {
   /** The provisional choice travels with the route until the final backend and wire model are known. */
