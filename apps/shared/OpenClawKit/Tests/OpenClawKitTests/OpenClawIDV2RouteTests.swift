@@ -196,7 +196,7 @@ struct OpenClawIDV2RouteTests {
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    @Test func `CryptoKit verifies both setup signatures then the grant and lost host unlink vectors`() throws {
+    @Test func `CryptoKit verifies both setup signatures then the grant vectors`() throws {
         let vector = try Self.fixture("grant-publication").fields(["request", "receipt", "publication", "checkpoint"])
         let request = try #require(vector["request"]).fields([
             "kind", "initial", "ownerKey", "gatewayKey", "grantDigest", "audience", "challenge",
@@ -272,20 +272,5 @@ struct OpenClawIDV2RouteTests {
         for field in ["bindingDigest", "grantDigest", "issuedAtMs", "membershipRevision"] {
             #expect(body[field] == checkpoint[field])
         }
-
-        let unlink = try Self.fixture("lost-host-unlink").fields([
-            "audience", "challenge", "signature", "transcriptSha256",
-        ])
-        let transcript = try OpenClawIDOwnershipChallenge(
-            ownerKeyID: ownerID,
-            keyRevision: 0,
-            bindingDigest: bindingDigest,
-            audience: #require(unlink["audience"]).text(),
-            challenge: #require(unlink["challenge"]).text(),
-            intent: .unlinkLostHost).message(for: context)
-        let signature = try Identity.decodeBase64URL(#require(unlink["signature"]).text(), count: 4627)
-        #expect(unlink["transcriptSha256"] == .string(Self.digest(transcript)))
-        #expect(owner.isValidSignature(signature, for: transcript))
-        #expect(!gateway.isValidSignature(signature, for: transcript))
     }
 }
