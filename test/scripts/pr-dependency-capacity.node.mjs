@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import fs from "node:fs";
-import {
+import fs, {
   closeSync,
   existsSync,
   mkdirSync,
@@ -18,7 +17,7 @@ import {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -482,7 +481,7 @@ test(
       mkdirSync(join(directory, "node_modules/.pnpm"), { recursive: true });
       writeFileSync(join(directory, "node_modules/.pnpm/lock.yaml"), "lockfileVersion: '6.0'\n");
     }
-    const baseline = readdirSync(f.root).sort();
+    const baseline = readdirSync(f.root).toSorted();
     const moduleUrl = pathToFileURL(resolve("scripts/lib/tooling-dependencies.mjs")).href;
     const run = (readings, requested = donor, refuseRemoval = false) =>
       measured(
@@ -510,7 +509,7 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
           /dependency installation.*(?:space|capacity)|(?:space|capacity).*dependency installation/i,
         );
         assert.doesNotMatch(result.stderr, /Install dependencies in this checkout/);
-        assert.deepEqual(readdirSync(f.root).sort(), baseline);
+        assert.deepEqual(readdirSync(f.root).toSorted(), baseline);
       }
     }
     const late = run([floor, floor - 1]);
@@ -520,7 +519,7 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
       late.stderr,
       /tooling cleanup failed|Install dependencies in this checkout/,
     );
-    assert.deepEqual(readdirSync(f.root).sort(), baseline);
+    assert.deepEqual(readdirSync(f.root).toSorted(), baseline);
     assert.equal(existsSync(join(f.root, "installed")), false);
     const refused = run([floor, floor - 1], donor, true);
     assert.equal(refused.status, 1, refused.stdout + refused.stderr);

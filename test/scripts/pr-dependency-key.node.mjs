@@ -39,7 +39,7 @@ function decide(input = rows, tree = "first-tree", policy = audit) {
     console: { error: assert.fail, log: assert.fail },
   };
   const result = runInNewContext(`${source}\ndependencyKey`, context)(input, tree, policy);
-  return JSON.parse(JSON.stringify(result));
+  return structuredClone(result);
 }
 
 test("dependency key reasons preserve audited reuse and conservative key bytes", () => {

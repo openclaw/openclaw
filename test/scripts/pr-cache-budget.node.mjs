@@ -54,7 +54,9 @@ test(
       return path;
     };
     try {
-      for (let index = 0; index < 7; index++) install(index, 1, index + 10);
+      for (let index = 0; index < 7; index++) {
+        install(index, 1, index + 10);
+      }
       const current = install(100, 1, 50);
       const held = install(101, 0, 2);
       db.prepare("INSERT INTO holds VALUES (?, ?, ?, ?, ?, ?)").run(
@@ -99,7 +101,9 @@ test(
       const retired = api.withDependencyCacheLock(cache, (lock) =>
         api.collectUnusedDependencyCaches(lock, current),
       );
-      for (const path of retired) rmSync(path, { recursive: true });
+      for (const path of retired) {
+        rmSync(path, { recursive: true });
+      }
       assert.equal(paths.length - paths.filter(existsSync).length, 4);
       assert.equal(existsSync(anchor), false);
       assert.equal(existsSync(entries.get(4)), true, "current must not displace newest-four key 4");
