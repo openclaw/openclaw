@@ -15,6 +15,7 @@ vi.mock("openclaw/plugin-sdk/session-binding-runtime", () => ({
 vi.mock("./send-runtime.js", () => ({
   loadTelegramSendModule: async () => ({ createForumTopicTelegram: mocks.create }),
 }));
+// mock-isolation: Keep fork rechecks independent of the process-wide Telegram binding registry.
 vi.mock("./thread-bindings.js", () => ({
   getTelegramThreadBindingManager: () => ({
     topicEndpoint: "telegram",
