@@ -565,7 +565,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
 
   function upgradeDescription() {
     if (switching()) {
-      return t("memoryPage.upgrade.pending");
+      return null;
     }
     const error = upgradeError();
     if (error) {
