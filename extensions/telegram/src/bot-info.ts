@@ -2,6 +2,15 @@ import type { BotFullInfo } from "grammy/types";
 
 export type TelegramBotInfo = BotFullInfo;
 
+export function resolveTelegramBotHasTopicsEnabled(me: unknown): boolean {
+  return (
+    me !== null &&
+    typeof me === "object" &&
+    "has_topics_enabled" in me &&
+    me.has_topics_enabled === true
+  );
+}
+
 export function normalizeTelegramBotInfo(value: unknown): TelegramBotInfo | undefined {
   if (!value || typeof value !== "object") {
     return undefined;
@@ -38,7 +47,7 @@ export function normalizeTelegramBotInfo(value: unknown): TelegramBotInfo | unde
     supports_join_request_queries: bot.supports_join_request_queries === true,
     can_connect_to_business: bot.can_connect_to_business === true,
     has_main_web_app: bot.has_main_web_app === true,
-    has_topics_enabled: bot.has_topics_enabled === true,
+    has_topics_enabled: resolveTelegramBotHasTopicsEnabled(bot),
     has_topic_sidebar: bot.has_topic_sidebar === true,
     allows_users_to_create_topics: bot.allows_users_to_create_topics === true,
   };

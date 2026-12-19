@@ -853,6 +853,106 @@ describe("createTelegramIngressMonitor", () => {
   });
   const dmTopicsBotInfo = { ...telegramBotInfoForTest, has_topics_enabled: true };
 
+  it("replays private topic rows from a chat lane in order after restart", async () => {
+    await withTempState(async ({ stateDir, queue }) => {
+      const { is_topic_message: _flag, ...service } = dmTopicCreatedUpdate().message;
+      const root = dmRootMessageUpdate();
+      const native = {
+        ...root.message,
+        message_id: 502,
+        message_thread_id: 500,
+        is_topic_message: true,
+      };
+      const rows: TelegramSpooledUpdatePayload[] = [
+        { ...updatePayload(500), update: { update_id: 500, message: service } },
+        { ...updatePayload(501), update: root, adoptedDmThreadId: 500 },
+        { ...updatePayload(502), update: { update_id: 502, message: native } },
+      ];
+      const ids = rows.map((row) => String(row.updateId).padStart(16, "0"));
+      for (const [index, row] of rows.entries()) {
+        await queue.enqueue(ids[index]!, row, { laneKey: "telegram:1001" });
+      }
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+
+      const restarted = createFixture(stateDir);
+      const seen: unknown[] = [];
+      const monitor = restarted.monitor({
+        botInfo: { ...telegramBotInfoForTest, has_topics_enabled: false },
+        dispatch: async (update, lifecycle) => {
+          seen.push({
+            update,
+            claims: (await restarted.queue.listClaims()).map(({ id, laneKey }) => ({
+              id,
+              laneKey,
+            })),
+            backlog: (await lifecycle.readLaneBacklog?.())?.map((row) => row.id),
+          });
+          return { kind: "completed" };
+        },
+      });
+      try {
+        monitor.start();
+        await monitor.waitForIdle();
+        expect(seen).toMatchObject(
+          ids.map((id, index) => ({
+            update: rows[index]!.update,
+            claims: [{ id, laneKey: "telegram:1001:topic:500" }],
+            backlog: ids.slice(index + 1),
+          })),
+        );
+        expect(await restarted.queue.listPending()).toEqual([]);
+        expect(await restarted.queue.listFailed?.()).toEqual([]);
+        for (const [index, row] of rows.entries()) {
+          expect((await restarted.queue.enqueue(ids[index]!, row)).kind).toBe("completed");
+        }
+      } finally {
+        await monitor.stop();
+      }
+    });
+  });
+
+  it.each([
+    ["reply with topics enabled", true, false, "telegram:1001", "telegram:1001:topic:500"],
+    ["reply with topics disabled", false, false, "telegram:1001:topic:500", "telegram:1001"],
+    ["unchanged reply", false, false, "telegram:1001", "telegram:1001"],
+    ["wrong topic", false, true, "telegram:1001:topic:501", undefined],
+    ["wrong chat", false, true, "telegram:2002", undefined],
+  ] as const)(
+    "checks the exact private lane on replay: %s",
+    async (_, enabled, topic, laneKey, expected) => {
+      await withTempState(async ({ queue, monitor: makeMonitor }) => {
+        const root = dmRootMessageUpdate();
+        const message = {
+          ...root.message,
+          message_thread_id: 500,
+          ...(topic ? { is_topic_message: true } : {}),
+        };
+        const payload = { ...updatePayload(501), update: { ...root, message } };
+        await queue.enqueue("0000000000000501", payload, { laneKey });
+        const lanes: Array<string | undefined> = [];
+        const monitor = makeMonitor({
+          botInfo: { ...telegramBotInfoForTest, has_topics_enabled: enabled },
+          dispatch: async () => {
+            lanes.push(...(await queue.listClaims()).map((claim) => claim.laneKey));
+            return { kind: "completed" };
+          },
+        });
+        try {
+          monitor.start();
+          await monitor.waitForIdle();
+          expect(lanes).toEqual(expected ? [expected] : []);
+          expect(await queue.listPending()).toEqual([]);
+          expect(await queue.listFailed?.()).toMatchObject(
+            expected ? [] : [{ reason: "invalid-event", laneKey }],
+          );
+        } finally {
+          await monitor.stop();
+        }
+      });
+    },
+  );
+
   it("adopts a client-created DM topic at admission and keeps it through restart replay", async () => {
     await withTempState(async ({ stateDir }) => {
       const queueOptions = { channelId: "telegram", accountId: "default", stateDir };

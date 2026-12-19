@@ -9,8 +9,30 @@ import { resolveChannelMessageActionFacts } from "../../channels/plugins/message
 import type {
   ChannelMessageActionAdapter,
   ChannelMessageActionName,
+  ChannelThreadingAdapter,
 } from "../../channels/plugins/types.public.js";
+import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
+
+export function resolveActionThreadTarget(
+  action: ChannelMessageActionName,
+  threading?: ChannelThreadingAdapter,
+) {
+  return (
+    resolveChannelMessageActionFacts(action)?.threadTarget ??
+    (threading?.deliveryThreadIds?.[action] ||
+    (action === "sticker" && threading?.isThreadAddressedByTarget)
+      ? "delivery"
+      : undefined)
+  );
+}
+
+export function readActionDestinationFields(
+  args: Record<string, unknown>,
+  preferChannelId = false,
+) {
+  return readTrimmedStringAlias(args, preferChannelId ? ["channelId", "to"] : ["to", "channelId"]);
+}
 
 export type ActionDeliveryTargetAliasSpec = NonNullable<
   NonNullable<ChannelMessageActionAdapter["messageActionTargetAliases"]>[ChannelMessageActionName]
@@ -61,13 +83,35 @@ export function resolveActionDeliveryTargetAlias(
     return normalizeOptionalString(resolved);
   }
   const deliveryAliases = aliases.deliveryTargetAliases ?? [];
+  // A resolver may decline to use the thread ID as a standalone
+  // destination when the caller supplied a parent. Keep that parent.
+  const usesParent =
+    aliases.resolveDeliveryTarget &&
+    (hasNonEmptyString(params.target) ||
+      hasNonEmptyString(params.to) ||
+      hasNonEmptyString(params.channelId));
   const targets = deliveryAliases
+    .filter((alias) => alias !== "threadId" || !usesParent)
     .map((alias) => normalizeOptionalStringifiedId(params[alias]))
     .filter((value): value is string => Boolean(value));
   if (new Set(targets).size > 1) {
     throw new Error(`Action ${action} received conflicting delivery target aliases.`);
   }
   return targets[0];
+}
+
+export function resolveNativeActionTarget(
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+  options: ActionTargetAliasOptions,
+) {
+  if (!options.aliasSpec) {
+    return undefined;
+  }
+  // A plugin can consume its own destination even alongside a generic target.
+  // Resolve it separately so policy, binding and thread inheritance agree.
+  const { target: _target, to: _to, ...aliases } = args;
+  return resolveActionDeliveryTargetAlias(action, aliases, options);
 }
 
 export function actionHasResourceReference(

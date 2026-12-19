@@ -277,7 +277,7 @@ export async function executeTelegramBuiltinCommand(
       );
     }
     const replyMarkup = buildInlineKeyboard(rows);
-    await withTelegramApiErrorLogging({
+    const message = await withTelegramApiErrorLogging({
       operation: "sendMessage",
       runtime: dispatch.runtime,
       fn: () =>
@@ -286,6 +286,9 @@ export async function executeTelegramBuiltinCommand(
           ...dispatch.threadParams,
         }),
     });
+    if (replyMarkup) {
+      await dispatch.deliveryOptions.onMenuMessage?.(message);
+    }
     await dispatch.recordDeliveredReply(
       prompt,
       `${title}\n${menu.choices.map((choice) => choice.label).join(", ")}`,

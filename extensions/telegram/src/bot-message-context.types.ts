@@ -78,6 +78,9 @@ export type TelegramMessageContextSessionRuntime = typeof telegramSessionStoreRu
 export type BuildTelegramMessageContextParams = {
   nativeCommandNames?: ReadonlyMap<string, string>;
   primaryCtx: TelegramContext;
+  botUserId?: number;
+  explicitBotUserId?: number;
+  botApiEndpointId?: string;
   allMedia: TelegramMediaRef[];
   replyMedia?: TelegramMediaRef[];
   replyChain?: TelegramReplyChainEntry[];
