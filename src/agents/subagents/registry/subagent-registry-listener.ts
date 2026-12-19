@@ -6,6 +6,7 @@ import {
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import {
   isGatewayRestartDraining,
+  runWithGatewayDetachedWorkContinuation,
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
@@ -81,15 +82,23 @@ export function createSubagentRegistryListener(config: {
       }
       const run = evt.data.phase === "error" ? getAgentRunContext(evt.runId) : undefined;
       const watchdogStopped = run?.watchdogStopped === true;
-      void runWithGatewayIndependentRootWorkContinuation(async () => {
+      // Capture the event owner before admission so it survives emitter teardown.
+      const lifecycleGeneration = evt.lifecycleGeneration ?? getAgentEventLifecycleGeneration();
+      const context = captureOpenClawStateWorkerContext();
+      let entry = runs.get(evt.runId);
+      void runWithGatewayDetachedWorkContinuation(async () => {
+        if (
+          !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
+          (entry && !isSameSubagentRunOwner(runs.get(evt.runId), entry))
+        ) {
+          return;
+        }
+        assertSubagentRegistryWriteSourceCurrent(context);
         const phase = evt.data?.phase;
-        let entry = runs.get(evt.runId);
         if (!entry) {
           return;
         }
-        const lifecycleGeneration = getAgentEventLifecycleGeneration();
         const runId = entry.runId;
-        const context = captureOpenClawStateWorkerContext();
         const startedAt = typeof evt.data?.startedAt === "number" ? evt.data.startedAt : undefined;
         const isCurrent = () =>
           isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
