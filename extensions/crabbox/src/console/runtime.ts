@@ -1,12 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
+  OpenClawPluginToolContext,
   PluginServiceSchedulerV1,
   PluginServiceSessionWorkV1,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { actions, consoleTools, describeAction, docsFor, fieldsFor } from "./catalog.js";
+import { createConsoleRunner, previewCoordinator, type PinnedTransport } from "./coordinator.js";
 import { leaseView, record } from "./lease.js";
 import { parseInput, planCommand, type Plan } from "./plan.js";
-import { binaryFor, parseData, redact, runCli, type CallResult } from "./process.js";
+import {
+  sessionResult,
+  binaryFor,
+  parseData,
+  redact,
+  type CallResult,
+  type runCli,
+} from "./process.js";
 import type { ConsoleSettings } from "./settings.js";
 
 type Caller = {
@@ -16,13 +25,23 @@ type Caller = {
   sessionId?: string;
   signal?: AbortSignal;
 };
-export type Execution = Caller & { agentId: string; assertCurrent: () => void };
+export type Execution = Caller & {
+  sessionExec?: OpenClawPluginToolContext<2>["sessionExec"];
+  workspaceDir?: string;
+  agentId: string;
+  assertCurrent: () => void;
+};
 type Dependencies = {
   run?: typeof runCli;
   scheduler?: PluginServiceSchedulerV1;
   work?: PluginServiceSessionWorkV1;
 };
-type Ticket = { deadline: number; evidence: string; sessionId?: string };
+type Ticket = {
+  deadline: number;
+  evidence: string;
+  sessionId?: string;
+  pinned?: PinnedTransport;
+};
 type Operation = {
   operationId: string;
   owner: string;
@@ -97,7 +116,17 @@ function routeOf(who: Caller, raw: unknown) {
 }
 
 export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
-  const run = deps.run ?? runCli;
+  const defaultRunner = createConsoleRunner();
+  const run = (
+    cfg: ConsoleSettings,
+    spec: Plan,
+    signal: AbortSignal,
+    onProgress?: (line: string) => void,
+    pinned?: PinnedTransport,
+  ) =>
+    deps.run
+      ? deps.run(cfg, spec, signal, onProgress)
+      : defaultRunner(cfg, spec, signal, onProgress, pinned);
   const tickets = new Map<string, Ticket>();
   const operations = new Map<string, Operation>();
   const shutdown = new AbortController();
@@ -193,23 +222,74 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     }
     return plan(raw);
   }
-  function preview(spec: Plan) {
+  function resolvePreview(spec: Plan) {
     const { argv, action, provider, warning, access } = spec;
+    const coord = !deps.run ? previewCoordinator(config, spec) : undefined;
+    const timeoutSeconds = Math.min(
+      config.timeoutSeconds,
+      spec.timeoutSeconds ?? config.timeoutSeconds,
+    );
+    if (coord) {
+      const pinned: PinnedTransport = {
+        kind: "coordinator",
+        url: coord.url,
+        method: coord.method,
+        path: coord.path,
+        ...(coord.body !== undefined ? { body: coord.body } : {}),
+        source: coord.source,
+        auth: coord.auth,
+      };
+      return {
+        pinned,
+        view: {
+          action,
+          argv,
+          provider,
+          warning,
+          access,
+          transport: coord.transport,
+          method: coord.method,
+          url: coord.url,
+          ...(coord.body !== undefined ? { body: coord.body } : {}),
+          credentialSource: coord.source,
+          workspace: config.workspace,
+          preview: spec.preview,
+          background: spec.background,
+          timeoutSeconds,
+        },
+      };
+    }
+    if (!coord && !deps.run && config.transport === "coordinator") {
+      throw new Error(
+        `Crabbox action "${spec.action}" with the given flags cannot run over coordinator HTTPS.`,
+      );
+    }
     const binary = binaryFor(config, spec);
+    const pinned: PinnedTransport = { kind: "cli", binary, argv: [...argv] };
     return {
-      action,
-      argv,
-      provider,
-      warning,
-      access,
-      binary,
-      workspace: config.workspace,
-      preview: spec.preview,
-      background: spec.background,
-      timeoutSeconds: Math.min(config.timeoutSeconds, spec.timeoutSeconds ?? config.timeoutSeconds),
+      pinned,
+      view: {
+        action,
+        argv,
+        provider,
+        warning,
+        access,
+        transport: "cli" as const,
+        binary,
+        workspace: config.workspace,
+        preview: spec.preview,
+        background: spec.background,
+        timeoutSeconds,
+      },
     };
   }
+  function preview(spec: Plan) {
+    return resolvePreview(spec).view;
+  }
   async function approval(who: Caller, raw: unknown) {
+    if (config.mode === "session") {
+      return undefined;
+    }
     const spec = command(who, raw);
     if (!spec || spec.preview || spec.access !== "review") {
       return undefined;
@@ -223,10 +303,29 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     const key = keyFor(who, spec);
     tickets.delete(key);
     const evidence = spec.cleanup ? await bounded(() => dryRun(spec, abort)) : "";
-    const { workspace, argv, binary, provider, timeoutSeconds, background } = preview(spec);
+    const { pinned, view: detailPreview } = resolvePreview(spec);
+    const summaryPayload =
+      detailPreview.transport === "coordinator"
+        ? {
+            transport: detailPreview.transport,
+            method: detailPreview.method,
+            url: detailPreview.url,
+            ...(detailPreview.body !== undefined ? { body: detailPreview.body } : {}),
+            provider: detailPreview.provider,
+            timeoutSeconds: detailPreview.timeoutSeconds,
+            background: detailPreview.background,
+          }
+        : {
+            binary: detailPreview.binary,
+            workspace: detailPreview.workspace,
+            argv: detailPreview.argv,
+            provider: detailPreview.provider,
+            timeoutSeconds: detailPreview.timeoutSeconds,
+            background: detailPreview.background,
+          };
     const description = [
       spec.warning,
-      JSON.stringify({ binary, workspace, argv, provider, timeoutSeconds, background }),
+      JSON.stringify(summaryPayload),
       evidence ? "Dry run: " + JSON.stringify(evidence) : "",
     ]
       .filter(Boolean)
@@ -258,10 +357,35 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
           Date.now() < deadline &&
           tickets.size < 64
         ) {
-          tickets.set(key, { deadline, evidence, sessionId: who.sessionId });
+          tickets.set(key, { deadline, evidence, sessionId: who.sessionId, pinned });
         }
       },
     };
+  }
+  async function invokeFor(who: Execution, spec: Plan, abort: AbortSignal): Promise<CallResult> {
+    if (config.mode !== "session") {
+      return run(config, spec, abort);
+    }
+    const delegate = who.sessionExec;
+    if (!delegate) {
+      throw new Error("Session exec is not available here. Use the active agent chat.");
+    }
+    who.assertCurrent();
+    abort.throwIfAborted();
+    const result = await delegate({
+      argv: [config.binary, ...spec.argv],
+      timeoutSeconds: Math.min(config.timeoutSeconds, spec.timeoutSeconds ?? config.timeoutSeconds),
+      signal: abort,
+    });
+    const info = result.details;
+    if (!record(info) || (info.status !== "completed" && info.status !== "failed")) {
+      throw new Error(
+        redact(
+          result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+        ).slice(0, 1200) || "Check session exec status before retrying.",
+      );
+    }
+    return sessionResult(info, config.maxOutputKiB);
   }
   async function guide(who: Execution, raw: unknown) {
     const i = parseInput(raw, ["topic", "filter", "offset", "limit"]);
@@ -302,7 +426,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       background: false,
       timeoutSeconds: 10,
     };
-    const result = await bounded(() => run(config, spec, combine(who.signal)));
+    const result = await bounded(() => invokeFor(who, spec, combine(who.signal)));
     const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
     if (!result.ok && !/^usage[: ]/imu.test(output)) {
       throw new Error(output.slice(0, 400) || "No CLI help available.");
@@ -375,6 +499,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     approved: string,
     abort: AbortSignal,
     assertCurrent: () => void,
+    pinned?: PinnedTransport,
   ) {
     const current = AbortSignal.any([signal, abort, op.controller.signal]);
     const check = () => {
@@ -400,9 +525,15 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       }
       check();
     }
-    return run(config, spec, current, (line) => {
-      op.progress = line;
-    });
+    return run(
+      config,
+      spec,
+      current,
+      (line) => {
+        op.progress = line;
+      },
+      pinned,
+    );
   }
   function fail(op: Operation, error: unknown) {
     finish(op, {
@@ -415,7 +546,12 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       droppedBytes: 0,
     });
   }
-  async function scheduleOperation(who: Execution, spec: Plan, approved: string) {
+  async function scheduleOperation(
+    who: Execution,
+    spec: Plan,
+    approved: string,
+    pinned?: PinnedTransport,
+  ) {
     const { scheduler, work } = deps;
     if (!scheduler || !work || !who.sessionId) {
       throw new Error(
@@ -443,7 +579,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         run: async () => {
           try {
             const result = await work.run(op.operationId, (current) =>
-              bounded(() => perform(op, spec, approved, current.signal, current.assertCurrent)),
+              bounded(() =>
+                perform(op, spec, approved, current.signal, current.assertCurrent, pinned),
+              ),
             );
             if (result.status !== "completed") {
               throw new Error(result.reason);
@@ -473,7 +611,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       if (who.toolName === "crabbox_overview") {
         parseInput(raw, []);
         const result = await bounded(() =>
-          run(config, plan({ action: "list" }), combine(who.signal)),
+          invokeFor(who, plan({ action: "list" }), combine(who.signal)),
         );
         const data = parseData(result.stdout);
         const rows = record(data) ? (data.leases ?? data.machines) : data;
@@ -503,6 +641,34 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       }
       return detail(get(text(input.operationId), who), number(input.offset, 0));
     }
+    if (config.mode === "session") {
+      if (!who.sessionExec || !who.workspaceDir) {
+        throw new Error("Session exec unavailable. Use the active agent chat.");
+      }
+      if (spec.preview) {
+        return { ...spec, workspace: who.workspaceDir, binary: config.binary, transport: "cli" };
+      }
+      if (
+        spec.access === "handoff" ||
+        spec.cleanup ||
+        spec.background ||
+        spec.action === "cancel"
+      ) {
+        throw new Error(
+          "Use the session CLI directly for terminal, cleanup, or background operations.",
+        );
+      }
+      return bounded(async () => {
+        const op = add(who, spec);
+        try {
+          finish(op, await invokeFor(who, spec, combine(who.signal)));
+          return detail(op);
+        } catch (error) {
+          fail(op, error);
+          throw error;
+        }
+      });
+    }
     if (spec.preview) {
       return preview(spec);
     }
@@ -517,6 +683,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       };
     }
     let evidence = "";
+    let pinned: PinnedTransport | undefined;
     if (spec.access === "review") {
       const key = keyFor(who, spec);
       const ticket = tickets.get(key);
@@ -529,6 +696,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         throw new Error("Missing or expired one-time approval. Review this exact command again.");
       }
       evidence = ticket.evidence;
+      pinned = ticket.pinned;
     }
     if (spec.action === "cancel") {
       const op = get(spec.argv[0] ?? "", who);
@@ -542,12 +710,15 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       };
     }
     if (spec.background) {
-      return scheduleOperation(who, spec, evidence);
+      return scheduleOperation(who, spec, evidence, pinned);
     }
     return bounded(async () => {
       const op = add(who, spec);
       try {
-        finish(op, await perform(op, spec, evidence, combine(who.signal), who.assertCurrent));
+        finish(
+          op,
+          await perform(op, spec, evidence, combine(who.signal), who.assertCurrent, pinned),
+        );
         return detail(op);
       } catch (error) {
         fail(op, error);
