@@ -56,7 +56,6 @@ def record(event, **details):
 
 class Arguments(argparse.ArgumentParser):
     def error(self, _message):
-        # A regressed caller could put credentials in an unknown option. Never echo it.
         raise RuntimeError("Unexpected desktop CLI arguments")
 
 
