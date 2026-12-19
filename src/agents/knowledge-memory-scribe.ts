@@ -66,10 +66,11 @@ export function bindMemoryImportWorkspace(
 ) {
   const observe = bindings?.knowledge_memory_import_progress;
   const bridge = sandbox?.fsBridge;
-  if (!sandbox || !bridge || typeof observe !== "function") {
+  const selected = isMemoryScribeSelection(bindings?.knowledge_scribe);
+  if (!sandbox || !bridge || (!selected && typeof observe !== "function")) {
     return bindings;
   }
-  const sourceWorkspace = isMemoryScribeSelection(bindings?.knowledge_scribe)
+  const sourceWorkspace = selected
     ? sandbox.agentWorkspaceDir
     : (sandbox.workspaceCwd ?? sandbox.workspaceDir);
   const workspace = bridge.resolvePath({
@@ -84,8 +85,14 @@ export function bindMemoryImportWorkspace(
       resolvePath: (filePath: string) =>
         bridge.resolvePath({ filePath, cwd: workspaceDir }).containerPath,
     },
-    knowledge_memory_import_progress: (progress: ImportProgress, ...args: unknown[]): unknown =>
-      observe({ ...progress, sourceRoot: workspace.containerPath }, ...args),
+    ...(typeof observe === "function"
+      ? {
+          knowledge_memory_import_progress: (
+            progress: ImportProgress,
+            ...args: unknown[]
+          ): unknown => observe({ ...progress, sourceRoot: workspace.containerPath }, ...args),
+        }
+      : {}),
   };
 }
 

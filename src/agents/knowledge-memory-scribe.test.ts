@@ -154,7 +154,7 @@ it("keeps a selected file actionable when its workspace cannot supply a hash", a
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("binds read receipts to the original agent workspace, not the sandbox copy", async () => {
+it("keeps manual and automatic imports on the original agent workspace", async () => {
   const root = tempDirs.make("memory-source-root-");
   const original = join(root, "original");
   const copy = join(root, "copy");
@@ -165,17 +165,18 @@ it("binds read receipts to the original agent workspace, not the sandbox copy", 
   await writeFile(join(copy, "MEMORY.md"), "A stale working copy.");
   const work = new MemoryScribeWork(["memory-md"]);
   const bridge = createContainerWorkspaceSandboxFsBridge(original);
+  const sandbox = createAgentToolsSandboxContext({
+    workspaceDir: copy,
+    agentWorkspaceDir: original,
+    workspaceAccess: "ro",
+    fsBridge: bridge,
+  });
   const bindings = bindMemoryImportWorkspace(
     {
       knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
       knowledge_memory_import_progress: work.observe,
     },
-    createAgentToolsSandboxContext({
-      workspaceDir: copy,
-      agentWorkspaceDir: original,
-      workspaceAccess: "ro",
-      fsBridge: bridge,
-    }),
+    sandbox,
   );
   const observe = bindings?.knowledge_memory_import_progress;
   if (typeof observe !== "function") {
@@ -193,6 +194,26 @@ it("binds read receipts to the original agent workspace, not the sandbox copy", 
   );
   await read.execute("read", { path: join(original, file.path) });
   expect(await observe({ completed: [], requireRead: file })).toBe(true);
+  const automatic = bindMemoryImportWorkspace(
+    { knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true } },
+    sandbox,
+  );
+  const workspace = automatic?.knowledge_memory_import_workspace;
+  if (
+    !workspace ||
+    typeof workspace !== "object" ||
+    !("workspaceDir" in workspace) ||
+    typeof workspace.workspaceDir !== "string" ||
+    !("resolvePath" in workspace) ||
+    typeof workspace.resolvePath !== "function"
+  ) {
+    throw new Error("Expected the automatic import workspace mapping.");
+  }
+  const target: unknown = workspace.resolvePath(join(workspace.workspaceDir, file.path));
+  if (typeof target !== "string") {
+    throw new Error("Expected a mapped source path.");
+  }
+  expect((await bridge.readFile({ filePath: target })).toString("utf8")).toBe(text);
 });
 
 it.each([

@@ -35,10 +35,11 @@ export type StartDialogInput = {
   agentName: string;
   detection: ScribeDetection;
   memorySources?: MemorySource[];
+  memoryAutomatic?: true;
   canWrite: boolean;
   canAdmin: boolean;
   basePath: string;
-  start: (setup: ScribeSetup, text: string) => Promise<void>;
+  start: (setup: ScribeSetup, text: string, options?: { automatic?: true }) => Promise<void>;
 };
 
 export function scribeTile(scribe: ScribeDefinition, size = 36) {
@@ -474,8 +475,8 @@ function memoryFields(
     nodes: [picks],
     valid: () => sources.size > 0,
     options: () => ({
-      sources: (["memory-md", "lancedb", "daily-notes", "dreams"] as const).filter((s) =>
-        sources.has(s),
+      sources: (["memory-md", "lancedb", "daily-notes", "dreams", "sessions"] as const).filter(
+        (s) => sources.has(s),
       ),
     }),
   };
@@ -657,7 +658,11 @@ export function openStartDialog(input: StartDialogInput) {
     frame.feedback.textContent = "";
     frame.feedback.className = "knowledge-dialog-feedback";
     try {
-      await input.start(setup(), prompt.value());
+      if (scribe.id === "memory" && input.memoryAutomatic && !prompt.edited()) {
+        await input.start(setup(), prompt.value(), { automatic: true });
+      } else {
+        await input.start(setup(), prompt.value());
+      }
       frame.close();
     } catch (error) {
       frame.feedback.textContent =

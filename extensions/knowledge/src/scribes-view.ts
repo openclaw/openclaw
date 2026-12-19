@@ -272,13 +272,14 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   openStartDialog({
     scribe: snapshot.scribe,
     memorySources: snapshot.memorySources,
+    memoryAutomatic: snapshot.memoryAutomatic,
     agentName,
     detection,
     canWrite: host.connection.canWrite,
     canAdmin: host.connection.canAdmin,
     basePath: host.basePath,
-    start: async (setup, text) => {
-      await startScribe(host, ui.base, snapshot, agentId, setup, text, attempt);
+    start: async (setup, text, options) => {
+      await startScribe(host, ui.base, snapshot, agentId, setup, text, attempt, options);
       ui.announce(t("knowledge.scribes.started", { scribe: scribeLabel(snapshot.scribe) }));
       openScribe(ui, snapshot.scribe.id);
     },

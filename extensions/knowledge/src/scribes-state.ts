@@ -109,6 +109,7 @@ export type ScribeSnapshot = {
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
   memorySources?: MemorySource[];
+  memoryAutomatic?: true;
 };
 
 export type PluginReadiness = "missing" | "disabled" | "needs-sign-in" | "ready";
@@ -226,7 +227,13 @@ type ScribeHistory = {
   olderCursor?: string;
   messages?: unknown[];
   pendingInputs?: {
-    items: { runId?: string; state: string; endCause?: string; acceptedAt: number }[];
+    items: {
+      runId?: string;
+      state: string;
+      endCause?: string;
+      acceptedAt: number;
+      message?: unknown;
+    }[];
   };
   inFlightRun?: { runId: string; startedAt?: number };
 };
@@ -516,12 +523,28 @@ function selectMemoryReport(
     return belongs === true;
   };
   const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
-  const setup = messages[latest];
+  let setup = messages[latest];
+  let selectedAt = messageTime(setup);
+  for (const input of history.pendingInputs?.items ?? []) {
+    if (
+      input.runId?.startsWith(key) &&
+      isUser(input.message) &&
+      ["queued", "interrupted", "cancelled"].includes(input.state) &&
+      (setup === undefined || (selectedAt !== undefined && input.acceptedAt > selectedAt))
+    ) {
+      setup = input.message;
+      selectedAt = input.acceptedAt;
+    }
+  }
   const metadata = isRecord(setup) ? setup["__openclaw"] : undefined;
+  const memorySources = previousMemorySources(
+    isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
+  );
   const answer = {
-    memorySources: previousMemorySources(
-      isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
-    ),
+    memorySources,
+    ...(memorySources.length && isRecord(metadata) && metadata.knowledgeMemoryAutomatic === true
+      ? { memoryAutomatic: true as const }
+      : {}),
     ...parseScribeResult(messages, { answers }),
   };
   const { index, result } = answer;
@@ -683,6 +706,9 @@ export async function loadScribes(
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (scribe.id === "memory" && session) {
         snapshot.memorySources = imported?.memorySources ?? [];
+        if (imported?.memoryAutomatic) {
+          snapshot.memoryAutomatic = true;
+        }
       }
       if (feature && verifiesSaves(result)) {
         const bounds = dedicated ? { since: latest?.runAtMs, until: latest?.ts } : turn;

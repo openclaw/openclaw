@@ -101,40 +101,79 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
-  it("records the admitted Memory sources independently of editable chat text", async () => {
-    await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
-    fixture.client.connect.client = {
-      ...fixture.client.connect.client,
-      id: "openclaw-control-ui",
-      mode: "webchat",
-    };
-    fixture.params.queueMode = "followup";
-    const sources = ["memory-md", "lancedb"];
-    fixture.params.message = "- Memory sources: MEMORY.md.";
-    fixture.params.toolBindings = { knowledge_scribe: { kind: "memory", sources } };
-    expectStarted(await fixture.send());
-    const committed = await (await fixture.dispatchedRecorder).persistApproved();
-    expect(committed?.message.content).toEqual(fixture.params.message);
-    const reader = {
-      ...fixture.client,
-      connect: { ...fixture.client.connect, scopes: ["operator.read"] },
-    };
-    const historyContext = await createHistoryReadContext(fixture.context);
-    const history = expectHistorySuccess(
-      await requestHistory(
-        "chat.history",
-        { sessionKey: fixture.scope.sessionKey },
-        historyContext,
-        reader,
-      ),
-    );
-    expect(history.messages).toContainEqual(
-      expect.objectContaining({
-        role: "user",
-        __openclaw: expect.objectContaining({ knowledgeMemorySources: sources }),
-      }),
-    );
-  });
+  it.each(["automatic", "manual", "ordinary"] as const)(
+    "records only admitted Memory selection for %s input, including while queued",
+    async (mode) => {
+      await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
+      fixture.client.connect.client = {
+        ...fixture.client.connect.client,
+        id: "openclaw-control-ui",
+        mode: "webchat",
+      };
+      fixture.params.queueMode = "followup";
+      const sources = ["memory-md", "lancedb", "sessions"];
+      fixture.params.message = "- Memory sources: MEMORY.md.";
+      if (mode !== "ordinary") {
+        fixture.params.toolBindings = {
+          knowledge_scribe: {
+            kind: "memory",
+            sources,
+            ...(mode === "automatic" ? { automatic: true } : {}),
+          },
+        };
+      }
+      fixture.beforeApprove.mockImplementation((message) => {
+        const metadata: unknown = Reflect.get(message, "__openclaw");
+        expect(
+          Reflect.set(message, "__openclaw", {
+            ...(isRecord(metadata) ? metadata : {}),
+            knowledgeMemorySources: ["dreams"],
+            knowledgeMemoryAutomatic: true,
+          }),
+        ).toBe(true);
+      });
+      const expectSelection = (message: unknown) => {
+        expect(isRecord(message) && message.role).toBe("user");
+        const metadata = isRecord(message) ? message.__openclaw : undefined;
+        if (mode === "ordinary") {
+          expect(metadata).not.toHaveProperty("knowledgeMemorySources");
+        } else {
+          expect(metadata).toMatchObject({ knowledgeMemorySources: sources });
+        }
+        if (mode === "automatic") {
+          expect(metadata).toMatchObject({ knowledgeMemoryAutomatic: true });
+        } else {
+          expect(metadata).not.toHaveProperty("knowledgeMemoryAutomatic");
+        }
+      };
+      expectStarted(await fixture.send());
+      const queued = await pending(fixture);
+      expect(queued.items[0]?.state).toBe("queued");
+      expectSelection(queued.items[0]?.message);
+      const committed = await (await fixture.dispatchedRecorder).persistApproved();
+      expect(committed?.message.content).toEqual(fixture.params.message);
+      expectSelection(committed?.message);
+      const reader = {
+        ...fixture.client,
+        connect: { ...fixture.client.connect, scopes: ["operator.read"] },
+      };
+      const historyContext = await createHistoryReadContext(fixture.context);
+      const history = expectHistorySuccess(
+        await requestHistory(
+          "chat.history",
+          { sessionKey: fixture.scope.sessionKey },
+          historyContext,
+          reader,
+        ),
+      );
+      expectSelection(
+        history.messages.find(
+          (message) =>
+            isRecord(message) && message.idempotencyKey === `${fixture.params.idempotencyKey}:user`,
+        ),
+      );
+    },
+  );
 
   it("keeps an acknowledged input queued when shutdown refuses dispatch before execution", async () => {
     await using fixture = await createBrowserFollowupFixture();
@@ -580,6 +619,17 @@ describe("ordinary chat input admission", () => {
         emptyTranscript: true,
       });
       fixture.params.expectedLeafEntryId = null;
+      if (outcome === "abort") {
+        fixture.client.connect.client = {
+          ...fixture.client.connect.client,
+          id: "openclaw-control-ui",
+          mode: "webchat",
+        };
+        fixture.params.idempotencyKey = `knowledge:scribe:memory:${fixture.scope.sessionKey}:first`;
+        fixture.params.toolBindings = {
+          knowledge_scribe: { kind: "memory", sources: ["memory-md", "sessions"], automatic: true },
+        };
+      }
       const placements = createWorkerSessionPlacementStore();
       await placements.startDispatch({ ...fixture.scope, executionMode: "worker-turn" });
       fixture.context.workerSessionPlacementService = placements;
@@ -620,11 +670,48 @@ describe("ordinary chat input admission", () => {
               state: "cancelled",
               endCause: "user-stop",
               runId: fixture.params.idempotencyKey,
-              message: { content: fixture.params.message },
+              message: {
+                content: fixture.params.message,
+                __openclaw: {
+                  knowledgeMemorySources: ["memory-md", "sessions"],
+                  knowledgeMemoryAutomatic: true,
+                },
+              },
             },
           ],
         });
         expect(fixture.readTranscript()).toEqual([]);
+        const historyContext = await createHistoryReadContext(fixture.context);
+        const reader = {
+          ...fixture.client,
+          connect: { ...fixture.client.connect, scopes: ["operator.read"] },
+        };
+        expect(
+          expectHistorySuccess(
+            await requestHistory(
+              "chat.history",
+              { sessionKey: fixture.scope.sessionKey },
+              historyContext,
+              reader,
+            ),
+          ),
+        ).toMatchObject({
+          messages: [],
+          pendingInputs: {
+            items: [
+              {
+                runId: fixture.params.idempotencyKey,
+                state: "cancelled",
+                message: {
+                  __openclaw: {
+                    knowledgeMemorySources: ["memory-md", "sessions"],
+                    knowledgeMemoryAutomatic: true,
+                  },
+                },
+              },
+            ],
+          },
+        });
       } else {
         expect(await pending(fixture)).toEqual({ total: 0, items: [] });
         expect(fixture.readTranscript()).toEqual(

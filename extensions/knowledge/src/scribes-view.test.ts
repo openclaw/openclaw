@@ -285,6 +285,9 @@ it("keeps the start dialog open with the error when the Gateway rejects the star
   );
   expect(dialog.textContent).not.toContain("missing scope");
   expect(dialog.open).toBe(true);
+  expect(request.mock.calls.find(([method]) => method === "chat.send")?.[1]?.toolBindings).toEqual({
+    knowledge_scribe: { kind: "memory", sources: defaultOptions("memory").sources },
+  });
 });
 
 it("retries a failed start in the conversation it already created", async () => {
@@ -812,9 +815,16 @@ const statusLine = (state: string, summary: string) => ({
   content: `Done.\nScribe status: ${state} — ${summary}`,
 });
 
-it.each(["dreams", "lancedb"] as const)(
-  "restarts with MEMORY.md and %s despite edited text and a follow-up",
-  async (second) => {
+it.each([
+  { second: "dreams", automatic: undefined, edit: "unchanged" },
+  { second: "lancedb", automatic: undefined, edit: "unchanged" },
+  { second: "sessions", automatic: true, edit: "unchanged" },
+  { second: "sessions", automatic: true, edit: "edited" },
+  { second: "sessions", automatic: true, edit: "reset" },
+  { second: "sessions", automatic: "true", edit: "unchanged" },
+] as const)(
+  "restarts MEMORY.md and $second with prior automatic=$automatic and prompt $edit",
+  async ({ second, automatic, edit }) => {
     const label = "Scribe · Learn from Memory";
     const sources = ["memory-md", second] as const;
     const { render, ui, calls, create, page } = fixture({
@@ -825,7 +835,10 @@ it.each(["dreams", "lancedb"] as const)(
             ...userText(
               setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
             ),
-            __openclaw: { knowledgeMemorySources: [...sources] },
+            __openclaw: {
+              knowledgeMemorySources: [...sources],
+              ...(automatic !== undefined ? { knowledgeMemoryAutomatic: automatic } : {}),
+            },
           },
           statusLine("failed", "Store was not writable"),
           userText("What went wrong?"),
@@ -841,6 +854,15 @@ it.each(["dreams", "lancedb"] as const)(
     expect(dialog.querySelector<HTMLInputElement>("#scribe-memory-saved")?.checked).toBe(
       second === "lancedb",
     );
+    const custom = "Review only the notebook naming decisions.";
+    if (edit !== "unchanged") {
+      const text = dialog.querySelector("textarea")!;
+      text.value = custom;
+      text.dispatchEvent(new Event("input"));
+      if (edit === "reset") {
+        buttonNamed(dialog, "Use generated prompt").click();
+      }
+    }
     buttonNamed(dialog, "Copy to Knowledge").click();
     await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
     expect(create).not.toHaveBeenCalled();
@@ -848,8 +870,17 @@ it.each(["dreams", "lancedb"] as const)(
     expect(calls.at(-1)![1]).toEqual({
       sessionKey: "s-mem",
       agentId: "main",
-      message: setupPrompt(scribeSetup("memory", "once", { sources: [...sources] }, timezone)),
-      toolBindings: { knowledge_scribe: { kind: "memory", sources } },
+      message:
+        edit === "edited"
+          ? custom
+          : setupPrompt(scribeSetup("memory", "once", { sources: [...sources] }, timezone)),
+      toolBindings: {
+        knowledge_scribe: {
+          kind: "memory",
+          sources,
+          ...(automatic === true && edit !== "edited" ? { automatic: true } : {}),
+        },
+      },
       idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
     });
   },
@@ -877,12 +908,10 @@ it("requires a new choice when only the editable memory prompt survived", async 
   daily.click();
   dialog.querySelector<HTMLInputElement>("#scribe-memory-md")!.click();
   submit.click();
-  await vi.waitFor(() =>
-    expect(calls.at(-1)).toMatchObject([
-      "chat.send",
-      { toolBindings: { knowledge_scribe: { sources: ["memory-md"] } } },
-    ]),
-  );
+  await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
+  expect(calls.at(-1)![1]?.toolBindings).toEqual({
+    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+  });
 });
 
 it.each([
@@ -1335,9 +1364,23 @@ it("confirms stopping an import queued behind a running question", async () => {
     status: "running",
     activeRunIds: ["question", runId],
   };
-  const { render, ui, calls } = fixture({
+  const sources = ["memory-md", "sessions"];
+  const pendingInputs = [
+    {
+      runId,
+      state: "queued",
+      acceptedAt: 2000,
+      message: {
+        ...userText("Selected import queued before its first execution."),
+        idempotencyKey: `${runId}:user`,
+        __openclaw: { knowledgeMemorySources: sources, knowledgeMemoryAutomatic: true },
+      },
+    },
+  ];
+  const { render, ui, calls, page, create } = fixture({
     sessions: { [label]: session },
     history: { memory: messages },
+    pendingInputs,
     inFlightRun: { runId: "question", startedAt: 1000 },
   });
   ui.s.scribe = "memory";
@@ -1350,6 +1393,7 @@ it("confirms stopping an import queued behind a running question", async () => {
     placement: "action",
   });
   session.activeRunIds = ["question"];
+  Object.assign(pendingInputs[0]!, { state: "cancelled", endCause: "user-stop" });
   const view = await render();
   expect(view.querySelector(".scribe-status")?.textContent).toBe("Available");
   expect(buttonNamed(view, "Stop")).toBeUndefined();
@@ -1366,6 +1410,14 @@ it("confirms stopping an import queued behind a running question", async () => {
   const failedQuestion = await render();
   expect(failedQuestion.querySelector(".scribe-status")?.textContent).toBe("Available");
   expect(buttonNamed(failedQuestion, "Start again…").disabled).toBe(false);
+  buttonNamed(failedQuestion, "Start again…").click();
+  buttonNamed(page.querySelector("dialog")!, "Copy to Knowledge").click();
+  await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
+  expect(calls.at(-1)![1]).toMatchObject({
+    sessionKey: "memory",
+    toolBindings: { knowledge_scribe: { kind: "memory", sources, automatic: true } },
+  });
+  expect(create).not.toHaveBeenCalled();
 });
 
 it("keeps Memory available after stopping a queued retry of a failed import", async () => {
@@ -1373,11 +1425,29 @@ it("keeps Memory available after stopping a queued retry of a failed import", as
   const session = { key: "memory", displayName: label, activeRunIds: ["question"] };
   const runId = "knowledge:scribe:memory:memory:retry";
   const report = { ...statusLine("failed", "Store was not writable."), timestamp: 1000 };
-  const prompt = { ...userText("Import"), idempotencyKey: "knowledge:scribe:memory:memory:first" };
-  const { ui, render, calls } = fixture({
+  const prompt = {
+    ...userText("Import"),
+    idempotencyKey: "knowledge:scribe:memory:memory:first",
+    timestamp: 500,
+    __openclaw: { knowledgeMemorySources: ["memory-md"], knowledgeMemoryAutomatic: true },
+  };
+  const sources = ["memory-md", "sessions"];
+  const { ui, render, calls, page } = fixture({
     sessions: { [label]: session },
     history: { memory: [prompt, report, userText("Why?")] },
-    pendingInputs: [{ runId, state: "cancelled", acceptedAt: 2000, endCause: "user-stop" }],
+    pendingInputs: [
+      {
+        runId,
+        state: "cancelled",
+        acceptedAt: 2000,
+        endCause: "user-stop",
+        message: {
+          ...userText("The newer request uses an edited prompt."),
+          idempotencyKey: `${runId}:user`,
+          __openclaw: { knowledgeMemorySources: sources },
+        },
+      },
+    ],
   });
   ui.s.scribe = "memory";
   const status = async () => (await render()).querySelector(".scribe-status")?.textContent;
@@ -1392,8 +1462,15 @@ it("keeps Memory available after stopping a queued retry of a failed import", as
   details.click();
   expect((await render()).textContent).toContain("Store was not writable.");
   report.timestamp = 3000;
-  expect(await status()).toBe("Failing");
+  const failed = await render();
+  expect(failed.querySelector(".scribe-status")?.textContent).toBe("Failing");
   expect(calls.filter(([method]) => method === "chat.history")).toHaveLength(6);
+  buttonNamed(failed, "Start again…").click();
+  buttonNamed(page.querySelector("dialog")!, "Copy to Knowledge").click();
+  await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
+  expect(calls.at(-1)![1]?.toolBindings).toEqual({
+    knowledge_scribe: { kind: "memory", sources },
+  });
 });
 
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {

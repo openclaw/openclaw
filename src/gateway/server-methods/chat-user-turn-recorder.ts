@@ -297,9 +297,13 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
         delete metadata.knowledgeMemorySources;
+        delete metadata.knowledgeMemoryAutomatic;
         const scribe = request.toolBindings?.knowledge_scribe;
         if (isMemoryScribeSelection(scribe)) {
           metadata.knowledgeMemorySources = [...scribe.sources];
+          if (scribe.automatic === true) {
+            metadata.knowledgeMemoryAutomatic = true;
+          }
         }
         const visibleHumanInput =
           !params.client?.internal?.syntheticClient &&
