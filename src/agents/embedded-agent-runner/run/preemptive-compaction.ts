@@ -33,6 +33,11 @@ export type LlmBoundaryTokenPressure = {
   renderedChars?: number;
 };
 
+export type RequestContextObservation = {
+  previousRequest?: MeasuredRequestContext;
+  projectedPressure?: LlmBoundaryTokenPressure;
+};
+
 type TranscriptBoundaryTokenPressure = {
   estimatedPromptTokens: number;
   source: string;

@@ -40,9 +40,9 @@ import {
   isSessionsYieldAbortError,
   stripSessionsYieldArtifacts,
 } from "./attempt-sessions-yield.js";
-import type { RequestContextObservation } from "./attempt-stream.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
+import type { RequestContextObservation } from "./preemptive-compaction.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import {

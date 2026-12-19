@@ -61,14 +61,9 @@ import {
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import {
   resolvePersistedRequestAnchor,
-  type LlmBoundaryTokenPressure,
+  type RequestContextObservation,
 } from "./preemptive-compaction.js";
 import { requestImagePressure } from "./request-image-pressure.js";
-
-export type RequestContextObservation = {
-  previousRequest?: MeasuredRequestContext;
-  projectedPressure?: LlmBoundaryTokenPressure;
-};
 
 export function installEmbeddedAttemptStreamGuards(
   input: EmbeddedAttemptExecutionPhaseInput,
