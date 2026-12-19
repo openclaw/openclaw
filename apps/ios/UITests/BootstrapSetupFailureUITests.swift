@@ -2,6 +2,40 @@ import XCTest
 
 @MainActor
 final class BootstrapSetupFailureUITests: XCTestCase {
+    func testExpiredSecureCodeOffersReplacementOnFirstApply() {
+        self.continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments += [
+            "--openclaw-reset-onboarding",
+            "-AppleLanguages", "(en)",
+            "-AppleLocale", "en_US",
+        ]
+        app.launch()
+        for label in ["Continue", "Connect Manually"] {
+            let button = app.buttons[label]
+            XCTAssertTrue(button.waitForExistence(timeout: 8))
+            button.tap()
+        }
+        let setup = app.textFields["Enter setup code"]
+        XCTAssertTrue(setup.waitForExistence(timeout: 8))
+        setup.tap()
+        let code = "eyJ1cmwiOiJ3c3M6Ly9leGFtcGxlLm9yZyIsImV4cGlyZXNBdE1zIjoxfQ"
+        setup.typeText(code)
+        XCTAssertEqual(setup.value as? String, code)
+        app.buttons["Dismiss Keyboard"].tap()
+        app.buttons["Apply"].firstMatch.tap()
+        let guidance = "This setup code has expired. Generate a new code and paste it here."
+        let visible = app.staticTexts[guidance].firstMatch.waitForExistence(timeout: 5)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "expired-setup-code"
+        capture.lifetime = .keepAlways
+        self.add(capture)
+        XCTAssertTrue(visible)
+        XCTAssertEqual(setup.value as? String, code)
+    }
+
     func testOnboardingPreservesFailedBootstrapSetupForRetry() throws {
         try self.assertBootstrapRefusal(inSettings: false)
     }
