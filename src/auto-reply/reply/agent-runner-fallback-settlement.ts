@@ -203,8 +203,14 @@ export async function settleAgentFallbackCycle(params: {
       ? settledLifecycleTerminal.getDeferredErrorObservation(deferredTerminal.metadata)
       : projectChatErrorDetail(deferredTerminal.metadata.errorObservation);
     const failureReason = failureObservation?.failoverReason;
+    const hostMissingFinal =
+      embeddedError?.kind === "incomplete_turn" &&
+      hostMissingReplyError !== undefined &&
+      embeddedError.notice === undefined &&
+      runResult.meta?.terminalReply?.disposition === "empty" &&
+      (deferredTerminal.error === undefined || deferredTerminal.error === hostMissingReplyError);
     if (
-      ((terminalOutcome.status === "timeout" &&
+      (((terminalOutcome.status === "timeout" || hostMissingFinal) &&
         !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
         failureObservation === undefined) ||
         failureReason === "timeout" ||

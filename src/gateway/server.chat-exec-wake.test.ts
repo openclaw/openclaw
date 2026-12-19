@@ -89,19 +89,21 @@ it(
   },
 );
 
-for (const failure of ["connection", "billing"] as const) {
+for (const failure of ["connection", "billing", "empty"] as const) {
   it(
     failure === "connection"
       ? "delivers an owed foreground exec result after its original chat.send fails"
-      : "keeps selected billing visible with an owed foreground exec result",
+      : failure === "billing"
+        ? "keeps selected billing visible with an owed foreground exec result"
+        : "delivers an owed exec result without a premature missing-answer notice",
     { timeout: 300_000 },
     async () => {
       let workspace = "";
       let launchedCommands = 0;
-      let primaryModelId = "";
       const billingModelId = "billing-fallback";
       let connectionFailures = 0;
       let billingFailures = 0;
+      let emptyResponses = 0;
       let cleanupAttempts = 0;
       const wakeRuns: string[] = [];
       const failureFrames: Array<{ runId?: string; suppressErrorNotice?: boolean }> = [];
@@ -149,7 +151,6 @@ for (const failure of ["connection", "billing"] as const) {
         },
         configure: (config, model) => {
           workspace = config.agents?.defaults?.workspace ?? "";
-          primaryModelId = model.modelId;
           if (failure === "billing") {
             const defaults = expectDefined(config.agents?.defaults, "fixture agent defaults");
             const fallbackRef = model.providerId + "/" + billingModelId;
@@ -186,6 +187,10 @@ for (const failure of ["connection", "billing"] as const) {
           if (body.includes("Exec completed (")) {
             sawRealExit = body.includes("Foreground job finished") && body.includes("code 0");
             return ++completionAttempts === 1 ? "NO_REPLY" : result;
+          }
+          if (failure === "empty" && launchedCommands === 2) {
+            expect(++emptyResponses).toBeLessThanOrEqual(3);
+            return "";
           }
           if (!body.includes('"tools"')) {
             return "Foreground job";
@@ -244,7 +249,10 @@ for (const failure of ["connection", "billing"] as const) {
           );
           expect(original.status).toBe("error");
           expect(original).toHaveProperty("endedAt", expect.any(Number));
-          if (failure === "connection") {
+          if (failure === "empty") {
+            expect(original).toHaveProperty("terminalReply.disposition", "empty");
+          }
+          if (failure !== "billing") {
             await expect
               .poll(() => failureFrames.filter((frame) => frame.runId === accepted.runId))
               .toEqual([expect.objectContaining({ suppressErrorNotice: true })]);
@@ -275,11 +283,13 @@ for (const failure of ["connection", "billing"] as const) {
                 .find((notice) => notice?.runId === accepted.runId);
             };
             await expect.poll(readFailure).toMatchObject({
-              cause: { model: primaryModelId, failoverReason: "timeout" },
+              cause: { model: billingModelId, failoverReason: "billing" },
             });
             const notice = expectDefined(await readFailure(), "visible selected billing notice");
             expect(notice.summary).toMatch(/billing|credit|payment|balance|paid/i);
-            expect(readProviderRunFailurePresentation(notice.cause)?.recoveries).toEqual(["retry"]);
+            expect(readProviderRunFailurePresentation(notice.cause)?.recoveries).toContain(
+              "choose_model",
+            );
           }
           expect(await fs.readFile(path.join(workspace, "started"), "utf8")).toBe("12");
           await fs.writeFile(path.join(workspace, "release"), "");
@@ -344,7 +354,7 @@ for (const failure of ["connection", "billing"] as const) {
             return text ? [text] : [];
           });
           expect(savedAnswers).toEqual([result]);
-          if (failure === "connection") {
+          if (failure !== "billing") {
             expect(
               settledHistory.messages.some(
                 (message) =>
