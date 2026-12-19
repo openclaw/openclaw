@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import {
   createHumanMentionMenu,
@@ -95,6 +96,32 @@ describe("agent suggestions in the @ menu", () => {
     expect(f.menu.state.agents.map((row) => row.id)).toEqual(["scyphazoan"]);
     f.type("ask @");
     expect(f.menu.state.agents.map((row) => row.id)).toEqual(["designer", "scyphazoan"]);
+  });
+
+  it("keeps People closed over a leading @plugin reference", () => {
+    const menu = createHumanMentionMenu();
+    const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
+    vi.spyOn(client, "request").mockResolvedValue({ users: [], truncated: false });
+    menu.syncDirectory({ client, ownerKey: "A", params: { sessionKey: "agent:main:chat" } });
+    menu.syncAgentSource(source({ pluginIds: new Set(["workboard"]) }));
+    const at = (value: string) => ({
+      value,
+      selectionStart: value.length,
+      selectionEnd: value.length,
+    });
+    menu.update(at("@work"), "trigger");
+    flush();
+    expect(menu.open).toBe(true);
+    menu.update(at("@workboard"), "input");
+    flush();
+    expect(menu.open).toBe(false);
+    menu.update(at("@Workboard"), "trigger");
+    flush();
+    expect(menu.open).toBe(false);
+    menu.update(at("ask @workboard"), "trigger");
+    flush();
+    expect(menu.open).toBe(true);
+    menu.dispose();
   });
 
   it("offers no agent once the message already mentions four", () => {

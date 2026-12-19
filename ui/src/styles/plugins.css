@@ -1558,6 +1558,12 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   display: none;
 }
 
+/* Once the rich editor is mounted it renders leading @plugin chips itself;
+   the textarea-era overlay would draw a second copy on top of it. */
+.agent-chat__composer-combobox:has(> .cm-editor) > .agent-chat__plugin-draft-overlay {
+  display: none;
+}
+
 .plugin-catalog-results--rows {
   --catalog-row-columns: 2;
   --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);

@@ -264,6 +264,11 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     }
     const target = directory || agentSource ? findMentionTarget(value, caret) : null;
     const agents = target ? rankAgents(value, target) : [];
+    // A leading `@<pluginId>` is a plugin reference with its own chip; People has nothing to add.
+    const pluginReference =
+      target?.start === 0 &&
+      !agents.length &&
+      Boolean(agentSource?.pluginIds?.has(target.query.toLowerCase()));
     const leftTarget =
       intent === "selection" &&
       previous !== null &&
@@ -273,7 +278,8 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       !target ||
       leftTarget ||
       (!previous && intent !== "trigger") ||
-      (!directory && !agents.length)
+      (!directory && !agents.length) ||
+      pluginReference
     ) {
       if (previous) {
         close(draft);
