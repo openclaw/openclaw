@@ -1,3 +1,4 @@
+import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
@@ -13,17 +14,25 @@ export function captureSessionRestartOperatorSource(
   try {
     // A run started by a restricted session resumes under that session's ceiling.
     const permissionCeiling = readReplyOperationPermissionCeiling(operation);
-    const capture = (authority: Parameters<typeof captureQueuedOperatorRecoverySource>[0]) => {
-      const source: QueuedOperatorRecoverySource = captureQueuedOperatorRecoverySource(
-        authority,
-      ) ?? { kind: "unavailable", reason: "no-source" };
+    const capture = (
+      authority: Parameters<typeof captureQueuedOperatorRecoverySource>[0],
+      requesterOrigin?: RequesterOrigin,
+    ) => {
+      let source: QueuedOperatorRecoverySource = captureQueuedOperatorRecoverySource(authority) ?? {
+        kind: "unavailable",
+        reason: "no-source",
+      };
+      const senderAliases = requesterOrigin?.senderAliases;
+      if ((source.kind === "channel-owner" || source.kind === "channel") && senderAliases?.length) {
+        source = { ...source, senderAliases: [...senderAliases] };
+      }
       return permissionCeiling ? { ...source, permissionCeiling } : source;
     };
     const requester = operation.personalToolParticipants?.resolve(undefined, {
       allowTurnOwner: () => true,
     });
     if (requester) {
-      return capture(requester.operatorAuthority);
+      return capture(requester.operatorAuthority, requester.requesterOrigin);
     }
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
     if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
@@ -36,6 +45,7 @@ export function captureSessionRestartOperatorSource(
         : sources.length === 0 && claim.inputs.length === 1
           ? claim.inputs[0]?.sourceAdapter?.admittedOperatorAuthority
           : undefined,
+      sources.length === 1 ? sources[0]?.run.requesterOrigin : undefined,
     );
   } catch {
     return { kind: "unavailable", reason: "no-source" };

@@ -135,6 +135,8 @@ export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailab
 
 // Mode of a restricted session that sent the run's request; a resumed run keeps it.
 const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).optional();
+// A channel requester's alternate addresses (#222513); a resumed run matches toolsBySender with them.
+const senderAliases = z.array(boundedString).min(1).max(16).optional();
 const queuedSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("gateway"),
@@ -144,6 +146,7 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("channel"),
     snapshot: channelSnapshotSchema,
+    senderAliases,
     permissionCeiling,
   }),
   z.strictObject({
@@ -162,6 +165,7 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
       accountId: boundedString,
       senderId: boundedString,
     }),
+    senderAliases,
     permissionCeiling,
   }),
   z.strictObject({

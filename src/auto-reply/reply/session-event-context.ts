@@ -232,6 +232,7 @@ export function buildSessionEventContext(params: {
     | "sourceTurnId"
     | "internalPluginId"
     | "sourceRunId"
+    | "restartSenderAliases"
     | "completedToolCall"
     | "scheduledAutomation"
     | "memoryImport"
@@ -397,7 +398,7 @@ export function buildSessionEventContext(params: {
       }
     }
   }
-  // A resumed turn keeps its requester's sender so sender-keyed tool policy still applies.
+  // A resumed turn keeps its requester's sender and aliases so sender-keyed tool policy applies.
   // Only on that sender's channel account, where the raw id names the same person.
   const restartSender =
     options.source === "restart" && !isSubagentSessionKey(sessionKey)
@@ -409,6 +410,9 @@ export function buildSessionEventContext(params: {
     normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(restartSender.accountId)
   ) {
     ctx.SenderId = restartSender.senderId;
+    if (options.restartSenderAliases) {
+      ctx.SenderAliases = [...options.restartSenderAliases];
+    }
   }
   setChannelSourceTurnId(ctx, options.sourceTurnId);
   return ctx;

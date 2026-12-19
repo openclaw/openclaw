@@ -862,6 +862,10 @@ async function resumeRestartStore(
                     agentId,
                     sessionKey,
                     source: "restart",
+                    restartSenderAliases:
+                      operatorSource.kind === "channel-owner" || operatorSource.kind === "channel"
+                        ? operatorSource.senderAliases
+                        : undefined,
                     restartProgress: showProgress ? context.lifecycleRuntime : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
