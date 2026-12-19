@@ -200,6 +200,7 @@ export async function reloadGatewayPlugins(
   const channels = createPluginReloadChannels({
     channelManager,
     previousRegistry,
+    previousMetadata,
     skipChannels: isChannelStartupSuppressedByEnvironment(params.env ?? {}),
     previousStopStarted: () => previousStopStarted,
     reloadParams: params,
@@ -333,7 +334,7 @@ export async function reloadGatewayPlugins(
           const registry = preflight.pluginRegistry;
           resourceHandoffIds = selectResourceHandoff(registry, requestedIds);
           channelTargets.clear();
-          channels.collectTargets(registry, changedPluginIds);
+          channels.collectTargets(registry, changedPluginIds, nextMetadata);
           overlap =
             canOverlap(registry, channelTargets.size > 0, params.restartServiceIds) &&
             !params.changedPaths.some(
@@ -478,8 +479,7 @@ export async function reloadGatewayPlugins(
         nextRegistry = loaded.pluginRegistry;
         const { resolvedConfig } = loaded;
         if (overlap) {
-          channels.collectTargets(nextRegistry, changedPluginIds);
-          if (!canOverlap(nextRegistry, channelTargets.size > 0, params.restartServiceIds)) {
+          if (!canOverlap(nextRegistry, false, params.restartServiceIds)) {
             throw new Error(
               "Plugin generation overlap registered an exclusive host resource; remove generationOverlap from its manifest and reload serially.",
             );
@@ -504,7 +504,7 @@ export async function reloadGatewayPlugins(
             validateConfiguredBindings(resolvedConfig),
           ),
         );
-        await channels.stopAdditional(nextRegistry, changedPluginIds);
+        await channels.stopAdditional(nextRegistry, changedPluginIds, nextMetadata);
         await checkpoint();
         const startedServices = await services.start(
           nextRegistry,

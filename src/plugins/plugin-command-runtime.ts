@@ -13,9 +13,9 @@ import {
   pluginCommandSupportsChannel,
   projectPluginCommandNativeMetadata,
 } from "./plugin-command-metadata.js";
-import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
-import { isPluginRegistryRetired } from "./registry-lifecycle.js";
-import type { PluginRecord, PluginRegistry } from "./registry-types.js";
+import { toRegisteredPluginCommand } from "./plugin-command-registry.js";
+import { getPluginRegistryGatewayOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
+import type { PluginCommandRegistration, PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
 
@@ -86,7 +86,9 @@ export function isActiveRunSafePluginCommand(
   commandBody: string,
   options: { channel: string; provider?: string },
 ): boolean {
-  const registry = getPluginRegistryForContext();
+  const scoped = getPluginRegistryForContext();
+  const registry =
+    scoped && isPluginRegistryRetired(scoped) ? resolveLiveRegistry(scoped, false) : scoped;
   if (!registry || isPluginRegistryRetired(registry)) {
     return false;
   }
@@ -120,13 +122,19 @@ type PluginCommandInvocationMatch = Readonly<{
 
 export type PluginCommandRuntime = Readonly<{
   listNativeCandidates: (provider: string) => readonly PluginCommandNativeCandidate[];
-  /** @deprecated Accounts reload automatically; retained for v2026.9.1 callers until the next breaking SDK. */
+  /** @deprecated */
   retainNativeCatalog: (provider: string) => void;
+}>;
+
+type PluginCommandRuntimeEntry = Readonly<{
+  command: RegisteredPluginCommand;
+  registration: PluginCommandRegistration;
 }>;
 
 type PluginCommandRuntimeState = Readonly<{
   registry: PluginRegistry;
   commands: readonly RegisteredPluginCommand[];
+  entries: readonly PluginCommandRuntimeEntry[];
 }>;
 
 type SelectedCommand = {
@@ -183,8 +191,18 @@ const RETIRED_SELECTION_REPLY = {
   text: "⚠️ This command is no longer available after the plugin registry changed. Please try again.",
 } as const;
 
+function resolveLiveRegistry(registry: PluginRegistry, allowContextFallback: boolean) {
+  const owner = getPluginRegistryGatewayOwner(registry);
+  const current = owner
+    ? owner.current()
+    : allowContextFallback
+      ? getPluginRegistryForContext()
+      : null;
+  return current && !isPluginRegistryRetired(current) ? current : undefined;
+}
+
 function createSelectedPluginCommandDispatch(
-  state: PluginCommandRuntimeState,
+  registry: PluginRegistry,
   selection: SelectedCommand["selection"],
   channel: string,
 ): PluginCommandDispatch {
@@ -202,7 +220,7 @@ function createSelectedPluginCommandDispatch(
     },
   }) as PluginCommandDispatch;
   dispatchSelections.set(dispatch, {
-    registry: state.registry,
+    registry,
     selection,
     channel: normalizeOptionalLowercaseString(channel) ?? "",
   });
@@ -284,13 +302,22 @@ export async function executeScheduledPluginCommandDispatch(
 }
 
 export function createPluginCommandRuntime(): PluginCommandRuntime {
-  const registry = getPluginRegistryForContext();
+  const scoped = getPluginRegistryForContext();
+  const registry =
+    scoped && isPluginRegistryRetired(scoped)
+      ? (resolveLiveRegistry(scoped, false) ?? scoped)
+      : scoped;
   if (!registry) {
     throw new Error("Plugin command runtime requires an active or request-scoped registry.");
   }
+  const entries: readonly PluginCommandRuntimeEntry[] = registry.commands.map((registration) => ({
+    command: toRegisteredPluginCommand(registration),
+    registration,
+  }));
   const state: PluginCommandRuntimeState = {
     registry,
-    commands: listRegisteredPluginCommands(registry),
+    commands: entries.map(({ command }) => command),
+    entries,
   };
 
   const assertCurrent = () => {
@@ -304,9 +331,9 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
       assertCurrent();
       const channel = normalizeOptionalLowercaseString(provider) ?? "";
       return Object.freeze(
-        state.commands
-          .filter((command) => pluginCommandSupportsChannel(command, channel))
-          .map((command) => {
+        state.entries
+          .filter(({ command }) => pluginCommandSupportsChannel(command, channel))
+          .map(({ command, registration }) => {
             const metadata = projectPluginCommandNativeMetadata(command, channel);
             return Object.freeze({
               ...metadata,
@@ -315,8 +342,11 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
                 if (args && !command.acceptsArgs) {
                   return Object.freeze({ kind: "non-plugin" as const });
                 }
+                const live = isPluginRegistryRetired(state.registry)
+                  ? resolveLiveRegistry(state.registry, true)
+                  : undefined;
                 return createSelectedPluginCommandDispatch(
-                  state,
+                  live?.commands.includes(registration) ? live : state.registry,
                   { availability: "loaded", command, args },
                   channel,
                 );
@@ -369,7 +399,7 @@ export function matchPluginCommandInvocation(
     }
     return {
       dispatch: createSelectedPluginCommandDispatch(
-        state,
+        state.registry,
         { availability: "manifest-only", plugin },
         channel,
       ),
@@ -380,7 +410,7 @@ export function matchPluginCommandInvocation(
   const metadata = projectPluginCommandNativeMetadata(match.command, provider);
   return {
     dispatch: createSelectedPluginCommandDispatch(
-      state,
+      state.registry,
       { availability: "loaded", command: match.command, args: match.args },
       channel,
     ),

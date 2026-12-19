@@ -673,25 +673,23 @@ when initialization must finish before the child runs.
     `openclaw/plugin-sdk/plugin-command-runtime`. Create one runtime while
     planning the catalog, merge its candidates with built-in and skill entries,
     and retain the winning candidate object in the registered handler closure.
-    A plugin registry replacement drains and restarts loaded channel accounts
-    so their handlers, command catalogs, and routes use the new generation.
-    Manually stopped accounts stay stopped. Ordinary channel config changes
-    still restart only the affected channel or accounts.
-    `retainNativeCatalog(provider)` has been deprecated since 2026.9.2 and
-    will be removed in the next breaking SDK release; it is retained for
-    callers written against 2026.9.1, and existing calls only assert that the
-    captured registry generation is still active.
-    Call `prepareDispatch(rawArgs)` only on that winner and execute the returned
-    dispatch with `dispatch.execute(context)`. Carry an explicit
-    `{ kind: "non-plugin" }` decision for retained built-in and skill winners.
-    This keeps the advertised command and
-    its executable plugin registration on the same registry generation.
+    Registry replacement restarts affected channel accounts only when their
+    plugin, plugin commands, or plugin skills change (including explicit reloads
+    of local or path-linked source skill plugins); unrelated reloads keep
+    unchanged accounts running, and retained candidates rebind new
+    `prepareDispatch(rawArgs)` calls while their registration stays retained.
+    A retained runtime object does not follow a replacement; create a new
+    runtime to re-list. Stopped accounts stay stopped, and `retainNativeCatalog`
+    is deprecated since 2026.9.2 (kept for 2026.9.1 callers). Call
+    `prepareDispatch(rawArgs)` on the winner, execute via
+    `dispatch.execute(context)`, and pass `{ kind: "non-plugin" }` for built-in
+    and skill winners.
 
-    Candidates expose only immutable display/auth/progress metadata plus an
-    opaque process-local dispatch. They do not expose handlers, plugin roots,
-    or registry rows. Dispatches cannot cross runtime factories or channels,
-    and a registry replacement makes new executions return an unavailable
-    result instead of rematching command text against the replacement registry.
+    Candidates expose only immutable display/auth/progress metadata and an
+    opaque process-local dispatch (no handlers, plugin roots, or registry rows).
+    Dispatches cannot cross runtimes or channels; dispatches prepared before a
+    registry replacement, or from a replaced/removed registration, return an
+    unavailable result instead of rematching against the replacement registry.
     A command already admitted before retirement may finish on its captured
     generation. Do not serialize candidates or dispatches; project only their
     display fields into provider API payloads.
