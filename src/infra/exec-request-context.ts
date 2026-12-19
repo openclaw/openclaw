@@ -152,7 +152,7 @@ export function setCurrentExecRequestUnansweredUserReply(unanswered: boolean): v
 export function hasUnansweredUserReplyExecRequestOwner(
   owners: readonly ExecRequestOwner[] | undefined,
 ): boolean {
-  return owners?.some((owner) => owner.unansweredUserReply === true) === true;
+  return owners?.some((owner) => owner.unansweredUserReply) === true;
 }
 
 function forkExecRequestOwners(
