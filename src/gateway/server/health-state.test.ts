@@ -2,7 +2,6 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { createMacosAppInstallOwner } from "../../commands/test-runtime-config-helpers.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -226,6 +225,8 @@ describe("buildGatewaySnapshot update metadata", () => {
 
   it("includes host ownership only in opted-in update detail snapshots", async () => {
     const { buildGatewaySnapshot } = await loadHealthState();
+    const { createMacosAppInstallOwner } =
+      await import("../../commands/test-runtime-config-helpers.js");
     const legacy = { channel: "stable", autoEnabled: false };
     const schedule = { ...legacy, install: { kind: "host", owner: createMacosAppInstallOwner() } };
     getUpdateScheduleMock.mockReturnValue(schedule);
