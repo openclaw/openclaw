@@ -337,7 +337,7 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
       <button
         class={["chat-send-btn chat-send-btn--send", { "chat-send-btn--sending": props.sending }]}
         onClick={(event) => props.onSend(event)}
-        disabled={!hasSendableContent()}
+        disabled={props.recalling || !hasSendableContent()}
         aria-label={sendStatus() ?? description()}
         aria-busy={
           sendBusy() || (props.videoPreparationStatus?.busy ?? props.preparingAttachments)
@@ -447,6 +447,17 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
             <span class="agent-chat__control-label">{cameraLabel()}</span>
           </button>
         </openclaw-tooltip>
+      </Show>
+      <Show
+        when={
+          props.waitingForState &&
+          props.canStop &&
+          hasSendableContent() &&
+          !props.voiceActive &&
+          !props.readDictation?.()?.active
+        }
+      >
+        <AbortAction {...props} />
       </Show>
       <span class="chat-mobile-primary-action chat-desktop-primary-action">
         <PrimaryAction />

@@ -417,3 +417,22 @@ it("projects normalized location and stable provider update identity", () => {
     providerUpdate: event.providerUpdate,
   });
 });
+
+it("classifies groups from the channel's ChatType when the group has no title", () => {
+  const untitled = { GroupSubject: undefined, GroupChannel: undefined };
+  const group = makeCanonicalInbound({ ...untitled, ChatType: "group" });
+  expect(group).toMatchObject({ isGroup: true, groupId: "demo-chat:chat:456" });
+  expect(toInternalMessagePreprocessedContext(group, {})).toMatchObject({ isGroup: true });
+  expect(makeCanonicalInbound({ ...untitled, ChatType: "channel" }).isGroup).toBe(true);
+  expect(makeCanonicalInbound({ ChatType: "direct" }).isGroup).toBe(false);
+});
+
+it("keeps quote provenance on hook media", () => {
+  const canonical = makeCanonicalInbound({
+    media: [audio, { ...photo, source: "quote" }],
+  } as Partial<FinalizedMsgContext>);
+  expect(toPluginMessageReceivedEvent(canonical).media).toEqual([
+    { ...audio, kind: "audio" },
+    { ...photo, kind: "image", source: "quote" },
+  ]);
+});

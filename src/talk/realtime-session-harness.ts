@@ -180,6 +180,13 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
   };
 
   const claimResponseEvent = (event: RealtimeVoiceBridgeEvent): void => {
+    if (event.direction === "client" && event.type === "session.continuity.reset") {
+      responseOwnerTurnId = undefined;
+      responseOwnerId = undefined;
+      suppressNextUnkeyedLegacyTerminal = false;
+      settledResponseIds.clear();
+      return;
+    }
     if (event.direction === "client" && event.type === "response.create") {
       responseOwnerTurnId = ensureTurn();
       return;
@@ -207,6 +214,13 @@ export function createRealtimeVoiceSessionHarness<TForcedConsultContext = unknow
       return { ok: false, reason: "no_active_turn" };
     }
     if (talk.activeTurnId !== turnId) {
+      if (
+        !outcome.responseId &&
+        !responseOwnerId &&
+        bridge?.bridge.announcesResponseStart === false
+      ) {
+        responseOwnerTurnId = undefined;
+      }
       return { ok: false, reason: "stale_turn" };
     }
     talk.finishOutputAudio({

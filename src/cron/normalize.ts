@@ -8,7 +8,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
-import { sanitizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdStrict, sanitizeAgentId } from "../routing/session-key.js";
 import { shouldDefaultCronDeliveryToAnnounce } from "./delivery-defaults.js";
 import { parseDeliveryInput } from "./delivery-field-schemas.js";
 import { normalizeCronInferenceBinding } from "./inference-binding.js";
@@ -156,10 +156,10 @@ function coerceSchedule(schedule: UnknownRecord) {
   return { ...next };
 }
 
-function coerceTrigger(trigger: UnknownRecord): UnknownRecord {
+function coerceTrigger(trigger: UnknownRecord, authored = false): UnknownRecord {
   const input = snapshotOwnCronRecord(trigger);
   const script = typeof input.script === "string" ? input.script.trim() : "";
-  const once = parseBoolean(input.once);
+  const once = parseBoolean(input.once) ?? (authored ? input.once : undefined);
   return {
     script,
     ...(once !== undefined ? { once } : {}),
@@ -276,13 +276,24 @@ function normalizeWakeMode(raw: unknown) {
 
 export function normalizeCronJobInput(
   raw: unknown,
-  options: NormalizeOptions = { applyDefaults: false },
+  options: NormalizeOptions & { authored?: boolean } = { applyDefaults: false },
 ): UnknownRecord | null {
   if (!isRecord(raw)) {
     return null;
   }
   const base = snapshotOwnCronRecord(raw);
   const next = snapshotOwnCronRecord(base);
+
+  function normalizeTarget(value: string, field: "agentId" | "owner.agentId") {
+    if (!options.authored) {
+      return sanitizeAgentId(value);
+    }
+    const id = normalizeAgentIdStrict(value);
+    if (!id.ok) {
+      throw new TypeError(`Invalid ${field}. Use an agent ID from agents.list.`);
+    }
+    return id.value;
+  }
 
   for (const field of ["declarationKey", "displayName"] as const) {
     if (field in base && typeof base[field] === "string") {
@@ -304,7 +315,7 @@ export function normalizeCronJobInput(
     );
     if (agentId || sessionKey || accountId) {
       next.owner = {
-        ...(agentId ? { agentId: sanitizeAgentId(agentId) } : {}),
+        ...(agentId ? { agentId: normalizeTarget(agentId, "owner.agentId") } : {}),
         ...(sessionKey ? { sessionKey } : {}),
         ...(accountId ? { accountId } : {}),
       };
@@ -341,7 +352,7 @@ export function normalizeCronJobInput(
     if (typeof base[field] === "string") {
       const trimmed = base[field].trim();
       if (trimmed) {
-        next[field] = field === "agentId" ? sanitizeAgentId(trimmed) : trimmed;
+        next[field] = field === "agentId" ? normalizeTarget(trimmed, field) : trimmed;
       } else {
         delete next[field];
       }
@@ -378,13 +389,13 @@ export function normalizeCronJobInput(
   }
 
   if (isRecord(base.payload)) {
-    next.payload = normalizeCronPayload(base.payload);
+    next.payload = normalizeCronPayload(base.payload, options.authored);
   }
 
   if ("trigger" in base && base.trigger !== null) {
     if (isRecord(base.trigger)) {
-      next.trigger = coerceTrigger(base.trigger);
-    } else {
+      next.trigger = coerceTrigger(base.trigger, options.authored);
+    } else if (!options.authored || base.trigger === undefined) {
       delete next.trigger;
     }
   }
@@ -484,6 +495,7 @@ export function normalizeCronJobCreate(
   return normalizeCronJobInput(raw, {
     applyDefaults: true,
     ...options,
+    authored: true,
   }) as CronJobCreate | null;
 }
 
@@ -494,5 +506,6 @@ export function normalizeCronJobPatch(
   return normalizeCronJobInput(raw, {
     applyDefaults: false,
     ...options,
+    authored: true,
   }) as CronJobPatch | null;
 }

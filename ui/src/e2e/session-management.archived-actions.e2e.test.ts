@@ -1,9 +1,12 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator } from "playwright";
 import { it, expect } from "vitest";
 import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   closeChatDetails,
@@ -32,18 +35,47 @@ const branches = (current: string, other: string) => ({
 });
 
 async function expectVersionAuthority(activePane: Locator, mobile: boolean, disabled: boolean) {
+  const capture = async (state: "entry" | "outcome", region: Locator) => {
+    if (disabled && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      const frame = await takeControlUiScreenshotFrame(activePane.page(), region, [region], {
+        elements: [region],
+        animations: "disabled",
+      });
+      const name = `versions-archived-${mobile ? "mobile" : "desktop"}-${state}`;
+      await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.png);
+      await writeFile(
+        path.join(suite.artifactDir, `${name}-bounds.json`),
+        JSON.stringify(frame.elements.map(({ bounds }) => bounds)),
+      );
+    }
+  };
   if (!mobile) {
     const trigger = activePane.locator(".chat-header-session-menu__trigger");
     await ui.visible(trigger, 10_000);
     await trigger.click();
     const versions = activePane.locator('button[data-value="submenu:versions"]');
     await ui.visible(versions, 10_000);
-    await expect.poll(() => versions.isDisabled()).toBe(disabled);
-    await activePane.page().keyboard.press("Escape");
+    expect(await versions.isDisabled()).toBe(false);
+    await capture("entry", versions.locator("xpath=ancestor::*[@role='menu'][1]"));
+    await versions.click();
+    const other = activePane
+      .locator('button[data-value^="version:"]')
+      .filter({ hasText: "Other branch" });
+    await ui.visible(other, 10_000);
+    await expect.poll(() => other.isDisabled()).toBe(disabled);
+    if (disabled) {
+      // Disabled native buttons cannot take focus; target the row instead of sending keys elsewhere.
+      const box = await ui.bounds(other);
+      await other.page().mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      expect(await other.isDisabled()).toBe(true);
+    }
+    await capture("outcome", other.locator("xpath=ancestor::*[@role='menu'][1]"));
+    await trigger.click();
     await expect.poll(() => versions.isVisible()).toBe(false);
     return;
   }
   const details = await openChatDetails(activePane);
+  await capture("entry", details);
   await details.locator('[data-details-destination="versions"]').click();
   const versions = details.locator('.chat-mobile-details-page[data-details-page="versions"]');
   const other = versions.getByRole("radio", { name: /^Other branch/u });
@@ -53,6 +85,7 @@ async function expectVersionAuthority(activePane: Locator, mobile: boolean, disa
     await other.press("Enter");
     await expect.poll(() => other.getAttribute("aria-checked")).toBe("false");
   }
+  await capture("outcome", versions);
   await closeChatDetails(activePane);
 }
 

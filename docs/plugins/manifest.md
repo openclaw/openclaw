@@ -294,7 +294,7 @@ credentials, approvals, or external-effect authorization. See
 | `themes`                             | No       | `object[]`                   | Static theme IDs, names, descriptions, and plugin-relative JSON sources. Enabled plugins contribute to the shared settings and agent theme catalog; plugin reload refreshes palette edits without a Gateway restart. See [Themes](/plugins/manifest/surfaces#themes).                                                                                                                          |
 | `contracts`                          | No       | `object`                     | Static capability ownership snapshot for external auth hooks, embeddings, speech, realtime transcription, realtime voice, media-understanding, image/video/music generation, web fetch, web search, worker providers, document/web-content extraction, and tool ownership.                                                                                                                     |
 | `transcriptSources`                  | No       | `Record<string, object>`     | Static transcript source names and auto-start locator requirements for IDs declared in `contracts.transcriptSourceProviders`. See [Transcript sources reference](/plugins/manifest/surfaces#transcript-sources-reference).                                                                                                                                                                     |
-| `configContracts`                    | No       | `object`                     | Manifest-owned config behavior consumed by generic core helpers: dangerous-flag detection, SecretRef migration targets, and legacy config-path narrowing. See [configContracts reference](/plugins/manifest/config-and-secrets#configcontracts-reference).                                                                                                                                     |
+| `configContracts`                    | No       | `object`                     | Manifest-owned config behavior consumed by generic core helpers: executable argument review, dangerous-flag detection, SecretRef migration targets, and legacy config-path narrowing. See [configContracts reference](/plugins/manifest/config-and-secrets#configcontracts-reference).                                                                                                         |
 | `mediaUnderstandingProviderMetadata` | No       | `Record<string, object>`     | Cheap media-understanding defaults for provider ids declared in `contracts.mediaUnderstandingProviders`.                                                                                                                                                                                                                                                                                       |
 | `imageGenerationProviderMetadata`    | No       | `Record<string, object>`     | Cheap image-generation auth metadata for provider ids declared in `contracts.imageGenerationProviders`, including provider-owned auth aliases and base-url guards.                                                                                                                                                                                                                             |
 | `videoGenerationProviderMetadata`    | No       | `Record<string, object>`     | Cheap video-generation auth metadata for provider ids declared in `contracts.videoGenerationProviders`, including provider-owned auth aliases and base-url guards.                                                                                                                                                                                                                             |
@@ -308,6 +308,7 @@ credentials, approvals, or external-effect authorization. See
 | `description`                        | No       | `string`                     | Short summary shown in plugin surfaces.                                                                                                                                                                                                                                                                                                                                                        |
 | `catalog`                            | No       | `object`                     | Optional presentation hints for plugin catalog surfaces. This metadata does not install, enable, or grant trust to a plugin.                                                                                                                                                                                                                                                                   |
 | `recommendedPrompts`                 | No       | `string[]`                   | Up to three author-written starter prompts, read without executing plugin code. See [Recommended prompts](#recommended-prompts).                                                                                                                                                                                                                                                               |
+| `recipes`                            | No       | `object[]`                   | Static [recipes](#recipes) for other plugins.                                                                                                                                                                                                                                                                                                                                                  |
 | `categories`                         | No       | `string[]`                   | One to three controlled catalog category slugs, ordered with the primary category first. Bundled plugins must declare exactly one active category.                                                                                                                                                                                                                                             |
 | `version`                            | No       | `string`                     | Informational plugin version.                                                                                                                                                                                                                                                                                                                                                                  |
 | `configGroups`                       | No       | `object[]`                   | Author-defined Settings sections with unique ids, titles, optional integer order, and immediate config property names. See [configGroups](/plugins/manifest/setup-and-auth#configgroups-reference).                                                                                                                                                                                            |
@@ -376,6 +377,24 @@ hex SHA-256 of the UTF-8 bytes of the normalized example as published, not its
 position in the list. If the current catalog no longer contains that example,
 OpenClaw only opens the plugin page. Existing `openclaw://plugins/install` links
 still open the plugin page without selecting an example.
+
+## Recipes
+
+```json
+{
+  "recipes": [
+    {
+      "kind": "garden.report",
+      "version": 1,
+      "id": "weekly",
+      "spec": { "title": "Harvest" }
+    }
+  ]
+}
+```
+
+Declare up to 16 recipes. Use a unique `id` per kind and a positive integer `version`.
+See [recipe validation and discovery](/gateway/protocol/rpc-system-and-channels#plugin-management).
 
 ## Catalog categories
 

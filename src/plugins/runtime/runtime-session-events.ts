@@ -43,6 +43,9 @@ function enqueueSessionEvent(
     contextKey?: string;
     idempotencyKey?: string;
     deliveryContext?: DeliveryContext;
+    groupSpace?: string;
+    groupParentId?: string;
+    groupChannel?: string;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
     createIfMissing?: true;
@@ -90,6 +93,9 @@ function enqueueSessionEvent(
     ...(sourceTurnId ? { sourceTurnId } : {}),
     contextKey: options.contextKey,
     deliveryContext: options.deliveryContext,
+    groupSpace: options.groupSpace,
+    groupParentId: options.groupParentId,
+    groupChannel: options.groupChannel,
     abortSignal: options.abortSignal,
     expectedTarget,
     createIfMissing: options.createIfMissing,

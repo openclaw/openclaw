@@ -26,7 +26,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - Reuse valid proof; complete required gates within user/host limits. Broaden
   or repeat for changed inputs, failures or named risks. Report gaps.
 - Follow scoped `AGENTS.md`; authoring/reviewing tests: use
-  [boundary guide](../../../docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary)
+  [boundary guide](../../../contributing/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary)
   and [test-audit](../test-audit/SKILL.md).
 
 ## Select the proof
@@ -42,8 +42,8 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - Workflow: `git diff --check` + `pnpm check:workflows`.
 - Docs only: relevant docs/link/format checks + `git diff --check`; no runtime tests.
 
-- Read on demand: [local commands](../../../docs/reference/test.md),
-  [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md), [OpenClaw remote setup](../../../docs/reference/test/remote-proof.md),
+- Read on demand: [local commands](../../../contributing/reference/test.md),
+  [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md), [OpenClaw remote setup](../../../contributing/reference/test/remote-proof.md),
   [package/Docker proof](references/package-and-docker.md),
   [release CI](../release-openclaw-ci/SKILL.md),
   [plugin release matrix](../release-openclaw-plugin-testing/SKILL.md),
@@ -61,7 +61,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## Source and state boundaries
 
 - Never execute untrusted contributor/fork code, wrappers, config locally.
-  Use secretless fork CI or the [AWS build warmup](../../../docs/reference/test/remote-proof.md#untrusted-aws-builds)
+  Use secretless fork CI or the [AWS build warmup](../../../contributing/reference/test/remote-proof.md#untrusted-aws-builds)
   from trusted `main`: `node scripts/crabbox-wrapper.mjs warmup --provider aws`
   with the required isolation flags. Never use a credential-hydrated Testbox.
   Credentialed execution: maintainer approval after review required; never hydrate untrusted lease.
@@ -88,10 +88,10 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 
 ### Baseline and expected-failure exceptions
 
-Implementers may approve narrow baseline, snapshot, ignore or expected-failure entries only after verifying each against source and recording its reason in the PR. Blanket or unverified exceptions require approval. Never mask regressions or user-data changes. Exact shrink-only updates are maintenance. See the [cost budget](../../../docs/help/testing/writing-tests.md#cost-budget).
+Implementers may approve narrow baseline, snapshot, ignore or expected-failure entries only after verifying each against source and recording its reason in the PR. Blanket or unverified exceptions require approval. Never mask regressions or user-data changes. Exact shrink-only updates are maintenance. See the [cost budget](../../../contributing/help/testing/writing-tests.md#cost-budget).
 
 For module mocks, follow the
-[fixture contract](../../../docs/help/testing/fixtures.md#module-mocks-and-export-completeness).
+[fixture contract](../../../contributing/help/testing/fixtures.md#module-mocks-and-export-completeness).
 When an isolation annotation retires an existing baseline entry, commit the annotation and corresponding baseline removal together.
 Inspect the full baseline diff because `--prune` scans the whole checkout.
 Verify the updated baseline with a guard run without `--prune`.

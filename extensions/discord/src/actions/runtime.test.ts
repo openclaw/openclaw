@@ -8,6 +8,7 @@ import {
 } from "discord-api-types/v10";
 import type { OpenClawConfig, DiscordActionConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
 import { clearPresences, setPresence } from "../monitor/presence-cache.js";
 import { DiscordThreadInitialMessageError } from "../send.js";
 import * as discordGuildActionRuntime from "../send.js";
@@ -326,6 +327,38 @@ describe("handleDiscordAction messaging", () => {
     }
   });
 
+  it("does not resolve a DM or track when reactions are disabled", async () => {
+    const bind = vi.fn();
+    await expect(
+      withDiscordReactionTracking(bind, () =>
+        handleMessagingAction(
+          "react",
+          { to: "user:U1", messageId: "M1", emoji: "✅", trackToolCalls: true },
+          { reactions: false },
+          discordCfg({ groupPolicy: "open" }),
+        ),
+      ),
+    ).rejects.toThrow(/reactions are disabled/);
+    expect(resolveDiscordTargetChannelId).not.toHaveBeenCalled();
+    expect(bind).not.toHaveBeenCalled();
+  });
+
+  it("does not track a failed reaction add", async () => {
+    const bind = vi.fn();
+    vi.mocked(reactMessageDiscord).mockRejectedValueOnce(new Error("provider failed"));
+    await expect(
+      withDiscordReactionTracking(bind, () =>
+        handleMessagingAction(
+          "react",
+          { channelId: "C1", messageId: "M1", emoji: "✅", trackToolCalls: true },
+          {},
+          discordCfg({ groupPolicy: "open" }),
+        ),
+      ),
+    ).rejects.toThrow("provider failed");
+    expect(bind).not.toHaveBeenCalled();
+  });
+
   it("resolves Discord DM targets for reaction adds", async () => {
     const cfg: OpenClawConfig = discordCfg({
       groupPolicy: "open",
@@ -335,7 +368,21 @@ describe("handleDiscordAction messaging", () => {
     const resolveReactionTarget = vi.fn(async () => ({ channelId: "DM1" }));
     vi.mocked(resolveDiscordTargetChannelId).mockImplementation(resolveReactionTarget);
 
-    await handleMessagingAction("react", { to: "user:U1", messageId: "M1", emoji: "✅" }, {}, cfg);
+    const bind = vi.fn();
+    await withDiscordReactionTracking(bind, () =>
+      handleMessagingAction(
+        "react",
+        { to: "user:U1", messageId: "M1", emoji: "✅", trackToolCalls: true },
+        {},
+        cfg,
+      ),
+    );
+    expect(bind).toHaveBeenCalledWith({
+      accountId: "work",
+      channelId: "DM1",
+      messageId: "M1",
+      emoji: "✅",
+    });
 
     expectProviderCall(resolveReactionTarget, ["user:U1"], { cfg, accountId: "work" });
     expectProviderCall(reactMessageDiscord, ["DM1", "M1", "✅"], { cfg, accountId: "work" });

@@ -1,6 +1,6 @@
 import { brotliCompressSync, constants } from "node:zlib";
-import { gzip } from "libdeflate";
 import { isControlUiChatLocalePreloadAsset } from "./control-ui-chat-locale-preloads.ts";
+import { gzipControlUiAsset } from "./control-ui-gzip.ts";
 
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
   const asset = file.toLowerCase();
@@ -31,18 +31,22 @@ export function measureControlUiBudgetAsset(
   source: string,
   normalize: (source: string) => string,
   served: { gzipBytes: number; brotliBytes: number },
-  compression: { eligible: boolean; boot: boolean },
+  compression: { eligible: boolean; boot: boolean; indexedGzip?: boolean },
 ) {
   const normalized = normalize(source);
   if (normalized === source) {
     return { gzipBytes: served.gzipBytes, brotliBytes: served.brotliBytes };
   }
   const body = Buffer.from(normalized);
+  const gzipBytes =
+    (compression.indexedGzip ?? compression.eligible)
+      ? Math.min(body.byteLength, gzipControlUiAsset(body).byteLength)
+      : body.byteLength;
   if (!compression.eligible) {
-    return { gzipBytes: body.byteLength, brotliBytes: body.byteLength };
+    return { gzipBytes, brotliBytes: body.byteLength };
   }
   return {
-    gzipBytes: Math.min(body.byteLength, gzip(body, 12).byteLength),
+    gzipBytes,
     brotliBytes: Math.min(
       body.byteLength,
       brotliCompressSync(body, {

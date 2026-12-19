@@ -7,7 +7,69 @@ import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescrip
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+const observedBatches = vi.hoisted((): { current: string[][] | undefined } => ({
+  current: undefined,
+}));
+vi.mock("../../scripts/lib/native-typescript.mts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../scripts/lib/native-typescript.mts")>();
+  return {
+    ...actual,
+    createNativeTypeScriptParser: (
+      ...args: Parameters<typeof actual.createNativeTypeScriptParser>
+    ) => {
+      const parser = actual.createNativeTypeScriptParser(...args);
+      const parse = parser.parseSourceFiles;
+      parser.parseSourceFiles = (sources) => {
+        observedBatches.current?.push(sources.map(({ fileName }) => fileName));
+        return parse(sources);
+      };
+      return parser;
+    },
+  };
+});
+afterEach(() => {
+  observedBatches.current = undefined;
+  vi.restoreAllMocks();
+});
+
+it("bounds native parser batches without losing ordered working-tree or staged diagnostics", () => {
+  const root = directories.make("sql-portability-batches-");
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  fs.mkdirSync(path.join(root, "src"));
+  const files = Array.from(
+    { length: 35 },
+    (_, index) => `src/query-${String(index).padStart(2, "0")}.ts`,
+  );
+  for (const file of files) {
+    fs.writeFileSync(path.join(root, file), "export const sql = 1;\n");
+  }
+  const first = files[0]!;
+  const last = files.at(-1)!;
+  fs.writeFileSync(path.join(root, first), "rows.limit(-1);\n");
+  fs.writeFileSync(path.join(root, last), 'eb.fn("max", ["a", "b"]);\n');
+  fs.writeFileSync(path.join(root, "schema.sql"), "SELECT min(a,b);\n");
+  fs.writeFileSync(path.join(root, "src", "schema.sql"), "SELECT min(a,b);\n");
+  fs.writeFileSync(path.join(root, "src", "safe.ts"), "export const answer = 42;\n");
+  fs.writeFileSync(path.join(root, "src", "ignored.test.ts"), "rows.limit(-1);\n");
+  execFileSync("git", ["add", "."], { cwd: root });
+  fs.writeFileSync(path.join(root, last), "rows.limit(1);\n");
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  for (const staged of [false, true]) {
+    observedBatches.current = [];
+    errors.mockClear();
+    expect(main(root, staged)).toBe(1);
+    expect(observedBatches.current.flat()).toEqual(files);
+    expect(Math.max(...observedBatches.current.map((batch) => batch.length))).toBeLessThanOrEqual(
+      32,
+    );
+    expect(errors.mock.calls.flat()).toEqual([
+      "src/schema.sql:1: multi-argument min; use the database-engine dialect owner.",
+      `${first}:1: negative LIMIT; use the database-engine dialect owner.`,
+      ...(staged ? [`${last}:1: multi-argument max; use the database-engine dialect owner.`] : []),
+    ]);
+  }
+});
 
 it("rejects SQLite scalar extrema and negative LIMIT expressions without confusing aggregates or SQL data", () => {
   const cases = [
@@ -17,6 +79,8 @@ it("rejects SQLite scalar extrema and negative LIMIT expressions without confusi
     ['eb.fn.max("a")', []],
     ["rows.limit(-1)", ["negative LIMIT"]],
     ["rows.limit(eb.lit(-1))", ["negative LIMIT"]],
+    ["rows.limit(eb => eb.val(-1))", ["negative LIMIT"]],
+    ["rows.limit((eb) => { return eb.lit(-1); })", ["negative LIMIT"]],
     ["rows.limit(sql`-1`)", ["negative LIMIT"]],
     ["rows.limit(sql`${-1}`)", ["negative LIMIT"]],
     ["rows.limit(20).offset(10)", []],

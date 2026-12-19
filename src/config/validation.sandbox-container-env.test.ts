@@ -9,7 +9,7 @@ describe("sandbox container environment validation", () => {
   it.each([
     { backend: "docker", key: "SYNTHETIC-BAD-NAME", value: "synthetic-private-invalid-name-value" },
     {
-      backend: "podman",
+      backend: "Podman",
       key: "SYNTHETIC_NUL",
       value: "synthetic-private-before\0synthetic-private-after",
     },
@@ -23,7 +23,7 @@ describe("sandbox container environment validation", () => {
     expect(issue.path).toBe("agents.defaults.sandbox.docker.env." + key);
     for (const hint of [
       key,
-      backend === "podman" ? "Podman" : "Docker",
+      backend.toLowerCase() === "podman" ? "Podman" : "Docker",
       "portable",
       "single-line",
       "NUL",

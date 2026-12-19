@@ -136,18 +136,7 @@ describe("resolveTurnToolSurface on a system turn", () => {
   });
 });
 
-it.each([
-  [
-    "a turn policy",
-    (wrapped: AnyAgentTool) =>
-      resolveTurnToolSurface({
-        turnTools: [],
-        sessionTools: [wrapped],
-        outsideTurnReason: (name) => `${name} refused`,
-        ownerOnlyDenied: new Set(),
-      }).tools[0]!,
-  ],
-])("never hands the source's preparer to a tool %s refuses", async (_label, refuse) => {
+it("never hands the source's preparer to a tool a turn policy refuses", async () => {
   let ran = false;
   const source = fakeTool("exec", "exec");
   source.execute = async () => {
@@ -156,7 +145,12 @@ it.each([
   };
   const wrapped = wrapToolWithBeforeToolCallHook(source);
   expect(getInternalToolExecutionPreparer(wrapped)).toBeDefined();
-  const refused = refuse(wrapped);
+  const refused = resolveTurnToolSurface({
+    turnTools: [],
+    sessionTools: [wrapped],
+    outsideTurnReason: (name) => `${name} refused`,
+    ownerOnlyDenied: new Set(),
+  }).tools[0]!;
   expect(getInternalToolExecutionPreparer(refused)).toBeUndefined();
   expect((await refused.execute("call", {})).details).toMatchObject({ gated: true });
   expect(ran).toBe(false);

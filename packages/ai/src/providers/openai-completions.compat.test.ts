@@ -273,23 +273,19 @@ describe("OpenAI-compatible completions compatibility", () => {
       model: createModel({ baseUrl: "https://opencode.ai/zen/v1" }),
       expectedHeaders: { "x-opencode-session": "session-123" },
     },
-  ])(
-    "sends exact $name session-affinity headers",
-    async ({ model, expectedHeaders, ...testCase }) => {
-      await streamOpenAICompletions(model, context, {
-        apiKey: "test",
-        sessionId: "session-123",
-        ...testCase,
-      }).result();
+  ])("sends exact $name session-affinity headers", async ({ model, expectedHeaders }) => {
+    await streamOpenAICompletions(model, context, {
+      apiKey: "test",
+      sessionId: "session-123",
+    }).result();
 
-      const clientOptions = mockOpenAI.clientOptions[0] as {
-        defaultHeaders?: Record<string, string>;
-      };
-      expect(mockOpenAI.clientOptions).toHaveLength(1);
-      expect(mockOpenAI.clientOptions[0]).toMatchObject({ apiKey: "test" });
-      expect(clientOptions.defaultHeaders).toEqual(expectedHeaders);
-    },
-  );
+    const clientOptions = mockOpenAI.clientOptions[0] as {
+      defaultHeaders?: Record<string, string>;
+    };
+    expect(mockOpenAI.clientOptions).toHaveLength(1);
+    expect(mockOpenAI.clientOptions[0]).toMatchObject({ apiKey: "test" });
+    expect(clientOptions.defaultHeaders).toEqual(expectedHeaders);
+  });
 
   it("uses host-normalized provider attribution for session-affinity headers", async () => {
     configureAiTransportHost({

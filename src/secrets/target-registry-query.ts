@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { PLUGIN_ORIGIN_PRIORITIES } from "../plugins/record-groups.js";
 import { formatConcreteConfigPath, type ConcreteConfigPathSegment } from "../shared/dot-path.js";
 import { loadChannelSecretContractApi } from "./channel-contract-api.js";
 import { getPath } from "./path-utils.js";
@@ -462,6 +463,75 @@ export function resolveConfigSecretTargetByPath(
     resolvePlanTargetAgainstEntries(candidate, getPluginOwnedConfigPathEntries(pathTokens)) ??
     resolvePlanTargetAgainstEntries(candidate, getPluginOwnedConfigPathEntries(pathTokens, true))
   );
+}
+
+export function createConfigSecretTargetPathMatcher(params?: {
+  config?: OpenClawConfig;
+  manifestRegistry: Pick<PluginManifestRegistry, "plugins">;
+}): (pathTokens: readonly ConcreteConfigPathSegment[]) => boolean {
+  const coreEntries = getCompiledCoreSecretTargetRegistryState().openClawCompiledSecretTargets;
+  type Owner = {
+    plugin: PluginManifestRecord;
+    manifest?: CompiledTargetRegistryEntry[];
+    withChannels?: CompiledTargetRegistryEntry[];
+  };
+  const owners = new Map<string, Owner>();
+  for (const plugin of params?.manifestRegistry.plugins ?? []) {
+    const current = owners.get(plugin.id);
+    if (
+      !current ||
+      PLUGIN_ORIGIN_PRIORITIES[plugin.origin].explicit <
+        PLUGIN_ORIGIN_PRIORITIES[current.plugin.origin].explicit
+    ) {
+      owners.set(plugin.id, { plugin });
+    }
+  }
+  const prepare = (owner: Owner, includeChannelContracts: boolean) => {
+    const key = includeChannelContracts ? "withChannels" : "manifest";
+    return (owner[key] ??= buildSecretTargetRegistryFromPlugins([owner.plugin], {
+      config: params?.config,
+      pluginConfig: { pluginIds: [owner.plugin.id], includeChannelContracts },
+    })
+      .filter((entry) => entry.configFile === "openclaw.json")
+      .map(compileTargetRegistryEntry));
+  };
+  return (pathTokens) => {
+    const matches = (entries: readonly CompiledTargetRegistryEntry[]) =>
+      entries.some(
+        (entry) =>
+          matchPathTokens(pathTokens, entry.pathTokens) !== null ||
+          (entry.refPathTokens !== undefined &&
+            matchPathTokens(pathTokens, entry.refPathTokens) !== null),
+      );
+    if (matches(coreEntries)) {
+      return true;
+    }
+    if (pathTokens[0] === "plugins") {
+      const id = pathTokens[2];
+      const owner =
+        pathTokens[1] === "entries" && typeof id === "string" && pathTokens[3] === "config"
+          ? owners.get(id)
+          : undefined;
+      return Boolean(owner && (matches(prepare(owner, false)) || matches(prepare(owner, true))));
+    }
+    const channelId = pathTokens[0] === "channels" ? pathTokens[1] : undefined;
+    if (typeof channelId !== "string" || !channelId) {
+      return false;
+    }
+    for (const owner of owners.values()) {
+      const plugin = owner.plugin;
+      if (
+        (plugin.channels.includes(channelId) ||
+          Object.hasOwn(plugin.channelConfigs ?? {}, channelId) ||
+          plugin.channelCatalogMeta?.id === channelId ||
+          plugin.packageChannel?.id === channelId) &&
+        matches(prepare(owner, true))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 }
 
 export function discoverConfigSecretTargets(

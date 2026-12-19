@@ -4,8 +4,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { retainEmbeddedSessionPromptState } from "../agents/embedded-agent-runner/session-prompt-state.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
@@ -23,8 +23,8 @@ const creatorTools = ["exec", "ls", "message", "process", "read", "sessions_spaw
 it("retains exact invitation access through turns, patches, and creator-reviewed exec", async ({
   signal,
 }) => {
-  const waiting = createDeferred<unknown>();
-  const requested = createDeferred<{ id: string; request: unknown; canDecide?: boolean }>();
+  const waiting = createTestCheckpoint<unknown>();
+  const requested = createTestCheckpoint<{ id: string; request: unknown; canDecide?: boolean }>();
   const toolOutputs: unknown[] = [];
   await withInvitedGuestGateway(
     signal,
@@ -234,8 +234,7 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
           { signal },
         );
         const terminal = creator.request("agent.wait", { runId: "participation-exec" }, { signal });
-        const approval = await awaitGateBeforeSettlement(
-          requested.promise,
+        const approval = await requested.waitBefore(
           terminal,
           "Exec ended before registering its creator approval",
         );
@@ -249,11 +248,7 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
           },
         });
         expect(
-          await awaitGateBeforeSettlement(
-            waiting.promise,
-            terminal,
-            "Participant waiting status missing",
-          ),
+          await waiting.waitBefore(terminal, "Participant waiting status missing"),
         ).toMatchObject({ phase: "participant", status: "pending", approvalId: approval.id });
         expect(events.invited.some((event) => event.event === "exec.approval.requested")).toBe(
           false,
@@ -333,9 +328,14 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
 it("serializes the exact invited tool ceiling without leaking it into creator or sibling turns", async ({
   signal,
 }) => {
+  let denyAccess: ((id: string) => void) | undefined;
   await withInvitedGuestGateway(
     signal,
     async ({ sender, invited, carol, providerRequests, providerReplies }) => {
+      denyAccess = (id) =>
+        void sender
+          .request("plugin.approval.resolve", { id, decision: "deny" }, { signal })
+          .catch(() => {});
       const shared = await sender.request<{ key: string; sessionId: string }>(
         "sessions.create",
         {
@@ -426,7 +426,7 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
         .filter((item) => item.type === "function_call_output")
         .map((item) => item.output);
       expect(outputs).toHaveLength(1);
-      expect(outputs[0]).toMatch(/^exec is outside this participant's access/);
+      expect(outputs[0]).toMatch(/^The session creator denied this call to exec/);
       expect(outputs[0]).not.toContain("forbidden-exec-ran");
       providerReplies.reply = undefined;
       expect(providerToolNames((await turn(sender, sibling.key, "narrow-sibling"))[0]!)).toEqual(
@@ -449,6 +449,12 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
         toolSearch: true,
         exec: { host: "gateway", security: "full", ask: "off" },
       },
+      onSenderEvent: (event) => {
+        const payload = event.payload as { id?: unknown };
+        if (event.event === "plugin.approval.requested" && typeof payload?.id === "string") {
+          denyAccess?.(payload.id);
+        }
+      },
     },
   );
 });
@@ -456,9 +462,15 @@ it("serializes the exact invited tool ceiling without leaking it into creator or
 it("keeps a sender-denied tool's ordinary refusal for a participant instead of a requestable one", async ({
   signal,
 }) => {
+  const accessRequests: { id: string; request: { toolName?: string } }[] = [];
+  let resolveAccess: ((id: string) => void) | undefined;
   await withInvitedGuestGateway(
     signal,
     async ({ sender, invited, carol, providerRequests, providerReplies, state }) => {
+      resolveAccess = (id) =>
+        void sender
+          .request("plugin.approval.resolve", { id, decision: "deny" }, { signal })
+          .catch(() => {});
       const shared = await sender.request<{ key: string; sessionId: string }>(
         "sessions.create",
         { agentId: "main", label: "Sender policy", visibility: "shared", permissionMode: "full" },
@@ -505,7 +517,8 @@ it("keeps a sender-denied tool's ordinary refusal for a participant instead of a
       expect(outputs).toHaveLength(2);
       expect(outputs[0]).toBe("write is outside the tools this run allows. Do not retry write.");
       expect(outputs[0]).not.toMatch(/requestable|session creator/);
-      expect(outputs[1]).toMatch(/^ls is outside this participant's access/);
+      expect(outputs[1]).toMatch(/^The session creator denied this call to ls/);
+      expect(accessRequests.map(({ request }) => request.toolName)).toEqual(["ls"]);
       await expect(fs.access(path.join(state.workspaceDir, "sender-denied.txt"))).rejects.toThrow();
     },
     {
@@ -517,6 +530,13 @@ it("keeps a sender-denied tool's ordinary refusal for a participant instead of a
         codeMode: false,
         toolSearch: false,
         toolsBySender: { "*": { deny: ["write"] } },
+      },
+      onSenderEvent: (event) => {
+        const payload = event.payload as { id?: unknown; request?: { toolName?: string } };
+        if (event.event === "plugin.approval.requested" && typeof payload?.id === "string") {
+          accessRequests.push({ id: payload.id, request: payload.request ?? {} });
+          resolveAccess?.(payload.id);
+        }
       },
     },
   );

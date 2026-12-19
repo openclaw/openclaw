@@ -5,6 +5,8 @@ scenario:
   surface: runtime
   category: agent-runtime.agent-turn-execution
   coverage:
+    primary:
+      - agent-runtime.archived-worktree-recovery
     secondary:
       - agent-runtime.managed-worktrees-session-lifecycle
   objective: Compare ordinary snapshot restore with selecting a second local clone for the same archived conversation.

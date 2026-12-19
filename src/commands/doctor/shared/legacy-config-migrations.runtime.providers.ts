@@ -236,12 +236,13 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_PROVIDERS: LegacyConfigMigrationSp
     rewriteLegacyOpenAICodexPluginPolicy,
   ),
   {
-    id: "tools.web.x_search.apiKey->plugins.entries.xai.config.webSearch.apiKey",
+    id: "tools.web.x_search->plugins.entries.xai.config",
     legacyRules: [
       {
-        path: ["tools", "web", "x_search", "apiKey"],
+        path: ["tools", "web", "x_search"],
+        match: isRecord,
         message:
-          'tools.web.x_search.apiKey moved to the xAI plugin; use plugins.entries.xai.config.webSearch.apiKey instead. Run "openclaw doctor --fix".',
+          'Use plugins.entries.xai.config.xSearch for tools.web.x_search settings and plugins.entries.xai.config.webSearch.apiKey for the API key. Run "openclaw doctor --fix".',
       },
     ],
     apply: (raw, changes) => {

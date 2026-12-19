@@ -33,7 +33,7 @@ export type ChatBranchesQueryState =
   | { readonly status: "error"; readonly message: string };
 
 type ChatBranchesQueryReceipt = {
-  readonly isCurrent: () => boolean;
+  readonly scopeKey: string;
   readonly query: ChatBranchesQueryState;
 };
 
@@ -61,6 +61,7 @@ type ChatHistoryLoadState =
         promise: Promise<ObservedChatHistoryResult | undefined>;
         startup: boolean;
         deferBranches: boolean;
+        fresh: boolean;
         version: number;
       };
     } & ChatHistoryLoadRequest)
@@ -72,6 +73,7 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
+      deltaCursor?: string;
       sessionId?: string | null;
     }
   | ({ phase: "failed"; message: string; retryable: boolean } & ChatHistoryLoadRequest);
@@ -81,6 +83,8 @@ type ChatHistoryPaneRequests = {
   historyVersion: number;
   branchVersion: number;
   branchQuery: ChatBranchesQueryReceipt | undefined;
+  branchInterest?: string;
+  branchDataScope: string | undefined;
   subscriptionGeneration: number;
   pendingApprovalReplay?: { generation: number; events: Map<string, SessionApprovalEvent> };
   subscriptionReady?: Promise<boolean>;
@@ -116,6 +120,7 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
       historyVersion: 0,
       branchVersion: 0,
       branchQuery: undefined,
+      branchDataScope: undefined,
       subscriptionGeneration: 0,
       syncRetries: new Map(),
       historyLoad: { phase: "idle" },

@@ -21,10 +21,6 @@ const BUNDLED_LIVE_CONFIG_HOOK_GUARDS = {
     '"diffs"',
     "api.runtime.config.current()",
   ],
-  "extensions/memory-core/src/dreaming.ts": [
-    "resolveMemoryDreamingPluginConfig(startupCfg)",
-    "api.runtime.config?.current?.() ?? api.config",
-  ],
   "extensions/memory-lancedb/index.ts": ["resolveLivePluginConfigObject(", '"memory-lancedb"'],
   "extensions/onepassword/index.ts": [
     "resolveLivePluginConfigObject(",
@@ -209,7 +205,7 @@ describe("plugin contract boundary invariants", () => {
     expectSnippetGuards({
       "extensions/ollama/index.ts": ["return config ? {} : startupPluginConfig;"],
       "extensions/openai/index.ts": [
-        "ctx.config ? undefined : (api.pluginConfig as Record<string, unknown>)",
+        "legacyPluginConfig: ctx.config ? undefined : api.pluginConfig,",
       ],
     });
   });

@@ -145,7 +145,7 @@ export async function pinMessageMSTeams(
   const { token, conversationId, basePath } = await resolveGraphPinContext(params, "modify");
 
   const body = {
-    "message@odata.bind": `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(params.messageId)}`,
+    "message@odata.bind": `${token.origin}/v1.0/chats/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(params.messageId)}`,
   };
   const result = await mutateGraphJson<{ id?: string }>({
     token,

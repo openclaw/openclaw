@@ -57,7 +57,7 @@ async function analyzeEnvWrapperAllowlist(params: {
   return { analysis, allowlistEval };
 }
 
-function createPathExecutableFixture(params?: { executable?: string }): {
+function createPathExecutableFixture(): {
   exeName: string;
   exePath: string;
   binDir: string;
@@ -65,7 +65,7 @@ function createPathExecutableFixture(params?: { executable?: string }): {
   const dir = makeExecApprovalsTempDir();
   const binDir = path.join(dir, "bin");
   fs.mkdirSync(binDir, { recursive: true });
-  const baseName = params?.executable ?? "rg";
+  const baseName = "rg";
   const exeName = process.platform === "win32" ? `${baseName}.exe` : baseName;
   const exePath = path.join(binDir, exeName);
   fs.writeFileSync(exePath, "");

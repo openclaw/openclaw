@@ -52,34 +52,10 @@ struct ChatRunStartupTests {
     }
 }
 
-private struct StartupStatusTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-}
-
 @MainActor
 struct ChatRunStartupTransportTests {
     private func model() -> OpenClawChatViewModel {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         model.pendingRuns.insert("r")
         return model
     }
@@ -306,7 +282,9 @@ struct ChatRunStartupTransportTests {
             thinkingLevel: nil,
             inFlightRun: .init(runId: "r", text: text, events: events))
         #expect(model.applyHistoryPayload(
-            payload, for: model.beginHistoryRequest(), preservingOptimisticLocalMessages: true,
+            payload,
+            for: model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: true,
             decodedMessages: []))
     }
 
@@ -461,7 +439,7 @@ struct ChatRunStartupTransportTests {
     }
 
     @Test func `a run another client started is taken up at its first status`() throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.clearPendingRuns() }
         model.activeSessionRunIDs = ["r"]
         try self.chat(
@@ -479,7 +457,7 @@ struct ChatRunStartupTransportTests {
     }
 
     @Test func `a status for another session takes up nothing`() throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: StartupStatusTransport())
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.clearPendingRuns() }
         try self.chat(
             #"{"runId":"r","sessionKey":"elsewhere","state":"status","phase":"starting_model","seq":3}"#,

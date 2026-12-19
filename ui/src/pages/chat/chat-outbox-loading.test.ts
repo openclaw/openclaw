@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createEffect, createRoot, flush } from "@solidjs/signals";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -52,9 +52,9 @@ it.each(["reset", "edit", "route", "reconnect"])(
     admitHostQueueItems(host);
     await loadChatHistory(host, { startup: true, deferBranches: true });
     const { started, ready } = delayOutboxReadiness();
-    const retry = retryQueuedChatMessage(host, "failed");
+    const retry = retryQueuedChatMessage(host, "failed", { source: "user" });
     try {
-      await started.promise;
+      await awaitGateBeforeSettlement(started.promise, retry, "Retry settled before readiness");
       if (change === "edit") {
         updateQueuedMessage(host, "failed", (entry) => ({ ...entry, text: "Edited" }));
       } else if (change === "route") {

@@ -575,6 +575,24 @@ struct ChatViewModelReactionsTests {
         #expect(fixture.model.reactionError(for: prompt) == nil)
     }
 
+    @Test func `failed reaction posts a toast without changing the saved reactions`() async throws {
+        let saved = [self.summary("👍", identity: "someone")]
+        let fixture = ReactionViewModelFixture(transport: .init(setFails: true, initial: saved))
+        defer { fixture.close() }
+        let toasts = OpenClawToastPresenter()
+        fixture.model.statusStrip.toasts = toasts
+        await fixture.load()
+        let prompt = try #require(fixture.model.messages.first)
+        await fixture.model.toggleMessageReaction(message: prompt, emoji: "🎉")
+        #expect(fixture.model.messageReactions(for: prompt) == saved)
+        #expect(!fixture.model.isReactionPending(for: prompt, emoji: "🎉"))
+        #expect(fixture.model.reactionError(for: prompt) == nil)
+        let toast = try #require(toasts.current?.toast)
+        #expect(toast.kind == .error)
+        #expect(toast.text == "Couldn’t save reaction")
+        #expect(toast.action == nil)
+    }
+
     @Test func `failed current writes stay on their message and disconnect clears the error`() async throws {
         let transport = ReactionTestTransport(setFails: true)
         let fixture = ReactionViewModelFixture(transport: transport)

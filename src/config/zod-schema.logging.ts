@@ -30,6 +30,7 @@ export const DiagnosticsConfigSchema = z
         sampleRate: z.number().min(0).max(1).optional(),
         flushIntervalMs: z.number().int().nonnegative().optional(),
         captureContent: z.boolean().optional(),
+        controlUi: z.boolean().optional(),
       })
       .optional(),
     cacheTrace: z
@@ -53,6 +54,8 @@ export const LoggingConfigSchema = z
         enabled: z.boolean().optional(),
         executionIdentity: z.boolean().optional(),
         messages: z.union([z.literal("off"), z.literal("direct"), z.literal("all")]).optional(),
+        /** Record committed Gateway display-name changes in admin history. Default: false. */
+        profileChanges: z.boolean().optional(),
       })
       .optional(),
   })

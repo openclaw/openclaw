@@ -66,7 +66,9 @@ describe("public reader language", () => {
     ["fr-CA", undefined, false, "fr", "ltr", "Aller au dernier message"],
     ["fr-FR", "en", false, "en", "ltr", "Go to latest message"],
     ["en-US", "ar", false, "ar", "rtl", "انتقل إلى أحدث رسالة"],
+    ["ar-EG", "unsupported", false, "ar", "rtl", "انتقل إلى أحدث رسالة"],
     ["fr-FR", undefined, true, "fr", "ltr", "Aller au dernier message"],
+    ["zz-ZZ", undefined, false, "en", "ltr", "Go to latest message"],
   ])(
     "selects %s with preference %s (blocked storage: %s)",
     (language, preference, blocked, locale, direction, latest) => {

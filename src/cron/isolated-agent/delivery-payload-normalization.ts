@@ -2,7 +2,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
+import { findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
+import { matchDeliveryAudioDirectiveEnd } from "../../utils/directive-tags.js";
+import { createInlineReplyTagReader } from "../../utils/inline-reply-tags.js";
 
 type CronChannelTransform = {
   apply: (payload: ReplyPayload) => ReplyPayload | null;
@@ -104,10 +108,15 @@ export function normalizeDirectCronDeliveryPayloads(params: {
   return { kind: "deliver", payload: payloads };
 }
 
+/** Heads the first text payload with `[job name]` when `cron.labelResults` is on. */
 export function labelCronDeliveryPayloads(
   payloads: ReplyPayload[],
   job: { id: string; name?: string },
+  cfg: Pick<OpenClawConfig, "cron"> | undefined,
 ): ReplyPayload[] {
+  if (cfg?.cron?.labelResults !== true) {
+    return payloads;
+  }
   const index = payloads.findIndex(
     (payload) =>
       Boolean(payload.text && parseReplyDirectives(payload.text).text.trim()) &&
@@ -117,9 +126,30 @@ export function labelCronDeliveryPayloads(
     return payloads;
   }
   const payload = payloads[index]!;
-  const directives = /^(?:\s*\[\[[^\]]*\]\])*/.exec(payload.text ?? "")?.[0] ?? "";
-  const body = (payload.text ?? "").slice(directives.length).trimStart();
-  const text = `${directives}[${normalizeOptionalString(job.name) ?? job.id}]\n${body}`;
+  const source = payload.text ?? "";
+  const codeRegions = findCodeRegions(source);
+  const readReply = createInlineReplyTagReader(source);
+  let offset = 0;
+  while (offset < source.length) {
+    const start = offset + (source.slice(offset).match(/^\s*/)?.[0].length ?? 0);
+    if (isInsideCode(start, codeRegions) || !source.startsWith("[[", start)) {
+      break;
+    }
+    const end = matchDeliveryAudioDirectiveEnd(source, start) ?? readReply(start)?.end;
+    if (end === undefined) {
+      break;
+    }
+    offset = end;
+  }
+  const rest = source.slice(offset);
+  const restTrimmed = rest.trimStart();
+  const contentStart = offset + (rest.length - restTrimmed.length);
+  const leadingCode = codeRegions.find(
+    (region) => region.block && region.start <= contentStart && contentStart < region.end,
+  );
+  const body = leadingCode ? source.slice(Math.max(offset, leadingCode.start)) : restTrimmed;
+  const separator = leadingCode && /^[\t ]/.test(body) ? "\n\n" : "\n";
+  const text = `${source.slice(0, offset)}[${normalizeOptionalString(job.name) ?? job.id}]${separator}${body}`;
   const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
   return payloads.map((entry, at) => {
     if (at === index) {

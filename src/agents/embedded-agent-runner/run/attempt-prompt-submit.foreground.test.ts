@@ -481,6 +481,7 @@ describe("provider retry and cold history", () => {
               attempt: { sessionId, model, modelId: model.id, prompt: text },
               isRawModelRun: false,
               prepared: {
+                systemPrompt: { systemPromptText: "Test session prompt" },
                 sessionRuntime: {
                   agentSession: {
                     activeSession: session,
