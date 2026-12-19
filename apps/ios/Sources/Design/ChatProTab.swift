@@ -148,6 +148,12 @@ struct ChatProTab: View {
         return false
     }
 
+    /// In the system's vertical bar, other chats show their avatar in the bar and their title as the screen title.
+    private var showsSessionTitleInNavigationBar: Bool {
+        self.usesVerticalToolbar && self.childKey == nil && !self.isMainChat &&
+            self.viewModel?.isNewChatDraft != true
+    }
+
     /// The system's vertical bar keeps the floating header's controls and main-chat identity.
     private var showsMainChatIdentity: Bool {
         self.isMainChat && (!self.usesNativeToolbar || self.usesVerticalToolbar)
@@ -214,7 +220,10 @@ struct ChatProTab: View {
                 self.usesNativeToolbar ? max(0, geometry.frame(in: .global).minY) : 0
             } action: { self.compactToolbarInset = $0 }
             .scrollEdgeEffectStyle(.soft, for: .vertical)
-            .navigationTitle("")
+            .navigationTitle(self.showsSessionTitleInNavigationBar
+                ? Text(verbatim: self.headerSessionTitle ?? self.agentDisplayName) : Text(verbatim: ""))
+            .navigationSubtitle(self.showsSessionTitleInNavigationBar
+                ? Text(verbatim: self.headerProjectName ?? "") : Text(verbatim: ""))
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(
                 self.childKey != nil && self.usesNativeToolbar && self.isAttachmentOwnerPinned)
@@ -442,16 +451,17 @@ struct ChatProTab: View {
     @available(iOS 27.1, *)
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
-        if let headerSidebarAction {
-            OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
-        }
-        if self.usesVerticalToolbar, self.showsMainChatIdentity {
-            ToolbarItem(placement: .topBarTrailing) {
+        if self.usesVerticalToolbar, self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar {
+            ToolbarItem(placement: .topBarLeading) {
                 self.headerAgentIdentity
             }
             .axisBehavior(.verticalPreferred)
             .sharedBackgroundVisibility(.hidden)
-        } else {
+        }
+        if let headerSidebarAction {
+            OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
+        }
+        if !self.usesVerticalToolbar || !(self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar) {
             ToolbarItem(placement: .principal) {
                 self.headerAgentIdentity
             }
@@ -687,6 +697,8 @@ struct ChatProTab: View {
             } label: {
                 if self.showsMainChatIdentity {
                     self.mainChatIdentity
+                } else if self.showsSessionTitleInNavigationBar {
+                    self.headerIdentityBadge()
                 } else {
                     self.headerAgentIdentityLabel
                         .contentShape(Rectangle())
