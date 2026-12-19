@@ -25,7 +25,7 @@ export function memoryNoteReader(files: Pick<WorkspaceRoot, "rootReal">) {
 export type RetiredFile = {
   relative: string;
   remove: () => Promise<void>;
-  events?: unknown[];
+  journal?: true;
   archive?: { generation: string; hash: string };
   corpus?: { day: string; lines: string[] };
 };
@@ -142,7 +142,7 @@ export async function retiredMemoryFiles(
           ) {
             continue;
           }
-          file.events = records;
+          file.journal = true;
           if (eventSource.storage === "archive") {
             file.archive = { generation: memoryHostGenerationKey(eventSource.generation), hash };
           }

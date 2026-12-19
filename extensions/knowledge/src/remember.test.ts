@@ -387,7 +387,7 @@ it("recovers an absent source's accepted short tail before append learning (fake
   f.owner.tool.toolBindings = {
     knowledge_scribe: {
       kind: "memory",
-      sources: ["memory-md", "daily-notes", "dreams", "lancedb", "sessions"],
+      sources: ["memory-md", "daily-notes", "lancedb", "sessions"],
       automatic: true,
     },
     knowledge_memory_import_lancedb: { read: readMemories },

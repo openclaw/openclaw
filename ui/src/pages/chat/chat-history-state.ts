@@ -2,6 +2,7 @@ import type { GatewaySessionInitialHistoryResult } from "@openclaw/gateway-clien
 import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -309,6 +310,33 @@ export function ownsChatInputHistory(state: ChatState): boolean {
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
+}
+
+export function getAcceptedChatRetryTarget(host: ChatState) {
+  const session = getAcceptedChatHistorySession(host);
+  if (
+    !session &&
+    (host.currentSessionId || host.chatMessages.length || !isChatSessionProvenAbsent(host))
+  ) {
+    return undefined;
+  }
+  return {
+    sessionId: session?.sessionId,
+    retryLifecycleRevision: session?.lifecycleRevision ?? null,
+  };
+}
+
+export function reviewedChatRetryMatches(
+  host: ChatState,
+  item: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
+): boolean {
+  const current = getAcceptedChatRetryTarget(host);
+  return (
+    current !== undefined &&
+    current.sessionId === item.sessionId &&
+    current.retryLifecycleRevision === item.retryLifecycleRevision &&
+    getChatHistoryLoadState(host).phase !== "failed"
+  );
 }
 
 export function isChatSessionProvenAbsent(

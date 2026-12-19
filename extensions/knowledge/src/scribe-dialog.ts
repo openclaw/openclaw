@@ -467,15 +467,6 @@ function memoryFields(
       toggle("daily-notes"),
       sources.has("daily-notes"),
     ),
-    choice(
-      "checkbox",
-      "scribe-memory-dreams",
-      t("knowledge.scribeDialog.memory.dreams"),
-      t("knowledge.scribeDialog.memory.dreamsHint"),
-      false,
-      toggle("dreams"),
-      sources.has("dreams"),
-    ),
   );
   if (memoryAutomatic || sources.has("sessions")) {
     picks.append(
@@ -498,8 +489,8 @@ function memoryFields(
     nodes: [picks],
     valid: () => sources.size > 0 && (memoryAutomatic === true || !sources.has("sessions")),
     options: () => ({
-      sources: (["memory-md", "lancedb", "daily-notes", "dreams", "sessions"] as const).filter(
-        (s) => sources.has(s),
+      sources: (["memory-md", "lancedb", "daily-notes", "sessions"] as const).filter((s) =>
+        sources.has(s),
       ),
     }),
   };

@@ -11,6 +11,11 @@ import {
   MemoryScribeWork,
   wrapReadSourceCapture,
 } from "./knowledge-memory-scribe.js";
+import {
+  isMemoryScribeSelection,
+  normalizeStoredMemoryScribeSelection,
+  readRecordedMemoryScribeSelection,
+} from "./knowledge-scribe-scope.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
 import { createContainerWorkspaceSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
@@ -31,11 +36,14 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
     await initial.observe({ completed: [file.path] }, file);
   }
   expect(initial.report()).toMatch(/done.*Processed 2 files/);
-  await initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
+  await initial.observe({ files: [{ path: "memory/2026-10-02.md" }], completed: [] });
   expect(initial.report()).toMatch(
     /^Scribe status: needs attention.*Couldn’t confirm whether 1 file finished copying/,
   );
-  await initial.observe({ files: [{ path: "DREAMS.md" }], completed: ["DREAMS.md"] });
+  await initial.observe({
+    files: [{ path: "memory/2026-10-02.md" }],
+    completed: ["memory/2026-10-02.md"],
+  });
   expect(initial.report()).toMatch(/^Scribe status: needs attention/);
 
   const rerun = createEmbeddedRunTerminalRetryState("memory").completionCheck!.memoryScribe!;
@@ -50,16 +58,58 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
 });
 
 it("leaves legacy manual history explicitly unfinished after its selected notes finish", async () => {
-  const work = createEmbeddedRunTerminalRetryState({
-    kind: "memory",
-    sources: ["memory-md", "sessions"],
-  }).completionCheck!.memoryScribe!;
+  const work = createEmbeddedRunTerminalRetryState(
+    normalizeStoredMemoryScribeSelection({
+      kind: "memory",
+      sources: ["memory-md", "dreams", "sessions"],
+    }),
+  ).completionCheck!.memoryScribe!;
   const file = { path: "MEMORY.md", sha256: "a" };
   await work.observe({ files: [file], completed: [file.path] });
   for (const status of ["done", "on"]) {
     expect(work.formatReport(`Scribe status: ${status} — All sources imported.`)).toMatch(
       /^Scribe status: needs attention.*Chat history still needs importing/,
     );
+  }
+});
+
+it("removes only retired sources from stored automatic import selections", () => {
+  const stored = {
+    kind: "memory",
+    sources: ["memory-md", "lancedb", "daily-notes", "dreams", "sessions"],
+    automatic: true,
+    instructionsFromInput: true,
+  };
+  const current = { ...stored, sources: ["memory-md", "lancedb", "daily-notes", "sessions"] };
+  expect(isMemoryScribeSelection(stored)).toBe(false);
+  expect(isMemoryScribeSelection(current)).toBe(true);
+  expect(normalizeStoredMemoryScribeSelection(stored)).toEqual(current);
+  expect(
+    readRecordedMemoryScribeSelection({
+      knowledgeMemorySources: stored.sources,
+      knowledgeMemoryAutomatic: true,
+      knowledgeMemoryInstructionsFromInput: true,
+    }),
+  ).toEqual(current);
+  expect(stored.sources).toContain("dreams");
+  expect(() => normalizeStoredMemoryScribeSelection({ ...stored, sources: ["dreams"] })).toThrow(
+    "The selected diary is no longer available",
+  );
+  expect(() =>
+    readRecordedMemoryScribeSelection({
+      knowledgeMemorySources: ["dreams"],
+      knowledgeMemoryAutomatic: true,
+      knowledgeMemoryInstructionsFromInput: true,
+    }),
+  ).toThrow("The selected diary is no longer available");
+  for (const invalid of [
+    { ...stored, sources: ["memory-md", "dreams", "unknown"] },
+    { ...stored, sources: ["memory-md", "memory-md", "dreams"] },
+    { ...stored, automatic: false },
+    { ...stored, instructionsFromInput: "true" },
+    { ...stored, extra: true },
+  ]) {
+    expect(() => normalizeStoredMemoryScribeSelection(invalid)).toThrow("selection is unavailable");
   }
 });
 
@@ -108,10 +158,10 @@ it("reports the saved-memory outcome independently of workspace progress", async
   expect(work.report()).toContain("Copied 2 saved memories.");
 });
 
-it("requires every listed note while allowing absent optional root files", async () => {
+it("requires every listed note while allowing an absent MEMORY.md", async () => {
   const work = createEmbeddedRunTerminalRetryState({
     kind: "memory",
-    sources: ["memory-md", "daily-notes", "dreams"],
+    sources: ["memory-md", "daily-notes"],
   }).completionCheck!.memoryScribe!;
   const daily = ["memory/2026-12-01.md", "custom-memory/client.md", "/shared/notes/client.md"];
   const first = { path: daily[0]!, sha256: "a" };
@@ -122,8 +172,8 @@ it("requires every listed note while allowing absent optional root files", async
     [first.path],
     async () => daily,
   );
-  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*DREAMS.md/);
-  await work.observe(checked, undefined, ["MEMORY.md", "DREAMS.md"]);
+  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*memory notes/);
+  await work.observe(checked, undefined, ["MEMORY.md"]);
   expect(work.report()).toMatch(/^Scribe status: needs attention/);
   for (const path of daily.slice(1)) {
     expect(work.continueIncomplete("Scribe status: done")).toContain(path);

@@ -55,7 +55,6 @@ export type MemoryImportBatch = {
     speaker?: string;
     referenceDate?: string;
     proposal?: { text: string; kind: string };
-    inference?: true;
   };
   publish: (lessons: MemoryImportLesson[]) => Promise<MemoryImportCounts>;
 };
@@ -188,7 +187,7 @@ export async function importMemory(
     summary.alreadyKnown += result.alreadyKnown;
   };
   const notes = selection.sources.some(
-    (source) => source === "memory-md" || source === "daily-notes" || source === "dreams",
+    (source) => source === "memory-md" || source === "daily-notes",
   )
     ? await prepareMemoryNotes(context)
     : undefined;

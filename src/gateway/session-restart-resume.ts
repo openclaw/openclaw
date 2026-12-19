@@ -3,7 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
 import {
   isAutomaticMemoryImport,
-  isMemoryScribeSelection,
+  normalizeStoredMemoryScribeSelection,
   readRecordedMemoryScribeSelection,
 } from "../agents/knowledge-scribe-scope.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -786,12 +786,10 @@ async function resumeRestartStore(
           let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
           try {
-            const memoryImport = marker.memoryImport;
-            if (memoryImport && !isMemoryScribeSelection(memoryImport)) {
-              throw new Error(
-                "The saved Memory import selection is unavailable. Start again from Knowledge → Scribes.",
-              );
-            }
+            const memoryImport =
+              marker.memoryImport === undefined
+                ? undefined
+                : normalizeStoredMemoryScribeSelection(marker.memoryImport);
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
             const operatorSource = selectRestartResumeOperatorSource(entry, marker);
             authority = await prepareSessionSystemTurnAuthority({

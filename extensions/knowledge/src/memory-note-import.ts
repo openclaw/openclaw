@@ -1,5 +1,4 @@
 import path from "node:path";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import {
   assertMemoryImportPathsSelected,
@@ -30,8 +29,6 @@ import {
   type NotePublication,
   type NotePassage,
 } from "./memory-note-publication.js";
-import type { ClaimInput } from "./mutation-contract.js";
-import { publicationRequestId } from "./publication-request-id.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -45,7 +42,7 @@ export type NoteImportCoverage = {
     prefixHash?: string;
     steps: { learning: MemoryImportLearning; offset: number; passages?: NotePassage[] }[];
     index: number;
-    prepared?: { note: NotePublication } | { dream: ClaimInput };
+    prepared?: { note: NotePublication };
   };
 };
 
@@ -111,7 +108,7 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
     const state = await call(() => store.lookup(key(sourcePath + ":pending-dates")));
     const staged = typeof state === "object" ? state.coverage?.inFlight?.prepared : undefined;
     if (!staged) {
-      if (sourcePath === "DREAMS.md" || (typeof state === "object" && state.coverage)) {
+      if (typeof state === "object" && state.coverage) {
         continue;
       }
       const completed = await call(() => store.lookup(key(sourcePath)));
@@ -145,7 +142,7 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
       }
       continue;
     }
-    const requestId = "note" in staged ? staged.note.input?.requestId : staged.dream.requestId;
+    const requestId = staged.note.input?.requestId;
     if (!requestId) {
       continue;
     }
@@ -235,78 +232,30 @@ export async function* memoryNoteSources(
           for (; flight.index < flight.steps.length;) {
             const step = flight.steps[flight.index]!;
             if (!flight.prepared) {
-              if (sourcePath === "DREAMS.md") {
-                await verifyMemoryImportSource(
-                  tool,
-                  { path: sourcePath, sha256 },
-                  step.learning.excerpt,
-                  access.signal,
-                );
-                const item = step.learning.items[0]!;
-                const requestId = publicationRequestId(
-                  canonical(["memory-dream-import", sourceKey, sha256, step.learning]),
-                );
-                const original = await runtime.client.call("attach", access, {
-                  requestId,
-                  filename: "excerpt.txt",
-                  mediaType: "text/plain",
-                  attribution: sourcePath,
-                  offset: 0,
-                  data: Buffer.from(step.learning.excerpt).toString("base64"),
-                  final: true,
-                  expectedVaultId: runtime.vaultId,
-                });
-                if (original.state !== "complete" || !original.evidence) {
-                  throw new Error("The Dreaming source passage has not been retained.");
-                }
-                const ontology = await runtime.client.call("ontology", access, {});
-                if (!ontology.fingerprint || !item.kind) {
-                  throw new Error("The Dreaming claim could not be prepared.");
-                }
-                flight.prepared = {
-                  dream: {
-                    requestId,
-                    expectedVaultId: runtime.vaultId,
-                    expectedOntologyFingerprint: ontology.fingerprint,
-                    title: truncateUtf16Safe(item.text, 200),
-                    body: item.text,
-                    claim_kind: item.kind,
-                    assertion_origin: "agent_inference",
-                    attribution: "Dreaming diary: " + sourcePath,
-                    evidence: [original.evidence],
-                    ...(item.about && { subject_hint: item.about }),
-                    ...(item.occurred_at && { occurred_at: item.occurred_at }),
-                    ...(item.due_at && { due_at: item.due_at }),
-                    ...(item.valid_from && { valid_from: item.valid_from }),
-                    ...(item.expires_at && { expires_at: item.expires_at }),
-                  },
-                };
-              } else {
-                flight.prepared = {
-                  note: await prepareNotePublication({
-                    runtime,
-                    access,
-                    path: sourcePath,
-                    sourceKey,
-                    sha256,
-                    dates,
-                    learning: step.learning,
-                    offset: step.offset,
-                    passages: step.passages,
-                    supported: dates.pendingDates.flatMap((row) =>
-                      !row.settled &&
-                      row.number !== undefined &&
-                      row.span &&
-                      ((row.span[0] <= step.offset &&
-                        step.offset + Buffer.byteLength(step.learning.excerpt) <= row.span[1]) ||
-                        (step.offset <= row.span[0] &&
-                          row.span[1] <= step.offset + Buffer.byteLength(step.learning.excerpt)))
-                        ? [row.number]
-                        : [],
-                    ),
-                  }),
-                };
-              }
+              flight.prepared = {
+                note: await prepareNotePublication({
+                  runtime,
+                  access,
+                  path: sourcePath,
+                  sourceKey,
+                  sha256,
+                  dates,
+                  learning: step.learning,
+                  offset: step.offset,
+                  passages: step.passages,
+                  supported: dates.pendingDates.flatMap((row) =>
+                    !row.settled &&
+                    row.number !== undefined &&
+                    row.span &&
+                    ((row.span[0] <= step.offset &&
+                      step.offset + Buffer.byteLength(step.learning.excerpt) <= row.span[1]) ||
+                      (step.offset <= row.span[0] &&
+                        row.span[1] <= step.offset + Buffer.byteLength(step.learning.excerpt)))
+                      ? [row.number]
+                      : [],
+                  ),
+                }),
+              };
               const checked = await verifyMemoryImportSource(
                 tool,
                 { path: sourcePath, sha256 },
@@ -318,10 +267,7 @@ export async function* memoryNoteSources(
               flight.prefixHash = checked.prefixHash;
               await write();
             }
-            const requestId =
-              "note" in flight.prepared
-                ? flight.prepared.note.input?.requestId
-                : flight.prepared.dream.requestId;
+            const requestId = flight.prepared.note.input?.requestId;
             const original = requestId
               ? await runtime.client.call("mutation", access, { requestId, includeFiles: false })
               : undefined;
@@ -333,41 +279,23 @@ export async function* memoryNoteSources(
                 access.signal,
               );
             }
-            if ("note" in flight.prepared) {
-              const result = await settleNotePublication(
-                runtime,
-                access,
-                dates,
-                flight.prepared.note,
+            const result = await settleNotePublication(
+              runtime,
+              access,
+              dates,
+              flight.prepared.note,
+            );
+            counts.saved += result.saved;
+            counts.alreadyKnown += result.alreadyKnown;
+            if (
+              dates.coverage &&
+              flight.prepared.note.offset !== undefined &&
+              flight.prepared.note.input &&
+              flight.prepared.note.learning.items.some((item) => item.pending !== undefined)
+            ) {
+              (dates.coverage.originals ??= []).push(
+                projectNotePublication(flight.prepared.note),
               );
-              counts.saved += result.saved;
-              counts.alreadyKnown += result.alreadyKnown;
-              if (
-                dates.coverage &&
-                flight.prepared.note.offset !== undefined &&
-                flight.prepared.note.input &&
-                flight.prepared.note.learning.items.some((item) => item.pending !== undefined)
-              ) {
-                (dates.coverage.originals ??= []).push(
-                  projectNotePublication(flight.prepared.note),
-                );
-              }
-            } else {
-              const saved = await runtime.client.call("createClaim", access, {
-                value: flight.prepared.dream,
-                actor: "agent",
-              });
-              if (saved.state !== "published") {
-                throw new Error("The Dreaming claim is still pending.");
-              }
-              if (dates.settledClaims.includes(saved.id)) {
-                counts.alreadyKnown++;
-              } else {
-                counts.saved++;
-              }
-              if (!dates.settledClaims.includes(saved.id)) {
-                dates.settledClaims.push(saved.id);
-              }
             }
             flight.index++;
             delete flight.prepared;
@@ -495,13 +423,7 @@ export async function* memoryNoteSources(
             ...item,
             ...(pending !== undefined && { pending }),
           }));
-          const steps =
-            sourcePath === "DREAMS.md"
-              ? items.map((item, index) => ({
-                  learning: { excerpt: unsavedLessons[index]!.excerpt, items: [item] },
-                  offset: passages[index]!.offset,
-                }))
-              : [{ learning: { excerpt: text, items }, offset, passages }];
+          const steps = [{ learning: { excerpt: text, items }, offset, passages }];
           await call(async () => {
             dates.coverage = {
               ...dates.coverage,
@@ -597,7 +519,6 @@ export async function* memoryNoteSources(
               input: {
                 text,
                 ...(referenceDate && { referenceDate }),
-                ...(sourcePath === "DREAMS.md" && { inference: true }),
               },
               publish: (lessons) => publish(lessons, text, offset, end),
             });

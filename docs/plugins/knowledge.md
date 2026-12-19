@@ -35,7 +35,7 @@ structured vault that your agent reads, updates, and cites automatically:
   conversation.
 - **Scribes for ongoing capture:** Start built-in [Scribes](/plugins/knowledge/scribes)
   from the **Scribes** tab to learn from conversations, ingest Granola meetings
-  or Slack channels, or import existing `memory-core` notes and historical `DREAMS.md` files.
+  or Slack channels, or import existing `memory-core` notes.
   Knowledge schedules weekly consolidation for the default agent when an
   administrator connects to the Control UI.
 - **Automatic recall and optional recall gate:** Agents get a compact standing
@@ -79,8 +79,7 @@ If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and saved facts stay intact. Retry the switch
 to resume unfinished work. If the browser disconnects, check each agent under
 **Knowledge → Scribes**. Its [**Learn from Memory** run](/plugins/knowledge/scribes#start-a-scribe)
-keeps your source choices and edits when resuming. You can also select a
-historical `DREAMS.md` diary.
+keeps your source choices and edits when resuming.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 
@@ -118,8 +117,8 @@ and the **Knowledge** page in the Control UI:
 - **Keep your vault current with Scribes:** Open **Knowledge → Scribes** to
   turn on **Learn from conversations** (once or daily), **Learn from Granola**
   (meetings and transcripts), **Learn from Slack** (channels and threads),
-  **Learn from Memory** (one-time import of `MEMORY.md`, daily notes, and
-  `DREAMS.md`), or change **Knowledge Consolidation** from weekly to nightly.
+  **Learn from Memory** (one-time import of `MEMORY.md` and configured memory notes),
+  or change **Knowledge Consolidation** from weekly to nightly.
 - **Explore projects and timelines:** Open **Knowledge** in the sidebar to
   search by keyword, view entity pages with linked claims and dated
   **Timelines**, download retained original files, or click **Ask** on any

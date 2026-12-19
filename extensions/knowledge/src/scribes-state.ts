@@ -538,12 +538,17 @@ function selectMemoryReport(
     }
   }
   const metadata = isRecord(setup) ? setup["__openclaw"] : undefined;
-  const memorySources = previousMemorySources(
-    isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
-  );
+  const retainedSources = isRecord(metadata) ? metadata.knowledgeMemorySources : undefined;
+  const memorySources = previousMemorySources(retainedSources);
+  const retiredOnly =
+    Array.isArray(retainedSources) &&
+    retainedSources.length > 0 &&
+    retainedSources.every((source) => source === "dreams");
   const answer = {
     memorySources,
-    ...(memorySources.length && isRecord(metadata) && metadata.knowledgeMemoryAutomatic === true
+    ...((memorySources.length || retiredOnly) &&
+    isRecord(metadata) &&
+    metadata.knowledgeMemoryAutomatic === true
       ? {
           memoryAutomatic: true as const,
           ...(metadata.knowledgeMemoryInstructionsFromInput === true

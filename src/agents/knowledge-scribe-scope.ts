@@ -3,7 +3,7 @@ import type { CronStoredJob } from "../cron/types.js";
 
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
-export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes" | "dreams" | "sessions";
+export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes" | "sessions";
 export type MemoryScribeSelection = {
   kind: "memory";
   sources: MemoryScribeSource[];
@@ -36,18 +36,41 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
         value.automatic === true)) &&
     Array.isArray(sources) &&
     sources.length > 0 &&
-    sources.length <= 5 &&
+    sources.length <= 4 &&
     (!sources.includes("lancedb") || sources.includes("memory-md")) &&
     sources.every(
       (source) =>
         source === "memory-md" ||
         source === "lancedb" ||
         source === "daily-notes" ||
-        source === "dreams" ||
         source === "sessions",
     ) &&
     new Set(sources).size === sources.length
   );
+}
+
+export function normalizeStoredMemoryScribeSelection(value: unknown): MemoryScribeSelection {
+  const record = asOptionalRecord(value);
+  const sources = record?.sources;
+  const normalized = Array.isArray(sources)
+    ? { ...record, sources: sources.filter((source) => source !== "dreams") }
+    : value;
+  if (!isMemoryScribeSelection(normalized)) {
+    if (
+      record?.kind === "memory" &&
+      Array.isArray(sources) &&
+      sources.length > 0 &&
+      sources.every((source) => source === "dreams")
+    ) {
+      throw new Error(
+        "The selected diary is no longer available. Choose another source in Knowledge.",
+      );
+    }
+    throw new Error(
+      "The saved Memory import selection is unavailable. Start again from Knowledge → Scribes.",
+    );
+  }
+  return { ...normalized, sources: [...normalized.sources] };
 }
 
 export function readRecordedMemoryScribeSelection(
@@ -74,12 +97,7 @@ export function readRecordedMemoryScribeSelection(
       instructionsFromInput: record.knowledgeMemoryInstructionsFromInput,
     }),
   };
-  if (!isMemoryScribeSelection(selection)) {
-    throw new Error(
-      "The saved Memory import selection is unavailable. Start again from Knowledge → Scribes.",
-    );
-  }
-  return { ...selection, sources: [...selection.sources] };
+  return normalizeStoredMemoryScribeSelection(selection);
 }
 
 export function isAutomaticMemoryImport(value: unknown): value is MemoryScribeSelection & {

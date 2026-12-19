@@ -822,7 +822,7 @@ const statusLine = (state: string, summary: string) => ({
 });
 
 it.each([
-  { second: "dreams", automatic: undefined, edit: "unchanged" },
+  { second: "daily-notes", automatic: undefined, edit: "unchanged" },
   { second: "lancedb", automatic: undefined, edit: "unchanged" },
   { second: "sessions", automatic: true, edit: "unchanged" },
   { second: "sessions", automatic: true, edit: "edited" },
@@ -850,7 +850,7 @@ it.each([
             ),
             idempotencyKey: "knowledge:scribe:memory:s-mem:first:user",
             __openclaw: {
-              knowledgeMemorySources: [...sources],
+              knowledgeMemorySources: [...sources, "dreams"],
               ...(automatic !== undefined ? { knowledgeMemoryAutomatic: automatic } : {}),
               ...(edit === "restored" || edit === "missing"
                 ? { knowledgeMemoryInstructionsFromInput: true }
@@ -937,18 +937,39 @@ it.each([
   },
 );
 
-it("requires a new choice when only the editable memory prompt survived", async () => {
+it.each([false, true])("requires a new Memory choice (retired automatic=%s)", async (retired) => {
   const label = "Scribe · Learn from Memory";
   const text = setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC"));
   const { render, ui, page, calls } = fixture({
     sessions: { [label]: { key: "s-mem", displayName: label } },
-    history: { "s-mem": [userText(text), statusLine("failed", "Interrupted")] },
+    history: {
+      "s-mem": [
+        retired
+          ? {
+              ...userText("Keep notebook decisions."),
+              idempotencyKey: "knowledge:scribe:memory:s-mem:retired:user",
+              __openclaw: {
+                knowledgeMemorySources: ["dreams"],
+                knowledgeMemoryAutomatic: true,
+                knowledgeMemoryInstructionsFromInput: true,
+              },
+            }
+          : userText(text),
+        statusLine("failed", "Interrupted"),
+      ],
+    },
   });
   ui.s.scribe = "memory";
   buttonNamed(await render(), "Start again…").click();
   const dialog = page.querySelector("dialog")!;
   expect(dialog.querySelector("input:checked")).toBeNull();
   const edit = dialog.querySelector("textarea")!;
+  if (retired) {
+    expect(edit.value).toBe("Keep notebook decisions.");
+    expect(dialog.querySelector("#scribe-memory-sessions")).not.toBeNull();
+    expect(dialog.textContent).not.toContain("Dreaming diary");
+    expect(buttonNamed(dialog, "Copy to Knowledge").disabled).toBe(true);
+  }
   edit.value = "Please continue.";
   edit.dispatchEvent(new Event("input"));
   const submit = buttonNamed(dialog, "Copy to Knowledge");
@@ -961,7 +982,11 @@ it("requires a new choice when only the editable memory prompt survived", async 
   submit.click();
   await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
   expect(calls.at(-1)![1]?.toolBindings).toEqual({
-    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+    knowledge_scribe: {
+      kind: "memory",
+      sources: ["memory-md"],
+      ...(retired && { automatic: true, instructionsFromInput: true }),
+    },
   });
 });
 

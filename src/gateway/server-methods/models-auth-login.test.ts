@@ -12,6 +12,7 @@ import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 import type { GatewayClient } from "./client-types.js";
 import { modelsAuthLoginHandlers } from "./models-auth-login.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import { whenAdmittedWizardSessionSettled } from "./setup-admission.js";
 import type * as SetupExecution from "./system-agent-execution.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
@@ -251,11 +252,7 @@ describe("models.authLogin ownership", () => {
         return { ok: true, modelRef: "fixture/model", latencyMs: 1, lines: [] };
       });
       const respond = await h.start();
-      expect(respond).toHaveBeenCalledWith(
-        true,
-        { sessionId: "login", done: false, status: "running" },
-        undefined,
-      );
+      expectRpcResult(respond, { sessionId: "login", done: false, status: "running" });
       expect(h.tracker.wizardSessions.get("login")?.getStatus()).toBe("running");
       expect(hooks.login).toHaveBeenCalledTimes(credentialOnly ? 1 : 0);
       expect(hooks.activate).toHaveBeenCalledTimes(credentialOnly ? 0 : 1);
@@ -465,11 +462,7 @@ describe("models.authLogin ownership", () => {
     await h.cancel();
     const status = h.invoke("wizard.status", { sessionId: "login" });
     release.resolve();
-    expect(await status).toHaveBeenCalledWith(
-      true,
-      { status: "cancelled", error: "cancelled" },
-      undefined,
-    );
+    expectRpcResult(await status, { status: "cancelled", error: "cancelled" });
   });
 
   it.each(["https://gateway.example", "http://localhost:18789", undefined])(
@@ -591,11 +584,7 @@ describe("models.authLogin ownership", () => {
 
     it("is consumed by another admin connection that reads it first", async () => {
       const { lost, read } = await lostReply();
-      expect(await read("someone-else", "other-person")).toHaveBeenCalledWith(
-        true,
-        lost,
-        undefined,
-      );
+      expectRpcResult(await read("someone-else", "other-person"), lost);
       expectRejected(await read("returned"), notFound);
     });
   });
