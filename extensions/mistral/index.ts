@@ -23,7 +23,7 @@ export default defineSingleProviderPluginEntry({
         id: "vibe",
         label: "Mistral Vibe",
         kind: "device_code",
-        starterModel: "mistral/mistral-large-4-0",
+        starterModel: "mistral/mistral-5-0-nano",
         run: async (ctx) => (await import("./vibe-login.js")).runVibeLogin(ctx),
       },
     ],

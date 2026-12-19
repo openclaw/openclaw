@@ -15,10 +15,10 @@ export async function runVibeLogin(ctx: ProviderAuthContext): Promise<ProviderAu
     );
   }
   const home = join(resolveStateDir(parent), "vibe", "login");
-  const config = ctx.config.plugins?.entries?.vibe?.config;
+  const pluginConfig = ctx.config.plugins?.entries?.vibe?.config;
   const binary =
-    isRecord(config) && typeof config.binaryPath === "string"
-      ? config.binaryPath
+    isRecord(pluginConfig) && typeof pluginConfig.binaryPath === "string"
+      ? pluginConfig.binaryPath
       : "vibe-app-server";
   const timeout = AbortSignal.timeout(10 * 60_000);
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
@@ -90,9 +90,24 @@ export async function runVibeLogin(ctx: ProviderAuthContext): Promise<ProviderAu
     while (true) {
       const result = await request("setup/oidc-poll", { attemptId });
       if (result.status === "completed" && presented && result.cliAuthMechanism === "oidc") {
+        const { config } = await request("config/read", {});
+        const model =
+          isRecord(config) && Array.isArray(config.models)
+            ? config.models.find(
+                (entry: unknown) =>
+                  isRecord(entry) &&
+                  !entry.requires &&
+                  !entry.missingApiKey &&
+                  typeof entry.alias === "string" &&
+                  entry.alias.startsWith("mistral-"),
+              )
+            : undefined;
+        if (!isRecord(model) || typeof model.alias !== "string") {
+          throw new Error("No Mistral model is available on this Vibe plan.");
+        }
         return {
           profiles: [],
-          defaultModel: "mistral/mistral-large-4-0",
+          defaultModel: `mistral/${model.alias}`,
           agentRuntimeId: "vibe",
           configPatch: { plugins: { entries: { vibe: { enabled: true } } } },
         };

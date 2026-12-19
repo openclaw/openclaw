@@ -140,7 +140,66 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
   const sessions = new Map<string, OpenSession>();
   const active = new Map<string, () => Promise<void>>();
   const inFlight = new Set<Promise<unknown>>();
+  const catalogAbort = new AbortController();
   let disposed = false;
+
+  function startServer(builtinRoot: string, cwd: string, apiKey?: string) {
+    return new VibeServer({
+      binaryPath,
+      pluginRoot: builtinRoot,
+      cwd,
+      env: {
+        ...process.env,
+        VIBE_ENABLE_CONNECTORS: "false",
+        VIBE_ENABLE_AUTO_UPDATE: "false",
+        ...(apiKey
+          ? { MISTRAL_API_KEY: apiKey }
+          : { VIBE_HOME: join(resolveStateDir(), "vibe", "login"), VIBE_TOKEN_STORE: "file" }),
+      },
+    });
+  }
+
+  async function readCatalog(workspace: string, signal: AbortSignal) {
+    if (process.env.MISTRAL_API_KEY?.trim()) {
+      return [];
+    }
+    const root = await ensureVibePluginRoot();
+    signal.throwIfAborted();
+    const server = startServer(root.builtinRoot, workspace);
+    try {
+      const init = await initializeChannel(server.channel, {
+        version: vibePackage.version,
+        pluginRoot: root.pluginRoot,
+        tools: [],
+        signal,
+      });
+      if (init.cliAuthMechanism !== "oidc") {
+        return [];
+      }
+      const { config } = await server.channel.request("config/read", {}, signal);
+      const models: unknown[] =
+        isRecord(config) && Array.isArray(config.models) ? config.models : [];
+      return models.flatMap((model) =>
+        isRecord(model) &&
+        typeof model.alias === "string" &&
+        model.alias.startsWith("mistral-") &&
+        !model.requires &&
+        !model.missingApiKey
+          ? [
+              {
+                id: model.alias,
+                name: stringField(model.displayName) || model.alias,
+                provider: "mistral",
+                nativeRuntime: "vibe",
+              },
+            ]
+          : [],
+      );
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }
 
   async function release(sessionId: string) {
     const open = sessions.get(sessionId);
@@ -186,19 +245,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     await release(input.sessionId);
     const root = await ensureVibePluginRoot();
     input.signal?.throwIfAborted();
-    const server = new VibeServer({
-      binaryPath,
-      pluginRoot: root.builtinRoot,
-      cwd: input.workspace,
-      env: {
-        ...process.env,
-        VIBE_ENABLE_CONNECTORS: "false",
-        VIBE_ENABLE_AUTO_UPDATE: "false",
-        ...(input.apiKey
-          ? { MISTRAL_API_KEY: input.apiKey }
-          : { VIBE_HOME: join(resolveStateDir(), "vibe", "login"), VIBE_TOKEN_STORE: "file" }),
-      },
-    });
+    const server = startServer(root.builtinRoot, input.workspace, input.apiKey);
     const { channel } = server;
     const holder: { open?: OpenSession } = {};
     channel.onNotification(({ method, params }) =>
@@ -1100,6 +1147,27 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     label: "Mistral Vibe",
     autoSelection: { providerIds: [] },
     authBootstrap: "harness",
+    modelCatalogProviderIds: ["mistral"],
+    async verifySetup(ctx) {
+      ctx.assertCurrent();
+      const entries = await readCatalog(ctx.workspaceDir, ctx.signal);
+      ctx.assertCurrent();
+      if (!entries.some((entry) => entry.provider === ctx.provider && entry.id === ctx.modelId)) {
+        throw new Error(`${ctx.provider}/${ctx.modelId} is not available on this Vibe plan.`);
+      }
+    },
+    async loadModelCatalog(params) {
+      const request = readCatalog(
+        params.workspaceDir,
+        AbortSignal.any([catalogAbort.signal, AbortSignal.timeout(30000)]),
+      );
+      inFlight.add(request);
+      try {
+        return await request;
+      } finally {
+        inFlight.delete(request);
+      }
+    },
     executionEnvironment: "host-only",
     conversationToolPolicyNativeTools: ["exec", "read", "write", "edit"],
     supports: (ctx) =>
@@ -1150,6 +1218,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     },
     async dispose() {
       disposed = true;
+      catalogAbort.abort();
       await Promise.allSettled([...active.values()].map((abort) => abort()));
       await Promise.allSettled(inFlight);
       await Promise.allSettled([...sessions.keys()].map((sessionId) => release(sessionId)));

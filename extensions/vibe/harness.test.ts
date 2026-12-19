@@ -164,6 +164,23 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Vibe app-server harness", () => {
+  it("verifies the signed-in model without starting a session or running tools", async () => {
+    const { harness, requests } = setup();
+    const ctx = {
+      config: {},
+      provider: "mistral",
+      modelId: "mistral-5-0-nano",
+      workspaceDir: workspace,
+      signal: AbortSignal.timeout(10000),
+      assertCurrent: vi.fn(),
+    };
+    await harness.verifySetup?.(ctx);
+    await expect(harness.verifySetup?.({ ...ctx, modelId: "mistral-large-4-0" })).rejects.toThrow(
+      "not available",
+    );
+    expect((await requests()).map((r) => r.method)).not.toContain("session/start");
+  });
+
   it("compacts only the current native session and preserves its next turn", async () => {
     const { run, harness, params, bindings, requests } = setup();
     await run({ resolvedApiKey: "test" });

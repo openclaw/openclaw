@@ -22,6 +22,10 @@ lines.on("line", line => {
   if (process.env.VIBE_TOKEN_STORE !== "file" || process.env.VIBE_HOME !== process.cwd() || process.env.MISTRAL_API_KEY) process.exit(1);
   let result;
   if (method === "initialize" && params.clientInfo.entrypoint === "programmatic") result={protocolVersion:1};
+  if (method === "config/read") result={config:{models:[
+    {alias:"mistral-large-4-0",requires:{kind:"higher_plan"}},
+    {alias:"mistral-5-0-nano",requires:null,missingApiKey:null}
+  ]}};
   if (method === "setup/oidc-start" && params.flow === "device") result={attemptId:"a",flow:"device"};
   if (method === "setup/oidc-poll" && params.attemptId === "a") {
     result = polled ? {status:"completed",cliAuthMechanism:"oidc"} : {status:"waiting",verificationUri:process.env.URL,userCode:"TEST-CODE"};
@@ -49,6 +53,7 @@ it("connects the Vibe runtime without importing a provider credential", async ()
   expect(await runVibeLogin(ctx)).toMatchObject({
     profiles: [],
     agentRuntimeId: "vibe",
+    defaultModel: "mistral/mistral-5-0-nano",
     configPatch: { plugins: { entries: { vibe: { enabled: true } } } },
   });
   expect(ctx.prompter.deviceCode).toHaveBeenCalledWith({

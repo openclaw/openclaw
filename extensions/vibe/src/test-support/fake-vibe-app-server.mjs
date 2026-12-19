@@ -174,6 +174,10 @@ async function handle(state, message) {
     case "config/read":
       return reply({
         config: {
+          models: [
+            { alias: "mistral-large-4-0", requires: { kind: "higher_plan" } },
+            { alias: "mistral-5-0-nano", requires: null, missingApiKey: null },
+          ],
           activeModel: {
             alias: "mistral-large-4-0",
             thinking: "medium",
