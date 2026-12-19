@@ -356,7 +356,7 @@ export async function runTestProjects(
     return;
   }
   const baseEnv = resolveVitestProcessEnv(env);
-  const { targetArgs, forwardedArgs } = parseTestProjectsArgs(args, process.cwd());
+  const { targetArgs, forwardedArgs, nonTargetArgs } = parseTestProjectsArgs(args, process.cwd());
   const unmatchedExplicitTargets = findUnmatchedExplicitTestTargets(args, process.cwd());
   if (unmatchedExplicitTargets.length > 0) {
     for (const unmatched of unmatchedExplicitTargets) {
@@ -505,7 +505,7 @@ export async function runTestProjects(
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
       spec.fsModuleCache = execution?.options.fsModuleCache;
       spec.recordDependencies = execution?.options.experimental?.recordDependencies;
-      spec.nonRunCommand = hasNonRunVitestSubcommand(forwardedArgs);
+      spec.nonRunCommand = hasNonRunVitestSubcommand(nonTargetArgs);
       if (!execution || execution.options.fsModuleCachePath !== undefined) {
         spec.cacheAssignment = { kind: "caller" };
       }
