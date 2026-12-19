@@ -292,7 +292,6 @@ export function createRequestBoundaryCompaction(params: {
         ...(historyGuard.shouldCompact && !idle
           ? {
               reason: "history_guard" as const,
-              historyDropped: historyGuard.historyDropped,
               historyGuardLimits: params.session.sessionManager.getHistoryGuardLimits(
                 resolveEmbeddedSessionContextLimits({
                   contextTokenBudget: params.contextTokenBudget,
