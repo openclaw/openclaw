@@ -4,7 +4,6 @@ import { satisfies } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -14,18 +13,21 @@ import {
   resolveNpmGlobalPrefixLayoutFromPrefix,
 } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import type { PrepareResult } from "./prepare-git.js";
+import {
+  preparationBudget,
+  preparationFailure,
+  type PrepareOptions,
+  type PrepareResult,
+} from "./prepare-git.js";
 
-export async function preparePackage(params: {
-  spec: string;
-  archivePath?: string;
-  staging: string;
-  npm: string[];
-  node: string;
-  timeoutMs: number;
-  env?: NodeJS.ProcessEnv;
-  onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
-}): Promise<PrepareResult> {
+export async function preparePackage(
+  params: PrepareOptions & {
+    spec: string;
+    archivePath?: string;
+    npm: string[];
+    env?: NodeJS.ProcessEnv;
+  },
+): Promise<PrepareResult> {
   const releaseRoot = path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
   const baseEnv = params.env ?? process.env;
@@ -37,13 +39,7 @@ export async function preparePackage(params: {
     PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
   };
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
-  const remaining = () => {
-    const ms = deadline - Date.now();
-    if (ms <= 0) {
-      throw new Error("Update preparation exceeded its deadline.");
-    }
-    return ms;
-  };
+  const remaining = preparationBudget(deadline);
   const run = async (argv: string[], cwd: string, commandEnv = env) => {
     const result = await runCommandWithTimeout(argv, {
       cwd,
@@ -229,10 +225,6 @@ export async function preparePackage(params: {
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
-    return {
-      ok: false,
-      reason,
-      stderrTail: formatErrorMessage(error).slice(-8192),
-    };
+    return preparationFailure(reason, error);
   }
 }

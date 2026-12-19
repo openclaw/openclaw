@@ -27,8 +27,30 @@ export type PrepareResult =
   | { ok: true; releaseRoot: string; buildId?: string; version: string }
   | { ok: false; reason: string; stderrTail: string };
 
+export type PrepareOptions = {
+  staging: string;
+  node: string;
+  timeoutMs: number;
+  onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
+};
+
+export function preparationBudget(deadline: number) {
+  return () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      throw new Error("Update preparation exceeded its deadline.");
+    }
+    return ms;
+  };
+}
+
+export function preparationFailure(reason: string, error: unknown): PrepareResult {
+  return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
+}
+
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
+const GIT_STATUS_ARGS = ["status", "--porcelain=v1", "--untracked-files=all", "--"];
 async function hasNativeArtifact(file: string): Promise<boolean> {
   const stat = await fs.lstat(file).catch(ignoreMissingPath);
   return stat?.isFile() === true && stat.size > 0;
@@ -58,10 +80,7 @@ async function selectIrohArtifact(
         continue;
       }
       const dirty = await gitRead(root, [
-        "status",
-        "--porcelain=v1",
-        "--untracked-files=all",
-        "--",
+        ...GIT_STATUS_ARGS,
         ...irohNativeBuildInputs.map((file) => IROH_CRATE + "/" + file),
       ]);
       if (dirty === "") {
@@ -71,18 +90,16 @@ async function selectIrohArtifact(
   }
   return {};
 }
-export async function prepareGit(params: {
-  checkout: string;
-  runningRoot: string;
-  sha: string;
-  staging: string;
-  replayedRoot?: string;
-  node: string;
-  timeoutMs: number;
-  onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
-}): Promise<PrepareResult> {
+export async function prepareGit(
+  params: PrepareOptions & {
+    checkout: string;
+    runningRoot: string;
+    sha: string;
+    replayedRoot?: string;
+  },
+): Promise<PrepareResult> {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
-  const deadline = Date.now() + params.timeoutMs;
+  const remaining = preparationBudget(Date.now() + params.timeoutMs);
   const env = {
     ...resolveGitUpdateCommandEnv(process.env),
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
@@ -95,19 +112,17 @@ export async function prepareGit(params: {
   let reason = "worktree-failed";
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
-  const remaining = () => {
-    const ms = deadline - Date.now();
-    if (ms <= 0) {
-      throw new Error("Update preparation exceeded its deadline.");
-    }
-    return ms;
-  };
   const runCommand: RunStepOptions["runCommand"] = (argv, options) =>
     runCommandWithTimeout(argv, {
       ...options,
       env: options.env ?? env,
       timeoutMs: remaining(),
       killProcessTree: true,
+    });
+  const runReadOnlyGit = (cwd: string, args: string[]) =>
+    runCommand(gitCommandArgv(cwd, args), {
+      cwd,
+      env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
     });
   const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
     name,
@@ -134,15 +149,13 @@ export async function prepareGit(params: {
     if (!params.replayedRoot) {
       await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
     }
-    const run = async (
-      name: string,
-      argv: string[],
-      cwd: string,
-      commandEnv: NodeJS.ProcessEnv = env,
-    ) => {
+    const runPnpm = async (name: string, commandEnv: NodeJS.ProcessEnv, args: string[] = []) => {
       reason = `${name}-failed`;
       await params.onStep?.(name, "in_progress");
-      const result = await runCommand(argv, { cwd, env: commandEnv, timeoutMs: remaining() });
+      const result = await runCommand(["pnpm", name, ...args], {
+        cwd: releaseRoot,
+        env: commandEnv,
+      });
       if (result.code !== 0 || result.killed || result.signal) {
         throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
       }
@@ -174,11 +187,7 @@ export async function prepareGit(params: {
       releaseRoot,
       binary,
       async (cwd, args) => {
-        const result = await runCommand(gitCommandArgv(cwd, args), {
-          cwd,
-          env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
-          timeoutMs: remaining(),
-        });
+        const result = await runReadOnlyGit(cwd, args);
         return result.code === 0 && !result.killed && !result.signal
           ? result.stdout.trim()
           : undefined;
@@ -198,18 +207,11 @@ export async function prepareGit(params: {
         );
       }
     }
-    await run(
-      "install",
-      [
-        "pnpm",
-        "install",
-        "--frozen-lockfile",
-        ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
-      ],
-      releaseRoot,
-      pnpmEnv,
-    );
-    await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
+    await runPnpm("install", pnpmEnv, [
+      "--frozen-lockfile",
+      ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
+    ]);
+    await runPnpm("build", pnpmEnv);
     if (iroh) {
       reason = IROH_BUILD_STEP + "-failed";
       const destination = path.join(releaseRoot, IROH_CRATE, binary);
@@ -218,7 +220,7 @@ export async function prepareGit(params: {
         await fs.copyFile(iroh.reuse, destination, fsConstants.COPYFILE_EXCL);
         remaining();
       } else {
-        await run(IROH_BUILD_STEP, ["pnpm", IROH_BUILD_STEP], releaseRoot, irohEnv);
+        await runPnpm(IROH_BUILD_STEP, irohEnv);
         if (!(await hasNativeArtifact(destination))) {
           throw new Error(
             "pnpm build:iroh did not produce the expected OpenClaw ID binding: " + binary,
@@ -231,18 +233,7 @@ export async function prepareGit(params: {
       const restore = restoreWorkspace;
       restoreWorkspace = undefined;
       await restore();
-      const args = [
-        "status",
-        "--porcelain=v1",
-        "--untracked-files=all",
-        "--",
-        "pnpm-workspace.yaml",
-      ];
-      const status = await runCommand(gitCommandArgv(releaseRoot, args), {
-        cwd: releaseRoot,
-        env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
-        timeoutMs: remaining(),
-      });
+      const status = await runReadOnlyGit(releaseRoot, [...GIT_STATUS_ARGS, "pnpm-workspace.yaml"]);
       if (status.code !== 0 || status.killed || status.signal || status.stdout.trim()) {
         throw new Error(
           status.stderr || "The prepared release's pnpm-workspace.yaml is not clean.",
@@ -257,7 +248,7 @@ export async function prepareGit(params: {
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
-    return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
+    return preparationFailure(reason, error);
   } finally {
     try {
       await restoreWorkspace?.();

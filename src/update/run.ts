@@ -67,7 +67,6 @@ import { preparePackage } from "./prepare-package.js";
 import {
   captureServingRelease,
   readReleaseSchemas,
-  ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
 } from "./serving-release.js";
@@ -467,6 +466,7 @@ export async function prepareUpdate(params: {
           ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
         });
       };
+      const preparation = { staging: staging.path, node, timeoutMs: remainingMs(), onStep };
       const prepared: PrepareResult =
         target.kind === "git"
           ? await prepareGit({
@@ -474,20 +474,14 @@ export async function prepareUpdate(params: {
               runningRoot,
               sha: target.sha,
               replayedRoot: target.replayedRoot,
-              staging: staging.path,
-              node,
-              timeoutMs: remainingMs(),
-              onStep,
+              ...preparation,
             })
           : await preparePackage({
               spec: target.spec,
               archivePath: target.archivePath,
-              staging: staging.path,
+              ...preparation,
               npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
-              node,
-              timeoutMs: remainingMs(),
               env,
-              onStep,
             });
       if (!prepared.ok) {
         return await fail(
@@ -718,9 +712,6 @@ export async function prepareUpdate(params: {
       }
     }
   } catch (error) {
-    if (error instanceof ServingReleaseError) {
-      return await fail(error.reason, error.message);
-    }
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",
