@@ -20,12 +20,14 @@ describe("shared/model-param-b", () => {
     "llama4-scout-17b-16e-instruct",
     "Llama 4 Maverick 17B 128E",
     "custom-a3b",
+    "custom-a1.5b",
     "Custom A3B",
   ])("does not infer total parameters from an active-size expert tag: %s", (id) => {
     expect(inferParamBFromIdOrName(id)).toBeNull();
   });
 
   it("preserves total parameter counts when active counts are also present", () => {
+    expect(inferParamBFromIdOrName("custom-a1.5b-4b")).toBe(4);
     expect(inferParamBFromIdOrName("qwen3-30b-a3b")).toBe(30);
     expect(inferParamBFromIdOrName("qwen3-235b-a22b")).toBe(235);
     expect(inferParamBFromIdOrName("custom-a3b Total 70B")).toBe(70);
