@@ -72,6 +72,7 @@ export const LONG_OPERATION_RECEIPTS = "long-operation-receipts-v1";
 export const OPTIONAL_AUTH_ACCOUNT_NAME_CAP = "optional-auth-account-name";
 
 export const GATEWAY_CLIENT_CAPS = {
+  HELLO_FEATURE_CATALOG: "hello-feature-catalog-v1",
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
   APPROVAL_REVIEW_EVIDENCE: "approval-review-evidence",
