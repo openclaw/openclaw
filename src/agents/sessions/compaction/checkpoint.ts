@@ -1,4 +1,5 @@
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
+import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import type {
   AssistantMessage,
   Message,
@@ -593,7 +594,9 @@ export function createColdCheckpointRequest(params: {
       response.stopReason === "error" &&
       !isProviderRefusalAssistantError(response) &&
       !isRateLimitErrorMessage(response.errorMessage ?? "") &&
-      (isContextOverflow(response) || isContextOverflowErrorFromTables(response.errorMessage)) &&
+      (isContextOverflow(response) ||
+        isContextOverflowErrorFromTables(response.errorMessage) ||
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
       extractObservedOverflowTokenCount(response.errorMessage) === undefined
     ) {
       const sentHistory = messages.reduce(
