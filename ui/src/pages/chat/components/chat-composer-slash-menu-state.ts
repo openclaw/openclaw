@@ -266,7 +266,8 @@ export function createSlashMenu() {
 
     const textarea = host.getTextarea();
     const caret = textarea?.selectionStart ?? value.length;
-    const completion = findInlineSlashCompletion(value, caret);
+    const commands = deviceCommand ? [...SLASH_COMMANDS, deviceCommand] : SLASH_COMMANDS;
+    const completion = findInlineSlashCompletion(value, caret, commands);
     const deviceArgs =
       !completion && host.deviceEnvironments
         ? value.slice(0, caret).match(/(?<!\S)\/(devices) ([^/\n]*)$/iu)
@@ -290,12 +291,9 @@ export function createSlashMenu() {
       }
       const cmdName = argMatch[1]!.toLowerCase();
       const argFilter = argMatch[2]!.toLowerCase();
-      const cmd =
-        deviceArgs && deviceCommand
-          ? deviceCommand
-          : SLASH_COMMANDS.find(
-              (entry) => entry.name === cmdName && (host.commandFilter?.(entry) ?? true),
-            );
+      const cmd = commands.find(
+        (entry) => entry.name === cmdName && (host.commandFilter?.(entry) ?? true),
+      );
       const argOptions = cmd ? host.resolveArgOptions(cmd) : [];
       if (cmd && argOptions.length > 0) {
         const filtered = argFilter
@@ -333,7 +331,7 @@ export function createSlashMenu() {
     }
     const items = getSlashCommandCompletions(completion.query, {
       inlineOnly: completion.inline,
-      deviceCommand,
+      commands,
       allowImmediateInlineCommands: !completion.skillOnly,
     }).filter(
       (command) =>

@@ -162,6 +162,11 @@ suite.define(() => {
       await page.reload();
       const composer = page.locator(".new-session-page__composer textarea");
       await composer.fill("Check disk space on /devices");
+      await composer.evaluate((input: HTMLTextAreaElement) => {
+        const caret = input.value.indexOf("ices");
+        input.setSelectionRange(caret, caret);
+      });
+      await composer.dispatchEvent("select");
       await page.getByRole("option", { name: /\/devices/ }).click();
       const choices = page.getByRole("listbox", { name: "Command arguments" });
       const machine = choices.getByRole("option", { name: "Cedar", exact: true });

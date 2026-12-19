@@ -178,7 +178,10 @@ function normalizePreference(value: unknown): NewSessionPreference | null {
     }
   }
   const where = normalizeWhere(value.where);
-  if (where) {
+  if (where?.kind === "device" && where.id.startsWith("ssh:")) {
+    preference.where = { kind: "local" };
+    preference.worktree = false;
+  } else if (where) {
     preference.where = where;
   }
   return Object.keys(preference).length ? preference : null;
@@ -203,9 +206,6 @@ function normalizeWhere(value: unknown): NewSessionWhere | undefined {
     return { kind: value.kind };
   }
   const id = normalizeOptionalString(value.id);
-  if (value.kind === "device" && id?.startsWith("ssh:")) {
-    return { kind: "local" };
-  }
   return id && (value.kind === "device" || value.kind === "cloud")
     ? { kind: value.kind, id }
     : undefined;

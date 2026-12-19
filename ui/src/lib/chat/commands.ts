@@ -416,21 +416,19 @@ export function getSlashCommandCompletions(
   filter: string,
   options?: {
     inlineOnly?: boolean;
-    deviceCommand?: SlashCommandDef;
+    commands?: readonly SlashCommandDef[];
     allowImmediateInlineCommands?: boolean;
   },
 ): SlashCommandDef[] {
   const lower = normalizeLowercaseStringOrEmpty(filter);
+  const catalog = options?.commands ?? SLASH_COMMANDS;
   let commands = options?.inlineOnly
-    ? SLASH_COMMANDS.filter(
+    ? catalog.filter(
         (command) =>
           isReferenceableSkill(command) ||
           (executesInlineImmediately(command) && options.allowImmediateInlineCommands !== false),
       )
-    : SLASH_COMMANDS;
-  if (options?.deviceCommand && options.allowImmediateInlineCommands !== false) {
-    commands = [...commands, options.deviceCommand];
-  }
+    : catalog;
   commands = lower
     ? commands.filter(
         (command) => getSlashCommandRelevance(command, lower) < NON_MATCHING_COMMAND_RANK,
@@ -458,6 +456,7 @@ export type InlineSlashCompletion = {
 export function findInlineSlashCompletion(
   text: string,
   caret = text.length,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
 ): InlineSlashCompletion | null {
   const boundedCaret = Math.max(0, Math.min(caret, text.length));
   const prefix = text.slice(0, boundedCaret);
@@ -477,7 +476,7 @@ export function findInlineSlashCompletion(
   const query = match[1] ?? "";
   if (end > boundedCaret) {
     const word = normalizeLowercaseStringOrEmpty(text.slice(start + 1, end).replace(/:$/u, ""));
-    if (!SLASH_COMMANDS.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
+    if (!commands.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
       end = boundedCaret;
     }
   }
