@@ -117,6 +117,39 @@ describe.skipIf(navigator.userAgent.toLowerCase().includes("jsdom"))("toast brow
     }
   });
 
+  it.each(["OpenClaw 已更新", "OpenClaw updated"])(
+    "centers the dismiss button on a single-line update toast: %s",
+    async (message) => {
+      await useViewport(1280);
+      const { host, toast, dismiss } = await renderToast({
+        message,
+        severity: "success",
+        placement: "top-right",
+        actionLabel: undefined,
+        onAction: undefined,
+      });
+      const { page } = await import("vitest/browser");
+      await page.elementLocator(toast).hover();
+      await settleAnimations(host);
+      const card = rect(toast);
+      const button = rect(dismiss);
+      expect(button.top - card.top).toBeCloseTo(card.bottom - button.bottom, 0);
+    },
+  );
+
+  it("keeps the dismiss button near the top with a description", async () => {
+    const { toast, dismiss } = await renderToast({
+      message: "Update failed",
+      description: "Open Settings to review the result.",
+      placement: "top-right",
+      actionLabel: undefined,
+      onAction: undefined,
+    });
+    expect(rect(dismiss).top - rect(toast).top).toBeLessThan(
+      rect(toast).bottom - rect(dismiss).bottom,
+    );
+  });
+
   it("signals severity only through the leading icon color and the live role", async () => {
     const { host, toast } = await renderToast();
     const neutral = {

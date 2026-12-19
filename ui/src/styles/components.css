@@ -838,6 +838,11 @@ openclaw-toast-host .app-toast > .app-toast__dismiss {
   margin-inline-end: -8px;
 }
 
+.app-toast-lane--top-right > .app-toast--single-row > .app-toast__dismiss {
+  align-self: center;
+  margin-block: -8px;
+}
+
 .app-toast__dismiss::after {
   position: absolute;
   inset: -4px;
