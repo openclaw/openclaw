@@ -1,1 +1,2 @@
 Named publication fixture.
+Named continuation witness.
