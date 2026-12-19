@@ -161,6 +161,25 @@ originating task `TASK_STATE_FAILED` with the reason `Agent run failed`, includi
 run was queued. If collect mode combines requests, a failed run marks every originating
 task failed. This does not change error reporting on human-facing channels.
 
+## List tasks
+
+`ListTasks` returns only tasks owned by the authenticated peer, including active
+and retained terminal tasks. Optional filters are `contextId`, `status` (an A2A
+`TASK_STATE_*` value), and `statusTimestampAfter` (RFC 3339, inclusive).
+Results are ordered by most recent status timestamp, then task ID.
+
+`pageSize` defaults to 50 and accepts 1–100. Pass `nextPageToken` back as
+`pageToken` with the same peer and filters. The response includes `tasks`,
+`nextPageToken`, `pageSize`, and `totalSize` before pagination. A page may contain
+fewer tasks to stay below the HTTP response limit. A status change can move a task
+between pages; restart enumeration when reconciling a changing task set.
+
+Artifacts are omitted by default; set `includeArtifacts: true` to include retained
+results. `historyLength` limits each history to its most recent messages; zero
+returns no history. This plugin currently does not retain full conversation
+history in A2A tasks. Existing task retention limits apply, and terminal results
+remain listable after restart.
+
 ## Configuration reference
 
 | Key                          | Type     | Default  | Description                                                                    |
@@ -205,7 +224,7 @@ Outbound destinations come only from operator-configured peer URLs. Inbound call
 
 ## A2A 1.0 limitations
 
-The current plugin supports text messages and structured JSON data parts, which are appended as compact JSON text. File URL and raw binary parts are ignored. Streaming, server-sent events, push notifications, task cancellation, task listing, extended Agent Cards, and multi-tenant routing are not supported.
+The current plugin supports text messages and structured JSON data parts, which are appended as compact JSON text. File URL and raw binary parts are ignored. Streaming, server-sent events, push notifications, task cancellation, extended Agent Cards, and multi-tenant routing are not supported.
 
 The Agent Card advertises `pushNotifications: false`. Push notification configuration methods return JSON-RPC error `-32003` (`PushNotificationNotSupportedError`), as required by the [A2A 1.0 specification](https://a2a-protocol.org/v1.0.0/specification/#334-capability-validation). Other recognized unsupported methods return `-32004`; unknown method names return `-32601`.
 
