@@ -74,11 +74,29 @@ conversation and its revision. Closing the panel does not cancel a running opera
 
 ## Direct CLI tools
 
-Direct access to the Gateway host's Crabbox CLI is separate from session
+Direct access to the Gateway host's Crabbox console is separate from session
 placement. To opt in, set `plugins.entries.crabbox.config.console` on the
-Gateway. The console uses the current session's tool policy. Direct commands
-are restricted to owners outside a sandbox. Without this setting, the worker
-view and command catalog still work.
+Gateway. The console uses the current session's tool policy. By default
+(`access: "owner"`), console tools and inline snapshots are restricted to
+Gateway owners (`operator.admin`) outside a sandbox. Set `access: "write"` to
+also allow unsandboxed `operator.write` dashboard and main WebChat / Control UI
+sessions (external channels, cron, hooks, subagents, and ACP remain owner-only;
+inline snapshots require `operator.write`). Without `console`, the worker view
+and command catalog still work.
+
+When `transport` is `auto` (default), supported brokered control-plane commands
+(`list`, `status` with a lease ID, `inspect`, `whoami`, `capacity` without
+`--provider`, `usage`, `heartbeat`, `share` read, `unshare`, `history`, `logs`,
+`events`, and `checkpoint` list/inspect/delete) talk directly to the Crabbox
+coordinator over HTTPS. Credentials are resolved in order: explicit
+`console.coordinator`, `<workspace>/.crabbox.yaml`, `<workspace>/crabbox.yaml`,
+`$XDG_CONFIG_HOME/crabbox/config.yaml` (default `~/.config/crabbox/config.yaml`),
+and on macOS `~/Library/Application Support/crabbox/config.yaml`. Commands that
+require local workspace state, SSH, sync, `stop`/`release` cleanup, or direct
+local providers fall back transparently to the Crabbox CLI binary (preferring
+the installed managed `0.85.1` binary, then `crabbox` on `PATH`). Setting
+`transport: "coordinator"` routes `release`, `stop`, and `doctor` (`/v1/health`)
+over HTTPS as well without spawning the CLI.
 
 ```json5 validate=false
 {
@@ -98,18 +116,21 @@ view and command catalog still work.
 }
 ```
 
-| Console setting  | Type     | Default                       | Meaning                                                                                                                       |
-| ---------------- | -------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `mode`           | string   | `observe`                     | Read and preview only. `review` enables one-time approvals. `guarded` routes fresh, unsynced runs through a trusted launcher. |
-| `binary`         | string   | `crabbox` on PATH             | Absolute CLI or trusted wrapper path.                                                                                         |
-| `workspace`      | string   | Service user's home for reads | Trusted checkout. Required for reviewed or guarded changes.                                                                   |
-| `provider`       | string   | CLI default                   | Provider for commands with a provider flag. Required in guarded mode.                                                         |
-| `guardedRun`     | string   | Unset                         | Absolute launcher path. Receives `--` and the guest argument list. Required in guarded mode.                                  |
-| `requireDoctor`  | boolean  | `false`                       | Require a healthy provider before changes. Always on in guarded mode.                                                         |
-| `passEnv`        | string[] | `[]`                          | Additional environment variable names, never their values. Prefer a trusted wrapper.                                          |
-| `timeoutSeconds` | integer  | `900`                         | Maximum duration per command in seconds.                                                                                      |
-| `maxConcurrent`  | integer  | `4`                           | Active command limit.                                                                                                         |
-| `maxOutputKiB`   | integer  | `512`                         | Output limit per operation. Standard error is capped at 128 KiB.                                                              |
+| Console setting  | Type     | Default                       | Meaning                                                                                                                                                                         |
+| ---------------- | -------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`           | string   | `observe`                     | Read and preview only. `review` enables one-time approvals. `guarded` routes fresh, unsynced runs through a trusted launcher.                                                   |
+| `access`         | string   | `owner`                       | `owner` restricts all console tools and inline snapshots to `operator.admin`. `write` also permits unsandboxed `operator.write` dashboard/main WebChat and Control UI sessions. |
+| `transport`      | string   | `auto`                        | `auto` uses coordinator HTTPS for supported brokered control-plane commands with CLI fallback. `coordinator` requires HTTPS. `cli` always spawns the binary.                    |
+| `coordinator`    | object   | CLI config file               | Optional `{ url, token, mode? }` override for coordinator HTTPS (reuses workspace/user Crabbox CLI YAML when omitted).                                                          |
+| `binary`         | string   | Managed binary, then `PATH`   | Absolute CLI or trusted wrapper path.                                                                                                                                           |
+| `workspace`      | string   | Service user's home for reads | Trusted checkout. Required for reviewed or guarded changes.                                                                                                                     |
+| `provider`       | string   | CLI default                   | Provider for commands with a provider flag. Required in guarded mode.                                                                                                           |
+| `guardedRun`     | string   | Unset                         | Absolute launcher path. Receives `--` and the guest argument list. Required in guarded mode.                                                                                    |
+| `requireDoctor`  | boolean  | `false`                       | Require a healthy provider before changes. Always on in guarded mode.                                                                                                           |
+| `passEnv`        | string[] | `[]`                          | Additional environment variable names, never their values. Prefer a trusted wrapper.                                                                                            |
+| `timeoutSeconds` | integer  | `900`                         | Maximum duration per command in seconds.                                                                                                                                        |
+| `maxConcurrent`  | integer  | `4`                           | Active command limit.                                                                                                                                                           |
+| `maxOutputKiB`   | integer  | `512`                         | Output limit per operation. Standard error is capped at 128 KiB.                                                                                                                |
 
 Use **Commands** to search installed CLI help, preview the argument list and
 request a change. For example, ask the agent to use `crabbox_guide` with
