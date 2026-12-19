@@ -420,7 +420,11 @@ export async function runActiveReplySteer(
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
       allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
-      terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
+      // Optional human corrections share the incumbent output owner without adding a reply duty.
+      terminalReplyExpectation:
+        isInboundUserMessage && followupRun.run.terminalReplyExpectation === "optional"
+          ? undefined
+          : followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,
       ...(steeringAuthority.collaborativeCaller
         ? {
