@@ -150,4 +150,103 @@ describe("structured_output", () => {
     expect(peek(runId)?.structured).toEqual({ answer: "first" });
     expect(persist).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["object", fieldSchema("summary", "string")],
+    ["nullable type array", { ...fieldSchema("summary", "string"), type: ["object", "null"] }],
+    ["null-first type array", { ...fieldSchema("summary", "string"), type: ["null", "object"] }],
+  ])("surfaces decoded field errors for %s schemas", async (_label, baseSchema) => {
+    const schema = {
+      ...baseSchema,
+      properties: { summary: { type: "string", maxLength: 10 } },
+    };
+    const { submit } = makeTool({ schema });
+    const invalid = JSON.stringify({ summary: "longer than ten characters" });
+    await expect(submit(invalid)).rejects.toThrow("summary: must not have more than 10 characters");
+    const retry = await submit(invalid);
+    expectRejected(retry);
+    expect((retry.details as { schemaError?: string }).schemaError).toContain(
+      "summary: must not have more than 10 characters",
+    );
+
+    const correctedRunId = `${runId}-corrected-${_label}`;
+    const corrected = makeTool({ runId: correctedRunId, schema });
+    expect((await corrected.submit(JSON.stringify({ summary: "ok" }))).details).toEqual({
+      status: "recorded",
+    });
+    consume(correctedRunId);
+  });
+
+  it("surfaces decoded field errors for explicit anyOf object/null schemas", async () => {
+    const { submit } = makeTool({
+      schema: {
+        anyOf: [
+          {
+            type: "object",
+            properties: { summary: { type: "string", maxLength: 10 } },
+            required: ["summary"],
+          },
+          { type: "null" },
+        ],
+      },
+    });
+    const invalid = JSON.stringify({ summary: "longer than ten characters" });
+    await expect(submit(invalid)).rejects.toThrow("summary: must not have more than 10 characters");
+    const retry = await submit(invalid);
+    expectRejected(retry);
+    expect((retry.details as { schemaError?: string }).schemaError).toContain(
+      "summary: must not have more than 10 characters",
+    );
+  });
+
+  it.each([
+    [
+      "string length constraint",
+      { type: "string", minLength: 4 },
+      "12",
+      "<root>: must not have fewer than 4 characters",
+    ],
+    ["malformed JSON", fieldSchema("summary", "string"), "not JSON", "<root>: must be object"],
+    [
+      "oneOf overlap",
+      {
+        oneOf: [
+          { type: "string", minLength: 2 },
+          { type: "string", maxLength: 6 },
+        ],
+      },
+      '"abcd"',
+      "<root>: must match exactly one schema in oneOf",
+    ],
+    [
+      "disabled allOf sibling",
+      {
+        anyOf: [
+          {
+            allOf: [
+              false,
+              {
+                type: "object",
+                properties: { a: { type: "number" } },
+                required: ["a"],
+              },
+            ],
+          },
+          {
+            type: "object",
+            properties: { summary: { type: "string", maxLength: 10 } },
+            required: ["summary"],
+          },
+        ],
+      },
+      JSON.stringify({ a: "x", summary: "longer than ten characters" }),
+      "<root>: schema is false; <root>: must be object; <root>: must be object",
+    ],
+  ])("keeps raw diagnostics for %s", async (_label, schema, input, expected) => {
+    const { submit } = makeTool({ schema });
+    await expect(submit(input)).rejects.toThrow(expected);
+    const retry = await submit(input);
+    expectRejected(retry);
+    expect((retry.details as { schemaError?: string }).schemaError).toContain(expected);
+  });
 });

@@ -346,14 +346,22 @@ export function validatePluginSchemaValue(
   }
 }
 
-export function validateJsonSchemaValue(params: {
+export type JsonSchemaValidationInput = {
   schema: JsonSchemaValue;
   cacheKey?: string;
   value: unknown;
   sourceValue?: unknown;
   applyDefaults?: boolean;
   cache?: boolean;
-}): { ok: true; value: unknown } | { ok: false; errors: JsonSchemaValidationError[] } {
+};
+
+export function validateJsonSchemaValueDetailed(params: JsonSchemaValidationInput):
+  | { ok: true; value: unknown }
+  | {
+      ok: false;
+      errors: JsonSchemaValidationError[];
+      rawErrors: readonly TypeBoxValidationError[];
+    } {
   const schemaObject =
     params.cache !== false && typeof params.schema === "object" ? params.schema : undefined;
   let cached = schemaObject ? immutableSchemaValidators.get(schemaObject) : undefined;
@@ -409,7 +417,11 @@ export function validateJsonSchemaValue(params: {
       cached.validate.Check(originalValue)
     )
   ) {
-    return { ok: false, errors: formatValidationErrors(errors) };
+    return {
+      ok: false,
+      errors: formatValidationErrors(errors),
+      rawErrors: errors,
+    };
   }
   if (originalValue === params.value) {
     return { ok: true, value };
@@ -421,6 +433,13 @@ export function validateJsonSchemaValue(params: {
         ? params.value
         : applyValidatedSourceDefaults(structuredClone(params.value), originalValue, value),
   };
+}
+
+export function validateJsonSchemaValue(
+  params: JsonSchemaValidationInput,
+): { ok: true; value: unknown } | { ok: false; errors: JsonSchemaValidationError[] } {
+  const result = validateJsonSchemaValueDetailed(params);
+  return result.ok ? result : { ok: false, errors: result.errors };
 }
 
 export function validatePluginConfig(params: {
