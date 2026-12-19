@@ -51,6 +51,46 @@ describe("detectToolCallShapedText", () => {
     });
   });
 
+  const consumedOpenerCall = [
+    "<function=exec>",
+    "<parameter=command>",
+    "cat >> notes.md <<'EOF'",
+    "Seen: <function=NO_REPLY> then a stray </parameter> and a </function> in the log",
+    "EOF",
+    "</parameter>",
+    "</function>",
+  ].join("\n");
+  const isExec = (name: string) => name === "exec";
+
+  it.each([
+    `Let me save that note.\n\n${consumedOpenerCall}\n</tool_call>`,
+    `${consumedOpenerCall}\n</tool_call>`,
+    `Let me save that note.\n${consumedOpenerCall}`,
+  ])("detects a registered XML call whose <tool_call> opener was consumed: %j", (text) => {
+    expect(detectToolCallShapedText(text, isExec)).toEqual({
+      kind: "xml_tool_call",
+      toolName: "exec",
+    });
+  });
+
+  it.each([
+    [
+      "an unregistered tool",
+      `${consumedOpenerCall.replace("=exec>", "=other>")}\n</tool_call>`,
+      isExec,
+    ],
+    ["no registered tool list", `${consumedOpenerCall}\n</tool_call>`, undefined],
+    ["a fenced example", `Example:\n\`\`\`xml\n${consumedOpenerCall}\n\`\`\``, isExec],
+    ["prose after the call", `${consumedOpenerCall}\nThat is how the call looked.`, isExec],
+    [
+      "an inline mention",
+      "The model wrote <function=exec><parameter=command>ls</parameter></function>",
+      isExec,
+    ],
+  ] as const)("ignores an opener-less XML call in %s", (_label, text, hasToolName) => {
+    expect(detectToolCallShapedText(text, hasToolName)).toBeNull();
+  });
+
   it("detects legacy uppercase TOOL_CALL assistant text", () => {
     expect(
       detectToolCallShapedText(

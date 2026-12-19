@@ -11,7 +11,7 @@ type ToolCallShapedTextDetection = {
 };
 
 const TOOL_TEXT_PREFILTER_RE =
-  /(?:tool[_\s-]?calls?|function[_\s-]?call|["'](?:name|tool_name|function|arguments|args|input|parameters|tool_calls)["']|<\s*tool_call\b|Action\s*:|\[END_TOOL_REQUEST\])/i;
+  /(?:tool[_\s-]?calls?|function[_\s-]?call|["'](?:name|tool_name|function|arguments|args|input|parameters|tool_calls)["']|<\s*tool_call\b|<function=|Action\s*:|\[END_TOOL_REQUEST\])/i;
 const MAX_SCAN_CHARS = 20_000;
 const MAX_JSON_CANDIDATES = 20;
 const MAX_JSON_CANDIDATE_CHARS = 8_000;
@@ -145,9 +145,18 @@ function detectJsonToolCall(text: string): ToolCallShapedTextDetection | null {
   return null;
 }
 
-function detectXmlToolCall(text: string): ToolCallShapedTextDetection | null {
+const XML_FUNCTION_OPEN_RE = /(?:^|\n)[^\S\n]*<function=([A-Za-z0-9_.:-]{1,120})>\s*<parameter=/i;
+const XML_FUNCTION_TAIL_RE = /<\/function>\s*(?:<\/tool_call>)?$/i;
+
+function detectXmlToolCall(
+  text: string,
+  hasToolName?: PlainTextToolCallNameMatcher["hasExactName"],
+): ToolCallShapedTextDetection | null {
   if (!/<\s*tool_call\b/i.test(text)) {
-    return null;
+    const toolName = XML_FUNCTION_TAIL_RE.test(text)
+      ? XML_FUNCTION_OPEN_RE.exec(text)?.[1]
+      : undefined;
+    return toolName && hasToolName?.(toolName) ? { kind: "xml_tool_call", toolName } : null;
   }
   if (!/<\s*function=/i.test(text) && !/["']name["']\s*:\s*["'][^"']{1,120}["']/i.test(text)) {
     return null;
@@ -222,14 +231,17 @@ function detectReactAction(text: string): ToolCallShapedTextDetection | null {
   return { kind: "react_action", toolName: match[1] };
 }
 
-export function detectToolCallShapedText(text: string): ToolCallShapedTextDetection | null {
+export function detectToolCallShapedText(
+  text: string,
+  hasToolName?: PlainTextToolCallNameMatcher["hasExactName"],
+): ToolCallShapedTextDetection | null {
   const trimmed = text.slice(0, MAX_SCAN_CHARS).trim();
   if (!trimmed || !TOOL_TEXT_PREFILTER_RE.test(trimmed)) {
     return null;
   }
   return (
     detectBracketedToolCall(trimmed) ??
-    detectXmlToolCall(trimmed) ??
+    detectXmlToolCall(trimmed, hasToolName) ??
     detectJsonToolCall(trimmed) ??
     detectReactAction(trimmed)
   );

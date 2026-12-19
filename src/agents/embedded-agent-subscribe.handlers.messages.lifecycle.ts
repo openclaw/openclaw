@@ -170,7 +170,12 @@ export function handleMessageEnd(
         joinWith: "\n",
         normalizeText: (chunk) => chunk.trim(),
       }) ?? "";
-    const toolDetection = structuredToolInvocation ? null : detectToolCallShapedText(text);
+    const toolDetection = structuredToolInvocation
+      ? null
+      : detectToolCallShapedText(
+          text,
+          (name) => isRegisteredToolName(name, ctx.builtinToolNames) === true,
+        );
     if (toolDetection) {
       const provider = normalizeOptionalString(assistantMessage.provider);
       const model = normalizeOptionalString(assistantMessage.model);
