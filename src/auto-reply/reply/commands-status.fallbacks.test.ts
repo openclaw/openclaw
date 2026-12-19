@@ -274,9 +274,13 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "keeps channel selection separate from the active status model (fallback=%s)",
-  async (fallback) => {
+it.each([
+  { selection: "channel", fallback: false, pinned: false },
+  { selection: "channel", fallback: true, pinned: false },
+  { selection: "user", fallback: true, pinned: true },
+])(
+  "keeps $selection selection separate from the active status model (fallback=$fallback)",
+  async ({ fallback, pinned }) => {
     const { createServer } = await import("node:http");
     const { readRequestText, respondJson } =
       await import("../../../test/helpers/gateway-integration-fixtures.js");
@@ -297,16 +301,18 @@ it.each([false, true])(
     const cfg = withFullRuntimeReplyConfig(config());
     cfg.agents!.defaults!.model = {
       primary: "origin/default",
-      fallbacks: ["child/chosen"],
+      fallbacks: [pinned ? "backup/rescue" : "child/chosen"],
     };
     cfg.agents!.defaults!.skipBootstrap = true;
     cfg.agents!.defaults!.thinkingDefault = "off";
-    cfg.channels = { modelByChannel: { telegram: { "123": "child/chosen" } } };
+    if (!pinned) {
+      cfg.channels = { modelByChannel: { telegram: { "123": "child/chosen" } } };
+    }
     cfg.session = { scope: "per-sender" };
     cfg.plugins = { enabled: false, slots: { memory: "none" } };
     cfg.skills = { load: { watch: false } };
     cfg.tools = { allow: ["session_status"], codeMode: false, toolSearch: false };
-    const sessionKey = `agent:main:telegram:status-channel-${fallback}`;
+    const sessionKey = `agent:main:telegram:status-${pinned ? "user" : "channel"}-${fallback}`;
     const target = { agentId: "main", sessionKey };
     const attempts: string[] = [];
     const requestErrors: unknown[] = [];
@@ -354,9 +360,16 @@ it.each([false, true])(
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
       await upsertSessionEntryCore(target, {
-        sessionId: `status-channel-${fallback}`,
+        sessionId: `status-${pinned ? "user" : "channel"}-${fallback}`,
         updatedAt: Date.now(),
         systemSent: true,
+        ...(pinned
+          ? {
+              providerOverride: "child",
+              modelOverride: "chosen",
+              modelOverrideSource: "user" as const,
+            }
+          : {}),
       });
       const reply = await getReplyFromConfig(
         buildTestCtx({
@@ -377,14 +390,20 @@ it.each([false, true])(
       );
       const text = (Array.isArray(reply) ? reply : [reply]).map((part) => part?.text).join("\n");
       expect(requestErrors).toEqual([]);
-      expect(attempts, text).toEqual(
-        fallback ? ["child/chosen", "origin/default"] : ["child/chosen"],
-      );
-      expect(text).toContain(`Model: ${fallback ? "origin/default" : "child/chosen"}`);
-      expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("origin/default");
+      const backup = pinned ? "backup/rescue" : "origin/default";
+      expect(attempts, text).toEqual(fallback ? ["child/chosen", backup] : ["child/chosen"]);
+      expect(text).toContain(`Model: ${fallback ? backup : "child/chosen"}`);
+      expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(backup);
       expect(selections).toHaveLength(2);
       for (const key of ["modelOverride", "providerOverride", "modelOverrideSource"] as const) {
         expect(selections[1]?.[key]).toBe(selections[0]?.[key]);
+      }
+      if (pinned) {
+        expect(loadExactSessionEntryReadOnly(target)?.entry).toMatchObject({
+          providerOverride: "child",
+          modelOverride: "chosen",
+          modelOverrideSource: "user",
+        });
       }
     } finally {
       await waitForSessionMaintenance();

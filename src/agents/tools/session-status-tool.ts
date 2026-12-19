@@ -45,6 +45,7 @@ import {
 } from "../agent-scope.js";
 import { readBackgroundProcessActivity } from "../bash-process-observation.js";
 import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/types.js";
+import type { ModelFallbackAvailability } from "../model-fallback.types.js";
 import { resolveSessionModelFallbackAvailability } from "../model-selection-config.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
@@ -206,6 +207,7 @@ export function createSessionStatusTool(opts?: {
   activeModelProvider?: string;
   activeModelId?: string;
   modelRoutingProvenance?: ModelAwareToolContext["modelRoutingProvenance"];
+  modelFallbackAvailability?: ModelFallbackAvailability;
   requesterThinkingLevel?: ThinkLevel;
   requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -628,6 +630,12 @@ export function createSessionStatusTool(opts?: {
           const defaultModelForCard = hasExplicitModelOverride
             ? (configured?.model ?? "")
             : runtimeModelForCard || (configured?.model ?? "");
+          const runSessionKey = opts?.runSessionKey?.trim();
+          const isLiveRunSession =
+            agentId === requesterAgentId &&
+            (runSessionKey
+              ? scopedResolved.key.trim() === runSessionKey
+              : liveSessionKeys.has(scopedResolved.key.trim()));
           const route = opts?.modelRoutingProvenance;
           const selectedModelForPolicy = activeModelIdentity
             ? route && !route.selectionChanged
@@ -636,13 +644,15 @@ export function createSessionStatusTool(opts?: {
             : undefined;
           const preparedFallbackSelection = selectedModelForPolicy && {
             model: selectedModelForPolicy,
-            availability: resolveSessionModelFallbackAvailability(
-              cfg,
-              agentId,
-              scopedResolved.key,
-              scopedResolved.entry,
-              selectedModelForPolicy,
-            ),
+            availability:
+              (isLiveRunSession ? opts?.modelFallbackAvailability : undefined) ??
+              resolveSessionModelFallbackAvailability(
+                cfg,
+                agentId,
+                scopedResolved.key,
+                scopedResolved.entry,
+                selectedModelForPolicy,
+              ),
           };
           const statusSessionEntry = activeModelIdentity
             ? withActiveStatusModelIdentity(scopedResolved.entry, activeModelIdentity)
@@ -670,12 +680,6 @@ export function createSessionStatusTool(opts?: {
               : {}),
           });
           const { buildStatusText } = await loadCommandsStatusRuntime();
-          const runSessionKey = opts?.runSessionKey?.trim();
-          const isLiveRunSession =
-            agentId === requesterAgentId &&
-            (runSessionKey
-              ? scopedResolved.key.trim() === runSessionKey
-              : liveSessionKeys.has(scopedResolved.key.trim()));
           const runModes = isLiveRunSession && modelRaw === undefined ? opts : undefined;
           const runFastMode = runModes?.requesterFastMode;
           const statusText = await buildStatusText({
