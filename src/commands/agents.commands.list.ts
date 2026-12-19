@@ -30,7 +30,7 @@ import {
 } from "../state/agent-database-admission.js";
 import { listAgentProvenance, readAgentProvenanceForDisplay } from "../state/agent-provenance.js";
 import { shortenHomePath } from "../utils.js";
-import { describeBinding } from "./agents.binding-format.js";
+import { describeBindingDetails } from "./agents.binding-format.js";
 import type { AgentSummary } from "./agents.config.js";
 import { buildAgentSummaries } from "./agents.config.js";
 import { requireValidConfig } from "./config-validation.js";
@@ -203,7 +203,7 @@ export async function agentsListCommand(opts: {
     for (const summary of summaries) {
       const bindings = bindingMap.get(summary.id) ?? [];
       if (bindings.length > 0) {
-        summary.bindingDetails = bindings.map(describeBinding);
+        summary.bindingDetails = bindings.map(describeBindingDetails);
       }
     }
   }
