@@ -134,6 +134,10 @@ export function parseCrabboxYamlBroker(content: string): {
   const normalized = content.startsWith("\uFEFF") ? content.slice(1) : content;
   let inBroker = false;
   let brokerIndent = -1;
+  let flatUrl: string | undefined;
+  let flatToken: string | undefined;
+  let brokerUrl: string | undefined;
+  let brokerToken: string | undefined;
   const out: {
     url?: string;
     token?: string;
@@ -161,6 +165,10 @@ export function parseCrabboxYamlBroker(content: string): {
         inBroker = true;
       } else if (key === "provider" && value) {
         out.defaultProvider = value;
+      } else if (key === "coordinator" && value) {
+        flatUrl = value;
+      } else if (key === "coordinatorToken" && value) {
+        flatToken = value;
       }
       continue;
     }
@@ -187,14 +195,22 @@ export function parseCrabboxYamlBroker(content: string): {
       continue;
     }
     if (key === "url") {
-      out.url = value;
+      brokerUrl = value;
     } else if (key === "token") {
-      out.token = value;
+      brokerToken = value;
     } else if (key === "mode") {
       out.mode = value;
     } else if (key === "provider") {
       out.brokerProvider = value;
     }
+  }
+  const url = brokerUrl ?? flatUrl;
+  const token = brokerToken ?? flatToken;
+  if (url !== undefined) {
+    out.url = url;
+  }
+  if (token !== undefined) {
+    out.token = token;
   }
   return out;
 }

@@ -117,6 +117,35 @@ describe("Crabbox coordinator HTTPS client", () => {
 
     fs.writeFileSync(
       path.join(workspace, ".crabbox.yaml"),
+      "coordinator: https://new.example.com\ncoordinatorToken: new_tok\n",
+    );
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace }),
+        { HOME: home },
+        "linux",
+      ),
+    ).toMatchObject({
+      url: "https://new.example.com",
+      token: "new_tok",
+      source: "cli-config",
+      mode: "managed",
+    });
+
+    fs.writeFileSync(
+      path.join(workspace, ".crabbox.yaml"),
+      "coordinator: https://new.example.com\n",
+    );
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace }),
+        { HOME: home },
+        "linux",
+      ),
+    ).toBeUndefined();
+
+    fs.writeFileSync(
+      path.join(workspace, ".crabbox.yaml"),
       "broker:\n  url: https://other.example.com\n",
     );
     expect(
