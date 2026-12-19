@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => {
     reconcile: vi.fn(),
     pin,
     task: vi.fn<() => boolean | null>(() => true),
+    capability: vi.fn(),
   };
 });
 vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
@@ -39,7 +40,11 @@ vi.mock("../daemon/schtasks-state-probe.js", async (importOriginal) => ({
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof Service>()),
-  resolveGatewayService: vi.fn(() => ({ readCommand: mocks.readCommand, stage: mocks.stage })),
+  resolveGatewayService: vi.fn(() => ({
+    readCommand: mocks.readCommand,
+    stage: mocks.stage,
+    readDefinitionMutationCapability: mocks.capability,
+  })),
 }));
 vi.mock("../daemon/runtime-pin-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof RuntimePinState>()),
@@ -89,6 +94,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.readCommand.mockResolvedValue(command);
   mocks.matches.mockResolvedValue(true);
+  mocks.capability.mockResolvedValue({ kind: "writable" });
   mocks.reconcile.mockImplementation(async (options) => {
     await options.install({ preservePolicy: ["Restart"] });
   });
@@ -181,7 +187,11 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
     ...command,
     sourcePath: "/etc/systemd/system/openclaw.service",
   });
+  mocks.capability.mockResolvedValue({ kind: "sealed", reason: "system-owned" });
   await stageReleaseService(params);
+  expect(params.warn).toHaveBeenCalledWith(
+    "Service definition refresh skipped: the definition is sealed.",
+  );
   mocks.readCommand.mockResolvedValue(command);
   mocks.matches.mockResolvedValue(false);
   await stageReleaseService(params);
