@@ -251,6 +251,31 @@ describe("test-projects args", () => {
     ]);
   });
 
+  it.each(["list", "related", "bench"])("preserves the native %s command", (command) => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", command, "--run"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    expect(args).toEqual(["--config", config, command, "--run"]);
+    expect(parseCLI(["vitest", ...args]).filter).not.toContain(command);
+  });
+
+  it("keeps a native list destination out of project selection", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const output = "test/results.json";
+    expect(parseArgs(["--json", output, "list", config])).toMatchObject({
+      targetArgs: [config],
+      nonTargetArgs: ["--json", output, "list"],
+    });
+    expect(runSpecs(["--json", output, "list", config])[0]?.pnpmArgs).toEqual([
+      ...VITEST_NODE_PREFIX,
+      "--config",
+      config,
+      "--json",
+      output,
+      "list",
+    ]);
+  });
+
   it.each([["--watch", "false"], ["--no-watch"]])(
     "preserves native watch controls after the wrapper separator: %j",
     (...flags) => {

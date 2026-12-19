@@ -4,7 +4,10 @@ import { afterAll, beforeAll, describe, it, vi, type TestContext } from "vitest"
 import { parseCLI, type CliOptions, type JsonTestResults } from "vitest/node";
 import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
 import type { VitestReportCapture } from "../../scripts/lib/vitest-report-capture.mts";
-import { canParallelizeVitestOutput } from "../../scripts/lib/vitest-report-owner.mts";
+import {
+  canParallelizeVitestOutput,
+  createVitestReportOwner,
+} from "../../scripts/lib/vitest-report-owner.mts";
 import {
   createVitestWorkerRun,
   type VitestWorkerRun,
@@ -104,6 +107,68 @@ it.for([
   },
 );
 
+it.for(["list", "related", "bench"])(
+  "rejects shared native %s JSON destinations before writing",
+  async (command, { expect, onTestFinished }) => {
+    const lifetime = createFixtureLifetime();
+    onTestFinished(() => lifetime.cleanup());
+    await lifetime.run(async () => {
+      const cwd = lifetime.createTempDir("native-json-destination-");
+      const output = path.join(cwd, "results.json");
+      fs.writeFileSync(output, "retained output");
+      const invocation = (config: string, destination = output) => ({
+        config,
+        args: [
+          "--config",
+          config,
+          command,
+          ...(command === "list"
+            ? [`--json=${destination}`]
+            : ["--run", "--reporter=json", `--outputFile=${destination}`]),
+        ],
+      });
+      await expect(
+        createVitestReportOwner(
+          [invocation("a.config.ts"), invocation("b.config.ts", "results.json")],
+          cwd,
+        ),
+      ).rejects.toThrow("require distinct JSON output files");
+      expect(text(output)).toBe("retained output");
+      await expect(
+        createVitestReportOwner(
+          [invocation("a.config.ts"), invocation("b.config.ts", path.join(cwd, "other.json"))],
+          cwd,
+        ),
+      ).resolves.toBeNull();
+      await expect(createVitestReportOwner([invocation("a.config.ts")], cwd)).resolves.toBeNull();
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      onTestFinished(() => log.mockRestore());
+      await expect(
+        createVitestReportOwner(
+          [invocation("a.config.ts"), invocation("b.config.ts")].map(({ config, args }) => ({
+            config,
+            args: [...args, "--help"],
+          })),
+          cwd,
+        ),
+      ).resolves.toBeNull();
+      expect(log).not.toHaveBeenCalled();
+      log.mockRestore();
+      if (command === "list") {
+        await expect(
+          createVitestReportOwner(
+            ["a.config.ts", "b.config.ts"].map((config) => ({
+              config,
+              args: ["--config", config, "list", "--json"],
+            })),
+            cwd,
+          ),
+        ).resolves.toBeNull();
+      }
+    });
+  },
+);
+
 describe.skipIf(process.platform === "win32")("native multi-invocation report ownership", () => {
   const cacheLifetime = createFixtureLifetime();
   let cacheRoot: string;
@@ -162,6 +227,35 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
       });
     },
   }).concurrent;
+
+  reportTest("lists project files without executing tests", async ({ expect, reports }) => {
+    const result = await reports.run("serial", {
+      entry: "projects",
+      report: false,
+      nativeArgs: ["list", "--filesOnly"],
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("alpha.test.ts");
+    expect(result.stdout).toContain("beta.test.ts");
+    expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+  });
+
+  reportTest(
+    "preserves the existing native list report on a project collision",
+    async ({ expect, reports }) => {
+      const output = path.join(reports.root, "reports/result.json");
+      fs.writeFileSync(output, "retained output");
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json", output],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("require distinct JSON output files");
+      expect(text(output)).toBe("retained output");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
 
   reportTest.for([
     ["serial", "projects", false, "SIGABRT", 134],

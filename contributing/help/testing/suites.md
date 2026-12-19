@@ -21,6 +21,16 @@ Use the commands below for the suite you need:
 - Docker QA site: `pnpm qa:lab:up`
 - Linux VM QA: `pnpm openclaw qa suite --runner multipass --scenario channel-chat-baseline`
 
+Forward native Vitest commands after the selected project and `--`. For example,
+`pnpm test test/vitest/vitest.unit-fast-isolated.config.ts -- list --filesOnly`
+lists that project's files without running its tests. The same form supports
+`related <source-file> --run` and `bench --run`.
+
+When selecting multiple projects, native commands need distinct explicit JSON
+output files. Run each project separately to write its own report. A shared
+explicit destination is rejected before execution; ordinary test-run JSON
+aggregation is unchanged.
+
 The QA site requires Docker and source (the npm tarball omits QA Lab); the VM
 runner requires Multipass. See [QA runners](qa-runners.md).
 

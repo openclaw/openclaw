@@ -16,6 +16,7 @@ const VITEST_OPTIONS_WITH_VALUE = new Set([
   "--hookTimeout",
   "--inspect",
   "--inspectBrk",
+  "--json",
   "--listTags",
   "--maxConcurrency",
   "--maxWorkers",

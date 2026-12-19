@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliOptions, JsonTestResults } from "vitest/node";
-import { vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
-import { parseVitestExecutionArgs } from "./vitest-cli.mts";
+import { hasNonRunVitestSubcommand, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
+import { nativeHelpRequested, parseVitestExecutionArgs } from "./vitest-cli.mts";
 import { vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import type { VitestReportCapture } from "./vitest-report-capture.mts";
 
@@ -18,6 +18,7 @@ type Attempt = { json: string; blob: string; outcome?: VitestReportOutcome; erro
 
 const captureReporter = fileURLToPath(new URL("./vitest-report-capture.mts", import.meta.url));
 const reporterConfigModule = new URL("../../test/vitest/vitest.reporters.ts", import.meta.url).href;
+const listCommand = new Set(["list"]);
 const consoleReporters = new Set([
   "default",
   "verbose",
@@ -73,6 +74,32 @@ function caseInventory(reports: JsonTestResults[]) {
 }
 
 export async function createVitestReportOwner(invocations: Invocation[], cwd: string) {
+  if (invocations.length > 1 && invocations.some(({ args }) => hasNonRunVitestSubcommand(args))) {
+    const { parseCLI } = await import("vitest/node");
+    const destinations = invocations.flatMap(({ args }) => {
+      if (nativeHelpRequested(args, parseCLI)) {
+        return [];
+      }
+      const { options } = parseCLI(["vitest", ...args], { allowUnknownOptions: true });
+      const reporters = [options.reporter ?? [], options.reporters ?? []].flat();
+      let output: unknown;
+      if (hasNonRunVitestSubcommand(args, listCommand)) {
+        output = "json" in options ? options.json : undefined;
+      } else if (reporters.includes("json")) {
+        output =
+          typeof options.outputFile === "string" ? options.outputFile : options.outputFile?.json;
+      }
+      return typeof output === "string" && output
+        ? [path.resolve(cwd, options.root ?? ".", output)]
+        : [];
+    });
+    assert.equal(
+      new Set(destinations).size,
+      destinations.length,
+      "Native subcommands across multiple projects require distinct JSON output files. Run each project separately.",
+    );
+    return null;
+  }
   if (
     invocations.length < 2 ||
     invocations.some(({ args }) => args[0] !== "run") ||
