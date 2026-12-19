@@ -21,6 +21,7 @@ export function formatUnsupportedNodeDiagnosticWarning(version: string | null): 
 export function formatNodeSecurityWarning(value: unknown): string | null;
 export function readNodeSecurityWarning(
   output: string,
+  source?: "stderr" | "preflight",
 ): { version: string; recommended: string } | { version: null; recommended: null } | null;
 export function emitNodeSecurityWarning(value: unknown, write?: (message: string) => void): void;
 export function classifyUnsupportedNodeCommand(

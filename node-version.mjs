@@ -109,20 +109,25 @@ export function formatNodeSecurityWarning(value) {
 
 const securityWarningPrefix = "openclaw: SECURITY WARNING: ";
 
-export function readNodeSecurityWarning(output) {
-  const line = output
-    .split(/\r?\n/u)
-    .find((text) => text.startsWith(securityWarningPrefix + "Node.js "));
-  if (!line) {
+export function readNodeSecurityWarning(output, source = "stderr") {
+  const warning =
+    source === "preflight"
+      ? output
+      : output
+          .split(/\r?\n/u)
+          .find((text) => text.startsWith(securityWarningPrefix + "Node.js "))
+          ?.slice(securityWarningPrefix.length);
+  if (!warning) {
     return null;
   }
-  const warning = line.slice(securityWarningPrefix.length);
   const version = warning.split(" ", 2)[1];
+  const exact = Boolean(version) && warning === formatNodeSecurityWarning(version);
+  if (source === "preflight" && !exact) {
+    return null;
+  }
   const major = parseNodeReleaseVersion(version)?.major;
   const floor = NODE_SECURITY_RELEASE_FLOORS.find((release) => release.major === major);
-  return floor &&
-    isSupportedOpenClawNodeVersion(version) &&
-    warning === formatNodeSecurityWarning(version)
+  return floor && isSupportedOpenClawNodeVersion(version) && exact
     ? { version, recommended: `${floor.major}.${floor.minor}.${floor.patch}` }
     : { version: null, recommended: null };
 }

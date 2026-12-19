@@ -928,3 +928,45 @@ it("retains profile-specific timeout commands without copying arbitrary output",
   expect(report).toContain("openclaw --profile work update repair");
   expect(report).not.toContain("Other text");
 });
+
+it.each([true, false])(
+  "recognizes a Node preflight warning once with startup output %s",
+  (startup) => {
+    const warning = formatNodeSecurityWarning("26.12.1")!;
+    const view = project({
+      phase: "finished",
+      status: "failed",
+      steps: [
+        makeStep("warning:node-security-patch", "completed", warning),
+        makeStep("restarting", "failed"),
+        ...(startup
+          ? [makeStep("diagnostic:startup", "completed", "openclaw: SECURITY WARNING: " + warning)]
+          : []),
+      ],
+    });
+    expect(view.report.advisories.map(({ title }) => title)).toEqual(["Node.js security warning"]);
+    expect(view.report.advisories[0]?.message).toContain("26.15.1");
+    expect(view.details).toContain(warning);
+  },
+);
+
+it("retains a verified serving version after maintenance failed on the new release", () => {
+  const view = project({
+    phase: "finished",
+    status: "failed",
+    before: { version: "1.0.0" },
+    verification: { recovery: { serviceRestartSafe: true, service: "healthy", version: "2.0.0" } },
+    steps: [makeStep("verifying", "failed")],
+  });
+  expect(view.report.lines.join(" ")).toContain("OpenClaw v2.0.0 is running.");
+});
+
+it("keeps downgrade confirmation on the original target and profile", () => {
+  const view = project({
+    phase: "finished",
+    status: "skipped",
+    reason: "downgrade-confirmation-required",
+    steps: [],
+  });
+  expect(view.report.lines.join(" ")).toContain("same target and profile");
+});

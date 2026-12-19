@@ -32,15 +32,25 @@ export function visibleUpdateSteps(run: UpdateRunRecord) {
   );
 }
 
+function nodeWarningDetail(step: UpdateRunStep) {
+  if (!step.detail) {
+    return null;
+  }
+  return (
+    readNodeSecurityWarning(step.detail) ??
+    (step.step === "warning:node-security-patch" && step.status === "completed"
+      ? readNodeSecurityWarning(step.detail, "preflight")
+      : null)
+  );
+}
+
 export function updateAdvisories(steps: UpdateRunStep[]) {
-  const warnings = updateRunWarningMessages(steps);
-  const advisories = warnings
-    .filter((message) => !readNodeSecurityWarning(message))
-    .map((message) => ({ title: t("updates.run.warning"), message }));
+  const warnings = updateRunWarningMessages(steps.filter((step) => !nodeWarningDetail(step)));
+  const advisories = warnings.map((message) => ({ title: t("updates.run.warning"), message }));
   for (const step of steps) {
     const node =
       (step.stderrTail && readNodeSecurityWarning(step.stderrTail)) ||
-      (step.detail && readNodeSecurityWarning(step.detail)) ||
+      nodeWarningDetail(step) ||
       step.failureFacts
         ?.map((fact) => fact.message && readNodeSecurityWarning(fact.message))
         .find(Boolean);
@@ -180,6 +190,11 @@ function recoveryMessage(
       version: previous ?? version,
     });
   }
+  if (serving && !uncertain && serviceRunning !== false && !restored) {
+    return t(historical ? "updates.run.recordedServing" : "updates.run.running", {
+      version: serving,
+    });
+  }
   const restoredMessage = restored
     ? previous
       ? t("updates.history.wentBack", { version: previous })
@@ -315,7 +330,7 @@ export function updateDiagnostics(
         step.step === "outcome" ||
         step.step === "finalize:repaired-run" ||
         step.step.startsWith("finalize:owed:") ||
-        (step.detail && readNodeSecurityWarning(step.detail)) ||
+        nodeWarningDetail(step) ||
         step.stderrTail ||
         step.failureFacts?.length),
   );

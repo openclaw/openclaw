@@ -52,6 +52,7 @@ const enUpdateActions = {
       unverified: "OpenClaw couldn’t confirm that the Gateway was healthy after the update.",
       serviceDown: "The Gateway wasn’t running after this attempt.",
       serving: "OpenClaw v{version} is still running.",
+      running: "OpenClaw v{version} is running.",
       recordedServing: "OpenClaw v{version} was running after this attempt.",
       inspect: "Open Step details to review the update output.",
       checkService: "Check the Gateway status before retrying.",

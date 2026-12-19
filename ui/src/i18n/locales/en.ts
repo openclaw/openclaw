@@ -622,7 +622,7 @@ const startupEnglish = {
       homebrew: "Homebrew manages this installation. Run brew upgrade openclaw.",
       nix: "Nix manages this installation. Update OpenClaw through Nix.",
       confirmDowngrade:
-        "This update may install an older version. Run openclaw update in a terminal to review and confirm the downgrade.",
+        "This update may install an older version. Rerun the original command in a terminal with the same target and profile to review and confirm the downgrade.",
       alreadyCurrent: "You’re already running the requested version.",
       managedServiceHandoffAlreadyRunning:
         "Another managed update is already running. Wait for it to complete, then refresh update status.",
