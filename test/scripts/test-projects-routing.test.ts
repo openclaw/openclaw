@@ -351,6 +351,18 @@ describe("test-projects args", () => {
     expect(listChangedPaths).not.toHaveBeenCalled();
   });
 
+  it("keeps bare changed at HEAD across the wrapper separator", () => {
+    const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
+    const plans = planRuns(
+      ["--changed", "--", "list", "--filesOnly"],
+      process.cwd(),
+      listChangedPaths,
+    );
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+    expect(plans).not.toHaveLength(0);
+    expect(plans[0]?.forwardedArgs[0]).toBe("list");
+  });
+
   it("keeps generated list filters out of optional option values", () => {
     const file = "src/commands/models.set.e2e.test.ts";
     const [spec] = runSpecs([file, "--", "list", "--changed", "--json"]);

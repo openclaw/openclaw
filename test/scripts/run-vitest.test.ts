@@ -572,7 +572,7 @@ registerHooks({resolve(specifier, context, nextResolve) {
   it.each<[string[], string[] | null]>([
     [
       ["--reporter=verbose", "run", file, "--", "--watch"],
-      [file, "--", "--reporter=verbose", "--watch"],
+      ["run", file, "--", "--reporter=verbose", "--watch"],
     ],
     [["extensions/telegram/src/format"], ["extensions/telegram/src/format"]],
     [["extensions/codex"], ["extensions/codex"]],

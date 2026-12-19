@@ -78,12 +78,22 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
     invocations.some(({ args }) => getVitestSubcommand(args) === "list")
   ) {
     const { parseCLI } = await import("vitest/node");
+    let parsed: Array<ReturnType<typeof parseCLI> | null>;
+    try {
+      parsed = invocations.map(({ args }) =>
+        nativeHelpRequested(args, parseCLI)
+          ? null
+          : parseCLI(["vitest", ...args], { allowUnknownOptions: true }),
+      );
+    } catch {
+      return null;
+    }
     let jsonStdout = false;
-    const destinations = invocations.flatMap(({ args }) => {
-      if (nativeHelpRequested(args, parseCLI)) {
+    const destinations = parsed.flatMap((entry) => {
+      if (!entry) {
         return [];
       }
-      const { options } = parseCLI(["vitest", ...args], { allowUnknownOptions: true });
+      const { options } = entry;
       jsonStdout ||= ("json" in options && options.json === true) || options.listTags === "json";
       return "json" in options && typeof options.json === "string" && options.json
         ? [path.resolve(cwd, options.root ?? ".", options.json)]

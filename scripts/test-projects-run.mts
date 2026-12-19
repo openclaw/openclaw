@@ -14,7 +14,7 @@ import {
   resolveVitestCliEntry,
 } from "./lib/vitest-build-prerequisites.mts";
 import { createVitestCacheSlots } from "./lib/vitest-cache-slots.mts";
-import { hasNonRunVitestSubcommand } from "./lib/vitest-cli-mode.mts";
+import { getVitestSubcommand, hasNonRunVitestSubcommand } from "./lib/vitest-cli-mode.mts";
 import { parseVitestExecutionArgs } from "./lib/vitest-cli.mts";
 import { resolveVitestHomeSelection } from "./lib/vitest-home-selection.mts";
 import {
@@ -248,7 +248,6 @@ async function runLoggedVitestSpec(
   }
   return {
     ...result,
-    // Cache mode follows the request; timing follows the command actually launched.
     timing: createShardTimingSample(
       {
         ...spec,
@@ -406,7 +405,11 @@ export async function runTestProjects(
           env: baseEnv,
           includeFilePath: null,
           includePatterns: null,
-          pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
+          pnpmArgs: createVitestArgs({
+            ...plan,
+            env: baseEnv,
+            explicitRun: getVitestSubcommand(args) === "run",
+          }),
           preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
           watchMode: plan.watchMode,
         }))
@@ -463,7 +466,10 @@ export async function runTestProjects(
     !runSpecs.some((spec) => spec.watchMode) &&
     !hasNonRunVitestSubcommand(forwardedArgs)
   ) {
-    const execution = parseVitestExecutionArgs(["run", ...forwardedArgs], parseCLI);
+    const execution = parseVitestExecutionArgs(
+      getVitestSubcommand(args) === "run" ? forwardedArgs : ["run", ...forwardedArgs],
+      parseCLI,
+    );
     const filters = changedTargetArgs ?? execution?.filter ?? [];
     if (
       execution &&

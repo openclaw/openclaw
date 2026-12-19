@@ -481,6 +481,7 @@ function resolveDelegatedVitestArgs(argv: string[]): string[] {
   const positionalArgs: string[] = [];
   const optionArgs: string[] = [];
   let canRemoveRunSubcommand = true;
+  let hasRunSubcommand = false;
   let passthrough = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -510,13 +511,16 @@ function resolveDelegatedVitestArgs(argv: string[]): string[] {
       continue;
     }
     if (canRemoveRunSubcommand && arg === "run") {
+      hasRunSubcommand = true;
       canRemoveRunSubcommand = false;
       continue;
     }
     canRemoveRunSubcommand = false;
     positionalArgs.push(arg);
   }
-  return optionArgs.length > 0 ? [...positionalArgs, "--", ...optionArgs] : positionalArgs;
+  const delegated =
+    optionArgs.length > 0 ? [...positionalArgs, "--", ...optionArgs] : positionalArgs;
+  return hasRunSubcommand ? ["run", ...delegated] : delegated;
 }
 
 export function resolveTestProjectsDelegationArgs(

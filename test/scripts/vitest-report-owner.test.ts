@@ -225,6 +225,32 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
+  reportTest(
+    "keeps explicit execution when a filename filter is list",
+    async ({ expect, reports }) => {
+      const result = await reports.run("file-list", {
+        report: false,
+        nativeArgs: ["list"],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(text(reports.root, "reports/executed.jsonl")).toContain("alpha/one");
+    },
+  );
+
+  reportTest.for(["single", "serial"])(
+    "preserves native usage-error status for malformed listing (%s)",
+    async (mode, { expect, reports }) => {
+      const result = await reports.run(mode, {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--config=missing.config.ts"],
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
   reportTest("lists project files without executing tests", async ({ expect, reports }) => {
     const result = await reports.run("serial", {
       entry: "projects",

@@ -4391,6 +4391,7 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
 export function createVitestArgs(
   params: Pick<VitestRunPlan, "config" | "forwardedArgs" | "watchMode"> & {
     env?: NodeJS.ProcessEnv;
+    explicitRun?: boolean;
   },
 ) {
   return [
@@ -4398,7 +4399,11 @@ export function createVitestArgs(
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode || getVitestSubcommand(params.forwardedArgs) === "list" ? [] : ["run"]),
+    ...(params.watchMode ||
+    params.explicitRun ||
+    getVitestSubcommand(params.forwardedArgs) === "list"
+      ? []
+      : ["run"]),
     "--config",
     params.config,
     ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),
@@ -4437,6 +4442,11 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     }
     const next = args[index + 1];
     if (!passthrough && arg === "--watch" && next !== "true" && next !== "false") {
+      continue;
+    }
+    if (arg === "--changed" && next === "--") {
+      forwardedArgs.push("--changed=HEAD");
+      nonTargetArgs.push("--changed=HEAD");
       continue;
     }
     forwardedArgs.push(arg);
@@ -4560,7 +4570,9 @@ export function buildVitestRunPlans(
     (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
       hasPackageFileTarget &&
       collectVitestFileFilters(
-        getVitestSubcommand(nonTargetArgs) === "list" ? nonTargetArgs : ["run", ...nonTargetArgs],
+        getVitestSubcommand(args) === "run" || getVitestSubcommand(nonTargetArgs) === "list"
+          ? nonTargetArgs
+          : ["run", ...nonTargetArgs],
       ).length > 0);
   if (
     explicitConfigTargets.every(isVitestConfigFileTarget) &&
@@ -5252,7 +5264,11 @@ export function createVitestRunSpecs(
           : baseEnv,
       includeFilePath,
       includePatterns: plan.includePatterns,
-      pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
+      pnpmArgs: createVitestArgs({
+        ...plan,
+        env: baseEnv,
+        explicitRun: getVitestSubcommand(args) === "run",
+      }),
       preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
       watchMode: plan.watchMode,
     };
