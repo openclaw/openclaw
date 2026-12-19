@@ -64,6 +64,17 @@ export function pluginRetryMessage(run: UpdateRunRecord) {
     )?.message;
 }
 
+function recoveryUnverified(run: UpdateRunRecord) {
+  const { recovery } = run.verification;
+  return (
+    recovery?.serviceRestartSafe === false ||
+    recovery?.service === "failed" ||
+    run.steps.some(
+      (step) => step.step === "gateway recovery verification" && step.status === "failed",
+    )
+  );
+}
+
 function recoveryMessage(
   run: UpdateRunRecord,
   historical: boolean,
@@ -77,12 +88,7 @@ function recoveryMessage(
     rollbackOutcome?.status === "succeeded" ||
     recovery?.packageRollbackVerified ||
     run.status === "rolled-back";
-  const uncertain =
-    recovery?.serviceRestartSafe === false ||
-    recovery?.service === "failed" ||
-    run.steps.some(
-      (step) => step.step === "gateway recovery verification" && step.status === "failed",
-    );
+  const uncertain = recoveryUnverified(run);
   const version = serving ?? (restored && serviceRunning ? runningVersion : undefined);
   if (version && !uncertain && serviceRunning !== false && version === run.before.version) {
     return t(historical ? "updates.run.recordedServing" : "updates.run.serving", { version });
@@ -110,13 +116,8 @@ function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
   if (run.target.installationMethod === "ocm") {
     return t("updates.run.ocm");
   }
-  const { rollbackOutcome, serviceRunning, recovery } = run.verification;
-  if (
-    rollbackOutcome?.status === "failed" ||
-    serviceRunning === false ||
-    recovery?.serviceRestartSafe === false ||
-    recovery?.service === "failed"
-  ) {
+  const { rollbackOutcome, serviceRunning } = run.verification;
+  if (rollbackOutcome?.status === "failed" || serviceRunning === false || recoveryUnverified(run)) {
     return t("updates.run.checkService");
   }
   if (cause === "disk-full") {
@@ -124,6 +125,9 @@ function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
   }
   if (cause === "node-unsupported") {
     return t("updates.run.node");
+  }
+  if (run.reason === "missing-tool") {
+    return t("updates.run.missingTool");
   }
   if (cause === "plugin-failed") {
     return pluginRetryMessage(run) ?? t("updates.history.next.plugin");
@@ -141,13 +145,7 @@ function primaryFailureCause(
 ): UpdateRunCause {
   const reason = run.reason && /^[a-z0-9_:-]+$/iu.test(run.reason) ? run.reason : null;
   const classified = classifyUpdateRunCause({ status: run.status, reason, facts });
-  const engine =
-    reason === "node-engine-mismatch" || facts.some((fact) => fact.code === "node-engine-mismatch");
-  const primary = engine
-    ? "node-unsupported"
-    : UPDATE_RUN_CAUSES.includes(classified)
-      ? classified
-      : "unknown";
+  const primary = UPDATE_RUN_CAUSES.includes(classified) ? classified : "unknown";
   const recorded = run.origin.cause;
   if (!recorded || recorded === "none" || recorded === "unknown" || recorded === primary) {
     return primary;

@@ -38,6 +38,7 @@ const enUpdateHistory = {
       unstaged: "This update ran in place, so OpenClaw didn’t record how long each step took.",
       errorOutput: "Error output",
       pluginOutput: "Plugin messages",
+      output: "Update output",
       trigger: {
         chat: "Chat",
         "control-ui": "Control UI",
@@ -65,10 +66,10 @@ const enUpdateHistory = {
         gatewayOffline: "Gateway offline",
       },
       cause: {
-        "node-unsupported": "This Node.js version can’t run the new release.",
+        "node-unsupported": "The Node.js compatibility check failed.",
         "git-unsupported": "This Git version can’t run the update.",
-        "disk-full": "The disk ran out of space.",
-        "permission-denied": "OpenClaw didn’t have permission to change the install.",
+        "disk-full": "There wasn’t enough free disk space.",
+        "permission-denied": "OpenClaw couldn’t write to the installation directory.",
         network: "OpenClaw couldn’t download the update.",
         "config-invalid": "The new version couldn’t read your config.",
         "install-failed": "The new version didn’t install.",

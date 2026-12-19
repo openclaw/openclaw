@@ -480,6 +480,21 @@ describe("renderUpdates", () => {
     },
   );
 
+  it("keeps the full warning available on a successful update", async () => {
+    const detail = "openclaw: SECURITY WARNING: Node.js 26.12.1 …\nOther diagnostic";
+    const entry = await renderHistoryEntry(
+      createUpdateRunFixture({
+        status: "succeeded",
+        phase: "finished",
+        steps: [{ step: "warning:startup", status: "completed", detail }],
+      }),
+      { full: true },
+    );
+    expect(entry.querySelector("aside")?.textContent).toContain("Node.js security warning");
+    expect(entry.querySelector(".updates-output summary")?.textContent).toBe("Update output");
+    expect(entry.querySelector(".updates-output pre")?.textContent).toContain(detail);
+  });
+
   it("warns about a follow-up step that failed after core updated", async () => {
     const run = createUpdateRunFixture({
       status: "succeeded",

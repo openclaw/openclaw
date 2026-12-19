@@ -317,7 +317,7 @@ suite.define(() => {
 
         const failed = timeline.locator(`[data-run-id="${runs[1]!.runId}"]`);
         expect(await failed.locator(".updates-event__body").textContent()).toBe(
-          "The update stopped while preparing the installation. OpenClaw couldn’t download the update. Try again.",
+          "The update stopped while preparing the installation. OpenClaw couldn’t download the update.",
         );
         await failed.getByText("Show details", { exact: true }).click();
         expect((await steps(failed))[0]).toBe("prepare:failed:Failed after 1m 9s");

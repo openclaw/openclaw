@@ -7,6 +7,7 @@ import {
 import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import {
   renderUpdateRunSummary,
+  UPDATE_RUN_DETAILS,
   UPDATE_RUN_HEADLINES,
 } from "../../../src/infra/update-run-notice.ts";
 import {
@@ -135,17 +136,21 @@ export function projectUpdateRun(
     } else if (!failure.explanation && diagnosticText) {
       reportLines.push(t("updates.run.inspect"));
     }
-  } else if (partial) {
-    reportLines.push(next ?? t("updates.run.followUp"));
-  } else if (managedByOcm) {
-    reportLines.push(t("updates.run.ocm"));
-  } else if (run.status === "skipped") {
-    const guidance = resolveKnownUpdateGuidance(run.reason);
-    if (guidance) {
-      reportLines.push(guidance);
-    }
   } else {
-    reportLines.push(...summaryLines.filter(Boolean));
+    const customGuidance = partial || managedByOcm || run.status === "skipped";
+    reportLines.push(
+      ...summaryLines.filter((line) => line && !(customGuidance && line === UPDATE_RUN_DETAILS)),
+    );
+    if (partial) {
+      reportLines.push(next ?? t("updates.run.followUp"));
+    } else if (managedByOcm) {
+      reportLines.push(t("updates.run.ocm"));
+    } else if (run.status === "skipped") {
+      const guidance = resolveKnownUpdateGuidance(run.reason);
+      if (guidance) {
+        reportLines.push(guidance);
+      }
+    }
   }
   if (!historical) {
     for (const step of listUpdateOwedSteps(run)) {
@@ -160,7 +165,6 @@ export function projectUpdateRun(
     headline: rollback ? `× ${t("updates.run.restartFailed")}` : headline,
     lines: reportLines,
     advisories: terminal ? updateAdvisories(visibleSteps) : [],
-    markdown: [headline, ...reportLines].join("\n"),
   };
   const currentIndex = UPDATE_RUN_PHASES.indexOf(run.phase);
   const phases = UPDATE_RUN_PHASES.flatMap((phase, index) => {

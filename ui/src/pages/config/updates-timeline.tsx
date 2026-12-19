@@ -275,9 +275,13 @@ export function UpdateFailureDetails(props: { run: UpdateRunRecord; shownNextAct
         <details class="updates-output">
           <summary>
             {t(
-              props.run.status === "succeeded"
-                ? "updates.history.pluginOutput"
-                : "updates.history.errorOutput",
+              props.run.status === "failed" || props.run.status === "rolled-back"
+                ? "updates.history.errorOutput"
+                : props.run.steps.some(
+                      (step) => step.step === "plugins" && step.status === "failed",
+                    )
+                  ? "updates.history.pluginOutput"
+                  : "updates.history.output",
             )}
           </summary>
           <pre class="code-block" tabindex={0}>
@@ -490,11 +494,7 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
       runId={run().runId}
     >
       <Show when={failure()}>
-        {(result) => (
-          <p class="updates-event__body">
-            {[result().summary, result().next].filter(Boolean).join(" ")}
-          </p>
-        )}
+        {(result) => <p class="updates-event__body">{result().summary}</p>}
       </Show>
       <Show when={partial()}>
         <p class="updates-event__body">
@@ -515,14 +515,10 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
           >
             <UpdateSteps run={run()} />
           </Show>
-          <Show
-            when={failed() || partial() || run().origin.nextAction || run().status === "skipped"}
-          >
-            <UpdateFailureDetails
-              run={run()}
-              shownNextAction={partial() ? pluginRetry() : failure()?.next}
-            />
-          </Show>
+          <UpdateFailureDetails
+            run={run()}
+            shownNextAction={partial() ? pluginRetry() : undefined}
+          />
           <Show when={props.client}>
             {(client) => <DebugReport client={client()} runId={run().runId} />}
           </Show>

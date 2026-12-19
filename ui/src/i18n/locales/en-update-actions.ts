@@ -55,8 +55,10 @@ const enUpdateActions = {
       recordedServing: "OpenClaw v{version} was running after this attempt.",
       inspect: "Open Step details to review the failure.",
       checkService: "Check the Gateway status before retrying.",
-      disk: "Free up space on the installation drive, then retry.",
-      node: "Upgrade the Node.js runtime used by the Gateway, then retry.",
+      disk: "Free up space, then retry.",
+      missingTool:
+        "Check which command failed in the update details, then make sure the Gateway can run it.",
+      node: "Check the Node.js version used by the Gateway against the new release’s requirements.",
       ocm: "Check this update through OCM.",
       followUp: "A follow-up step failed. See Step details.",
       reason: "Recorded reason",

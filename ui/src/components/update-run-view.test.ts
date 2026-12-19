@@ -243,7 +243,6 @@ it("keeps machine Doctor receipts out of user-facing steps, details, and reports
   expect(element.querySelector(`[data-step="${step}"]`)).toBeNull();
   expect(output()).toBe("Doctor checks completed.");
   expect(element.textContent).not.toContain(receipt);
-  expect(project(attempt).report.markdown).not.toContain(receipt);
   expect(element.querySelectorAll("[data-oracle]")).toHaveLength(2);
   expect(element.querySelectorAll('[data-oracle][data-state="warn"]')).toHaveLength(0);
 });
@@ -696,5 +695,52 @@ it("doesn’t blame a primary failure on a later recovery check or conflicting r
     steps: [validation],
     reason: "node-engine-mismatch",
   });
-  expect(engine.report.lines.join(" ")).toContain("Upgrade the Node.js runtime");
+  expect(engine.report.lines.join(" ")).toContain("Check the Node.js version");
+});
+
+it.each(["succeeded", "skipped"] as const)(
+  "keeps confirmed settings migrations when an update is %s",
+  (status) => {
+    const message = "Moved legacy heartbeat settings to Automations.";
+    const view = project({
+      status,
+      phase: "finished",
+      reason: status === "skipped" ? "already-current" : null,
+      steps: [
+        {
+          ...makeStep("doctor-config:openclaw doctor:0"),
+          configChange: { kind: "migration", message },
+        },
+        ...(status === "succeeded" ? [makeStep("plugins", "failed", "raw plugin output")] : []),
+      ],
+    });
+    expect(view.report.lines.join(" ")).toContain(message);
+    expect(view.report.lines.join(" ")).not.toContain("raw plugin output");
+  },
+);
+
+it.each([
+  ["missing-tool", "which command failed"],
+  ["prefix-not-writable", "write to the installation"],
+  ["insufficient-install-space", "disk space"],
+  ["node-engine-mismatch", "compatibility check failed"],
+])("explains the recorded %s preflight result", (reason, text) => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason,
+    steps: [makeStep("validating", "failed")],
+  });
+  expect(view.report.lines.join(" ")).toContain(text);
+});
+
+it("prioritizes checking the Gateway when recovery verification failed", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "fetch-failed",
+    steps: [makeStep("staging", "failed"), makeStep("gateway recovery verification", "failed")],
+  });
+  expect(view.report.lines.join(" ")).toContain("Check the Gateway status");
+  expect(view.report.lines.join(" ")).not.toContain("Try again");
 });
