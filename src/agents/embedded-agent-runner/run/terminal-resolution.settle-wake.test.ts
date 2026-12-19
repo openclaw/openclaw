@@ -68,6 +68,7 @@ async function resolve(turn: Turn, attempt: ReturnType<typeof assistantAttempt>)
     texts: payloads.map((payload) => payload.text),
     disposition: resolved.result.meta.terminalReply?.disposition,
     payloads,
+    sourceReplyDeliveryState: resolved.result.sourceReplyDeliveryState,
   };
 }
 
@@ -112,6 +113,7 @@ describe("optional settle wake terminal reply", () => {
     expect(await resolve(optionalSettleWake, statusThenPendingYield())).toMatchObject({
       texts: [],
       disposition: "silent",
+      sourceReplyDeliveryState: "missing",
     });
   });
 
@@ -134,8 +136,13 @@ describe("optional settle wake terminal reply", () => {
   });
 
   it.each(controls)("keeps narration before a terminating yield in %s", async (_name, turn) => {
-    const { texts, payloads } = await resolve(turn, statusThenPendingYield());
+    const { texts, payloads, sourceReplyDeliveryState } = await resolve(
+      turn,
+      statusThenPendingYield(),
+    );
     expect(texts).toEqual([STATUS]);
     expect(payloads.some((payload) => payload.isCommentary)).toBe(false);
+    // The narration is this turn's answer: its own delivery settles the reply, not the wake.
+    expect(sourceReplyDeliveryState).toBe("missing");
   });
 });

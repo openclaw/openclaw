@@ -1,5 +1,7 @@
 import { expect, vi } from "vitest";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
+import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -8,6 +10,7 @@ import {
 import { resolveCurrentAttemptAssistant } from "./attempt-terminal-evidence.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
+import { prepareAttempt } from "./terminal-preparation.test-support.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import { createEmbeddedRunTerminalRetryState } from "./terminal-retry-state.js";
 
@@ -175,4 +178,101 @@ export async function resolveTerminalText(overrides: TerminalInputOverrides) {
   const resolved = await resolveTerminal(overrides);
   expectComplete(resolved);
   return resolved.result.payloads?.[0]?.text;
+}
+
+/**
+ * A Telegram group turn that sent `text` to its source with final=false and then got an
+ * already_pending sessions_yield result. With an armed child wake, installMessageToolTerminalHook
+ * terminates the turn at that result; without one the model goes on and ends with empty text.
+ * The result comes from the real terminal preparation and resolution.
+ */
+export async function resolveSourceSendTurn(
+  text: string,
+  {
+    wakeArmed = true,
+    failure,
+    expectation = "required",
+  }: { wakeArmed?: boolean; failure?: Error; expectation?: "required" | "optional" } = {},
+) {
+  const assistant = (overrides: Parameters<typeof buildEmbeddedRunnerAssistant>[0]) =>
+    buildEmbeddedRunnerAssistant({ provider: "openai", model: "gpt-5.6-luna", ...overrides });
+  const send = {
+    type: "toolCall" as const,
+    id: "send-1",
+    name: "message",
+    arguments: { action: "send", message: text, final: false },
+  };
+  const yieldCall = {
+    type: "toolCall" as const,
+    id: "yield-1",
+    name: "sessions_yield",
+    arguments: {},
+  };
+  const pending = {
+    status: "already_pending",
+    pendingChildren: [
+      { runId: "earlier", childSessionKey: "agent:main:subagent:a", state: "running", wakeArmed },
+    ],
+  };
+  const yieldAssistant = assistant({ stopReason: "toolUse", content: [yieldCall] });
+  const final = wakeArmed
+    ? yieldAssistant
+    : assistant({ stopReason: "stop", content: [{ type: "text", text: "" }] });
+  const toolMetas = [
+    { toolName: send.name, toolCallId: send.id },
+    {
+      toolName: yieldCall.name,
+      toolCallId: yieldCall.id,
+      ...(wakeArmed ? { terminate: true } : {}),
+    },
+  ];
+  const attempt = assistantAttempt(final, {
+    toolMetas,
+    itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+    messagesSnapshot: [
+      { role: "user", content: [{ type: "text", text: "What changed?" }], timestamp: 0 },
+      assistant({ stopReason: "toolUse", content: [send] }),
+      makeTextToolResult(send.id, send.name, "Sent.", false, 0),
+      yieldAssistant,
+      makeTextToolResult(yieldCall.id, yieldCall.name, JSON.stringify(pending), false, 0),
+      ...(wakeArmed ? [] : [final]),
+    ],
+    didSendViaMessagingTool: true,
+    messagingToolSentTexts: [text],
+    messagingToolSentTargets: [
+      {
+        tool: "message",
+        provider: "telegram",
+        to: "telegram:-1001",
+        text,
+        sourceReplyFinal: false,
+      },
+    ],
+    sourceReplyDeliveryState: "missing",
+    ...(failure
+      ? { terminal: { kind: "failed" as const, source: "prompt" as const, error: failure } }
+      : {}),
+  });
+  const input = makeTerminalInput({
+    attempt,
+    runParams: {
+      trigger: "user",
+      sessionKey: "agent:main:telegram:group:-1001",
+      sourceReplyDeliveryMode: "automatic",
+      terminalReplyExpectation: expectation,
+    },
+  });
+  input.prepared = await prepareAttempt({
+    runParams: input.runParams,
+    admittedRunContext: createTestAdmittedRunContext("run:terminal-resolution"),
+    attempt,
+    currentAttemptCompletedAssistant: final,
+    provider: "openai",
+    model: "gpt-5.6-luna",
+    activeErrorContext: input.activeErrorContext,
+    authProfileStore: input.profileFailureStore,
+    contextRecoveryState: input.contextRecoveryState,
+    terminalState: input.terminalState,
+  });
+  return resolveEmbeddedRunTerminal(input);
 }

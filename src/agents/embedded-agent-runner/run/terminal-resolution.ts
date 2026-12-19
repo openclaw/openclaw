@@ -195,14 +195,17 @@ export async function resolveEmbeddedRunTerminal(input: {
     !terminalTimedOut &&
     resolveSettledToolBatchEvidence(attempt).intentionalTermination;
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
+  // installMessageToolTerminalHook ended the turn at a resuming already_pending yield: an
+  // earlier turn's armed child wake resumes this session.
+  const endedAtPendingYield =
+    intentionalTerminalCompletion &&
+    !attempt.yieldDetected &&
+    attempt.toolMetas.some(
+      (entry) => entry.toolName === "sessions_yield" && entry.terminate === true,
+    );
   const quietSettleWake =
     isOptionalTopLevelSettleWake(runParams) &&
-    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) ||
-      (intentionalTerminalCompletion &&
-        !attempt.yieldDetected &&
-        attempt.toolMetas.some(
-          (entry) => entry.toolName === "sessions_yield" && entry.terminate === true,
-        )));
+    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || endedAtPendingYield);
   const emptyAssistantReplyIsSilent =
     quietSettleWake ||
     shouldTreatEmptyAssistantReplyAsSilent({
@@ -426,6 +429,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
     intentionalTerminalCompletion,
+    endedAtPendingYield,
   });
 }
 
@@ -437,6 +441,7 @@ async function completeEmbeddedRun(
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
     intentionalTerminalCompletion?: boolean;
+    endedAtPendingYield?: boolean;
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
     terminalToolPresentation?: string;
@@ -696,6 +701,16 @@ async function completeEmbeddedRun(
     if (input.prepared.agentMeta.terminalReceipt) {
       input.prepared.agentMeta.terminalReceipt.sourceReplyDelivered = true;
     }
+  }
+  // The turn ended at the yield without an answer of its own; at most a non-final send reached
+  // the source. The armed wake owes the reply, so it stays pending: neither missing nor
+  // delivered. A quiet settle wake's reply is silent, not empty, and keeps its state.
+  if (
+    input.endedAtPendingYield &&
+    terminalReply.disposition === "empty" &&
+    sourceReplyDeliveryState === "missing"
+  ) {
+    sourceReplyDeliveryState = "pending";
   }
   return {
     action: "complete",

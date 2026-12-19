@@ -41,6 +41,7 @@ import {
   expectComplete,
   emptyAssistant,
   makeTerminalInput,
+  resolveSourceSendTurn,
   resolveTerminal,
 } from "./terminal-resolution.test-support.js";
 
@@ -1203,4 +1204,50 @@ describe("terminal resolution", () => {
       }
     },
   );
+});
+
+describe("a turn that ends at an already_pending yield after a non-final source send", () => {
+  it.each(["The release is 8f3c2a1 on pre-prod; details follow.", "Working on it."])(
+    "leaves the reply pending on the armed child wake (%s)",
+    async (text) => {
+      const resolved = await resolveSourceSendTurn(text);
+      expectComplete(resolved);
+      expect(resolved.result.sourceReplyDeliveryState).toBe("pending");
+      expect(resolved.result.payloads ?? []).toEqual([]);
+      expect(resolved.result.meta.error).toBeUndefined();
+    },
+  );
+
+  it.each([
+    [
+      "required",
+      [
+        expect.objectContaining({
+          isError: true,
+          text: expect.stringContaining("No answer was returned."),
+        }),
+      ],
+    ],
+    ["optional", []],
+  ] as const)(
+    "keeps the %s reply missing when no armed wake ended the turn",
+    async (expectation, payloads) => {
+      const resolved = await resolveSourceSendTurn("Working on it.", {
+        wakeArmed: false,
+        expectation,
+      });
+      expectComplete(resolved);
+      expect(resolved.result.sourceReplyDeliveryState).toBe("missing");
+      expect(resolved.result.payloads ?? []).toEqual(payloads);
+    },
+  );
+
+  it("keeps a failure that ends the turn after the send", async () => {
+    const resolved = await resolveSourceSendTurn("Working on it.", {
+      failure: new Error("session store write failed"),
+    });
+    expectComplete(resolved);
+    expect(resolved.result.sourceReplyDeliveryState).toBe("missing");
+    expect(resolved.result.meta.error?.kind).toBe("incomplete_turn");
+  });
 });
