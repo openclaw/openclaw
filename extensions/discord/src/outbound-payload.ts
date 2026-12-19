@@ -51,6 +51,7 @@ import {
   buildDiscordPresentationPayload,
   DISCORD_PRESENTATION_CAPABILITIES,
 } from "./outbound-components.js";
+import { prepareDiscordOutboundText } from "./outbound-text.js";
 import { resolveDiscordReplyReference } from "./reply-reference.js";
 import { hasDiscordMessageCreateAmbiguity, canFallbackDiscordWebhookSend } from "./retry.js";
 import {
@@ -227,12 +228,13 @@ function needsDiscordTableContext(text: string, formatting?: DiscordOutboundCont
 type DiscordPayloadPlan = Pick<DiscordOutboundContext, "replyToId"> & {
   textChunkLimit?: number;
   renderedTableChunkMode?: ChunkMode;
+  textPrepared?: boolean;
 };
 
 const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboundAdapter => ({
   deliveryMode: "direct",
   chunker:
-    payloadPlan?.renderedTableChunkMode && payloadPlan.textChunkLimit === undefined
+    payloadPlan?.renderedTableChunkMode && !payloadPlan.textPrepared
       ? null
       : (text, limit, ctx) =>
           !payloadPlan && needsDiscordTableContext(text, ctx?.formatting)
@@ -401,11 +403,15 @@ const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboun
             !ctx.silent &&
             resolveDiscordReplyReference(ctx)?.scope === "first"
           ) {
-            plan.textChunkLimit = textLimit;
-            payloadContext.formatting.maxLinesPerMessage ??= mergeDiscordAccountConfig(
+            const config = mergeDiscordAccountConfig(cfg, accountId);
+            payloadContext.payload.text = prepareDiscordOutboundText(text, {
               cfg,
-              accountId,
-            ).maxLinesPerMessage;
+              account: { accountId, config },
+              tableMode: "off",
+            }).textWithMentions;
+            payloadContext.formatting.maxLinesPerMessage ??= config.maxLinesPerMessage;
+            plan.textChunkLimit = textLimit;
+            plan.textPrepared = true;
             receiptThreadId = String(ctx.threadId);
           }
         } else if (ctx.deliveryPartIndex !== undefined) {
@@ -494,6 +500,7 @@ const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboun
                 username: truncateUtf16Safe(username, 80) || undefined,
                 avatarUrl: normalizeOptionalString(ctx.identity?.avatarUrl),
                 tableMode: ctx.formatting?.tableMode,
+                textPrepared: payloadPlan?.textPrepared,
                 chunking: {
                   chunkMode: payloadPlan?.renderedTableChunkMode,
                   maxChars: ctx.formatting?.textLimit,
@@ -515,7 +522,10 @@ const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboun
       }
       const prepared = await createDiscordOutboundSendContext(ctx, payloadPlan);
       return toDiscordOutboundDeliveryResult(
-        await prepared.send(prepared.target, ctx.text, prepared.options()),
+        await prepared.send(prepared.target, ctx.text, {
+          ...prepared.options(),
+          ...(payloadPlan?.textPrepared ? { textPrepared: true } : {}),
+        }),
       );
     },
     sendMedia: async (ctx) => {

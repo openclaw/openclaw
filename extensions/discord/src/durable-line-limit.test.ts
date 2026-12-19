@@ -259,6 +259,21 @@ it("resumes the bound persona after the first native reply in a rendered table",
   expect(replies).toEqual(["fixture-reply", undefined]);
 });
 
+it("selects the bound persona after table mentions expand past the limit", async () => {
+  const ops = "123456789012345678";
+  const { chunks, replies } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token", mentionAliases: { ops } } } },
+    webhook: true,
+    replyToIdSource: "implicit",
+    replyToMode: "first",
+    text: "| Day | Plan |\n| --- | --- |\n| Mon | @ops @ops @ops @ops @ops @ops |",
+    formatting: { tableMode: "bullets", textLimit: 100 },
+  });
+  expect(chunks.every((chunk) => chunk.length <= 100)).toBe(true);
+  expect(chunks.join("")).toBe(`**Mon**\n• Plan: ${Array(6).fill(`<@${ops}>`).join(" ")}`);
+  expect(replies).toEqual(["fixture-reply", undefined]);
+});
+
 it("renders structured fallback text in the requested mode before line splits", async () => {
   const { chunks } = await runDurableLineLimitScenario({
     cfg: { channels: { discord: { token: "fixture-token", markdown: { tables: "off" } } } },

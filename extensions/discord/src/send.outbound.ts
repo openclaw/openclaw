@@ -51,6 +51,7 @@ type DiscordSendOpts = Omit<DiscordReactOpts, "timeoutMs"> &
     textLimit?: number;
     maxLinesPerMessage?: number;
     tableMode?: MarkdownTableMode;
+    textPrepared?: boolean;
     chunkMode?: ChunkMode;
     components?: Parameters<typeof resolveDiscordSendComponents>[0]["components"];
     embeds?: DiscordSendEmbeds;
@@ -106,6 +107,7 @@ export async function sendMessageDiscord(
       cfg,
       account: accountInfo,
       tableMode: opts.tableMode,
+      textPrepared: opts.textPrepared,
       textLimit: opts.textLimit,
     });
     const recipient = await parseAndResolveDiscordTarget(

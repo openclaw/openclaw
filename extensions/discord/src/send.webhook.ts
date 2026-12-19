@@ -41,6 +41,7 @@ type DiscordWebhookSendOpts = {
   username?: string;
   avatarUrl?: string;
   tableMode?: MarkdownTableMode;
+  textPrepared?: boolean;
   wait?: boolean;
   signal?: AbortSignal;
   chunking?: Parameters<typeof chunkDiscordTextWithMode>[1];
@@ -99,6 +100,7 @@ export async function sendWebhookMessageDiscord(
     cfg: opts.cfg,
     account,
     tableMode: opts.tableMode,
+    textPrepared: opts.textPrepared,
     textLimit: opts.chunking?.maxChars,
   });
   const flags = resolveDiscordMessageFlags({

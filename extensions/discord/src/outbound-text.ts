@@ -10,9 +10,17 @@ export function prepareDiscordOutboundText(
     cfg: OpenClawConfig;
     account: Pick<ResolvedDiscordAccount, "accountId" | "config">;
     tableMode?: MarkdownTableMode;
+    textPrepared?: boolean;
     textLimit?: number;
   },
 ) {
+  const textLimit =
+    typeof params.textLimit === "number" && Number.isFinite(params.textLimit)
+      ? Math.max(1, Math.min(Math.floor(params.textLimit), 2000))
+      : undefined;
+  if (params.textPrepared) {
+    return { renderedText: text, textLimit, textWithMentions: text };
+  }
   const { account } = params;
   const tableMode =
     params.tableMode ??
@@ -20,10 +28,7 @@ export function prepareDiscordOutboundText(
   const renderedText = renderDiscordMarkdown(text, tableMode);
   return {
     renderedText,
-    textLimit:
-      typeof params.textLimit === "number" && Number.isFinite(params.textLimit)
-        ? Math.max(1, Math.min(Math.floor(params.textLimit), 2000))
-        : undefined,
+    textLimit,
     textWithMentions: rewriteDiscordKnownMentions(renderedText, {
       accountId: account.accountId,
       mentionAliases: account.config.mentionAliases,
