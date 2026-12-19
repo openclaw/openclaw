@@ -339,7 +339,7 @@ describe("restored process exit after a restart", () => {
         .filter((event) => event.type === "custom_message");
       expect(reports).toEqual([
         expect.objectContaining({
-          content: expect.stringContaining("couldn’t confirm who started this command"),
+          content: expect.stringContaining("Command output recovered after restart."),
           display: true,
           excludeFromContext: true,
         }),

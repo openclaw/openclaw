@@ -551,7 +551,6 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     key: string;
     sessionId: string;
     lifecycleRevision?: string;
-    endedAt?: number;
   };
   participantToolGrants?: SessionParticipantToolGrants;
   lifecycleRunId?: string;

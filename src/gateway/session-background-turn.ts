@@ -30,7 +30,7 @@ export function hasBackgroundTurnOwner(entry: SessionEntry, previousDestination?
     entry.spawnedBy ||
     entry.completionOwnerSessionKey ||
     (route &&
-      (route.endedAt === undefined || route.key !== previousDestination) &&
+      (route.status === undefined || route.key !== previousDestination) &&
       isSameSessionOccurrence({ sessionId: route.sourceId }, { sessionId: entry.sessionId })),
   );
 }

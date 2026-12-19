@@ -287,18 +287,17 @@ export function derivePersistedSessionLifecyclePatch(params: {
   });
   const clientRunId = normalizeLifecycleRunId(params.event.clientRunId) ?? runId;
   const moved = params.entry?.$backgroundTurn;
-  const settled = snapshot.status && resolveSettledLifecycleTerminalOutcome(params.event);
+  const settled = snapshot.status !== undefined;
   return {
     ...snapshot,
     ...(settled &&
     moved &&
-    moved.endedAt === undefined &&
+    moved.status === undefined &&
     snapshot.endedAt !== undefined &&
     ((moved.executionRunId ?? moved.runId) === runId || moved.runId === clientRunId)
       ? {
           $backgroundTurn: {
             ...moved,
-            endedAt: snapshot.endedAt,
             status: params.event.data?.stopReason === "restart" ? "interrupted" : snapshot.status,
           },
         }
@@ -455,7 +454,7 @@ export function projectSessionLifecyclePatch(
       params.restartSourceRunId &&
       (params.restartSourceRunId === moved.runId ||
         params.restartSourceRunId === moved.executionRunId)) ||
-      (moved.endedAt === undefined &&
+      (moved.status === undefined &&
         params.yieldSourceRunId === (moved.executionRunId ?? moved.runId)))
   ) {
     patch.$backgroundTurn = {
@@ -463,7 +462,6 @@ export function projectSessionLifecyclePatch(
       runId: eventClientRunId ?? eventRunId,
       executionRunId: eventRunId,
       status: undefined,
-      endedAt: undefined,
     };
   }
   if (patch.$backgroundTurn?.sourceId === entry.sessionId) {

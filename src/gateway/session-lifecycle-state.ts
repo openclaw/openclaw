@@ -166,7 +166,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     startedRunId &&
     !yieldSourceRunId &&
     moved &&
-    moved.endedAt === undefined &&
+    moved.status === undefined &&
     moved.sourceId === previousEntry.sessionId
   ) {
     for (const child of getSubagentRunsForRequesterSession(sessionEntry.canonicalKey)) {

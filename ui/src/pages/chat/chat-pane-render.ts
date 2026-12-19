@@ -101,12 +101,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? prTarget.store.get(prTarget.key)
         : undefined;
     const providerPaused = Boolean(selectedSession?.providerReview);
-    const gatewaySnapshot = this.context.gateway.snapshot;
-    const mainKey = resolveUiConfiguredMainKey({
-      agentsList: this.context.agents.state.agentsList,
-      hello: gatewaySnapshot.hello,
-    });
-    const incognito = selectedSession?.incognito || isIncognitoSessionKey(state.sessionKey);
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
     const isHomeDock = this.inputRegion === "dock" && !this.subagentReader;
     const progressPresentation = this.progressCardPresentation;
@@ -177,6 +171,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       listLoading: state.sessionsLoading,
       sessionKey: `${currentAgentId ?? ""}\0${state.sessionKey}`,
       session: cachedSession ?? selectedSession,
+    });
+    const gatewaySnapshot = this.context.gateway.snapshot;
+    const mainKey = resolveUiConfiguredMainKey({
+      agentsList: this.context.agents.state.agentsList,
+      hello: gatewaySnapshot.hello,
     });
     const placementComposer = this.placementComposerPresentation(
       selectedSession,
@@ -579,7 +578,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...this.transcriptSessionProps(selectedSession),
       contextUsage: this.cachedSessionState()?.contextUsage,
       toolOverrides: selectedSession?.toolOverrides,
-      incognito,
+      incognito: Boolean(selectedSession?.incognito) || isIncognitoSessionKey(state.sessionKey),
       capabilityMenu: catalogKey
         ? undefined
         : this.composerCapabilityMenu(state, selectedSession, currentAgentId),

@@ -8,18 +8,6 @@ import "../../../styles/carapace-control-ui.css";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
-const taskStatus = {
-  running: "chat.toolCards.taskRunning",
-  queued: "chat.toolCards.taskQueued",
-  approval: "chat.toolCards.taskApproval",
-  killed: "chat.toolCards.taskStopped",
-  interrupted: "chat.toolCards.taskInterrupted",
-  done: "chat.toolCards.taskDone",
-  failed: "chat.toolCards.taskFailed",
-  timeout: "chat.toolCards.taskTimedOut",
-  unknown: "chat.toolCards.taskUnknown",
-} as const;
-
 export function ChatBackgroundTasks(input: { props: ChatProps; presented: boolean }) {
   const processes = createBackgroundProcessRows(
     () => input.props,
@@ -68,9 +56,10 @@ export function ChatBackgroundTasks(input: { props: ChatProps; presented: boolea
         <For each={expanded() ? tasks() : tasks().slice(0, 2)} keyed={(item) => item.key}>
           {(task) => {
             const name = () => task().request;
+            const needsApproval = () => task().status === "approval";
             const action = () =>
               t(
-                task().status === "approval"
+                needsApproval()
                   ? "chat.toolCards.taskReview"
                   : task().command
                     ? "chat.toolCards.taskOutput"
@@ -79,19 +68,17 @@ export function ChatBackgroundTasks(input: { props: ChatProps; presented: boolea
             return (
               <div class="chat-background-task" data-status={task().status}>
                 <span
-                  class={[
-                    "oc-status",
-                    {
-                      "oc-status-info": task().status === "running" || task().status === "queued",
-                      "oc-status-success": task().status === "done",
-                      "oc-status-warning": task().status === "approval",
-                      "oc-status-error": task().status === "failed" || task().status === "timeout",
-                    },
-                  ]}
+                  class={["oc-status", needsApproval() ? "oc-status-warning" : "oc-status-info"]}
                   role="status"
                 >
                   <span class="oc-status-indicator" aria-hidden="true" />
-                  <span class="oc-status-label">{t(taskStatus[task().status ?? "unknown"])}</span>
+                  <span class="oc-status-label">
+                    {t(
+                      needsApproval()
+                        ? "chat.toolCards.taskApproval"
+                        : "chat.toolCards.taskRunning",
+                    )}
+                  </span>
                 </span>
                 <button
                   type="button"

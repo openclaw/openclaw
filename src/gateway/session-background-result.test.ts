@@ -7,7 +7,6 @@ import {
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
 import {
   derivePersistedSessionLifecyclePatch,
   projectSessionLifecyclePatch,
@@ -41,7 +40,6 @@ it("follows only a recovery of the interrupted background request", () => {
     event: { runId: "work", ts: 40, data: { phase: "end", aborted: true, stopReason: "restart" } },
   });
   expect(patch.$backgroundTurn?.status).toBe("interrupted");
-  expect(patch.$backgroundTurn?.endedAt).toBe(40);
   const interrupted = { ...entry, ...patch };
   expect(hasBackgroundTurnOwner(interrupted)).toBe(true);
   const start = (restartSourceRunId?: string) =>
@@ -61,7 +59,7 @@ it("follows only a recovery of the interrupted background request", () => {
       runId: "resumed",
       request: "Travel guide",
       afterEntryId: "previous",
-      endedAt: undefined,
+      status: undefined,
     });
     const completed = derivePersistedSessionLifecyclePatch({
       entry: { ...interrupted, ...resumed.patch },
@@ -127,7 +125,7 @@ it.each([false, true])(
   },
 );
 
-it("keeps the answer in the source and refreshes the linked chat only when its request ends", async () => {
+it("refreshes only the matching background task without copying its answer into the linked chat", async () => {
   await withOpenClawTestState({}, async (state) => {
     const agentId = "main";
     const storePath = path.join(state.sessionsDir(), "sessions.json");
@@ -146,7 +144,7 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
         sessionId: "deleted",
         sourceId: "original",
         runId: "earlier",
-        endedAt: 1,
+        status: "done" as const,
       },
     };
     const entry = {
@@ -238,18 +236,9 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
       });
     await settle("unrelated");
     expect(changed).not.toHaveBeenCalled();
-    await persistSessionTranscriptTurn(origin, {
-      runId,
-      messages: [{ message: { role: "assistant", content: "1440", stopReason: "stop" } }],
-      updateMode: "inline",
-      touchSessionEntry: false,
-    });
     await settle(runId);
     await settle(runId);
     expect(await loadTranscriptEvents(copy)).toEqual(before);
-    expect((await loadTranscriptEvents(origin)).map(readTranscriptEventMessage)).toContainEqual(
-      expect.objectContaining({ role: "assistant", content: "1440" }),
-    );
     expect(changed).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sessionKey: key, agentId, reason: "updated" }),
     );

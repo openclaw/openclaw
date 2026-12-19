@@ -16,7 +16,6 @@ const enChatToolLabels = {
       taskLess: "Show fewer",
       taskResultLabel: "Background result",
       taskInProgress: "Running in the background",
-      taskQueued: "Queued",
       backgroundTasks: "Background tasks",
       backToChat: "Back to chat",
       backgroundTask: "Task {number}",
@@ -27,10 +26,8 @@ const enChatToolLabels = {
       taskRunning: "Running",
       taskStopped: "Stopped",
       taskFailed: "Failed",
-      taskDone: "Completed",
       taskTimedOut: "Timed out",
       taskInterrupted: "Interrupted",
-      taskUnknown: "Status unavailable",
 
       subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
       subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",

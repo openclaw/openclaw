@@ -790,7 +790,7 @@ export function prepareProjectedSessionPresentation(
               candidate.storeTarget.storePath === record.storeTarget.storePath &&
               isSameSessionOccurrence(link, candidate.entry),
           );
-        if (source === record && (copy || link.endedAt === undefined)) {
+        if (source === record && (copy || link.status === undefined)) {
           backgroundRunId = link.runId;
         }
         if (
@@ -822,7 +822,7 @@ export function prepareProjectedSessionPresentation(
       canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
         ? destination
         : undefined;
-    const movedRunId = continuation?.endedAt === undefined ? continuation?.runId : undefined;
+    const movedRunId = continuation?.status === undefined ? continuation?.runId : undefined;
     const added = movedChildren?.map((child) => child.key);
     const removed = options.omitSentinelChildren
       ? undefined
