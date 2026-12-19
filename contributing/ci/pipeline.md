@@ -926,8 +926,13 @@ edit qualifies:
   `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
   manifests. Reuse may cross manifests and sections, including development to runtime,
   when the same declared package and source exist at the PR merge base.
-  Transitive entries alone do not qualify. Changed values must remain npm semver
-  versions or ranges; npm aliases must retain their target package.
+  Workspace dependencies also qualify for reuse when the same package name and
+  exact `workspace:` specifier already exist at the merge base. This covers
+  bare `workspace:`, `workspace:*`, `workspace:^`, `workspace:~`, and workspace semver ranges;
+  workspace aliases, relative paths, and edits to existing workspace specifiers
+  still require approval. Transitive entries alone do not qualify. Registry
+  version updates must remain npm semver versions or ranges; npm aliases must
+  retain their target package.
 - Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
   must remain unchanged, values must remain npm semver versions or ranges, and npm
   aliases must retain their target package. Override additions/removals and package

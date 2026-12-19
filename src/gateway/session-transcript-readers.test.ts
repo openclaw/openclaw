@@ -115,6 +115,25 @@ describe("session transcript reader facade", () => {
     });
   });
 
+  test("marks only inherited messages across history pages", async () => {
+    const sessionId = "side-context";
+    const scope = scopeFor(sessionId);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: sessionId, inheritedThrough: ["copy-1"] },
+      ...chain(3, "copy", () => "Same text"),
+    ]);
+    const older = await readPage(scope, { offset: 2, maxMessages: 1 });
+    expect(older.messages).toMatchObject([
+      { __openclaw: { id: "copy-0", transcriptPosition: { inherited: true } } },
+    ]);
+    const page = await readPage(scope, { offset: 0, maxMessages: 2 });
+    expect(page.messages[0]).toMatchObject({
+      __openclaw: { id: "copy-1", transcriptPosition: { inherited: true } },
+    });
+    expect(page.messages[1]).toMatchObject({ __openclaw: { id: "copy-2" } });
+    expect(page.messages[1]).not.toHaveProperty("__openclaw.transcriptPosition.inherited");
+  });
+
   test("reads active-branch messages and message ids through a scope", async () => {
     const root = { role: "user", content: "root prompt" };
     const answer = {

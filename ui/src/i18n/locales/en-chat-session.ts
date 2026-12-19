@@ -91,6 +91,7 @@ const enChatSession = {
       current: "Reactions on this message",
     },
     sessionHeader: {
+      sideChat: "Side chat",
       people: "People",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",
       mentionsTruncated: "Some people are not included. Type @ in the composer to search.",
@@ -169,17 +170,15 @@ const enChatSession = {
       video: "YouTube video",
     },
     rail: {
-      collapse: "Collapse side chat",
       show: "Show side chat",
-      clear: "Clear side chat",
-      selectionTooLong:
-        "These comments are too long for Side chat. Use a shorter selection or comment.",
     },
     thread: {
       search: "Search loaded messages",
       searchPlaceholder: "Search loaded messages…",
       closeSearch: "Close search",
       loading: "Loading conversation…",
+      showContext: "Show context",
+      hideContext: "Hide context",
       showEarlier: "Show earlier",
       retryEarlier: "Retry earlier messages",
       earlierUnavailable: "Couldn’t load earlier messages. Try again.",

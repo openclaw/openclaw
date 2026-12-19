@@ -14,6 +14,7 @@ import { resolveGatewayService } from "../daemon/service.js";
 import * as systemd from "../daemon/systemd-scope.js";
 import { writePackageRoot } from "../infra/package-update-steps.test-support.js";
 import * as globalInstall from "../infra/update-global.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
 const mocks = vi.hoisted(() => {
@@ -60,10 +61,7 @@ import { resolveInstalledPackageFrontend } from "./installation-identity.js";
 import { resolvePrefix, switchLink } from "./store.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 const command: GatewayServiceCommandConfig = {
   programArguments: [
