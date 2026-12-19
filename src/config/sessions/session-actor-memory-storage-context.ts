@@ -7,6 +7,7 @@ export type SessionActorMemoryStorageContext = {
   state: SessionActorMemoryState;
   archivedWorktree?: boolean;
   entryPatchEffects?: SessionLifecyclePatchEffects;
+  entryPatchThreadOwnerId?: string | null;
   readonly conversations: SessionActorMemoryConversationOwner;
   editConversations(): SessionActorMemoryConversationOwner;
   agentId: string;

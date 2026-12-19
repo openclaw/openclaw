@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
+import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import { MEDIA_MAX_BYTES } from "../../media/store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
@@ -450,6 +451,22 @@ describe("message action media helpers", () => {
     });
   });
 
+  it("bounds an unbound send buffer by the Gateway frame size before decoding", async () => {
+    const buffer = "!".repeat(MAX_PAYLOAD_BYTES + 1);
+    await expect(
+      hydrateAttachmentParamsForAction({
+        cfg: {},
+        channel: "telegram",
+        action: "send",
+        args: { buffer },
+        sendBufferHandoff: "defer-account",
+        mediaPolicy: { mode: "host" },
+      }),
+    ).rejects.toThrow(
+      `Media too large: ${MAX_PAYLOAD_BYTES + 1} bytes (limit: ${MAX_PAYLOAD_BYTES} bytes)`,
+    );
+  });
+
   it.each(
     ["dry-run", "preserve-buffer"].flatMap((mode) => [
       {
@@ -491,7 +508,7 @@ describe("message action media helpers", () => {
         args,
         action: "send",
         dryRun: mode === "dry-run",
-        preserveSendBuffer: mode === "preserve-buffer",
+        sendBufferHandoff: mode === "preserve-buffer" ? "check-account" : undefined,
         mediaPolicy: { mode: "host" },
       });
 

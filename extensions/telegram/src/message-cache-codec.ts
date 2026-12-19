@@ -12,8 +12,11 @@ import {
   buildSenderName,
   getTelegramTextParts,
   normalizeForwardedContext,
+  resolveTelegramDmTopicMode,
+  resolveTelegramMessageThreadSpec,
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
+import { withoutTelegramDmTopicMarker } from "./dm-topic-adopt.js";
 import { isTelegramForumServiceMessage } from "./forum-service-message.js";
 import {
   isTelegramMessageCacheSourceMessage,
@@ -111,6 +114,14 @@ export function normalizeMessageNode(
     body = nonText ? nonText.text : resolveTelegramRichMessagePlaceholder(msg);
   }
   const threadBinding = normalizeTelegramMessageThreadBinding(params.threadBinding);
+  if (
+    threadBinding?.threadSpec.scope === "dm" &&
+    msg.chat?.type === "private" &&
+    resolveTelegramDmTopicMode(undefined, msg).isTopicMessage &&
+    resolveTelegramMessageThreadSpec(msg).id === threadBinding.threadSpec.id
+  ) {
+    threadBinding.confirmedDmTopic = true;
+  }
   const threadId =
     threadBinding?.threadSpec.scope === "none"
       ? undefined
@@ -164,13 +175,24 @@ function normalizeTelegramMessageThreadBinding(
   ) {
     return undefined;
   }
-  return { kind: "provider-observed-v1", threadSpec: { scope: threadSpec.scope, id } };
+  return {
+    kind: "provider-observed-v1",
+    threadSpec: { scope: threadSpec.scope, id },
+    ...(threadSpec.scope === "dm" && value.confirmedDmTopic === true
+      ? { confirmedDmTopic: true }
+      : {}),
+  };
 }
 
 export function createTelegramMessageThreadBinding(
   threadSpec: TelegramThreadSpec | undefined,
+  confirmedDmTopic?: boolean,
 ): TelegramMessageThreadBinding | undefined {
-  return normalizeTelegramMessageThreadBinding({ kind: "provider-observed-v1", threadSpec });
+  return normalizeTelegramMessageThreadBinding({
+    kind: "provider-observed-v1",
+    threadSpec,
+    confirmedDmTopic,
+  });
 }
 
 export function hasProviderObservedTelegramThreadBinding(
@@ -229,7 +251,9 @@ export function normalizeMessageNodes(
             node.threadBinding?.threadSpec.scope === "none"
               ? undefined
               : (parseTelegramMessageThreadId(node.threadId) ?? options.threadId),
-          threadBinding: node.threadBinding,
+          // A quoted message can inherit the history partition, but only its own
+          // Telegram flag or targeted send can confirm it belongs to a DM topic.
+          threadBinding: createTelegramMessageThreadBinding(node.threadBinding?.threadSpec),
         },
         "partial",
       );
@@ -312,9 +336,15 @@ export function mergeCachedMessageNode(
     : mergedSourceMessage;
   const promptContextProjectionMarker =
     preferred.promptContextProjectionMarker ?? other.promptContextProjectionMarker;
+  const primary = normalizeTelegramMessageThreadBinding(preferred.threadBinding);
+  const secondary = normalizeTelegramMessageThreadBinding(other.threadBinding);
+  // An edit may omit the topic flag. Preserve confirmation only on the same DM thread.
   const threadBinding =
-    normalizeTelegramMessageThreadBinding(preferred.threadBinding) ??
-    normalizeTelegramMessageThreadBinding(other.threadBinding);
+    primary?.threadSpec.scope === "dm" &&
+    secondary?.confirmedDmTopic &&
+    primary.threadSpec.id === secondary.threadSpec.id
+      ? secondary
+      : (primary ?? secondary);
   const threadId =
     threadBinding?.threadSpec.scope === "none"
       ? undefined
@@ -348,7 +378,7 @@ export function persistedCacheNode(
         : undefined;
   return {
     version: TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION,
-    sourceMessage: node.sourceMessage,
+    sourceMessage: withoutTelegramDmTopicMarker(node.sourceMessage),
     ...(node.editUpdateId !== undefined ? { editUpdateId: node.editUpdateId } : {}),
     ...(botUserId !== undefined ? { botUserId } : {}),
     ...(promptContextProjection ? { promptContextProjection } : {}),
