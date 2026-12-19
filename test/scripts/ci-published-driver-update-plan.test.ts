@@ -208,6 +208,10 @@ it
     "wrong-pid",
     "wrong-rpc-version",
     "one-fallback",
+    "oversize-fallback",
+    "disk-fallback",
+    "disk-wrong-job-fallback",
+    "wrong-new-owner-fallback",
     "wrong-unit",
     "wrong-port",
     "wrong-candidate",
@@ -263,7 +267,7 @@ it
             ...stop,
             MESSAGE_ID: "9d1aaa27d60140bd96365438aad20286",
             __REALTIME_TIMESTAMP: scenario === "disk-late-stop" ? "5200" : "4200",
-            JOB_ID: scenario === "disk-wrong-job" ? "8" : stop.JOB_ID,
+            JOB_ID: scenario.startsWith("disk-wrong-job") ? "8" : stop.JOB_ID,
             JOB_RESULT: scenario === "disk-failed-stop" ? "failed" : "done",
           },
         ]
@@ -282,7 +286,12 @@ it
   if (scenario === "reversed-journal") {
     journal.reverse();
   }
-  f.file("journal", journal.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  f.file(
+    "journal",
+    scenario === "oversize-fallback"
+      ? "{}\n".repeat(4097)
+      : journal.map((row) => JSON.stringify(row)).join("\n") + "\n",
+  );
   f.file("package/dist/build-info.json", JSON.stringify({ version, buildId: candidate }));
   f.file("native.sh", readFileSync("scripts/e2e/install-cli-stopped-systemd.sh", "utf8"));
   f.executable("id", [
@@ -312,6 +321,7 @@ it
   f.file(
     "install.sh",
     `touch installed
+    if [[ "$OPENCLAW_DIAGNOSTIC_EXPECTED_BUILD" == "${candidate}" ]]; then echo 'archive available'; fi
     cp package/dist/build-info.json "$HOME/.local/lib/node_modules/openclaw/dist/"
     ${disk ? "echo 'Could not check whether the Gateway was running; leaving it unchanged'" : ":"}
     echo 'Doctor: maintenance begin'
@@ -403,7 +413,7 @@ it
           : {
               port: 28789,
               status: "busy",
-              listeners: [{ pid: scenario === `wrong-${phase}-owner` ? 99 : pid }],
+              listeners: [{ pid: scenario.startsWith(`wrong-${phase}-owner`) ? 99 : pid }],
             },
       rpc: { ok: true, server: { version: rpcVersion, buildId } },
     });
@@ -441,7 +451,16 @@ SH
   );
   expect(result.stderr.includes("supervisor-handoff=true")).toBe(scenario === "supervisor-handoff");
   expect(result.stderr).not.toContain(before.slice(0, 8));
-  if (disk) {
+  if (scenario.endsWith("fallback")) {
+    expect(result.stdout).toContain("archive available");
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "Unexpected installer fallback after published Gateway upgrade.",
+      `Published-running: fallback old-owned=true new-owned=${scenario !== "wrong-new-owner-fallback"}`,
+      scenario === "oversize-fallback"
+        ? "Published-running: fallback journal unavailable"
+        : `Published-running: fallback starts=${scenario === "one-fallback" ? 1 : 2} linked=true stop-events=${disk ? 2 : 0} stop-job=${scenario === "disk-fallback"}`,
+    ]);
+  } else if (disk) {
     expect(result.stderr).toContain(
       `disk-trigger=${!["disk-prefix", "disk-wrong-tail", "disk-untruncated"].includes(scenario)}`,
     );

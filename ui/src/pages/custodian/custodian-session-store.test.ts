@@ -12,6 +12,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { hasSensitiveConfigData } from "../../components/config-form.shared.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
 import { QUICK_ACTIONS_QUESTION } from "../../test-helpers/custodian-quick-actions.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { installSafeLocalStorageForTesting } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createContext } from "./custodian-page.test-harness.ts";
@@ -331,11 +332,11 @@ it("shares and persists one session across surfaces and stores", async () => {
 });
 
 it.each([false, true])("remints an invalidated session (live=%s)", async (live) => {
-  const error = new GatewayRequestError({
-    code: live ? "UNAVAILABLE" : "INVALID_REQUEST",
-    message: live ? "OpenClaw session expired." : "OpenClaw session belongs to another caller.",
-    details: buildSystemAgentSessionInvalidatedErrorDetails(),
-  });
+  const error = gatewayRequestError(
+    live ? "UNAVAILABLE" : "INVALID_REQUEST",
+    live ? "OpenClaw session expired." : "OpenClaw session belongs to another caller.",
+    { details: buildSystemAgentSessionInvalidatedErrorDetails() },
+  );
   const request = live
     ? vi
         .fn()
@@ -544,9 +545,7 @@ describe.each([
     gateway.drop(wake);
     gateway.finishTurn();
     gateway.failNextRejoin(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "OpenClaw session belongs to another caller.",
+      gatewayRequestError("INVALID_REQUEST", "OpenClaw session belongs to another caller.", {
         details: buildSystemAgentSessionInvalidatedErrorDetails(),
       }),
     );
