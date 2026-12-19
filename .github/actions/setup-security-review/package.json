@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "dependencies": {
-    "minimatch": "10.2.6",
+    "minimatch": "11.0.13",
     "semver": "7.8.6",
     "yaml": "2.9.1"
   },
