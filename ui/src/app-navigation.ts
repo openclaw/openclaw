@@ -18,7 +18,6 @@ type NavigationPresentation = readonly [icon: IconName, titleKey: string, subtit
 
 export {
   DEFAULT_SIDEBAR_ENTRIES,
-  normalizeSidebarEntries,
   parseSidebarEntry,
   serializeSidebarEntry,
   sidebarEntriesByKey,
@@ -103,6 +102,8 @@ export type SettingsSearchBlock = {
   search?: string;
   hash: string;
 };
+
+export const DEFAULT_SETTINGS_ROUTE = "profile";
 
 const SETTINGS_NAVIGATION_GROUPS = [
   { labelKey: null, routes: ["custodian"] },

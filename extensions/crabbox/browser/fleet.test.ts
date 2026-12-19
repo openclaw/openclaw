@@ -3,9 +3,20 @@ import { flush } from "solid-js";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./index.js";
 
-async function mount(surface: "page" | "widget", tab = "fleet", cli = false) {
+async function mount(
+  surface: "page" | "widget",
+  tab = "fleet",
+  cli = false,
+  options: { canWrite?: boolean; canAdmin?: boolean; denyCatalog?: boolean } = {},
+) {
+  const canWrite = options.canWrite ?? cli;
+  const canAdmin = options.canAdmin ?? cli;
   const request = vi.fn<ControlUiHost["request"]>();
-  if (cli) {
+  if (options.denyCatalog) {
+    request
+      .mockRejectedValueOnce(new Error("Tool not available"))
+      .mockResolvedValueOnce({ environments: [] });
+  } else if (cli) {
     for (const details of [
       { mode: "observe" },
       { stdout: "0.85.1" },
@@ -41,9 +52,9 @@ async function mount(surface: "page" | "widget", tab = "fleet", cli = false) {
     connection: {
       connected: true,
       canRead: true,
-      canWrite: cli,
+      canWrite,
       canGrant: false,
-      canAdmin: cli,
+      canAdmin,
       assistantAgentId: "demo",
     },
     request: request as ControlUiHost["request"],
@@ -165,3 +176,19 @@ it.each(["history", "providers", "activity"])(
     ).toBe(tab);
   },
 );
+
+it("discovers console mode for write-only operators when backend allows catalog and stays off when denied", async () => {
+  vi.useFakeTimers();
+  const allowed = await mount("page", "history", true, { canWrite: true, canAdmin: false });
+  expect(
+    allowed.root.querySelector('.cb-tab[aria-pressed="true"]')?.textContent?.trim().toLowerCase(),
+  ).toBe("history");
+  const denied = await mount("page", "history", false, {
+    canWrite: true,
+    canAdmin: false,
+    denyCatalog: true,
+  });
+  expect(
+    denied.root.querySelector('.cb-tab[aria-pressed="true"]')?.textContent?.trim().toLowerCase(),
+  ).toBe("fleet");
+});

@@ -284,6 +284,33 @@ describe("update command admission with fresh state", () => {
     },
   );
 
+  it("previews a reinstalled CLI against the selected release without a Gateway service", async () => {
+    const { frontend, selected, slot } = createNpmRelease("2026.9.4");
+    fixture.root = frontend;
+
+    await updateCommand({ dryRun: true, json: true });
+    expectJson({
+      dryRun: true,
+      mode: "npm",
+      root: selected,
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.4",
+      tag: `file:${frontend}`,
+      downgradeRisk: false,
+      actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
+    });
+    expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+    await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
+    expectJson({
+      root: selected,
+      currentVersion: "2026.9.3",
+      targetVersion: "2026.9.2",
+      downgradeRisk: true,
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.readlinkSync(slot)).toBe(selected);
+  });
+
   it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
     const { frontend, selected } = createNpmRelease("2026.9.4");
     fixture.root = frontend;

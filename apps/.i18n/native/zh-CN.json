@@ -4817,6 +4817,7 @@
     "native.apple.d4015177cb634fc6": "已读取并修改文件",
     "native.apple.d401f81314492cec": "隐藏计划",
     "native.apple.d40597f2d391f8cf": "所选音频输入没有可用的 Float32 格式",
+    "native.apple.d40aee7f93a6d731": "有一个附件无法加载。请检查消息，并在发送前重新附加该文件。",
     "native.apple.d41a945dcaad4944": "为 %@ 保存的 TLS 证书固定值不再与 Gateway 证书匹配。 此设备信任新证书; 这通常是由证书轮换引起的。",
     "native.apple.d45ae0bafb4079af": "无法朗读回复。 请在聊天中阅读。",
     "native.apple.d4693fe5e971933d": "无法更新技能。",

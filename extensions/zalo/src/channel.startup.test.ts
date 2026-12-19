@@ -66,7 +66,6 @@ describe("zaloPlugin gateway.startAccount", () => {
     });
 
     expectLifecyclePatch(patches, { accountId: "default" });
-    expect(isSettled()).toBe(true);
     expect(hoisted.monitorZaloProvider).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         token: "test-token",

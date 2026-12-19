@@ -218,7 +218,10 @@ retryable `UNAVAILABLE` error with `details.reason: "startup-sidecars"` and
 a terminal handshake failure. Once that state is ready, authenticated clients can
 connect and read available sessions while background recovery continues. Writes
 retain their startup and per-agent recovery gates; node enrollment retains its
-startup-specific admission checks.
+startup-specific admission checks. Until startup plugins have registered their
+methods, a call to a method the Gateway does not know yet returns the same
+retryable `UNAVAILABLE` error with `details.method` instead of a scope refusal;
+after startup, unknown methods are refused as before.
 
 When a device token is issued, `hello-ok.auth` adds it:
 

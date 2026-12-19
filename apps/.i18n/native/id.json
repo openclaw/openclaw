@@ -4858,6 +4858,7 @@
     "native.apple.d4015177cb634fc6": "Telah membaca dan mengubah file",
     "native.apple.d401f81314492cec": "Sembunyikan rencana",
     "native.apple.d40597f2d391f8cf": "Input audio yang dipilih tidak memiliki format Float32 yang dapat digunakan",
+    "native.apple.d40aee7f93a6d731": "Lampiran tidak dapat dimuat. Tinjau pesan dan lampirkan kembali file sebelum mengirim.",
     "native.apple.d41a945dcaad4944": "Pin sertifikat TLS yang tersimpan untuk %@ tidak lagi cocok dengan sertifikat Gateway. Sertifikat baru dipercaya oleh perangkat ini; hal ini biasanya disebabkan oleh rotasi sertifikat.",
     "native.apple.d45ae0bafb4079af": "Tidak dapat membacakan balasan. Baca di Obrolan.",
     "native.apple.d4693fe5e971933d": "Tidak dapat memperbarui keterampilan.",

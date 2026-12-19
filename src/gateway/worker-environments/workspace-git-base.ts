@@ -109,6 +109,7 @@ export async function prepareWorkerWorkspaceGitPack(params: {
   retainedCommit?: string;
   idleIoPriority?: boolean;
   temporaryRoot: string;
+  outputPackPath?: string;
   signal: AbortSignal;
   baseEnv?: NodeJS.ProcessEnv;
 }): Promise<string> {
@@ -124,7 +125,7 @@ export async function prepareWorkerWorkspaceGitPack(params: {
     throw new Error("Worker workspace retained Git base is not a compatible commit id");
   }
   const objectListPath = path.join(params.temporaryRoot, `${baseCommit}.objects`);
-  const packPath = path.join(params.temporaryRoot, `${baseCommit}.pack`);
+  const packPath = params.outputPackPath ?? path.join(params.temporaryRoot, `${baseCommit}.pack`);
   try {
     let retainedCommit = params.retainedCommit;
     if (retainedCommit) {

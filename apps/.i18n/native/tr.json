@@ -4913,6 +4913,7 @@
     "native.apple.d4015177cb634fc6": "Dosyalar okundu ve değiştirildi",
     "native.apple.d401f81314492cec": "Planı gizle",
     "native.apple.d40597f2d391f8cf": "Seçilen ses girişinin kullanılabilir bir Float32 biçimi yok",
+    "native.apple.d40aee7f93a6d731": "Bir ek yüklenemedi. Göndermeden önce mesajı gözden geçirin ve dosyayı yeniden ekleyin.",
     "native.apple.d41a945dcaad4944": "%@ için kaydedilen TLS sertifika sabitlemesi artık Gateway sertifikasıyla eşleşmiyor. Yeni sertifika bu cihaz tarafından güvenilir kabul ediliyor; bunun yaygın nedeni sertifika yenilemesidir.",
     "native.apple.d45ae0bafb4079af": "Yanıt seslendirilemedi. Chat'te okuyun.",
     "native.apple.d4693fe5e971933d": "Beceriler güncellenemedi.",

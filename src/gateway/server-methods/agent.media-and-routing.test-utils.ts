@@ -6,6 +6,7 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { registerSubagentCompletionToolHandoff } from "../subagent-completion-tool-handoff.js";
 import { registerAgentSendEventTests } from "./agent.session-events.test-utils.js";
+import { addressedSessionParams, sessionParams } from "./agent.session-fixtures.test-support.js";
 import { registerPluginSubagentToolForwardingTests } from "./agent.spawned-child.test-support.js";
 import {
   getAgentTestMocks,
@@ -315,16 +316,9 @@ describe("gateway agent handler", () => {
 
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "write a narrative",
-        sessionKey,
-        idempotencyKey: "plugin-runtime-owner",
-      },
-      {
-        client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
-      },
-    );
+    await invokeAgent(sessionParams("write a narrative", sessionKey, "plugin-runtime-owner"), {
+      client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
+    });
 
     expect(mocks.updateSessionStore).toHaveBeenCalled();
     expect(capturedEntry?.pluginOwnerId).toBe("memory-core");
@@ -436,11 +430,7 @@ describe("gateway agent handler", () => {
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
-      {
-        message: "write a narrative",
-        sessionKey,
-        idempotencyKey: "plugin-runtime-existing-owner",
-      },
+      sessionParams("write a narrative", sessionKey, "plugin-runtime-existing-owner"),
       {
         client: createSyntheticPluginRuntimeClient({ pluginRuntimeOwnerId: "memory-core" }),
       },
@@ -651,15 +641,9 @@ describe("gateway agent handler", () => {
       ...freshFields,
     }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "test-5369-broader",
-      },
-      { reqId: "broader-1" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-5369-broader"), {
+      reqId: "broader-1",
+    });
     for (const [field, expected] of Object.entries(freshFields)) {
       expect(capturedEntry()?.[field]).toEqual(expected);
     }
@@ -761,15 +745,9 @@ describe("gateway agent handler", () => {
     }));
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "test-5369-rotation",
-      },
-      { reqId: "rotation-1" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-5369-rotation"), {
+      reqId: "rotation-1",
+    });
 
     expectRecordFields(capturedEntry(), {
       sessionId: "fresh-session-id",
@@ -793,15 +771,9 @@ describe("gateway agent handler", () => {
       updatedAt: Date.now(),
     }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "test-selfheal-write",
-      },
-      { reqId: "selfheal-1" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-selfheal-write"), {
+      reqId: "selfheal-1",
+    });
     expect(capturedEntry()?.sessionStartedAt).toBe(recoveredStartedAt);
   });
 
@@ -820,15 +792,9 @@ describe("gateway agent handler", () => {
       sessionStartedAt: freshStartedAt,
     }));
     mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "test-selfheal-noclobber",
-      },
-      { reqId: "selfheal-2" },
-    );
+    await invokeAgent(addressedSessionParams("hi", "main", sessionKey, "test-selfheal-noclobber"), {
+      reqId: "selfheal-2",
+    });
     expect(capturedEntry()?.sessionStartedAt).toBe(freshStartedAt);
   });
 

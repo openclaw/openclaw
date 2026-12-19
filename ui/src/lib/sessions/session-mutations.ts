@@ -94,7 +94,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     rowPatches,
     identity: (row) => pendingRowIdentity(host.snapshot(), row),
   };
-  const hasPendingRowPatches = () => rowPatches.some((owner) => owner.hasPending());
+  const hasPendingRowPatches = (identity?: string) =>
+    rowPatches.some((owner) => owner.hasPending(identity));
   const applyPendingRow = (
     row: GatewaySessionRow,
     sourceAgentId?: string | null,
@@ -488,6 +489,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
       const snapshot = host.snapshot();
       const identity = pendingRowIdentity(snapshot, row, sourceAgentId);
+      if (!identity || !hasPendingRowPatches(identity)) {
+        return;
+      }
       const current = host.findRow(
         (candidate, agentId) =>
           candidate.sessionId === row.sessionId &&

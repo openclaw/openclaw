@@ -4813,6 +4813,7 @@
     "native.apple.d4015177cb634fc6": "已讀取並變更檔案",
     "native.apple.d401f81314492cec": "隱藏計畫",
     "native.apple.d40597f2d391f8cf": "已選取的音訊輸入沒有可用的 Float32 格式",
+    "native.apple.d40aee7f93a6d731": "有一個附件無法載入。請檢查訊息，並在傳送前重新附加該檔案。",
     "native.apple.d41a945dcaad4944": "為 %@ 儲存的 TLS 憑證釘選已不再與 Gateway 憑證相符。此裝置信任新憑證；這通常是憑證輪替所致。",
     "native.apple.d45ae0bafb4079af": "無法朗讀回覆。請在聊天中閱讀。",
     "native.apple.d4693fe5e971933d": "無法更新技能。",
