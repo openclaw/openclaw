@@ -51,8 +51,8 @@ export type UpdateTarget = {
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
-export function localGitCommit(opts: { channel?: UpdateChannel | null; sha?: string }) {
-  return !opts.channel && opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
+export function localGitCommit(opts: { sha?: string }) {
+  return opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
 }
 
 export function resolveGitReleaseTag({

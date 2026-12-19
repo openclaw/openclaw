@@ -195,11 +195,13 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.controlUi.experimental.customPlugins",
       "gateway.controlUi.experimental.templates",
       "gateway.controlUi.experimental.chatBubbles",
+      "gateway.controlUi.experimental.audioRecordings",
       "gateway.controlUi.allowedOrigins",
       "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback",
       "gateway.nodes.browser",
       "gateway.nodes.pairing",
       "gateway.nodes.commands",
+      "gateway.nodes.ssh",
       "gateway.nodes.pluginTools.enabled",
       "gateway.nodes.allowSkills",
       "gateway.push.apns.relay",
@@ -638,7 +640,12 @@ export function buildGatewayReloadPlan(
       continue;
     }
     const rule = matchRule(path);
-    const kind = rule?.kind ?? "restart";
+    const v2Authority =
+      matchesReloadPrefix(path, "gateway.openclawId") &&
+      (path === "gateway.openclawId.protocol" ||
+        options.previousConfig?.gateway?.openclawId?.protocol === "v2" ||
+        options.candidateConfig?.gateway?.openclawId?.protocol === "v2");
+    const kind = v2Authority ? "restart" : (rule?.kind ?? "restart");
     const isCredentialRotation =
       rule &&
       AUTH_CREDENTIAL_PATHS.includes(rule.prefix) &&

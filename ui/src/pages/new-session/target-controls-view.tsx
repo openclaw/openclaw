@@ -223,7 +223,7 @@ export function NewSessionPlaceControls(props: {
             }}
             class="new-session-page__workspace"
           >
-            {props.params.place.hostedEnvironment ? (
+            {props.params.place.execNode ? null : props.params.place.hostedEnvironment ? (
               <span
                 class="new-session-page__select new-session-page__hosted-workspace"
                 title={t("newSession.hostedHint")}
@@ -249,7 +249,8 @@ export function NewSessionPlaceControls(props: {
                 focus={view().browser.projectFocus}
               />
             )}
-            {(view().checkoutPending || props.params.place.checkoutVisible) &&
+            {!props.params.place.execNode &&
+            (view().checkoutPending || props.params.place.checkoutVisible) &&
             !(view().nativeTerminal && props.params.place.terminalOnNode) ? (
               view().checkoutPending || props.params.place.repositoryState.checkoutPending ? (
                 <CheckoutLoadingRow />

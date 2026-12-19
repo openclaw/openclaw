@@ -531,6 +531,7 @@ export function renderChatComposerView(
                     surface="thread"
                     sessionKey={props.sessionKey}
                     agentId={props.currentAgentId}
+                    open={capabilityOpen()}
                     bindResourceCatalog={(catalog) => {
                       if (!shell?.closest(".mcp-app-workspace")) {
                         setThreadCatalog(catalog);
@@ -697,7 +698,9 @@ export function renderChatComposerView(
                     toolOverrides: props.toolOverrides,
                     onOpenChange: (open) => {
                       setCapabilityOpen(open);
-                      if (!open) {
+                      if (open) {
+                        threadCatalog()?.refreshDeferred();
+                      } else {
                         setCapabilityView("root");
                       }
                     },
@@ -745,7 +748,7 @@ export function renderChatComposerView(
                 </Show>
                 <ComposerDictationStatus readDictation={() => context().dictation} />
                 <div class="agent-chat__composer-actions">
-                  <ChatPrimaryActions {...context().runControlsProps} />
+                  <ChatPrimaryActions {...context().runControlsProps} recordingControls={props} />
                 </div>
               </div>
             </div>

@@ -122,6 +122,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Optional Fast mode for OpenClaw approval reviews: true requests priority processing on supported OpenAI Responses and ChatGPT/OAuth routes; false requests standard processing. Omit to preserve provider defaults. Fast mode may cost more and is subject to provider availability. Does not configure native Codex Guardian.",
   "tools.exec.reviewer.timeoutMs":
     "Per-stage exec reviewer timeout in milliseconds for model preparation and completion before falling back to human approval (default: 30000).",
+  "agents.entries.*.tools.exec.allowMachines":
+    "Names of saved SSH machines this agent can use. Match capital letters exactly. Leave unset to inherit all saved machines, or use an empty list to allow none. Command rules still apply.",
+  "gateway.nodes.ssh":
+    "SSH machines available by name for individual exec commands. Save each host, user, and port in Settings → Devices. The computer running OpenClaw must already trust the host key and have SSH access.",
   "tools.exec.node":
     "Node binding configuration for exec tooling when command execution is delegated through connected nodes. Use explicit node binding only when multi-node routing is required.",
   "agents.entries.*.tools.agentToAgent":
@@ -235,6 +239,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Optional filesystem root for web app assets (defaults to dist/control-ui).",
   "gateway.controlUi.experimental":
     "Web app experiments and retained advanced overrides. Experiments are disabled by default unless their setting documents otherwise.",
+  "gateway.controlUi.experimental.audioRecordings":
+    "Use the Chat and New Session microphone to record audio for the model instead of dictating text (default: false).",
   "gateway.controlUi.experimental.customPlugins":
     "Allow enabled user-installed plugins to execute native JavaScript in the web app (default: true). Retained as an advanced config-only opt-out; existing false values remain off. Bundled plugin views are unaffected. Native UI shares the signed-in operator's Gateway permissions; install only trusted plugins. Changes apply without a Gateway restart. After disabling, reload open web app pages to clear previously loaded plugin code.",
   "gateway.controlUi.experimental.templates":

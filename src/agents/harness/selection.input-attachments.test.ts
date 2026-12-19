@@ -115,6 +115,35 @@ it("runs a native harness in full mode under remembered owner consent", async ()
   expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
 });
 
+it.each(["media", "inputAttachmentMedia", "recorder"])(
+  "refuses recorded %s before a plugin can submit just the question",
+  async (source) => {
+    const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
+    const prompt = "What is making this sound?";
+    const media = [
+      { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+    ];
+    const params = {
+      ...attempt,
+      prompt,
+      media: source === "media" ? media : undefined,
+      inputAttachmentMedia: source === "inputAttachmentMedia" ? media : undefined,
+      userTurnTranscriptRecorder:
+        source === "recorder"
+          ? createUserTurnTranscriptRecorder({
+              input: { text: prompt, media, timestamp: 1 },
+              target: () => undefined,
+            })
+          : undefined,
+    };
+    await expect(runAgentHarnessAttempt(params)).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+      userMessage: expect.stringMatching(/recording/),
+    });
+    expect(nativeStart).not.toHaveBeenCalled();
+  },
+);
+
 it("refuses remembered consent revoked after admission before native dispatch", async () => {
   const { revoked, attempt, nativeStart } = await prepareRememberedOwnerConsent();
   const original = harnessLifecycle.runAgentHarnessLifecycleAttempt;

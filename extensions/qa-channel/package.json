@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/qa-channel",
-  "version": "2026.12.14",
+  "version": "2026.12.15",
   "private": true,
   "description": "OpenClaw QA synthetic channel plugin",
   "type": "module",
@@ -19,7 +19,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.14"
+    "openclaw": ">=2026.12.15"
   },
   "peerDependenciesMeta": {
     "openclaw": {

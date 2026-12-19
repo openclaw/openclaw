@@ -2,7 +2,10 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { Minimatch } from "minimatch";
-import { collectVitestFileFilters } from "../../scripts/lib/vitest-cli-mode.mts";
+import {
+  collectVitestFileFilters,
+  getVitestSubcommand,
+} from "../../scripts/lib/vitest-cli-mode.mts";
 import {
   isPlainRepoRelativePath,
   narrowIncludePatterns,
@@ -191,6 +194,9 @@ export function narrowIncludePatternsForCli(
   argv: string[] = process.argv,
   options: { scopedDir?: string } = {},
 ): string[] | null {
+  if (getVitestSubcommand(argv.slice(2)) === "list") {
+    return null;
+  }
   const cliPatterns = loadPatternListFromArgvForScope(argv, options);
   if (!cliPatterns) {
     return null;

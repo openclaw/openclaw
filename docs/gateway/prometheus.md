@@ -155,7 +155,7 @@ session, not total queued work.
 Queue metrics use a closed `lane` vocabulary: `main`, `system-agent`,
 `system-agent-inference`, `cron`, `cron-nested`, `hook-dispatch`, `background`,
 `restart-recovery`, `subagent`, `active-memory`, `nested`, `session`, `cli`,
-`context-engine-turn-maintenance`, `dreaming-narrative`, `voice`, `talk`,
+`context-engine-turn-maintenance`, `voice`, `talk`,
 `workboard`, `facetime`, and `unknown`. `openclaw_queue_lane_size` is the last
 observed depth of one lane in a class, not the sum of all lanes.
 

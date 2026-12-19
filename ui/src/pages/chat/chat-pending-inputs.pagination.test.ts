@@ -30,6 +30,7 @@ import {
 } from "./chat-pending-inputs.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { renderChatView } from "./chat-view.test-helpers.ts";
 import {
@@ -227,11 +228,7 @@ describe("server-owned pending input pagination", () => {
     async ({ delivery, order }) => {
       const navigation = createDeferred<unknown>();
       const refresh = createDeferred<unknown>();
-      const canonical = {
-        role: "user",
-        content: "Canonical",
-        __openclaw: { id: "canonical", seq: 1 },
-      };
+      const canonical = untimedMessage("user", "Canonical", { id: "canonical", seq: 1 });
       const latestPage: ChatPendingInputsPage = {
         items: [
           queuedInput("latest-input", input.acceptedAt, "pending:latest-input", "latest-run"),

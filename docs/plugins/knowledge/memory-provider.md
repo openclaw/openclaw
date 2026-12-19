@@ -51,6 +51,11 @@ records:
 - Health reports scoped vault and ontology validation. Host status handles opened
   with `purpose: "status"` (doctor, CLI status) receive readiness only: no record
   counts, scope, IDs, or paths.
+- Shared writes (`store(request)`) are advertised alongside `capabilities.storeFields`
+  only when `writesEnabled` is true, the caller holds write authority, and the session
+  supplies `resolveUserMessageExcerpt`. Each call revalidates write admission (including
+  conversation grant downgrades to read-only), requires a host-verified `excerpt` and
+  valid claim `kind`, and runs Knowledge's native `remember` contradiction checks.
 
 The capability declares `knowledge_grep`, `knowledge_lookup`, and
 `knowledge_record` as recall tools. [Active Memory](/concepts/active-memory)

@@ -578,7 +578,11 @@ export default {
     "no-recursive-readdir": noRecursiveReaddir,
     "no-turn-authority-derivation": noTurnAuthorityDerivation,
     "no-raw-window-open-call": restrictedCallRule({
-      allowedFiles: ["ui/src/lib/editor-links.ts", "ui/src/lib/open-external-url.ts"],
+      allowedFiles: [
+        "ui/src/lib/editor-links.ts",
+        "ui/src/lib/open-external-url.ts",
+        "ui/src/lib/openclaw-id/same-origin-window.ts",
+      ],
       roots: ["ui/src", "test/fixtures/oxlint-boundary-guards"],
       property: "open",
       objects: ["window", "globalThis"],

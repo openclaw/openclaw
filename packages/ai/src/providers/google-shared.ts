@@ -40,13 +40,10 @@ import { adjustMaxTokensForThinking } from "./simple-options.js";
 
 export type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-interactions";
 
-// @google/genai 2.32 has no XHIGH member; the Gemini API and Vertex accept it for opted-in models.
-const GOOGLE_XHIGH_THINKING_LEVEL = "XHIGH" as ThinkingLevel;
-
 type GoogleThinkingOptions = {
   enabled: boolean;
   budgetTokens?: number;
-  level?: `${ThinkingLevel}` | "XHIGH";
+  level?: `${ThinkingLevel}`;
 };
 
 export type GoogleProviderOptions = StreamOptions & {
@@ -279,7 +276,7 @@ function buildGoogleThinking(
     return disabled();
   }
   if (interactions && model.thinkingLevelMap?.[clampedReasoning] === "xhigh") {
-    return { enabled: true, level: "XHIGH" };
+    return { enabled: true, level: ThinkingLevel.XHIGH };
   }
   const levelEffort: GoogleThinkingEffort = clampedReasoning === "max" ? "high" : clampedReasoning;
 
@@ -355,7 +352,7 @@ function getGoogleThinkingLevel(
     isGoogleThinkingLevelModel(model) &&
     googleSupportsXHighThinking(model)
   ) {
-    return GOOGLE_XHIGH_THINKING_LEVEL;
+    return ThinkingLevel.XHIGH;
   }
   if (isGemma4Model(model)) {
     return effort === "minimal" || effort === "low" ? ThinkingLevel.MINIMAL : ThinkingLevel.HIGH;

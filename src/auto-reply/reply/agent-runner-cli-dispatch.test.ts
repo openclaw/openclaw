@@ -508,9 +508,7 @@ describe("createCliToolSummaryTracker", () => {
     expect(commandBearing).toBe(true);
     expect(deliver).toHaveBeenCalledTimes(1);
     const payload = deliver.mock.calls[0]?.[0] as { text: string; isError?: boolean };
-    expect(payload.text).toBe(name === "server.exec" ? "Server.exec" : "Exec");
-    expect(payload.text).not.toContain("date -u");
-    expect(payload.text).not.toContain("Wed Jun 10 2026");
+    expect(payload.text).toBe("Exec");
     expect(payload.isError).toBeUndefined();
   });
 
@@ -579,7 +577,7 @@ describe("createCliToolSummaryTracker", () => {
       });
 
       expect(deliver).toHaveBeenCalledWith({
-        text: fullOutput ? "Progress Card\n```txt\nwrite failed\n```" : "Progress Card",
+        text: "Progress Card\n```txt\nwrite failed\n```",
         isError: true,
       });
     },

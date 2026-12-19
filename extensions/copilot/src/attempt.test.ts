@@ -1412,6 +1412,15 @@ describe("runCopilotAttempt", () => {
     expect(requireSystemMessage(sdk)).toContain("This turn has no current conversation.");
   });
 
+  it("passes served exec/process tool names after developerInstructions.build runs", async () => {
+    const spy = vi.spyOn(agentHarnessRuntime, "resolveAgentHarnessBeforePromptBuildResult");
+    const { run } = makeAttempt();
+    stubToolBridge(() => createStubToolBridge([makeSdkTool("exec"), makeSdkTool("process")]));
+    await run();
+    const call = spy.mock.calls.at(-1)?.[0];
+    expect(call?.execContext?.toolNames()).toEqual(["exec", "process"]);
+  });
+
   it("F7: preserves an accepted session spawn when the tool bridge yields the attempt", async () => {
     const { run } = makeAttempt();
 
