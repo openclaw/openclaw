@@ -80,6 +80,7 @@ import {
   recordBelongsToBackendSession,
   acpxGenerationKey,
   type GenerationHandle,
+  type PiLauncherMigration,
   acpxOperationScope,
   readRecordAgentCommand,
   extractGeneratedWrapperPath,
@@ -796,7 +797,11 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     input: OpenClawRuntimeEnsureInput,
     command: AcpxAgentCommand | undefined,
   ): Promise<
-    | { reusableCommand?: AcpxAgentCommand; resumeSessionId?: string; lastRequestId?: string }
+    | {
+        reusableCommand?: AcpxAgentCommand;
+        resumeSessionId?: string;
+        piLauncherMigration?: PiLauncherMigration;
+      }
     | undefined
   > {
     const { persistedHandle, sessionKey, resumeSessionId } = input;
@@ -885,7 +890,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             splitCommandParts(registeredDefault),
           )
         ) {
-          return { resumeSessionId: record.acpSessionId, lastRequestId: record.lastRequestId };
+          return {
+            resumeSessionId: record.acpSessionId,
+            piLauncherMigration: {
+              backendSessionId: record.acpSessionId,
+              lastRequestId: record.lastRequestId,
+              sessionOrigin: record.acpx?.session_origin,
+            },
+          };
         }
       }
       return undefined;
@@ -1222,11 +1234,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       ? { ...ensureInput, resumeSessionId: restoration.resumeSessionId }
       : ensureInput;
     const scope = acpxOperationScope.getStore();
-    if (scope && restoration?.resumeSessionId && restoration.lastRequestId) {
-      scope.piLauncherMigration = {
-        backendSessionId: restoration.resumeSessionId,
-        lastRequestId: restoration.lastRequestId,
-      };
+    if (scope && restoration?.piLauncherMigration) {
+      scope.piLauncherMigration = restoration.piLauncherMigration;
     }
     try {
       const handle = await this.runWithLaunchLease({

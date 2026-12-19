@@ -313,7 +313,8 @@ it.each([
   expect(count("CURRENT")).toBe(1);
 });
 
-it("replays missed turns after migrating the saved Pi launcher", async () => {
+it.each([true, false])("replays Pi history after migration (prompted: %s)", async (prompted) => {
+  await fs.writeFile(path.join(state.workspaceDir, "AGENTS.md"), "BOOTSTRAP-RULES\n");
   const previousCommand = "C:\\adapters\\PI-ACP.BAT";
   const { consumeAcpTurnStream } = await vi.importActual<
     typeof import("openclaw/plugin-sdk/acp-runtime")
@@ -323,12 +324,20 @@ it("replays missed turns after migrating the saved Pi launcher", async () => {
   let nativeHistoryPath = "";
   const migration: {
     firstSave?: { actual: AcpSessionRecord | undefined; expected: Partial<AcpSessionRecord> };
-  } = {};
+    checkpoints: {
+      record: AcpSessionRecord | undefined;
+      status: Awaited<ReturnType<AcpxRuntime["getStatus"]>>;
+    }[];
+  } = { checkpoints: [] };
   try {
     await resumeAfterInterruptedRequest(
       [
-        input("original", "ORIGINAL Pi question", "run-0"),
-        reply("answer", "ORIGINAL Pi answer", (request) => `${request}:acp:assistant`),
+        ...(prompted
+          ? [
+              input("original", "ORIGINAL Pi question", "run-0"),
+              reply("answer", "ORIGINAL Pi answer", (request) => `${request}:acp:assistant`),
+            ]
+          : []),
         input("other", "MISSED question for another agent", "run-other"),
         reply("other-answer", "MISSED-ANSWER from another agent", () => "run-other:assistant"),
         input("current", "CURRENT question", "run-current"),
@@ -354,7 +363,7 @@ it("replays missed turns after migrating the saved Pi launcher", async () => {
           return runtime;
         };
         const seed = create();
-        const handle = await seed.ensureSession({
+        const target: Parameters<AcpxRuntime["ensureSession"]>[0] = {
           agentId,
           sessionKey: harnessSessionKey(agentId, "acp-pi", sessionId),
           agent: "pi",
@@ -362,15 +371,20 @@ it("replays missed turns after migrating the saved Pi launcher", async () => {
           mode: "persistent",
           bridgeSession: { agentId, sessionKey: `agent:agent-1:${sessionId}`, native: true },
           cwd: state.workspaceDir,
-        });
-        expect(await promptJson(seed, handle, "ORIGINAL Pi question", request)).toMatchObject({
-          history: ["ORIGINAL Pi question"],
-        });
+        };
+        const handle = await seed.ensureSession(target);
+        if (prompted) {
+          expect(await promptJson(seed, handle, "ORIGINAL Pi question", request)).toMatchObject({
+            history: ["ORIGINAL Pi question"],
+          });
+        }
         await seed.shutdown();
         const record = await options.sessionStore.load(handle.acpxRecordId!);
         if (!record) {
           throw new Error("Missing saved Pi session");
         }
+        expect(record.acpx?.session_origin).toBe("new");
+        expect(record.lastRequestId).toBe(prompted ? request : undefined);
         await options.sessionStore.save({
           ...record,
           agentCommand: renderAgentCommand([previousCommand]),
@@ -387,25 +401,55 @@ it("replays missed turns after migrating the saved Pi launcher", async () => {
                 acpSessionId: record.acpSessionId,
                 agentCommand: renderAgentCommand(command),
                 agentArgv: command,
-                lastRequestId: request,
+                lastRequestId: record.lastRequestId,
+                acpx: { session_origin: record.acpx?.session_origin },
               },
             };
           }
         });
+        let runtime = create();
+        if (!prompted) {
+          const migrated = await runtime.ensureSession(target);
+          await runtime.setModel({ handle: migrated, model: "selected" });
+          migration.checkpoints.push({
+            record: await options.sessionStore.load(migrated.acpxRecordId!),
+            status: await runtime.getStatus({ handle: migrated }),
+          });
+          await runtime.shutdown();
+          runtime = create();
+          const reloaded = await runtime.ensureSession(target);
+          migration.checkpoints.push({
+            record: await options.sessionStore.load(reloaded.acpxRecordId!),
+            status: await runtime.getStatus({ handle: reloaded }),
+          });
+        }
         nativeHistoryPath = path.join(directory, `${handle.backendSessionId}.json`);
-        return { runtime: create(), agent: "pi", command, modelId: "selected" };
+        return { runtime, agent: "pi", command, modelId: "selected" };
       },
     );
-    assert(migration.firstSave);
-    expect(migration.firstSave.actual).toMatchObject(migration.firstSave.expected);
     const received = JSON.parse(await fs.readFile(nativeHistoryPath, "utf8"));
     expect(received.currentModelId).toBe("selected");
-    expect(received.history).toHaveLength(2);
-    expect(received.history[0]).toBe("ORIGINAL Pi question");
-    expect(received.history[1]).not.toContain("ORIGINAL Pi");
-    expect(received.history[1]).toContain("MISSED question for another agent");
-    expect(received.history[1]).toContain("MISSED-ANSWER from another agent");
-    expect(received.history[1]).toContain("CURRENT question");
+    expect(received.history).toHaveLength(prompted ? 2 : 1);
+    if (prompted) {
+      expect(received.history[0]).toBe("ORIGINAL Pi question");
+    }
+    const outgoing: string = received.history.at(-1);
+    expect(outgoing).not.toContain("ORIGINAL Pi");
+    expect(outgoing.split("MISSED question for another agent")).toHaveLength(2);
+    expect(outgoing.split("MISSED-ANSWER from another agent")).toHaveLength(2);
+    expect(outgoing.split("BOOTSTRAP-RULES")).toHaveLength(prompted ? 1 : 2);
+    expect(outgoing.split("CURRENT question")).toHaveLength(2);
+    assert(migration.firstSave);
+    expect(migration.firstSave.actual).toMatchObject(migration.firstSave.expected);
+    for (const checkpoint of migration.checkpoints) {
+      expect(checkpoint.record).toMatchObject(migration.firstSave.expected);
+      expect(checkpoint.status).toMatchObject({
+        sessionOrigin: "new",
+        backendSessionId: migration.firstSave.expected.acpSessionId,
+        models: { currentModelId: "selected" },
+      });
+      expect(checkpoint.status.lastRequestId).toBeUndefined();
+    }
   } finally {
     for (const runtime of runtimes) {
       await runtime.shutdown();

@@ -94,15 +94,17 @@ export function captureGenerationRecord(
   }
 }
 
+export type PiLauncherMigration = Pick<AcpSessionRecord, "lastRequestId"> & {
+  backendSessionId: string;
+  sessionOrigin?: NonNullable<AcpSessionRecord["acpx"]>["session_origin"];
+};
+
 export const acpxGenerationKey = Symbol("openclaw.acpxGeneration");
 export type GenerationHandle = OpenClawRuntimeHandle & { [acpxGenerationKey]?: AcpxGeneration };
 export const acpxOperationScope = new AsyncLocalStorage<{
   generation: AcpxGeneration;
   closeRecord?: AcpLoadedSessionRecord;
-  piLauncherMigration?: {
-    backendSessionId: string;
-    lastRequestId: string;
-  };
+  piLauncherMigration?: PiLauncherMigration;
   onRecordSaved?: (record: AcpSessionRecord) => void;
 }>();
 
@@ -270,10 +272,16 @@ export function createResetAwareSessionStore(
         !record.closed &&
         record.acpx?.reset_on_next_ensure !== true &&
         record.acpxRecordId === scope.generation.resource &&
-        recordBelongsToBackendSession(record, migration.backendSessionId) &&
-        record.lastRequestId === undefined
+        recordBelongsToBackendSession(record, migration.backendSessionId)
       ) {
-        record.lastRequestId = migration.lastRequestId;
+        if (record.lastRequestId === undefined && migration.lastRequestId !== undefined) {
+          record.lastRequestId = migration.lastRequestId;
+        }
+        if (migration.sessionOrigin === undefined) {
+          delete record.acpx?.session_origin;
+        } else {
+          record.acpx = { ...record.acpx, session_origin: migration.sessionOrigin };
+        }
         delete scope.piLauncherMigration;
       }
       if (scope) {
