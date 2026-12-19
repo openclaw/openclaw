@@ -65,6 +65,8 @@ const SENTENCES = {
     "OpenClaw did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
   "automation-host-command-admin-only":
     "OpenClaw did not start this request. Running, enabling, or changing a host command requires administrator access. Ask an administrator with operator.admin to perform this action.",
+  "automation-shared-owner-required":
+    "OpenClaw did not start this request. Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way. Select an available personal profile instead.",
   "automation-agent-admin-only":
     "OpenClaw did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
   "automation-create-agent-scope":

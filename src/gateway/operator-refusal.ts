@@ -128,6 +128,10 @@ const refusalCauses = {
     why: "Running, enabling, or changing a host command requires administrator access.",
     nextStep: "Ask an administrator with operator.admin to perform this action.",
   },
+  "automation-shared-owner-required": {
+    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way.",
+    nextStep: "Select an available personal profile instead.",
+  },
   "automation-agent-admin-only": {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",

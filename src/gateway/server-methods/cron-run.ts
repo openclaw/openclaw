@@ -10,7 +10,7 @@ import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
-import { assertHumanCronExecutionAccess, CronHostCommandRefusal } from "./cron-human-owner.js";
+import { assertHumanCronExecutionAccess, CronPermissionRefusal } from "./cron-human-owner.js";
 import { cronRunQueuesBehindCaller } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -45,7 +45,7 @@ export const cronRunHandler = scopedCronJobHandler(
       );
       result = await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard });
     } catch (error) {
-      if (error instanceof CronHostCommandRefusal) {
+      if (error instanceof CronPermissionRefusal) {
         respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
         return;
       }

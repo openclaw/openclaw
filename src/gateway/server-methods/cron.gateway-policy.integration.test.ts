@@ -994,6 +994,7 @@ async function withSharedOwner(
   run: (
     fixture: ReturnType<typeof createPolicyFixture> & {
       admin: GatewayClient;
+      tokenAdmin: GatewayClient;
       writer: GatewayClient;
       shared: GatewayClient;
       enqueue: MockInstance<CronService["enqueueRun"]>;
@@ -1044,6 +1045,15 @@ async function withSharedOwner(
         await run({
           ...fixture,
           admin,
+          tokenAdmin: {
+            ...admin,
+            authenticatedUserId: undefined,
+            internal: { ...admin.internal, openclawIdPrincipal: undefined },
+            authPolicy: captureGatewayAuthPolicy(context.getRuntimeConfig(), {
+              role: "operator",
+              authMethod: "token",
+            }),
+          },
           writer,
           shared,
           enqueue,
@@ -1268,7 +1278,7 @@ it("checks OpenClaw ID before offering an active job to Shared owner and permits
 });
 
 it("directs paused system event assignments to an available personal profile", async () => {
-  await withSharedOwner(async ({ admin, cron, rpc, readJobs }) => {
+  await withSharedOwner(async ({ admin, tokenAdmin, cron, invoke, rpc, readJobs }) => {
     const alice = createOperatorClient({ profileName: "alice", scopes: ["operator.write"] });
     const job = await cron.add(
       {
@@ -1288,10 +1298,13 @@ it("directs paused system event assignments to an available personal profile", a
     const request = { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job) };
     const full = { name: job.name, enabled: false, payload: job.payload };
     const before = await readJobs();
-    for (const fields of [full, {}]) {
-      await expect(
-        rpc(admin, { ...request, patch: { ...fields, ownerProfileId: "gateway-owner" } }),
-      ).rejects.toThrow("available personal profile");
+    for (const client of [tokenAdmin, admin]) {
+      for (const fields of [full, {}]) {
+        const params = { ...request, patch: { ...fields, ownerProfileId: "gateway-owner" } };
+        const reply = await invoke("cron.update", params, undefined, undefined, client);
+        expectDenied(reply, "available personal profile");
+        expect(reply[2]?.code).toBe("INVALID_REQUEST");
+      }
     }
     expect(await readJobs()).toEqual(before);
     const alex = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
@@ -1477,7 +1490,7 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
   "requires deliberate Shared owner transfer with a fresh source (%s)",
   async (mode) => {
     await withSharedOwner(
-      async ({ admin, writer, shared, source, cron, rpc, readJobs, invoke }) => {
+      async ({ admin, writer, tokenAdmin, source, cron, rpc, readJobs, invoke }) => {
         const alice = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
         const aliceId = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
         const job = await cron.add(
@@ -1527,9 +1540,30 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
           patch: { ...destination, name: job.name, payload: job.payload, enabled: true },
         };
         await expect(rpc(writer, request)).rejects.toThrow();
-        await expect(rpc({ ...shared, connect: admin.connect }, request)).rejects.toThrow();
+        await expect(rpc(tokenAdmin, request)).rejects.toThrow();
         if (mode === "save") {
+          const before = await readJobs();
+          const denied = await invoke("cron.update", full, undefined, undefined, tokenAdmin);
+          expectDenied(denied, "OpenClaw ID owner");
+          expect(denied[2]?.message).toContain("Select an available personal profile");
+          expect(denied[2]?.code).toBe("FORBIDDEN");
+          expect(readOperatorRefusalCause(denied[2]?.message)).toBe(
+            "automation-shared-owner-required",
+          );
           await expect(rpc(admin, request)).rejects.toThrow("save its full settings");
+          const update = cron.updateWithPrecondition.bind(cron);
+          vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce((...args) => {
+            setOpenClawIdTunnelPrincipalLookup(undefined);
+            return update(...args);
+          });
+          await expect(rpc(admin, full)).rejects.toMatchObject({
+            gatewayCode: "FORBIDDEN",
+            message: denied[2]?.message,
+          });
+          expect(await readJobs()).toEqual(before);
+          setOpenClawIdTunnelPrincipalLookup((key) =>
+            key === principal.peerKey ? principal : undefined,
+          );
           await expect(rpc(admin, full)).resolves.toMatchObject({ enabled: false, ...destination });
         } else {
           await expect(

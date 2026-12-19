@@ -143,6 +143,8 @@ export function assertHumanCronJobAccess(
   }
 }
 
+export class CronPermissionRefusal extends OperatorRefusalError {}
+
 export async function assertSharedOwnerAssignment(
   client: GatewayClient | null,
   job: CronStoredJob,
@@ -168,11 +170,6 @@ export async function assertSharedOwnerAssignment(
   if (client?.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID) {
     return;
   }
-  if (!directCronOwner(client)?.authority || !client?.connect.scopes?.includes("operator.admin")) {
-    throw new TypeError(
-      "Sign in as the OpenClaw ID owner with administrator access to accept this transfer.",
-    );
-  }
   if (job.pendingOwnerProfileId) {
     throw new TypeError("Ask the current owner to cancel the pending transfer offer first.");
   }
@@ -185,6 +182,11 @@ export async function assertSharedOwnerAssignment(
     throw new TypeError(
       "To assign a paused agent turn without a transfer offer, save its full settings.",
     );
+  }
+  if (!directCronOwner(client)?.authority || !client.connect.scopes?.includes("operator.admin")) {
+    throw new CronPermissionRefusal("automation-shared-owner-required", {
+      action: "assign this automation to Shared owner",
+    });
   }
 }
 
@@ -211,12 +213,6 @@ export async function prepareCronOwnerChange(
       throw new TypeError("The selected human owner changed. Select the owner again.");
     }
   };
-}
-
-export class CronHostCommandRefusal extends OperatorRefusalError {
-  constructor(action: string) {
-    super("automation-host-command-admin-only", { action });
-  }
 }
 
 export function assertHumanCronExecutionAccess(
@@ -259,7 +255,9 @@ export function assertHumanCronExecutionAccess(
         (key === "enabled" && patch.enabled === false),
     );
   if (!passivePatch) {
-    throw new CronHostCommandRefusal(patch ? "update this automation" : "run this automation");
+    throw new CronPermissionRefusal("automation-host-command-admin-only", {
+      action: patch ? "update this automation" : "run this automation",
+    });
   }
 }
 

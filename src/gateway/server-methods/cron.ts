@@ -67,7 +67,7 @@ import { cronHistoryHandler } from "./cron-history.js";
 import {
   assertHumanCronJobAccess,
   assertSharedOwnerAssignment,
-  CronHostCommandRefusal,
+  CronPermissionRefusal,
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
   canHumanManageCronJob,
@@ -145,7 +145,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       readGatewayRequestMutationAuthority(request);
     sessionMutationCommitGuard();
     const respondUpdateError = (error: unknown) => {
-      if (error instanceof CronHostCommandRefusal) {
+      if (error instanceof CronPermissionRefusal) {
         respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
         return;
       }
@@ -838,7 +838,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       if (
         !(err instanceof TypeError) &&
-        !(err instanceof CronHostCommandRefusal) &&
+        !(err instanceof CronPermissionRefusal) &&
         !(err instanceof RangeError) &&
         !isCronInvalidRequestError(err)
       ) {
