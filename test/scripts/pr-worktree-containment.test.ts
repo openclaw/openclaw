@@ -58,14 +58,12 @@ function createFixture() {
   cpSync(template.root, root, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   git(root, "remote", "add", "origin", root);
   git(root, "fetch", "origin");
-  git(root, "checkout", "-b", "sibling/work");
-  const siblingSha = commitFiles(root, "sibling fixture", { "sibling.txt": "sibling\n" });
+  git(root, "checkout", "-b", "sibling/work", template.siblingSha);
   return {
     ...template,
     root,
     worktree: join(root, ".worktrees", "pr-42"),
     siblingBranch: git(root, "branch", "--show-current"),
-    siblingSha,
   };
 }
 
@@ -91,7 +89,10 @@ function createReviewFixtureTemplate() {
 
   git(root, "checkout", "main");
   const mainSha = commitFiles(root, "advance main fixture", { "main-only.txt": "main-only\n" });
-  return { root, mainSha, prASha, prBSha };
+  git(root, "checkout", "--detach");
+  const siblingSha = commitFiles(root, "sibling fixture", { "sibling.txt": "sibling\n" });
+  git(root, "checkout", "main");
+  return { root, mainSha, prASha, prBSha, siblingSha };
 }
 
 function expectSuccess(result: ReturnType<typeof runShell>) {
