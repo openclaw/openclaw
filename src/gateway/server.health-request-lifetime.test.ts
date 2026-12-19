@@ -84,7 +84,6 @@ it("joins coalesced post-connect health before concurrent closes restore fixture
     expect(selectedRoots).toEqual([initialRoot]);
   } finally {
     unblock();
-    // Join the original producer even when the baseline public close returns early.
     await Promise.allSettled(collections);
     for (const ws of clients) {
       ws.terminate();

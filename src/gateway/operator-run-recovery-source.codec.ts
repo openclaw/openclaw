@@ -5,7 +5,7 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { GatewayOperatorRoleDefinitionSchema } from "../config/zod-schema.gateway-roles.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { userChannelAuthorizationReferenceSchema } from "../state/user-channel-authorization-reference.js";
-import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 
 const MAX_RECOVERY_SOURCE_BYTES = 65_536;
 const boundedString = z.string().min(1).max(4096);
@@ -20,7 +20,7 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
   profileId: boundedString,
   version: z.literal(2).optional(),
   participationCeiling: boundSessionParticipationSchema.optional(),
-  openclawIdPrincipal: openClawIdRecoveryPrincipalSchema.optional(),
+  openclawIdPrincipal: operatorRecoveryPrincipalSchema.optional(),
   scopes: z.array(boundedString).max(64),
   assignedRole: boundedString.nullable(),
   githubLogin: boundedString.nullable(),
@@ -48,6 +48,7 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
         origin: boundedString.optional(),
         isLocalClient: z.boolean().optional(),
         openclawIdTunnel: z.boolean().optional(),
+        managedTailscaleServe: z.boolean().optional(),
       })
       .optional(),
   }),
@@ -55,7 +56,6 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
   device: z
     .strictObject({ deviceId: boundedString, key: z.string().regex(/^[a-f0-9]{64}$/) })
     .optional(),
-  // Optional for persisted pre-native-parity sources; browser grants keep their original meaning.
   automationAdmin: z.boolean().optional(),
   controlUiAdmin: z.boolean(),
   localOperator: z.boolean(),
@@ -90,14 +90,12 @@ const parentSourceSchema = z.strictObject({
   version: z.literal(1),
   agentId: boundedString,
   sessionKey: boundedString,
-  // Older sources also recorded the conversation's transcript id and revision; both are ignored.
   sessionId: boundedString.optional(),
   lifecycleRevision: boundedString.optional(),
   sourceRunId: boundedString,
   snapshot: operatorRunRecoverySnapshotSchema,
 });
 
-// Existing parent-bound sources retain their stored shape. Device-backed jobs need no parent.
 const sourceSchema = z
   .union([
     parentSourceSchema,
@@ -135,9 +133,19 @@ const recoveryUnavailableReasonSchema = z.enum([
 ]);
 export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailableReasonSchema>;
 
+// Mode of a restricted session that sent the run's request; a resumed run keeps it.
+const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).optional();
 const queuedSourceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("gateway"), snapshot: operatorRunRecoverySnapshotSchema }),
-  z.strictObject({ kind: z.literal("channel"), snapshot: channelSnapshotSchema }),
+  z.strictObject({
+    kind: z.literal("gateway"),
+    snapshot: operatorRunRecoverySnapshotSchema,
+    permissionCeiling,
+  }),
+  z.strictObject({
+    kind: z.literal("channel"),
+    snapshot: channelSnapshotSchema,
+    permissionCeiling,
+  }),
   z.strictObject({
     kind: z.literal("local-owner"),
     snapshot: z.strictObject({
@@ -145,8 +153,8 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
       scopes: handshakeRecoverySnapshotSchema.shape.scopes,
       modelPolicy: handshakeRecoverySnapshotSchema.shape.modelPolicy,
     }),
+    permissionCeiling,
   }),
-  // A configured channel owner: only the sender, admitted again from current config.
   z.strictObject({
     kind: z.literal("channel-owner"),
     sender: z.strictObject({
@@ -154,14 +162,38 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
       accountId: boundedString,
       senderId: boundedString,
     }),
+    permissionCeiling,
   }),
   z.strictObject({
     kind: z.literal("unavailable"),
     reason: recoveryUnavailableReasonSchema.optional(),
+    permissionCeiling,
   }),
 ]);
 
-/** Private accepted-input basis; only its current input owner may restore authority. */
+// Main builds from 2026-12-18 recorded `requesterBound: true` in these
+// snapshots. Cron jobs and queued work saved then must still decode, so the
+// key is dropped before strict validation.
+function withoutRequesterBound(snapshot: unknown): unknown {
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    (snapshot as { requesterBound?: unknown }).requesterBound !== true
+  ) {
+    return snapshot;
+  }
+  const { requesterBound: _, ...rest } = snapshot as Record<string, unknown>;
+  return rest;
+}
+
+function withoutSnapshotRequesterBound(source: unknown): unknown {
+  if (!source || typeof source !== "object" || !("snapshot" in source)) {
+    return source;
+  }
+  const snapshot = withoutRequesterBound(source.snapshot);
+  return snapshot === source.snapshot ? source : { ...source, snapshot };
+}
+
 export type QueuedOperatorRecoverySource = z.infer<typeof queuedSourceSchema>;
 
 export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
@@ -169,17 +201,15 @@ export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperat
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     throw new Error("Queued operator recovery source exceeds its storage bound.");
   }
-  const parsed = queuedSourceSchema.safeParse(value);
+  const parsed = queuedSourceSchema.safeParse(withoutSnapshotRequesterBound(value));
   if (!parsed.success) {
     throw new Error("Queued operator recovery source is invalid; submit a new request.");
   }
   return freezeJsonSnapshot(parsed.data);
 }
 
-/** Original authenticated basis, not an executable grant or a transport credential. */
 export type OperatorRunRecoverySnapshot = z.infer<typeof operatorRunRecoverySnapshotSchema>;
 
-/** Private input custody; copied attribution or another session cannot authorize recovery. */
 export type RestartRecoveryOperatorSource = z.infer<typeof sourceSchema>;
 
 export function decodeGatewayOperatorRecoverySource(value: unknown): RestartRecoveryOperatorSource {
@@ -187,14 +217,13 @@ export function decodeGatewayOperatorRecoverySource(value: unknown): RestartReco
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     throw new Error("Restart recovery operator source exceeds its storage bound.");
   }
-  const parsed = sourceSchema.safeParse(value);
+  const parsed = sourceSchema.safeParse(withoutSnapshotRequesterBound(value));
   if (!parsed.success) {
     throw new Error("Restart recovery operator source is invalid; start a new user turn.");
   }
   return freezeJsonSnapshot(parsed.data);
 }
 
-/** Canonical bounded evidence shared by admission and durable recovery. */
 export function normalizeGatewayOperatorRecoverySnapshot(
   value: unknown,
 ): OperatorRunRecoverySnapshot | undefined {
@@ -202,13 +231,12 @@ export function normalizeGatewayOperatorRecoverySnapshot(
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     return undefined;
   }
-  // Admission must capture the same optional-field shape the durable claim
-  // reloads; canonicalization belongs here, not in a permissive comparison.
-  const parsed = operatorRunRecoverySnapshotSchema.safeParse(JSON.parse(json));
+  const parsed = operatorRunRecoverySnapshotSchema.safeParse(
+    withoutRequesterBound(JSON.parse(json)),
+  );
   return parsed.success ? freezeJsonSnapshot(parsed.data) : undefined;
 }
 
-/** Legacy browser sources retain delegation; other historical sources never gain it. */
 export function hasAutomationAdminDelegation(snapshot: OperatorRunRecoverySnapshot): boolean {
   return (
     snapshot.sourceIngress !== "principal" &&

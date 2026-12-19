@@ -3,6 +3,7 @@ import type { buildCronViewProps } from "./view-props.ts";
 
 type CronViewProps = ReturnType<typeof buildCronViewProps>;
 type OptionalViewProp =
+  | "attached"
   | "sessions"
   | "conversationAgentId"
   | "canLinkReport"
@@ -21,10 +22,8 @@ export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &
   Partial<Pick<CronViewProps, OptionalViewProp>> & {
     gateway: CronViewProps["gateway"] | null;
     canCreate?: boolean;
-    /** No sidebar lists the automations (the native embed), so the page lists them itself. */
     listsJobs?: boolean;
     canManageJob?: (job: CronJob) => boolean;
-    /** Automations running now, for the list of every automation's runs. */
     runsInProgress?: CronCompactJob[];
   };
 

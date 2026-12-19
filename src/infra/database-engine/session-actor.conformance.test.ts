@@ -263,10 +263,14 @@ describe
           error: { message: "synthetic live authority revocation" },
         });
         const afterRefusal = await first.actor.read(authority);
-        expect(afterRefusal.entry?.updatedAt).toBe(543);
-        // Both engines invalidate attempted-write witnesses, even when the data rolls back.
-        expect(afterRefusal.writeToken).not.toBe(beforeRefusal.writeToken);
-        expect(afterRefusal.version).not.toEqual(beforeRefusal.version);
+        expect(afterRefusal.entry).toEqual(beforeRefusal.entry);
+        if (agentEngine === "sqlite") {
+          expect(afterRefusal.writeToken).toBe(beforeRefusal.writeToken);
+          expect(afterRefusal.version).toEqual(beforeRefusal.version);
+        } else {
+          expect(afterRefusal.writeToken).not.toBe(beforeRefusal.writeToken);
+          expect(afterRefusal.version).not.toEqual(beforeRefusal.version);
+        }
 
         assert(appended.committed.kind === "message");
         assert(appended.committed.value.snapshot.ok);

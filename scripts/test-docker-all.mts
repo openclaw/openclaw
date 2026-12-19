@@ -1,7 +1,3 @@
-// Docker E2E aggregate scheduler.
-// Builds shared Docker images, prepares one OpenClaw npm tarball, assigns lanes
-// to bare/functional images, and runs lanes through weighted resource pools.
-
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -66,8 +62,6 @@ export const SHELL_CAPTURE_MAX_CHARS = 1024 * 1024;
 export const LOG_TAIL_MAX_BYTES = 1024 * 1024;
 const SHELL_TIMEOUT_KILL_GRACE_MS = 10_000;
 const SHELL_POST_FORCE_KILL_WAIT_MS = 1_000;
-// Private QA subprocess contract. Ordinary lane/CLI failures remain 1; 130/143
-// acknowledge joined signal cleanup. Only failed owner cleanup uses 2.
 const CLEANUP_FAILURE_EXIT_CODE = 2;
 const DEFAULT_TIMINGS_FILE = path.join(ROOT_DIR, ".artifacts/docker-tests/lane-timings.json");
 const DEFAULT_GITHUB_WORKFLOW = "openclaw-live-and-e2e-checks-reusable.yml";
@@ -162,7 +156,6 @@ const IS_MAIN = (() => {
     return false;
   }
   try {
-    // Node resolves ESM URLs through symlinks, but argv keeps the invoked path.
     return fs.realpathSync(entrypoint) === fs.realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
@@ -546,11 +539,7 @@ function prepareHarnessCommand(command: string, env: NodeJS.ProcessEnv, envPrefi
     /(^|\s)pnpm(?=\s)/g,
     (_, prefix: string) => `${prefix}${executable ? shellQuote(executable) : "pnpm"}`,
   );
-  // Quoted environment values may themselves contain " pnpm ". Substitute only
-  // the catalog invocation, then add the already-quoted rerun assignments.
   const prepared = envPrefix ? `${envPrefix} ${invocation}` : invocation;
-  // Corepack selects the package-manager pin before pnpm parses --dir. Enter
-  // the harness first; candidate paths have already been prepared as absolute.
   return HARNESS_ROOT_DIR === ROOT_DIR
     ? prepared
     : `(cd ${shellQuote(HARNESS_ROOT_DIR)} && ${prepared})`;
@@ -625,7 +614,6 @@ function githubRunSummary(env: NodeJS.ProcessEnv) {
 function runSummaryPayload(summary: RunSummary, env: NodeJS.ProcessEnv) {
   return {
     ...summary,
-    // Summary reruns do not carry failure-index commands, so preserve this exact package intent.
     allowUnreleasedChangelog:
       env.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG === "true" ? true : undefined,
     packageArtifactName: env.OPENCLAW_DOCKER_E2E_PACKAGE_ARTIFACT_NAME || undefined,
@@ -642,7 +630,6 @@ export async function writeRunSummary(
 ) {
   const file = path.join(logDir, "summary.json");
   const payload = runSummaryPayload(summary, env);
-  // Keep raw evidence even when the required failure index cannot be published.
   await fs.promises
     .writeFile(file, `${JSON.stringify(payload, null, 2)}\n`)
     .catch(recordPublicationFailure);
@@ -870,8 +857,6 @@ function runOwnedShellCommand({
           ? ["ignore", "pipe", "pipe"]
           : "inherit",
     });
-    // Host publication has a private pipe, never parsed from candidate stdout or
-    // stderr. Drain it through child close; emit only after process and log cleanup.
     let failureMetadata: Buffer | undefined = Buffer.alloc(0);
     const metadataPipe = captureUpgradeFailure ? child.stdio[3] : undefined;
     if (metadataPipe instanceof Readable) {
@@ -886,8 +871,6 @@ function runOwnedShellCommand({
       });
     }
     activeChildren.set(child, resolvedTimeoutKillGraceMs);
-    // Only fixed diagnostic finalization may arrive after admission closes.
-    // A later signal must still escalate this newly owned cleanup process.
     if (activeChildrenShutdownPromise) {
       shutdownChildren.push(child);
     }
@@ -903,14 +886,11 @@ function runOwnedShellCommand({
       if (!logErrors.includes(error)) {
         logErrors.push(error);
       }
-      // Failed required output closes admission now; command ownership still joins the log.
       void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
         () => undefined,
       );
     };
     stream?.on("error", recordLogError);
-    // error:false waits for the native fs close callback even after a write
-    // failure. Observe rejection now; an open error can precede child exit.
     const logSettled = stream
       ? finished(stream, { error: false, cleanup: true }).catch(recordLogError)
       : undefined;
@@ -924,7 +904,6 @@ function runOwnedShellCommand({
       }
     };
     let noOutputTimer: ReturnType<typeof setTimeout> | undefined;
-    // Exit can precede stdio/group drain; later signals cannot rewrite its origin.
     child.once("exit", () => {
       cancelled ??= Boolean(activeChildrenShutdownPromise);
     });
@@ -996,7 +975,6 @@ function runOwnedShellCommand({
           clearTimeout(killTimer);
         }
         killAt = undefined;
-        // Process custody ends at the group join, independently of pending log I/O.
         if (error === undefined) {
           activeChildren.delete(child);
         }
@@ -1024,8 +1002,6 @@ function runOwnedShellCommand({
                 cause: errors[0],
               });
         }
-        // Publication can succeed while reporting a failed lane. Its private
-        // receipt carries that outcome independently of the publisher's exit.
         if (env.GITHUB_ACTIONS === "true") {
           printUpgradeFailureMetadata(failureMetadata);
         }
@@ -1092,7 +1068,6 @@ export function runShellCaptureCommand({
     let cancelled: boolean | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let killAt: number | undefined;
-    // Preserve terminal order even while a descendant still holds captured stdio.
     child.once("exit", () => {
       cancelled ??= Boolean(activeChildrenShutdownPromise);
     });
@@ -1327,8 +1302,6 @@ async function prepareOpenClawPackage(baseEnv: NodeJS.ProcessEnv, logDir: string
       baseEnv,
     );
     await fs.promises.access(packageTgz);
-    // Preserve current-tree package intent in generated GitHub reruns; otherwise a local QA
-    // failure would retry through the strict release path and fail before reaching its lane.
     baseEnv.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG = "true";
   }
   baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ = packageTgz;
@@ -1434,8 +1407,6 @@ async function prepareBundledPluginSweepInventory(
       .filter(Boolean)
       .join(",") || undefined;
   if (sweepIds === undefined) {
-    // Use the trusted inventory owner with frozen-target data, not target code or
-    // the installed package: missing packaged plugins must remain observable.
     const { listBundledPluginPackArtifacts } =
       await import("./lib/bundled-plugin-build-entries.mjs");
     const artifacts = listBundledPluginPackArtifacts({
@@ -1455,7 +1426,6 @@ async function prepareBundledPluginSweepInventory(
     }
     sweepIds = expectedIds.join(",");
   }
-  // Every shard receives the same ordered inventory; the probe owns partitioning.
   for (const lane of sweepLanes) {
     lane.bundledPluginSweepIds = sweepIds;
   }
@@ -1607,7 +1577,6 @@ async function runLanePool(
     }
     const waitMs = Math.max(0, lastLaneStartAt + options.startStaggerMs - Date.now());
     if (waitMs > 0) {
-      // Admission is serial. Its sole timer must not outlive a stopped pool.
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);
@@ -1656,8 +1625,6 @@ async function runLanePool(
     activeLanes.set(poolLane.name, Date.now());
     const id = Symbol(poolLane.name);
     const recordResult = (result: LaneResult) => {
-      // Main retains every completed row, even when a sibling rejects before
-      // Promise.race consumes it or the pool is draining after that rejection.
       results.push(result);
       if (result.status !== 0) {
         failures.push(result);
@@ -1676,8 +1643,6 @@ async function runLanePool(
         activeLanes.delete(poolLane.name);
         release(poolLane);
       });
-    // A rejection can arrive while another lane is still waiting in the stagger.
-    // Close admission immediately, but keep the rejected task in the join set.
     void promise.catch((error: unknown) => {
       firstError ??= { error };
       void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
@@ -1738,7 +1703,6 @@ async function runLanePool(
     await (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
       () => undefined,
     );
-    // Keep the first observed failure first without dropping independent drain failures.
     const errors = [primaryError];
     for (const result of await Promise.allSettled(running.values())) {
       if (result.status === "rejected" && !errors.includes(result.reason)) {
@@ -1810,7 +1774,6 @@ function printUpgradeFailureMetadata(bytes: Buffer | undefined) {
 async function printFailureSummary(failures: LaneResult[], tailLines: number) {
   console.error(`ERROR: ${failures.length} Docker lane(s) failed.`);
   for (const failure of failures) {
-    // Keep commands, paths, and captured output out of check annotations.
     if (process.env.GITHUB_ACTIONS === "true") {
       const status = Number.isInteger(failure.status) ? failure.status : "unknown";
       console.error(
@@ -1831,7 +1794,6 @@ const cleanupFailures: unknown[] = [];
 let activeChildrenShutdownPromise: Promise<number> | undefined;
 let shutdownChildren: ChildProcess[] = [];
 let cancelLaneStartWait: (() => void) | undefined;
-// A later signal may join cleanup, but cannot replace an observed ordinary failure.
 let schedulerFailed = false;
 let requiredPublicationFailed = false;
 let finalizeRunSummary: (() => Promise<void>) | undefined;
@@ -1874,7 +1836,6 @@ function shellCaptureSkippedForShutdown(label: string) {
 
 const shellProcessGroupOptions = {
   errorPolicy: "alive-on-eperm",
-  // Windows has no POSIX group probe; still require the owned leader to exit.
   inspectLeaderWhenNoGroup: true,
 } as const;
 
@@ -1896,8 +1857,6 @@ function finishShellProcessTree(
   if (existing) {
     return existing;
   }
-  // Leader close is not group completion. Command return and scheduler signals
-  // join the same retained cleanup, including descendants that ignore stdio.
   const cleanup = (async () => {
     if (!shellProcessGroupAlive(child)) {
       return;
@@ -1938,7 +1897,6 @@ function recordShellCleanupFailure(error: unknown, child: ChildProcess) {
         processTreeState: "indeterminate",
       });
   cleanupFailures.push(failure);
-  // Fatal cleanup cannot leave admission open while the command joins pending log I/O.
   void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
     () => undefined,
   );
@@ -1957,8 +1915,6 @@ function terminateChild(child: ChildProcess, signal: ShutdownSignal) {
 function shutdownActiveChildren(signal: ShutdownSignal, exitCode: number) {
   cancelLaneStartWait?.();
   if (activeChildrenShutdownPromise) {
-    // Standalone second-signal escalation targets captured, still-owned groups.
-    // Only positively joined commands have been released from activeChildren.
     for (const child of shutdownChildren) {
       if (!activeChildren.has(child)) {
         continue;
@@ -1981,7 +1937,6 @@ function shutdownActiveChildren(signal: ShutdownSignal, exitCode: number) {
     if (cleanupFailures.length > 0) {
       throw new AggregateError(cleanupFailures, "Docker process cleanup failed");
     }
-    // 130/143 acknowledge joined signal cleanup, never merely receipt of a signal.
     return schedulerFailed ? 1 : exitCode;
   });
   return activeChildrenShutdownPromise;
@@ -1999,8 +1954,6 @@ function setSchedulerExitCode(exitCode?: number) {
 let signalDisposition: Promise<void> | undefined;
 function handleShutdownSignal(signal: ShutdownSignal, exitCode: number) {
   const shutdown = shutdownActiveChildren(signal, exitCode);
-  // Every signal may escalate cleanup, but only an actual signal owns process
-  // disposition for imported helpers. Caught command failures belong to callers.
   signalDisposition ??= shutdown.then(
     (result) => {
       setSchedulerExitCode(result);
@@ -2086,8 +2039,6 @@ async function main() {
     process.env.OPENCLAW_DOCKER_ALL_INCLUDE_OPENWEBUI ?? process.env.INCLUDE_OPENWEBUI,
     true,
   );
-  // Package aliases enter this lifecycle owner directly. An env-setting parent
-  // with its own kill deadline can exit before the scheduler joins its lanes.
   const selectedLaneNamesRaw =
     cliOptions.lanes ??
     (process.env.OPENCLAW_DOCKER_ALL_LANES || process.env.DOCKER_E2E_LANES || "");
@@ -2123,7 +2074,6 @@ async function main() {
   let summaryAttempted = false;
   const writeSummary = (summary: RunSummary) => {
     summaryAttempted = true;
-    // Only final atomic promotion may publish a passing verdict.
     return writeRunSummary(logDir, { ...summary, status: "failed", runId }, baseEnv);
   };
   appendExtension(baseEnv, "matrix");
@@ -2218,7 +2168,6 @@ async function main() {
       }
       await activeChildrenShutdownPromise;
       if (!requiredPublicationFailed && cleanupFailures.length === 0 && activeChildren.size === 0) {
-        // Publish one final snapshot without yielding. Later signals affect exit, not this report.
         commitJoinedSummary(logDir, summary(), baseEnv);
       }
     };
@@ -2279,8 +2228,6 @@ async function main() {
   }
   validateDockerCandidateEnvironment(baseEnv, plan);
 
-  // An authorized frozen target can prove that a selected scenario did not exist yet.
-  // Preserve that explicit non-outcome instead of fabricating a failed execution.
   if (scheduledLanes.length === 0) {
     await writeSummary({
       chunk: releaseChunk || undefined,
@@ -2390,8 +2337,6 @@ async function main() {
           }),
       );
     } catch (error) {
-      // A fatal lane has no result row. Preserve the completed prefix and drain
-      // results as raw failed-run evidence without acknowledging successful cleanup.
       const errors = [error];
       try {
         await writeLaneSummary("failed");
@@ -2465,8 +2410,6 @@ if (IS_MAIN) {
       reported.add(error);
     }
     console.error(coerceErrorMessage(error));
-    // Aggregate members preserve command order; causes may point back into
-    // that graph. Distinct errors with identical messages must remain visible.
     if (error instanceof AggregateError) {
       for (const member of error.errors) {
         reportFailure(member);
@@ -2492,13 +2435,10 @@ if (IS_MAIN) {
       failures.push(error);
     }
   } finally {
-    // Main may finish as soon as a lane leader exits. Retain the scheduler until
-    // its separately detached lane groups have actually stopped.
     const shutdownExitCode = await activeChildrenShutdownPromise?.catch((error: unknown) => {
       failures.push(error);
       return 1;
     });
-    // Diagnostic work precedes the summary's final affirmative publication.
     for (const error of failures) {
       reportFailure(error);
     }
@@ -2508,7 +2448,6 @@ if (IS_MAIN) {
       schedulerFailed = true;
       reportFailure(error);
     }
-    // Successful cleanup cannot erase an unrelated publication/preparation failure.
     setSchedulerExitCode(shutdownExitCode);
   }
 }

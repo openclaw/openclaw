@@ -1,4 +1,3 @@
-// Plans deterministic Gateway startup plugin activation from prepared registry metadata.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
@@ -22,7 +21,6 @@ import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import type { PluginDiscoveryResult } from "./discovery.js";
 import { canStartGatewayStartupPlugin } from "./gateway-startup-plugin-activation.js";
 import {
-  resolveAuthorizedGatewayStartupDreamingPluginIds,
   resolveMemorySlotStartupPluginId,
   shouldConsiderForGatewayStartup,
 } from "./gateway-startup-plugin-config.js";
@@ -88,9 +86,6 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
     params.index.plugins,
     normalizePluginId,
   );
-  // Startup must classify allowlist exceptions against the raw config snapshot,
-  // not the auto-enabled effective snapshot, or configured-only channels can be
-  // misclassified as explicit enablement.
   const activationSourcePlugins = withContextEngineOwner(
     normalizePluginsConfigWithResolverCore(activationSourceConfig.plugins, normalizePluginId),
     params.index.plugins,
@@ -109,6 +104,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
   const configuredSpeechProviderIds = collectConfiguredSpeechProviderIds(activationSourceConfig);
   const startupParams = {
     config: params.config,
+    hasConfiguredChannels: configuredChannelIds.size > 0,
     pluginsConfig,
     activationSource,
     env: params.env,
@@ -156,15 +152,6 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
         })
       : [],
   );
-  const startupDreamingPluginIds = resolveAuthorizedGatewayStartupDreamingPluginIds({
-    config: params.config,
-    pluginsConfig,
-    activationSource,
-    activationSourcePlugins,
-    selectedMemoryPluginId: memorySlotStartupPluginId,
-    index: params.index,
-    platform: params.platform,
-  });
   const contextEngineSlotStartupPluginId = resolveSelectedContextEnginePluginIdFromConfig(
     activationSourcePlugins,
     activationSourcePlugins.slots.contextEngine,
@@ -181,12 +168,6 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
         const normalizedChannelId = normalizeOptionalLowercaseString(channelId);
         return normalizedChannelId ? !explicitlyDisabledChannelIds.has(normalizedChannelId) : false;
       }) ?? false;
-    // Non-bundled plugin that explicitly declares channels and is enabled
-    // in plugins.entries must be treated as a configured startup channel
-    // even when the channel itself is not listed in config.channels.
-    // Published install flows configure channels via plugins.entries, and
-    // the channel config may only have {enabled: true} which does not
-    // produce a `configuredChannelIds` entry.
     const hasExplicitlyEnabledNonBundledChannel =
       plugin.origin !== "bundled" &&
       hasEnabledManifestChannel &&
@@ -218,7 +199,6 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
       !shouldConsiderForGatewayStartup({
         plugin,
         manifest,
-        startupDreamingPluginIds,
         memorySlotStartupPluginId,
         memoryBackendStartupPolicyIds,
         contextEngineSlotStartupPluginId,
@@ -226,14 +206,8 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
     ) {
       continue;
     }
-    if (startupDreamingPluginIds.has(plugin.pluginId)) {
-      pluginIds.push(plugin.pluginId);
-      continue;
-    }
     const isSourceExternalPlugin =
       plugin.origin === "bundled" && plugin.packageBuild?.bundledDist === false;
-    // Source checkout discovery still uses the bundled root, but source-only
-    // packages are externally owned and must keep the external explicit-startup policy.
     const startupPolicyOrigin = isSourceExternalPlugin ? "workspace" : plugin.origin;
     const activationState = resolveEffectivePluginActivationState({
       id: plugin.pluginId,

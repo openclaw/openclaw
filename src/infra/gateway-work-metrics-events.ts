@@ -15,7 +15,6 @@ export function onGatewayWorkMetricsChanged(
   return registerListener(listeners, listener);
 }
 
-/** Work owners can identify the changed run or its exact session aliases. */
 export function notifyGatewayWorkMetricsChanged(change?: GatewayWorkMetricsChange): void {
   notifyListeners(listeners, change);
 }

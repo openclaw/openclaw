@@ -78,7 +78,6 @@ function readHeartbeatMonitorScratchFromDatabase(
   return row ? { jobId: row.job_id, state: rowToState(row) } : undefined;
 }
 
-/** The authorized definition and private content share one statement snapshot. */
 export function readCronScratchSnapshotInDatabase(
   db: EngineConnection,
   command: CronScratchReadCommand,
@@ -90,7 +89,6 @@ export function readCronScratchSnapshotInDatabase(
   const row = executeSqliteQuerySync(
     db,
     cronDb
-      // Retain the job reader's all-column authorization and narrow result projection.
       .selectFrom(cronDb.selectFrom("cron_jobs").selectAll().as("cron_rows"))
       .leftJoin("cron_job_scratch", (join) =>
         join
@@ -107,11 +105,9 @@ export function readCronScratchSnapshotInDatabase(
       .where("cron_rows.store_key", "=", command.storeKey)
       .where("cron_rows.job_id", "=", command.selector.jobId),
   ).rows[0];
-  // Native SQLite replaces lone surrogates in bindings; retain exact caller identity.
   if (!row || row.job_id !== command.selector.jobId) {
     return undefined;
   }
-  // Keep the original clock fallback for legacy definitions without creation metadata.
   const job = loadedCronStoreFromRows([row], command.selector.createdAtMsFallback).store.jobs[0];
   if (!job) {
     return undefined;

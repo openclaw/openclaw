@@ -1,10 +1,8 @@
-// Assertion helpers for inspecting Vitest mock call payloads.
 import { expect } from "vitest";
 import { createRequireRecord } from "../../test/helpers/record.js";
 
 const requireRecord = createRequireRecord("record", "message");
 
-/** Returns a mock call with a useful failure when the call is missing. */
 export function mockCall(mock: unknown, index = 0): Array<unknown> {
   const calls = (mock as { mock?: { calls?: Array<Array<unknown>> } }).mock?.calls ?? [];
   const call = calls.at(index);
@@ -22,7 +20,6 @@ export function mockFirstObjectArg(mock: unknown): Record<string, unknown> {
   return arg as Record<string, unknown>;
 }
 
-/** Returns the first argument as a non-array record, preserving labeled failures. */
 export function mockFirstRecordArg(
   mock: { mock: { calls: readonly unknown[][] } },
   label: string,

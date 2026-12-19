@@ -1,7 +1,7 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
-import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type {
   CronCompactJob,
   CronJob,
@@ -46,10 +46,8 @@ type CronRunsSectionProps = Pick<
   | "onRunsFiltersChange"
   | "onRunMount"
 > & {
-  /** Runs still in progress have no history entry until they finish. */
   runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
   emptyHint?: string;
-  scriptOffer?: CronScriptOffer | null;
   conditionActivity?: {
     checkCount: number;
     lastCheckedAtMs?: number;
@@ -208,7 +206,6 @@ function FilterDropdown<T extends string>(props: {
     </div>
   );
 }
-/** True when a run filter or the sort differs from the default view. */
 function hasActiveRunFilters(filters: CronRunsSectionProps) {
   return (
     filters.runsQuery.trim().length > 0 ||
@@ -217,39 +214,44 @@ function hasActiveRunFilters(filters: CronRunsSectionProps) {
     filters.runsSortDir === "asc"
   );
 }
-/** A titled run list whose filters sit behind one button beside the heading. */
-/** Offers the script a job's history matched. */
-function ScriptOffer(props: { offer: CronScriptOffer; busy: boolean; onSwitch: () => void }) {
+function ReviewOffer(props: { offer: CronReviewOffer; busy: boolean; onApply: () => void }) {
   const [dismissed, setDismissed] = createSignal(false);
+  const script = () => props.offer.kind === "script";
   return (
     <Show when={!dismissed()}>
       <InlineAlert
         tone="success"
         role="none"
-        data-test-id="cron-script-offer"
-        title={t("cron.script.offerTitle")}
+        data-test-id="cron-review-offer"
+        title={script() ? t("cron.review.scriptTitle") : t("cron.review.promptTitle")}
         action={
           <>
             <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
-              {t("cron.script.notNow")}
+              {t("cron.review.notNow")}
             </button>
             <button
               type="button"
               class="btn btn--sm primary"
               disabled={props.busy}
-              onClick={() => props.onSwitch()}
+              onClick={() => props.onApply()}
             >
-              {t("cron.script.switch")}
+              {script() ? t("cron.review.switch") : t("cron.review.usePrompt")}
             </button>
           </>
         }
       >
-        {t("cron.script.offerBody")}
-        <Show when={props.offer.tokensPerRun}>
+        {props.offer.reason}
+        <Show when={props.offer.kind === "script" && props.offer.tokensPerRun}>
           {(tokens) => (
-            <> {t("cron.script.offerSavings", { count: formatCompactTokenCount(tokens()) })}</>
+            <> {t("cron.review.savings", { count: formatCompactTokenCount(tokens()) })}</>
           )}
         </Show>
+        <details class="cron-review-offer__details">
+          <summary>{script() ? t("cron.review.showScript") : t("cron.review.showPrompt")}</summary>
+          <pre class="mono">
+            {props.offer.kind === "script" ? props.offer.script : props.offer.message}
+          </pre>
+        </details>
       </InlineAlert>
     </Show>
   );
@@ -261,23 +263,22 @@ export function RunHistory(
     job?: CronJob;
     busy?: boolean;
     canManageJob?: (job: CronJob) => boolean;
-    onSwitchToScript?: (job: CronJob, script: string) => void;
+    onApplyReviewOffer?: (job: CronJob, offer: CronReviewOffer) => void;
   },
 ) {
   const filtersId = createUniqueId();
   const offer = () => {
     const job = props.job;
-    const matched = props.scriptOffer;
-    // An offer made for an earlier version of the job would overwrite the newer one.
+    const review = job?.state.review;
+    const matched = review?.offer;
     return job &&
       matched &&
-      matched.configRevision === job.configRevision &&
-      props.onSwitchToScript &&
+      review.configRevision === job.configRevision &&
+      props.onApplyReviewOffer &&
       props.canManageJob?.(job) !== false
       ? { job, offer: matched }
       : undefined;
   };
-  // Filters already narrowing the list stay in view; otherwise the heading carries one button.
   const [filtersOpen, setFiltersOpen] = createSignal(hasActiveRunFilters(props));
   return (
     <section class="settings-section cron-history">
@@ -300,10 +301,10 @@ export function RunHistory(
       />
       <Show when={offer()}>
         {(current) => (
-          <ScriptOffer
+          <ReviewOffer
             offer={current().offer}
             busy={props.busy === true}
-            onSwitch={() => props.onSwitchToScript?.(current().job, current().offer.script)}
+            onApply={() => props.onApplyReviewOffer?.(current().job, current().offer)}
           />
         )}
       </Show>
@@ -327,7 +328,6 @@ export function RunsSection(
   const sortLabel = () =>
     props.runsSortDir === "asc" ? t("cron.runs.oldestFirst") : t("cron.runs.newestFirst");
   const failure = () => (props.runsState === "failed" ? props.runsError : null);
-  // Filters only match recorded runs.
   const inProgress = () => {
     const direction = props.runsSortDir === "asc" ? 1 : -1;
     return hasRunFilters()
@@ -584,7 +584,6 @@ function runStatusLabel(entry: CronRunLogEntry): string {
   }
   return label;
 }
-/** Long errors stay two lines tall until the reader asks for the rest. */
 const RUN_ERROR_PREVIEW_CHARS = 160;
 function RunError(props: { error: string }) {
   const [expanded, setExpanded] = createSignal(false);
@@ -607,7 +606,6 @@ function RunError(props: { error: string }) {
     </div>
   );
 }
-/** The dot beside a run's status: success, failure, or neither. */
 function runTone(entry: CronRunLogEntry, conditionFailed: boolean): "ok" | "danger" | "muted" {
   if (conditionFailed || entry.status === "error" || requiredDeliveryFailed(entry)) {
     return "danger";
@@ -632,18 +630,15 @@ function Run(props: {
   ) => (() => void) | undefined;
 }) {
   const detailsId = createUniqueId();
-  // A failed run whose condition never fired is a condition-script failure: no task ran.
   const conditionFailed = () =>
     props.entry.status === "error" && props.entry.triggerFired === false;
   const status = () =>
     conditionFailed() ? t("cron.runEntry.conditionCheckFailed") : runStatusLabel(props.entry);
   const summary = () =>
     (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ?? props.entry.summary;
-  // An unknown outcome is not a fact worth showing.
   const delivery = () => {
     const deliveryStatus = props.entry.deliveryStatus ?? "not-requested";
     const label = RUN_DELIVERY_LABELS.get(deliveryStatus);
-    // An unknown outcome is only worth a label when it carries its own explanation.
     return !label || (deliveryStatus === "unknown" && !deliveryError()) ? null : t(label);
   };
   const usageSummary = createMemo(() => {
@@ -663,7 +658,6 @@ function Run(props: {
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
   const error = () => formatUiExternalText(props.entry.error);
-  // Older history copied the run error into the delivery error; show each error once.
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
     return text === error() ? "" : text;
@@ -686,7 +680,6 @@ function Run(props: {
       ? props.highlightedRunId
       : null,
   );
-  // A linked run starts open unless the reader has chosen its disclosure state.
   const [userExpanded, setUserExpanded] = createSignal<boolean>();
   const expanded = () => userExpanded() ?? Boolean(highlighted());
   const toggle = () => setUserExpanded(!expanded());
@@ -706,7 +699,6 @@ function Run(props: {
       ]}
       data-tone={runTone(props.entry, conditionFailed())}
       onClick={(event) => {
-        // The block opens on a click, but links, buttons and text selections keep their own job.
         if (
           event.currentTarget !== event.target &&
           (isInteractiveTarget(event.target) || Boolean(window.getSelection()?.toString()))

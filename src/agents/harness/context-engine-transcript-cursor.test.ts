@@ -55,7 +55,6 @@ describe("context engine transcript cursor contract", () => {
       .spyOn(transcriptAnchors, "readActiveTranscriptEntryAnchorAsync")
       .mockImplementation(async (...args) => {
         const anchor = await readAnchor(...args);
-        // Append after the snapshot is read, before finalization consumes its terminal anchor.
         await appendTurnMessage(target, "assistant", "later reply", 3_000);
         return anchor;
       });

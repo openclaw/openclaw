@@ -374,7 +374,6 @@ export function readApnsRegistrationFromDatabase(
   return row ? apnsRegistrationFromRow(row) : null;
 }
 
-/** Loads normalized APNs registrations for the requested node ids, preserving request order. */
 export async function loadApnsRegistrations(
   nodeIds: readonly string[],
   baseDir?: string,
@@ -401,7 +400,6 @@ export async function loadApnsRegistrations(
   });
 }
 
-/** Decode each bounded query before advancing to the next requested chunk. */
 export function readApnsRegistrationsFromDatabase(
   db: OpenClawStateDatabase["db"],
   uniqueNodeIds: readonly string[],
@@ -431,7 +429,6 @@ export function readApnsRegistrationsFromDatabase(
   return registrations;
 }
 
-/** Clears a registration only if storage still contains the caller's observed value. */
 export async function clearApnsRegistrationIfCurrent(params: {
   nodeId: string;
   registration: ApnsRegistration;

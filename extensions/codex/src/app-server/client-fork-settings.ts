@@ -36,7 +36,6 @@ const clients = defineCodexBuildState(
   () => new WeakMap<CodexAppServerClient, Map<string, CodexThreadForkSettings>>(),
 )();
 
-/** The physical client owner initializes and disposes these nonpersistent snapshots. */
 export function initializeCodexClientForkSettings(client: CodexAppServerClient): void {
   clients.set(client, new Map());
 }
@@ -59,12 +58,10 @@ export function recordThreadSettings(
   nativeConfig?: CodexConfigReadResponse,
 ): void {
   const settings = clients.get(client);
-  // Loaded native resumes ignore startup overrides; retain the original prompt carrier.
   if (!settings || settings.has(threadId)) {
     return;
   }
   const permissions = typeof params.permissions === "string" ? params.permissions : undefined;
-  // Fork params are a JSON record: absent settings must be omitted, never `undefined`.
   const thread: CodexThreadForkParams = {
     threadId,
     ...(params.model !== undefined ? { model: params.model } : {}),
@@ -81,14 +78,11 @@ export function recordThreadSettings(
     ...(permissions !== undefined ? { permissions } : {}),
     ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
     ...(params.config !== undefined ? { config: params.config } : {}),
-    // A fork without a base restores the rollout's creation base, which a cold resume with a
-    // changed base does not rewrite (codex-rs/core/src/session/mod.rs, base priority order).
     ...(params.baseInstructions !== undefined ? { baseInstructions: params.baseInstructions } : {}),
     ...(params.developerInstructions !== undefined
       ? { developerInstructions: params.developerInstructions }
       : {}),
   };
-  // Native history already owns immutable dynamic declarations.
   settings.set(threadId, {
     thread,
     toolResultMaxBytes: resolveCodexToolResultMaxBytes(nativeConfig, params.config),

@@ -158,7 +158,6 @@ describe("memory index", () => {
 
     const cachedBeforeProbe = second.getCachedEmbeddingAvailability?.();
     const checkedAtMs = cachedBeforeProbe?.checkedAtMs ?? 0;
-    // Reported timestamps stay wall-clock epochs even though expiry uses elapsed time.
     expect(Math.abs(Date.now() - checkedAtMs)).toBeLessThan(5_000);
     expect(cachedBeforeProbe).toMatchObject({
       ok: true,
@@ -169,7 +168,6 @@ describe("memory index", () => {
     await expect(second.probeEmbeddingAvailability()).resolves.toStrictEqual(cachedBeforeProbe);
     expect(providerFixture.embedQueryCalls).toBe(1);
 
-    // A wall-clock step back must not keep the probe cached past 30 elapsed seconds.
     vi.spyOn(Date, "now").mockReturnValue(Date.now() - 3_600_000);
     vi.spyOn(performance, "now").mockReturnValue(performance.now() + 30_000);
     const afterClockStep = second.getCachedEmbeddingAvailability?.();

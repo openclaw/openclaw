@@ -312,7 +312,6 @@ describe("CI automation popup scope", () => {
   it("retires old inventory before another toggle can target a replacement session", async () => {
     await h.open();
     h.element.sessionId = "replacement";
-    // The old DOM is still present until Solid commits the new presentation.
     h.checkbox("autoMerge").click();
     expect(h.calls("cron.add")).toHaveLength(0);
     await h.settle();
@@ -363,7 +362,6 @@ describe("CI automation popup scope", () => {
         h.element.gateway = createGatewayHarness().gateway;
       }
       await h.settle();
-      // A retired scope must clear its pending checkbox before its RPC settles.
       await waitForSolid(() =>
         expect(h.checkbox()).toMatchObject({ checked: false, disabled: false }),
       );

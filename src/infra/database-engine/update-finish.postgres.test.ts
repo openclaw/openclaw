@@ -26,7 +26,6 @@ afterEach(() => vi.restoreAllMocks());
 describe.skipIf(!connection)("externally supervised update on PostgreSQL state", () => {
   it("records the accepted update in PostgreSQL update history", async () => {
     const prefix = `finish_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    // As the CLI entry point does for `openclaw update migrate|finish`.
     installDatabaseProcessRole("cli-oneshot");
     try {
       await withOpenClawTestState(
@@ -62,7 +61,6 @@ describe.skipIf(!connection)("externally supervised update on PostgreSQL state",
           await closeOpenClawStateDatabaseAsync();
           const receipt = JSON.parse(await fs.readFile(`${backupRoot}.receipt.json`, "utf8"));
 
-          // The supervisor runs finish in a fresh process: migrate's Doctor selection is gone.
           resetDatabaseEngineSelectionForTest();
           await updateFinishCommand(backupRoot);
           await closeOpenClawStateDatabaseAsync();

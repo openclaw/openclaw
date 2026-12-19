@@ -1,7 +1,3 @@
-/**
- * Voice providers call this function tool when a spoken request needs normal
- * agent tools, memory, workspace context, or current information before reply.
- */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -10,7 +6,6 @@ import {
 import { isStringOption, readTrimmedStringAlias } from "../utils/string-readers.js";
 import type { RealtimeVoiceTool } from "./provider-types.js";
 
-/** Stable provider-facing tool name for realtime voice agent delegation. */
 export const REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME = "openclaw_agent_consult";
 export const REALTIME_VOICE_AGENT_CONSULT_TOOL_POLICIES = [
   "safe-read-only",
@@ -95,8 +90,6 @@ export function resolveRealtimeVoiceAgentConsultTools(
   if (policy !== "none") {
     tools.set(REALTIME_VOICE_AGENT_CONSULT_TOOL.name, REALTIME_VOICE_AGENT_CONSULT_TOOL);
   }
-  // Keep the built-in consult tool first and prevent custom tools from
-  // replacing its provider-facing contract by name.
   for (const tool of customTools) {
     const name = readRealtimeVoiceCustomToolName(tool);
     if (name !== undefined && !tools.has(name)) {
@@ -181,7 +174,6 @@ export function buildRealtimeVoiceSessionInstructions(params: {
       consultPolicy: params.consultPolicy,
     }),
   ];
-  // Proxy prompts retain empty blocks as part of their stable session prefix.
   return (params.isAgentProxy ? instructions : instructions.filter(Boolean)).join("\n\n");
 }
 
@@ -201,7 +193,6 @@ export function parseRealtimeVoiceAgentConsultArgs(args: unknown): RealtimeVoice
   };
 }
 
-/** Build the plain chat message used by browser/chat forwarding paths. */
 export function buildRealtimeVoiceAgentConsultChatMessage(args: unknown): string {
   const parsed = parseRealtimeVoiceAgentConsultArgs(args);
   return [
@@ -224,7 +215,6 @@ export function buildRealtimeVoiceAgentConsultPrompt(params: {
   const parsed = parseRealtimeVoiceAgentConsultArgs(params.args);
   const assistantLabel = params.assistantLabel ?? "Agent";
   const questionSourceLabel = params.questionSourceLabel ?? params.userLabel.toLowerCase();
-  // Bound transcript context so long meetings do not crowd out the live request.
   const transcript = params.transcript
     .slice(-12)
     .map(
@@ -257,7 +247,6 @@ export function collectRealtimeVoiceAgentConsultVisibleText(
 ): string | null {
   const chunks: string[] = [];
   for (const payload of payloads) {
-    // Spoken replies must not include hidden reasoning or error-channel text.
     if (payload.isError || payload.isReasoning || payload.isCommentary) {
       continue;
     }

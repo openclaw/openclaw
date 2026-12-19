@@ -62,7 +62,6 @@ afterEach(async () => {
 it.each(["pnpm", "bun"] as const)(
   "points npm's and %s's global links to the checkout at the release after a Git update",
   async (manager) => {
-    // The CLI must run the selected release from whichever manager's bin is first on PATH.
     const release = path.join(base, "state", "git-install", "openclaw");
     const npmLink = path.join(base, "npm-global", "lib", "node_modules", "openclaw");
     await fs.mkdir(path.dirname(npmLink), { recursive: true });
@@ -101,7 +100,6 @@ it.each(["pnpm", "bun"] as const)(
     });
 
     expect(result.steps.filter((step) => step.name === "git-release-cli")).toEqual([]);
-    // Each link is now a directory whose entry starts the release launcher.
     for (const packageRoot of [npmLink, link]) {
       expect((await fs.lstat(packageRoot)).isDirectory()).toBe(true);
       await expect(fs.readFile(path.join(packageRoot, "openclaw.mjs"), "utf8")).resolves.toContain(

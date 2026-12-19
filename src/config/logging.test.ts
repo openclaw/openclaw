@@ -1,4 +1,3 @@
-// Verifies logging config parsing and file path handling.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";

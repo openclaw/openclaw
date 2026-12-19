@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
+import { scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
@@ -18,7 +19,12 @@ import {
 import { planBundledTemplateDependency } from "./bundled-dependency-plan.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
-import { digestTemplateMcpServer, templateMcpServerCollisionMessage } from "./mcp.js";
+import {
+  digestTemplateMcpServer,
+  templateMcpHeaders,
+  templateMcpServerConfig,
+  templateMcpServerCollisionMessage,
+} from "./mcp.js";
 import { planTemplatePortableAutomation } from "./portable-automation.js";
 import { templateManifestWorkspaceConflictsWithPath } from "./schema.js";
 import { templateWorkspaceSourceFailure } from "./source-diagnostics.js";
@@ -78,7 +84,6 @@ export async function buildTemplateAddPlan(params: {
     selectNextTemplateAgentId(params.manifest.agent.id, context.existingAgentIds ?? []);
   const copyNumber = templateAgentCopyNumber(params.manifest.agent.id, finalId);
   const copyNameBase = params.manifest.agent.name ?? params.manifest.agent.identity?.name;
-  // Default beside the other agents' workspaces, so --profile and OPENCLAW_STATE_DIR are honored.
   const workspace = canonicalWorkspacePath(
     context.workspace ?? resolve(resolveStateDir(), `workspace-${finalId}`),
   );
@@ -126,8 +131,6 @@ export async function buildTemplateAddPlan(params: {
   const openClawAgentSettings = params.manifest.agent;
   const { heartbeat: _heartbeat, model: preferredModel, ...agentSettings } = openClawAgentSettings;
   const persistedOpenClawAgentSettings = materializeTemplateToolProfile(agentSettings);
-  // The preference becomes the new agent's ordinary model only when this host offers it.
-  // Otherwise the entry carries no model and inherits the host default, as before.
   const appliedModel = preferredModel
     ? await context.resolvePreferredModel?.(preferredModel, finalId)
     : undefined;
@@ -594,7 +597,8 @@ export async function buildTemplateAddPlan(params: {
     const existingServer = context.existingMcpServers?.[name];
     const exactExisting =
       existingServer !== undefined &&
-      digestTemplateMcpServer(existingServer) === digestTemplateMcpServer(server);
+      digestTemplateMcpServer(existingServer) ===
+        digestTemplateValue(templateMcpServerConfig(server, existingServer));
     const blocked =
       !exactExisting && (existingMcpServerNames.has(name) || existingServer !== undefined);
     if (blocked) {
@@ -607,13 +611,24 @@ export async function buildTemplateAddPlan(params: {
         mcpServerName: name,
       });
     }
-    if ("env" in server) {
-      for (const value of Object.values(server.env ?? {})) {
-        readinessRequirements.push({
-          kind: "environment",
-          mcpServer: name,
-          name: value.slice(2, -1),
-        });
+    const inputs =
+      "command" in server ? [...Object.values(server.env ?? {}), ...(server.args ?? [])] : [];
+    const requiredNames = new Set(
+      inputs.flatMap((input) =>
+        scanEnvTemplateTokens(input)
+          .filter((token) => token.kind === "substitution" && token.defaultValue === undefined)
+          .map((token) => token.name),
+      ),
+    );
+    for (const requiredName of requiredNames) {
+      readinessRequirements.push({ kind: "environment", mcpServer: name, name: requiredName });
+    }
+    if ("headerInputs" in server) {
+      const local = templateMcpHeaders(context.config?.mcp?.servers?.[name]?.headers);
+      for (const header of server.headerInputs ?? []) {
+        if (!exactExisting || !String(local.get(header.toLowerCase())?.[1] ?? "").trim()) {
+          readinessRequirements.push({ kind: "mcp-header", mcpServer: name, name: header });
+        }
       }
     }
     if ("auth" in server && server.auth === "oauth") {

@@ -209,6 +209,5 @@ export async function rejectManagedServiceInspectionWithStaleLease(params: {
   expect(parent).toMatchObject({ exitCode: null, signalCode: null });
   await expect(pathExists(updaterPath)).resolves.toBe(false);
   expect(store.current(replacement.lease)).toBe(true);
-  // The stale helper cannot release its successor. Reclaim only after its actual close.
   expect(store.release(replacement.lease)).toBe(true);
 }

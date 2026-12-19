@@ -1,4 +1,3 @@
-// Projects session lifecycle updates to websocket subscribers.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
@@ -20,7 +19,6 @@ import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 
 type SessionEventSubscribers = Pick<SessionEventSubscriberRegistry, "getAll">;
 
-/** Creates a lifecycle-event broadcaster for session list refreshes. */
 export function createLifecycleEventBroadcastHandler(params: {
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
   sessionEventSubscribers: SessionEventSubscribers;
@@ -73,7 +71,6 @@ export function createLifecycleEventBroadcastHandler(params: {
           ? { ...broadcastOptions, dropIfSlow: false, prepareSessionProjection: () => undefined }
           : broadcastOptions,
       );
-    // Key-only lifecycle deletes invalidate membership; a later row is not deletion evidence.
     if (
       emittedEvent.reason === "delete" ||
       emittedEvent.reason === "run-settled" ||
@@ -86,7 +83,6 @@ export function createLifecycleEventBroadcastHandler(params: {
     const projection = params.getSessionRowProjection?.();
     const query = { key: emittedEvent.sessionKey, agentId: routingAgentId };
     const captured = projection?.capture(query);
-    // Discovery has no original incarnation: publish current facts, not the old event's fields.
     const event: SessionLifecycleEvent =
       projection && !captured
         ? {
@@ -106,13 +102,11 @@ export function createLifecycleEventBroadcastHandler(params: {
         sessionId: session.sessionId,
         agentId: routingAgentId,
         defaultAgentId: compatibilityOwnerAgentId,
-        // Capacity transitions retain their synchronous memory edge before row preparation.
         projectedAgentRunIndex:
           event.reason === "run-capacity"
             ? undefined
             : projection?.state.rowContext.projectedAgentRuns,
       });
-    // Capacity acquisition and release can both occur before row preparation settles.
     const capacityState =
       event.reason === "run-capacity" && projection
         ? readActiveState(
@@ -178,7 +172,6 @@ export function createLifecycleEventBroadcastHandler(params: {
           },
         );
       });
-    // Capture lifecycle edges before queueing; the Gateway drain owns all waiting publications.
     try {
       await runOutsideAsyncWorkScope(() =>
         projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),

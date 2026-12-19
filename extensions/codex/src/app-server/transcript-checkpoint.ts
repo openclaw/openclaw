@@ -15,7 +15,6 @@ export type CodexTranscriptCheckpointEntry = {
   ready?: () => boolean;
 };
 
-/** Commits completed work in receipt order without waiting for the enclosing turn. */
 export class CodexTranscriptCheckpoint {
   private readonly pending: CodexTranscriptCheckpointEntry[] = [];
   private readonly commentaryItemIds = new Set<string>();
@@ -31,8 +30,6 @@ export class CodexTranscriptCheckpoint {
   ) {}
 
   nextTimestamp = (): number => {
-    // Reasoning, commentary, and tool mirrors share this clock so equal wall-clock values
-    // still preserve the app-server receipt order in the durable transcript.
     this.lastTimestamp = Math.max(Date.now(), this.lastTimestamp + 1);
     return this.lastTimestamp;
   };
@@ -73,8 +70,6 @@ export class CodexTranscriptCheckpoint {
     }
     this.state = close ? "closed" : "open";
     this.writing = this.writing.then(async () => {
-      // An unfinished commentary item or linked raw patch output owns its place
-      // in history. Later work cannot overtake it; teardown records what arrived.
       const blocked = close ? -1 : this.pending.findIndex((entry) => entry.ready?.() === false);
       const count = blocked < 0 ? this.pending.length : blocked;
       if (count === 0) {
@@ -112,8 +107,6 @@ export class CodexTranscriptCheckpoint {
         this.pending.splice(0, count);
         this.tainted = taint.tainted;
       } catch (error) {
-        // Keep the pending prefix for the next observed boundary/final mirror.
-        // Persistence failure must not turn completed tool work into a retry.
         embeddedAgentLog.warn("failed to checkpoint codex app-server transcript", {
           runId: this.params.runId,
           sessionId: this.params.sessionId,

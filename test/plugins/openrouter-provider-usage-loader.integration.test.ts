@@ -43,7 +43,6 @@ it("loads OpenRouter usage through the default loader and dispatcher-aware trans
       resolveUsage.mockImplementation(async ({ context }) =>
         provider.fetchUsageSnapshot?.(context),
       );
-      // A plain wrapper reproduces native fetch's dispatcher incompatibility on every Node version.
       vi.stubGlobal("fetch", () => {
         throw new TypeError("native fetch cannot use the bundled dispatcher");
       });

@@ -87,7 +87,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     "sessions.branches.list": { branches: [] },
     "question.list": { questions: [] },
     "session.suggestions.list": { suggestions: [] },
-    "sessions.companion.state": { exchanges: [] },
   });
   const {
     sessionKey: _key,
@@ -146,7 +145,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
   const { pane, emitGatewayEvent } = createTestChatPane({ client: early.client });
   onTestFinished(() => early.client.stop());
   pane.sessionKey = key;
-  // The shared fixture starts connected; a newly mounted production pane has no claimed client.
   pane.connectedClient = null;
   expect(
     early.adopt({
@@ -154,7 +152,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
       onEvent: (event) => emitGatewayEvent(event.event, event.payload),
     }),
   ).toBe(early.client);
-  // Run the production pane lifecycle, including its Gateway event listeners and history owner.
   getPaneTestRuntime(pane).start();
   await vi.advanceTimersByTimeAsync(0);
   await vi.dynamicImportSettled();

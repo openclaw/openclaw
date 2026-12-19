@@ -1,4 +1,3 @@
-/** Exact-run decision receipts for message-tool boundaries without a durable owner. */
 import { recordMessageActionDecision } from "../../audit/message-action-decision.js";
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";

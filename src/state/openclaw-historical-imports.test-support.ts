@@ -40,7 +40,6 @@ export function checkedFrozenText(text: string, description: string, sha256: str
   return text;
 }
 
-// Reconstruct the last v19 input before cold storage from the independent v21 fixture.
 export function agentV19Schema(): string {
   const sql = fs
     .readFileSync(
@@ -51,6 +50,10 @@ export function agentV19Schema(): string {
     .replace("  legacy_acp_migration_json TEXT,\n", "")
     .replace(/CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_label[^;]*;\n\n/u, "")
     .replace(/CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_entry_not_valid[^;]*;\n\n/u, "")
+    .replace(
+      /CREATE INDEX IF NOT EXISTS idx_agent_session_nodes_optional_references[^;]*;\n\n/u,
+      "",
+    )
     .replace("  canonical_ready TEXT,\n", "")
     .replace(/\n-- Processing completion is separate from input consumption;[\s\S]*$/u, "");
   return omitFrozenSqlSection(
@@ -64,7 +67,6 @@ export function agentV19Schema(): string {
   );
 }
 
-// Keep the historical layout and credential tables independent of current runtime DDL.
 export function stateV24Schema(): string {
   let sql = fs.readFileSync(
     new URL("../../test/fixtures/sqlite/openclaw-state-schema-v35.sql", import.meta.url),
@@ -154,7 +156,6 @@ CREATE TABLE IF NOT EXISTS gateway_origin_device_tokens (
   );
 }
 
-// Restore the exact v22 DDL from 1f0deff4a1784c8 using the frozen v24 layout.
 export function stateV22Schema() {
   return stateV24Schema()
     .replace(
@@ -184,8 +185,6 @@ export function stateV22Schema() {
     );
 }
 
-// v21 cursor/ACP definitions precede 1f0deff4a1784c8. The imported branch also
-// retained JSON predicates and the frozen repository-preparation placement contract.
 export function stateV21Schema() {
   const whitespace =
     "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
@@ -325,7 +324,6 @@ export function readHistoricalStateCorpusManifest(release: string): string {
     return bytes;
   }
 
-  // The anchor hash fixes retained provenance and values before historical edits.
   const manifest = JSON.parse(bytes) as HistoricalCorpusManifest;
   restoreArchivedFacts(manifest, release);
   return checkedFrozenText(

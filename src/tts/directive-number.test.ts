@@ -1,4 +1,3 @@
-// TTS directive number tests cover parsing numeric speech directives.
 import { describe, expect, it } from "vitest";
 import { parseSpeechDirectiveNumberOverride } from "./directive-number.js";
 import { createSpeechPolicy } from "./speech-provider.test-support.js";

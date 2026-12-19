@@ -29,7 +29,6 @@ export type StateDatabaseBorrowers = {
   };
 };
 
-/** The canonical cache supplies identity and custody; this owner manages its native references. */
 export function createStateDatabaseRetainer(
   state: {
     borrowers: WeakMap<EngineConnection, StateDatabaseBorrowers>;
@@ -62,7 +61,6 @@ export function createStateDatabaseRetainer(
     operations.assertOpen(pathname, ownership, access);
     return scope;
   };
-  // Only the synchronous entry points below can reach this already-admitted step.
   const retain = (
     database: OpenClawStateDatabase,
     scope: OpenClawDatabaseMaintenanceScope | undefined,
@@ -86,7 +84,6 @@ export function createStateDatabaseRetainer(
     state.borrowers.set(database.db, owner);
     const isCurrent = () =>
       !scope || isOpenClawDatabaseMaintenanceResourceOwned(database.db, scope);
-    /** Preserve the requesting owner's retirement when the last reference is only a read pin. */
     const requestedRetirement: RetirementIntent | undefined = readOnly
       ? undefined
       : {
@@ -136,7 +133,6 @@ export function createStateDatabaseRetainer(
           return Promise.resolve();
         }
         owner.retiring = true;
-        // Keep physical custody across the join, including synchronous cache-close attempts.
         owner.references.add(retained);
         unregister ??= operations.ownRetirement(database, close);
         pending = Promise.resolve()
@@ -151,7 +147,6 @@ export function createStateDatabaseRetainer(
             owner.releaseJoin = undefined;
             throw error;
           });
-        // A synchronous final release hands failures to the registered lifecycle resource.
         void pending.catch(() => {});
         return pending;
       };
@@ -206,7 +201,6 @@ export function createStateDatabaseRetainer(
       try {
         owner.retirement.retire();
       } catch (error) {
-        // The released reference transfers failed cleanup to the canonical cache.
         released = false;
         operations.retainFailed(database);
         throw error;
@@ -264,7 +258,6 @@ export function createStateDatabaseRetainer(
       assertCurrent,
       observe() {
         assertCurrent();
-        // Failed schema admission must not transfer a maintenance-owned handle.
         observeOpenClawDatabaseMaintenanceResource(database.db);
       },
       release: () => reference.release(),
@@ -299,7 +292,6 @@ export function createStateDatabaseRetainer(
   };
 }
 
-/** Admission stops immediately; only the admitted references may release native custody. */
 export async function joinStateDatabaseBorrowersReleased(
   owner: StateDatabaseBorrowers | undefined,
   pathname: string,

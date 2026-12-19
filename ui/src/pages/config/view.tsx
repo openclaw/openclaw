@@ -75,7 +75,6 @@ export function Config(props: ConfigProps) {
       }
     });
   }
-  // The page owns these plain presentation facts; the revision only invalidates readers.
   const [revision, setRevision] = createSignal(0);
   const refresh = () => {
     setRevision((value) => value + 1);
@@ -225,7 +224,6 @@ export function Config(props: ConfigProps) {
     const showToolbar = showModeToggle || showSectionTabs;
     const showValidityWarning = props.valid === false && !viewState.validityDismissed;
     return {
-      // Personal controls do not depend on permission to read Gateway-wide configuration.
       displayReady: ["__appearance__", "__notifications__"].includes(props.activeSection ?? ""),
       showModeToggle,
       includeVirtualSections: props.includeVirtualSections ?? true,
@@ -305,7 +303,6 @@ export function Config(props: ConfigProps) {
     };
     const busy = () => commandPending() || state().configBusy;
     const saving = () => savePending() || props.saving;
-    // Resolve the raw branch once; a dynamic children factory recreates the textarea on each edit.
     return (
       <SettingsPage>
         {state().hasRawChanges ? (
@@ -506,7 +503,6 @@ export function Config(props: ConfigProps) {
         }}
       />
     );
-    // The section renderer is a stable factory; recreating it discards live field nodes.
     const initialRenderSection = untrack(() => props.renderSection);
     return <>{initialRenderSection ? initialRenderSection(editor) : editor}</>;
   }

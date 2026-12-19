@@ -36,7 +36,7 @@ explicit invalidation, and failed-catalog handling remain unchanged.
 - `plugins.entries.codex.enabled` is `true`.
 - `plugins.entries.codex.config.codexPlugins.enabled` is `true`.
 - Codex app-server reports `0.149.0` or newer. The official plugin ships
-  `@openai/codex` `0.177.3` and may select a newer installed Codex; newer
+  `@openai/codex` `0.179.0` and may select a newer installed Codex; newer
   custom, remote, and macOS desktop-owned binaries continue with a
   compatibility warning and normal runtime validation.
 - The target Codex app-server can see the expected marketplace, plugin, and
@@ -57,7 +57,7 @@ explicit invalidation, and failed-catalog handling remain unchanged.
 
 New OpenAI models can require a newer Codex version than your OpenClaw release
 bundles. GPT-6.3 Astra needs Codex `0.177.0` or newer. For upgrades, see
-[Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
+[Newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex).
 With a ChatGPT/Codex login, select the **Codex** runtime for your session.
 Installing Codex alone does not fix automatic routing or grant model access.
 
@@ -460,12 +460,23 @@ from the marketplaces visible in that scope, including disabled plugin
 identities; failed or incomplete snapshots are never cached. Conversations in
 the same runtime and workspace share this metadata, and owner installation
 invalidates it for all of them. App readiness remains specific to each thread.
-`plugin/read` is
-limited to exact configured plugin details required to establish ownership.
-Explicit discovery queries `plugin/list` with the conversation workspace to
-find repository marketplaces. Routine setup retains its existing curated
-recovery behavior; additional marketplace installation requires the explicit
-owner or administrator command.
+
+If an enabled plugin is missing from `plugin/installed`, OpenClaw searches
+by name with `plugin/search`. It requests up to eight pages of 16 results
+and follows the cursor even after an empty page. OpenClaw skips the plugin
+if the search fails, stops early, or doesn't identify exactly one match in
+the configured marketplace. Other plugins can still load. Plugins from
+`workspace-directory` must appear in `plugin/installed`.
+
+Search stops halfway through the startup budget so OpenClaw can finish
+checking installed plugins. When Codex confirms the marketplace exists,
+OpenClaw caches a completed search with no match for up to one hour.
+An interrupted or ambiguous search stays eligible for retry on the next turn.
+
+Only `plugin/installed` establishes whether a plugin is active. OpenClaw uses
+`plugin/read` to verify app ownership. It can restore curated plugins during
+setup. Other marketplaces require an owner or administrator to install the
+plugin. Explicit catalog browsing still uses `plugin/list`.
 
 Codex owns skill, hook, and MCP refresh after plugin installation. OpenClaw
 refreshes its plugin and app inventories without reloading unrelated threads.
@@ -615,17 +626,17 @@ For an ordinary interactive Codex turn, follow these decisions in order:
 These are separate decisions. `enabled: true` does not mean automatic approval,
 and `approval_mode: "approve"` does not enable a disabled tool. OpenClaw dynamic
 tools, ordinary MCP forms, and native shell permissions have their own flows;
-see [Native permissions and MCP elicitations](/plugins/codex-harness-runtime/permissions).
+see [Native permissions and MCP elicitations](/plugins/codex-harness/permissions).
 
 ### Which configuration owns each setting
 
-| Setting                                                                         | Owner and purpose                                                                                                                                                    |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plugins.entries.codex.config.codexPlugins`                                     | OpenClaw's admission and plugin elicitation policy.                                                                                                                  |
-| `codexPlugins.allow_destructive_actions`                                        | Shared OpenClaw default for configured plugins and admitted account apps.                                                                                            |
-| `codexPlugins.plugins.<key>.allow_destructive_actions`                          | Explicit override for that configured plugin.                                                                                                                        |
-| Native `apps._default`, `apps.<appId>`, and `apps.<appId>.tools`                | Codex app defaults and per-tool settings, after configuration layers and the OpenClaw thread patch are combined.                                                     |
-| `plugins.entries.codex.config.appServer.approvalPolicy` and `approvalsReviewer` | General Codex approval posture and reviewer, distinct from app/tool policy. See [Approval and sandbox modes](/plugins/codex-harness-reference/approval-and-sandbox). |
+| Setting                                                                         | Owner and purpose                                                                                                                                          |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugins.entries.codex.config.codexPlugins`                                     | OpenClaw's admission and plugin elicitation policy.                                                                                                        |
+| `codexPlugins.allow_destructive_actions`                                        | Shared OpenClaw default for configured plugins and admitted account apps.                                                                                  |
+| `codexPlugins.plugins.<key>.allow_destructive_actions`                          | Explicit override for that configured plugin.                                                                                                              |
+| Native `apps._default`, `apps.<appId>`, and `apps.<appId>.tools`                | Codex app defaults and per-tool settings, after configuration layers and the OpenClaw thread patch are combined.                                           |
+| `plugins.entries.codex.config.appServer.approvalPolicy` and `approvalsReviewer` | General Codex approval posture and reviewer, distinct from app/tool policy. See [Approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox). |
 
 OpenClaw resolves the destructive-action setting as:
 
@@ -806,7 +817,8 @@ explaining why a tool ran or why no prompt appeared.
 | `app_inventory_unavailable`                       | Strict source app verification was requested but the source Codex app inventory refresh failed.                                      | Fix source Codex app-server access, or retry without `--verify-plugin-apps` to accept the faster account-gated plan.   |
 | `codex_subscription_required`                     | The source app-server positively identified an API-key or other non-ChatGPT account.                                                 | Log in to the Codex app with subscription auth, then rerun migration.                                                  |
 | `codex_account_unavailable`                       | The source account was missing or `account/read` failed without strict app verification.                                             | Restore source account access, or use `--verify-plugin-apps` when authenticated source app inventory can prove access. |
-| `marketplace_missing`, `plugin_missing`           | The exact marketplace or configured plugin is unavailable in the installed snapshot; plugin apps are blocked.                        | Verify the target app-server's `plugin/installed` response and exact configured plugin identity.                       |
+| `marketplace_missing`, `plugin_missing`           | OpenClaw couldn't find the configured plugin in its marketplace.                                                                     | Verify the exact plugin name and marketplace in Codex.                                                                 |
+| `plugin_search_failed`                            | Codex couldn't complete the search or returned ambiguous results.                                                                    | Check that Codex supports `plugin/search` and that the configured identity names one plugin.                           |
 | `plugin_detail_unavailable`                       | OpenClaw could not read the exact configured plugin's ownership details.                                                             | Inspect the target app-server's `plugin/installed` and `plugin/read` responses.                                        |
 | `plugin_disabled`                                 | Codex reports the plugin installed but disabled.                                                                                     | Enable the plugin in Codex, or have the owner explicitly install and authorize it again.                               |
 | `plugin_activation_failed`                        | Plugin activation did not complete.                                                                                                  | Use the attached diagnostic to distinguish marketplace, auth, refresh, or workspace-readiness failures.                |
@@ -844,7 +856,7 @@ unsafe elicitation schemas and ambiguous plugin identity are still rejected.
 ## Related
 
 - [Codex harness](/plugins/codex-harness)
-- [Codex harness reference](/plugins/codex-harness-reference)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
+- [Codex plugin config fields](/plugins/codex-harness/config-fields)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - [Configuration reference](/gateway/config-extensions#codex-harness-plugin-config)
 - [Migrate CLI](/cli/migrate)

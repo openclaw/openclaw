@@ -20,7 +20,6 @@ export function projectWorkerTextOrImageContent(part: TextContent | ImageContent
     : { type: "image" as const, data: part.data, mimeType: part.mimeType };
 }
 
-// Provider adapters retain scratch fields; outbound messages use the closed worker schema.
 export function projectWorkerAssistantContent(part: AssistantMessage["content"][number]) {
   if (part.type === "text") {
     return projectWorkerTextContent(part);
@@ -39,6 +38,7 @@ export function projectWorkerAssistantContent(part: AssistantMessage["content"][
     name: part.name,
     arguments: structuredClone(part.arguments),
     ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+    ...(part.thoughtSignatureFormat ? { thoughtSignatureFormat: part.thoughtSignatureFormat } : {}),
     ...(part.executionMode ? { executionMode: part.executionMode } : {}),
   };
 }

@@ -58,7 +58,6 @@ it("merges a stopped partial into a neighbouring reply without its zero usage or
     stopReason: "stop",
     openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
   };
-  // Whichever side the partial is on, the merged turn keeps the real reply's usage and model.
   expect(validateGeminiTurns(asMessages([reply, stopped]))).toEqual([
     {
       ...reply,

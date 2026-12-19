@@ -1,4 +1,3 @@
-// Telegram tests cover inbound buffering identity.
 import { describe, expect, it } from "vitest";
 import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
 import { buildTelegramGroupPeerId } from "./bot/helpers.js";

@@ -30,8 +30,6 @@ export async function snapshotFileOperandAtPath(params: {
   try {
     sha256 = sha256Hex(await fsp.readFile(realPath));
   } catch {
-    // An unreadable script has no approved byte identity. Treating it as
-    // unbound would let later readable bytes execute under this approval.
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a readable script operand",

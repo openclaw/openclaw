@@ -22,7 +22,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL model-context paging", () => 
     const sessionId = randomUUID();
     const scope = { agentId: "main", sessionId, sessionKey: `agent:main:${sessionId}` };
     const resolved = resolveSqliteTranscriptScope(scope);
-    const expected = Array.from({ length: 600 }, (_, index) => `message-${index}`);
+    const expected = Array.from({ length: 2_100 }, (_, index) => `message-${index}`);
     const events = expected.flatMap((id, index) => {
       const parentId = index ? expected[index - 1] : null;
       const message = {
@@ -82,7 +82,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL model-context paging", () => 
       const coldQueries = [...sql];
       expect(read({ maxBytes: 1_000_000, maxEvents: 270 })).toEqual(expected.slice(-270));
       expect(read({ maxBytes: 1_000_000, maxEvents: 270 })).toEqual(expected.slice(-270));
-      expect(coldQueries.length).toBeGreaterThanOrEqual(3);
+      expect(coldQueries).toHaveLength(3);
       expect(coldQueries.every((query) => /\blimit\b/i.test(query))).toBe(true);
     } finally {
       statements.unsubscribe(observe);

@@ -1,5 +1,3 @@
-// Persists context-engine runtime quarantines so health surfaces can see
-// failures recorded in sibling runtime processes.
 import {
   normalizeContextEngineQuarantineRecord,
   type ContextEngineQuarantineRecord,
@@ -23,14 +21,10 @@ const storeOptions = {
   maxEntries: 64,
 };
 
-// No TTL: a quarantine is recorded once per failure and stays valid for the
-// recorder's lifetime, so process liveness alone owns expiry here.
 const quarantineStore = createRuntimeHealthStore<ContextEngineQuarantineRecord>({
   ...storeOptions,
   normalizeRecord: normalizeContextEngineQuarantineRecord,
   displayKey: (record) => record.engineId,
-  // Earliest wins, matching the in-memory registry's first-failure-wins rule
-  // so health output points at the root cause, not follow-on failures.
   pick: "earliest",
 });
 
@@ -45,8 +39,6 @@ export async function recordPersistedContextEngineQuarantine(
     ...createRuntimeHealthRecordEnvelope(quarantine.failedAt),
     ...(quarantine.owner ? { owner: quarantine.owner } : {}),
   };
-  // The in-memory registry only records the first quarantine per engine, so
-  // this is called at most once per (engine, process) and overwrite is safe.
   await quarantineStore.register(
     JSON.stringify([record.engineId, record.processId]),
     record,

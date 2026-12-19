@@ -144,7 +144,6 @@ it.each(["foo/bar", "..", ".manifest.json", "receipt<final>.jpg", "", "foo\nbar"
 );
 
 it("rejects a raw-valid path list whose wrapped prompt exceeds the budget", async () => {
-  // Raw path stays under 4096; wrapper label/tags push the rendered block over.
   const result = await spawnWithName(`${"n".repeat(4000)}.bin`);
   expectAttachmentError(result, "attachments_prompt_paths_exceeded");
   expect(result.error).toContain("maxChars=4096");

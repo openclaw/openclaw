@@ -31,8 +31,6 @@ import {
 import { pages } from "./route.tsx";
 
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
-// The page lazy-loads its detail views. Import them once up front so the first test's
-// short render waits measure rendering, not cold module transforms on a loaded runner.
 beforeAll(() => Promise.all([import("./settings-view.tsx"), import("./catalog-detail.tsx")]));
 beforeEach(async () => {
   await i18n.setLocale("en");
@@ -322,7 +320,6 @@ it.each([
     await page.updateComplete;
     preload.resolve({ ...createResult(), generation: 0 });
     if (browsing) {
-      // The catalog still reports an available plugin. The fresh inventory hides it.
       await waitForSolid(() => expect(find(selector)).toBeNull());
     } else {
       await waitForSolid(() => expect(find(selector)?.textContent).toContain(plugin.name));
