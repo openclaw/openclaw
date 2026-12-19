@@ -1,6 +1,7 @@
 import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
+import { isTranscriptArtifactProvider } from "../../../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
@@ -176,7 +177,7 @@ export function extractGroupMeta(
     if (m.role !== "assistant") {
       continue;
     }
-    if (typeof m.model === "string" && m.model !== "gateway-injected") {
+    if (typeof m.model === "string" && !isTranscriptArtifactProvider(m.provider)) {
       model = m.model;
     }
     const usageRecord = asNullableRecord(m.usage);
