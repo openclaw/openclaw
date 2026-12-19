@@ -162,7 +162,6 @@ describe("canonical anonymous HTTP entry", () => {
             JSON.stringify({
               theme: "user/ink",
               resolvedMode: "light",
-              savedAt: Date.now(),
               colors: { "--bg": "#ffeecc", "--text": "#112233" },
             }),
           );

@@ -332,7 +332,6 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
       light: colors,
       dark: colors,
       colors,
-      savedAt: Date.now(),
     });
     localStorage.setItem(destinationKey, destinationPalette);
     gateway.connect({ gatewayUrl: destination });
@@ -362,7 +361,6 @@ it.each([false, true])(
       light: colors,
       dark: colors,
       colors,
-      savedAt: Date.now(),
     });
     if (cached) {
       localStorage.setItem(cacheKey, stored);
@@ -753,7 +751,6 @@ it("keeps saved built-in colors when its stylesheet fails", () => {
   const stored = JSON.stringify({
     theme: "rose",
     resolvedMode: "dark",
-    savedAt: Date.now(),
     colors: { "--bg": "#221133", "--text": "#eeeeee" },
   });
   localStorage.setItem(settingsKey + ":palette", stored);

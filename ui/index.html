@@ -150,8 +150,6 @@
           var saved = JSON.parse(raw);
           if (
             saved.theme !== theme ||
-            !Number.isFinite(saved.savedAt) ||
-            saved.savedAt < 0 ||
             (saved.accentOverride !== undefined &&
               saved.accentOverride !== null &&
               (typeof saved.accentOverride !== "string" ||
@@ -252,7 +250,6 @@
                 fixedMode: fixedMode,
                 accentOverride: accentOverride,
                 resolvedMode: mode,
-                savedAt: Date.now(),
               };
               ["light", "dark"].forEach(function (name) {
                 var tokens = {};
@@ -368,7 +365,10 @@
           if (typeof t !== "string") t = "";
           if (typeof m !== "string") m = "";
           var legacy = LEGACY[t];
-          var theme = THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
+          var imported =
+            t === "custom" && bootPresentation?.parseImportedCustomTheme(s?.customTheme);
+          var theme = imported ? "custom" : THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
+          if (imported) bootPresentation.syncCustomThemeStyleTag(imported);
           var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
           var media = mode === "system" && window.matchMedia("(prefers-color-scheme: light)");
           if (media) mode = media.matches ? "light" : "dark";

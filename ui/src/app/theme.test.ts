@@ -86,7 +86,6 @@ it.each([
 const pageScope = "wss://gateway.example.test/control";
 const otherScope = "wss://other.example.test/remote";
 const palette = {
-  savedAt: Date.now(),
   theme: "user/ink",
   resolvedMode: "light",
   light: { "--bg": "#ffeecc", "--text": "#112233" },
@@ -192,7 +191,6 @@ it("uses the correct colour mode without borrowing another theme or unsafe CSS",
     ["system", { ...palette, fixedMode: "dark" }, "#112233"],
     ["light", { ...palette, theme: "user/other" }, ""],
     ["light", { ...palette, padding: "é".repeat(33000) }, ""],
-    ["light", { ...palette, savedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 }, "#ffeecc"],
     [
       "light",
       {

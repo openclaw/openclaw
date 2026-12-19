@@ -11,7 +11,6 @@ import { escapeHtml } from "../shared/html-escape.js";
 import { openClawMascotStyles, renderOpenClawMascot } from "../shared/openclaw-mascot.js";
 import { openClawWordmarkSvg, openClawWordmarkTextSvg } from "../shared/openclaw-wordmark.js";
 import { PUBLIC_SESSION_COPY } from "../shared/public-session-copy.js";
-import { computeInlineScriptHashes } from "./control-ui-csp.js";
 import {
   buildPublicSessionMediaUrl,
   collectPublicSessionAttachments,
@@ -269,9 +268,11 @@ const ENTRY_SCRIPT_HASH = createHash("sha256").update(PUBLIC_SESSION_ENTRY_SCRIP
 export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
 
 export function buildPublicSessionContentSecurityPolicy(themeScript?: string): string {
-  const hash = themeScript && computeInlineScriptHashes(`<script>${themeScript}</script>`)[0];
-  return hash
-    ? PUBLIC_SESSION_CONTENT_SECURITY_POLICY.replace("script-src ", `script-src '${hash}' `)
+  return themeScript
+    ? PUBLIC_SESSION_CONTENT_SECURITY_POLICY.replace(
+        "script-src ",
+        `script-src 'sha256-${createHash("sha256").update(themeScript).digest("base64")}' `,
+      )
     : PUBLIC_SESSION_CONTENT_SECURITY_POLICY;
 }
 

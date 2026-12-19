@@ -35,6 +35,13 @@ const configResponse = (config: object, hash: string) => ({
   raw: JSON.stringify(config),
   hash,
 });
+async function readThemeScript() {
+  const index = await fetch(suite.server.baseUrl).then((response) => response.text());
+  const script = index.match(/<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u)?.[1];
+  expect(script).toBeDefined();
+  return script;
+}
+
 const scenario = {
   presenceUsers: [{ id: profileId, name: "Theme Reader", self: true }],
   historyMessages: [{ role: "assistant", content: "Theme continuity is ready." }],
@@ -275,11 +282,7 @@ async function checkStartup({
 
 suite.define(() => {
   it("preserves reader defaults across system modes and readable themed text buttons", async () => {
-    const index = await fetch(suite.server.baseUrl).then((response) => response.text());
-    const themeScript = index.match(
-      /<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u,
-    )?.[1];
-    expect(themeScript).toBeDefined();
+    const themeScript = await readThemeScript();
     await suite.withPage({ ...browserOptions, colorScheme: "light" }, async ({ page }) => {
       await page.route("**/anonymous-theme-reader*", (route) => {
         const script = new URL(route.request().url()).searchParams.has("baseline")
@@ -347,15 +350,38 @@ suite.define(() => {
         })
         .toSorted((a, b) => a - b);
       expect((luminances[1]! + 0.05) / (luminances[0]! + 0.05)).toBeGreaterThanOrEqual(4.5);
+      await page.evaluate(
+        ({ key, customTheme }) => {
+          localStorage.setItem(
+            key,
+            JSON.stringify({ theme: "custom", themeMode: "light", customTheme }),
+          );
+          localStorage.removeItem(key + ":palette");
+        },
+        {
+          key: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+          customTheme: {
+            sourceUrl: "https://example.test/theme.json",
+            themeId: "ink",
+            label: "Ink",
+            importedAt: "2026-01-01T00:00:00Z",
+            light: createThemePaletteFixture({ background: "#ffeecc", foreground: "#112233" }),
+            dark: createThemePaletteFixture(),
+          },
+        },
+      );
+      await page.reload();
+      expect(await page.locator("html").getAttribute("data-theme")).toBe("custom-light");
+      const imported = await page.evaluate(resolveRenderedColors, {
+        actual: (await colors()).background,
+        expected: "#ffeecc",
+      });
+      expect(imported.actual).toEqual(imported.expected);
     });
   });
 
   it("uses the native palette for the canonical loading canvas", async () => {
-    const index = await fetch(suite.server.baseUrl).then((response) => response.text());
-    const themeScript = index.match(
-      /<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u,
-    )?.[1];
-    expect(themeScript).toBeDefined();
+    const themeScript = await readThemeScript();
     await suite.withPage({ ...browserOptions, colorScheme: "light" }, async ({ page }) => {
       await page.addInitScript(() => {
         Object.assign(window, {

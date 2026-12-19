@@ -90,7 +90,8 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
     absWorkingDir: here,
     stdin: {
       contents:
-        'export { applyControlUiAccent, clearControlUiThemeColors, syncControlUiThemeLinks } from "./src/app/control-ui-presentation.ts";',
+        'export { applyControlUiAccent, clearControlUiThemeColors, syncControlUiThemeLinks } from "./src/app/control-ui-presentation.ts";' +
+        'export { parseImportedCustomTheme, syncCustomThemeStyleTag } from "./src/app/custom-theme.ts";',
       resolveDir: here,
       loader: "ts",
     },
