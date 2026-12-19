@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import type { UsageLike } from "../../agents/usage.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -31,7 +32,10 @@ const search: LlmIsolatedAgentRuntimeCompleteParams = {
   execution: { mode: "isolated-agent-runtime", webSearch: true },
 };
 
+let diagnosticUsage: UsageLike | undefined;
+
 beforeEach(() => {
+  diagnosticUsage = { input: 11, output: 7, total: 18 };
   isolated.mockReset();
   isolated.mockImplementation(async (input) => {
     input.assertCurrent?.();
@@ -40,6 +44,8 @@ beforeEach(() => {
       provider: input.provider,
       model: input.model,
       owner: { kind: "cli", id: "claude-cli" },
+      usage: { input: 3, output: 2, total: 5 },
+      diagnosticUsage,
       webSearchResults: [{ url: "https://example.test/survey", title: "River survey" }],
     };
   });
@@ -189,13 +195,22 @@ it("denies the next recovered native search under current tools.deny before any 
 });
 
 it.each(["claude-cli", "auto"] as const)(
-  "uses the conversation selection on recovery (%s)",
+  "uses conversation selection and aggregate usage on recovery (%s)",
   async (runtime) => {
+    if (runtime === "auto") {
+      diagnosticUsage = undefined;
+    }
     await withResearch(async (fixture) => {
-      await expect(fixture.search()).resolves.toMatchObject({
+      const result = await fixture.search();
+      expect(result).toMatchObject({
         status: "completed",
         value: { webSearchResults: [{ url: "https://example.test/survey" }] },
       });
+      if (diagnosticUsage) {
+        expect(result).toHaveProperty("value.usage.totalTokens", 18);
+      } else {
+        expect(result).not.toHaveProperty("value.usage.totalTokens");
+      }
       expect(isolated).toHaveBeenCalledTimes(1);
       expect(isolated).toHaveBeenCalledWith(
         expect.objectContaining({

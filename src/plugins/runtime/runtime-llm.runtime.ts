@@ -356,7 +356,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           cfg,
           assertCurrent,
           hostPluginId: pluginPolicyId,
-          rawUsage: result.usage,
+          rawUsage: params.execution.webSearch ? result.diagnosticUsage : result.usage,
           result: {
             text: result.text,
             ...(result.webSearchResults !== undefined
