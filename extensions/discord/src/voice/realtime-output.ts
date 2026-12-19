@@ -12,7 +12,7 @@ import {
   restoreDiscordAudioError,
   type DiscordAudioEvent,
 } from "./audio-worker-protocol.js";
-import { resolveDiscordOutputAudioDelta } from "./output-activity.js";
+import { hasDiscordOutputIdleSilence, resolveDiscordOutputAudioDelta } from "./output-activity.js";
 import type { DiscordRealtimePlayer } from "./realtime-player.js";
 
 /** Main retains provider item identity; physical output state belongs to the worker. */
@@ -25,6 +25,7 @@ export class DiscordRealtimeOutput {
   private nextMark = 0;
   private closed = false;
   private reportedPlaybackMs = 0;
+  private lastAudiblePcmEndBytes = 0;
   private readonly spans: Array<{
     item: RealtimeVoicePlaybackItem;
     startMs: number;
@@ -161,6 +162,15 @@ export class DiscordRealtimeOutput {
       }
     }
     this.activity.markAudio(delta);
+    if (audible) {
+      this.lastAudiblePcmEndBytes = this.activity.snapshot().sinkAudioBytes;
+    }
+    if (
+      this.params.continuous &&
+      hasDiscordOutputIdleSilence(this.activity.snapshot(), this.lastAudiblePcmEndBytes)
+    ) {
+      this.activity.markStreamEnding();
+    }
     this.params.player.audio.send({ type: "output-audio", id: this.id, audio, audible });
     return true;
   }
