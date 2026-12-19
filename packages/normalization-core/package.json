@@ -24,6 +24,11 @@
       "import": "./dist/agent-run-terminal-outcome.mjs",
       "default": "./dist/agent-run-terminal-outcome.mjs"
     },
+    "./bang-command-input": {
+      "types": "./dist/bang-command-input.d.mts",
+      "import": "./dist/bang-command-input.mjs",
+      "default": "./dist/bang-command-input.mjs"
+    },
     "./boolean-coercion": {
       "types": "./dist/boolean-coercion.d.mts",
       "import": "./dist/boolean-coercion.mjs",
