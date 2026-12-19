@@ -174,6 +174,10 @@ export class TranscriptReadingPosition {
     return extractTranscriptRange(readerRange, indexes, [this.focusedRowKey, retainAnchor]);
   }
 
+  private get followingEnd(): boolean {
+    return this.host.followsEnd || this.host.offsetState.scrollCommand?.target === "end";
+  }
+
   get ownsReader(): boolean {
     const { offsetState, initialRange } = this.host;
     return (
@@ -232,6 +236,12 @@ export class TranscriptReadingPosition {
 
   private logicalOffset(element: HTMLDivElement): number {
     return element.scrollTop + this.columnShift;
+  }
+
+  ensureAnchor(): void {
+    if (this.ownsReader && !this.anchor) {
+      this.capture();
+    }
   }
 
   capture(): void {
@@ -425,7 +435,11 @@ export class TranscriptReadingPosition {
     }
     if (!this.ownsReader) {
       if (!this.anchor?.pinned) {
-        this.capture();
+        if (this.followingEnd) {
+          this.anchor = null;
+        } else {
+          this.capture();
+        }
       }
       return;
     }
@@ -545,7 +559,16 @@ export class TranscriptReadingPosition {
     const own =
       offset === this.writtenOffset || offset === this.host.offsetState.maintenanceScrollOffset;
     this.writtenOffset = null;
-    this.reconcile();
+    if (this.followingEnd) {
+      if (!this.anchor?.pinned) {
+        this.anchor = null;
+      }
+      this.settle();
+      return;
+    }
+    if (own || this.anchor) {
+      this.reconcile();
+    }
     this.settle();
     if (!own) {
       this.capture();

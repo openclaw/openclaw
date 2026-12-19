@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
@@ -202,6 +202,35 @@ it("keeps an explicit jump to the start when an earlier result arrives", async (
   await expect.poll(() => match.offsetHeight).toBe(180);
   await settleFrames();
   expect(thread.scrollTop).toBe(0);
+});
+
+it("anchors the reading line when locking scrolling at the end without moving", async () => {
+  const { host, row } = await mountFollowingFixture(true);
+  host.followEnabled = false;
+  host.transcript.cancelScroll();
+  const before = row.getBoundingClientRect().top;
+  host.earlierRowHeight += 120;
+  host.requestRender();
+  await host.settleUpdates();
+  await settleFrames();
+  expect(row.getBoundingClientRect().top).toBe(before);
+});
+
+it("skips DOM anchor selector scans while following growing streaming rows", async () => {
+  const { host, row, distance } = await mountFollowingFixture();
+  for (let index = 0; index < 8; index++) {
+    const paragraph = document.createElement("p");
+    paragraph.textContent = `Chunk ${index}`;
+    row.append(paragraph);
+  }
+  const matchesSpy = vi.spyOn(Element.prototype, "matches");
+  onTestFinished(() => matchesSpy.mockRestore());
+  host.lastRowHeight += 180;
+  host.requestRender();
+  await host.settleUpdates();
+  await expect.poll(distance).toBe(0);
+  await settleFrames();
+  expect(matchesSpy).not.toHaveBeenCalled();
 });
 
 it("keeps the cached tail mounted when full history replaces the boot window", async () => {

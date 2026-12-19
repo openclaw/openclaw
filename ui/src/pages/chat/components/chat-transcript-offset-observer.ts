@@ -203,6 +203,7 @@ type OffsetOwner = {
   onOffset(readerDelta: number): void;
   onWheel?(delta: number): void;
   onReaderScroll(towardEnd?: boolean): void;
+  ensureAnchor?(): void;
   onRequestEnd?(): void;
   onNativeScroll?(event: Event): void;
   onComposerLayout(changed: boolean): void;
@@ -230,11 +231,13 @@ export function observeTranscriptOffset(
   const publishInput = (event: Event) => {
     publish({ type: "input", event, touching: owner.state.touching });
   };
-  const publishReaderIntent = (towardEnd?: boolean) => {
+  const publishReaderIntent = (towardEnd?: boolean, captureReader = true) => {
     owner.endAnchor.clear();
     owner.onReaderScroll(towardEnd);
     if (towardEnd && owner.canFollowEnd()) {
       owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
+    } else if (captureReader) {
+      owner.ensureAnchor?.();
     }
   };
   const settleMessageReveal = () => {
@@ -531,16 +534,18 @@ export function observeTranscriptOffset(
       owner.onRequestEnd();
       return;
     }
+    const transcriptWheel =
+      !(event instanceof WheelEvent) || isTranscriptScrollWheel(event, element);
     const towardEnd =
       event instanceof WheelEvent
-        ? isTranscriptScrollWheel(event, element)
+        ? transcriptWheel
           ? event.deltaY > 0
           : undefined
         : event instanceof KeyboardEvent
           ? ["ArrowDown", "PageDown", "End"].includes(event.key) ||
             (event.key === " " && !event.shiftKey)
           : undefined;
-    publishReaderIntent(towardEnd);
+    publishReaderIntent(towardEnd, transcriptWheel);
     if (wheelDelta) {
       const observed = nativeOffset - beforeSync;
       const remaining =
