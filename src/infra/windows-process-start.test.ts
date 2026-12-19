@@ -206,22 +206,40 @@ describe("Windows process start identity", () => {
     });
 
     it("reads the creation time of a process whose handle this account cannot open", () => {
+      mockProcessPlatform("win32");
       identity.mockImplementation(() => {
         throw new ProcSafeError("access-denied", "OpenProcess failed (5)");
       });
       spawn
-        .mockReturnValueOnce({ status: 1, stdout: "" })
         .mockReturnValueOnce({ status: null, error: { code: "ENOENT" }, stdout: Buffer.alloc(0) })
         .mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
 
-      expect(readWindowsProcessStartTimeSync(6888, 5000)).toBe(
+      expect(readWindowsProcessStartTimeSync(6888, 5000, { SystemRoot: "D:\\Native" })).toBe(
         Date.parse("2026-11-27T15:12:01.404Z"),
       );
-      expect(spawn).toHaveBeenCalledTimes(3);
-      const cimCommand = spawn.mock.calls[2]?.[1]?.join(" ") ?? "";
+      expect(spawn.mock.calls.map((call) => call[0])).toEqual([wmicPath, shellPath]);
+      const cimCommand = spawn.mock.calls[1]?.[1]?.join(" ") ?? "";
       expect(cimCommand).toContain("Get-CimInstance Win32_Process -Filter 'ProcessId=6888'");
       expect(cimCommand).toContain('ToString("o"');
       expect(cimCommand).toContain("InvariantCulture");
+    });
+
+    it.each([
+      { name: "helper-unavailable", error: new ProcSafeError("helper-unavailable", "No helper") },
+      { name: "layout-mismatch", error: new ProcSafeError("layout-mismatch", "Unreadable") },
+      { name: "binding failure", error: new Error("native binding unavailable") },
+    ])("still asks the process handle after a native $name", ({ error }) => {
+      mockProcessPlatform("win32");
+      identity.mockImplementation(() => {
+        throw error;
+      });
+      spawn.mockReturnValueOnce({ status: 0, stdout: "2026-11-27T15:12:01.4049740Z" });
+
+      expect(readWindowsProcessStartTimeSync(6888, 5000, { SystemRoot: "D:\\Native" })).toBe(
+        Date.parse("2026-11-27T15:12:01.404Z"),
+      );
+      expect(spawn.mock.calls.map((call) => call[0])).toEqual([shellPath]);
+      expect(spawn.mock.calls[0]?.[1]?.join(" ")).toContain("GetProcessById(6888)");
     });
 
     it.each([
