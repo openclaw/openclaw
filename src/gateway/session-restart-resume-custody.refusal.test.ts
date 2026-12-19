@@ -259,17 +259,44 @@ it.each([
       saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
       restore.mockRejectedValue(new OperatorRefusalError("requester-source-unavailable"));
 
-      await restartRecovery();
-      await restartRecovery();
+      const warnings = [await restartRecovery(), await restartRecovery()];
 
       const settled = subagentRuns.get(child.runId);
-      expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(delivered ? 0 : 1);
+      const unprovenIncarnation = evidence === "empty successor";
+      expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(
+        delivered || unprovenIncarnation ? 0 : 1,
+      );
       expect(settled?.delivery?.status).toBe(delivered ? "delivered" : "discarded");
       if (delivered) {
         expect(settled?.delivery?.requesterDelivery).toMatchObject({ state: "consumed", runId });
       }
       expect(settled?.lateExecCompletion).toEqual(child.lateExecCompletion);
       expect(settled?.requesterSettleWake).toBeUndefined();
+      if (unprovenIncarnation) {
+        expect(await notices(chat, `Saved output for ${child.runId}`)).toEqual([]);
+        expect(
+          warnings.map((lines) =>
+            lines.filter((line) => line.includes("incarnation could not be proven")),
+          ),
+        ).toEqual([
+          [
+            expect.stringContaining(
+              "settled 1 refused results without a chat notice because the original requester incarnation could not be proven; their results remain in the subagent run records.",
+            ),
+          ],
+          [],
+        ]);
+        subagentRuns.delete(child.runId);
+        clearSubagentRunsReadCacheForTest();
+        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+        expect(subagentRuns.get(child.runId)).toMatchObject({
+          completionRequesterSessionId: original.sessionId,
+          completionRequesterLifecycleRevision: original.lifecycleRevision,
+          suppressCompletionDelivery: true,
+          completion: child.completion,
+          delivery: { status: "discarded", lastError: MISSING_SOURCE_NOTICE },
+        });
+      }
     }),
 );
 
