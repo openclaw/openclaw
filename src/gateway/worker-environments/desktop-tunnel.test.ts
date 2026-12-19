@@ -59,8 +59,8 @@ async function ready(fake: ReturnType<typeof fakeRunner>, count = 1) {
   fake.starts[count - 1]!.process.becomeReady();
 }
 
-async function connected(ownerEpoch = 1, options: Parameters<typeof setup>[1] = {}) {
-  const context = setup(fakeRunner(undefined, true), options);
+async function connected(ownerEpoch = 1) {
+  const context = setup(fakeRunner(undefined, true));
   const result = await acquire(context.manager, ownerEpoch, PLAIN_DESKTOP);
   return { ...context, ...result };
 }
