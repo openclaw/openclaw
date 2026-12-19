@@ -251,17 +251,20 @@ suite.define(() => {
       notices: Notices,
       run: (thread: Locator, last: Locator, page: Page) => Promise<void>,
     ) =>
-      suite.withPage(pageOptions, async ({ page }) => {
-        await installMockGateway(page, {
-          historyMessages: [prompt, history.at(-1)!, ...notices],
-          presenceUsers: [{ ...viewer, self: true }],
-        });
-        await page.goto(suite.server.baseUrl + "chat");
-        const thread = page.locator(".chat-thread");
-        const last = thread.locator(".chat-notice, .chat-run-failure").last();
-        await last.waitFor();
-        await run(thread, last, page);
-      });
+      suite.withPage(
+        { ...pageOptions, viewport: { ...pageOptions.viewport, height: 1400 } },
+        async ({ page }) => {
+          await installMockGateway(page, {
+            historyMessages: [prompt, history.at(-1)!, ...notices],
+            presenceUsers: [{ ...viewer, self: true }],
+          });
+          await page.goto(suite.server.baseUrl + "chat");
+          const thread = page.locator(".chat-thread");
+          const last = thread.locator(".chat-notice, .chat-run-failure").last();
+          await last.waitFor();
+          await run(thread, last, page);
+        },
+      );
     if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
       for (const scenario of serverNoticeScenarios) {
         await withNotices(scenario.notices, async (thread, last, page) => {
@@ -291,6 +294,8 @@ suite.define(() => {
     );
     await withNotices(notices, async (thread) => {
       const failures = thread.locator("openclaw-chat-run-failure-notice");
+      await failures.getByText(/^Task "Fix the parser" finished/u).waitFor();
+      await failures.getByText("Some files were too large to save", { exact: true }).waitFor();
       await expect.poll(() => failures.count()).toBe(6);
       expect(await failures.locator("button").count()).toBe(0);
       const files = failures.getByLabel("Some files were too large to save");

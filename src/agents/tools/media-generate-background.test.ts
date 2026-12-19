@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 vi.mock("../media-generation-activity.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../media-generation-activity.js")>();
   const { observeMediaActivity } =
@@ -17,7 +18,6 @@ import { resetAgentEventsForTest } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveGeneratedMediaSessionDeliveryRoute } from "../subagents/announce/subagent-announce-origin.js";
 import {
@@ -245,6 +245,27 @@ it("settles without a second send when the message tool already delivered the me
   ).resolves.toEqual({ status: "delivered" });
   expect(announce).not.toHaveBeenCalled();
 });
+it("announces only the remaining files when the message tool sent part of a batch", async () => {
+  const sent = "/tmp/track.mp3";
+  const cover = { type: "image", mimeType: "image/png", path: "/tmp/cover.png" } as const;
+  transcriptMocks.events = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        openclawDelivery: { mediaUrls: [`file://${sent}`] },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true },
+      },
+    },
+  ];
+  await musicGenerationTaskLifecycle.wakeTaskCompletion({
+    ...completion("music", "Generated a track and cover art.", [sent, cover.path]),
+    attachments: [{ type: "audio", mimeType: "audio/mpeg", path: sent }, cover],
+  });
+  expect(announce.mock.lastCall?.[0].internalEvents).toMatchObject([
+    { mediaUrls: [cover.path], attachments: [cover] },
+  ]);
+});
 it("still wakes the requester after a nonfinal message-tool media send", async () => {
   const path = "/tmp/generated-preview-sent.png";
   transcriptMocks.events = [
@@ -330,11 +351,9 @@ it.each(["admission", "generation"] as const)(
   async (phase) => {
     const error = new Error(phase);
     const cleanupError = new Error("cleanup failed");
-    const cleanupStarted = createDeferredCore();
-    const finishCleanup = createDeferredCore();
+    const cleanupGate = createEnteredGate();
     const release = vi.fn(async () => {
-      cleanupStarted.resolve();
-      await finishCleanup.promise;
+      await cleanupGate.hold();
       throw cleanupError;
     });
     const lifecycle = {
@@ -367,10 +386,10 @@ it.each(["admission", "generation"] as const)(
       },
       run,
     }).catch(observed);
-    await cleanupStarted.promise;
+    await cleanupGate.entered;
     expect(observed).not.toHaveBeenCalled();
     expect(lifecycle.failTaskRun).not.toHaveBeenCalled();
-    finishCleanup.resolve();
+    cleanupGate.release();
     await outcome;
     expect(release).toHaveBeenCalledOnce();
     expect(observed).toHaveBeenCalledExactlyOnceWith(

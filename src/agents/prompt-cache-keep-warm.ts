@@ -71,7 +71,7 @@ import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapsh
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import { resolveHandoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
 import {
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
@@ -474,7 +474,11 @@ async function readPlan(
     replaysWholeHistory({
       messages: (await project(messages)).windowed,
       route: `${route.provider}/${route.model}`,
-      maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
+      maxBytes: resolveHandoffMaxBytes({
+        contextTokens: contextWindow,
+        config: cfg,
+        maxActiveTranscriptBytes,
+      }),
       recorded: messages,
       now: Date.now(),
       cacheLifetimeMs: (history) =>
@@ -709,6 +713,12 @@ async function summarizeIdleSession(params: {
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
+  const limits = resolveEmbeddedSessionContextLimits({
+    contextTokenBudget: compaction.contextWindow,
+  });
+  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+    return { ok: false, error: "history guard requires compaction", cancelled: true };
+  }
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
   // requests a switch view, which a whole-history summary request would not reuse, and older
   // turns before it can fall outside the window the summary request reads.
@@ -768,7 +778,9 @@ async function summarizeIdleSession(params: {
         manager.startsAfterOmittedHistory() &&
         !pathEntries.some((entry) => entry.type === "compaction"),
     },
-    toolNames: new Set(pin.tools.map((tool) => tool.name)),
+    // Pinned schemas preserve the cache prefix. Only the turn that uses this
+    // checkpoint knows which tools are callable, including deferred tools.
+    toolNames: new Set(),
     additionalInstructions: buildCoreCompactionInstructions(
       undefined,
       preparation.latestUnresolvedUserRequest,

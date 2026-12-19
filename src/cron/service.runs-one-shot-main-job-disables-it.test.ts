@@ -69,6 +69,7 @@ async function fixture(
   return {
     deps,
     tick,
+    finished: finished.promise,
     get cron() {
       return owner.cron;
     },
@@ -225,6 +226,7 @@ it.each(["scheduled", "manual", "paused manual", "manual enabled mid-run"] as co
       held.release.resolve({ status: "ok" });
       await running;
     }
+    expect(await f.finished).toMatchObject({ jobId: job.id, status: "error" });
     expect(f.history(job.id).map((entry) => entry.status)).toEqual(["error"]);
     expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
   },

@@ -27,6 +27,7 @@ import { danger, logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
+import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
 import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
@@ -66,7 +67,11 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
 };
 
 export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
-  if (!ctx.isGuildMessage || ctx.historyLimit <= 0 || ctx.inboundEventKind !== "user_request") {
+  if (
+    !ctx.isGuildMessage ||
+    ctx.inboundEventKind !== "user_request" ||
+    (ctx.historyLimit <= 0 && !resolveDiscordReferencedReplyMessage(ctx.message))
+  ) {
     return await processDiscordMessageWithHistory(ctx);
   }
   const historyEdits = createDiscordHistoryEditWindow(ctx.client, ctx.messageChannelId);
@@ -172,12 +177,7 @@ async function processDiscordMessageWithHistory(
     (!referenceChannel || referenceChannel === messageChannelId) &&
     referenced.id === ctxPayload.ReplyToId &&
     referenceAuthor
-      ? {
-          id: referenced.id,
-          authorId: referenceAuthor.id,
-          editedTimestamp: referenced.rawData.edited_timestamp,
-          timestamp: referenced.rawData.timestamp,
-        }
+      ? referenced
       : undefined;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;
@@ -354,7 +354,6 @@ async function processDiscordMessageWithHistory(
       if (abortSignal?.aborted) {
         return false;
       }
-      await reactions.maybeBindToToolReaction(payload);
       await reactions.controller.setTool(payload.name);
       return await draftPreview.pushToolEvent(payload);
     },
@@ -616,7 +615,11 @@ async function processDiscordMessageWithHistory(
       dispatchAborted = true;
       return;
     }
-    const preparedResult = await dispatchChannelInboundTurn({
+    const dispatchTrackedTurn: typeof dispatchChannelInboundTurn = (input) =>
+      withDiscordReactionTracking(reactions.bindTrackedReaction, () =>
+        dispatchChannelInboundTurn(input),
+      );
+    const preparedResult = await dispatchTrackedTurn({
       cfg,
       channel: "discord",
       accountId: route.accountId,

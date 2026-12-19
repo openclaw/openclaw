@@ -36,6 +36,7 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
       now: number,
       insertedAt: number,
       limits: { maxRows: number; pruneBatchRows: number },
+      insertedCount = 1,
     ): void {
       const siblingWriteRevision = isPostgresSqlConnection(db)
         ? undefined
@@ -51,7 +52,7 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
       const retention =
         cached && cached.siblingWriteRevision === siblingWriteRevision
           ? {
-              rowCount: cached.rowCount + 1,
+              rowCount: cached.rowCount + insertedCount,
               nextExpiryAt: Math.min(cached.nextExpiryAt, insertedAt + config.retentionMs),
             }
           : {

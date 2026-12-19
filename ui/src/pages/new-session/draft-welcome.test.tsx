@@ -13,12 +13,19 @@ function row(id: string, label: string, time: number, agent = "main"): GatewaySe
 
 function roster(rows: GatewaySessionRow[], revision = 1) {
   const listeners = new Set<() => void>();
+  const listSnapshot = () => ({
+    result: sessionsResult(rows, revision),
+    loading: false,
+    error: null,
+    agentId: null,
+  });
   return {
-    state: { result: sessionsResult(rows, revision) },
+    listSnapshot,
     listeners,
-    subscribe(notify: () => void) {
-      listeners.add(notify);
-      return () => listeners.delete(notify);
+    subscribeList(_scope: unknown, notify: (snapshot: ReturnType<typeof listSnapshot>) => void) {
+      const update = () => notify(listSnapshot());
+      listeners.add(update);
+      return () => listeners.delete(update);
     },
     publish: () => listeners.forEach((notify) => notify()),
   };

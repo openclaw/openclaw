@@ -62,6 +62,41 @@ fs.readSync = (fd, ...args) => {
   },
 );
 
+it.skipIf(process.platform === "win32").each(["shared", "separate"] as const)(
+  "names an unsafe update temp directory and its chmod fix instead of asking for a rerun (%s state root)",
+  async (layout) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      const source = openOpenClawStateDatabase({ env: state.env }).path;
+      await closeStateDatabaseForTest();
+      const original = fs.readFileSync(source);
+      const unsafe = layout === "shared" ? state.root : path.join(state.root, "shared-tmp");
+      const updateTmp = path.join(unsafe, "update-tmp");
+      fs.mkdirSync(updateTmp, { recursive: true });
+      fs.chmodSync(unsafe, 0o775);
+      if (layout === "separate") {
+        fs.rmSync(path.join(state.stateDir, "tmp"), { recursive: true, force: true });
+        fs.writeFileSync(path.join(state.stateDir, "tmp"), "");
+      }
+      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+      vi.stubEnv("TMPDIR", updateTmp);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+
+      const failure = await prepareDoctorDatabasePreflight({ scope: "state" }).catch(
+        (cause: unknown) => cause,
+      );
+
+      expect(failure).toMatchObject({ name: "DoctorUnreadableStateDatabaseError" });
+      expect(String(failure)).toContain("found no safe temp directory");
+      expect(String(failure)).toContain(`chmod go-w '${fs.realpathSync(unsafe)}'`);
+      expect(String(failure)).not.toContain("rerun the command; if it repeats");
+      expect(fs.readFileSync(source)).toEqual(original);
+    });
+  },
+);
+
 it.each([false, true])(
   "keeps an idle WAL agent store's update generation when preserving sources: %s",
   async (preserveSourceArtifacts) => {

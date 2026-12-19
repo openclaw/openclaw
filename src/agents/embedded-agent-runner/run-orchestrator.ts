@@ -37,6 +37,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunExecutionGrant } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agent-scope.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
@@ -134,6 +135,9 @@ export function runEmbeddedAgent(
           ...internalParamsInput,
           permissionMode: grant?.permissionMode,
           sessionRoot: grant?.sessionRoot,
+          ...(grant?.permissionCeiling === "read-only"
+            ? { toolsAllow: narrowToolsAllowToSenderCeiling(internalParamsInput.toolsAllow) }
+            : {}),
           config,
           lifecycleGeneration,
           ...(pluginGeneration ? { pluginGeneration } : {}),
@@ -244,6 +248,10 @@ async function runEmbeddedAgentForSession(
         assertInitialOperatorModelPolicy(params, sessionAdmission?.entry);
         const cliDispatched = await runEmbeddedAgentViaCliBackendIfEligible({
           ...params,
+          // CLI backends run their own tools, so every sender ceiling holds to the allowlist.
+          ...(readRunExecutionGrant(params)?.permissionCeiling
+            ? { toolsAllow: narrowToolsAllowToSenderCeiling(params.toolsAllow) }
+            : {}),
           sessionTarget: { ...params.sessionTarget, ...runSessionTarget },
         });
         if (cliDispatched) {

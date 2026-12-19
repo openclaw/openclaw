@@ -132,7 +132,7 @@ it("status projects recent driver loss until explicit reconciliation", async () 
       rule: "inactive-driver-dead",
     },
   });
-  expect(snapshot).not.toHaveBeenCalled();
+  expect(snapshot).toHaveBeenCalledOnce();
   snapshot.mockRestore();
   expect(await run.readAsync()).toEqual(run.recorded);
   await run.reconcile({ explicit: true });

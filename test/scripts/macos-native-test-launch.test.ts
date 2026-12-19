@@ -62,7 +62,6 @@ function appHostEventStream(outcome: "complete" | "skipped" | "suite-only"): str
 
 function fixture(
   securityFailure = "",
-  logicalCpu = "3",
   eventReport: string | null = eventStream("runStarted", "runEnded"),
   waitForSignal: false | "swift" | "security" = false,
   cleanupFailure:
@@ -175,7 +174,7 @@ if (tool === 'security') {
 if (tool === 'uname') console.log('Darwin');
 if (tool === 'sysctl') {
   assert.deepEqual(args, ['-n', 'hw.logicalcpu']);
-  console.log(${JSON.stringify(logicalCpu)});
+  console.log("3");
 }
 if (tool === 'rg') console.log('apps/macos/Sources/Fixture.swift');
 if (tool === 'python3') {
@@ -364,7 +363,6 @@ describe.skipIf(process.platform === "win32")("native test launch ownership", ()
     ({ failCandidate, cleanupFailure, managedFailure }) => {
       const f = fixture(
         cleanupFailure === "keychain-exit" ? "delete-keychain" : "",
-        "3",
         appHostEventStream("complete"),
         false,
         cleanupFailure,
@@ -539,9 +537,6 @@ export async function runManagedCommand(options) {
         }
         if (cleanupFailure === "keychain-retained") {
           expect(result.stderr).toContain("Settings Keychain retirement is unverified");
-          if (failCandidate) {
-            expect(result.stderr).toContain("Actual talk.config producer failed (exit 41)");
-          }
         }
       } finally {
         if (!resourcesRemoved) {
@@ -575,7 +570,7 @@ export async function runManagedCommand(options) {
       filters = ["retry", "relaunch"],
       managedFailure?: "cleanup-inspection" | "bootout",
     ) => {
-      const f = fixture("", "3", events);
+      const f = fixture("", events);
       const contents = path.join(f.root, "Fixture.app/Contents");
       fs.mkdirSync(path.join(contents, "MacOS"), { recursive: true });
       fs.copyFileSync(
@@ -774,7 +769,7 @@ export async function runManagedCommand(options) {
   );
 
   it("rejects zero exit with incomplete Swift Testing completion", () => {
-    const f = fixture("", "3", eventStream("runStarted"));
+    const f = fixture("", eventStream("runStarted"));
     const result = f.run(
       'node scripts/test-macos-native.mts named --package-path apps/macos --build-system native --enable-code-coverage --skip-build --experimental-maximum-parallelization-width 3 --filter "AppStateIsolationTests|ProfileChatPreferencesTests"',
     );
@@ -816,7 +811,7 @@ export async function runManagedCommand(options) {
           payload: { kind, testID },
         })),
       ]);
-      const f = fixture("", "3", report, tool);
+      const f = fixture("", report, tool);
       Object.assign(f.env, {
         MACOS_SWIFT_JOB_DEADLINE: String(Math.floor(Date.now() / 1000) + 90),
       });

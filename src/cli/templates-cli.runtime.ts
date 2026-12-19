@@ -10,12 +10,15 @@ import { listConfiguredMcpServers } from "../config/mcp-config.js";
 import { resolveConfigPath } from "../config/paths.js";
 import { redactSensitiveArgv } from "../config/redact-argv.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { assertCliInspectionSnapshotSize } from "../infra/sqlite-snapshot-policy.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
+import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import {
   withArtifactPreservingStateReads,
   withOpenClawStateDatabaseReadSnapshot,
 } from "../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawStateLease } from "../state/openclaw-state-lease.js";
 import { applyTemplateAddPlanStateless } from "../templates/add-stateless.js";
 import { TEMPLATE_ADD_RESULT_SCHEMA_VERSION, TemplateAddMutationError } from "../templates/add.js";
@@ -248,6 +251,26 @@ export async function runTemplatesAddCommand(
     }
   };
   if (opts.dryRun) {
+    if (!isStatePostgres()) {
+      try {
+        assertCliInspectionSnapshotSize(
+          resolveOpenClawStateSqlitePath(),
+          "Template preview",
+          "Preview the template in an isolated OpenClaw profile with comparable configuration.",
+        );
+      } catch (error) {
+        const message = sanitizeTerminalText(
+          error instanceof Error ? error.message : String(error),
+        );
+        emitTemplateFailure(opts.json, message, {
+          schemaVersion: TEMPLATE_ADD_PLAN_SCHEMA_VERSION,
+          stability: TEMPLATE_OUTPUT_STABILITY,
+          ok: false,
+          error: { code: "template_preview_snapshot_unavailable", message },
+        });
+        return;
+      }
+    }
     return await withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(() => run({ mode: "preview" })),
     );

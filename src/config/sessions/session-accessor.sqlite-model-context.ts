@@ -53,6 +53,7 @@ import type {
 } from "./session-history-read.types.js";
 import {
   readModelContextNavigationPages,
+  readModelContextNavigationRevision,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import {
@@ -319,6 +320,21 @@ export function readSessionTranscriptContextSeed(
   return result.found ? result.value : { ...readSessionContextSeed([], seed), header: undefined };
 }
 
+function withTranscriptNavigationSnapshot<T>(
+  db: OpenClawAgentDatabase["db"],
+  sessionId: string | undefined,
+  read: (navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>) => T,
+): T {
+  // A nested read may already be pinned to rows older than the live cache receipts.
+  const revision =
+    sessionId !== undefined && !db.isTransaction
+      ? readModelContextNavigationRevision(db, sessionId)
+      : undefined;
+  return runSqliteReadSnapshotSync(db, () => read(revision), {
+    operationLabel: "session context snapshot read",
+  });
+}
+
 function withTranscriptContextSnapshot<T>(
   scope: SessionTranscriptReadScope,
   read: (snapshot: TranscriptContextSnapshot) => T,
@@ -328,12 +344,16 @@ function withTranscriptContextSnapshot<T>(
 ): { found: true; value: T } | { found: false } {
   const { through, limits } = selection.kind === "model" ? selection : {};
   const seed = selection.kind === "messages" ? selection.seed : undefined;
+  const compactedReader = !isMainThread && (selection.kind === "messages" || limits !== undefined);
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
-      runSqliteReadSnapshotSync(
+      withTranscriptNavigationSnapshot(
         database.db,
-        () => {
+        limits !== undefined || (compactedReader && !isPostgresSqlConnection(database.db))
+          ? resolved.sessionId
+          : undefined,
+        (navigationWriteRevision) => {
           const db = getSessionKysely(database.db);
           const nativeJsonValid = jsonValid(database.db, sql`coalesce(event_json, '{}')`);
           const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
@@ -425,6 +445,7 @@ function withTranscriptContextSnapshot<T>(
             prepared,
           } = readModelContextNavigationPages({
             database: database.db,
+            navigationWriteRevision,
             sessionId: resolved.sessionId,
             version,
             anchorId: through?.entryId,
@@ -436,15 +457,18 @@ function withTranscriptContextSnapshot<T>(
             ),
             readRows,
             readCompacted:
-              (selection.kind === "messages" || limits !== undefined) &&
-              !fence &&
-              (!through || (limits && through.rawSeq === version.rawSeq)) &&
-              !isMainThread &&
+              compactedReader &&
+              (!fence || (selection.kind === "model" && !through)) &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
                       kind: selection.kind,
-                      throughEntryId: through?.entryId,
+                      prefixToken:
+                        typeof navigationWriteRevision === "string"
+                          ? navigationWriteRevision
+                          : undefined,
+                      through,
+                      fence,
                     })
                 : undefined,
           });
@@ -701,7 +725,6 @@ function withTranscriptContextSnapshot<T>(
             },
           });
         },
-        { operationLabel: "session context snapshot read" },
       ),
     toDatabaseOptions(resolved),
   );

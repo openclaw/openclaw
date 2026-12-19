@@ -23,6 +23,11 @@ describe("managed worktree protocol schemas", () => {
   it("accepts the additive worktree method payloads", () => {
     expect(createWorktree({ repoRoot: "/repo", name: "task-one", baseRef: "main" })).toBe(true);
     expect(remove({ id: "id", force: true })).toBe(true);
+    expect(remove({ id: "id", ifLossless: true, ownerCleanup: { terminalBefore: 1 } })).toBe(true);
+    accepts(RemoveResult, {
+      removed: false,
+      cleanup: { outcome: "retained-busy", at: 3, reason: "owner active" },
+    });
     expect(gc({})).toBe(true);
     expect(createSession({ agentId: "main", worktree: true })).toBe(true);
     expect(createSession({ agentId: "main", catalogId: "claude" })).toBe(true);
@@ -101,6 +106,8 @@ describe("managed worktree protocol schemas", () => {
       outcome: "partial",
       issues: [{ id: "retained", stage: "snapshots", outcome: "failed", reason: "unavailable" }],
       issueCount: 1,
+      failedCount: 1,
+      failuresByStage: { snapshots: 1 },
       protectedCount: 1,
       protectionReasons: { "branch-moved": 1 },
       limitsSatisfied: null,
@@ -115,10 +122,13 @@ describe("managed worktree protocol schemas", () => {
       },
     };
     accepts(GcResult, receipt);
+    rejects(GcResult, { ...receipt, failuresByStage: { snapshots: -1 } });
+    rejects(GcResult, { ...receipt, failuresByStage: { unknown: 1 } });
     accepts(GcResult, {
       ...receipt,
       state: "completed",
       outcome: "partial",
+      failuresByStage: { "git-maintenance": 1 },
       gitMaintenance: { repoRoot: "/repo", stage: "suspended" },
       issues: [{ stage: "git-maintenance", outcome: "failed", reason: "pack checksum mismatch" }],
     });

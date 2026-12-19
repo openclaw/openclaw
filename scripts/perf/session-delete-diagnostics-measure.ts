@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { observeConnection } from "../../src/infra/database-engine/observation.js";
 import { runSqliteImmediateTransactionSync } from "../../src/infra/sqlite-transaction.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 assert(globalThis.gc, "Run with --expose-gc");
 const db = observeConnection(new DatabaseSync(":memory:"));
@@ -51,9 +51,6 @@ function timing(label: string, enabled: boolean) {
     load: loadavg(),
   });
 }
-function sampledBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + sampledBytes(child), 0);
-}
 async function allocation(label: string, enabled: boolean) {
   globalThis.gc!();
   const inspector = new Session();
@@ -63,7 +60,12 @@ async function allocation(label: string, enabled: boolean) {
   }
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
   inspector.disconnect();
-  rows.push({ label, enabled, iterations, sampledAllocatedBytes: sampledBytes(profile.head) });
+  rows.push({
+    label,
+    enabled,
+    iterations,
+    sampledAllocatedBytes: sumSampledHeapBytes(profile.head),
+  });
 }
 try {
   for (let index = 0; index < 10_000; index++) {

@@ -1,27 +1,52 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { createApprovalAgentLabel } from "../../components/approval-agent.tsx";
 import "../../components/modal-dialog.tsx";
+import { getLocale } from "../../lib/reactive/i18n.ts";
 import { roleText } from "./access-text.ts";
 import { guestCodeModeAgents, switchableQuickjsAgents } from "./people-roles.ts";
 import type { Role } from "./types.ts";
 
 export type QuickjsSwitch = (
   agentIds: readonly string[],
-) => Promise<{ saved: true } | { saved: false; error?: string }>;
+) => Promise<{ saved: true } | { saved: false; error?: string; unavailable?: true }>;
+
+function listNames(names: readonly string[]) {
+  return new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(names);
+}
+
+function namedText(single: string, plural: string, names: readonly string[]) {
+  return names.length === 1
+    ? roleText(single, { agent: names[0]! })
+    : roleText(plural, { agents: listNames(names) });
+}
 
 export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: QuickjsSwitch }) {
+  const label = createApprovalAgentLabel();
   const agents = createMemo(() => guestCodeModeAgents(props.roles));
-  const nodeAgents = createMemo(() =>
-    agents().flatMap((agent) => (agent.reason === "node_executor" ? [agent] : [])),
-  );
   const switchable = createMemo(() => switchableQuickjsAgents(props.roles));
-  const quickjsUnavailable = createMemo(
-    () => nodeAgents().find((agent) => agent.quickjsUnavailable !== undefined)?.quickjsUnavailable,
-  );
+  const names = (agentIds: readonly string[]) =>
+    agentIds.map((agentId) => {
+      const name = label(agentId);
+      return name === agentId ? agentId.charAt(0).toUpperCase() + agentId.slice(1) : name;
+    });
+  const unavailableReasons = createMemo(() => [
+    ...new Set(
+      agents().flatMap((agent) =>
+        agent.reason === "quickjs_unavailable"
+          ? [agent.detail]
+          : agent.quickjsUnavailable === undefined
+            ? []
+            : [agent.quickjsUnavailable],
+      ),
+    ),
+  ]);
   const [confirming, setConfirming] = createSignal<readonly string[] | null>(null);
   const [saving, setSaving] = createSignal(false);
+  const [refused, setRefused] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const open = () => {
     setError(null);
+    setRefused(false);
     setConfirming(switchable());
   };
   const close = (event?: Event) => {
@@ -39,6 +64,7 @@ export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: Qui
       if (result.saved) {
         setConfirming(null);
       } else {
+        setRefused(result.unavailable === true);
         setError(result.error || roleText("codeModeSwitchFailed"));
       }
     } catch (failure) {
@@ -54,42 +80,22 @@ export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: Qui
           <p>
             <strong>
               {roleText("codeModeOff", {
-                agents: agents()
-                  .map((agent) => agent.agentId)
-                  .join(", "),
+                agent: listNames(names(agents().map((agent) => agent.agentId))),
               })}
             </strong>
           </p>
-          <Show when={nodeAgents().length > 0}>
-            <p class="ocid-access__hint">{roleText("codeModeNodeBody")}</p>
+          <Show when={switchable().length > 0}>
+            <p class="ocid-access__hint">
+              {namedText("codeModeOffBody", "codeModeOffBodyPlural", names(switchable()))}
+            </p>
           </Show>
-          <Show when={quickjsUnavailable()}>
-            {(detail) => (
-              <p class="ocid-access__hint">
-                {roleText("codeModeQuickjsCannotLoad", { detail: detail() })}
-              </p>
-            )}
+          <Show when={unavailableReasons().length > 0}>
+            <p class="ocid-access__hint">{roleText("codeModeRunnerUnavailable")}</p>
+            <details class="ocid-access__details">
+              <summary>{roleText("codeModeDetails")}</summary>
+              <For each={unavailableReasons()}>{(reason) => <p>{reason}</p>}</For>
+            </details>
           </Show>
-          <For each={agents()} keyed={(agent) => agent.agentId}>
-            {(agent) => {
-              const unavailable = () => {
-                const current = agent();
-                return current.reason === "quickjs_unavailable" ? current : undefined;
-              };
-              return (
-                <Show when={unavailable()}>
-                  {(blocked) => (
-                    <p class="ocid-access__hint">
-                      {roleText("codeModeQuickjsUnavailable", {
-                        agent: blocked().agentId,
-                        detail: blocked().detail,
-                      })}
-                    </p>
-                  )}
-                </Show>
-              );
-            }}
-          </For>
         </div>
         <Show when={props.switchToQuickjs && switchable().length > 0}>
           <button type="button" class="btn btn--sm" onClick={open}>
@@ -108,18 +114,22 @@ export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: Qui
               >
                 <div class="exec-approval-card ocid-code-mode-dialog">
                   <div class="exec-approval-title">{roleText("codeModeSwitchTitle")}</div>
-                  <p>{roleText("codeModeSwitchBody")}</p>
-                  <ul class="ocid-code-mode-dialog__changes">
-                    <For each={agentIds()}>
-                      {(agentId) => (
-                        <li>
-                          <code>{`agents.entries.${agentId}.tools.codeMode.executor`}</code> →{" "}
-                          <code>quickjs</code>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                  <p class="ocid-access__hint">{roleText("codeModeSwitchActivation")}</p>
+                  <p>
+                    {namedText("codeModeSwitchBody", "codeModeSwitchBodyPlural", names(agentIds()))}
+                  </p>
+                  <details class="ocid-access__details">
+                    <summary>{roleText("codeModeSwitchShowChange")}</summary>
+                    <ul class="ocid-code-mode-dialog__changes">
+                      <For each={agentIds()}>
+                        {(agentId) => (
+                          <li>
+                            <code>{`agents.entries.${agentId}.tools.codeMode.executor`}</code> →{" "}
+                            <code>quickjs</code>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </details>
                   <Show when={error()}>
                     <p class="callout danger" role="alert">
                       {error()}
@@ -132,7 +142,7 @@ export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: Qui
                     <button
                       type="button"
                       class="btn primary"
-                      disabled={saving()}
+                      disabled={saving() || refused()}
                       aria-busy={saving() ? "true" : undefined}
                       onClick={() => void confirm(switchToQuickjs(), agentIds())}
                     >

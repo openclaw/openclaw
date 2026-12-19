@@ -20,6 +20,7 @@ import {
   isExecCompletionInputProvenance,
   isHostGeneratedInputProvenance,
 } from "../../sessions/input-provenance.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
@@ -202,6 +203,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     transcriptPrompt: turn.transcriptCommandBody,
     media: turn.followupRun.media,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+    modelWorkState: params.modelWorkState,
     contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     currentInboundEventKind: turn.followupRun.currentInboundEventKind,
@@ -215,7 +217,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     suppressNextUserMessagePersistence: params.suppressQueuedUserPersistenceForCandidate,
     onUserMessagePersisted: params.notifyUserMessagePersisted,
     prepareAssistantTranscriptMessage: turn.opts?.prepareAssistantTranscriptMessage,
-    toolsAllow: turn.opts?.toolsAllow,
+    toolsAllow: readToolGrant(turn.opts),
     disableTools: turn.opts?.disableTools,
     bootstrapContextMode: turn.opts?.bootstrapContextMode,
     bootstrapContextRunKind: params.bootstrapContextRunKind,

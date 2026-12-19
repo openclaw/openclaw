@@ -268,6 +268,24 @@ describe("automations output contract", () => {
     expect(gatewayCall).toHaveBeenCalledTimes(4);
   });
 
+  it("keeps due as the default and explains how to run a future job manually", async () => {
+    const gatewayCall = vi.fn().mockResolvedValue({ ok: true, ran: false, reason: "not-due" });
+    mockGateway(gatewayCall);
+    const tool = createCronTool();
+    const result = await tool.execute("not-due", { action: "run", jobId: "job" });
+    expect(gatewayCall.mock.calls[0]?.[2]).toEqual({
+      id: "job",
+      mode: "due",
+      waitTimeoutMs: 60_000,
+    });
+    expect(result.details).toMatchObject({
+      ran: false,
+      reason: "not-due",
+      note: expect.stringContaining('runMode: "force"'),
+    });
+    expectOutput(tool, result.details);
+  });
+
   it("still runs on a shipped Gateway that rejects the run wait", async () => {
     const gatewayCall = vi
       .fn()

@@ -66,13 +66,13 @@ function cacheLocation(root: string, directory: string) {
   return { stampPath: planned.stampPath, outputRoot: planned.outputRoot, record: planned.record };
 }
 
-function inputSignature(metadata: string, inputs: string[], hashes: Record<string, string>) {
+function inputSignature(metadata: string, inputs: string[], hashes: Record<string, string | null>) {
   return hashVitestWorkerArtifact(
     JSON.stringify([
       metadata,
       inputs.map((file) => {
         const hash = hashes[file];
-        if (!hash) {
+        if (hash !== null && (typeof hash !== "string" || !hash)) {
           throw new Error(`Compiler input hash unavailable: ${file}`);
         }
         return [file, hash];
