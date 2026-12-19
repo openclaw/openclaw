@@ -77,7 +77,7 @@ async function createActor(sessionKey: string, entry: InternalSessionEntry) {
   return { owner, [Symbol.asyncDispose]: () => actor.release() };
 }
 
-function targetFixture(sessionKey: string, sessionId = sessionKey) {
+function targetFixture(sessionKey: string, sessionId: string) {
   const identity = { agentId: "main", sessionKey, sessionId };
   const scope = {
     ...identity,
