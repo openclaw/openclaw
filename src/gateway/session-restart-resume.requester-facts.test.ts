@@ -53,6 +53,12 @@ const { signalPlugin } = await loadBundledPluginFacade<{ signalPlugin: ChannelPl
   pluginId: "signal",
   artifactBasename: "channel-plugin-api.ts",
 });
+// A Telegram private chat's id is the sender's user id.
+const TELEGRAM_SENDER = "2222";
+const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+  pluginId: "telegram",
+  artifactBasename: "channel-plugin-api.ts",
+});
 
 // What each channel's inbound context reports for a direct message from the requester.
 const requesters = {
@@ -60,6 +66,12 @@ const requesters = {
     plugin: signalPlugin,
     sender: { id: SIGNAL_SENDER, aliases: [SIGNAL_UUID] },
     chatId: SIGNAL_SENDER,
+  },
+  telegram: {
+    // Thread bindings need a running account's adapter; the DM tool policy stays Telegram's own.
+    plugin: { ...telegramPlugin, conversationBindings: undefined },
+    sender: { id: TELEGRAM_SENDER },
+    chatId: TELEGRAM_SENDER,
   },
 } satisfies Record<
   string,
@@ -213,6 +225,10 @@ const senderRules = (channel: string, senderId: string, deny?: string) => ({
   ...(deny ? { [`channel:${channel}:${deny}`]: { deny: ["exec"] } } : {}),
   ...WILDCARD_DENY,
 });
+// Telegram resolves a private chat's tool policy from the chat id.
+const telegramDmDeny = {
+  telegram: { direct: { [TELEGRAM_SENDER]: { tools: { deny: ["exec"] } } } },
+};
 
 it.for<Row>([
   {
@@ -231,6 +247,25 @@ it.for<Row>([
     label: "Signal UUID alias deny",
     channel: "signal",
     toolsBySender: senderRules("signal", SIGNAL_SENDER, SIGNAL_UUID),
+    outcome: "gated",
+  },
+  {
+    label: "Telegram sender exception only",
+    channel: "telegram",
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    outcome: "ran",
+  },
+  {
+    label: "Telegram sender exception and DM deny",
+    channel: "telegram",
+    channels: telegramDmDeny,
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    outcome: "gated",
+  },
+  {
+    label: "Telegram DM deny only",
+    channel: "telegram",
+    channels: telegramDmDeny,
     outcome: "gated",
   },
 ])(

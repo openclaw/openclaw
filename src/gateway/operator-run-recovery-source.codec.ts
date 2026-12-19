@@ -140,6 +140,8 @@ const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).
 const channelRequesterFactsSchema = z.strictObject({
   // Alternate sender addresses (#222513), matched by toolsBySender.
   senderAliases: z.array(boundedString).min(1).max(16).optional(),
+  // The direct chat the requester wrote from, read by direct-chat tool policy.
+  conversationId: boundedString.optional(),
 });
 export type ChannelRequesterFacts = z.infer<typeof channelRequesterFactsSchema>;
 const queuedSourceSchema = z.discriminatedUnion("kind", [
@@ -216,8 +218,8 @@ export function splitChannelRequesterFacts(source: QueuedOperatorRecoverySource)
   if (source.kind !== "channel" && source.kind !== "channel-owner") {
     return { requester: source };
   }
-  const { senderAliases, ...requester } = source;
-  return { requester, facts: { senderAliases } };
+  const { senderAliases, conversationId, ...requester } = source;
+  return { requester, facts: { senderAliases, conversationId } };
 }
 
 export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {

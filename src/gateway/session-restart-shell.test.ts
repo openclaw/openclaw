@@ -24,6 +24,7 @@ it.each(["deliver", "requester-facts", "replace-marker", "transcript-only"] as c
                   kind: "channel-owner" as const,
                   sender: requester,
                   senderAliases: ["alias:2222"],
+                  conversationId: "2222",
                 },
               }
             : { sourceRunId: runId };

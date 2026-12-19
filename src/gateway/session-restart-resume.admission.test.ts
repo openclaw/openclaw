@@ -764,6 +764,8 @@ it.each([
       const other = expectDefined(admins[1], "other administrator");
       // A channel-agnostic alternate address, as Signal and WhatsApp report (#222513).
       const alias = `alias:${person.identity.senderId}`;
+      // The direct chat the requester wrote from, which a shared main session key does not name.
+      const chat = `dm:${person.identity.senderId}`;
       const turn = await context(person.identity.senderId);
       const original = createAdmittedRunOperatorAuthority({
         ...expectDefined(
@@ -805,6 +807,8 @@ it.each([
               sessionKey: target.sessionKey,
               messageChannel: person.identity.channelId,
               agentAccountId: person.identity.accountId,
+              chatType: "direct",
+              conversationId: chat,
               senderId: person.identity.senderId,
               senderAliases: [alias],
             }),
@@ -826,6 +830,7 @@ it.each([
         scopes?: readonly string[];
         sender?: string;
         aliases?: string[];
+        chat?: string;
       }> = [];
       const enqueue = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
@@ -851,6 +856,7 @@ it.each([
             scopes: input.operatorAuthority?.scopes,
             sender: ctx.SenderId,
             aliases: ctx.SenderAliases,
+            chat: ctx.ChatId,
           });
           return {
             id: "restored-input",
@@ -892,6 +898,7 @@ it.each([
                   : ["operator.read", "operator.write"],
               sender: person.identity.senderId,
               aliases: [alias],
+              chat,
             },
           ]);
           const senderDeny = resolveSenderToolPolicy({

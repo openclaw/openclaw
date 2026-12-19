@@ -399,8 +399,8 @@ export function buildSessionEventContext(params: {
     }
   }
   // A resumed turn keeps its requester's sender, and what its message said beyond the sender id,
-  // so sender-keyed tool policy still applies. Only on that sender's channel account, where the
-  // raw ids name the same person.
+  // so sender- and chat-keyed tool policy still applies. Only on that sender's channel account,
+  // where the raw ids name the same person and chat.
   const restartSender =
     options.source === "restart" && !isSubagentSessionKey(sessionKey)
       ? (operatorAuthority?.channelOwner ?? operatorAuthority?.channelRecoverySource?.sender)
@@ -414,6 +414,9 @@ export function buildSessionEventContext(params: {
     const facts = options.restartRequesterFacts;
     if (facts?.senderAliases) {
       ctx.SenderAliases = [...facts.senderAliases];
+    }
+    if (facts?.conversationId) {
+      ctx.ChatId = facts.conversationId;
     }
   }
   setChannelSourceTurnId(ctx, options.sourceTurnId);

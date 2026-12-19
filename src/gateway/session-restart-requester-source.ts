@@ -9,9 +9,15 @@ import type {
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
 // What the requester's message said beyond its sender id, read from the origin the turn was
-// admitted with, so a resumed turn applies the same sender-keyed tool policy.
+// admitted with, so a resumed turn applies the same sender- and chat-keyed tool policy.
 function captureChannelRequesterFacts(origin: RequesterOrigin | undefined): ChannelRequesterFacts {
-  return origin?.senderAliases?.length ? { senderAliases: [...origin.senderAliases] } : {};
+  return {
+    ...(origin?.senderAliases?.length ? { senderAliases: [...origin.senderAliases] } : {}),
+    // Group tool policy resolves from the session; only a direct chat's policy needs its id.
+    ...(origin?.chatType === "direct" && origin.conversationId
+      ? { conversationId: origin.conversationId }
+      : {}),
+  };
 }
 
 export function captureSessionRestartOperatorSource(
