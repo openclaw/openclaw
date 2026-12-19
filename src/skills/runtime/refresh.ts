@@ -348,7 +348,11 @@ function scanDirtySources(): Promise<void> {
   return state.pending;
 }
 
-async function registerSource(selection: SkillsDiscoverySourceSelection, watch?: boolean) {
+async function registerSource(
+  selection: SkillsDiscoverySourceSelection,
+  watch?: boolean,
+  deferredEvictions?: string[],
+) {
   if (state.closing) {
     await state.closing;
   }
@@ -366,10 +370,14 @@ async function registerSource(selection: SkillsDiscoverySourceSelection, watch?:
       const oldest = state.sources.get(oldestKey)!;
       closeSource(oldest);
       state.sources.delete(oldestKey);
-      bumpSkillsSnapshotVersion({
-        workspaceDir: oldest.workspaceDir,
-        reason: "watch",
-      });
+      if (deferredEvictions) {
+        deferredEvictions.push(oldest.workspaceDir);
+      } else {
+        bumpSkillsSnapshotVersion({
+          workspaceDir: oldest.workspaceDir,
+          reason: "watch",
+        });
+      }
     }
     source = {
       selection,
@@ -502,7 +510,7 @@ export async function prepareSkillStatusFacts(
   return result.facts;
 }
 
-async function registerSkillsWatcher(params: SkillsWatcherParams) {
+async function registerSkillsWatcher(params: SkillsWatcherParams, deferredEvictions?: string[]) {
   if (state.closing) {
     await state.closing;
   }
@@ -525,6 +533,7 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
         plan: { input: captureSkillsSourcePlanInput(params.workspaceDir, params) },
       },
       params.config?.skills?.load?.watch,
+      deferredEvictions,
     );
   }
   const prepared = params.sourcePlan
@@ -559,6 +568,7 @@ async function registerSkillsWatcher(params: SkillsWatcherParams) {
         : undefined,
     },
     params.config?.skills?.load?.watch,
+    deferredEvictions,
   );
 }
 
@@ -580,32 +590,45 @@ export async function refreshSkillsDiscovery(
   for (const source of state.sources.values()) {
     source.dirty = true;
   }
-  if (params.config) {
-    const { listAgentIds, resolveAgentWorkspaceDir } =
-      await import("../../agents/agent-scope-config.js");
-    const agentIds = listAgentIds(params.config);
-    for (let offset = 0; offset < agentIds.length; offset += MAX_SOURCES) {
-      const registrations = await Promise.all(
-        agentIds.slice(offset, offset + MAX_SOURCES).map((agentId) =>
-          registerSkillsWatcher({
-            workspaceDir: resolveAgentWorkspaceDir(params.config!, agentId),
-            config: params.config,
-            pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-            agentId,
-          }),
-        ),
-      );
+  const sweepEvictions = params.config && !params.workspaceDir ? [] : undefined;
+  try {
+    if (params.config) {
+      const { listAgentIds, resolveAgentWorkspaceDir } =
+        await import("../../agents/agent-scope-config.js");
+      const agentIds = listAgentIds(params.config);
+      for (let offset = 0; offset < agentIds.length; offset += MAX_SOURCES) {
+        const registrations = await Promise.all(
+          agentIds.slice(offset, offset + MAX_SOURCES).map((agentId) =>
+            registerSkillsWatcher(
+              {
+                workspaceDir: resolveAgentWorkspaceDir(params.config!, agentId),
+                config: params.config,
+                pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+                agentId,
+              },
+              sweepEvictions,
+            ),
+          ),
+        );
+        await scanDirtySources();
+        registrations.forEach(readRegisteredSource);
+      }
+    } else {
+      if (!state.sources.size && params.workspaceDir) {
+        await registerSkillsWatcher({
+          workspaceDir: params.workspaceDir,
+          pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+        });
+      }
       await scanDirtySources();
-      registrations.forEach(readRegisteredSource);
     }
-  } else {
-    if (!state.sources.size && params.workspaceDir) {
-      await registerSkillsWatcher({
-        workspaceDir: params.workspaceDir,
-        pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-      });
+  } catch (error) {
+    if (sweepEvictions) {
+      for (const workspaceDir of sweepEvictions) {
+        bumpSkillsSnapshotVersion({ workspaceDir, reason: "watch" });
+      }
     }
-    await scanDirtySources();
+    throw error;
   }
   bumpSkillsSnapshotVersion({
     workspaceDir: params.workspaceDir,
