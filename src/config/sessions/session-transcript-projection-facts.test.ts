@@ -48,6 +48,7 @@ import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fen
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { createTranscriptEventInserter } from "./transcript-payload.js";
+import * as transcriptTree from "./transcript-tree.js";
 
 // mock-isolation: These owner transactions do not exercise background entry maintenance.
 vi.mock("./session-accessor.sqlite-maintenance-kick.js", () => ({
@@ -553,6 +554,7 @@ it.each([511, 512])("keeps the conservative taint limit at %s candidates", async
         }),
       ),
     );
+    using scans = vi.spyOn(transcriptTree, "scanSessionTranscriptTree");
     expect(
       readProjection(f.database, f.scope, (projection) =>
         readSessionTranscriptAccountingFromProjection(projection, {
@@ -568,6 +570,7 @@ it.each([511, 512])("keeps the conservative taint limit at %s candidates", async
         turnTainted: count === 512,
       },
     });
+    expect(scans).not.toHaveBeenCalled();
   });
 });
 
@@ -861,6 +864,41 @@ it("keeps stored header bytes, event limits and admitted-turn fences in the cove
       events: [header],
       serializedBytes: headerBytes,
     });
+  });
+});
+
+it("skips covered messages when reading events for transcript byte counts", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture([
+      user,
+      assistant,
+      { type: "custom", id: "state", parentId: "assistant", customType: "checkpoint", data: {} },
+    ]);
+    const db = requireNativeSqliteDatabase(f.database.db);
+    const reads = new Set<number>();
+    db.function("observe_stat_event", (seq) => {
+      reads.add(Number(seq));
+      return 1;
+    });
+    const result = readProjection(f.database, f.scope, (projection) => {
+      db.exec(`CREATE TEMP VIEW session_transcript_active_event_facts AS
+        SELECT * FROM main.session_transcript_active_event_facts WHERE seq <> 1;
+        CREATE TEMP VIEW transcript_events AS
+        SELECT * FROM main.transcript_events WHERE observe_stat_event(seq)`);
+      try {
+        return readSessionTranscriptAccountingFromProjection(projection, {
+          includeByteSize: true,
+          includeUsage: false,
+        });
+      } finally {
+        db.exec(
+          "DROP VIEW temp.transcript_events; DROP VIEW temp.session_transcript_active_event_facts",
+        );
+      }
+    });
+    const byteSize = Buffer.byteLength(`${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`);
+    expect(result).toEqual({ kind: "value", value: { eventCount: 2, byteSize } });
+    expect(reads).toEqual(new Set([1, 2]));
   });
 });
 

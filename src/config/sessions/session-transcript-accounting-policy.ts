@@ -10,6 +10,7 @@ import {
   type SessionTranscriptUsageSnapshot,
 } from "./session-transcript-accounting.types.js";
 import {
+  isSessionTranscriptLeafControl,
   scanSessionTranscriptTree,
   selectSessionTranscriptActiveEntries,
 } from "./transcript-tree.js";
@@ -116,7 +117,11 @@ export function selectSessionTranscriptAccountingTail<T>(
   entries: readonly T[],
   recordOf: (entry: T) => unknown,
 ): readonly T[] {
-  const tree = scanSessionTranscriptTree(entries.map(recordOf));
+  const records = entries.map(recordOf);
+  if (!records.some(isSessionTranscriptLeafControl)) {
+    return entries;
+  }
+  const tree = scanSessionTranscriptTree(records);
   return tree.hasLeafControl
     ? selectSessionTranscriptActiveEntries({ entries, recordOf, tree })
     : entries;

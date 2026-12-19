@@ -682,22 +682,24 @@ export function readVisibleTranscriptStats(
   const metadata = selectActiveTranscriptMetadataRows(projection.database)
     .where("active.session_id", "=", projection.resolved.sessionId)
     .where("active.context_eligible", "=", 1)
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom("transcript_events as event")
-            .select("event.seq")
-            .whereRef("event.session_id", "=", "active.session_id")
-            .whereRef("event.seq", "=", "active.event_seq")
-            .where(
-              transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
-              "=",
-              "custom",
-            ),
-        ),
-      ),
-    )
+    .where((eb) => {
+      const custom = eb
+        .selectFrom("transcript_events as event")
+        .select("event.seq")
+        .whereRef("event.session_id", "=", "active.session_id")
+        .whereRef("event.seq", "=", "active.event_seq")
+        .where(
+          transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
+          "=",
+          "custom",
+        );
+      return eb
+        .case()
+        .when("facts.dependency_navigation_json", "=", "{}")
+        .then(true)
+        .else(eb.not(eb.exists(custom)))
+        .end();
+    })
     .$if(window !== null, (query) =>
       query.where("active.active_position", ">", window!.boundaryActivePosition),
     );

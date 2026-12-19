@@ -334,18 +334,20 @@ export function selectSessionTranscriptActiveEntries<T, R>(params: {
     return [...params.entries];
   }
   const activePath = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
-  return [
-    ...selectSessionTranscriptActiveEntryIndexes({
-      tree,
-      entryCount: params.entries.length,
-      recordAt: (index) => records[index],
-      readPath: (leafId) =>
-        leafId === tree.leafId ? activePath : selectSessionTranscriptTreePathNodes(tree, leafId),
-    }),
-  ].flatMap((index) => {
-    const entry = params.entries[index];
-    return entry === undefined ? [] : [entry];
-  });
+  const selected: T[] = [];
+  for (const entryIndex of selectSessionTranscriptActiveEntryIndexes({
+    tree,
+    entryCount: params.entries.length,
+    recordAt: (index) => records[index],
+    readPath: (leafId) =>
+      leafId === tree.leafId ? activePath : selectSessionTranscriptTreePathNodes(tree, leafId),
+  })) {
+    const entry = params.entries[entryIndex];
+    if (entry !== undefined) {
+      selected.push(entry);
+    }
+  }
+  return selected;
 }
 
 export function* selectSessionTranscriptActiveEntryIndexes<T>(params: {
