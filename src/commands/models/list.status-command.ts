@@ -175,6 +175,24 @@ function parseProbeOption(
   return parsed;
 }
 
+// An explicitly empty filter must fail instead of falling back to probing every
+// provider and profile; only an omitted filter means "check everything".
+function assertProbeFiltersNotEmpty(opts: ModelsStatusOptions): void {
+  if (opts.probeProvider !== undefined && opts.probeProvider.trim() === "") {
+    throwExpectedCliError("--probe-provider requires a provider id.");
+  }
+  if (opts.probeProfile === undefined) {
+    return;
+  }
+  const values = Array.isArray(opts.probeProfile) ? opts.probeProfile : [opts.probeProfile];
+  if (
+    values.length === 0 ||
+    values.some((value) => !(value ?? "").split(",").some((id) => id.trim() !== ""))
+  ) {
+    throwExpectedCliError("--probe-profile requires at least one auth profile id.");
+  }
+}
+
 function syntheticAuthCredential(
   provider: string,
   auth: StatusSyntheticAuth,
@@ -216,6 +234,7 @@ async function runModelsStatusCommand(
   if (opts.plain && opts.probe) {
     throwExpectedCliError("--probe cannot be used with --plain output.");
   }
+  assertProbeFiltersNotEmpty(opts);
   const configPath = createConfigIO().configPath;
   const cfg = await loadModelsConfig({
     commandName: "models status",

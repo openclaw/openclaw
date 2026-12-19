@@ -441,6 +441,14 @@ describe("modelsStatusCommand auth overview", () => {
     [{ probeConcurrency: "2.5" }, "--probe-concurrency must be a positive integer."],
     [{ probeTimeout: "abc" }, "--probe-timeout must be a positive number."],
     [{ json: false, plain: true }, "--probe cannot be used with --plain output."],
+    [{ probeProvider: "" }, "--probe-provider requires a provider id."],
+    [{ probeProvider: "  " }, "--probe-provider requires a provider id."],
+    [{ probeProfile: "" }, "--probe-profile requires at least one auth profile id."],
+    [{ probeProfile: " , " }, "--probe-profile requires at least one auth profile id."],
+    [
+      { probeProfile: ["openai:work", ""] },
+      "--probe-profile requires at least one auth profile id.",
+    ],
   ])("rejects invalid options %j", async (opts, message) => {
     const localRuntime = createTestRuntime();
     await expect(
