@@ -351,7 +351,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           kind: request.kind,
           idle: isColdStoreIdle(
             { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
-            request.beforeMs,
+            request,
           ),
         };
       }

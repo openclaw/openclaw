@@ -362,6 +362,7 @@ export type SessionHistoryWorkerInput =
       database: { agentId: string; path: string };
       env: NodeJS.ProcessEnv;
       beforeMs: number;
+      deferIdlePageReclamation: boolean;
     }
   | {
       kind: "session-maintenance-usage";

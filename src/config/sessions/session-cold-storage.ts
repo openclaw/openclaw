@@ -5,6 +5,7 @@ import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { tryWithSessionColdFileUnlink } from "../../infra/session-cold-backup-custody.js";
 import { readDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   collectSessionControllerTargets,
@@ -120,10 +121,22 @@ async function archiveSessionColdBatch(
         const idle = await withSessionHistoryWorkerDatabase(
           { ...databaseOptions, ...source },
           async (owner) => {
-            const result = await owner.isColdStoreIdle(
-              { env: databaseOptions.env, beforeMs: options.beforeMs },
-              options.signal,
-            );
+            const result = await owner
+              .isColdStoreIdle(
+                {
+                  env: databaseOptions.env,
+                  beforeMs: options.beforeMs,
+                  deferIdlePageReclamation: options.deferIdlePageReclamation === true,
+                },
+                options.signal,
+              )
+              .catch((error: unknown) => {
+                // A busy reader can't rule out work. Leave selection to the archive process.
+                if (error instanceof WorkerTaskError && error.code === "overloaded") {
+                  return false;
+                }
+                throw error;
+              });
             owner.assertCurrent();
             return result;
           },

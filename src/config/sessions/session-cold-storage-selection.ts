@@ -30,7 +30,10 @@ import {
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
-import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
+import {
+  SESSION_DETACH_BATCH_SIZE,
+  type SessionColdBatchOptions,
+} from "./session-cold-storage.types.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
@@ -112,7 +115,7 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
 
 export function isColdStoreIdle(
   options: SessionColdBatchInput["databaseOptions"],
-  beforeMs: number,
+  input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation">,
 ) {
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -120,7 +123,7 @@ export function isColdStoreIdle(
         database.db,
         () =>
           !isPostgresSqlConnection(database.db) &&
-          !hasOldWindow(database, beforeMs) &&
+          !hasOldWindow(database, input.beforeMs) &&
           !executeSqliteQueryTakeFirstSync(
             database.db,
             getNodeSqliteKysely<DB>(database.db)
@@ -128,7 +131,7 @@ export function isColdStoreIdle(
               .select("session_id")
               .limit(1),
           ) &&
-          readSqliteFreePageCount(database.db) === 0,
+          (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0),
         { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
       ),
     options,
