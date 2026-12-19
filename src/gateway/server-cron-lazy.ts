@@ -226,6 +226,9 @@ export function createLazyGatewayCronState(
       return loaded?.cron.getLoadedJobs();
     },
     readJob: bindCron((state) => state.cron.readJob.bind(state.cron)),
+    resolveOriginDeliveryContext: bindCron((state) =>
+      state.cron.resolveOriginDeliveryContext.bind(state.cron),
+    ),
     recordReview: bindCron((state) => state.cron.recordReview.bind(state.cron)),
     async readScratch(id, options) {
       options?.assertCurrent?.();

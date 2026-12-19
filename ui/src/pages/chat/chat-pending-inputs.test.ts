@@ -21,7 +21,10 @@ import { loadChatHistory } from "./chat-history.ts";
 import { expectRequestCounts, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
-import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
+import {
+  buildPendingInputItems,
+  buildPendingInputQueueItems,
+} from "./chat-pending-input-presentation.ts";
 import {
   input,
   makeChatPageHost,
@@ -45,6 +48,7 @@ import {
   cacheChatSessionSnapshot,
   type ChatMessageCache,
 } from "./session-message-cache.ts";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { buildInitialChatSubmission, buildLocalUserMessage } from "./user-message-content.ts";
 
 const pendingScope = { sessionKey, currentSessionId: sessionId };
@@ -127,6 +131,44 @@ afterEach(() => {
 });
 
 describe("server-owned pending input display", () => {
+  it.each(["restart-unrecoverable", "revoked"] as const)(
+    "keeps visible automation updates without a pending failure notice (%s)",
+    async (endCause) => {
+      const wake = (content: string) => ({
+        ...input,
+        endCause,
+        message: {
+          ...userMessage(content, { id: `pending:${input.id}` }),
+          timestamp: input.acceptedAt,
+          provenance: { kind: "internal_system", sourceTool: "cron" },
+        },
+      });
+      const hidden = wake("script job Garden check completed");
+      const queued: ChatPendingInputsPage["items"][number] = {
+        ...hidden,
+        state: "queued",
+        queued: true,
+      };
+      expect(
+        buildPendingInputQueueItems([queued, { ...input, state: "queued", queued: true }]).map(
+          (item) => item.pendingRunId,
+        ),
+      ).toEqual([input.runId]);
+      await loadNoticeContent.preload();
+      const options = { canResend: true };
+      const hiddenItems = buildPendingInputItems([hidden], options);
+      expect(noticeText(hiddenItems).filter(Boolean)).toEqual([]);
+      expect(hiddenItems).not.toContainEqual(
+        expect.objectContaining({ retiredPendingInput: expect.anything() }),
+      );
+      const visible = buildPendingInputItems([wake("The tomatoes need watering.")], options);
+      expect(noticeText(visible)).toEqual(["The tomatoes need watering."]);
+      expect(visible).not.toContainEqual(
+        expect.objectContaining({ retiredPendingInput: expect.anything() }),
+      );
+    },
+  );
+
   it("publishes custody changes through the run projection while retaining the pending view", () => {
     const rendered: (readonly string[])[] = [];
     const { host, dispose } = createRoot((stop) => {

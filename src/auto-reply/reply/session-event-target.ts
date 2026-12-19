@@ -1,3 +1,4 @@
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import {
   assertAdmittedRunOperatorAuthority,
@@ -25,6 +26,7 @@ import {
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { isSessionDeliveryGenerationUnavailableError } from "../../config/sessions/session-delivery-generation-errors.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -32,6 +34,7 @@ import {
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
 import { admitScheduledRequesterGrant } from "../../gateway/operator-admission.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import type {
   QueuedOperatorRecoverySource,
   RestartRecoveryOperatorSource,
@@ -47,6 +50,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { channelRouteDedupeKey, stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
@@ -404,7 +408,12 @@ export function assertSessionEventTargetCurrent(target: SessionEventTarget): voi
 
 export async function prepareSessionEventTargetForHost(
   target: SessionEventTarget,
-  options: { createIfMissing?: true; assertAcceptanceCurrent?: () => void } = {},
+  options: {
+    createIfMissing?: true;
+    assertAcceptanceCurrent?: () => void;
+    recoveringScriptWake?: true;
+    recoveryGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
+  } = {},
 ) {
   assertSessionEventTargetCurrent(target);
   if (!target.agentId || !target.sessionKey || !target.storePath) {
@@ -453,6 +462,15 @@ export async function prepareSessionEventTargetForHost(
       lease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }), {
         env,
         ...(target.sessionId ? {} : { absent: true }),
+      }).catch((error: unknown) => {
+        if (
+          options.recoveringScriptWake &&
+          isSessionDeliveryGenerationUnavailableError(error) &&
+          classifyGatewayStorageFailure(error) === "unavailable"
+        ) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        throw error;
       });
       prepared?.assertCurrent();
       assertAcceptance();
@@ -477,7 +495,13 @@ export async function prepareSessionEventTargetForHost(
       restored = await restore({
         agentId: target.agentId,
         source: scope.operatorSource
-          ? { kind: "gateway", snapshot: scope.operatorSource.snapshot }
+          ? {
+              kind: "gateway",
+              snapshot:
+                options.recoveryGrant && !scope.operatorSource.snapshot.grant
+                  ? { ...scope.operatorSource.snapshot, grant: options.recoveryGrant }
+                  : scope.operatorSource.snapshot,
+            }
           : scope.queuedRequester?.source,
         liveAuthority: scope.queuedRequester?.liveAuthority,
         requiredQueuedStartScope: target.requiredQueuedStartScope,
@@ -487,16 +511,34 @@ export async function prepareSessionEventTargetForHost(
       scope.operatorAuthority = restored.authority;
     }
     if (scope?.scheduledRequester) {
+      const { requester } = scope.scheduledRequester;
+      const admission = await admitScheduledRequesterGrant(
+        getSessionEventRuntimeConfig(),
+        target.agentId,
+        requester,
+        options.recoveryGrant,
+      ).catch((error: unknown) => {
+        if (options.recoveringScriptWake) {
+          if (error instanceof GatewayOperatorAccessUnavailableError) {
+            throw error;
+          }
+          if (
+            (error instanceof OperatorRefusalError &&
+              error.refusal === "access-check-unavailable") ||
+            (requester.kind === "channel" &&
+              error instanceof WorkerTaskError &&
+              error.code === "overloaded")
+          ) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        }
+        return undefined;
+      });
       scope.scheduledRequester = {
-        requester: scope.scheduledRequester.requester,
-        grant: await admitScheduledRequesterGrant(
-          getSessionEventRuntimeConfig(),
-          target.agentId,
-          scope.scheduledRequester.requester,
-        ).then(
-          (admission) => admission?.grant,
-          () => undefined,
-        ),
+        requester,
+        grant: admission?.grant,
+        gatewayAccessGrant: admission?.gatewayAccessGrant,
+        principal: admission?.principal,
       };
     }
     if (scope?.commandOwner) {
@@ -638,6 +680,8 @@ export function readSessionEventTargetRuntimePolicySessionKey(
 export type SessionEventScheduledRequester = Readonly<{
   requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
   grant?: TurnGrant;
+  gatewayAccessGrant?: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
+  principal?: NonNullable<Awaited<ReturnType<typeof admitScheduledRequesterGrant>>>["principal"];
 }>;
 
 export function readSessionEventTargetScheduledRequester(

@@ -373,6 +373,39 @@ it("routes helper progress through activity while failures stay visible with too
       ],
     },
   ]);
+  const inputs = pending(progress, "cancelled");
+  inputs[0]!.endCause = "restart-unrecoverable";
+  const pendingItems = (showToolCalls: boolean) =>
+    buildCachedChatItems(
+      createProps({
+        paneId: "pending-progress",
+        pendingInputs: inputs,
+        showToolCalls,
+      }),
+    );
+  const visiblePending = pendingItems(true);
+  expect(visiblePending).toMatchObject([
+    {
+      kind: "group",
+      role: "tool",
+      messages: [
+        {
+          message: {
+            activity: [{ kind: "helper-update", progressText: "The test run completed." }],
+          },
+        },
+      ],
+    },
+  ]);
+  const hiddenPending = pendingItems(false);
+  expect(hiddenPending).not.toContainEqual(
+    expect.objectContaining({ kind: "group", role: "tool" }),
+  );
+  for (const items of [visiblePending, hiddenPending]) {
+    expect(
+      items.some((item) => item.kind === "notice" && (item.text || item.retiredPendingInput)),
+    ).toBe(false);
+  }
   const items = buildCachedChatItems(
     createProps({
       paneId: "quiet",
@@ -384,6 +417,9 @@ it("routes helper progress through activity while failures stay visible with too
     { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
   ]);
   expect(JSON.stringify(items)).not.toContain("raw error");
+  expect(render([], pending(task("codex run failed: raw error"), "cancelled"))).toMatchObject([
+    { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
+  ]);
 });
 
 describe("server notices without a dedicated renderer", () => {
