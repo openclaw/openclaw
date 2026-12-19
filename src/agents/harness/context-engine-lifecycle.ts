@@ -243,8 +243,11 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
   return assembled.result;
 }
 
-function resolveAssemblyHistoryTokenBudget(
-  params: HarnessContextEngineAssemblyParams,
+export function resolveAssemblyHistoryTokenBudget(
+  params: Pick<
+    HarnessContextEngineAssemblyParams,
+    "runtimeSettings" | "tokenBudget" | "promptBudget"
+  >,
   fixedTokenPressure?: FixedRequestTokenPressure,
 ) {
   const explicitBudget = params.runtimeSettings?.limits.promptTokenBudget ?? params.tokenBudget;

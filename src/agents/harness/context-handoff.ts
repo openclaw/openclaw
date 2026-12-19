@@ -17,6 +17,7 @@ import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
+import { estimateMessageTokenPressure, SAFETY_MARGIN } from "../sessions/context-token-pressure.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
@@ -487,10 +488,6 @@ function selectHandoff(input: {
   /** Oldest first; each item a whole unit that never splits a tool call from its results. */
   items: readonly HandoffItem[];
   summary?: HandoffItem;
-  fullResults: ReadonlyMap<AgentMessage, AgentMessage>;
-  measure: (message: AgentMessage) => number;
-  transcriptMaxBytes?: number;
-  pointerMessage: (text: string) => AgentMessage;
   /**
    * The compaction's own rewrite of the history is kept even over the cap while it and the
    * pointer fit this transcript limit; undefined packs it like any other item.
@@ -499,9 +496,8 @@ function selectHandoff(input: {
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
-}): { messages: AgentMessage[]; pointer?: string; omitted: number } {
-  const { items, summary, fullResults, measure } = input;
-  const pointer = { ...input.pointer, elided: fullResults.size > 0 };
+}) {
+  const { items, summary, pointer } = input;
   const total = items.reduce((sum, item) => sum + item.messages.length, summary ? 1 : 0);
   const pointerBytes = (text: string) => Buffer.byteLength(text) + 1;
   // The widest pointer: nothing included (the count widened to any included number), newest
@@ -578,21 +574,32 @@ function selectHandoff(input: {
           pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
           Boolean(summary && !keepSummary),
         );
-  if (!fullResults.size) {
-    return { messages, omitted, pointer: notice(false) };
-  }
-  const stubNotice = notice(true);
+  return { messages, omitted, bytes, notice };
+}
+
+function restoreHandoffResults(input: {
+  history: AgentMessage[];
+  fullResults: ReadonlyMap<AgentMessage, AgentMessage>;
+  measure: (message: AgentMessage) => number;
+  bytes: number;
+  transcriptMaxBytes?: number;
+  historyTokenBudget?: number;
+}): boolean {
+  const { history, fullResults, measure } = input;
+  let bytes = input.bytes;
   const serialized = (message: AgentMessage) => Buffer.byteLength(JSON.stringify(message)) + 1;
-  let transcriptLeft = input.transcriptMaxBytes;
-  if (transcriptLeft !== undefined) {
-    transcriptLeft -= 2 + (stubNotice ? serialized(input.pointerMessage(stubNotice)) : 0);
-    for (const message of messages) {
-      transcriptLeft -= serialized(message);
-    }
-  }
+  const remaining = (cap: number | undefined, cost: (message: AgentMessage) => number) =>
+    cap === undefined ? Infinity : history.reduce((left, message) => left - cost(message), cap);
+  let transcriptLeft = remaining(input.transcriptMaxBytes, serialized) - 2;
+  let tokensLeft = remaining(
+    input.historyTokenBudget === undefined
+      ? undefined
+      : Math.floor(input.historyTokenBudget / SAFETY_MARGIN),
+    estimateMessageTokenPressure,
+  );
   let elided = false;
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const stub = messages[index]!;
+  for (let index = history.length - 1; index >= 0; index--) {
+    const stub = history[index]!;
     const full = fullResults.get(stub);
     if (!full) {
       continue;
@@ -602,18 +609,21 @@ function selectHandoff(input: {
       elided = true;
       continue;
     }
-    if (transcriptLeft !== undefined) {
-      const delta = serialized(full) - serialized(stub);
-      if (delta > transcriptLeft) {
-        elided = true;
-        continue;
-      }
-      transcriptLeft -= delta;
+    const serializedDelta = transcriptLeft === Infinity ? 0 : serialized(full) - serialized(stub);
+    const tokenDelta =
+      tokensLeft === Infinity
+        ? 0
+        : estimateMessageTokenPressure(full) - estimateMessageTokenPressure(stub);
+    if (serializedDelta > transcriptLeft || tokenDelta > tokensLeft) {
+      elided = true;
+      continue;
     }
     bytes -= extra;
-    messages[index] = full;
+    transcriptLeft -= serializedDelta;
+    tokensLeft -= tokenDelta;
+    history[index] = full;
   }
-  return { messages, omitted, pointer: elided ? stubNotice : notice(false) };
+  return elided;
 }
 
 /**
@@ -712,6 +722,7 @@ export function selectSwitchView(params: {
   maxBytes: number;
   /** The configured active-transcript limit; a compaction summary over it cannot be kept. */
   transcriptMaxBytes?: number;
+  historyTokenBudget?: () => number | undefined;
   /** Send time of this request when this route has not answered in the current run. */
   now: number;
   /** This route's prompt-cache lifetime as of the given history, or undefined for none. */
@@ -1137,26 +1148,38 @@ export function selectSwitchView(params: {
       summary,
       pinSummaryWithin: replacing ? undefined : (params.transcriptMaxBytes ?? Infinity),
       maxBytes,
-      fullResults,
-      measure,
-      transcriptMaxBytes: params.transcriptMaxBytes,
-      pointerMessage,
-      pointer: { ...pointerFacts, historyTool, previousModel },
+      pointer: { ...pointerFacts, historyTool, previousModel, elided: fullResults.size > 0 },
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.
-    return replacing && !selection.messages.includes(summaryMessage!) ? undefined : selection;
+    return replacing && !selection.messages.includes(summaryMessage!)
+      ? undefined
+      : { ...selection, fullResults };
   };
   const checkpoint = params.checkpoint?.();
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
+  const pointer = selection.notice(selection.fullResults.size > 0);
+  const history = [
+    ...(pointer ? [pointerMessage(pointer)] : []),
+    ...selection.messages,
+    ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
+  ];
+  if (selection.fullResults.size) {
+    const elided = restoreHandoffResults({
+      history,
+      fullResults: selection.fullResults,
+      measure,
+      bytes: selection.bytes,
+      transcriptMaxBytes: params.transcriptMaxBytes,
+      historyTokenBudget: params.historyTokenBudget?.(),
+    });
+    if (!elided && pointer && !selection.omitted && historyTool) {
+      history[0] = pointerMessage(selection.notice(false)!);
+    }
+  }
   return {
-    messages: [
-      ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
-      ...selection.messages,
-      ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
-      ...messages.slice(pendingStart),
-    ],
+    messages: [...history, ...messages.slice(pendingStart)],
     omitted: selection.omitted,
     switched,
     ...(idle ? { idle: true as const } : {}),

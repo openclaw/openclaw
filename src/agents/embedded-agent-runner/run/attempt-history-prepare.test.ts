@@ -26,6 +26,7 @@ import {
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { withContextHandoff } from "../../harness/context-handoff.js";
 import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
@@ -1210,9 +1211,14 @@ it("keeps earlier history that fits beside the projected read on a compaction re
   expect(projected.messages).toEqual([earlier, task, call, expect.objectContaining(digest)]);
 });
 
-it.each([8_000, 10_000])(
-  "keeps corrections and only restores results inside a %i-byte transcript",
-  async (limit) => {
+it.each([
+  { limit: 8_000, historyTokens: 60_000, followUp: false, restore: false },
+  { limit: 10_000, historyTokens: 60_000, followUp: false, restore: true },
+  { limit: 10_000, historyTokens: 60_000, followUp: true, restore: false },
+  { limit: 10_000, historyTokens: 1_000, followUp: false, restore: false },
+])(
+  "preserves corrections with $limit transcript bytes, $historyTokens history tokens and follow-up=$followUp",
+  async ({ limit, historyTokens, followUp, restore }) => {
     const { input, messages, agent, assertActive } = createFixture();
     mocks.readEntry.mockResolvedValue(undefined);
     using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
@@ -1233,8 +1239,23 @@ it.each([8_000, 10_000])(
       ...completedRead("first", "a".repeat(1_000), anthropicModel),
       ...completedRead("second", "b".repeat(5_600), anthropicModel),
       final,
-      pending,
     );
+    if (followUp) {
+      messages.push(
+        { ...goal, content: "Show details.", timestamp: 3 },
+        withContextHandoff(
+          {
+            ...createAssistantOutput(model),
+            provider: input.attempt.provider,
+            model: input.attempt.modelId,
+            timestamp: 4,
+            content: [{ type: "text" as const, text: "z".repeat(3_000) }],
+          },
+          { omitted: 1 },
+        ),
+      );
+    }
+    messages.push(pending);
     Object.assign(input, {
       activeContextEngine: new LegacyContextEngine(),
       resolveActiveContextEnginePluginId: () => "legacy",
@@ -1242,10 +1263,17 @@ it.each([8_000, 10_000])(
     Object.assign(input.attempt, {
       replayCurrentTranscript: true,
       userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
-      contextTokenBudget: 64_000,
+      contextTokenBudget:
+        input.prepared.sessionRuntime.agentSession.settingsManager.getCompactionReserveTokens() +
+        historyTokens,
       config: {
         ...input.attempt.config,
-        agents: { defaults: { compaction: { maxActiveTranscriptBytes: limit } } },
+        agents: {
+          defaults: {
+            contextHandoff: { maxBytes: limit },
+            compaction: { maxActiveTranscriptBytes: limit },
+          },
+        },
       },
     });
     Object.assign(input.prepared.sessionRuntime, { sessionManager: SessionManager.inMemory() });
@@ -1261,7 +1289,7 @@ it.each([8_000, 10_000])(
     expect(results[1]?.content).toEqual([
       {
         type: "text",
-        text: limit === 8_000 ? expect.stringContaining("tool result elided") : "b".repeat(5_600),
+        text: restore ? "b".repeat(5_600) : expect.stringContaining("tool result elided"),
       },
     ]);
     expect(sent.at(-1)).toEqual(pending);

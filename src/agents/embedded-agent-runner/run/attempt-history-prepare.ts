@@ -21,7 +21,10 @@ import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
-import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
+import {
+  prepareHarnessContextEnginePrompt,
+  resolveAssemblyHistoryTokenBudget,
+} from "../../harness/context-engine-lifecycle.js";
 import {
   type ContextHandoffRecord,
   mayUseSwitchView,
@@ -143,6 +146,23 @@ export async function prepareEmbeddedAttemptHistory(
     setActiveSessionSystemPrompt(nextSystemPrompt);
   };
 
+  const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
+  const buildPromptBudget = () => ({
+    contextTokens:
+      attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
+    reserveTokens: settingsManager.getCompactionReserveTokens(),
+    systemPrompt: systemPromptText,
+    inputTokens:
+      activeTurn &&
+      !(
+        activeContextEngine?.info.ownsCompaction &&
+        activeContextEngine.info.activeTurnProjection === "tool-results"
+      )
+        ? estimateVariableRequestTokens(activeTurn, "")
+        : undefined,
+    prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
+  });
+  let promptBudget: ReturnType<typeof buildPromptBudget> | undefined;
   if (isRawModelRun) {
     activeSession.agent.reset();
     setSystemPrompt("");
@@ -465,6 +485,11 @@ export async function prepareEmbeddedAttemptHistory(
           maxActiveTranscriptBytes: transcriptMaxBytes,
         }),
         transcriptMaxBytes,
+        historyTokenBudget: () =>
+          resolveAssemblyHistoryTokenBudget({
+            ...attempt,
+            promptBudget: (promptBudget ??= buildPromptBudget()),
+          }),
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
@@ -519,7 +544,6 @@ export async function prepareEmbeddedAttemptHistory(
     }
   }
 
-  const prompt = orphanRepair?.contextEnginePrompt ?? attempt.prompt ?? "";
   const { messages, systemPrompt, ...prepared } = await prepareHarnessContextEnginePrompt({
     registerSystemPromptTransform: input.prepared.systemPrompt.registerSystemPromptTransform,
     ...attempt,
@@ -532,21 +556,7 @@ export async function prepareEmbeddedAttemptHistory(
     citationsMode: attempt.config?.memory?.citations,
     sandboxed,
     memoryProjectKey: attempt.preparedModelRuntime?.projectKey ?? undefined,
-    promptBudget: {
-      contextTokens:
-        attempt.contextTokenBudget ?? attempt.model.contextWindow ?? attempt.model.maxTokens,
-      reserveTokens: settingsManager.getCompactionReserveTokens(),
-      systemPrompt: systemPromptText,
-      inputTokens:
-        activeTurn &&
-        !(
-          activeContextEngine?.info.ownsCompaction &&
-          activeContextEngine.info.activeTurnProjection === "tool-results"
-        )
-          ? estimateVariableRequestTokens(activeTurn, "")
-          : undefined,
-      prompt: activeTurn && attempt.replayCurrentTranscript ? "" : prompt,
-    },
+    promptBudget: promptBudget ?? buildPromptBudget(),
     ...(activeContextEngine
       ? {
           runtimeContext: buildAfterTurnRuntimeContext({
