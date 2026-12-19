@@ -155,7 +155,11 @@ function recordedRememberPlan(
 
 const CLAIM_GROUP_INPUT_MIB = 32;
 
-type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
+type BatchPublication = {
+  intent: string;
+  conversationWindow?: Plan["conversationWindow"];
+  artifacts?: Record<string, string>;
+};
 
 function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
   if (plan.actor !== "agent" || plan.agentId !== agent) {
@@ -520,7 +524,10 @@ export class StorageIngestion extends StorageLifecycle {
       }
       return { id: keys.get(item.key)!, key: item.key, input: write, kind: item.kind };
     });
-    const prepared = await this.prepareGroup(drafts, access, actor, remember?.excerpt);
+    const prepared = await this.prepareGroup(drafts, access, actor, {
+      ...publication?.artifacts,
+      ...(remember?.excerpt ? { [remember.excerpt.path]: remember.excerpt.text } : {}),
+    });
     const records = [prepared.record, ...(prepared.additional ?? []).map((part) => part.after)];
     if (
       input.source &&
@@ -550,7 +557,7 @@ export class StorageIngestion extends StorageLifecycle {
     drafts: { id: string; key: string; input: WriteInput; kind: WriteKind }[],
     access: VaultAccess,
     actor: string,
-    excerpt?: { path: string; text: string },
+    originals: Record<string, string> = {},
   ): Promise<Prepared> {
     return this.real.run(access, async (vault) => {
       const snapshot = new PublicationFiles(this.config.root).snapshot(scopeKey(access.scope));
@@ -581,9 +588,7 @@ export class StorageIngestion extends StorageLifecycle {
         Object.assign(artifacts, part.artifacts);
         Object.assign(requiredDescriptors, part.requiredDescriptors);
       }
-      if (excerpt) {
-        artifacts[excerpt.path] = excerpt.text;
-      }
+      Object.assign(artifacts, originals);
       const records = parts.map((part) => part.record);
       if (new Set(records.map((record) => record.path)).size !== records.length) {
         throw new Error("Batch record path collision.");

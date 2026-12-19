@@ -8,6 +8,7 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { resolveExcerptUpload } from "./attachments.js";
 import type { BatchInput } from "./ingestion-contract.js";
+import type { LoadedRecord } from "./model.js";
 import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
@@ -47,6 +48,21 @@ function conversationCheckpoint(data: Parameters<typeof exactLookup>[0], withdra
     throw new Error("The conversation checkpoint does not resolve to one exact note.");
   }
   return checkpoint;
+}
+
+function checkpointInput(checkpoint?: LoadedRecord, body = checkpoint?.body ?? "") {
+  return {
+    title: conversationCheckpointTitle,
+    type: "note",
+    body,
+    ...(checkpoint
+      ? {
+          id: checkpoint.id,
+          expectedRevision: checkpoint.revision,
+          expectedHash: checkpoint.hash,
+        }
+      : {}),
+  };
 }
 
 type ConversationCursor = {
@@ -315,13 +331,32 @@ export class StorageConversations extends StorageIngestion {
       throw new Error("History progress requires this agent's private source.");
     }
     await this.initialize(access);
-    return this.store.withDatabase((db) => {
-      const progress = historyProgress(db, access, input.sourcePath);
-      if (!progress.pendingRequestId) {
+    const progress = this.store.withDatabase((db) => {
+      const saved = historyProgress(db, access, input.sourcePath);
+      if (!saved.pendingRequestId) {
         this.identity(db, new PublicationFiles(this.config.root));
       }
-      return progress;
+      return saved;
     });
+    if (!progress.pendingRequestId) {
+      if (!this.config.writesEnabled) {
+        throw new Error("Knowledge writes are disabled.");
+      }
+      await this.run(access, async (vault) => {
+        const data = await vault.scan();
+        const withdrawn = this.store.withDatabase((db) =>
+          withdrawnIds(db, this.retrievalBinding(access)),
+        );
+        await this.prepare(
+          vault,
+          { requestId: randomUUID(), ...checkpointInput(conversationCheckpoint(data, withdrawn)) },
+          "page",
+          access,
+          "agent",
+        );
+      });
+    }
+    return progress;
   }
 
   async planConversations(input: ConversationPlanInput, access: VaultAccess) {
@@ -503,12 +538,17 @@ export class StorageConversations extends StorageIngestion {
               withdrawn,
             );
         const pendingExcerpts = plan.flatMap((item, n) => {
-          const { id, pending } = resolveExcerptUpload(
-            db,
-            this.config.root,
-            scope,
-            publicationRequestId(canonical(["conversation-excerpt", requestId, intent, n])),
+          const initialId = publicationRequestId(
+            canonical([
+              sourceWindow ? "history-excerpt" : "conversation-excerpt",
+              requestId,
+              intent,
+              n,
+            ]),
           );
+          const { id, pending } = sourceWindow
+            ? { id: initialId, pending: false }
+            : resolveExcerptUpload(db, this.config.root, scope, initialId);
           const duplicate = item.duplicateOf || item.sameAs !== undefined;
           if (duplicate && !pending) {
             return [];
@@ -560,18 +600,7 @@ export class StorageConversations extends StorageIngestion {
       {
         key: "checkpoint",
         kind: "page",
-        input: {
-          title: conversationCheckpointTitle,
-          type: "note",
-          body,
-          ...(checkpoint
-            ? {
-                id: checkpoint.id,
-                expectedRevision: checkpoint.revision,
-                expectedHash: checkpoint.hash,
-              }
-            : {}),
-        },
+        input: checkpointInput(checkpoint, body),
       },
     ];
     if (published) {
@@ -587,19 +616,37 @@ export class StorageConversations extends StorageIngestion {
       );
       return refreshed.state === "published" ? published : refreshed;
     }
-    const uploads = await this.attachMany(
-      excerpts.map(({ lesson, id, n }) => ({
-        requestId: id,
-        filename: "excerpt.txt",
-        mediaType: "text/plain",
-        attribution: attributions?.[n] ?? attribution,
-        offset: 0,
-        final: true,
-        data: Buffer.from(lesson.excerpt).toString("base64"),
-      })),
-      access,
-      new Map(excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()])),
-    );
+    const artifacts: Record<string, string> = {};
+    const uploads = sourceWindow
+      ? excerpts.map(({ lesson, id, n }) => {
+          const bytes = Buffer.from(lesson.excerpt);
+          const text = bytes.toString("utf8");
+          const path = `artifacts/${id}/excerpt.txt`;
+          artifacts[path] = text;
+          return {
+            evidence: {
+              path,
+              sha256: digest(text),
+              size: bytes.length,
+              filename: "excerpt.txt",
+              mediaType: "text/plain",
+              attribution: attributions?.[n] ?? attribution,
+            },
+          };
+        })
+      : await this.attachMany(
+          excerpts.map(({ lesson, id, n }) => ({
+            requestId: id,
+            filename: "excerpt.txt",
+            mediaType: "text/plain",
+            attribution: attributions?.[n] ?? attribution,
+            offset: 0,
+            final: true,
+            data: Buffer.from(lesson.excerpt).toString("base64"),
+          })),
+          access,
+          new Map(excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()])),
+        );
     for (const [index, { lesson, item, n }] of excerpts.entries()) {
       if (!item) {
         continue;
@@ -630,6 +677,7 @@ export class StorageConversations extends StorageIngestion {
       "agent",
       {
         intent,
+        artifacts,
         conversationWindow: {
           sessionKey: input.sessionKey,
           through: input.through,

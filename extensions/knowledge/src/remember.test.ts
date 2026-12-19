@@ -84,9 +84,9 @@ async function fixture(options: HostApiOptions = {}) {
       flushId ? { ...owner, tool: { ...owner.tool, memoryFlush: { flushId } } } : owner,
     );
   const resume = (requestId: string) => reopen().resume({ requestId }, owner);
-  const stopAt = (stage: string) =>
+  const stopAt = (stage: string | RegExp) =>
     new KnowledgeStorage(f.config, undefined, (reached) => {
-      if (reached === stage) {
+      if (typeof stage === "string" ? reached === stage : stage.test(reached)) {
         throw new Error("interrupted");
       }
     });
@@ -174,6 +174,7 @@ async function historyFixture(
     sessionKind: "interactive" | "unknown";
     supersedesKey?: string;
     stop?: (window: ConversationSourceWindow) => boolean;
+    stopStage?: string | RegExp;
     afterModel?: () => void;
   } = {
     lines,
@@ -207,7 +208,7 @@ async function historyFixture(
       ) {
         state.stop = undefined;
         return f
-          .stopAt("after-accept")
+          .stopAt(state.stopStage ?? "after-accept")
           .finishConversation(
             input.input,
             caller,
@@ -700,7 +701,7 @@ it.each(["text", "provenance", "session kind", "supersedes key", "timestamp", "s
   },
 );
 
-it.each(["source changed", "cancelled"])(
+it.each(["source changed", "cancelled", "access lost"])(
   "does not complete %s history (fake model control flow)",
   async (failure) => {
     const archive = path.join(
@@ -716,6 +717,7 @@ it.each(["source changed", "cancelled"])(
     );
     const rendered = await buildSessionEntry(archive);
     const f = await historyFixture(rendered!.content.split("\n"));
+    const assertInvocationCurrent = f.owner.tool.assertInvocationCurrent;
     let modelWindows = 0;
     f.state.afterModel = () => {
       if (++modelWindows === 1) {
@@ -723,11 +725,16 @@ it.each(["source changed", "cancelled"])(
       }
       if (failure === "source changed") {
         f.state.revision = "sqlite:changed";
-      } else {
+      } else if (failure === "cancelled") {
         f.controller.abort(new Error("cancelled"));
+      } else {
+        f.owner.tool.assertInvocationCurrent = () => {
+          throw new Error("access lost");
+        };
       }
     };
     await expect(f.run()).rejects.toThrow(failure);
+    f.owner.tool.assertInvocationCurrent = assertInvocationCurrent;
     const storage = new KnowledgeStorage(f.config);
     const progress = await storage.historyImportProgress(
       { sourcePath: f.sourcePath },
@@ -735,6 +742,22 @@ it.each(["source changed", "cancelled"])(
     );
     expect(progress.pendingRequestId).toBeUndefined();
     expect(progress.published?.sourceWindow.complete).toBe(false);
+  },
+);
+
+it.each(["writes disabled", "invalid ontology"])(
+  "rejects %s before buying history extraction (fake model control flow)",
+  async (failure) => {
+    const f = await historyFixture(["User: The harbor is blue."], undefined, {
+      writesEnabled: failure !== "writes disabled",
+    });
+    if (failure === "invalid ontology") {
+      await writeFile(path.join(f.root, "private", "ontology.yaml"), "broken: [yaml\n");
+    }
+    await expect(f.run()).rejects.toThrow();
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(new KnowledgeStorage(f.config).history(f.access, {}).mutations).toHaveLength(0);
   },
 );
 
@@ -759,20 +782,50 @@ it("leaves an accepted normal conversation untouched (fake model control flow)",
   ).rejects.toThrow("private source");
 });
 
-it("settles copied accepted history with the current journal reader and replays normal conversation receipts with four checkpoint columns", async () => {
+it("retains paid history lessons through an excerpt write failure and replays normal receipts unchanged (fake model control flow)", async () => {
   const f = await historyFixture(["User: The harbor is blue."]);
   const normal = { sessionKey: "agent:main:normal", through: 1_800_000_000_000, lessons: [] };
   const normalReceipt = await f.runtime.client.call("finishConversation", f.access, {
     input: normal,
     recoverOnly: false,
   });
+  f.complete.mockResolvedValue({
+    text: '{"lessons":[{"fragment":0,"kind":"fact","text":"The harbor is blue.","excerpt":"The harbor is blue."}]}',
+    provider: "fixture",
+    model: "fake-control-flow",
+    agentId: "main",
+    usage: {},
+    execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+    audit: { caller: { kind: "plugin", id: "knowledge" } },
+    stopReason: "stop",
+  });
   f.state.stop = () => true;
+  f.state.stopStage =
+    /^(?:attachment-after-chunk|before-install:private\/artifacts\/[^/]+\/excerpt\.txt)$/u;
   await expect(f.run()).rejects.toThrow("interrupted");
+  expect(digest(await readFile(path.join(f.root, "private", normalReceipt.path), "utf8"))).toBe(
+    normalReceipt.hash,
+  );
   const pending = (await f.progress()).pendingRequestId!;
   const copied = await f.reopen(true);
   const copiedReader = new StorageIngestion(copied);
-  expect(copiedReader.mutation(f.access, pending).receipt?.state).toBe("accepted");
-  expect(copiedReader.resume(f.access, pending).state).toBe("published");
+  const accepted = pending && copiedReader.mutation(f.access, pending).receipt;
+  if (pending) {
+    expect(copiedReader.resume(f.access, pending).state).toBe("published");
+  }
+  await f.run();
+  expect(f.complete).toHaveBeenCalledOnce();
+  expect(accepted).toMatchObject({ requestId: pending, state: "accepted" });
+  const learned = (await f.claims()).records;
+  expect(learned).toHaveLength(1);
+  const detail = await f.runtime.client.call("record", f.access, {
+    id: learned[0]!.id,
+    includeEvidence: true,
+    includeMetadata: true,
+  });
+  expect(detail.record?.body).toBe("The harbor is blue.");
+  expect(detail.evidence?.[0]?.excerpt).toBe("The harbor is blue.");
+  expect(detail.record?.metadata?.attribution).toContain('User; {"excerptEnd":25,"excerptStart":6');
   const progress = (await f.progress()).published!;
   expect(progress.requestId).toBe(pending);
   expect(progress.sourceWindow).toMatchObject({
@@ -798,8 +851,8 @@ it("settles copied accepted history with the current journal reader and replays 
   const checkpoint = records.records.find(
     (r) => r.title === "Knowledge scribe checkpoint · Learn from conversations",
   )!;
-  const detail = await f.runtime.client.call("record", f.access, { id: checkpoint.id });
-  expect(detail.record?.body).toBe(
+  const checkpointDetail = await f.runtime.client.call("record", f.access, { id: checkpoint.id });
+  expect(checkpointDetail.record?.body).toBe(
     [normal.sessionKey, new Date(normal.through).toISOString(), "", normalReceipt.requestId].join(
       "\t",
     ) + "\n",
