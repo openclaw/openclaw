@@ -123,7 +123,12 @@ it("replays transcript text and thinking with current session controls and usage
     ["agent_thought_chunk", "Internal loop about NO_REPLY"],
     ["agent_message_chunk", "Answer"],
   ] as const) {
-    expectUpdate({ sessionUpdate: kind, content: { type: "text", text } });
+    expectUpdate({
+      sessionUpdate: kind,
+      // ID-less rows are numbered by their place in the full replay.
+      messageId: kind === "user_message_chunk" ? "replay:1" : "replay:2",
+      content: { type: "text", text },
+    });
   }
   expectSessionUpdate(sessionUpdate, sessionId, "available_commands_update");
   expectUpdate({
@@ -356,3 +361,77 @@ it("rejects non-string ACP config option values", async () => {
   );
   expect(request.mock.calls.some(([method]) => method === "sessions.patch")).toBe(false);
 });
+
+it.each([
+  { type: "custom", customType: "run-failed-before-reply" },
+  { role: "assistant", content: [], stopReason: "error" },
+])(
+  "keeps repeated prompts separate across a silent failure on session/load: %j",
+  async (failure) => {
+    const prompt = [
+      { type: "text", text: "Try " },
+      { type: "text", text: "again" },
+    ];
+    const h = harness({
+      transcript: () => ({
+        messages: [
+          { role: "user", content: prompt, __openclaw: { id: "user-1", seq: 1 } },
+          failure,
+          { role: "user", content: prompt, __openclaw: { id: "user-2", seq: 3 } },
+          {
+            role: "assistant",
+            content: [
+              { type: "thinking", thinking: "Thinking" },
+              { type: "text", text: "Answer" },
+            ],
+            __openclaw: { id: "assistant-1", seq: 4 },
+          },
+          // Gateway rows without a stored entry ID still carry the visible-message ordinal.
+          { role: "user", content: prompt, __openclaw: { seq: 5 } },
+          { role: "user", content: prompt, __openclaw: { seq: 6 } },
+          // Rows without either fall back to their position in the full replay.
+          { role: "user", content: prompt },
+          { role: "user", content: prompt },
+        ],
+      }),
+    });
+    const chunks = () =>
+      h.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === "user_message_chunk" ||
+        update.sessionUpdate === "agent_message_chunk" ||
+        update.sessionUpdate === "agent_thought_chunk"
+          ? [update]
+          : [],
+      );
+    const userPrompt = (messageId: string) =>
+      prompt.map((content) => ({ sessionUpdate: "user_message_chunk", messageId, content }));
+    try {
+      await h.agent.loadSession(createLoadSessionRequest("replay-session"));
+      const replay = chunks();
+      expect(replay).toEqual([
+        ...userPrompt("user-1"),
+        ...userPrompt("user-2"),
+        {
+          sessionUpdate: "agent_thought_chunk",
+          messageId: "assistant-1",
+          content: { type: "text", text: "Thinking" },
+        },
+        {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "assistant-1",
+          content: { type: "text", text: "Answer" },
+        },
+        ...userPrompt("seq:5"),
+        ...userPrompt("seq:6"),
+        ...userPrompt("replay:6"),
+        ...userPrompt("replay:7"),
+      ]);
+      h.sessionUpdate.mockClear();
+      await h.agent.loadSession(createLoadSessionRequest("replay-session"));
+      expect(chunks()).toEqual(replay);
+    } finally {
+      await h.agent.shutdown();
+      h.sessionStore.dispose();
+    }
+  },
+);

@@ -299,6 +299,7 @@ export class AcpGatewayAgent {
         sessionId: session.sessionId,
         update: {
           sessionUpdate: chunk.sessionUpdate,
+          messageId: chunk.messageId,
           content: { type: "text", text: chunk.text },
         },
       });
