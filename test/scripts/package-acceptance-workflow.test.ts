@@ -9178,14 +9178,18 @@ test "$package_manager" = "pnpm@12.1.0"
       "Release impact: selected execution failures are blocking",
     ]);
     expect(summaryStep.env?.RELEASE_PROFILE).toBe("${{ inputs.release_profile }}");
-    expect(summaryStep.run).toBe('node "$RELEASE_STATE_SCRIPT" verify');
+    expect(summaryStep.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" verify',
+    );
     const manifestStep = workflowStep(
       workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "summary"),
       "Write release validation manifest",
     );
     expect(manifestStep.env?.RELEASE_PROFILE).toBe("${{ inputs.release_profile }}");
     expect(manifestStep.env?.GH_TOKEN).toBe("${{ github.token }}");
-    expect(manifestStep.run).toBe('node "$RELEASE_STATE_SCRIPT" write-manifest');
+    expect(manifestStep.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" write-manifest',
+    );
     const validation = workflowStep(
       workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "summary"),
       "Validate release validation manifest",
@@ -9619,7 +9623,9 @@ test "$package_manager" = "pnpm@12.1.0"
       path: "${{ runner.temp }}/full-release-diagnostic-attempts",
       pattern: "full-release-diagnostics-${{ github.run_id }}-*",
     });
-    expect(selectState.run).toBe('node "$RELEASE_STATE_SCRIPT" select');
+    expect(selectState.run).toBe(
+      'node "$QUALIFICATION_VERIFIER_SUBDIR/scripts/full-release-validation-state.mjs" select',
+    );
     expect(summary.needs).toEqual(expect.arrayContaining(["release_decision", "diagnostic_drain"]));
     for (const jobId of [
       "normal_ci",
@@ -14790,6 +14796,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(telegramDispatch.run).toContain('[[ "$child_head_sha" != "$PARENT_WORKFLOW_SHA" ]]');
     expect(telegramDispatch.run).not.toContain("commits/main");
     expect(telegramDispatch.run).not.toContain("dispatch_attempt");
+    expect(telegramDispatch.run).toContain("for _ in $(seq 1 1080); do");
+    expect(telegramDispatch.run).toContain("if ((read_failures <= 3)); then");
+    expect(telegramDispatch.run).toContain('if [[ "$conclusion" != "success" ]]; then');
+    expect(
+      telegramDispatch.run?.slice(telegramDispatch.run.indexOf("read_failures=0")),
+    ).not.toContain("gh workflow run");
     expect(telegramCaller["continue-on-error"]).toBeUndefined();
     expect(telegramCaller.outputs?.identity_verified).toBe(
       "${{ steps.dispatch.outputs.identity_verified }}",

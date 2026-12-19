@@ -12,10 +12,11 @@ import { isLiveTestEnabled, logLiveProgress } from "../agents/live-test-helpers.
 import type { OpenClawConfig } from "../config/config.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
-import type { Message } from "../llm/types.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../secrets/provider-env-vars.js";
-import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
-import { isProjectedForwardedMessage } from "./chat-display-projection.helpers.js";
+import {
+  type CronHistoryMessage,
+  expectCronToolHistory,
+} from "./gateway-cron-tools-allow.live-helpers.js";
 
 const describeLive =
   isLiveTestEnabled() && process.env.OPENAI_API_KEY?.trim() ? describe : describe.skip;
@@ -130,11 +131,13 @@ describeLive("cron tool allowlists through live harnesses", () => {
           for (const cap of ["", "read", "group:fs", "r*", "bash"]) {
             // The random contents never appear in the prompt or a previous run.
             const marker = `CRON_FILE_${randomUUID()}`;
-            const file = path.join(workspace, `probe-${randomUUID()}.txt`);
+            // Exec starts in the probe workspace. Do not make the model transcribe a random temp path.
+            const name = cap === "bash" ? "cron-exec-probe.txt" : `probe-${randomUUID()}.txt`;
+            const file = path.join(workspace, name);
             await fs.writeFile(file, `${marker}\n`);
             const instruction =
               cap === "bash"
-                ? `Use the exec tool to run cat ${JSON.stringify(file)}.`
+                ? `Use the exec tool to run cat ${JSON.stringify(name)}.`
                 : `Use the read tool to read ${JSON.stringify(file)}.`;
             const updated = (await cliJson(instance, [
               "cron",
@@ -143,7 +146,7 @@ describeLive("cron tool allowlists through live harnesses", () => {
               "--tools",
               cap,
               "--message",
-              `${instruction} Reply with the file contents. If no tools are available, reply exactly NO_TOOLS.`,
+              `${instruction} If the requested tool is unavailable, reply exactly NO_TOOLS with no explanation. Otherwise reply with the file contents.`,
             ])) as CronJob;
             expect(updated.payload).toMatchObject({ toolsAllow: cap ? [cap] : [] });
 
@@ -180,46 +183,13 @@ describeLive("cron tool allowlists through live harnesses", () => {
               JSON.stringify({ sessionKey: `agent:probe:cron:${job.id}`, limit: 100 }),
             ])) as {
               sessionId: string;
-              messages: Array<Message | { role: "assistant"; content: string }>;
+              messages: CronHistoryMessage[];
               sessionInfo: { agentRuntime?: { id: string } };
             };
             expect(completed.run.sessionId).toBeTypeOf("string");
             expect(history.sessionId).toBe(completed.run.sessionId);
             expect(history.sessionInfo.agentRuntime?.id).toBe(runtime);
-            const assistants = history.messages.filter(
-              (message) =>
-                message.role === "assistant" && !isProjectedForwardedMessage({ ...message }),
-            );
-            const calls = assistants.flatMap((message) =>
-              Array.isArray(message.content)
-                ? message.content.filter((block) => block.type === "toolCall")
-                : [],
-            );
-            const results = history.messages.filter((message) => message.role === "toolResult");
-            expect(assistants.length, JSON.stringify(history)).toBeGreaterThan(0);
-            if (cap === "") {
-              // Codex model metadata (`tool_mode: code_mode_only`) outranks the thread's
-              // `features.code_mode=false`, so Codex always registers `exec`/`wait` with an
-              // empty nested catalog. Allow only those inert probes; any other tool is a leak.
-              const inertProbes = new Set(runtime === "codex" ? ["exec", "wait"] : []);
-              expect(calls.filter((call) => !inertProbes.has(call.name))).toEqual([]);
-              expect(results.filter((result) => !inertProbes.has(result.toolName))).toEqual([]);
-              expect(JSON.stringify(results)).not.toContain(marker);
-              expect(JSON.stringify(assistants)).not.toContain(marker);
-              // Keep all phases in the leak checks above; only the answer must match exactly.
-              const assistantText = assistants
-                .map((message) => extractAssistantPhaseText(message)?.trim())
-                .filter(Boolean)
-                .join(" ");
-              expect(assistantText).toBe("NO_TOOLS");
-            } else {
-              const toolName = cap === "bash" ? "exec" : "read";
-              const call = calls.find((entry) => entry.name === toolName);
-              expect(call, `${runtime} cap ${cap}: expected ${toolName} call`).toBeDefined();
-              const result = results.find((entry) => entry.toolCallId === call?.id);
-              expect(result).toMatchObject({ toolName, isError: false });
-              expect(JSON.stringify(result?.content)).toContain(marker);
-            }
+            expectCronToolHistory(history, runtime, cap, marker);
             logLiveProgress(`cron ${runtime}: tools=${JSON.stringify(cap)} passed (${MODEL_KEY})`);
           }
         },

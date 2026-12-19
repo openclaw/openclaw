@@ -373,6 +373,8 @@ function createAsyncKeyedStore<T>(
         keyEndExclusive: range.keyEndExclusive,
         limit: range.limit,
         order: range.order,
+        exclusiveStart: range.exclusiveStart,
+        valueFilter: range.valueFilter,
         assertActive: assertRangeActive,
       };
       validatePluginStateKeyRange(params);

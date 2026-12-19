@@ -762,6 +762,25 @@ it.each([false, true])(
   },
 );
 
+it("reserves the live Matrix suite budget only for stale-sync replay", async () => {
+  const maxActive = trackMaxActiveFlowRuns();
+  const replay = "matrix-stale-sync-replay-dedupe";
+  const peers = [ids.matrixRestart, "matrix-approval-channel-target-both"];
+  await runSuite({
+    providerMode: "mock-openai",
+    channelDriver: "live",
+    adapterFactories: [adapter("matrix", "matrix", true)],
+    concurrency: 4,
+    scenarioIds: [replay, ...peers],
+  });
+
+  expect(flowCalls()).toMatchObject([
+    { scenarioIds: peers, concurrency: 2 },
+    { scenarioIds: [replay], concurrency: 1 },
+  ]);
+  expect(maxActive()).toBe(1);
+});
+
 it("summarizes a shared driver without claiming a shared channel", async () => {
   runQaFlowSuite.mockImplementation(async (params) => {
     const result = await passFlow(params);

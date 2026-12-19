@@ -1949,7 +1949,7 @@ struct ChatViewModelTests {
             vm.progressCardStoreAvailable = nil
             return vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
                 sessionkey: "main",
-                revision: AnyCodable(1))))
+                revision: 1)))
         }
         await refresh?.value
         #expect(await MainActor.run { vm.progressCardStoreAvailable == false })
@@ -2019,7 +2019,7 @@ struct ChatViewModelTests {
         let refresh = await MainActor.run {
             vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
                 sessionkey: "agent:main:main",
-                revision: AnyCodable(1))))
+                revision: 1)))
         }
         await refresh?.value
         #expect(await MainActor.run { vm.progressCard?.revision == 1 })
@@ -2045,7 +2045,7 @@ struct ChatViewModelTests {
         let refresh = await MainActor.run {
             vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
                 sessionkey: "agent:main:main",
-                revision: AnyCodable(NSNull()))))
+                revision: nil)))
         }
 
         await refresh?.value
@@ -2067,7 +2067,7 @@ struct ChatViewModelTests {
         let refresh = await MainActor.run {
             vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
                 sessionkey: "main",
-                revision: AnyCodable(4))))
+                revision: 4)))
         }
 
         await refresh?.value
@@ -2089,7 +2089,7 @@ struct ChatViewModelTests {
         await MainActor.run {
             vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
                 sessionkey: "agent:main:other",
-                revision: AnyCodable(6))))
+                revision: 6)))
         }
 
         #expect(await MainActor.run { vm.progressCard?.revision } == 5)
@@ -2164,7 +2164,7 @@ struct ChatViewModelTests {
         let failedRefresh = await MainActor.run {
             vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
                 sessionkey: "agent:main:main",
-                revision: AnyCodable(4))))
+                revision: 4)))
         }
         await failedRefresh?.value
         #expect(await fetchCalls.current() == 2)
@@ -2175,7 +2175,7 @@ struct ChatViewModelTests {
         let restoredRefresh = await MainActor.run {
             vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
                 sessionkey: "agent:main:main",
-                revision: AnyCodable(5))))
+                revision: 5)))
         }
         await restoredRefresh?.value
         #expect(await MainActor.run { vm.progressCard?.revision == 4 })
@@ -2215,12 +2215,12 @@ struct ChatViewModelTests {
         #expect(vm.errorText == OpenClawChatTransportUpgradeMessage.progressCardAgentScope)
 
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:research:global", revision: AnyCodable(2))))?.value
+            sessionkey: "agent:research:global", revision: 2)))?.value
         #expect(vm.progressCard?.revision == 2)
         #expect(vm.errorText == nil)
         vm.errorText = "Unrelated chat action failed"
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:research:global", revision: AnyCodable(3))))?.value
+            sessionkey: "agent:research:global", revision: 3)))?.value
         #expect(vm.progressCard?.revision == 3)
         #expect(vm.errorText == "Unrelated chat action failed")
     }
@@ -2397,7 +2397,7 @@ struct ChatViewModelTests {
         let before = await calls.current()
         // A different ordinary row has the same wire key and can emit this clear.
         let refresh = vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:main:global", revision: AnyCodable(NSNull()))))
+            sessionkey: "agent:main:global", revision: nil)))
         _ = try #require(vm.progressCard)
         await refresh?.value
         #expect(await calls.current() == before + 1)
@@ -2453,15 +2453,15 @@ struct ChatViewModelTests {
         #expect(vm.sessionKey == "agent:research:workbench")
         for owner in ["main", "research"] {
             await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-                sessionkey: "agent:\(owner):global", revision: AnyCodable(2))))?.value
+                sessionkey: "agent:\(owner):global", revision: 2)))?.value
         }
         #expect(vm.progressCard?.revision == 2)
         #expect(await calls.current() == 2)
         vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:main:global", revision: AnyCodable(NSNull()))))
+            sessionkey: "agent:main:global", revision: nil)))
         #expect(vm.progressCard?.revision == 2)
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:research:global", revision: AnyCodable(NSNull()))))?.value
+            sessionkey: "agent:research:global", revision: nil)))?.value
         #expect(vm.progressCard?.revision == 3)
     }
 
@@ -2931,6 +2931,7 @@ struct ChatViewModelTests {
         #expect(viewModel.questionExpiryTasks[model.id] == nil)
         #expect(viewModel.questionExpiryDeadlines[model.id] == nil)
         #expect(future.status() == .pending)
+        #expect(viewModel.liveTurn.questionID == future.id)
         #expect(future.selectedOptions["choice"] == ["Two"])
         #expect(viewModel.pendingQuestionAttentionRequests.map(\.id) == [future.id])
         await refresh.value
@@ -3115,10 +3116,16 @@ struct ChatViewModelTests {
             })
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         viewModel.upsertQuestion(chatQuestionRecord(id: "ask_missing"))
+        #expect(viewModel.liveTurn.questionID == "ask_missing")
 
         await viewModel.refreshQuestions()
 
         #expect(viewModel.questionCards[0].status() == .unavailable)
+        let turn = viewModel.liveTurn
+        #expect(turn.question == nil)
+        #expect(turn.questionID == nil)
+        #expect(turn.questionOptions.isEmpty)
+        #expect(await viewModel.answerLiveQuestion(id: "ask_missing", optionNumber: 1) == false)
         #expect(viewModel.questionCards[0].terminalSummaryText(
             for: viewModel.questionCards[0].record.questions[0]) == "Unavailable")
 
@@ -3307,6 +3314,59 @@ struct ChatViewModelTests {
 
         #expect(await listCalls.current() == 4)
         #expect(viewModel.questionRefreshRetryTask == nil)
+    }
+
+    @Test @MainActor func `live question expiry advances to valid answer`() async throws {
+        let sent = Mutex<[String]>([])
+        let transport = TestChatTransport(
+            historyResponses: [],
+            listQuestionsHook: { [chatQuestionRecord(id: "next")] },
+            resolveQuestionHook: { id, answers, _ in
+                sent.withLock { $0.append(id) }
+                #expect(answers == ["choice": ["Two"]])
+                return QuestionAnswers(answers: ["choice": AnyCodable(["Two"])])
+            })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.upsertQuestion(chatQuestionRecord(id: "old", expiresAtMs: 3_000_000_000_000))
+        model.upsertQuestion(chatQuestionRecord(id: "next"))
+        let card = try #require(model.questionCards.first)
+        card.toggleOption(questionID: "choice", value: "One")
+        let changed = Mutex(false)
+        let initial = withObservationTracking { model.liveTurn } onChange: { changed.withLock { $0 = true } }
+        try #require(initial.questionID == "old")
+        model.expireQuestionIfNeeded(card, at: Date(timeIntervalSince1970: 3_000_000_000))
+        try #require(card.status() == .expired)
+        #expect(changed.withLock { $0 })
+        #expect(model.liveTurn.questionID == "next")
+        let stale = await model.answerLiveQuestion(id: "old", optionNumber: 1)
+        #expect(!stale)
+        #expect(sent.withLock { $0.isEmpty })
+        let valid = await model.answerLiveQuestion(id: "next", optionNumber: 2)
+        #expect(valid)
+        #expect(sent.withLock { $0 } == ["next"])
+        #expect(model.liveTurn.questionID == nil)
+    }
+
+    @Test @MainActor func `live question stays visible during submission without accepting another tap`() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
+        defer { model.detachTransport() }
+        model.upsertQuestion(chatQuestionRecord(id: "other", sessionKey: "another"))
+        model.upsertQuestion(chatQuestionRecord(id: "sending"))
+        let card = try #require(model.visibleQuestionCards.first)
+        card.toggleOption(questionID: "choice", value: "One")
+        let initial = model.liveTurn
+        try #require(initial.questionID == card.id)
+        let unrelated = await model.answerLiveQuestion(id: "other", optionNumber: 1)
+        #expect(!unrelated)
+        try #require(card.beginSubmission() != nil)
+        #expect(model.liveTurn.questionID == initial.questionID)
+        #expect(model.liveTurn.questionOptions == initial.questionOptions)
+        let duplicate = await model.answerLiveQuestion(id: card.id, optionNumber: 1)
+        #expect(!duplicate)
+        card.failSubmission("Try again")
+        #expect(model.liveTurn.questionID == card.id)
+        #expect(card.status() == .pending)
     }
 
     @Test @MainActor func `visible questions filter by current session`() {

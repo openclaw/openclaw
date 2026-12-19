@@ -230,8 +230,17 @@ for sessions someone is watching in the Control UI, and a terminal digest when a
 observed run ends. Sessions nobody watches have no health, so they match only run
 and pull-request rules. Reads follow the current caller's session visibility; board specs and
 pins follow the Gateway's trusted-operator model. Interactive edits are admitted
-under the caller's live authority immediately before the write. Draft and
-incognito sessions never enter a Sessions board or its facts reads.
+under the caller's live authority immediately before the write. Agent tools require explicitly
+submitted session references to be readable, including references already saved on a board.
+Trusted operator edits validate new references and retain existing picks when their facts
+are temporarily unavailable.
+Agent tools receive the dock's `agentSessionKey` only when their session policy
+allows reading it.
+An edit that omits unreadable saved references preserves them. Sandboxed agents
+can recall eligible shared sessions created by the authenticated requester when
+the current conversation is private, subject to the same session and
+agent-to-agent policies as the core history tool. Draft and incognito sessions
+never enter a Sessions board or its facts reads.
 
 New Sessions boards use these columns, in this order:
 
@@ -324,7 +333,10 @@ columns, rules, scope, or pins using these tools:
 
 These three tools are available to every agent once the plugin is enabled; unlike
 the card tools they need no `tools.allow` entry, so the Board agent works out of
-the box. Omit `boardId` only when exactly one Sessions board exists. The dock attaches page
+the box. Read and move follow the calling agent's [session-tool visibility](/concepts/session-tool),
+including `tools.sessions.visibility` and `tools.agentToAgent`. Sessions outside
+that scope cannot be read or pinned, including by the Board agent.
+Omit `boardId` only when exactly one Sessions board exists. The dock attaches page
 context to the conversation, but plugin tools do not receive that context as a
 structured argument. With several Sessions boards, the agent must pass the board
 id from that context or from `workboard_boards`.
@@ -632,6 +644,10 @@ notification subscriptions. Use a shorter ID if admission rejects it; IDs are ne
 truncated. Metadata trimming preserves the completion's new notification and proof,
 discarding older history as needed. If those records cannot fit, completion fails
 without saving the card.
+
+A `running` card already counts toward its assigned agent's [active card limit](#worker-selection).
+That agent can use `workboard_claim` to claim the card without taking another slot
+if it has no claim. Claiming new work still requires a free slot.
 
 Claimed cards reject agent-tool mutations from other agents unless the caller
 holds the claim token returned by `workboard_claim`. Every card returned by an

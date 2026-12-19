@@ -5,10 +5,10 @@ import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { readDaemonRuntimePinMigrationPending } from "../daemon/runtime-pin-state.js";
 import {
   type DaemonRuntimePinDatabase,
-  resolveDaemonRuntimePinStorePath,
   withDaemonRuntimePinStore,
 } from "../daemon/runtime-pin-store.js";
 import {

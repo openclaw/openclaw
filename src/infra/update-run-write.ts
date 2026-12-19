@@ -10,7 +10,7 @@ import { completeUpdateFailureSummary } from "./update-failure-result.js";
 import { claimUpdateResultInTransaction } from "./update-result-claim.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
 import { encodeRun, type UpdateRunLedgerOptions } from "./update-run-codec.js";
-import type { UpdateRunPhasePatch } from "./update-run-mutation.types.js";
+import type { UpdateRunPhasePatch, UpdateRunStepInput } from "./update-run-mutation.types.js";
 import { updateOwedStepRow, updateRunOwesSteps } from "./update-run-owed-step.js";
 import { decodeRun, readUpdateRunRecord } from "./update-run-read.kernel.js";
 import {
@@ -19,7 +19,6 @@ import {
   type UpdateRunDiagnostics,
   type UpdateRunPhase,
   type UpdateRunRecord,
-  type UpdateRunStep,
 } from "./update-run-record.js";
 import { updateRunStepKey } from "./update-run-step-key.js";
 import { upsertStep } from "./update-run-step-upsert.js";
@@ -81,8 +80,13 @@ export function applyUpdateRunPhase(
 
 export function applyUpdateRunStep(
   record: UpdateRunRecord,
-  { reason, ...step }: UpdateRunStep & { reason?: string },
+  { reason, settlePluginConvergence, ...step }: UpdateRunStepInput,
 ): void {
+  const settle = () => {
+    if (settlePluginConvergence && step.step === "plugins" && step.status === "completed") {
+      upsertStep(record, updateOwedStepRow("plugin-convergence"));
+    }
+  };
   // Post-completion advice may add diagnostics, never change the terminal outcome.
   if (
     record.finishedAtMs !== null &&
@@ -108,10 +112,14 @@ export function applyUpdateRunStep(
         updateOwedStepRow("plugin-convergence", cause.filter(Boolean).join(" ") || "failed"),
       );
     }
+    if (updateRunOwesSteps(record)) {
+      settle();
+    }
     return;
   }
   if (record.status === "running") {
     upsertStep(record, step);
+    settle();
     if (reason !== undefined) {
       record.reason = reason;
     }
@@ -200,9 +208,10 @@ const REQUIRED_UPDATE_RUN_STEPS = new Set<string>([
 ]);
 
 /** Recovery reads these receipts as well as phases and terminal outcomes. */
-export function isRequiredUpdateRunStep(step: UpdateRunStep & { reason?: string }): boolean {
+export function isRequiredUpdateRunStep(step: UpdateRunStepInput): boolean {
   const key = updateRunStepKey(step.step);
   return (
+    step.settlePluginConvergence === true ||
     REQUIRED_UPDATE_RUN_STEPS.has(key) ||
     step.status === "failed" ||
     step.reason !== undefined ||

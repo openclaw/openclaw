@@ -6,6 +6,14 @@ import { createHovercard } from "./session-progress-hovercard.test-support.ts";
 const key = "agent:research:provider-probe";
 const mountedProviders: HTMLElement[] = [];
 
+async function focusTrigger(trigger: HTMLElement) {
+  trigger.blur();
+  trigger.focus();
+  expect(document.activeElement).toBe(trigger);
+  vi.advanceTimersByTime(0);
+  await drainTurn();
+}
+
 function fixture(markdown: string) {
   const card: ProgressCard = { sessionKey: key, revision: 1, updatedAt: 1, markdown };
   const h = createHovercard({ sessionKey: key, card, browser: true });
@@ -15,11 +23,7 @@ function fixture(markdown: string) {
       mountedProviders.push(h.provider);
       await h.mount();
     },
-    async focus() {
-      h.trigger.blur();
-      h.trigger.focus();
-      await drainTurn();
-    },
+    focus: () => focusTrigger(h.trigger),
   };
 }
 
@@ -110,8 +114,8 @@ it("shows late progress for a focused session outside the sidebar list", async (
   h.provider.lookupSidebarRow = null;
   mountedProviders.push(h.provider);
   await h.mount();
-  h.trigger.focus();
-  await drainTurn();
+  await focusTrigger(h.trigger);
+  await waitForSolid(() => expect(h.getReads()).toBe(1));
   expect(portal()).toBeNull();
   await h.releaseProgress();
   await expectText("research progress");

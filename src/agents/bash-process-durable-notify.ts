@@ -4,7 +4,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import type { ProcessSession } from "./bash-process-registry.js";
+import { markProcessAwaitedByYield, type ProcessSession } from "./bash-process-registry.js";
 import {
   isSubagentEnvelopeSession,
   isVisibleSpawnedSession,
@@ -60,6 +60,7 @@ export async function prepareAdoptedDurableProcessNotification(
       return;
     }
     if (
+      session.resumesYieldedRun === undefined &&
       isSubagentEnvelopeSession(sessionKey, { entry }) &&
       !isVisibleSpawnedSession(sessionKey, { entry })
     ) {
@@ -72,7 +73,9 @@ export async function prepareAdoptedDurableProcessNotification(
         session.notifyOnExit = false;
         return;
       }
-      session.resumesYieldedRun = true;
+      if (session.resumesYieldedRun === undefined) {
+        await markProcessAwaitedByYield(session, run.runId);
+      }
     }
     // The chat key follows transcript successors; admission prepares current authority.
     session.notifySessionTarget = target;

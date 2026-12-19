@@ -355,7 +355,7 @@ type GatewayTransportContext = {
     opts?: GatewayBroadcastOpts,
   ) => void;
   nodeSendToAllSubscribed: (event: string, payload: unknown) => void;
-  nodeSubscribe: (nodeId: string, sessionKey: string, connId?: string) => void;
+  nodeSubscribe: (nodeId: string, sessionKey: string, connId?: string) => boolean;
   nodeUnsubscribe: (nodeId: string, sessionKey: string, connId?: string) => void;
   nodeUnsubscribeAll: (nodeId: string) => void;
   hasConnectedTalkNode: () => Promise<boolean>;
@@ -724,6 +724,7 @@ export type GatewayBroadcastOpts = {
   sessionSubscriptionVerified?: boolean;
   /** Question owner authorizes ordinary own-run recipients without a broad question grant. */
   questionRecipient?: (client: GatewayClient) => boolean;
+  questionPending?: () => boolean;
   /** Presentation only, after the worker question's recipient check. */
   questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   /** Host-only exact live exec binding; does not replace session disclosure checks. */

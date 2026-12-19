@@ -3,7 +3,6 @@ import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-
 import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
-import { buildExecAutoReviewTranscript } from "../../exec-auto-review-transcript.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "../../run-termination.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -72,8 +71,8 @@ export type EmbeddedAttemptSessionResources = {
   buildAbortSettlePromise: () => Promise<void> | null;
 };
 
-/** Keep retained review callbacks outside the attempt's tool-execution closure scope. */
-export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
+/** Allow cleanup to release the attempt session resources in one step. */
+export function createEmbeddedAttemptSessionResources() {
   let resources: EmbeddedAttemptSessionResources = {
     trajectoryRecorder: null,
     buildAbortSettlePromise: () => null,
@@ -81,19 +80,6 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
   return {
     get resources() {
       return resources;
-    },
-    reviewTranscript: () => {
-      if (!resources.session || signal.aborted) {
-        return undefined;
-      }
-      return buildExecAutoReviewTranscript({
-        messages: resources.session.messages,
-        userTurnOrigins: new Map(
-          resources
-            .getUserTranscriptContexts?.()
-            ?.map(({ runtimeMessage, transcriptMessage }) => [runtimeMessage, transcriptMessage]),
-        ),
-      });
     },
     takeForCleanup: () => {
       const released = resources;

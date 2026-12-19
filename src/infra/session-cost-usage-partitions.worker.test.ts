@@ -344,7 +344,12 @@ it("pairs quarter rows with their partitions through refresh, rollback writes, a
           dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
         }),
       );
-    await refreshUsage({ config: {}, agentId, sessionFiles: [first, second] });
+    await refreshUsage({
+      config: {},
+      agentId,
+      sessionFiles: [first, second],
+      waitForRefresh: true,
+    });
     // The partition producer commits each month's quarter row with it.
     expect(coverage()).toEqual({ partitions: 3, quarters: 3, paired: 3 });
     expect(await overview()).toMatchObject({
@@ -372,15 +377,16 @@ it("pairs quarter rows with their partitions through refresh, rollback writes, a
     });
     expect(coverage()).toEqual({ partitions: 3, quarters: 3, paired: 3 });
     const derived = db.prepare("SELECT * FROM cache_entries ORDER BY scope, key").all();
-    await refreshUsage({ config: {}, agentId, sessionFiles: [first] });
+    await refreshUsage({ config: {}, agentId, sessionFiles: [first], waitForRefresh: true });
     expect(db.prepare("SELECT * FROM cache_entries ORDER BY scope, key").all()).toEqual(derived);
 
     // Removed months and pruned sessions delete their quarter rows with the partitions.
     await fs.writeFile(first, `${entry("2026-09-01T00:05:00Z", 3)}\n`);
-    await refreshUsage({ config: {}, agentId, sessionFiles: [first] });
+    await refreshUsage({ config: {}, agentId, sessionFiles: [first], waitForRefresh: true });
     expect(coverage()).toEqual({ partitions: 2, quarters: 2, paired: 2 });
     await fs.unlink(second);
-    await refreshUsage({ config: {}, agentId });
+    const status = await refreshUsage({ config: {}, agentId, waitForRefresh: true });
+    expect(status).toBe("refreshed");
     expect(coverage()).toEqual({ partitions: 1, quarters: 1, paired: 1 });
   });
 });

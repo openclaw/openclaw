@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import type { GatewayHandle } from "../../scripts/lib/cross-os-release-checks/config.ts";
+import { startManualGatewayFromInstalledCli } from "../../scripts/lib/cross-os-release-checks/installed.ts";
 import {
   exerciseManagedGatewayLifecycle,
   startGateway,
@@ -172,6 +173,50 @@ it.each([
     }
   },
 );
+
+it("does not force a listener off the managed Windows installer port", async () => {
+  const rootDir = tempDirs.make("cross-os-installer-handoff-");
+  const occupied = await reserveTestPortListener({ offsets: [0], createListener: createServer });
+  const lane = makeReleaseLane(rootDir, {
+    name: "installer-fresh",
+    gatewayPort: occupied.claim.port,
+  });
+  const platform = mockProcessPlatform("win32");
+  const { child, finish } = makeChild();
+  vi.mocked(spawn).mockReturnValue(child);
+  const launch = () =>
+    startManualGatewayFromInstalledCli({
+      lane,
+      cliPath: "C:\\fixture\\openclaw.exe",
+      env: {},
+      logPath: join(rootDir, "gateway.log"),
+    });
+  try {
+    await expect(launch()).rejects.toThrow("occupied after managed uninstall");
+    expect(spawn).not.toHaveBeenCalled();
+    expect(occupied.listener.listening).toBe(true);
+    await occupied.releaseListener();
+    const gateway = await launch();
+    finish(1);
+    await gateway.waitForClose();
+    await gateway.closeLog();
+    expect(vi.mocked(spawn).mock.calls[0]?.[1]).toEqual([
+      "gateway",
+      "run",
+      "--bind",
+      "loopback",
+      "--port",
+      String(occupied.claim.port),
+    ]);
+  } finally {
+    vi.mocked(spawn).mockReset();
+    platform.mockRestore();
+    if (occupied.listener.listening) {
+      await occupied.releaseListener();
+    }
+    await occupied.claim.release();
+  }
+});
 
 it.each([0, 1, null])(
   "observes Windows managed start through the lifecycle command allowance (exit %s)",

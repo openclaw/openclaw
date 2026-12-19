@@ -1,7 +1,10 @@
 import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { runOutsideRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
-import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimePublicationOnlySupersededError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "./prepared-model-runtime.errors.js";
 import { capturePreparedModelRuntimeLifetime } from "./prepared-model-runtime.lifecycle.js";
 import type { PreparedModelRuntimeStartup } from "./prepared-model-runtime.startup.js";
 import type { PreparedModelRuntimeRefreshOptions } from "./prepared-model-runtime.types.js";
@@ -54,7 +57,7 @@ export class PreparedModelRuntimePublicationQueue {
               await current.completion;
             } catch (error) {
               if (
-                !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
+                !isPreparedModelRuntimePublicationOnlySupersededError(error) ||
                 !this.#latestRefresh ||
                 this.#latestRefresh === current
               ) {

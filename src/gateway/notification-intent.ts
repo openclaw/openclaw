@@ -85,6 +85,7 @@ export type NotificationIntent = {
   /** Extra scopes that widen visibility when the recipient currently holds them. */
   visibilityScopes?: readonly string[];
   recipient?: NotificationRecipient;
+  questionPending?: () => boolean;
   /**
    * News about a session rather than a person: each recipient's session scope applies, so
    * "Sessions involving me" reaches only sessions they own, prompted or were mentioned in.
@@ -223,6 +224,7 @@ export function resolveEventNotificationIntent(
       urgency: "normal",
       sessionScoped: true,
       ...routing,
+      ...(opts?.questionPending ? { questionPending: opts.questionPending } : {}),
       ...(detail ? { detail } : {}),
       // A short single question is its own gist; longer or several questions get one.
       ...(sessionKey &&

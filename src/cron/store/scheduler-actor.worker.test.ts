@@ -14,7 +14,8 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { resolveStaleCronDeliveryError } from "../isolated-agent/delivery-dispatch-policy.js";
 import { projectCronRunHistoryPage } from "../run-history.js";
-import type { CronJob } from "../types.js";
+import type { CronJob, CronJobPatch } from "../types.js";
+import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
 import { finalizeCronRunsInWorker } from "./run-finalization.worker.js";
 import { readCronRunRecordsInDatabase } from "./run-history.kernel.js";
@@ -286,6 +287,60 @@ it.each([
     }
   },
 );
+
+it("retains delivery eligibility when the user timezone changes while a reminder is paused", () => {
+  const due = Date.parse("2026-12-08T02:00:00Z");
+  const pausedAt = due + 4 * 60 * minute;
+  const changedAt = due + 8 * 60 * minute;
+  const scheduler = singleJobScheduler("paused-timezone-delivery", due, {
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    activeHours: { start: "08:00", end: "22:00", timezone: "user" },
+    state: {
+      nextRunAtMs: due,
+      admissionDeferred: {
+        reason: "Outside this automation's active hours",
+        sinceMs: due,
+        attempts: 1,
+        retryAtMs: pausedAt,
+      },
+    },
+  });
+  const inZone = (userTimezone: string) => ({ config: { ...snapshot.config, userTimezone } });
+  const update = (patch: CronJobPatch, nowMs: number) =>
+    withinWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: scheduler.storeKey,
+        jobMutation: {
+          kind: "update",
+          id: "paused-timezone-delivery",
+          patch,
+          options: { captured: false },
+        },
+        snapshot: { nowMs },
+      }),
+    );
+  scheduler.start(due, { snapshot: inZone("UTC") });
+  update({ enabled: false }, pausedAt);
+  scheduler.refresh({
+    nowMs: changedAt,
+    monotonicMs: changedAt - due,
+    snapshot: inZone("Asia/Tokyo"),
+  });
+  const paused = scheduler.tick(changedAt + 1, changedAt - due + 1);
+  expect(paused.launches).toEqual([]);
+  expect(paused.nextWakeAtMs).toBeUndefined();
+  update({ enabled: true, activeHours: null }, changedAt + 1);
+  const startedAt = changedAt + 2_000;
+  const result = scheduler.tick(startedAt, startedAt - due);
+  expect(result.launches).toHaveLength(1);
+  expect(
+    resolveStaleCronDeliveryError({
+      job: result.launches[0]!.job,
+      runStartedAt: startedAt,
+      cfgWithAgentDefaults: { agents: { defaults: { userTimezone: "Asia/Tokyo" } } },
+    }),
+  ).toBeUndefined();
+});
 
 function observeWakes(channelName: string) {
   const receiver = new BroadcastChannel(channelName);

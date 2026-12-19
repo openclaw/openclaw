@@ -575,11 +575,11 @@ describe("scripts/lib/docker-e2e-plan", () => {
     const lanes = partitions.flatMap((partition) => partition.lanes);
 
     expect(partitions.map((partition) => partition.lanes.length)).toEqual([
-      5,
-      2,
+      3,
+      1,
       2 + firstHopLaneNames.length,
     ]);
-    expect(new Set(lanes.map((lane) => lane.name)).size).toBe(9 + firstHopLaneNames.length);
+    expect(new Set(lanes.map((lane) => lane.name)).size).toBe(lanes.length);
     expect(lanes.map(summarizeLane)).toEqual(aggregate.lanes.map(summarizeLane));
     const complete = planFor({ ...options, planReleaseAll: true });
     const packageNames = new Set(lanes.map((lane) => lane.name));
@@ -597,13 +597,13 @@ describe("scripts/lib/docker-e2e-plan", () => {
     expect(selected.needs.prepublishPluginRegistry).toBe(false);
   });
 
-  it("keeps restart auth exactly once in the legacy package/update aggregate", () => {
+  it("keeps restart auth out of the legacy package/update aggregate", () => {
     const aggregate = planFor({
       profile: RELEASE_PATH_PROFILE,
       releaseChunk: "package-update",
     });
 
-    expect(aggregate.lanes.filter((lane) => lane.name === "update-restart-auth")).toHaveLength(1);
+    expect(aggregate.lanes.some((lane) => lane.name === "update-restart-auth")).toBe(false);
   });
 
   it("includes OpenWebUI exactly once in each legacy plugin aggregate", () => {

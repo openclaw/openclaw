@@ -233,6 +233,13 @@ describe("renderAssistantRequestFailureCopy", () => {
       errorType: "invalid_request_error",
       errorBody: "PRIVATE_NON_ERROR_BODY",
     });
+    expectBoth(
+      String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+      {
+        errorMessage: "gpt-test does not support Ultrafast. Choose a supported speed.",
+        errorType: "invalid_request_error",
+      },
+    );
   });
 
   it("explains an Ollama embedding model rejection in live and saved replies", () => {

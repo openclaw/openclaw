@@ -887,6 +887,7 @@ export function createWorkboardTools(params: {
       interaction,
       mover,
       gateway: params.gateway,
+      context: params.context,
     }),
   ];
   for (const tool of tools) {

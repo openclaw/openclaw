@@ -62,6 +62,8 @@ const diagnosticTaskKinds = new Set([
   "transcript-search",
   "session-target-prepare",
   "session-store-target",
+  "session-store-projection",
+  "session-membership-facts",
   "session-target-inventory",
   "combined-store-topology",
 ]);

@@ -16,6 +16,20 @@ export function hasAdmittedRestartSource(
   return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
 }
 
+export function isCompletedRequesterSettleTurn(
+  entry: Pick<
+    InternalSessionEntry,
+    "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
+  >,
+): boolean {
+  return (
+    entry.status === "done" &&
+    !entry.lifecycleRunId &&
+    entry.lastRunId?.startsWith("announce:requester-settle:") === true &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId)
+  );
+}
+
 /**
  * Whether a live shutdown selection already owns the session's retained requester run
  * (for example, a yielded child carrying its own exact run identity).
@@ -139,6 +153,35 @@ export function selectPendingRestartShellCalls(
     marker.sourceRunId === entry.pendingShellCalls?.runId
     ? entry.pendingShellCalls
     : undefined;
+}
+
+export function completeRestartResumeMarkerFromOriginalRun(
+  entry: InternalSessionEntry,
+  marker: RestartResumeMarker,
+  {
+    runId,
+    taskRunId = runId,
+    requesterOperatorSource,
+  }: {
+    runId: string;
+    taskRunId?: string;
+    requesterOperatorSource?: RestartResumeMarker["operatorSource"];
+  },
+): RestartResumeMarker {
+  if (
+    marker.admittedSource ||
+    marker.operatorSource ||
+    !requesterOperatorSource ||
+    requesterOperatorSource.kind === "unavailable" ||
+    taskRunId !== runId ||
+    marker.sourceRunId !== runId ||
+    (entry.lifecycleRunId ?? entry.lastRunId) !== runId ||
+    (entry.activeWriterRunId && entry.activeWriterRunId !== runId) ||
+    selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource
+  ) {
+    return marker;
+  }
+  return { ...marker, operatorSource: requesterOperatorSource };
 }
 
 /** Recover only the marker's source or its exact backend's accepted shell-call receipt. */

@@ -13,6 +13,8 @@ const SENTENCES = {
     "I did not start this request. Your access to this Gateway cannot be checked right now. Try again in a moment.",
   "sign-in-ended":
     "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
+  "node-session-read-required":
+    "I did not start this request. This device has no connected operator that can read the session. Reconnect the companion app with session read access, then subscribe again.",
   "role-denies":
     "I did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
   "owner-only":
@@ -25,8 +27,14 @@ const SENTENCES = {
     "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
   "automation-host-sandbox-required":
     "I did not start this request. This automation runs on the computer running OpenClaw, but your role requires a sandbox. Create an agent-turn automation in a sandboxed session.",
+  "managed-skill-read-only":
+    "I did not start this request. This run is read-only. Present the proposed skill change in your reply for later authorized application.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
+  "gateway-tool-policy-denies":
+    "I did not start this request. This Gateway's tool policy does not allow it. Ask a Gateway admin to change the Gateway-wide tool policy.",
+  "portal-session-required":
+    "I did not start this request. An environment ID does not grant access to its conversation. Open the preview from its conversation, or call portal.session.open with that conversation's sessionKey and environmentId.",
   "channel-access-ended":
     "I did not start this request. The sender no longer has access to this channel. Review the channel access settings, then ask the sender to send it again.",
   "owner-removed":

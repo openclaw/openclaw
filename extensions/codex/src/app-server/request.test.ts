@@ -172,6 +172,7 @@ describe("requestCodexAppServerJson sandbox guard", () => {
 
   it.each([
     ["thread/list", { limit: 10 }, true],
+    ["plugin/search", { searchTerm: "calendar", limit: 16 }, true],
     ["thread/start", sandboxEnvironment, false],
   ] as const)("allows %s under its execution policies", async (method, requestParams, alsoNode) => {
     const response = { ok: true };

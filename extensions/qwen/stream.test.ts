@@ -1,6 +1,7 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { QWEN_TOKEN_PLAN_CN_BASE_URL, QWEN_TOKEN_PLAN_GLOBAL_BASE_URL } from "./models.js";
 import { createQwenThinkingWrapper, wrapQwenProviderStream } from "./stream.js";
 
 type ThinkingLevel = Parameters<typeof wrapQwenProviderStream>[0]["thinkingLevel"];
@@ -396,6 +397,102 @@ describe("Qwen streams", () => {
     expect(wrap({ ...model, compat: { thinkingFormat: "deepseek" } }, baseStreamFn, "high")).toBe(
       baseStreamFn,
     );
+  });
+
+  it.each(["glm-5"])(
+    "keeps %s thinking binary when the model disallows scalar effort",
+    async (id) => {
+      for (const compat of [
+        { supportsReasoningEffort: false },
+        { supportedReasoningEfforts: [] },
+      ]) {
+        const model = tokenPlanModel(id, { compat });
+        const capture = createAsyncPayloadCapture(model, "high", () => ({
+          reasoning_effort: "high",
+        }));
+        const enabled = { enable_thinking: true };
+        expect(
+          await capture(async (payload) => {
+            expect(payload).toEqual(enabled);
+            return { reasoning_effort: "max" };
+          }),
+        ).toEqual(enabled);
+        expect(captureProviderPayload(model, "off")).toEqual({ enable_thinking: false });
+      }
+    },
+  );
+
+  it.each([["glm-5", "high", "low"]] as const)(
+    "maps %s effort once across payload hooks",
+    async (id, requested, expected) => {
+      const map = { [requested]: expected, [expected]: requested };
+      for (const fields of [{ thinkingLevelMap: map }, { compat: { reasoningEffortMap: map } }]) {
+        const model = tokenPlanModel(id, fields);
+        const capture = createAsyncPayloadCapture(model, requested, () => ({}));
+        const mapped = { enable_thinking: true, reasoning_effort: expected };
+        expect(
+          await capture((payload) => {
+            expect(payload).toEqual(mapped);
+            return payload;
+          }),
+        ).toEqual(mapped);
+        expect(await capture(async () => ({}))).toEqual(mapped);
+      }
+    },
+  );
+
+  it("honors the declared GLM effort ladder and allowed caller replacements", async () => {
+    const model = tokenPlanModel("glm-5", {
+      compat: { supportedReasoningEfforts: ["low", "medium"] },
+    });
+    const capture = createAsyncPayloadCapture(model, "max", () => ({}));
+    expect(
+      await capture(async (payload) => {
+        expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "medium" });
+        return { reasoning_effort: "low" };
+      }),
+    ).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+  });
+
+  it.each(["glm-5"])("checks %s downgrade targets while preserving mapped aliases", async (id) => {
+    const model = tokenPlanModel(id, { thinkingLevelMap: { xhigh: null, max: "max" } });
+    const capture = createAsyncPayloadCapture(model, "high", () => ({}));
+    expect(await capture(async () => ({ reasoning_effort: "max" }))).toEqual({
+      enable_thinking: true,
+    });
+    const mapped = tokenPlanModel(id, { thinkingLevelMap: { high: "xhigh", xhigh: null } });
+    expect(captureProviderPayload(mapped, "high")).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "xhigh",
+    });
+  });
+
+  it.each([QWEN_TOKEN_PLAN_GLOBAL_BASE_URL, QWEN_TOKEN_PLAN_CN_BASE_URL])(
+    "preserves GLM-5 wire controls with a physical alias on %s",
+    (baseUrl) => {
+      const model = tokenPlanModel("proxy/selected-glm", { baseUrl });
+      const modelId = "glm-5";
+      expect(captureProviderPayload(model, "high", {}, {}, modelId)).toStrictEqual({
+        enable_thinking: true,
+        reasoning_effort: "high",
+      });
+      const low = captureProviderPayload(model, "high", {}, { reasoning: "low" }, modelId);
+      expect(low).toStrictEqual({
+        enable_thinking: true,
+        reasoning_effort: "low",
+      });
+      const off = captureProviderPayload(model, "high", {}, { reasoning: "off" }, modelId);
+      expect(off).toStrictEqual({ enable_thinking: false });
+      expect(captureProviderPayload(model, undefined, {}, {}, modelId)).toStrictEqual({
+        enable_thinking: true,
+      });
+    },
+  );
+
+  it("leaves GLM-5 routes without compatible reasoning controls alone", () => {
+    expect(wrap(tokenPlanModel("glm-5", { api: "anthropic-messages" }))).toBeUndefined();
+    const disabled = tokenPlanModel("glm-5", { reasoning: false });
+    expect(captureProviderPayload(disabled, "high")).toStrictEqual({});
   });
 
   it("forces GLM tool streaming after caller hooks", () => {

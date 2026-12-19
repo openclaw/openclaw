@@ -1,6 +1,7 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withFetchPreconnect, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import { buildTeamsFileInfoCard } from "./graph-chat.js";
 import { getDriveItemProperties, uploadAndShareSharePoint } from "./graph-upload.js";
 import {
@@ -137,7 +138,7 @@ function runGraphUpload(
 
 function uploadWithPerUserSharing(
   fetchFn: ReturnType<typeof vi.fn>,
-  accessTokenProvider = tokenProvider,
+  accessTokenProvider: MSTeamsAccessTokenProvider = tokenProvider,
 ) {
   return runGraphUpload(fetchFn, {
     chatId: "chat-123",
@@ -484,6 +485,21 @@ describe("graph upload request timeouts", () => {
         recipients: [{ objectId: "user-1" }, { objectId: "user-2" }],
       }),
     );
+  });
+
+  it("sends every upload request to the Graph host of the token provider's cloud", async () => {
+    const fetchFn = createGraphFetch(...successfulGraphRoutes());
+
+    await uploadWithPerUserSharing(fetchFn, {
+      ...tokenProvider,
+      graphOrigin: "https://graph.microsoft.us",
+    });
+
+    expect(fetchFn.mock.calls.map(([url]) => new URL(url as string).origin)).toEqual([
+      "https://graph.microsoft.us",
+      "https://graph.microsoft.us",
+      "https://graph.microsoft.us",
+    ]);
   });
 
   it("fails closed when Graph denies member lookup", async () => {

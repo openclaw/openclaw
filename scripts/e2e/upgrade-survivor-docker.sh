@@ -409,6 +409,7 @@ normalize_npm_candidate() {
 }
 
 if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
+  DOCKER_E2E_TRACE_CPU_PROBE=1
   if [ -z "${BASELINE_SPEC// }" ]; then
     echo "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC is required for published upgrade survivor" >&2
     exit 1

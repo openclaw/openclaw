@@ -366,6 +366,7 @@ export abstract class NewSessionModelSelection {
       thinkingLevel: this.thinkingLevel,
       fastMode: this.fastMode,
       ...options,
+      modelSwitch: model !== effectiveModel || agentRuntime !== this.agentRuntime,
     });
     if (
       selection.model === effectiveModel &&

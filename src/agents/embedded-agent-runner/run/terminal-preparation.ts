@@ -163,6 +163,7 @@ export function prepareEmbeddedRunTerminal(input: {
     cyberAccessProgram: attempt.cyberAccessProgram,
     cyberAccessProgramRepair: attempt.cyberAccessProgramRepair,
     cyberAccessProgramFallback: attempt.cyberAccessProgramFallback,
+    ultrafastFallback: attempt.ultrafastFallback,
     providerRefusal: providerRefusal
       ? {
           ...providerRefusal,

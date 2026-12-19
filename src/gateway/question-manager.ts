@@ -248,6 +248,14 @@ export class QuestionManager {
     return this.entries.get(id) === entry ? entry.record : null;
   }
 
+  isPending(record: QuestionRecord): boolean {
+    return (
+      this.entries.get(record.id)?.record === record &&
+      record.status === "pending" &&
+      record.expiresAtMs > this.scheduler.now()
+    );
+  }
+
   /** Observation only: unlike get(), this cannot expire or cancel and recursively broadcast. */
   observe(id: string, expectedRecord?: QuestionRecord): QuestionObservation | null {
     const entry = this.entries.get(id);

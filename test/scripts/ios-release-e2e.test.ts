@@ -18,6 +18,7 @@ import {
   gatewayEnv,
   IOS_RELEASE_TESTS,
   MODEL_REF,
+  OperationError,
   parseMeasurement,
   runTrials,
   summarizeMeasurements,
@@ -877,6 +878,21 @@ describe("release qualification workflow authority", () => {
     });
     expect(workflow.jobs.qualify.env.TARGET_SHA).toBe("${{ inputs.target_sha || github.sha }}");
   });
+  it("provisions exact candidate Node before cache-free toolchain verification", () => {
+    const steps = workflow.jobs.qualify.steps;
+    const prepare = requiredWorkflowStep(steps, "Prepare candidate Gateway toolchain");
+    const candidate = "inputs.client_sha != ''";
+    expect(steps[steps.indexOf(prepare) - 1]).toMatchObject({
+      if: candidate,
+      uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+      with: { "node-version": "24.22.1", "package-manager-cache": false },
+    });
+    expect(prepare).toMatchObject({
+      if: candidate,
+      uses: "./.github/actions/setup-node-env",
+      with: { "node-version": "24.22.1", "install-bun": "false", "cache-mode": "off" },
+    });
+  });
   it("fails missing target harnesses and uses a step-scoped compare binary", () => {
     const steps = workflow.jobs.qualify.steps;
     const checkout = steps.find((step: { uses?: string }) =>
@@ -1025,6 +1041,16 @@ process.exitCode = 23;
       }
     },
   );
+});
+
+it("ignores unknown activity fields in native chat failure markers", () => {
+  const error = new OperationError(
+    "native-test",
+    "failed",
+    1,
+    "IOS_RELEASE_CHAT_FAILURE second reply draft=true keyboard=true reply=false typing=false jump=true foreground=true input=true transcript=true send=false",
+  );
+  expect(error.diagnostic.context).toEqual([]);
 });
 
 it.each([
@@ -1696,10 +1722,16 @@ it.each([
       mkdirSync(path.join(appContainer, "Library/Caches"), { recursive: true });
       writeFileSync(
         path.join(appContainer, "Library/Caches/openclaw-gateway.log"),
-        "[2026-09-26T00:00:00Z] chat.ui send invoked sessionKey=private inputLen=100\n" +
+        "[2026-09-26T00:00:00Z] connect attempt epochMs=123 url=private\n" +
+          "[2026-09-26T00:00:00Z] gateway connected host=private scheme=private\n" +
+          "[2026-09-26T00:00:00Z] operator gateway connect error: private ] gateway connect error: private\n" +
+          "[2026-09-26T00:00:00Z] chat.ui send invoked sessionKey=private inputLen=100\n" +
           "[2026-09-26T00:00:00Z] chat.ui send queued sessionKey=private localRunId=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui transport send start sessionKey=private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Chat history is rebuilding. private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] private chat.send unavailable during gateway startup\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNKNOWN_CODE] private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [private] private\n" +
           "[2026-09-26T00:00:00Z] chat.ui send failed sessionKey=private error=private\n" +
           "[2026-09-26T00:00:00Z] chat.send skipped before dispatch: route changed\n" +
@@ -2111,10 +2143,16 @@ it.each([
             ? ["app-evidence-unavailable"]
             : [
                 "app-evidence-read",
+                "app-connection:node-attempt",
+                "app-connection:node-connected",
+                "app-connection:operator-error",
                 "app-send-stage:invoked",
                 "app-send-stage:optimistic-message",
                 "app-send-stage:transport-start",
                 "app-send-stage:failed",
+                "app-send-rpc-error:UNAVAILABLE",
+                "app-send-unavailable:history-rebuilding",
+                "app-send-unavailable:other",
                 "app-send-rpc-error:INVALID_REQUEST",
                 "app-send-stage:dispatch-route-changed",
               ]),
@@ -2125,6 +2163,9 @@ it.each([
       );
       expect(context).not.toContain("provider-marker-match:true");
       expect(context).not.toContain("app-send-stage:transport-accepted");
+      expect(context).not.toContain("app-send-unavailable:startup");
+      expect(context).not.toContain("app-connection:node-error");
+      expect(context).not.toContain("app-send-rpc-error:UNKNOWN_CODE");
       expect(historyReadBeforeCommandExit).toBe(true);
       expect(JSON.stringify(report)).not.toMatch(/private|OPENCLAW_E2E_|metadata/);
       return;

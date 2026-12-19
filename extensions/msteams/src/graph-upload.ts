@@ -6,6 +6,7 @@ import {
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveGraphOrigin } from "./attachments/shared.js";
 import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import type { MSTeamsSdkCloudOptions } from "./cloud.js";
 import type { StoredConversationReference } from "./conversation-store.js";
@@ -20,8 +21,6 @@ import { assertMSTeamsSendHandoff, type MSTeamsSendHandoff } from "./send-handof
 import { resolveTeamGroupId } from "./team-identity.js";
 import { buildUserAgent } from "./user-agent.js";
 
-const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
-const GRAPH_BETA = "https://graph.microsoft.com/beta";
 const GRAPH_SCOPE = "https://graph.microsoft.com";
 
 // Sites are stable team metadata. Bound retained entries and refresh on process restart.
@@ -73,7 +72,7 @@ export async function resolveMSTeamsSharePointSiteId(
   }
   const channelId = conversationId.split(";")[0] ?? conversationId;
   const channel = await requestSharePointJson<{ membershipType?: string }>(params, {
-    url: `${GRAPH_ROOT}/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}?$select=membershipType`,
+    path: `/teams/${encodeURIComponent(teamId)}/channels/${encodeURIComponent(channelId)}?$select=membershipType`,
     error: "Get Teams channel failed; verify the existing ChannelSettings.Read.Group RSC grant",
     label: "msteams.graph-upload.channel",
   });
@@ -94,7 +93,7 @@ export async function resolveMSTeamsSharePointSiteId(
     return cached;
   }
   const site = await requestSharePointJson<{ id?: string }>(params, {
-    url: `${GRAPH_ROOT}/groups/${encodeURIComponent(teamId)}/sites/root`,
+    path: `/groups/${encodeURIComponent(teamId)}/sites/root`,
     error: "Resolve Teams SharePoint site failed",
     label: "msteams.graph-upload.teamSite",
   });
@@ -117,7 +116,8 @@ async function requestSharePointJson<T>(
     tokenProvider: MSTeamsAccessTokenProvider;
   } & MSTeamsSendHandoff,
   request: {
-    url: string;
+    path: string;
+    beta?: boolean;
     init?: () => Pick<RequestInit, "method" | "body"> & { headers?: Record<string, string> };
     label: string;
     error: string | ((response: Response) => string);
@@ -139,7 +139,7 @@ async function requestSharePointJson<T>(
       assertMSTeamsSendHandoff(params);
       const init = request.init?.();
       const { response, release } = await fetchWithSsrFGuard({
-        url: request.url,
+        url: `${resolveGraphOrigin(params.tokenProvider)}/${request.beta ? "beta" : "v1.0"}${request.path}`,
         init: {
           ...init,
           headers: {
@@ -189,7 +189,7 @@ export async function getDriveItemProperties(
   } & MSTeamsSendHandoff,
 ): Promise<DriveItemProperties> {
   const data = await requestSharePointJson<Partial<DriveItemProperties>>(params, {
-    url: `${GRAPH_ROOT}/sites/${params.siteId}/drive/items/${params.itemId}?$select=eTag,webDavUrl,name`,
+    path: `/sites/${params.siteId}/drive/items/${params.itemId}?$select=eTag,webDavUrl,name`,
     error: "Get driveItem properties failed",
     label: "msteams.graph-upload.getDriveItemProperties",
   });
@@ -226,10 +226,9 @@ export async function uploadAndShareSharePoint(
   // Graph's default conflictBehavior=replace overwrites a same-named file in place. Bot assets
   // reuse names (image-1.png each generation) and Teams caches file cards by driveItem URL, so
   // replace clobbers history and shows stale images; "rename" mints a unique driveItem instead.
-  const uploadUrl = `${GRAPH_ROOT}/sites/${params.siteId}/drive/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`;
   const timeoutMs = resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length);
   const data = await requestSharePointJson<{ id?: string }>(params, {
-    url: uploadUrl,
+    path: `/sites/${params.siteId}/drive/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`,
     timeoutMs,
     init: () => ({
       method: "PUT",
@@ -248,7 +247,7 @@ export async function uploadAndShareSharePoint(
 
   if (params.usePerUserSharing && params.chatId) {
     const members = await requestSharePointJson<{ value?: Array<{ userId?: string }> }>(params, {
-      url: `${GRAPH_ROOT}/chats/${params.chatId}/members`,
+      path: `/chats/${params.chatId}/members`,
       // Graph 403 covers permissions, licensing, and conditional access. RSC
       // grants are not token roles, so no local signal can safely widen access.
       error: (res) =>
@@ -266,7 +265,6 @@ export async function uploadAndShareSharePoint(
   }
 
   // Per-user links use the beta API with AAD recipients; organization links use v1.0.
-  const apiRoot = recipientObjectIds ? GRAPH_BETA : GRAPH_ROOT;
   const body: Record<string, unknown> = {
     type: "view",
     scope: recipientObjectIds ? "users" : "organization",
@@ -275,7 +273,8 @@ export async function uploadAndShareSharePoint(
     body.recipients = recipientObjectIds.map((id) => ({ objectId: id }));
   }
   await requestSharePointJson<unknown>(params, {
-    url: `${apiRoot}/sites/${params.siteId}/drive/items/${itemId}/createLink`,
+    path: `/sites/${params.siteId}/drive/items/${itemId}/createLink`,
+    beta: Boolean(recipientObjectIds),
     init: () => ({
       method: "POST",
       headers: { "Content-Type": "application/json" },

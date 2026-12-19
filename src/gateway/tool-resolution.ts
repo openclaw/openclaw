@@ -25,6 +25,7 @@ import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
 import { resolveGoalWaitBinding } from "../agents/goal-wait-invocation.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
+import { resolveCapturedOpenClawToolsFsPolicy } from "../agents/openclaw-tools.fs-policy.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
   createSwarmCollectorWriteAuthority,
@@ -399,6 +400,15 @@ export async function resolveGatewayScopedTools(
   let messageToolAvailable = true;
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
+    fsPolicy: resolveCapturedOpenClawToolsFsPolicy(
+      {
+        config: params.cfg,
+        agentSessionKey: params.sessionKey,
+        sessionPermissionPolicy,
+        pluginExecutionAuthority: sessionControlAuthority,
+      },
+      sessionAgentId,
+    ),
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;

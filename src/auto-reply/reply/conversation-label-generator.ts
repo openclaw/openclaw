@@ -49,6 +49,7 @@ export type ConversationLabelParams = {
 };
 
 type ConversationLabelFallbackParams = ConversationLabelParams & {
+  streamParamsMode?: "preferred";
   utilityModelRef?: string;
   regularModelRef: string;
   preferredProfile?: string;
@@ -129,6 +130,7 @@ async function runLabelAttempts(
     attempts: readonly ConversationLabelAttempt[];
     /** Selections that must not run even when an attempt resolves onto them. */
     skipAttempts?: readonly ConversationLabelAttempt[];
+    streamParamsMode?: "preferred";
     normalizeLabel?: (label: string) => string | null;
   },
 ): Promise<string | null> {
@@ -205,6 +207,7 @@ async function runLabelAttempts(
         answerTokenBudget: 4_096,
         // Match the other utility tasks; servers otherwise sample titles at their own default.
         streamParams: { temperature: 0.2 },
+        streamParamsMode: params.streamParamsMode,
       });
       assertCurrent();
       const partitioner = createReasoningTagTextPartitioner();
@@ -261,7 +264,7 @@ export async function generateConversationLabel(
         ...(roleRefusesUtility ? [] : [{ useUtilityModel: true, phase: "utility" as const }]),
         { useUtilityModel: false, phase: "primary fallback" },
       ];
-  return await runLabelAttempts({ ...params, agentId, attempts });
+  return await runLabelAttempts({ ...params, agentId, attempts, streamParamsMode: undefined });
 }
 
 /** Tries the utility chain, then the regular model once when needed. */

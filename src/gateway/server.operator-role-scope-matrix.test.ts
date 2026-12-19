@@ -24,7 +24,7 @@ import {
   setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { getFreePort } from "../test-utils/ports.js";
+import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
@@ -36,6 +36,7 @@ import type { OperatorScope } from "./operator-scopes.js";
 import { startGatewayServerCore } from "./server-start.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
+import { startClaimedGateway } from "./test-helpers.listener.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 import { listCurrentWebPushTargets } from "./web-push-authority.js";
 
@@ -148,7 +149,6 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
     const origin = "http://scope-matrix.test";
     const tunnelOrigin = "http://scope-member.test";
     const ownerOrigin = "http://scope-owner.test";
-    const port = await getFreePort();
     const model = buildMockOpenAiResponsesProvider(await listenProvider(provider), "scope-matrix");
     const auth: GatewayAuthConfig = proxy
       ? {
@@ -235,7 +235,11 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
       ).toMatchObject({ ok: true });
       await claw.authority.bindToken("scope-seed", "operator", peerKey);
     }
-    server = await startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false });
+    const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4], signal });
+    const { port } = claim;
+    server = await startClaimedGateway(claim, () =>
+      startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false }),
+    );
     if (cloudflare) {
       // Access verification uses the bundled GitHub public bounded-response facade.
       // Enable that real leaf after startup, without loading unrelated plugins.

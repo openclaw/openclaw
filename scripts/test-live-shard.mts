@@ -112,6 +112,16 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
 ]);
+// These suites use one case per nonempty model or provider setting, not boolean
+// opt-ins. Never parse model names or credential values as boolean tokens.
+const LIVE_CASE_VALUE_ENVS = new Map([
+  [
+    "test/decision-index-providers.live.test.ts",
+    ["CELERIS_API_KEY", "FASTINO_API_KEY", "NACE_API_KEY", "PERPLEXITY_API_KEY"],
+  ],
+  ["test/knowledge-conversation-scribe.live.test.ts", ["OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL"]],
+  ["test/knowledge-memory-restart.live.test.ts", ["OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL"]],
+]);
 const SKIPPED_ASSERTION_STATUSES = new Set(["disabled", "pending", "skipped", "todo"]);
 const QA_RUNTIME_LIVE_TEST = "extensions/qa-lab/src/matrix-channel-driver.lifecycle.live.test.ts";
 const QA_RUNTIME_ARTIFACT = "dist/extensions/qa-lab/runtime-api.js";
@@ -621,6 +631,14 @@ function isDisabledOptionalLiveShardFile(
   evidence: FilePassEvidence | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ) {
+  const caseSettings = LIVE_CASE_VALUE_ENVS.get(file);
+  if (caseSettings) {
+    return (
+      !caseSettings.some((name) => Boolean(env[name])) &&
+      evidence?.statuses.length === caseSettings.length &&
+      evidence.statuses.every((status) => status === "skipped")
+    );
+  }
   const requiredEnvNames = OPTIONAL_LIVE_SHARD_FILE_ENVS.get(file);
   if (
     !requiredEnvNames ||

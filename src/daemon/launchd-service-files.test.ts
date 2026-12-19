@@ -8,6 +8,8 @@ import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
+import * as ports from "../infra/ports-inspect.js";
+import * as stalePids from "../infra/restart-stale-pids.js";
 import * as exec from "../process/exec.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
@@ -470,7 +472,15 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         : { code: 0, termination: "exit", stdout: "", stderr: "" },
     );
     if (action === "native restart") {
+      vi.spyOn(stalePids, "cleanStaleGatewayProcesses").mockResolvedValue([]);
+      const inspect = vi.spyOn(ports, "inspectPortUsage").mockResolvedValue({
+        port: 29123,
+        status: "free",
+        listeners: [],
+        hints: [],
+      });
       await restartLaunchAgent({ env, stdout: args.stdout });
+      expect(inspect).toHaveBeenCalledWith(29123, expect.anything());
     } else {
       await recoverInstalledLaunchAgent({ result: action, env });
     }

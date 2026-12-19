@@ -126,10 +126,11 @@ describe("worker deploy build plugin", () => {
     );
     let preparedDist: string;
     let preparedArchive: string;
+    let extractedBundle: string;
 
     afterEach(() => fixtureLifetime.cleanup());
 
-    beforeAll(async () => {
+    beforeAll(async function buildPortableGraph() {
       const { default: configs } = await import("../../tsdown.config.ts");
       const config = configs.find(
         (candidate) =>
@@ -254,26 +255,37 @@ export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/to
           },
         ],
       });
-      try {
-        const { collectWorkerDeployArtifactErrors } =
-          await import("../../scripts/check-cli-bootstrap-imports.mts");
-        expect(
-          collectWorkerDeployArtifactErrors({
-            rootDir: root,
-          }),
-        ).toEqual([]);
-        preparedArchive = (
-          await createWorkerBundleProducer({
-            packageRoot: root,
-            cacheDir: path.join(root, "cache"),
-          }).prepare()
-        ).tarballPath;
-      } finally {
-        for (const bundle of bundles) {
-          await bundle[Symbol.asyncDispose]();
-        }
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
       }
     });
+
+    // Inspect and package only the finalized on-disk graph, after releasing the compiler.
+    beforeAll(async function preparePortableArchive() {
+      const root = path.dirname(preparedDist);
+      const { collectWorkerDeployArtifactErrors } =
+        await import("../../scripts/check-cli-bootstrap-imports.mts");
+      expect(collectWorkerDeployArtifactErrors({ rootDir: root })).toEqual([]);
+      preparedArchive = (
+        await createWorkerBundleProducer({
+          packageRoot: root,
+          cacheDir: path.join(root, "cache"),
+        }).prepare()
+      ).tarballPath;
+    });
+
+    // Unpack the actual deployment archive once. Each probe gets a private copy so
+    // worker writes cannot affect the template or another probe on Windows.
+    beforeAll(async function extractPortableBundle() {
+      extractedBundle = fixtureDirs.make("openclaw-worker-extracted-");
+      await tar.extract({ file: preparedArchive, cwd: extractedBundle });
+    }, 180_000);
+
+    function copyRelocatedBundle(root: string) {
+      const relocated = path.join(root, "bundle");
+      fs.cpSync(extractedBundle, relocated, { recursive: true });
+      return relocated;
+    }
 
     it("loads the prewarmed turn without thousands of module requests", async () => {
       const root = tempDirs.make("openclaw-worker-loader-");
@@ -307,9 +319,7 @@ console.log("first-turn module loads: " + loads);
 
     it("persists logs through the file worker in a relocated archive", async () => {
       const root = tempDirs.make("openclaw-worker-file-log-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const relocated = copyRelocatedBundle(root);
       const result = await runNodeScript(
         [
           "--input-type=module",
@@ -346,9 +356,7 @@ console.log("relocated file log persisted");
 
     it("denies workspace exec without the Gateway approval transport", async () => {
       const root = tempDirs.make("openclaw-worker-exec-permission-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const relocated = copyRelocatedBundle(root);
       expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(true);
       const result = await runNodeScript(
         [
@@ -740,9 +748,7 @@ console.log("relocated worker facade activation follows the shared config snapsh
 
     it("delivers image operations and file reads and edits from a relocated archive", async () => {
       const root = tempDirs.make("openclaw-worker-images-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const relocated = copyRelocatedBundle(root);
       fs.writeFileSync(
         path.join(root, "window.png"),
         encodePngRgba(new Uint8Array(1500 * 934 * 4).fill(255), 1500, 934, 1),
@@ -1017,9 +1023,7 @@ console.log("relocated worker WebSocket and transcription passed");
     });
     it("executes QuickJS cells and tool calls with plugin policy in a relocated archive", async () => {
       const root = tempDirs.make("openclaw-worker-quickjs-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
+      const relocated = copyRelocatedBundle(root);
       const probe = `
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";

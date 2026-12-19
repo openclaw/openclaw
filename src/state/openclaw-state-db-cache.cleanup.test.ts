@@ -78,12 +78,21 @@ describe("shared-state disposal ownership", () => {
       expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toContain(owner.path);
       expect(fs.fstatSync(descriptor).isFile()).toBe(true);
 
+      // Keep the unlinked inode allocated across the await. Otherwise a new file
+      // can reuse both its inode and the released descriptor number.
+      using cleanup = new DisposableStack();
+      const witness = cleanup.adopt(fs.openSync(owner.path, "r"), (fd) => fs.closeSync(fd));
       fs.unlinkSync(owner.path);
       expect(fs.existsSync(owner.path)).toBe(false);
       expect(fs.fstatSync(descriptor).nlink).toBe(0);
 
       await expect(releaseOpenClawStateDatabaseCustody()).resolves.toBeUndefined();
       expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toEqual([]);
+      expect(fs.fstatSync(witness, { bigint: true })).toMatchObject({
+        dev: originalFile.dev,
+        ino: originalFile.ino,
+        nlink: 0n,
+      });
       // Cleanup yields before this check; the number may now identify a different file.
       let remaining: fs.BigIntStats | undefined;
       try {

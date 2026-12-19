@@ -386,6 +386,9 @@ backup-owned entries.
 The repository root must be owned by the current user and must not be group- or
 world-writable. This is checked during init and every create. On POSIX systems,
 confirm ownership and run `chmod 700 <repository>` to repair unsafe permissions.
+An accepted root that other users can read or enter is set to `0700`. If the
+filesystem ignores chmod, backups continue with a warning; move the repository
+to storage that supports owner-only permissions.
 
 The repository is ordinary Git and can use any remote, including GitHub. Keep
 the remote private: the default dump includes auth profiles, tokens, and other

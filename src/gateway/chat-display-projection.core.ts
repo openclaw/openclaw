@@ -504,7 +504,7 @@ function projectRunFailureNotices(
                 runId,
                 summary,
                 ...(notice?.summaryAsTitle || details?.summaryAsTitle === true
-                  ? { summaryAsTitle: true }
+                  ? { summaryAsTitle: true, presentation: { title: summary } }
                   : {}),
                 ...(desktopSummary ? { desktopSummary } : {}),
                 ...(cause ? { cause } : {}),

@@ -35,7 +35,7 @@ Read only the references needed for the selected phase:
 - Validation selection or failed proof: [validation and confidence](references/validation.md), with `$release-openclaw-ci` for workflow execution and immutable manifests.
 - Failed validation sealing/collection after checks finish: assess [receipt-backed aggregate recovery](../release-openclaw-ci/SKILL.md#receipt-backed-aggregate-recovery) before replacing the FRV; this is distinct from same-parent continuation and publication recovery.
 - Interrupted publication or registry promotion: [publication recovery](references/publication-recovery.md).
-- Native assets: [platform publication](references/platform-publication.md), with `$release-openclaw-mac` for macOS operations.
+- Native assets: [platform publication](references/platform-publication.md), with `$release-openclaw-mac` for macOS operations. Tideclaw approves [automated Windows Store requests](references/platform-publication.md#approve-automated-windows-store-requests).
 - Stable postpublish synchronization and the exact-SHA deployment handoff:
   [main closeout](references/stable-main-closeout.md).
 - Release retrospective and shared issue ledger (required for every release,

@@ -5,6 +5,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { createPermitPool } from "../shared/permit-pool.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -730,6 +731,10 @@ function waitForUsageCostRefresh(
   });
 }
 
+// Fleet backfills share the SQLite broker with required Gateway sidecars. Limit
+// active batches across scopes, not queued agents or their idle/retry waits.
+const usageRefreshPermits = createPermitPool(4);
+
 async function runQueuedUsageCostRefresh(
   state: UsageCostRefreshState,
   refreshes: Map<string, UsageCostRefreshState>,
@@ -758,9 +763,17 @@ async function runQueuedUsageCostRefresh(
       if (monotonicNow() < retryAt || usageCostRefreshDelay(state, monotonicNow()) > 0) {
         continue;
       }
+      const release =
+        usageRefreshPermits.tryAcquire() ?? (await usageRefreshPermits.acquire({ signal }));
+      if (!release) {
+        return;
+      }
       let partialBatch = false;
       const sessionFiles: string[] = [];
       try {
+        if (signal?.aborted) {
+          return;
+        }
         // Publications queued before deletion leave discovery before acquiring storage.
         if (
           (await readAgentDeletionJournalStatusInWorker(
@@ -917,6 +930,8 @@ async function runQueuedUsageCostRefresh(
         for (const file of state.readingSessionFiles.keys()) {
           state.pendingSessionFiles.set(file, null);
         }
+      } finally {
+        release();
       }
     } while (state.fullRefreshRequested || state.pendingSessionFiles.size > 0);
   } finally {

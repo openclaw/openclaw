@@ -14,11 +14,12 @@ import {
 import { materializeSkill } from "../loading/skill-materializer.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillEntry } from "../types.js";
-import { readSkillLibraryManifestTreeOnWorker, skillLibraryRevisionDir } from "./bundle.js";
+import { readSkillLibraryManifestTreeOnWorker } from "./bundle.js";
 import type {
   SkillLibraryFilesystemInput,
   SkillLibraryFilesystemOutput,
 } from "./filesystem.contract.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 
 export function materializeSkillLibrarySelection(
   selections: readonly SkillLibrarySelection[],

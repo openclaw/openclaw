@@ -63,6 +63,8 @@ export type AgentAssistantSourceReceipt = {
   committedMessageSeq?: number | null;
   /** Exact transcript occurrence assigned by the persistence owner after commit. */
   committedMessageId?: string;
+  /** Native transcript rows confirmed after the corresponding assistant deltas. */
+  nativeReplies?: Map<string, { key: string; end: number }>;
 };
 
 export type AgentAssistantProjection = {

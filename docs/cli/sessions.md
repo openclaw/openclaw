@@ -247,8 +247,14 @@ Delete uses the same `sessions.delete` lifecycle operation as the Control UI,
 with transcript cleanup enabled. The Gateway removes the live session row,
 transcript generations, session-owned runtime state, bindings, boards, and
 other lifecycle artifacts. For ordinary sessions it retains the transcript as
-a verified `.jsonl.deleted.<timestamp>` archive, including when the transcript
-is in cold storage. If a cold archive is missing or corrupt, deletion stops and
+a verified `*.jsonl.deleted.<timestamp>.<generation>` archive, including when
+it is in cold storage. Compressed archives have a `.zst` suffix. If the session
+ID is long or cannot be used in a Windows filename, OpenClaw uses a hash in the
+filename and keeps the original ID in the session database. A retry can reuse
+a file written by an earlier version if its name works on the current system.
+OpenClaw verifies the contents before marking the export complete.
+
+If a cold archive is missing or corrupt, deletion stops and
 the session remains available for retry. Deletion leaves immutable files in
 `cold/` intact for backups already in progress. After the deletion archive
 expires, `openclaw reset --scope config+creds+sessions` can still list and

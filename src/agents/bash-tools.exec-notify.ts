@@ -16,7 +16,6 @@ import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
-import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
@@ -40,12 +39,14 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
+  beginNotifyOnExit,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  settleNotifyOnExit,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
@@ -125,15 +126,19 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
-/** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
-export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
+export async function awaitExecsForYield(sessions: readonly ProcessSession[], runId?: string) {
+  const writes: Promise<void>[] = [];
   for (const session of sessions) {
-    markProcessAwaitedByYield(session);
+    const write = markProcessAwaitedByYield(session, runId);
+    if (write) {
+      writes.push(write);
+    }
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
     }
   }
+  await Promise.all(writes);
 }
 
 /**
@@ -305,6 +310,7 @@ function prepareExecExitWake(
   if (
     !session.backgrounded ||
     !session.notifyOnExit ||
+    session.resumesYieldedRun === false ||
     session.requestCancelled ||
     readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
     session.terminalPollObserved ||
@@ -365,6 +371,9 @@ export async function captureOwedRequesterTarget(
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
   }
+  // Load Gateway sharing policy only for owed wakes, before taking custody of the admission.
+  const { prepareSessionPrincipalRunAuthority } =
+    await import("../gateway/session-sharing-authorization-async.js");
   const admitted = await restoreGatewayQueuedOperatorRecovery({
     agentId: to.agentId,
     context,
@@ -570,6 +579,7 @@ async function notifyOnExit(
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
+          beginNotifyOnExit(session);
           void wakeOwedExec(
             owed,
             {
@@ -578,7 +588,10 @@ async function notifyOnExit(
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
-          ).finally(() => release?.());
+          ).finally(() => {
+            settleNotifyOnExit(session);
+            release?.();
+          });
         }),
       );
     } catch (error) {

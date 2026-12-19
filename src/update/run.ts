@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 // One update, as the running release does it: admit, resolve, preflight, prepare, check with
 // the new code, publish a pending trial. Everything after that belongs to the launcher (the
@@ -78,7 +79,9 @@ import {
   hasReleaseUpdateOwner,
   publishStaging,
   readTrial,
+  removeTrial,
   resolvePrefix,
+  type Trial,
 } from "./store.js";
 import {
   gitTargetIsCurrent,
@@ -116,7 +119,7 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
-  gitPin?: { tag: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
+  gitPin?: { ref: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
   /** The CLI's explicit channel, distinct from the effective saved/default channel above. */
   requestedChannel?: UpdateChannel;
   sha?: string;
@@ -142,10 +145,20 @@ export async function prepareUpdate(params: {
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
+  let supersededTrial: Trial | undefined;
+  const interruptSuperseded = async (runId: string) => {
+    if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
+      await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
+    }
+  };
   // Already current: plugins are still maintained, by the running core; the caller restarts
   // a running Gateway only when they changed.
   const current = async (version: string): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
+    if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
+      await interruptSuperseded(supersededTrial.runId);
+      await removeTrial(prefix);
+    }
     const { plugins, step } = await runPluginMaintenance({
       root: serving.root,
       node,
@@ -202,7 +215,8 @@ export async function prepareUpdate(params: {
         );
       }
       // No Gateway has started a pending trial; publishing this update supersedes it and its run.
-      const superseded = trial?.phase === "pending" ? trial.runId : undefined;
+      supersededTrial = trial?.phase === "pending" ? trial : undefined;
+      const superseded = supersededTrial?.runId;
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
       const pin = params.gitPin;
@@ -214,7 +228,7 @@ export async function prepareUpdate(params: {
             kind: "git",
             channel: params.channel,
             checkout: params.runningRoot,
-            tag: pin.tag,
+            ...(params.sha ? { sha: params.sha } : { tag: pin.ref }),
             timeoutMs: remainingMs(),
           });
         } catch (error) {
@@ -223,13 +237,14 @@ export async function prepareUpdate(params: {
         owner = await readGitPinInstallation(params.runningRoot, env);
         const version = owner ? owner.version : params.runningVersion;
         if (!pin.yes && gitPinDowngradeRisk(version, target.version) !== false) {
+          await recordPhase("requested", { before: { version } });
           const controller = new AbortController();
           const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
           const decision = await requestUpdateDowngradeConfirmation({
             json: pin.json,
             currentVersion: version ?? "an unknown Gateway version",
             targetVersion: target.version,
-            tag: pin.tag,
+            tag: pin.ref,
             signal: controller.signal,
           }).finally(cancelDeadline);
           if (controller.signal.aborted || Date.now() >= deadline) {
@@ -250,7 +265,7 @@ export async function prepareUpdate(params: {
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
         prefix,
-        trial: superseded ? null : trial,
+        trial,
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
@@ -259,7 +274,7 @@ export async function prepareUpdate(params: {
         (serving.selection && owner.root === serving.root && servingVersion === serving.version);
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
-      if (owner || serving.selection) {
+      if (pin || serving.selection) {
         await recordPhase("requested", {
           before: {
             version: servingVersion,
@@ -343,8 +358,7 @@ export async function prepareUpdate(params: {
         // After rollback the failed target is not the installation serving the slot.
         const servingPackage =
           residentPackage && serving.selection
-            ? trial &&
-              runningRoot === (await fs.realpath(params.runningRoot)) &&
+            ? runningRoot === (await fs.realpath(params.runningRoot)) &&
               (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
                 "package"
             : globalPackage;
@@ -363,7 +377,7 @@ export async function prepareUpdate(params: {
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
-      if (pin && params.requestedChannel) {
+      if (pin && params.requestedChannel && params.requestedChannel !== pin.previousChannel) {
         if (Date.now() >= deadline) {
           return await timedOut();
         }
@@ -433,6 +447,7 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
+        !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
         (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
@@ -455,6 +470,7 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
+      await verifyServingRelease(serving, env);
       if (target.kind === "git") {
         const supported = await gitTargetSupportsReleaseUpdates(
           target.checkout,
@@ -672,7 +688,7 @@ export async function prepareUpdate(params: {
           ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
         },
       });
-      await verifyServingRelease(serving);
+      await verifyServingRelease(serving, env);
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
@@ -697,12 +713,8 @@ export async function prepareUpdate(params: {
       }
       undoPinChannel = false;
       // An app-published trial has no ledger run to retire.
-      if (superseded && (await getUpdateRunAsync(superseded, { env }))?.status === "running") {
-        await finishUpdateRunAsync(
-          superseded,
-          { status: "failed", reason: "interrupted" },
-          { env },
-        );
+      if (superseded) {
+        await interruptSuperseded(superseded);
       }
       // Return the pre-publication snapshot: a newly started target may already have
       // migrated the database beyond this CLI's reader floor.

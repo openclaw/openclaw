@@ -118,10 +118,10 @@ describe("host-prepared embedded tool authority", () => {
       // never in the attempt's top-level contract. The type probe fails if that changes.
       const absentRequesterKeys: Extract<
         keyof AgentHarnessAttemptParamsV2,
-        "delegatedCreatorProfileId"
+        "delegatedCreatorProfileId" | "groupParentId"
       > extends never
-        ? readonly ["delegatedCreatorProfileId"]
-        : never = ["delegatedCreatorProfileId"];
+        ? readonly ["delegatedCreatorProfileId", "groupParentId"]
+        : never = ["delegatedCreatorProfileId", "groupParentId"];
       const capture = requesterOrigin.captureRequesterOrigin;
       const originSpy = vi
         .spyOn(requesterOrigin, "captureRequesterOrigin")

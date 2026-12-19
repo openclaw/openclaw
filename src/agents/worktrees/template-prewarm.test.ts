@@ -464,7 +464,10 @@ it.skipIf(process.platform === "win32").each(["foreground", "idle"] as const)(
     await fs.writeFile(uploadPack, '#!/bin/sh\nsleep 1\nexec git-upload-pack "$@"\n', {
       mode: 0o755,
     });
-    await git(f.repo, "config", "remote.origin.uploadpack", uploadPack);
+    // Repository-local `uploadpack` is untrusted and ignored; the operator's global config is not.
+    const globalConfig = path.join(f.root, "operator.gitconfig");
+    await fs.writeFile(globalConfig, `[remote "origin"]\n\tuploadpack = ${uploadPack}\n`);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
     const runCommand = processExec.runCommandWithTimeout;
     const fetchTimeouts: number[] = [];
     // Keep the real isolated Git transport and process-tree cleanup; shorten only

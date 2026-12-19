@@ -19,6 +19,8 @@ import { logInfo } from "../logger.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isSecretEgressProxyActive } from "../secrets/egress-proxy/registry.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
+import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
+import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -30,7 +32,11 @@ import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
-import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
+import {
+  buildExecRuntimeErrorOutcome,
+  hasExitWake,
+  MAX_EXEC_YIELD_MS,
+} from "./bash-tools.exec-output.js";
 import {
   assertSupportedExecParams,
   createExecRequestPreparation,
@@ -210,22 +216,13 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return createModelExecAutoReviewer(reviewerParams)(input);
         };
       }
-      const reviewCommand = autoReviewer;
-      autoReviewer = (input) => {
-        const transcript = defaults?.reviewTranscript?.();
-        return reviewCommand(transcript ? { ...input, transcript } : input);
-      };
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
-      // A required command remains an owned tool call until its terminal result is collected.
-      // Continuation (yield, approval and timeout guidance) follows this owner: one with no
-      // later turn gets none. An explicit background: true still launches a detached process
-      // on gateway and sandbox that survives that owner's abort, when the process tool can
-      // poll or stop it. host=node stays synchronous.
-      const allowBackground = backgroundAvailable && params.awaitResults !== true;
+      const required = params.awaitResults === true;
+      const requestedYieldMs = required ? undefined : params.yieldMs;
       const explicitDetachedBackground =
         params.background === true && host !== "node" && processToolAvailable;
-      const launchesBackground = allowBackground || explicitDetachedBackground;
+      const launchesBackground = backgroundAvailable || explicitDetachedBackground;
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -245,12 +242,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       const yieldWindow = launchesBackground
         ? params.background === true
           ? 0
-          : clampWithDefault(
-              params.yieldMs ?? defaultBackgroundMs,
-              defaultBackgroundMs,
-              10,
-              MAX_EXEC_YIELD_MS,
-            )
+          : required
+            ? MAX_EXEC_YIELD_MS
+            : clampWithDefault(requestedYieldMs, defaultBackgroundMs, 10, MAX_EXEC_YIELD_MS)
         : null;
       const elevatedDefaults = defaults?.elevated;
       const elevatedMode = resolveExecElevatedMode(defaults, params.elevated);
@@ -411,7 +405,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         session?: ExecProcessHandle["session"],
       ) => markShellCallResult(attachExecApprovalReview(result, approvalReview), receipt, session);
       let run: ExecProcessHandle;
-      // A model timeout below the default returns a handle then; the command keeps running.
+      let subagentSession: boolean | undefined;
       let returnAfterMs: number | undefined;
       try {
         if (elevatedRequested) {
@@ -526,13 +520,12 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             ? preparedRunEnvironment.localIdentityEnv.GH_CONFIG_DIR
             : undefined;
 
-        const subagentSession =
-          notifyOnExit && allowBackground ? await resolveSubagentSession() : false;
-        // A service returns at once, so its timeout can only be its lifetime.
+        subagentSession =
+          backgroundAvailable && (notifyOnExit || required) && (await resolveSubagentSession());
         const lifetime = resolveExecLifetime(
           params.timeoutSeconds,
-          startsService ? serviceTimeoutSec(subagentSession) : defaultTimeoutSec,
-          allowBackground && params.background !== true,
+          startsService ? serviceTimeoutSec(subagentSession === true) : defaultTimeoutSec,
+          backgroundAvailable && !required && params.background !== true,
         );
         const timeoutSec = lifetime.killAfterSec;
         returnAfterMs = lifetime.returnAfterMs;
@@ -569,7 +562,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             maxOutput: DEFAULT_MAX_OUTPUT,
             pendingMaxOutput: DEFAULT_PENDING_MAX_OUTPUT,
             cleanupMs,
-            processContinuationAvailable: allowBackground,
+            processContinuationAvailable: backgroundAvailable,
           });
           const immediateResult = gatewayApproval.pendingResult ?? gatewayApproval.deniedResult;
           if (immediateResult) {
@@ -634,7 +627,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           notifyDeliveryContext,
           timeoutSec,
           deadlineSource,
-          processContinuationAvailable: allowBackground,
+          processContinuationAvailable: backgroundAvailable,
           startupSignal: signal,
           onUpdate,
           beforeSpawn: gatewayApproval?.revalidateBeforeExecution,
@@ -684,7 +677,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         const reason: unknown = signal?.reason;
         if (
           reason instanceof ToolInterruptedByUser ||
-          (allowBackground && isAcceptedTurnHandoff(reason))
+          (backgroundAvailable && !required && isAcceptedTurnHandoff(reason))
         ) {
           onYieldNow();
           return;
@@ -697,6 +690,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         // Cancellation must win over foreground-to-background promotion while
         // the child settles; detached background sessions keep their owner.
         toolAborted = true;
+        if (backgroundAvailable && readSessionWatchdogFailure(reason)) {
+          run.session.retainAfterExit = true;
+        }
         if (yieldTimer) {
           clearTimeout(yieldTimer);
           yieldTimer = null;
@@ -724,7 +720,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       }
 
       try {
-        if (!toolAborted && launchesBackground && yieldWindow !== null) {
+        if (required && subagentSession) {
+          run.session.requiredSubagentHandoff = true;
+        }
+        const needsExitWake = subagentSession || isOneShotRunSessionKey(run.session.sessionKey);
+        const canHandOff =
+          !required ||
+          (subagentSession !== undefined && (!needsExitWake || hasExitWake(run.session)));
+        if (!toolAborted && yieldWindow !== null && canHandOff) {
           if (yieldWindow === 0) {
             onYieldNow();
           } else {
@@ -746,7 +749,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
                 warningText: getWarningText(),
                 session: run.session,
               })
-            : buildExecRunningResult(run, params.yieldMs, warnings),
+            : buildExecRunningResult(run, requestedYieldMs, warnings),
           run.session,
         );
       } catch (error) {

@@ -30,7 +30,7 @@ import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
-import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
+import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
@@ -56,7 +56,11 @@ import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
 } from "./message-action-execution.js";
-import { collectAttachmentSources, normalizeSandboxMediaSource } from "./message-action-params.js";
+import {
+  collectAttachmentSources,
+  isLocalMessageMediaSource,
+  normalizeSandboxMediaSource,
+} from "./message-action-params.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import {
   applySendLocationToActionParams,
@@ -578,16 +582,24 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
           // The Gateway sees only the session key, so a turn's room policy is applied here.
-          const staged =
+          const workspaceRead =
             localPath &&
-            (workspaceRoots.some((root) =>
+            workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
-            ) ||
-              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
-          if (!staged) {
+            );
+          const turnRead =
+            input.requesterOrigin &&
+            (localPath ? !resolveManagedMediaRoot(localPath) : isLocalMessageMediaSource(mediaUrl));
+          if (!workspaceRead && !turnRead) {
             return mediaUrl;
           }
-          return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
+          const staged = await stageOutboundAttachmentFromUrl(
+            mediaUrl,
+            maxBytes,
+            { mediaAccess },
+            sendPayload.forceDocument,
+          );
+          return staged.path;
         }),
       );
       if (!stagedMediaUrls.every((mediaUrl, index) => mediaUrl === mediaUrls[index])) {

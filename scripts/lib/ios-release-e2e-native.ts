@@ -31,6 +31,10 @@ import {
   summarizeIOSBuildTiming,
 } from "./ios-release-e2e-diagnostics.js";
 import { prepareIOSReleaseGateway } from "./ios-release-gateway.js";
+import {
+  installStablePairingFixture,
+  needsStablePairingFixture,
+} from "./ios-release-pairing-fixture.js";
 import { waitForIOSSimulatorHeadroom } from "./ios-simulator-headroom.js";
 import { hasUnjoinedWork, runManagedCommand } from "./managed-child-process.mjs";
 
@@ -41,6 +45,56 @@ const CHAT_MARKERS = [
   ["second", "OPENCLAW_E2E_SECOND"],
   ["relaunch", "OPENCLAW_E2E_RELAUNCH"],
 ] as const;
+
+// Keep only fixed categories: raw RPC messages may contain private data.
+const UNAVAILABLE_SEND_PREFIXES = [
+  ["chat.send unavailable during gateway startup", "startup"],
+  ["chat.send unavailable during gateway shutdown", "shutdown"],
+  ["chat.send unavailable during gateway restart", "restart"],
+  ["Gateway is restarting; retry after reconnecting", "restart"],
+  ["chat.send unavailable during gateway suspension", "suspension"],
+  ["Chat history is rebuilding.", "history-rebuilding"],
+  ["Chat input is being admitted;", "admission-pending"],
+  ["OpenClaw is busy saving your conversation.", "storage-busy"],
+  ["OpenClaw's storage worker ran out of memory.", "storage-memory"],
+  ["The database connection was lost.", "storage-connection"],
+] as const;
+
+// Observed log events only, not a substitute for the paired UI checkpoint.
+function collectConnectionFacts(log: string, facts: Set<string>) {
+  const events = [
+    ["connect attempt epochMs=", "node-attempt"],
+    ["gateway connected host=", "node-connected"],
+    ["gateway connect error: ", "node-error"],
+    ["gateway disconnected reason: ", "node-disconnected"],
+    ["operator gateway connected host=", "operator-connected"],
+    ["operator gateway connect error: ", "operator-error"],
+    ["operator gateway disconnected reason=", "operator-disconnected"],
+  ] as const;
+  for (const line of log.split("\n")) {
+    const message = line.replace(/^\[[^\]]+\] /u, "");
+    if (message === line) {
+      continue;
+    }
+    const event = events.find(([prefix]) => message.startsWith(prefix));
+    if (event) {
+      facts.add(`app-connection:${event[1]}`);
+    }
+  }
+}
+
+function collectUnavailableSendFacts(log: string, facts: Set<string>) {
+  const marker = "] chat.send failed error=chat.send: [UNAVAILABLE] ";
+  for (const line of log.split("\n")) {
+    const index = line.indexOf(marker);
+    if (index === -1) {
+      continue;
+    }
+    const message = line.slice(index + marker.length);
+    const match = UNAVAILABLE_SEND_PREFIXES.find(([prefix]) => message.startsWith(prefix));
+    facts.add(`app-send-unavailable:${match?.[1] ?? "other"}`);
+  }
+}
 
 export async function createNativeDependencies(options: {
   mode: Mode;
@@ -434,6 +488,7 @@ export async function createNativeDependencies(options: {
       const developerDir = await realpath(
         await command("xcode-version", "xcode-select", ["--print-path"]),
       );
+      const pairingFixture = needsStablePairingFixture(options);
       const build = await phase("native-build-reuse", () =>
         prepareIOSReleaseNativeBuild({
           buildDir: options.buildDir ?? path.join(root, "native-build"),
@@ -447,11 +502,16 @@ export async function createNativeDependencies(options: {
             arch: process.arch,
             developerDir,
             buildArgs,
-            generatorArgs: ["ios:gen"],
+            generatorArgs: pairingFixture
+              ? ["ios:gen", `stable-pairing:${harnessSha}`]
+              : ["ios:gen"],
           },
           assertCurrentSource,
           build: async (destination) => {
             await command("native-generate", "pnpm", ["ios:gen"], { cwd: clientRoot });
+            if (pairingFixture) {
+              await installStablePairingFixture(clientRoot);
+            }
             await command(
               "native-build",
               "xcodebuild",
@@ -1074,6 +1134,8 @@ export async function createNativeDependencies(options: {
                                   facts.add(`app-send-rpc-error:${code}`);
                                 }
                               }
+                              collectUnavailableSendFacts(appLog.value, facts);
+                              collectConnectionFacts(appLog.value, facts);
                               facts.add("app-evidence-read");
                             } else {
                               facts.add("app-evidence-unavailable");

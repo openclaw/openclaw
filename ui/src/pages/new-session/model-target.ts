@@ -375,6 +375,7 @@ export function reconcileDraftModelSelection(params: {
   agentRuntime?: string;
   thinkingLevel: string;
   fastMode?: FastMode;
+  modelSwitch?: boolean;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
   catalog: ModelCatalogEntry[];
@@ -419,7 +420,12 @@ export function reconcileDraftModelSelection(params: {
   const provider = (selectedTarget ?? defaultTarget)?.provider;
   const targetEntry = selectedTarget?.entry ?? defaultTarget?.entry;
   const fastMode =
-    (targetEntry?.supportsFastMode ?? (!provider || isChatFastModeProviderSupported(provider)))
+    (targetEntry?.supportsFastMode ?? (!provider || isChatFastModeProviderSupported(provider))) &&
+    !(
+      params.modelSwitch &&
+      params.fastMode === "ultrafast" &&
+      targetEntry?.serviceTiers?.includes("ultrafast") === false
+    )
       ? params.fastMode
       : undefined;
   const selection = {

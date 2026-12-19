@@ -131,6 +131,10 @@ export async function prepareCodexAttemptContext(
     // as dynamic tools already receive it; the shared hook builder adds its currency guard.
     ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
     sandboxed: sandbox?.enabled === true,
+    readOnly:
+      params.hostCapabilities.readOnly !== false ||
+      connection.sessionPermissionPolicy?.mode === "read-only" ||
+      connection.appServer.sandbox === "read-only",
     ...hookContextWindowFields,
   };
   const hookRunner = getAgentHarnessHookRunner();
