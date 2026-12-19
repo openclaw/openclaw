@@ -166,13 +166,11 @@ function emitMetric(params: {
   phase: string;
   inputChars: number;
   result: TurnResult;
+  persistedCount: number;
   compactionCount: number;
   restartLatencyMs?: number;
   markerStatus?: Record<string, boolean>;
 }): void {
-  if (!requireSettings().emitMetrics) {
-    return;
-  }
   const metric = aggregateOpenAILongContextMetric({
     profile: params.profile,
     phase: params.phase,
@@ -186,7 +184,27 @@ function emitMetric(params: {
     restartLatencyMs: params.restartLatencyMs,
     markerStatus: params.markerStatus,
   });
-  console.error(`[gateway-openai-long-context] ${JSON.stringify(metric)}`);
+  // Configured pressure and canonical replay state, not wire or response evidence.
+  const measured =
+    metric.promptTokens ??
+    (metric.inputTokens === null
+      ? null
+      : metric.inputTokens + (metric.cacheReadTokens ?? 0) + (metric.cacheWriteTokens ?? 0));
+  const configuredThreshold = params.profile.compactThreshold;
+  const diagnostic = {
+    phase: params.phase,
+    inputTokens: metric.inputTokens,
+    outputTokens: metric.outputTokens,
+    cacheReadTokens: metric.cacheReadTokens,
+    cacheWriteTokens: metric.cacheWriteTokens,
+    totalTokens: metric.totalTokens,
+    promptTokens: measured,
+    configuredThreshold,
+    atOrAboveThreshold: measured === null ? null : measured >= configuredThreshold,
+    persistedCount: params.persistedCount,
+    activeCount: params.compactionCount,
+  };
+  console.error(`[gateway-openai-long-context] ${JSON.stringify(diagnostic)}`);
 }
 
 async function waitForTransportEvidence(params: {
@@ -288,24 +306,6 @@ async function requestTurn(params: {
     // Both rejected continuation and stripped compaction can rebuild full history.
     expect(["initial", "reasoning-stripped"]).toContain(observation.data?.payloadVariant);
   }
-  if (requireSettings().emitMetrics) {
-    console.error(
-      `[gateway-openai-long-context-proof] ${JSON.stringify({
-        phase: params.phase,
-        sessionIdHash: createHash("sha256").update(params.sessionId).digest("hex"),
-        runIdHash: createHash("sha256").update(runId).digest("hex"),
-        preparedRequest: transport,
-        finalPrompts: observations.map(({ data }) => ({
-          egress: data?.egress,
-          payloadVariant: data?.payloadVariant,
-          promptSource: data?.promptSource,
-          expectedChars: data?.expectedChars,
-          observedChars: data?.observedChars,
-          matchesAssembledPrompt: data?.matchesAssembledPrompt,
-        })),
-      })}`,
-    );
-  }
   const result: TurnResult = {
     text: extractResultText(response.result),
     events,
@@ -326,6 +326,7 @@ async function requestTurn(params: {
     phase: params.phase,
     inputChars: params.message.length,
     result,
+    persistedCount: state.persistedCount,
     compactionCount: state.activeCount,
     restartLatencyMs: params.restartLatencyMs,
     markerStatus: params.markers ? markerStatus(result.text, params.markers) : undefined,
