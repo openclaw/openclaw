@@ -114,6 +114,7 @@ export function consumeSessionManagerReload(
 export function readCommittedSessionManagerReload(
   target: SessionTranscriptRuntimeTarget,
   limits: SessionManagerBoundedContextLimits | undefined,
+  signal?: AbortSignal,
 ): Promise<PreparedSessionTranscriptReload> {
   const memory = captureSessionManagerIncognitoBinding(target);
   if (memory) {
@@ -122,13 +123,19 @@ export function readCommittedSessionManagerReload(
       limits,
     });
   }
-  return withSessionTranscriptReadSource(target, ({ scope, resolved, owner, expectedIdentity }) =>
-    owner.readTranscript({
-      caller: "committed-reload",
-      target: { ...scope, sessionId: target.sessionId, sessionKey: target.sessionKey },
-      resolvedScope: resolved,
-      limits,
-      expectedIdentity,
-    }),
+  return withSessionTranscriptReadSource(
+    target,
+    ({ scope, resolved, owner, expectedIdentity }) =>
+      owner.readTranscript(
+        {
+          caller: "committed-reload",
+          target: { ...scope, sessionId: target.sessionId, sessionKey: target.sessionKey },
+          resolvedScope: resolved,
+          limits,
+          expectedIdentity,
+        },
+        signal,
+      ),
+    signal,
   );
 }

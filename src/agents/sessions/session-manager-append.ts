@@ -12,8 +12,12 @@ import {
   prepareTranscriptMessageAppend,
   prepareTranscriptMessageAppendForWorker,
 } from "../../config/sessions/session-accessor.sqlite-transcript-message-append.js";
+import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
+import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import { transcriptEventContextEligibility } from "../../config/sessions/session-transcript-projection-append.js";
+import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
+import { recoverSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-recovery.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcript-message-equality.js";
@@ -164,15 +168,60 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           modelPromptProjection?.intent,
         );
         try {
-          this.assertTranscriptWriteActive();
+          const assertCurrent = () => {
+            this.assertTranscriptWriteActive();
+            if (
+              this.getSessionId() !== sessionId ||
+              !sameSessionTranscriptTargetBinding(target, this.getSessionTarget())
+            ) {
+              throw new SessionTranscriptWriterClaimReboundError();
+            }
+            if (!this.hasNewerPublishedTranscriptView(committed.committedVersion)) {
+              assertNavigation();
+            }
+          };
+          assertCurrent();
+          const failure = committed.viewFailure;
           if (
-            this.getSessionId() !== sessionId ||
-            !sameSessionTranscriptTargetBinding(target, this.getSessionTarget())
+            canonical.type === "message" &&
+            committed.result?.appended &&
+            this.boundedContextLimits &&
+            isSessionTranscriptProjectionUnavailableError(failure) &&
+            failure.reason === "rebuilding" &&
+            failure.sessionId === sessionId &&
+            !this.hasNewerPublishedTranscriptView(committed.committedVersion)
           ) {
-            throw new SessionTranscriptWriterClaimReboundError();
-          }
-          if (!this.hasNewerPublishedTranscriptView(committed.committedVersion)) {
-            assertNavigation();
+            const signal = AbortSignal.timeout(3_000);
+            const assertRecovery = () => {
+              signal.throwIfAborted();
+              admission.assertCurrent();
+              assertCurrent();
+            };
+            assertRecovery();
+            await recoverSessionTranscriptProjection(target, signal, assertRecovery);
+            assertRecovery();
+            const reload = await readCommittedSessionManagerReload(
+              target,
+              this.boundedContextLimits,
+              signal,
+            );
+            assertRecovery();
+            if (
+              !sameSessionTranscriptContextVersion(
+                reload.snapshot.version,
+                committed.committedVersion,
+              ) ||
+              !reload.snapshot.events.some(
+                (event) =>
+                  isIndexedSessionEntry(event) &&
+                  event.type === "message" &&
+                  event.id === canonical.id,
+              )
+            ) {
+              throw failure;
+            }
+            committed.reload = reload;
+            committed.viewFailure = undefined;
           }
           const adopted = await this.adoptWorkerCommittedEntry(
             canonical,
