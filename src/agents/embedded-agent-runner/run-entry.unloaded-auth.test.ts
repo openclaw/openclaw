@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -6,7 +6,6 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createProviderRateLimitRequest } from "../../llm/provider-rate-limit.js";
 import { model as modelDefinition } from "../model-catalog-fixtures.test-support.js";
-import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
 import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
@@ -36,7 +35,7 @@ const backup = "unloaded-auth-backup";
 
 beforeEach(() => {
   state.runWithModelFallback.mockImplementation(actualFallback.runWithModelFallback);
-  auth.hasStore.mockClear();
+  auth.hasStore.mockReset().mockResolvedValue(true);
   auth.loadStore.mockClear();
 });
 afterEach(clearRuntimeConfigSnapshot);
@@ -73,17 +72,8 @@ function config(label: string, directBackup = false): OpenClawConfig {
   };
 }
 
-async function runEntry(cfg: OpenClawConfig, worker: boolean) {
+async function runEntry(cfg: OpenClawConfig) {
   setRuntimeConfigSnapshot(cfg);
-  onTestFinished(
-    installSessionPlacementAdmissionProvider({
-      assertCompactionSuccessorAllowed: () => {},
-      resolveRuntimeOverride: async () => "openclaw",
-      usesWorkerInference: async () => worker,
-      executeLocalTurn: async <T>(_claim: unknown, run: () => Promise<T>) => run(),
-      executeTurn: vi.fn(),
-    }),
-  );
   const runCandidate = vi.fn(
     async (provider: string, model: string, _options: RunEntryCandidateOptions) =>
       makeResult({ provider, model }),
@@ -104,24 +94,23 @@ async function runEntry(cfg: OpenClawConfig, worker: boolean) {
   return { result, runCandidate };
 }
 
-it.each([true, false])(
-  "distinguishes unloaded ordered worker credentials from a loaded empty store (worker=%s)",
-  async (worker) => {
-    const { result, runCandidate } = await runEntry(config(worker ? "unknown" : "empty"), worker);
+it.each([false, true])(
+  "distinguishes unloaded ordered credentials from a loaded empty store (hasStore=%s)",
+  async (hasStore) => {
+    auth.hasStore.mockResolvedValue(hasStore);
+    const { result, runCandidate } = await runEntry(config(hasStore ? "empty" : "unknown"));
     expect(result).toMatchObject({ outcome: "completed", provider: primary });
     expect(runCandidate).toHaveBeenCalledExactlyOnceWith(
       primary,
       "primary",
-      expect.objectContaining({ isFinalFallbackAttempt: !worker }),
+      expect.objectContaining({ isFinalFallbackAttempt: hasStore }),
     );
-    expect(auth.loadStore).toHaveBeenCalledTimes(worker ? 0 : 1);
-    expect(state.runWithModelFallback).toHaveBeenCalledWith(
-      expect.objectContaining({ skipAuthProfileRuntime: worker }),
-    );
+    expect(auth.loadStore).toHaveBeenCalledTimes(hasStore ? 1 : 0);
   },
 );
 
-it("keeps direct-key rate-limit observations when worker auth is not loaded", async () => {
+it("keeps direct-key rate-limit observations without an auth-profile store", async () => {
+  auth.hasStore.mockResolvedValue(false);
   const cfg = config("direct", true);
   createProviderRateLimitRequest(
     { provider: primary, id: "primary", baseUrl: cfg.models!.providers![primary]!.baseUrl },
@@ -132,7 +121,7 @@ it("keeps direct-key rate-limit observations when worker auth is not loaded", as
       errorMessage: "429 Too Many Requests; Retry-After: 120 seconds",
     }),
   );
-  const { result, runCandidate } = await runEntry(cfg, true);
+  const { result, runCandidate } = await runEntry(cfg);
   expect(result).toMatchObject({ outcome: "completed", provider: backup, model: "backup" });
   expect(runCandidate).toHaveBeenCalledExactlyOnceWith(backup, "backup", expect.anything());
   expect(auth.loadStore).not.toHaveBeenCalled();

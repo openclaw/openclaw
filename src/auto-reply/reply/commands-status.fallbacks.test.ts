@@ -1,5 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
@@ -25,16 +25,13 @@ import { buildCommandTestParams } from "./commands.test-harness.js";
 
 let state: OpenClawTestState;
 
-beforeAll(async () => {
+beforeEach(async () => {
   state = await createOpenClawTestState({ scenario: "minimal" });
 });
 
-afterAll(async () => {
-  await state.cleanup();
-});
-
-afterEach(() => {
+afterEach(async () => {
   cliBackendsTesting.resetDepsForTest();
+  await state.cleanup();
 });
 
 function config(explicitAgentPrimary = false): OpenClawConfig {
