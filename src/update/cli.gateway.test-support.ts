@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -25,6 +27,7 @@ import type { TempHomeEnv } from "../test-utils/temp-home.js";
 import { VERSION } from "../version.js";
 import { runReleaseUpdateCli, type ReleaseUpdateOptions } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
+import { resolvePrefix } from "./store.js";
 
 type GatewayTestContext = {
   home: TempHomeEnv;
@@ -46,6 +49,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
   async function withWireGateway(
     options: {
       restartMethod?: "update.run" | "gateway.restart.request";
+      handleConnect?: (request: WireRequest) => boolean;
       handleRequest?: (request: WireRequest) => boolean;
       supportsConsent?: () => boolean;
     },
@@ -57,6 +61,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       receipts: Array<Pick<WireRequest, "method" | "params">>;
       tokens: Array<string | undefined>;
       json: unknown[];
+      connections: () => number;
       tokenReads: () => number;
       releaseCustody: () => void;
     }) => Promise<void>,
@@ -101,6 +106,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
       const receipts: Array<Pick<WireRequest, "method" | "params">> = [];
       const tokens: Array<string | undefined> = [];
       let restartDispatched = false;
+      let connections = 0;
       let tokenReads = 0;
       vi.spyOn(resolveStore, "resolveStoreRefs").mockImplementation(async () => {
         tokenReads++;
@@ -110,6 +116,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
         return new Map([[refId, token]]);
       });
       wss.on("connection", (ws) => {
+        connections++;
         ws.on("message", (data) => {
           const { id, method, params } = parseMinimalGatewayRequestFrame(data);
           if (!id || !method) {
@@ -117,6 +124,9 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           }
           if (method === "connect") {
             tokens.push(params?.auth?.token);
+            if (options.handleConnect?.({ ws, id, method, params })) {
+              return;
+            }
             const hello = buildMinimalGatewayHelloOkPayload();
             Object.assign(hello.features, {
               capabilities: options.supportsConsent?.()
@@ -151,6 +161,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
         receipts,
         tokens,
         json,
+        connections: () => connections,
         tokenReads: () => tokenReads,
         releaseCustody: () => {
           restartDispatched = false;
@@ -227,33 +238,45 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
   });
 
   it("stops following a Gateway-owned update when the CLI is interrupted", async ({ signal }) => {
-    await withWireGateway({}, async (peer) => {
-      peer.output.status = "running";
-      peer.output.phase = "validating";
-      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-      const update = peer.update({ json: false });
-      try {
-        await waitForFast(() => expect(peer.requests).toContain("update.runs.get"));
-        await withinTest(waitForSignalExitBarriers(), signal);
-        const outcome = await Promise.race([
-          update.then(
-            () => "finished",
-            (error: unknown) => String(error),
-          ),
-          sleep(1_000).then(() => "still following"),
-        ]);
-        expect(outcome).toBe(
-          `Error: Update ${peer.runId} keeps running in the Gateway. Run openclaw update status to see the result.`,
-        );
-        const polls = peer.requests.length;
-        await sleep(100);
-        expect(peer.requests).toHaveLength(polls);
-        expect(log.mock.calls.flat().join("\n")).not.toContain("OpenClaw updated");
-      } finally {
-        peer.output.status = "succeeded";
-        await update.catch(() => undefined);
-      }
-    });
+    const statusClosed = createDeferred();
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method === "update.runs.get") {
+            request.ws.once("close", () => statusClosed.resolve());
+          }
+          return false;
+        },
+      },
+      async (peer) => {
+        peer.output.status = "running";
+        peer.output.phase = "validating";
+        const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+        const update = peer.update({ json: false });
+        try {
+          await waitForFast(() => expect(peer.requests).toContain("update.runs.get"));
+          await withinTest(waitForSignalExitBarriers(), signal);
+          const outcome = await Promise.race([
+            update.then(
+              () => "finished",
+              (error: unknown) => String(error),
+            ),
+            sleep(1_000).then(() => "still following"),
+          ]);
+          expect(outcome).toBe(
+            `Error: Update ${peer.runId} keeps running in the Gateway. Run openclaw update status to see the result.`,
+          );
+          await withinTest(statusClosed.promise, signal);
+          const polls = peer.requests.length;
+          await sleep(100);
+          expect(peer.requests).toHaveLength(polls);
+          expect(log.mock.calls.flat().join("\n")).not.toContain("OpenClaw updated");
+        } finally {
+          peer.output.status = "succeeded";
+          await update.catch(() => undefined);
+        }
+      },
+    );
   });
 
   it("does not start a local update when the dispatched Gateway request loses its connection", async () => {
@@ -337,10 +360,10 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
                 return wait;
               });
               sendMinimalGatewayResponse(request.ws, request.id, { run: running });
-              await withinTest(heldClosed.promise, signal);
               await nextEventLoopTurn();
               await vi.advanceTimersByTimeAsync(0);
               const { wait } = await withinTest(registered.promise, signal);
+              expect(request.ws.readyState).toBe(WebSocket.OPEN);
               await vi.advanceTimersByTimeAsync(Math.max(0, deadline - Date.now()));
               expect(
                 await Promise.race([wait, Promise.resolve("pending")]),
@@ -512,13 +535,15 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
 
   it.for([true, false])(
     "retains the acknowledged run after a fatal status error (json=%s)",
-    async (json) => {
+    async (json, { signal }) => {
+      const statusClosed = createDeferred();
       await withWireGateway(
         {
           handleRequest: (request) => {
             if (request.method !== "update.runs.get") {
               return false;
             }
+            request.ws.once("close", () => statusClosed.resolve());
             request.ws.send(
               JSON.stringify({
                 type: "res",
@@ -534,6 +559,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
           const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
           const [outcome] = await Promise.allSettled([peer.update({ json })]);
           const error = outcome.status === "rejected" ? outcome.reason : undefined;
+          await withinTest(statusClosed.promise, signal);
           expect(error).toMatchObject({ gatewayCode: "INVALID_REQUEST" });
           expect(String(error)).toContain("Status lookup refused");
           if (json) {
@@ -547,10 +573,461 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
             expect(log).toHaveBeenCalledWith(`Update run: ${peer.runId}`);
           }
           expect(peer.requests).toEqual(["update.run", "update.runs.get"]);
+          expect(peer.connections()).toBe(2);
           expect(context().createRun).not.toHaveBeenCalled();
           expect(context().prepared).toEqual([]);
         },
       );
     },
   );
+
+  it("reuses one WebSocket across repeated running polls until completion", async ({ signal }) => {
+    const statusSockets: WebSocket[] = [];
+    const statusClosed = createDeferred();
+    let polls = 0;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get") {
+            return false;
+          }
+          polls++;
+          if (polls === 1) {
+            request.ws.once("close", () => statusClosed.resolve());
+          }
+          statusSockets.push(request.ws);
+          return false;
+        },
+      },
+      async (peer) => {
+        const running = { ...peer.output, status: "running" as const, phase: "staging" as const };
+        vi.mocked(sleep).mockImplementation(async () => {
+          if (polls >= 3) {
+            peer.output.status = "succeeded";
+            peer.output.phase = "finished";
+          }
+        });
+        try {
+          Object.assign(peer.output, running);
+          await peer.update();
+          await withinTest(statusClosed.promise, signal);
+          expect(polls).toBe(4);
+          expect(new Set(statusSockets).size).toBe(1);
+          expect(peer.connections()).toBe(2);
+          expect(peer.tokenReads()).toBe(1);
+          expect(peer.json).toEqual([peer.output]);
+          expect(process.exitCode).toBe(0);
+        } finally {
+          vi.mocked(sleep).mockReset();
+        }
+      },
+    );
+  });
+
+  it.for(["mid-request", "idle"] as const)(
+    "reconnects once after a %s socket drop and reuses the replacement socket",
+    async (dropMode, { signal }) => {
+      const statusSockets: WebSocket[] = [];
+      const firstClosed = createDeferred();
+      const secondClosed = createDeferred();
+      const enteredSleep = createDeferred();
+      const releaseSleep = createDeferred();
+      let polls = 0;
+      await withWireGateway(
+        {
+          handleRequest: (request) => {
+            if (request.method !== "update.runs.get") {
+              return false;
+            }
+            polls++;
+            statusSockets.push(request.ws);
+            if (polls === 1) {
+              request.ws.once("close", () => firstClosed.resolve());
+              sendMinimalGatewayResponse(request.ws, request.id, {
+                run: createUpdateRunRecordFixture("run-wire", {
+                  status: "running",
+                  phase: "staging",
+                  finishedAtMs: null,
+                }),
+              });
+              return true;
+            }
+            if (dropMode === "mid-request" && polls === 2) {
+              request.ws.close(1012, "restarting");
+              return true;
+            }
+            if (
+              (dropMode === "mid-request" && polls === 3) ||
+              (dropMode === "idle" && polls === 2)
+            ) {
+              request.ws.once("close", () => secondClosed.resolve());
+              sendMinimalGatewayResponse(request.ws, request.id, {
+                run: createUpdateRunRecordFixture("run-wire", {
+                  status: "running",
+                  phase: "activating",
+                  finishedAtMs: null,
+                }),
+              });
+              return true;
+            }
+            return false;
+          },
+        },
+        async (peer) => {
+          let sleepCalls = 0;
+          vi.mocked(sleep).mockImplementation(async () => {
+            sleepCalls++;
+            if (dropMode === "idle" && sleepCalls === 1) {
+              enteredSleep.resolve();
+              await releaseSleep.promise;
+            }
+          });
+          try {
+            const run = peer.update();
+            if (dropMode === "idle") {
+              await withinTest(enteredSleep.promise, signal);
+              statusSockets[0]?.close(1012, "restarting");
+              await withinTest(firstClosed.promise, signal);
+              await nextEventLoopTurn();
+              releaseSleep.resolve();
+            }
+            await withinTest(run, signal);
+            await withinTest(firstClosed.promise, signal);
+            await withinTest(secondClosed.promise, signal);
+            expect(peer.connections()).toBe(3);
+            expect(peer.tokenReads()).toBe(1);
+            expect(new Set(statusSockets).size).toBe(2);
+            expect(statusSockets.at(-1)).toBe(statusSockets.at(-2));
+            expect(peer.json).toEqual([peer.output]);
+            expect(process.exitCode).toBe(0);
+          } finally {
+            releaseSleep.resolve();
+            vi.mocked(sleep).mockReset();
+          }
+        },
+      );
+    },
+  );
+
+  it("keeps the WebSocket open across null runs and retryable restart RPC errors", async ({
+    signal,
+  }) => {
+    const statusSockets: WebSocket[] = [];
+    const statusClosed = createDeferred();
+    let polls = 0;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get") {
+            return false;
+          }
+          polls++;
+          if (polls === 1) {
+            request.ws.once("close", () => statusClosed.resolve());
+          }
+          statusSockets.push(request.ws);
+          if (polls === 1) {
+            sendMinimalGatewayResponse(request.ws, request.id, { run: null });
+            return true;
+          }
+          if (polls === 2) {
+            request.ws.send(
+              JSON.stringify({
+                type: "res",
+                id: request.id,
+                ok: false,
+                error: {
+                  code: "UNAVAILABLE",
+                  retryable: true,
+                  message: "Gateway websocket admission closed",
+                },
+              }),
+            );
+            return true;
+          }
+          if (polls === 3) {
+            request.ws.send(
+              JSON.stringify({
+                type: "res",
+                id: request.id,
+                ok: false,
+                error: {
+                  code: "UNAVAILABLE",
+                  retryable: false,
+                  message: "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT",
+                },
+              }),
+            );
+            return true;
+          }
+          return false;
+        },
+      },
+      async (peer) => {
+        vi.mocked(sleep).mockImplementation(async () => {});
+        try {
+          await peer.update();
+          await withinTest(statusClosed.promise, signal);
+          expect(polls).toBe(4);
+          expect(new Set(statusSockets).size).toBe(1);
+          expect(peer.connections()).toBe(2);
+          expect(peer.tokenReads()).toBe(1);
+          expect(peer.json).toEqual([peer.output]);
+          expect(process.exitCode).toBe(0);
+        } finally {
+          vi.mocked(sleep).mockReset();
+        }
+      },
+    );
+  });
+
+  it("stops following and closes the reused socket when the preparer exited", async ({
+    signal,
+  }) => {
+    const owner = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+    await once(owner, "exit");
+    const statusClosed = createDeferred();
+    let polls = 0;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get") {
+            return false;
+          }
+          polls++;
+          if (polls === 1) {
+            request.ws.once("close", () => statusClosed.resolve());
+            sendMinimalGatewayResponse(request.ws, request.id, {
+              run: createUpdateRunRecordFixture("run-wire", {
+                status: "running",
+                phase: "staging",
+                finishedAtMs: null,
+              }),
+            });
+            return true;
+          }
+          request.ws.close(1012, "gone");
+          return true;
+        },
+      },
+      async (peer) => {
+        const lock = path.join(resolvePrefix(), "releases", ".update.lock");
+        await fs.mkdir(path.dirname(lock), { recursive: true });
+        await fs.writeFile(
+          lock,
+          JSON.stringify({
+            runId: peer.runId,
+            pid: owner.pid,
+            startedAt: Date.now(),
+            deadlineMs: 60_000,
+          }),
+        );
+        vi.mocked(sleep).mockImplementation(async () => {});
+        try {
+          await expect(peer.update()).rejects.toThrow(
+            `The Gateway exited while preparing update ${peer.runId}.`,
+          );
+          await withinTest(statusClosed.promise, signal);
+          expect(polls).toBe(2);
+          expect(peer.connections()).toBe(2);
+        } finally {
+          vi.mocked(sleep).mockReset();
+        }
+      },
+    );
+  });
+
+  it.for(["first", "reused"] as const)(
+    "drops a wedged socket after the 10s per-poll timeout (%s poll) and reconnects",
+    async (mode, { signal }) => {
+      const firstClosed = createDeferred();
+      const secondClosed = createDeferred();
+      const hung = createDeferred();
+      const firstSleep = createDeferred();
+      const retrySleep = createDeferred();
+      let polls = 0;
+      let firstWs: WebSocket | undefined;
+      await withWireGateway(
+        {
+          handleRequest: (request) => {
+            if (request.method !== "update.runs.get") {
+              return false;
+            }
+            polls++;
+            if (mode === "reused" && polls === 1) {
+              firstWs = request.ws;
+              request.ws.once("close", () => firstClosed.resolve());
+              sendMinimalGatewayResponse(request.ws, request.id, {
+                run: createUpdateRunRecordFixture("run-wire", {
+                  status: "running",
+                  phase: "staging",
+                  finishedAtMs: null,
+                }),
+              });
+              return true;
+            }
+            if ((mode === "first" && polls === 1) || (mode === "reused" && polls === 2)) {
+              if (mode === "reused") {
+                expect(request.ws).toBe(firstWs);
+              }
+              firstWs = request.ws;
+              if (mode === "first") {
+                request.ws.once("close", () => firstClosed.resolve());
+              }
+              hung.resolve();
+              return true;
+            }
+            request.ws.once("close", () => secondClosed.resolve());
+            return false;
+          },
+        },
+        async (peer) => {
+          vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+          let sleeps = 0;
+          vi.mocked(sleep).mockImplementation(async (delay) => {
+            sleeps++;
+            await new Promise((resolve) => {
+              globalThis.setTimeout(resolve, delay);
+              if (mode === "reused" && sleeps === 1) {
+                firstSleep.resolve();
+              } else if (
+                (mode === "first" && sleeps === 1) ||
+                (mode === "reused" && sleeps === 2)
+              ) {
+                retrySleep.resolve();
+              }
+            });
+          });
+          let completed = false;
+          const settled = Promise.allSettled([peer.update({ timeoutMs: 60_000 })]).finally(() => {
+            completed = true;
+          });
+          let firstSleepSeen = false;
+          let hungSeen = false;
+          let retrySleepSeen = false;
+          void firstSleep.promise.then(() => {
+            firstSleepSeen = true;
+          });
+          void hung.promise.then(() => {
+            hungSeen = true;
+          });
+          void retrySleep.promise.then(() => {
+            retrySleepSeen = true;
+          });
+          try {
+            if (mode === "reused") {
+              await waitForFast(() => expect(firstSleepSeen).toBe(true));
+              await vi.advanceTimersByTimeAsync(2_000);
+            }
+            await waitForFast(() => expect(hungSeen).toBe(true));
+            await vi.advanceTimersByTimeAsync(10_000);
+            await withinTest(firstClosed.promise, signal);
+            expect(firstWs?.readyState).not.toBe(WebSocket.OPEN);
+            await waitForFast(() => expect(retrySleepSeen).toBe(true));
+            await vi.advanceTimersByTimeAsync(2_000);
+            await waitForFast(() => expect(completed).toBe(true));
+            const [outcome] = await withinTest(settled, signal);
+            expect(outcome).toEqual({ status: "fulfilled", value: undefined });
+            await withinTest(secondClosed.promise, signal);
+            expect(peer.connections()).toBe(3);
+            expect(peer.tokenReads()).toBe(1);
+            expect(peer.json).toEqual([peer.output]);
+            expect(process.exitCode).toBe(0);
+          } finally {
+            await vi.advanceTimersByTimeAsync(60_000);
+            await settled;
+            vi.mocked(sleep).mockReset();
+          }
+        },
+      );
+    },
+  );
+
+  it("closes the socket cleanly when interrupted during handshake before onHelloOk", async ({
+    signal,
+  }) => {
+    let connectCount = 0;
+    const handshakeSeen = createDeferred();
+    const handshakeClosed = createDeferred();
+    await withWireGateway(
+      {
+        handleConnect: (request) => {
+          connectCount++;
+          if (connectCount === 2) {
+            request.ws.once("close", () => handshakeClosed.resolve());
+            handshakeSeen.resolve();
+            return true;
+          }
+          return false;
+        },
+      },
+      async (peer) => {
+        const update = peer.update({ json: false });
+        try {
+          await withinTest(handshakeSeen.promise, signal);
+          await withinTest(waitForSignalExitBarriers(), signal);
+          const outcome = await update.then(
+            () => "finished",
+            (error: unknown) => String(error),
+          );
+          expect(outcome).toContain("keeps running");
+          await withinTest(handshakeClosed.promise, signal);
+          expect(peer.connections()).toBe(2);
+        } finally {
+          await update.catch(() => undefined);
+        }
+      },
+    );
+  });
+
+  it("does not deadlock on a same-tick status response and immediate close", async ({ signal }) => {
+    const firstClosed = createDeferred();
+    const secondClosed = createDeferred();
+    let firstWs: WebSocket | undefined;
+    let polls = 0;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get") {
+            return false;
+          }
+          polls++;
+          if (polls === 1) {
+            firstWs = request.ws;
+            request.ws.once("close", () => firstClosed.resolve());
+            sendMinimalGatewayResponse(request.ws, request.id, {
+              run: createUpdateRunRecordFixture("run-wire", {
+                status: "running",
+                phase: "staging",
+                finishedAtMs: null,
+              }),
+            });
+            request.ws.close(1012, "restarting");
+            return true;
+          }
+          if (request.ws === firstWs) {
+            return true;
+          }
+          request.ws.once("close", () => secondClosed.resolve());
+          return false;
+        },
+      },
+      async (peer) => {
+        vi.mocked(sleep).mockImplementation(async () => {});
+        try {
+          await withinTest(peer.update(), signal);
+          await withinTest(firstClosed.promise, signal);
+          await withinTest(secondClosed.promise, signal);
+          expect(polls).toBeGreaterThanOrEqual(2);
+          expect(polls).toBeLessThanOrEqual(3);
+          expect(peer.connections()).toBe(3);
+          expect(peer.tokenReads()).toBe(1);
+          expect(peer.json).toEqual([peer.output]);
+          expect(process.exitCode).toBe(0);
+        } finally {
+          vi.mocked(sleep).mockReset();
+        }
+      },
+    );
+  });
 }
