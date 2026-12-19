@@ -211,14 +211,19 @@ installation, and hold identities before releasing that anchor's holds in SQLite
 The installation becomes settled only when no holds remain. Failed settlement
 retains the recorded holds even if the anchor is already absent.
 
-By default, each ordinary invocation collects before acquiring dependencies, including when
-an installed checkout can supply them. Discovery and explicit recovery commands
+By default, ordinary wrappers collect once per Bash process. Frozen dependency
+bootstrap excludes its requested installation from idle eviction and acquires its
+hold under the same metadata lock. Interrupted transitions can finish first, and
+an older matching install remains reusable when space is too low for a new one.
+Installed checkouts and matching donors also collect. Same-process anchor handoff
+keeps the collection marker. Supervised reentry uses its own process marker while
+the existing installation hold protects reuse. Discovery and explicit recovery commands
 retain their independent bootstrap behavior. Collection keeps the four most recently used
 settled installations with no holds. Reuse order comes from the ledger's
 sequence, not filesystem modification times. Held or unsettled installations
 remain protected until their lifetime evidence permits settlement. Collection
-retires at most four anchor, stage, or entry directories per invocation; subsequent
-invocations drain a larger backlog. When more than four settled, unheld,
+retires at most four anchor, stage, or entry directories per sweep. Subsequent
+sweeps drain a larger backlog. When more than four settled, unheld,
 noncurrent installations are eligible at the start, one of those four retirement
 slots is reserved for installation eviction. Housekeeping can use the other
 three. The installation phase reselects under the same lock after settlement,

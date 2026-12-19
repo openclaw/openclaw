@@ -6,6 +6,7 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  lstatSync,
   mkdtempSync,
   openSync,
   readdirSync,
@@ -17,6 +18,7 @@ import {
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
@@ -115,6 +117,7 @@ import fs from 'node:fs';
 import cp from 'node:child_process';
 import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
+if (process.argv[1] === '-' || process.argv[1] === undefined) {
 const readings = ${JSON.stringify(readings)}; let calls = 0;
 const repo = ${JSON.stringify(repo)}, revision = ${JSON.stringify(revision)};
 const git = (args) => {
@@ -189,6 +192,7 @@ fs.statfsSync = (path) => {
 };
 syncBuiltinESMExports();
 process.on('exit', () => console.error('capacity-probes=' + calls));
+}
 `);
   return { root, repo, env, run, revision, preload };
 }
@@ -196,7 +200,7 @@ process.on('exit', () => console.error('capacity-probes=' + calls));
 test(
   "frozen installs check capacity around export while reuse stays probe-free",
   { skip: process.platform === "win32" },
-  (t) => {
+  async (t) => {
     const f = fixture(t);
     const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.capacity`);
     mkdirSync(anchor, { mode: 0o700 });
@@ -255,6 +259,106 @@ test(
       succeeded(projected, "existing projection");
       assert.match(projected.stderr, /capacity-probes=0/);
       assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+      const api = await import(pathToFileURL(lifetime));
+      const identity = (path) => {
+        const stat = lstatSync(path, { bigint: true });
+        return ["dev", "ino", "uid", "mode"].map((name) => String(stat[name]));
+      };
+      const requested = join(cache, entries[0]);
+      const before = identity(requested);
+      const retired = [];
+      api.withDependencyCacheLock(cache, () => {
+        const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+        try {
+          db.prepare("DELETE FROM holds WHERE entry_key = ?").run(entries[0]);
+          db.prepare("UPDATE installations SET settled = 1, last_used = 10").run();
+          for (let index = 0; index < 4; index++) {
+            const key = (100 + index).toString(16).padStart(64, "0");
+            const entry = join(cache, key);
+            mkdirSync(entry, { mode: 0o700 });
+            db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, ?)").run(
+              key,
+              ...identity(entry),
+              index + 11,
+            );
+          }
+          db.prepare("UPDATE owner SET sequence = 14 WHERE id = 1").run();
+          for (let index = 0; index < 5; index++) {
+            const path = join(cache, `retired-${index}`);
+            mkdirSync(path, { mode: 0o700 });
+            retired.push(path);
+            db.prepare(
+              "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+            ).run(path, (200 + index).toString(16).padStart(64, "0"), ...identity(path));
+          }
+        } finally {
+          db.close();
+        }
+      });
+      const wrapper = readFileSync("scripts/pr", "utf8");
+      const functions = wrapper.slice(
+        wrapper.indexOf("pr_collect_dependencies() {"),
+        wrapper.indexOf("\n# Select trusted wrapper code"),
+      );
+      assert.ok(functions.startsWith("pr_collect_dependencies() {"));
+      const runBootstrap = (readings, expected = readings) =>
+        measured(
+          f.run(
+            "/bin/bash",
+            [
+              "-c",
+              `${functions}
+pr_verify_bootstrap() { return 0; }
+requested_subcommand=review-checkout
+canonical_repo_root="$1"
+pr_bootstrap_root="$2"
+anchor="$HOME/openclaw-pr-anchor-v3.$$.wrapper"
+mkdir -m 700 "$anchor"
+cp "$1/package.json" "$anchor/package.json"
+exec 9< "$anchor"
+pr_materialize_dependencies "$3" "$anchor/node_modules" "$4" || exit "$?"
+pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
+`,
+              "fixture",
+              f.repo,
+              resolve("."),
+              owner,
+              f.revision,
+            ],
+            {
+              env: {
+                ...f.env,
+                OPENCLAW_PR_GIT: "/usr/bin/git",
+                NODE_OPTIONS: "--import=" + f.preload(readings),
+              },
+            },
+          ),
+          expected,
+        );
+      const result = runBootstrap([floor - 1], []);
+      succeeded(result, "requested frozen reuse under collection pressure");
+      assert.deepEqual(identity(requested), before);
+      assert.equal(retired.filter(existsSync).length, 1, "one four-retirement sweep per Bash PID");
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+      const oldOnly = join(requested, "old-install-only");
+      writeFileSync(oldOnly, "old installation");
+      const detached = join(cache, "retired-a");
+      api.withDependencyCacheLock(cache, () => {
+        const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+        try {
+          db.prepare("DELETE FROM holds WHERE entry_key = ?").run(entries[0]);
+          db.prepare("DELETE FROM installations WHERE key = ?").run(entries[0]);
+          db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+          ).run(detached, entries[0], ...identity(requested));
+        } finally {
+          db.close();
+        }
+      });
+      succeeded(runBootstrap([floor, floor]), "same-key interrupted detach recovery");
+      assert.equal(existsSync(oldOnly), false);
+      assert.equal(existsSync(detached), false);
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\ninstall\n");
     } finally {
       closeSync(fd);
     }

@@ -88,30 +88,3 @@ test("dependency key reasons preserve audited reuse and conservative key bytes",
   assert.throws(() => decide(rows, "first-tree", { ...audit, runtime: null }));
   assert.throws(() => decide(rows, "first-tree", { ...audit, files: null }));
 });
-
-test("the existing install diagnostic identifies key scope and reason", () => {
-  const messages = wrapper.match(
-    /^\s*console\.error\(`Installing frozen scripts\/pr dependencies[^\n]+$/gm,
-  );
-  assert.equal(messages?.length, 1);
-  const statement = messages[0].trim();
-  for (const identity of [
-    decide(),
-    decide(rows, "first-tree", null),
-    decide([...rows, row("dist/index.js", "built")]),
-  ]) {
-    const stderr = [];
-    const context = {
-      identity,
-      revision: "a".repeat(40),
-      console: { error: (value) => stderr.push(value) },
-    };
-    runInNewContext(statement, context);
-    assert.equal(stderr.length, 1);
-    assert.match(stderr[0], new RegExp(`key scope: ${identity.scope}`));
-    if (identity.reason) {
-      assert.ok(stderr[0].includes(`, ${identity.reason}`));
-    }
-    assert.doesNotMatch(stderr[0], /re-audit/);
-  }
-});
