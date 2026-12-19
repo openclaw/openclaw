@@ -218,11 +218,21 @@ it.each<{
           baseUrl: "https://chat.example.test/v1",
           api,
           models: [
-            { id: "chat-model", name: "Chat", input: ["text"] },
+            {
+              id: "chat-model",
+              name: "Chat",
+              input: ["text"],
+              reasoning: false,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              maxTokens: 4096,
+            },
             {
               id: "vision-model",
               name: "Vision",
               input: ["text", "image"],
+              reasoning: false,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              maxTokens: 4096,
               ...(modelBaseUrl ? { baseUrl: modelBaseUrl } : {}),
             },
           ],
