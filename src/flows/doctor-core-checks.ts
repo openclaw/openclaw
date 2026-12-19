@@ -541,7 +541,9 @@ function unavailableSkillToFinding(skill: SkillStatusEntry): HealthFinding {
     message: `${skill.name} is allowed but unavailable: ${formatMissingSkillSummary(skill)}.`,
     path: skillReadinessPath(skill),
     fixHint:
-      "Install/configure the missing requirement, or run `openclaw doctor --fix` to disable unused unavailable skills.",
+      skill.missing.bins.length > 0 || skill.missing.anyBins.length > 0
+        ? "Install the missing tools locally and satisfy any other listed requirements, or disable the skill if you don't use it. Doctor keeps it enabled because paired nodes may have the tools."
+        : "Install/configure the missing requirement, or run `openclaw doctor --fix` to disable unused unavailable skills.",
   };
 }
 
