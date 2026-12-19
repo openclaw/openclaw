@@ -30,7 +30,10 @@ import {
 import { resolveSandboxToolPolicyForAgent } from "./sandbox/tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
-import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
+import {
+  createOpenClawOnlyToolConstructionPlan,
+  createPluginOnlyToolConstructionPlan,
+} from "./test-helpers/tool-construction-plan.js";
 import { resolveCoreToolFactoryFamily } from "./tool-catalog.js";
 import {
   getGatewayToolCallerIdentity,
@@ -1038,13 +1041,7 @@ describe("gateway client capability tool filtering", () => {
   });
 
   it("does not add the core widget tool to plugin-only construction plans", () => {
-    const plan = {
-      includeBaseCodingTools: false,
-      includeShellTools: false,
-      includeChannelTools: false,
-      includeOpenClawTools: false,
-      includePluginTools: true,
-    };
+    const plan = createPluginOnlyToolConstructionPlan();
 
     expect(
       hasTool(

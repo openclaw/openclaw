@@ -23,6 +23,7 @@ import {
   PREPARED_THINKING_POLICY,
   type PreparedThinkingPolicy,
 } from "../../plugins/provider-thinking-catalog.js";
+import { readProviderRunFailurePresentation } from "../../shared/provider-run-failure-presentation.js";
 import { readRunFailureNotice } from "../../shared/run-failure-notice.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
@@ -639,6 +640,110 @@ describe("executeAgentTurn: provider failures", () => {
         }),
       );
       expect(onTerminalEvent.mock.calls[0]?.[0].data.errorObservation).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["Connection error.", "EAI_AGAIN", true, "Couldn't connect to the AI service."],
+    ["Connection error.", "ECONNRESET", true, "Couldn't connect to the AI service."],
+    ["Request timed out.", undefined, true, "The request took too long."],
+    ["408 Request Timeout", undefined, true, "The request took too long."],
+    ["Connection error.", undefined, false, "The request took too long."],
+  ] as const)(
+    "preserves selected transport facts after fallback exhaustion: %s / %s / %s",
+    async (diagnostic, code, providerDiagnostic, title) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const requested = { provider: "fixture", model: "requested" };
+        const fallback = { provider: "other", model: "fallback" };
+        const attempts = [
+          {
+            ...requested,
+            reason: "timeout" as const,
+            status: 408,
+            error: diagnostic,
+            code,
+            ...(providerDiagnostic ? { errorIsProviderDiagnostic: true as const } : {}),
+          },
+          { ...fallback, reason: "timeout" as const, status: 408, error: "Request timed out." },
+        ];
+        for (const attempt of attempts) {
+          state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+            await params.onAgentEvent?.({
+              stream: "lifecycle",
+              data: {
+                phase: "finishing",
+                error: attempt.error,
+                errorObservation: { ...attempt, failoverReason: "timeout" },
+              },
+            });
+            throw new FailoverError(attempt.error, { ...attempt, reason: "timeout" });
+          });
+        }
+        state.runWithModelFallbackMock.mockImplementationOnce(
+          async (params: FallbackRunnerParams) => {
+            for (const { provider, model } of attempts) {
+              await expect(
+                params.run(provider, model, initialFallbackAttemptOptions(params)),
+              ).rejects.toBeInstanceOf(FailoverError);
+            }
+            throw new FailoverError("All models failed", {
+              ...fallback,
+              reason: "timeout",
+              status: 408,
+              attempts,
+              requested,
+            });
+          },
+        );
+        let persistence: Promise<void> | undefined;
+        const h = createAgentEventTestHarness({
+          lifecycleErrorRetryGraceMs: 0,
+          persistGatewaySessionLifecycleEventForEvent: (params) =>
+            persistGatewaySessionLifecycleEvent({ ...params, ...target }),
+          trackTrackedRunTerminalPersistence: (params) => {
+            persistence = params.persistence;
+          },
+        });
+        onTestFinished(() => h.handler.dispose());
+        h.register(runId, target.sessionKey, runId, { agentId: target.agentId });
+        const terminalEvents: Array<Promise<void>> = [];
+        state.isInternalMessageChannelMock.mockReturnValue(true);
+        const result = await executeTestTurn(
+          {
+            opts: { runId },
+            followupRun: createFollowupRun({
+              ...requested,
+              sessionId: target.sessionId,
+              internalEventExecution: {
+                onStarted: vi.fn(),
+                onTerminal: vi.fn(),
+                onTerminalEvent: (event) => {
+                  terminalEvents.push(
+                    Promise.resolve(
+                      h.emit(event.runId, event.stream, event.data, { ...target, seq: 2 }),
+                    ),
+                  );
+                },
+              },
+            }),
+          },
+          { sessionKey: target.sessionKey },
+        );
+        await Promise.all(terminalEvents);
+        await expectDefined(persistence, "terminal history persistence");
+        finalPayload(result);
+        const frame = h.chat().at(-1)?.[1];
+        expect(frame?.errorDetail).toMatchObject({ ...requested, failoverReason: "timeout" });
+        expect(readProviderRunFailurePresentation(frame?.errorDetail)?.title).toBe(title);
+        const history = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, { mode: "recent", maxMessages: 10 }),
+        );
+        expect(
+          readProviderRunFailurePresentation(readRunFailureNotice(history.at(-1))?.cause)?.title,
+        ).toBe(title);
+      });
     },
   );
 
@@ -1415,6 +1520,40 @@ describe("executeAgentTurn: provider failures", () => {
             : finalPayload(result);
         expect(payload.text).not.toContain("Error details:");
         expect(payload.text).not.toContain("Upstream refused");
+      }
+    }
+  });
+
+  it("filters already-appended native timeout details for direct and group delivery", async () => {
+    const detail =
+      "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
+    for (const shared of [false, true]) {
+      for (const enabled of [false, true]) {
+        const text = "The request timed out.\n\nError details: " + detail;
+        const payload: ReplyPayload = { text, isError: true };
+        setReplyPayloadMetadata(payload, {
+          providerFailure: { reason: "timeout", rawError: detail },
+        });
+        state.runEmbeddedAgentMock.mockResolvedValueOnce({
+          payloads: [payload],
+          meta: { durationMs: 1 },
+        });
+        const followupRun = createFollowupRun({
+          config: { messages: { providerErrorDetails: { direct: enabled, group: enabled } } },
+        });
+        const result = await executeTestTurn({
+          followupRun,
+          ...(shared
+            ? { sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]) }
+            : {}),
+        });
+        expect(result.kind).toBe("success");
+        if (result.kind !== "success") {
+          throw new Error("Expected returned native timeout payload");
+        }
+        expect(result.runResult.payloads?.[0]?.text).toBe(
+          enabled ? text : "The request timed out.",
+        );
       }
     }
   });

@@ -9,7 +9,7 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,
@@ -21,7 +21,10 @@ import { loadChatHistory } from "./chat-history.ts";
 import { expectRequestCounts, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
-import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
+import {
+  buildPendingInputItems,
+  buildPendingInputQueueItems,
+} from "./chat-pending-input-presentation.ts";
 import {
   input,
   makeChatPageHost,
@@ -34,6 +37,7 @@ import { readChatQueueForScope } from "./chat-queue.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "./history-merge.ts";
@@ -44,6 +48,7 @@ import {
   cacheChatSessionSnapshot,
   type ChatMessageCache,
 } from "./session-message-cache.ts";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { buildInitialChatSubmission, buildLocalUserMessage } from "./user-message-content.ts";
 
 const pendingScope = { sessionKey, currentSessionId: sessionId };
@@ -126,6 +131,44 @@ afterEach(() => {
 });
 
 describe("server-owned pending input display", () => {
+  it.each(["restart-unrecoverable", "revoked"] as const)(
+    "keeps visible automation updates without a pending failure notice (%s)",
+    async (endCause) => {
+      const wake = (content: string) => ({
+        ...input,
+        endCause,
+        message: {
+          ...userMessage(content, { id: `pending:${input.id}` }),
+          timestamp: input.acceptedAt,
+          provenance: { kind: "internal_system", sourceTool: "cron" },
+        },
+      });
+      const hidden = wake("script job Garden check completed");
+      const queued: ChatPendingInputsPage["items"][number] = {
+        ...hidden,
+        state: "queued",
+        queued: true,
+      };
+      expect(
+        buildPendingInputQueueItems([queued, { ...input, state: "queued", queued: true }]).map(
+          (item) => item.pendingRunId,
+        ),
+      ).toEqual([input.runId]);
+      await loadNoticeContent.preload();
+      const options = { canResend: true };
+      const hiddenItems = buildPendingInputItems([hidden], options);
+      expect(noticeText(hiddenItems).filter(Boolean)).toEqual([]);
+      expect(hiddenItems).not.toContainEqual(
+        expect.objectContaining({ retiredPendingInput: expect.anything() }),
+      );
+      const visible = buildPendingInputItems([wake("The tomatoes need watering.")], options);
+      expect(noticeText(visible)).toEqual(["The tomatoes need watering."]);
+      expect(visible).not.toContainEqual(
+        expect.objectContaining({ retiredPendingInput: expect.anything() }),
+      );
+    },
+  );
+
   it("publishes custody changes through the run projection while retaining the pending view", () => {
     const rendered: (readonly string[])[] = [];
     const { host, dispose } = createRoot((stop) => {
@@ -397,16 +440,14 @@ describe("server-owned pending input display", () => {
       const acceptedPage =
         custody === "consumed"
           ? emptyPage
-          : pendingPage(custody, {
-              role: "user",
-              content: "Keep my accepted input",
-              timestamp: 90,
-              __openclaw: {
+          : pendingPage(
+              custody,
+              nativeMessage("user", "Keep my accepted input", 90, {
                 id: `pending:${input.id}`,
                 senderName: "Authoritative Author",
                 media: [{ url: "media://inbound/initial.png", contentType: "image/png" }],
-              },
-            });
+              }),
+            );
       const receipts =
         custody === "consumed"
           ? [
@@ -514,11 +555,9 @@ describe("server-owned pending input display", () => {
         acceptedAt: input.acceptedAt,
         state: input.state,
         runId,
-        message: {
-          role: "user",
-          content: "Keep my accepted input",
-          __openclaw: { media: [{ url: "media://inbound/another.png" }] },
-        },
+        message: untimedMessage("user", "Keep my accepted input", {
+          media: [{ url: "media://inbound/another.png" }],
+        }),
       }));
       applyChatPendingInputs(host, {
         ...acceptedPage,
@@ -725,7 +764,7 @@ describe("server-owned pending input display", () => {
         : undefined;
       if (reference && payloadOwner) {
         sessionStorage.setItem("openclaw.control.outboxTab.v1", reference.tabId);
-        const stored = await outboxPayloadStore.readOutboxPayload(payloadOwner, reference);
+        const stored = await payloadRead.readOutboxPayload(payloadOwner, reference);
         if (stored.status !== "ready") {
           throw new Error(`Expected stored custody bytes: ${stored.reason}`);
         }
@@ -745,7 +784,7 @@ describe("server-owned pending input display", () => {
       expect(getChatPendingInputs(host)?.page).toEqual(acceptedPage);
       if (reference && payloadOwner) {
         await vi.waitFor(async () => {
-          expect(await outboxPayloadStore.readOutboxPayload(payloadOwner, reference)).toEqual({
+          expect(await payloadRead.readOutboxPayload(payloadOwner, reference)).toEqual({
             status: "failed",
             reason: "missing",
           });

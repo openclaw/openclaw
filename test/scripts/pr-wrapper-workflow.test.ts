@@ -73,6 +73,12 @@ describe.each([
           { name: "malformed response", stdout: "{", stderr: `gh: ${message}` },
           { name: "malformed framed response", stdout: response("{"), stderr: `gh: ${message}` },
           { name: "retry-after", stdout: response(errorBody(), "Retry-After: 60\r\n") },
+          { name: "mixed slurped pages", stdout: JSON.stringify([[], { message }]) },
+          { name: "malformed slurped page", stdout: "[null]", stderr: `gh: ${message}` },
+          {
+            name: "slurped access rejection",
+            stdout: JSON.stringify([{ message: "Resource not accessible by integration" }]),
+          },
         ]
       : [
           {
@@ -94,6 +100,13 @@ describe.each([
   });
 
   if (resource === "core") {
+    it("recognizes one slurped REST quota failure", () => {
+      const body = JSON.stringify([JSON.parse(errorBody())]);
+      for (const stdout of [body, response(body), Buffer.from(body)]) {
+        expect(classify({ status: 1, stdout })).toBe(true);
+      }
+    });
+
     it("does not infer core exhaustion from access rejection with exhausted headers", () => {
       const stdout = response(
         JSON.stringify({ message: "Resource not accessible by integration" }),
@@ -101,6 +114,52 @@ describe.each([
       expect(classify({ status: 1, stdout })).toBe(false);
     });
   }
+});
+
+itPosix("reads PR comments through GraphQL after a slurped REST quota failure", () => {
+  const dir = tempDirs.make("openclaw-pr-comments-quota-");
+  const bin = join(dir, "bin");
+  const calls = join(dir, "calls.jsonl");
+  mkdirSync(bin);
+  writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}\n');
+  writeExecutable(
+    join(bin, "gh"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.OPENCLAW_TEST_CALLS, JSON.stringify(args) + "\\n");
+if (args.includes("repos/fixture/repo/issues/42/comments?per_page=100") && args.includes("--slurp")) {
+  console.log(JSON.stringify([{ message: "API rate limit exceeded for fixture-user" }]));
+  process.stderr.write("gh: API rate limit exceeded for fixture-user (HTTP 403)\\n");
+  process.exit(1);
+}
+if (args.includes("graphql")) {
+  console.log(JSON.stringify({ data: { repository: { pullRequest: { comments: {
+    totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null },
+    nodes: [{ id: "IC_fixture", databaseId: 42, body: "merged", author: null,
+      url: "https://github.com/fixture/repo/pull/42#issuecomment-42",
+      createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }]
+  } } } } }));
+  process.exit(0);
+}
+if (args.includes("rate_limit")) {
+  console.log(JSON.stringify({ resources: {} }));
+  process.exit(0);
+}
+process.exit(19);
+`,
+  );
+  const result = runCommand(
+    process.execPath,
+    ["scripts/pr-lib/github.mjs", "plain", "issue-comments", "fixture/repo", "github.com", "42"],
+    { ...isolatedWrapperEnv(dir), OPENCLAW_TEST_CALLS: calls },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject([[{ id: 42, body: "merged" }]]);
+  const requests = jsonLines(calls);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toContain("--slurp");
+  expect(requests[1]).toContain("graphql");
 });
 
 describe("scripts/pr wrappers", () => {

@@ -13,7 +13,10 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { registerAgentEventLifecycleRotationHandler } from "../../infra/agent-events.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { GOAL_CONTINUATION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import {
+  GOAL_CONTINUATION_SOURCE_TOOL,
+  isProgressCardRefreshInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -588,6 +591,9 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
 export function enqueueTurnSuccessor(
   params: SettledTurnSource & { goalActive: boolean },
 ): Promise<boolean> {
+  if (isProgressCardRefreshInputProvenance(params.base.run.inputProvenance)) {
+    return Promise.resolve(false);
+  }
   dropParkedGoal(params.sessionKey);
   return params.goalActive ? maybeContinueGoal(params) : enqueuePlanFollowup(params);
 }

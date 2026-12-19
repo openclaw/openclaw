@@ -414,12 +414,24 @@ sampling on Node, Promise continuations retain their inherited code-owned task
 labels; their synchronous execution is measured without charging time awaiting I/O.
 The `http:provider:body` task measures synchronous forwarding of managed model
 provider response chunks after each read completes.
-For an unattributed heartbeat gap, `promiseContinuations` counts V8 Promise
-jobs that ran in that interval. If outbound HTTP body metrics are active,
-`outboundHttp` gives the families, bytes, and parser chunks observed in the
-same interval. Compare these counts with profile samples to distinguish a
-busy drain from a single long callback. The counts measure activity without
-assigning elapsed time to any of it.
+For an unattributed heartbeat gap, `promiseContinuations` counts all V8 Promise
+jobs that ran in the interval. The `composition` field lists up to four
+instrumented task origins ranked by synchronous wall time (`syncMs`). Times
+exclude nested work charged to another origin and time spent awaiting I/O.
+Each origin includes its completed task calls and the Promise jobs that
+inherited its label. `taskCalls` and `scopedSyncMs` total instrumented work
+across the window, including origins outside the top four. If the window
+exceeds 32 distinct origins, `originsCapped` indicates that later origins
+contribute only to the totals. Labels containing paths or other unsupported
+characters also contribute only to the totals.
+
+`workerMessages` counts incoming messages observed by the worker transport
+metrics, including messages read by synchronous drains. Treat the counts as
+totals across all callbacks in the heartbeat window. Compare `scopedSyncMs`
+with `elapsedMs` to see how much of the gap has a task label.
+
+If outbound HTTP body metrics are active, `outboundHttp` gives the families,
+bytes, and parser chunks observed in the same interval.
 On Node 26, a bounded CPU flight
 recorder writes one additional bounded `main-thread stall profile` line with a
 stall interval's top inclusive frames, sample count, and truncation status.
@@ -475,7 +487,7 @@ arguments, memory addresses, and user data.
 
 `state=D` with `folio_wait` or `filemap_fault` in `wchan`/`stack` points to page
 or file-backed waits; `compact_zone` or `try_to_compact_pages` points to compaction.
-A `state=D` observation can request a [post-return JavaScript stack](/logging#slow-reply-preparation)
+A `state=D` observation can request a [post-return JavaScript stack](https://github.com/openclaw/openclaw/blob/main/contributing/gateway/logging.md#slow-reply-preparation)
 on Node. The stack may show the next JavaScript callback.
 Writeback/fsync symbols and the architecture-specific `syscall` number distinguish
 write waits; futex symbols identify a lock or `Atomics.wait`. `state=R` means

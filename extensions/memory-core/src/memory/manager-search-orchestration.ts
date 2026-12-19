@@ -20,7 +20,10 @@ import {
   isMemoryEmbeddingOperationError,
 } from "./manager-embedding-errors.js";
 import { acquireMemoryIndexReadGeneration } from "./manager-index-generation-lease.js";
-import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
+import {
+  canRepairIndexConfiguration,
+  type MemoryIndexIdentityState,
+} from "./manager-reindex-state.js";
 import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 import {
   MemorySearchRetrieval,
@@ -317,15 +320,12 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           indexIdentity = refreshSearchIdentity();
         }
       }
-      const shouldRepairConfiguredScope =
-        searchSyncEnabled &&
-        indexIdentity.status === "mismatched" &&
-        indexIdentity.owner === "configuration" &&
-        indexIdentity.code === "scope";
+      const shouldRepairConfiguration =
+        searchSyncEnabled && canRepairIndexConfiguration(indexIdentity, indexState.meta);
       const shouldRepairIdentity =
         hasIndexedContent &&
         (indexIdentity.status === "missing" ||
-          shouldRepairConfiguredScope ||
+          shouldRepairConfiguration ||
           (searchSyncEnabled &&
             indexIdentity.status === "mismatched" &&
             indexIdentity.owner === "openclaw" &&

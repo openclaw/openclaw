@@ -1101,6 +1101,10 @@ export function createHookRunner(
     ) => runVoidHook("after_tool_call", event, ctx, {}, event.toolName),
     runToolResultPersist,
     runBeforeMessageWrite,
+    runPublicSessionPublished: bindVoidHook("public_session_published"),
+    runPublicSessionCardMedia: bindModifyingHook("public_session_card_media", {
+      shouldStop: () => true,
+    }),
     runSessionStart: bindVoidHook("session_start"),
     runSessionEnd: (event: HookEvent<"session_end">, ctx: HookContext<"session_end">) =>
       runVoidHook("session_end", event, ctx, {}, undefined, (hook, context) =>

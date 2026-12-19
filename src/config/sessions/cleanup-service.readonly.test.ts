@@ -16,7 +16,7 @@ import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { runSessionsCleanup } from "./cleanup-service.js";
 import { afterCleanupRead } from "./cleanup-service.test-support.js";
-import { replaceSessionEntrySync } from "./session-accessor.entry.js";
+import { loadSessionEntry, replaceSessionEntrySync } from "./session-accessor.entry.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { commitMemory } from "./session-actor-memory-publication.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
@@ -59,6 +59,34 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("previews cleanup without copying saved tool reports or losing skill references", async () => {
+  const now = Date.now();
+  const scope = { agentId: "main", storePath, sessionKey: "agent:main:dispatch:report" };
+  const entry: SessionEntry = {
+    sessionId: "report",
+    updatedAt: now,
+    skillsSnapshot: { prompt: "retained prompt", skills: [] },
+    systemPromptReport: {
+      source: "run",
+      generatedAt: now,
+      sessionId: "report",
+      systemPrompt: { chars: 27, projectContextChars: 0, nonProjectContextChars: 27 },
+      injectedWorkspaceFiles: [],
+      skills: { promptChars: 27, entries: [] },
+      tools: { listChars: 0, schemaChars: 0, entries: [] },
+    },
+  };
+  replaceSessionEntrySync(scope, entry);
+  const result = await cleanup({ dryRun: true });
+  const preview = result.previewResults[0]?.beforeStore[scope.sessionKey];
+  expect(preview?.skillsSnapshot).toEqual(entry.skillsSnapshot);
+  expect(preview?.systemPromptReport).toBeUndefined();
+  expect(loadSessionEntry(scope)?.systemPromptReport).toEqual(entry.systemPromptReport);
+  const applied = await cleanup({ enforce: true, fixMissing: true });
+  expect(applied.appliedSummaries[0]?.missing).toBe(1);
+  expect(loadSessionEntry(scope)).toBeUndefined();
+});
+
 it.each(["warn", "enforce"])(
   "does not materialize session payloads for a no-op cleanup in %s mode",
   async (mode) => {
@@ -90,10 +118,9 @@ function withStateDatabase<T>(
   using state = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath(), { readOnly });
   return run(state);
 }
-const readMetadata = (sqlitePath: string) =>
+const readMetadata = (_sqlitePath: string) =>
   withStateDatabase(true, (state) => ({
     registry: state.prepare("SELECT * FROM agent_databases ORDER BY agent_id, path").all(),
-    seal: fs.existsSync(`${sqlitePath}.seal`) ? fs.readFileSync(`${sqlitePath}.seal`) : undefined,
   }));
 
 it.each([
@@ -112,7 +139,7 @@ it.each([
     revokeSqliteDatabaseAdmissionsForPath(sqlitePath);
     withStateDatabase(false, (state) => state.exec("UPDATE agent_databases SET last_seen_at = 1"));
     const metadata = readMetadata(sqlitePath);
-    expect(metadata).toMatchObject({ registry: [expect.any(Object)], seal: undefined });
+    expect(metadata).toMatchObject({ registry: [expect.any(Object)] });
     const databaseBytes = fs.readFileSync(sqlitePath);
     maintenance.maxDiskBytes = diskBudget ? 1 : null;
     maintenance.highWaterBytes = diskBudget ? 1 : null;

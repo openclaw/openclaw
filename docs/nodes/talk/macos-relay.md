@@ -12,10 +12,9 @@ sidebarTitle: "macOS and Gateway relay"
 
 - Always-on overlay while Talk mode is enabled.
 - **Listening &rarr; Thinking &rarr; Speaking** phase transitions.
-- Phase notifications are best-effort: a failed update does not start the local Gateway or restart its tunnel. Starting Talk retains normal connection recovery.
 - On a short pause (silence window), the current transcript is sent.
 - Replies are written to WebChat (same as typing).
-- Talk observes an accepted agent run until the Gateway reports completion, then speaks that run's complete reply. A slow local model does not expire a separate app-side response window. Stop still prevents late playback.
+- Talk waits for the agent run to complete, however long it takes, then speaks the complete reply. Stop prevents late playback.
 - **Interrupt on speech** (default on): if the user talks while the assistant is speaking, playback stops and the interruption timestamp is noted for the next prompt.
 
 ## Realtime Talk over the Gateway relay (macOS)
@@ -60,23 +59,15 @@ The Gateway must also advertise `gateway-relay` and `agent-consult` for the sele
 `talk.catalog`. Realtime requires macOS 26 or newer, matching Voice Wake; on older versions the
 Talk and Voice Wake controls are unavailable.
 
-On Apple clients, relay playback stays active until the device finishes the queued audio, not
-until an estimated duration expires. Playback acknowledgments follow that completion.
-Turn-based providers retain device-route microphone echo suppression and local speech interruption.
-On iPhone, when a session starts on the built-in speaker or receiver, the microphone and relay
-playback share one audio engine with voice processing, so echo cancellation keeps the microphone
-open on the speaker as well and local speech interruption works there. Sessions that start on a
-headset keep separate engines without voice processing. If voice processing is unavailable, the
-built-in speaker falls back to suppressing microphone input during playback.
-Continuous providers such as GPT Live keep microphone input open during playback and own speech
-interruptions themselves. Apple clients use the selected provider's `talk.catalog` capability;
-if catalog access is unavailable, they leave speech interruption to the provider.
+With turn-based providers, Apple clients suppress microphone echo and handle
+speech interruption locally. On iPhone's built-in speaker or receiver, echo
+cancellation keeps the microphone open during playback. Continuous providers
+such as GPT Live keep the microphone open during playback and handle
+interruptions themselves; use headphones to avoid feedback.
 
-Explicitly stopping GPT Live output ends the voice session. Apple clients preserve that stop
-instead of reconnecting automatically. On macOS, pausing keeps Talk paused; resuming starts a
-fresh session if the provider closed the paused session. Ordinary connection failures still
-use the recovery path below. Use headphones to avoid speaker audio feeding back into an open
-microphone.
+Explicitly stopping GPT Live output ends the voice session without automatic
+reconnection. On macOS, resuming after a pause starts a fresh session if the
+provider closed the paused one.
 
 ### When realtime cannot start
 
@@ -91,8 +82,7 @@ Losing the microphone mid-session closes the relay and takes the same route.
 
 Relay output cancellation is turn-scoped. Clients copy the current `turnId` from the
 `talk.event` audio envelope. Matching ids return `applied`, stale ids return `stale`, and
-sessions without an active turn return `idle`. Older clients that omit `turnId` still cancel
-the current turn:
+sessions without an active turn return `idle`. Omitting `turnId` cancels the current turn:
 
 ```json
 {

@@ -20,7 +20,7 @@ import { markDiagnosticRunProgress } from "../../../logging/diagnostic-run-activ
 import { SESSION_WATCHDOG_WARNING_MS } from "../../../sessions/session-controller.watchdog-state.js";
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
-import { getLastToolActivityMs, onToolActivity } from "../../../shared/tool-activity-heartbeat.js";
+import { onToolActivity } from "../../../shared/tool-activity-heartbeat.js";
 import {
   EXPLICIT_LOCAL_HOSTNAMES,
   isBareLocalProviderHostname,
@@ -305,7 +305,6 @@ export function streamWithIdleTimeout(
           return returning;
         };
         let idleTimer: NodeJS.Timeout | undefined;
-        let idleTimerDelay = 0;
         let progressTimer: NodeJS.Timeout | undefined;
         let progressTimerDelay = 0;
         let progressTimerBudget = 0;
@@ -333,7 +332,6 @@ export function streamWithIdleTimeout(
           }
         };
         sourceSignal?.addEventListener("abort", abortIteration, { once: true });
-        let streamFirstArmDone = false;
         let settled = false;
 
         const clearTimers = () => {
@@ -352,20 +350,10 @@ export function streamWithIdleTimeout(
             return;
           }
           const now = performance.now();
-          let effectiveTimeout = timeoutMs;
-          if (!streamFirstArmDone) {
-            const activeToolMs = runId ? getLastToolActivityMs(runId) : 0;
-            if (activeToolMs > 0 && now - activeToolMs < timeoutMs) {
-              effectiveTimeout = Math.max(1, timeoutMs - Math.max(0, now - activeToolMs));
-            }
-            streamFirstArmDone = true;
-          }
-          if (idleTimer && idleTimerDelay === effectiveTimeout) {
+          if (idleTimer) {
             idleTimer.refresh();
           } else {
-            clearTimeout(idleTimer);
-            idleTimer = startTimer(effectiveTimeout, rejectTimeout);
-            idleTimerDelay = effectiveTimeout;
+            idleTimer = startTimer(timeoutMs, rejectTimeout);
           }
           iterationWatchdogActive = true;
           if (requestDeadline?.accepted) {
@@ -376,7 +364,7 @@ export function streamWithIdleTimeout(
             watchdogLastProgressAt = Date.now();
           }
           watchdogDeadlineAtMs = Math.min(
-            Date.now() + effectiveTimeout,
+            Date.now() + timeoutMs,
             watchdogLastProgressAt + progressTimeoutMs,
           );
           if (

@@ -381,7 +381,13 @@ function createArtifactListCollector(
   };
 }
 
+// Keep the original 32 × 256 KiB total while allowing individual lists up to 512 KiB.
+const ARTIFACT_SUMMARY_CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_CACHED_SUMMARY_BYTES = 512 * 1024;
+
 type ArtifactSummaryCacheEntry = {
+  resultBytes: number;
+  assistantMask?: Uint8Array;
   revision: string;
   indexedSeq: number;
   boundaryActivePosition: number | undefined;
@@ -416,17 +422,22 @@ export function readArtifactSummariesFromProjection(
     !resolveSessionTranscriptReadFence(projection.resolved);
   let cache = summaryLists.get(projection.database.db);
   if (!cache && cacheable) {
-    cache = new LruCache(32);
+    cache = new LruCache<ArtifactSummaryCacheEntry>(32, {
+      maxBytes: ARTIFACT_SUMMARY_CACHE_BYTES,
+      sizeOf: (entry) => entry.resultBytes,
+    });
     summaryLists.set(projection.database.db, cache);
   }
-  const key = JSON.stringify([
-    projection.resolved.sessionId,
-    projection.generation,
-    query.sessionKey,
-    query.runId,
-    query.messageRole,
-    Boolean(query.includeAttachments),
-  ]);
+  const keyFor = (role: typeof query.messageRole, attachments: boolean) =>
+    JSON.stringify([
+      projection.resolved.sessionId,
+      projection.generation,
+      query.sessionKey,
+      query.runId,
+      role,
+      attachments,
+    ]);
+  const key = keyFor(query.messageRole, Boolean(query.includeAttachments));
   const revision = JSON.stringify([
     projection.state.indexedSeq,
     projection.state.leafEventId,
@@ -435,6 +446,30 @@ export function readArtifactSummariesFromProjection(
   const cached = cacheable ? cache?.get(key) : undefined;
   if (cached?.revision === revision) {
     return cached.result;
+  }
+  if (
+    cacheable &&
+    cache &&
+    query.messageRole === "assistant" &&
+    !query.includeAttachments &&
+    !query.downloadArtifactIds
+  ) {
+    const files = cache.get(keyFor(undefined, true));
+    const mask = files?.assistantMask;
+    if (files?.revision === revision && mask) {
+      const result = {
+        kind: "list" as const,
+        artifacts: files.result.artifacts.filter((_, index) => mask[index] === 1),
+      };
+      cache.set(key, {
+        ...files,
+        result,
+        resultBytes: Buffer.byteLength(JSON.stringify(result)),
+        assistantMask: undefined,
+        metadataBytes: 0,
+      });
+      return result;
+    }
   }
   const visible = resolveVisibleMessagePositions(projection);
   const canExtend =
@@ -465,19 +500,41 @@ export function readArtifactSummariesFromProjection(
   );
   const start = canExtend ? cached.visibleTotal : 0;
   let lastVisibleSeq = canExtend ? cached.lastVisibleSeq : undefined;
+  let roles: number[] | undefined;
+  if (cacheable && query.includeAttachments && !query.messageRole && !query.downloadArtifactIds) {
+    if (!canExtend) {
+      roles = [];
+    } else if (cached.assistantMask) {
+      roles = Array.from(cached.assistantMask);
+    }
+  }
   for (const entry of iterateVisibleMessageRange(projection, start, visible.total)) {
     lastVisibleSeq = entry.eventSeq;
     const message = asOptionalRecord(entry.event)?.message;
     if (message !== undefined) {
       visit(message, entry.seq, entry);
+      if (roles && artifacts.length > MAX_CACHED_SUMMARY_BYTES) {
+        roles = undefined;
+      } else if (roles && roles.length < artifacts.length) {
+        const role = asOptionalRecord(message)?.role === "assistant" ? 1 : 0;
+        while (roles.length < artifacts.length) {
+          roles.push(role);
+        }
+      }
     }
   }
   const result = { kind: "list" as const, artifacts, ...(attachments ? { attachments } : {}) };
   if (cacheable && cache) {
-    cache.delete(key);
-    if (Buffer.byteLength(JSON.stringify(result)) <= 256 * 1024) {
+    const resultBytes = Buffer.byteLength(JSON.stringify(result));
+    if (resultBytes <= MAX_CACHED_SUMMARY_BYTES) {
       const { artifactCount, metadataBytes } = getState();
+      const assistantMask =
+        roles && resultBytes + roles.length <= MAX_CACHED_SUMMARY_BYTES
+          ? Uint8Array.from(roles)
+          : undefined;
       cache.set(key, {
+        resultBytes: resultBytes + (assistantMask?.byteLength ?? 0),
+        assistantMask,
         revision,
         indexedSeq: projection.state.indexedSeq,
         boundaryActivePosition: visible.boundaryActivePosition,
@@ -489,6 +546,8 @@ export function readArtifactSummariesFromProjection(
         metadataBytes,
         result,
       });
+    } else {
+      cache.delete(key);
     }
   }
   return result;

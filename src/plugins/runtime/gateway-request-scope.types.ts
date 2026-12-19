@@ -52,6 +52,17 @@ export type PluginRuntimeGatewayRequestScope = {
     },
     invoke: (assertCurrent: () => void, signal: AbortSignal) => Promise<T>,
   ) => Promise<T | undefined>;
+  /** A placed turn's child placement: sessions_spawn children inherit the parent's exact profile. */
+  inheritedChildPlacement?: {
+    parentSessionKey: string;
+    place: (
+      child: { sessionId: string; sessionKey: string; agentId: string },
+      assertActive: () => void,
+      signal?: AbortSignal,
+    ) => Promise<
+      import("../../../packages/gateway-protocol/src/schema/session-placement.js").SessionsDispatchResult
+    >;
+  };
   nodePlacementGrantAuthority?: {
     agentId: string;
     sessionKey: string;

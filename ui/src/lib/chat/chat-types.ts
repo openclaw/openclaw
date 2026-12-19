@@ -189,9 +189,12 @@ export type ChatQueueItem = {
   localCommandName?: string;
   widgetPrompt?: true;
   pendingRunId?: string;
+  offlineTarget?: "captured" | "guarded";
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
+  retryAbortedAttempt?: string;
+  retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
@@ -209,6 +212,8 @@ export type ChatQueueItem = {
   sendSubmittedAtMs?: number;
   sendRequestStartedAtMs?: number;
   sessionKey?: string;
+  // The wire destination is distinct from the shipped durable bucket address.
+  routingSessionKey?: string;
   agentId?: string;
   sender?: SenderIdentity;
 };

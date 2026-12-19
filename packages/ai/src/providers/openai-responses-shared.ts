@@ -8,7 +8,10 @@ import {
   providerToolResultObserver,
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
-import { prepareModelRequestBody } from "../transports/model-request-body.js";
+import {
+  modelRequestBodyState,
+  prepareModelRequestBody,
+} from "../transports/model-request-body.js";
 import {
   isNativeOpenAIEndpoint,
   usesNativeOpenAICodexResponsesBackend,
@@ -295,6 +298,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       buildFullHistoryRequest: () => buildRequest(),
       buildItemConflictRequest: () => recovery.retry(buildRequest),
       canRetryStream: () => output.content.length === 0,
+      onReplayOverride: options && modelRequestBodyState(options).onReplayOverride,
       onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
       async wrapStream({ stream: openaiStream, response, attempt, requestServiceTier }) {
         responseHeaders = response.headers;

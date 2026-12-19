@@ -36,7 +36,7 @@ const recordMac = (
   nodeId: string,
   info: Omit<Parameters<typeof recordRemoteNodeInfo>[0], "nodeId" | "platform" | "commands"> & {
     commands?: string[];
-  } = {},
+  },
 ) => recordRemoteNodeInfo({ nodeId, platform: "darwin", commands: ["system.run"], ...info });
 const cleanups: (() => void)[] = [];
 function newNode() {

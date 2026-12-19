@@ -28,7 +28,7 @@ scenario:
     - The owner's /approve reply resolves the pending OpenClaw change from chat.
     - The Gateway config shows the approved change and the agent finishes its turn with one visible reply.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/cli/openclaw.md
   codeRefs:
     - src/gateway/server-methods/system-agent-approval.ts

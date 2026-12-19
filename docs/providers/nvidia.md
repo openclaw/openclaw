@@ -7,154 +7,35 @@ read_when:
 title: "NVIDIA"
 ---
 
-NVIDIA serves open models for free through an OpenAI-compatible API at
-`https://integrate.api.nvidia.com/v1`, authenticated with an API key from
-[build.nvidia.com](https://build.nvidia.com/settings/api-keys). OpenClaw
-defaults the NVIDIA provider to Nemotron 3 Ultra, NVIDIA's 550B total / 55B
-active reasoning model for long-context agentic work.
+NVIDIA serves open models for free through an OpenAI-compatible API. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for auth and
+config; NVIDIA-specific values are below. Create an API key at
+[build.nvidia.com](https://build.nvidia.com/settings/api-keys).
 
-## Getting started
+| Property        | Value                                      |
+| --------------- | ------------------------------------------ |
+| Provider id     | `nvidia`                                   |
+| Plugin          | bundled                                    |
+| Auth env var    | `NVIDIA_API_KEY` (`nvapi-...`)             |
+| Onboarding flag | `--auth-choice nvidia-api-key`             |
+| Direct CLI flag | `--nvidia-api-key <key>`                   |
+| API             | OpenAI-compatible (`openai-completions`)   |
+| Base URL        | `https://integrate.api.nvidia.com/v1`      |
+| Default model   | `nvidia/nvidia/nemotron-3-ultra-550b-a55b` |
 
-<Steps>
-  <Step title="Get your API key">
-    Create an API key at [build.nvidia.com](https://build.nvidia.com/settings/api-keys).
-  </Step>
-  <Step title="Export the key and run onboarding">
-    ```bash
-    export NVIDIA_API_KEY="nvapi-..."
-    openclaw onboard --auth-choice nvidia-api-key
-    ```
-  </Step>
-  <Step title="Set an NVIDIA model">
-    ```bash
-    openclaw models set nvidia/nvidia/nemotron-3-ultra-550b-a55b
-    ```
-  </Step>
-</Steps>
-
-For non-interactive setup, pass the key directly:
-
-```bash
-openclaw onboard --auth-choice nvidia-api-key --nvidia-api-key "nvapi-..."
-```
+The provider auto-enables when `NVIDIA_API_KEY` is set or a key was stored
+during onboarding.
 
 <Warning>
 `--nvidia-api-key` lands the key in shell history and `ps` output. Prefer the
 `NVIDIA_API_KEY` environment variable when possible.
 </Warning>
 
-## Config example
+## Models
 
-```json5
-{
-  env: { vars: { NVIDIA_API_KEY: "nvapi-..." } },
-  models: {
-    providers: {
-      nvidia: {
-        baseUrl: "https://integrate.api.nvidia.com/v1",
-        api: "openai-completions",
-      },
-    },
-  },
-  agents: {
-    defaults: {
-      model: { primary: "nvidia/nvidia/nemotron-3-ultra-550b-a55b" },
-    },
-  },
-}
-```
-
-## Live model catalog
-
-When an NVIDIA API key is configured, setup and model-selection paths check
-`https://integrate.api.nvidia.com/v1/models` for available model IDs, cached for
-30 seconds. NVIDIA's public
-`https://assets.ngc.nvidia.com/products/api-catalog/featured-models.json` feed
-provides ranking and token limits, cached for 24 hours. Featured models appear
-first only while the inference inventory still lists them; other available
-bundled chat models follow. A fresh inventory can restore a previously hidden
-model that NVIDIA has republished.
-
-The hosted catalog applies the same feed: NVIDIA's featured models lead its
-[recommended models](/concepts/recommended-models#provider-featured-lists),
-followed by the global list.
-
-The inventory also contains embeddings and other non-chat endpoints, without
-capability metadata. OpenClaw therefore offers only exact models with bundled
-chat metadata or valid featured-model metadata; it does not guess capabilities
-from model names. Unknown IDs can still be configured explicitly; listing alone
-does not prove chat compatibility. This is not a complete automatic catalog of
-every NVIDIA model.
-
-Both public fetches use fixed HTTPS hosts and send no credentials. A failed
-inventory or featured request marks discovery unavailable and retains the last
-successful catalog for the same provider configuration and credentials. Failed
-featured metadata cannot silently remove previously discovered models. A
-successful empty inventory clears discovered models, even if the featured feed
-fails. Without NVIDIA auth, browsing uses the bundled catalog without fetching.
-
-## Nemotron 3.5 Lightning
-
-[`nvidia/nemotron-3.5-lightning-30b-a3b`](https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b/build)
-is NVIDIA's smaller 30B total / 3B active reasoning model for agentic work. The
-bundled row records its 1M context and a 16,384-token output budget matching
-NVIDIA's hosted example. Select it with:
-
-```bash
-openclaw models set nvidia/nvidia/nemotron-3.5-lightning-30b-a3b
-```
-
-Lightning is selectable when the live inventory lists it even if it is absent
-from the featured feed. Nemotron 3 Ultra remains the default.
-
-## Nemotron 3 Ultra
-
-Nemotron 3 Ultra is the default NVIDIA model in OpenClaw. NVIDIA's build page for
-[`nvidia/nemotron-3-ultra-550b-a55b`](https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b)
-lists it as an available free endpoint with a 1M-token context specification.
-
-The bundled Ultra row sends
-`chat_template_kwargs: { enable_thinking: false, force_nonempty_content: true }`
-by default so normal chat output stays in the visible answer instead of
-exposing reasoning text.
-
-Use Ultra for the highest-capability NVIDIA default. Select Nemotron 3.5
-Lightning for a smaller text-only Nemotron option, Nemotron 3.5 Super VL for
-image and video understanding, or choose one of the third-party models
-hosted in NVIDIA's catalog when their context, latency, or behavior fits better.
-
-## Nemotron 3.5 Super VL
-
-[Nemotron 3.5 Super VL](https://docs.nvidia.com/nemo/automodel/model-coverage/omni/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16)
-is NVIDIA's vision-language model for text, image, and video input.
-
-Select it for text, image, and video input with:
-
-```bash
-openclaw models set nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b
-```
-
-Pair Super VL's image support with Nemotron 3 Ultra for text. Set Ultra as the
-primary model and Super VL as the image model:
-
-```json
-{
-  "agents": {
-    "defaults": {
-      "model": { "primary": "nvidia/nvidia/nemotron-3-ultra-550b-a55b" },
-      "imageModel": { "primary": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" }
-    }
-  }
-}
-```
-
-OpenClaw uses `imageModel` for image understanding when the primary model cannot
-accept images.
-
-## Bundled fallback catalog
-
-The bundled rows provide known chat metadata and an offline fallback. Retired
-models are not included; existing configurations are not rewritten automatically.
+The bundled rows provide known chat metadata and an offline fallback. Costs are
+`0` because NVIDIA offers free API access for these models; check
+[build.nvidia.com](https://build.nvidia.com/) for availability and rate limits.
 
 | Model ref                                       | Name                       | Context   | Max output |
 | ----------------------------------------------- | -------------------------- | --------- | ---------- |
@@ -163,116 +44,113 @@ models are not included; existing configurations are not rewritten automatically
 | `nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b` | Nemotron 3.5 Super VL      | 1,048,576 | 8,192      |
 | `nvidia/moonshotai/kimi-k2.6`                   | Kimi K2.6                  | 262,144   | 65,536     |
 
-If a configured model has been retired, select an active model from
+- **Nemotron 3 Ultra** (default): 550B total / 55B active reasoning model for
+  long-context agentic work. The bundled row sends
+  `chat_template_kwargs: { enable_thinking: false, force_nonempty_content: true }`
+  so chat output stays in the visible answer.
+- **Nemotron 3.5 Lightning**: smaller 30B total / 3B active text-only reasoning
+  model. Selectable when the live inventory lists it, even if it is absent from
+  the featured feed.
+- **Nemotron 3.5 Super VL**: vision-language model for text, image, and video
+  input. Pair it with Ultra by setting it as the image model; OpenClaw uses
+  `imageModel` when the primary model cannot accept images:
+
+```json5
+{
+  agents: {
+    defaults: {
+      model: { primary: "nvidia/nvidia/nemotron-3-ultra-550b-a55b" },
+      imageModel: { primary: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" },
+    },
+  },
+}
+```
+
+Retired models are not in the bundled rows, and existing configurations are not
+rewritten. If a configured model was retired, select an active one from
 `openclaw models list --provider nvidia`.
 
-## Advanced configuration
+## Live catalog
 
-<AccordionGroup>
-  <Accordion title="Auto-enable behavior">
-    The provider auto-enables when the `NVIDIA_API_KEY` environment variable is
-    set or a key was stored during onboarding. No explicit provider config is
-    required beyond the key.
-  </Accordion>
+With an NVIDIA key configured, setup and model selection check
+`https://integrate.api.nvidia.com/v1/models` for available ids (cached for 30
+seconds). The public
+`https://assets.ngc.nvidia.com/products/api-catalog/featured-models.json` feed
+supplies ranking and token limits (cached for 24 hours) and also leads
+NVIDIA's [recommended models](/concepts/recommended-models#provider-featured-lists).
+Featured models appear first while the inventory still lists them; other
+available bundled chat models follow. A fresh inventory can restore a model
+that NVIDIA has republished.
 
-  <Accordion title="Catalog and pricing">
-    OpenClaw uses NVIDIA's inference inventory for availability and its featured
-    feed for ranking. Exact bundled metadata preserves reasoning and image
-    capabilities omitted by the featured feed. Retired models are removed from
-    the offline fallback; fresh featured metadata and inventory can restore
-    models that NVIDIA has republished. Costs default to `0` in source
-    since NVIDIA currently offers free API access for the listed models.
-  </Accordion>
+- The inventory includes embeddings and other non-chat endpoints without
+  capability metadata, so OpenClaw offers only models with bundled chat
+  metadata or valid featured metadata. It does not guess capabilities from
+  names. Unknown ids can still be configured explicitly.
+- Exact bundled metadata keeps reasoning and image capabilities that the
+  featured feed omits.
+- Both public fetches use fixed HTTPS hosts and send no credentials.
+- A failed inventory or featured request marks discovery unavailable and keeps
+  the last successful catalog for the same provider config and credentials.
+  Failed featured metadata cannot remove discovered models. A successful empty
+  inventory clears discovered models, even if the featured feed fails.
+- Without NVIDIA auth, browsing uses the bundled catalog without fetching.
 
-  <Accordion title="OpenAI-compatible endpoint">
-    OpenClaw talks to NVIDIA with the `openai-completions` adapter against the
-    standard `/v1` chat completions route. Any OpenAI-compatible tooling should
-    work out of the box with the NVIDIA base URL.
-  </Accordion>
+## Nemotron 3 Ultra reasoning
 
-  <Accordion title="Nemotron 3 Ultra reasoning params">
-    NVIDIA's Ultra sample request uses `chat_template_kwargs.enable_thinking`
-    and `reasoning_budget` for reasoning output. OpenClaw's bundled Ultra row
-    disables template thinking by default for normal chat use. If you need to
-    opt into NVIDIA reasoning output or force other NVIDIA-specific request
-    fields, set per-model params and keep provider-specific overrides scoped to
-    the NVIDIA model:
+NVIDIA's Ultra sample request uses `chat_template_kwargs.enable_thinking` and
+`reasoning_budget`. To opt into reasoning output, set per-model params:
 
-    ```json5
-    {
-      agents: {
-        defaults: {
-          models: {
-            "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
-              params: {
-                chat_template_kwargs: { enable_thinking: true },
-                extra_body: { reasoning_budget: 16384 },
-              },
-            },
-          },
-        },
-      },
-    }
-    ```
-
-    `params.chat_template_kwargs` merges into any `chat_template_kwargs`
-    already on the request instead of replacing the whole object.
-    `params.extra_body` is the final OpenAI-compatible request-body override
-    and overwrites colliding payload keys, so use it only for fields NVIDIA
-    documents for the selected endpoint.
-
-  </Accordion>
-
-  <Accordion title="Slow custom provider responses">
-    Some NVIDIA-hosted custom models can take longer than the default ~120s
-    model idle watchdog before they emit a first response chunk. For custom
-    NVIDIA provider entries, raise the provider timeout instead of the whole
-    agent runtime timeout; `timeoutSeconds` covers provider HTTP requests and
-    raises the idle/stream watchdog ceiling for that provider. The provider id
-    below (`custom-integrate-api-nvidia-com`) is a name you choose, not a
-    reserved value; any id works as long as your model refs use the same prefix:
-
-    ```json5
-    {
+```json5
+{
+  agents: {
+    defaults: {
       models: {
-        providers: {
-          "custom-integrate-api-nvidia-com": {
-            baseUrl: "https://integrate.api.nvidia.com/v1",
-            api: "openai-completions",
-            apiKey: "NVIDIA_API_KEY",
-            timeoutSeconds: 300,
-            models: [{ id: "meta/llama-3.1-70b-instruct", name: "Llama 3.1 70B Instruct" }],
+        "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
+          params: {
+            chat_template_kwargs: { enable_thinking: true },
+            extra_body: { reasoning_budget: 16384 },
           },
         },
       },
-      agents: {
-        defaults: {
-          models: {
-            "custom-integrate-api-nvidia-com/meta/llama-3.1-70b-instruct": {
-              params: { thinking: "off" },
-            },
-          },
+    },
+  },
+}
+```
+
+`params.chat_template_kwargs` merges into any `chat_template_kwargs` already on
+the request. `params.extra_body` is the final request-body override and
+overwrites colliding keys, so use it only for fields NVIDIA documents for the
+endpoint.
+
+## Slow custom models
+
+Some NVIDIA-hosted custom models take longer than the default ~120s model idle
+watchdog to emit a first chunk. Raise `timeoutSeconds` on the provider entry
+instead of the agent runtime timeout; it covers provider HTTP requests and
+raises the idle/stream watchdog ceiling for that provider. The provider id
+below is a name you choose; model refs must use the same prefix:
+
+```json5
+{
+  models: {
+    providers: {
+      "custom-integrate-api-nvidia-com": {
+        baseUrl: "https://integrate.api.nvidia.com/v1",
+        api: "openai-completions",
+        apiKey: "NVIDIA_API_KEY",
+        timeoutSeconds: 300,
+        models: [{ id: "meta/llama-3.1-70b-instruct", name: "Llama 3.1 70B Instruct" }],
+      },
+    },
+  },
+  agents: {
+    defaults: {
+      models: {
+        "custom-integrate-api-nvidia-com/meta/llama-3.1-70b-instruct": {
+          params: { thinking: "off" },
         },
       },
-    }
-    ```
-
-  </Accordion>
-</AccordionGroup>
-
-<Tip>
-NVIDIA models are currently free to use. Check
-[build.nvidia.com](https://build.nvidia.com/) for the latest availability and
-rate-limit details.
-</Tip>
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="Model selection" href="/concepts/model-providers" icon="layers">
-    Choosing providers, model refs, and failover behavior.
-  </Card>
-  <Card title="Configuration reference" href="/gateway/configuration-reference" icon="gear">
-    Full config reference for agents, models, and providers.
-  </Card>
-</CardGroup>
+    },
+  },
+}
+```

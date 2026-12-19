@@ -74,24 +74,6 @@ it.each([
     { kind: "notice", key: "notice", timestamp: 1000, text },
   ]);
   expect(text).not.toContain(`(${endCause})`);
-  for (const kind of ["inter_session", "internal_system"]) {
-    const update = projectChatSystemNotice(
-      {
-        kind: "message",
-        key: "message",
-        message: { role: "user", content: "Visible update", provenance: { kind } },
-      },
-      undefined,
-      { status: "cancelled", key: "notice", timestamp: 1000, endCause, canResend: true },
-    );
-    expect(update.at(-1)).toEqual({
-      kind: "notice",
-      key: "notice",
-      timestamp: 1000,
-      text: t(`chat.pendingInputs.reason.${endCause}`),
-    });
-    expect(JSON.stringify(update)).toContain("Visible update");
-  }
 });
 
 it.each([undefined, "future-cause", "toString"])(
@@ -249,28 +231,18 @@ describe("system notices through pending-to-history promotion", () => {
   });
 });
 
-it.each([
-  ["cron_failure_repair", "Automation repair request from the scheduler. Private task payload."],
-  ["cron", "script job Morning garden check completed"],
-  ["plugin-command-schedule", "Continue the scheduled command."],
-])(
-  "keeps %s input and its cancellation out of chat while preserving quoted user text",
-  (sourceTool, content) => {
-    const message = {
-      ...baseMessage,
-      content,
-      provenance: { kind: "internal_system", sourceTool },
-    };
-    expect(render([], pending(message))).toEqual([]);
-    const cancelled = pending(message, "cancelled");
-    cancelled[0]!.endCause = "restart-unrecoverable";
-    expect(render([], cancelled)).toEqual([]);
-    expect(render([message], [])).toEqual([]);
-    expect(render([{ ...baseMessage, content: message.content }], [])).toMatchObject([
-      { kind: "group", role: "user" },
-    ]);
-  },
-);
+it("keeps repair instructions out of pending and saved chat while preserving quoted user text", () => {
+  const message = {
+    ...baseMessage,
+    content: "Automation repair request from the scheduler. Private task payload.",
+    provenance: { kind: "internal_system", sourceTool: "cron_failure_repair" },
+  };
+  expect(render([], pending(message))).toEqual([]);
+  expect(render([message], [])).toEqual([]);
+  expect(render([{ ...baseMessage, content: message.content }], [])).toMatchObject([
+    { kind: "group", role: "user" },
+  ]);
+});
 
 it("keeps ordinary automation output and presents marked alerts without a chat retry", () => {
   const message = {
@@ -401,6 +373,39 @@ it("routes helper progress through activity while failures stay visible with too
       ],
     },
   ]);
+  const inputs = pending(progress, "cancelled");
+  inputs[0]!.endCause = "restart-unrecoverable";
+  const pendingItems = (showToolCalls: boolean) =>
+    buildCachedChatItems(
+      createProps({
+        paneId: "pending-progress",
+        pendingInputs: inputs,
+        showToolCalls,
+      }),
+    );
+  const visiblePending = pendingItems(true);
+  expect(visiblePending).toMatchObject([
+    {
+      kind: "group",
+      role: "tool",
+      messages: [
+        {
+          message: {
+            activity: [{ kind: "helper-update", progressText: "The test run completed." }],
+          },
+        },
+      ],
+    },
+  ]);
+  const hiddenPending = pendingItems(false);
+  expect(hiddenPending).not.toContainEqual(
+    expect.objectContaining({ kind: "group", role: "tool" }),
+  );
+  for (const items of [visiblePending, hiddenPending]) {
+    expect(
+      items.some((item) => item.kind === "notice" && (item.text || item.retiredPendingInput)),
+    ).toBe(false);
+  }
   const items = buildCachedChatItems(
     createProps({
       paneId: "quiet",
@@ -412,6 +417,9 @@ it("routes helper progress through activity while failures stay visible with too
     { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
   ]);
   expect(JSON.stringify(items)).not.toContain("raw error");
+  expect(render([], pending(task("codex run failed: raw error"), "cancelled"))).toMatchObject([
+    { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
+  ]);
 });
 
 describe("server notices without a dedicated renderer", () => {

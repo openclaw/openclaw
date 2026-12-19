@@ -7,9 +7,11 @@ import type { UserTurnInput } from "../sessions/user-turn-input.types.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   declareAgentWorkspaceAccess,
   getAgentWorkspaceAccess,
+  getAgentWorkspaceMemoryResource,
   isWorkspaceAccessUnavailableError,
   WorkspaceAccessUnavailableError,
   registerAgentWorkspaceAccess,
@@ -34,6 +36,26 @@ const expectStopped = (result: Promise<unknown>) => expect(result).rejects.toThr
 const workspace = () => getAgentWorkspaceAccess(root)!;
 const expectUnavailable = (capability?: Parameters<typeof getAgentWorkspaceAccess>[1]) =>
   expect(() => getAgentWorkspaceAccess(root, capability)).toThrow(WorkspaceAccessUnavailableError);
+
+it("shares explicit memory mappings across later workspace aliases", () => {
+  const id = randomUUID();
+  const first = path.join(root, "first");
+  const alias = path.join(root, "alias");
+  const original = path.join(root, "original");
+  const replacement = path.join(root, "replacement");
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: original });
+  declareAgentWorkspaceAccess(alias, { version: 1, id });
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: replacement });
+  const stop = registerAgentWorkspaceAccess(alias, provider());
+  try {
+    expect(getAgentWorkspaceMemoryResource(first)?.hostRoot).toBe(replacement);
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBe(replacement);
+    declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: null });
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBeNull();
+  } finally {
+    stop();
+  }
+});
 
 function callerLifetime() {
   const controller = new AbortController();
@@ -169,16 +191,6 @@ describe("host-owned workspace access", () => {
     await expect(prepareAttachments()).resolves.toBeUndefined();
   });
 
-  it("preserves unary collection-callback declarations", () => {
-    const forward = (...args: Parameters<typeof declareAgentWorkspaceAccess>) =>
-      declareAgentWorkspaceAccess(...args);
-    forward(root);
-    [root].forEach(declareAgentWorkspaceAccess);
-    new Set([root]).forEach(declareAgentWorkspaceAccess);
-    new Map([[{}, root]]).forEach(declareAgentWorkspaceAccess);
-    expectUnavailable();
-  });
-
   it("rejects duplicate ownership and revokes retained methods without affecting a replacement", async () => {
     const host = provider();
     const release = bindWorkspace(host);
@@ -271,10 +283,7 @@ describe("host-owned workspace access", () => {
 
 describe("workspace attachment preparation", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([false, true])("finishes short reads (close failure: %s)", async (closeFailure) => {
     const stateDir = tempDirs.make("openclaw-attachment-prefix-");

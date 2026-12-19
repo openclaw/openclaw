@@ -22,7 +22,7 @@ import type { RuntimeEnv } from "../runtime.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
-  canIsolateAgentDatabase,
+  failsAgentDatabaseReadiness,
   listAgentDatabaseAdmissionRefusals,
 } from "../state/agent-database-admission.js";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
@@ -499,9 +499,8 @@ export async function prepareGatewayKernelState(params: {
       openClawStateDatabaseCache.getOpenClawStateDatabaseRecordedFailure(resolveDatabasePath()),
     getAgentDatabaseAdmissionRefusals: () => {
       const cfg = getRuntimeConfig();
-      return listAgentDatabaseAdmissionRefusals().filter(
-        (refusal) =>
-          refusal.code === "agent-deletion" || !canIsolateAgentDatabase(cfg, refusal.agentId),
+      return listAgentDatabaseAdmissionRefusals().filter((refusal) =>
+        failsAgentDatabaseReadiness(cfg, refusal),
       );
     },
     getPluginReloadStatus: params.getPluginReloadStatus,
@@ -523,7 +522,11 @@ export async function prepareGatewayKernelState(params: {
   );
   const transportBridge = createGatewayTransportBridge();
   const openclawIdService = createOpenClawIdService({
+    v2: opts.openClawIdAuthority,
     memberRolePresets: bootstrap.memberRolePresets,
+    resetScheduler: () => resolvePluginGatewayContext()?.cron,
+    scheduledWorkImpact: (lineage) =>
+      resolvePluginGatewayContext()?.cron.openClawIdResetImpact?.(lineage) ?? null,
     getConfig: () => getRuntimeConfig().gateway?.openclawId,
     getStateDir: () => resolveStateDir(),
     getGatewayServer: () => transportBridge.current()?.httpServer,

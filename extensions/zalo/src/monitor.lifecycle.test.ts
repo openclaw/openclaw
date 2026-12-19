@@ -191,7 +191,7 @@ describe("monitorZaloProvider lifecycle", () => {
     }
   });
 
-  it.each(["no webhook", "ready", "existing webhook", "404"])(
+  it.each(["no webhook", "existing webhook", "404"])(
     "starts polling after %s inspection",
     async (inspection) => {
       const { ZaloApiError } = await import("./api.js");

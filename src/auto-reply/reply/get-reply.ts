@@ -128,7 +128,7 @@ async function resolveReplyFromConfig(
       isFastTestEnv,
       configOverride,
     });
-  const source = await prepareReplySourceInput(ctx, cfg, opts);
+  let source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
   try {
     const profilerEnabled = isReplyProfilerEnabled({ config: cfg });
@@ -801,7 +801,7 @@ async function resolveReplyFromConfig(
     directives = inlineActionResult.directives;
     const explicitSkillSelections = inlineActionResult.explicitSkillSelections;
     const queueModeOverride = inlineActionResult.queueModeOverride;
-    const preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
+    let preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
     abortedLastRun = inlineActionResult.abortedLastRun ?? abortedLastRun;
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
@@ -909,10 +909,22 @@ async function resolveReplyFromConfig(
       !hasStagedMediaFacts(ctx.media) &&
       hasInboundMedia(ctx)
     ) {
+      // Direct callers can derive a key during session preparation. Reserve the
+      // same source a queued follow-up will consume before staging its files.
+      if (!source.input) {
+        source = await prepareReplySourceInput(
+          { ...ctx, AgentId: agentId, SessionKey: sessionKey },
+          cfg,
+          preparedReplyOpts,
+        );
+        preparedReplyOpts = source.options;
+      }
       const stagingSessionEntry =
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
       const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
+          run: preparedReplyOpts,
+          sourceInput: source.input,
           ctx,
           sessionCtx,
           cfg,
@@ -922,8 +934,8 @@ async function resolveReplyFromConfig(
           sessionEntry: stagingSessionEntry,
           skillFilter: preparedReplyOpts?.skillFilter,
           skillOverrides: preparedReplyOpts?.skillOverrides,
-          abortSignal: optsWithSkillFilter?.abortSignal,
-          awaitSessionDiffBaseline: resolvedOpts?.awaitSessionDiffBaseline,
+          abortSignal: preparedReplyOpts?.abortSignal,
+          awaitSessionDiffBaseline: preparedReplyOpts?.awaitSessionDiffBaseline,
         }),
       );
       stagedAttachmentPaths = stageResult.staged;

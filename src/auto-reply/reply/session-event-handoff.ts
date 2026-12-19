@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -20,6 +21,8 @@ import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import {
@@ -60,9 +63,11 @@ import {
   stageSessionEventInput,
 } from "./session-event-context.js";
 import type {
+  ScriptWakeOrigin,
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
+  SessionEventTarget,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
@@ -75,6 +80,7 @@ import {
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetPermissionCeiling,
   readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
   readSessionEventTargetRequesterSteerEligible,
@@ -147,6 +153,9 @@ export function enqueueSessionEventForHost(
   options: SessionEventOptions,
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
+  const scriptWake =
+    options.source === "cron" ? options.expectedTarget?.retainedScriptWake : undefined;
+  const recovery = options.recoverScriptWake;
   const beforeNoticeExposure = options.scheduledAutomation
     ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
     : undefined;
@@ -165,6 +174,7 @@ export function enqueueSessionEventForHost(
   let acceptanceAssertion = input.acceptanceAssertion;
   const cleanupContinuation = prepareCronRunContinuationCleanup(sessionKey, storePath, env);
   let target = options.expectedTarget;
+  let leaseTarget: SessionEventTarget | undefined;
   let generationLease: Awaited<ReturnType<typeof prepareSessionEventTargetForHost>> | undefined;
   let preparedBinding: { sessionId: string; lifecycleRevision?: string } | undefined;
   let route = input.route;
@@ -277,26 +287,29 @@ export function enqueueSessionEventForHost(
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
   };
-  const prepareCurrent = async () => {
+  const prepareCurrent = async (mode?: "rotation-only") => {
     assertOwnerCurrent();
     if (operation && preparedBinding && operation.sessionId !== preparedBinding.sessionId) {
       const replacement = await captureSessionEventTargetForHost(agentId, sessionKey, {
         env,
         assertCurrent: assertOwnerCurrent,
       });
-      if (replacement.sessionId !== operation.sessionId) {
-        throw new Error("Session event reply owner lost its rotated destination");
-      }
       const replacementLease = await prepareSessionEventTargetForHost(replacement);
       try {
         assertOwnerCurrent();
+        if (replacement.sessionId !== operation.sessionId) {
+          throw new Error("Session event reply owner lost its rotated destination");
+        }
       } catch (error) {
         replacementLease.release();
         throw error;
       }
       generationLease?.release();
       generationLease = replacementLease;
+      leaseTarget = replacement;
       preparedBinding = replacement;
+    } else if (mode === "rotation-only") {
+      return;
     }
     await options.scheduledAutomation?.prepare?.();
     for (let read = generationLease?.prepareRead(); read; read = generationLease?.prepareRead()) {
@@ -544,6 +557,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
   signal.addEventListener("abort", onAbort, { once: true });
@@ -566,7 +580,10 @@ export function enqueueSessionEventForHost(
     generationLease = await prepareSessionEventTargetForHost(target, {
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
+      recoveringScriptWake: recovery ? true : undefined,
+      recoveryGrant: recovery?.origin.gatewayAccessGrant,
     });
+    leaseTarget = target;
     const admittedOperatorAuthority = readSessionEventTargetOperatorAuthority(target);
     if (admittedOperatorAuthority && admittedOperatorAuthority !== operatorAuthority) {
       const release = admittedOperatorAuthority.retain?.();
@@ -579,6 +596,40 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
+    const requester = scriptWake && readSessionEventTargetScheduledRequester(target);
+    const access = operatorAuthority ?? requester;
+    const recordableWake =
+      access?.gatewayAccessGrant !== undefined && (operatorAuthority || requester?.principal)
+        ? scriptWake
+        : undefined;
+    const scriptOrigin: ScriptWakeOrigin | undefined = recordableWake && {
+      kind: "script-wake",
+      jobId: recordableWake.jobId,
+      jobRevision: recordableWake.jobRevision,
+      ...(access?.gatewayAccessGrant ? { gatewayAccessGrant: access.gatewayAccessGrant } : {}),
+      policy: sha256Base64Url(
+        stableStringify({
+          lifecycleRevision: target.lifecycleRevision,
+          route,
+          chatType: target.chatType,
+          deliver: options.deliver === false || target.deliver === false,
+          settings,
+          toolsAllow,
+          grant: access?.grant,
+          ...(access ? { gatewayAccessGrant: access.gatewayAccessGrant } : {}),
+          ...(requester ? { requester: requester.principal } : {}),
+          scopes: operatorAuthority?.scopes.toSorted(),
+          rolePolicy: operatorAuthority?.rolePolicy,
+          hasCaller: hasSessionEventOriginatingCaller(target),
+          permissionCeiling: readSessionEventTargetPermissionCeiling(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
+          requesterOrigin: readSessionEventTargetRequesterOrigin(target),
+        }),
+      ),
+    };
+    if (recovery && (!scriptOrigin || scriptOrigin.policy !== recovery.origin.policy)) {
+      throw new Error("The automation follow-up's original conversation or permissions changed.");
+    }
     if (
       options.source === "plugin" &&
       options.sourceTurnId &&
@@ -704,6 +755,9 @@ export function enqueueSessionEventForHost(
         queueModeOverride: "followup",
         suppressTyping: true,
         typingPolicy: "system_event",
+        onQueuedFollowupAdmitted: options.scheduledAutomation
+          ? () => prepareCurrent("rotation-only")
+          : undefined,
         onReplyOperationAdmitted: (owned) => {
           operation = owned;
         },
@@ -742,6 +796,9 @@ export function enqueueSessionEventForHost(
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
+                recovery
+                  ? { recoverQueuedInput: recovery.row }
+                  : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
               assertInputCurrent();
               inputRecorder = recorder;
@@ -858,6 +915,9 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+            if (delivery.delivered) {
+              setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
+            }
           },
         },
         onQueuedFollowupReplyBatch: async (batch) => {
@@ -894,8 +954,8 @@ export function enqueueSessionEventForHost(
               preparedBinding &&
               !generationLease?.isCreationAdopted() &&
               preparedBinding.sessionId === operation.sessionId &&
-              (target?.sessionId !== preparedBinding.sessionId ||
-                target?.lifecycleRevision !== preparedBinding.lifecycleRevision)
+              (leaseTarget?.sessionId !== preparedBinding.sessionId ||
+                leaseTarget?.lifecycleRevision !== preparedBinding.lifecycleRevision)
             ) {
               generationLease?.release();
               generationLease = undefined;

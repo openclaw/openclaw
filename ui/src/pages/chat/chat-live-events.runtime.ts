@@ -9,26 +9,31 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { pickFreshestObserverDigest } from "../../lib/observer-digest.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
-  resolveUiConversationIdentity,
+  uiConversationMatches,
+  resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
-import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
+import {
+  handleChatGatewayEvent,
+  readInjectedChatMessageId,
+  type ChatEventPayload,
+} from "./chat-gateway.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   pullRequestLinksIn,
   refreshPullRequestsForFinalReply,
   refreshPullRequestsForStreamedLinks,
 } from "./chat-pull-request-refresh.ts";
-import { clearPendingQueueItemsForRun, readDeliveredQueuedChatSendForRun } from "./chat-queue.ts";
+import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import {
-  requiresChatInputConsumption,
   retireDeliveredQueuedUserTurn,
+  reportChatQueueStorageFailure,
+  chatQueueVerificationError,
 } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshChatModelAuthStatus } from "./chat-state-refresh.ts";
@@ -97,7 +102,7 @@ function finalAssistantReplyHasPullRequestLink(
 ): boolean {
   if (
     payload?.state !== "final" ||
-    !visibleSessionMatches(state, payload.sessionKey, payload.agentId)
+    !uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)
   ) {
     return false;
   }
@@ -164,11 +169,12 @@ function applyPageGatewayEvent(
       (payload.state === "final" || payload.state === "aborted" || payload.state === "error")
         ? payload
         : undefined;
-    const apply = () =>
+    const apply = (resumeOutbox = true) =>
       chatRunPresentation(state).batch(
         () => {
           const sessionMatches = Boolean(
-            payload && visibleSessionMatches(state, payload.sessionKey, payload.agentId),
+            payload &&
+            uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId),
           );
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&
@@ -234,7 +240,9 @@ function applyPageGatewayEvent(
             replayPendingSessionMessageReload(state, payload, isPresented);
           }
           if (terminalPayload) {
-            void resumeStoredChatOutboxes(state, event);
+            if (resumeOutbox) {
+              void resumeStoredChatOutboxes(state, event);
+            }
             if (sessionMatches) {
               if (isPresented()) {
                 refreshSessionWorkspace(
@@ -255,11 +263,15 @@ function applyPageGatewayEvent(
         },
         payload?.state === "delta" ? "animation-frame" : "immediate",
       );
+    if (readInjectedChatMessageId(terminalPayload)) {
+      apply(false);
+      return;
+    }
     if (!terminalPayload) {
       apply();
       return;
     }
-    const scope = resolveUiConversationIdentity(
+    const scope = resolveStoredUiConversationIdentity(
       state,
       terminalPayload.sessionKey,
       isUiGlobalSessionKey(terminalPayload.sessionKey)
@@ -267,14 +279,24 @@ function applyPageGatewayEvent(
         : terminalPayload.agentId,
     );
     const connectionEpoch = state.connectionEpoch;
-    const queued = readDeliveredQueuedChatSendForRun(state, terminalPayload.runId, scope);
     const ownerIsCurrent = captureOutboxPayloadOwner(state);
     const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
-      retainUntilConsumed: Boolean(queued && requiresChatInputConsumption(queued)),
+      retainUntilConsumed: true,
+      routingSessionKey: terminalPayload.sessionKey,
     });
     const finish = (outcome: Awaited<typeof retirement>) => {
       if (outcome !== "stale" && state.connectionEpoch === connectionEpoch && ownerIsCurrent()) {
-        apply();
+        // Terminal rendering survives a failed retirement, but that failure cannot wake siblings.
+        apply(outcome !== "storage-failed");
+        if (outcome === "storage-failed") {
+          reportChatQueueStorageFailure(
+            state,
+            scope.sessionKey,
+            scope.agentId,
+            chatQueueVerificationError(),
+            { routingSessionKey: terminalPayload.sessionKey },
+          );
+        }
       }
     };
     if (retirement instanceof Promise) {
@@ -289,7 +311,7 @@ function applyPageGatewayEvent(
     const payload = event.payload as SessionObserverDigest | undefined;
     if (
       !payload ||
-      !visibleSessionMatches(state, payload.sessionKey, payload.agentId) ||
+      !uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId) ||
       !observerDigestMatchesAuthoritativeRun(state, payload)
     ) {
       return;

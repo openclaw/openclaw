@@ -62,6 +62,17 @@ export function createCiWorkflowPlanningFixtures(
     return result;
   }
 
+  function planningContext<
+    Event extends Parameters<typeof evaluateWorkflowExpression>[1]["eventName"],
+  >(eventName: Event, preflightOutputs?: Record<string, string>) {
+    return {
+      eventName,
+      repository: "openclaw/openclaw",
+      runAttempt: 1,
+      ...(preflightOutputs && { preflightOutputs }),
+    };
+  }
+
   const volumeFullPlan = (
     changedPaths: string[],
     runnerBackend?: "blacksmith",
@@ -309,7 +320,7 @@ export function createCiWorkflowPlanningFixtures(
     configuredProfile?: string;
     author?: string;
     starter?: string;
-    eventName: "pull_request" | "push" | "schedule" | "workflow_dispatch";
+    eventName: "pull_request" | "pull_request_target" | "push" | "schedule" | "workflow_dispatch";
     headRepository?: string;
     repository?: string;
     runAttempt?: number;
@@ -910,6 +921,7 @@ appendFileSync(process.env.TYPE_CALLS, [process.env.TYPE_ROW, process.env.OPENCL
     compilerTempDir,
     runCiManifestFixture,
     runBundledManifest,
+    planningContext,
     volumeFullPlan,
     readJsonOutput,
     installCollectChecks,

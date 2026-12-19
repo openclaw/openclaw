@@ -99,12 +99,14 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
   });
 
   const prepStages = createStageTimingTracker(Date.now);
+  const prepWaits = new Map<string, number>();
   const emitPrepStageSummary = createEmbeddedRunStageSummaryEmitter({
     label: "prep stages",
     log,
     runId: params.runId,
     sessionId: params.sessionId,
     tracker: prepStages,
+    waits: prepWaits,
   });
   const emitCorePluginToolStageSummary = (
     phase: string,
@@ -217,6 +219,9 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     getCurrentAttemptPluginMetadataSnapshot,
     getProviderRuntimeHandle,
     prepStages,
+    recordPrepWait: (name: string, startedAt: number) => {
+      prepWaits.set(name, Math.max(0, Date.now() - startedAt));
+    },
     proactiveSubagentOrchestration,
     providerThinkingLevel,
   };
@@ -256,6 +261,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   onCurrentTurnImageFailure?: (count: number) => void;
   isOpenAIResponsesApi: boolean;
   repairToolUseResultPairing: boolean;
+  resolveActiveContextEnginePluginId?: () => string | undefined;
   sessionAgentId: string;
   sessionManager: ReturnType<typeof guardSessionManager>;
   settingsManager: AgentSession["settingsManager"];
@@ -381,6 +387,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           agentDir: input.agentDir,
           activeAgentId: input.sessionAgentId,
           tokenBudget: attempt.contextTokenBudget,
+          contextEnginePluginId: input.resolveActiveContextEnginePluginId?.(),
           promptCache:
             input.getPromptCache() ??
             buildLoopPromptCacheInfo({
@@ -477,12 +484,12 @@ export function installEmbeddedAttemptContextGuards(input: {
         "context" | "previousRequest" | "fixedTokenPressure"
       >,
     ) => {
-      const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
+      const pressure = estimateProjectedRequestTokenPressure({
         ...request,
         model: attempt.model,
       });
-      await publishEmbeddedRequestContext(attempt, estimatedPromptTokens);
-      return estimatedPromptTokens;
+      await publishEmbeddedRequestContext(attempt, pressure.estimatedPromptTokens);
+      return pressure;
     },
     getAfterTurnCheckpoint: () => afterTurnCheckpoint,
     recordCacheTouch: cacheTouch.recordCacheTouch,

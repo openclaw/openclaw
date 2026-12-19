@@ -14,6 +14,7 @@ import {
 } from "../../agents/sandbox/context.js";
 import type { SandboxFsBridge } from "../../agents/sandbox/fs-bridge.types.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
+import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { runWorkspaceFilesystemOperation } from "../../agents/workspace-filesystem.js";
 import { captureWorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
@@ -38,7 +39,7 @@ import {
   stagedInputDirectory,
   stagedInputFileName,
 } from "../../media/staged-inputs.js";
-import { getMediaDir, saveMediaBuffer } from "../../media/store.js";
+import { allocateHostInputRoot, getMediaDir, saveMediaBuffer } from "../../media/store.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { CONFIG_DIR } from "../../utils.js";
@@ -63,6 +64,8 @@ type StageSandboxMediaParams = {
   skillsSnapshot?: SkillSnapshot;
   preparedWorkspace?: NonNullable<Awaited<ReturnType<typeof prepareSandboxWorkspaceForSession>>>;
   preparedBridge?: SandboxFsBridge;
+  requireWorkspaceOnly?: boolean;
+  turnSettled?: Promise<void>;
   remoteMediaMode?: "sandbox-or-cache" | "cache";
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -155,13 +158,12 @@ async function stageSandboxMediaIntoWorkspace(
     abortSignal,
     assertCurrent: assertInputCurrent,
   };
+  const agentId =
+    params.preparedBridge || forceRemoteCache
+      ? undefined
+      : resolveSessionAgentId({ sessionKey, config: cfg, agentId: params.agentId });
   const sshSandbox =
-    !params.preparedBridge &&
-    !forceRemoteCache &&
-    resolveSandboxConfigForAgent(
-      cfg,
-      resolveSessionAgentId({ sessionKey, config: cfg, agentId: params.agentId }),
-    ).backend === "ssh"
+    agentId !== undefined && resolveSandboxConfigForAgent(cfg, agentId).backend === "ssh"
       ? await resolveSandboxContext(sandboxParams)
       : null;
   using sandboxLifetime = { [Symbol.dispose]: () => sshSandbox?.[Symbol.dispose]?.() };
@@ -182,15 +184,43 @@ async function stageSandboxMediaIntoWorkspace(
     throw new Error("SSH sandbox has no filesystem bridge for inbound media staging");
   }
 
-  const remoteMediaCacheDir = ctx.MediaRemoteHost
-    ? path.join(CONFIG_DIR, "media", "remote-cache", slugifySessionKey(sessionKey))
-    : null;
-  const effectiveWorkspaceDir = sandbox?.workspaceDir ?? remoteMediaCacheDir ?? workspaceDir;
+  let hostInputRoot: string | undefined;
+  let effectiveWorkspaceDir = sandbox?.workspaceDir;
+  if (!sandbox) {
+    if (ctx.MediaRemoteHost) {
+      effectiveWorkspaceDir = path.join(
+        CONFIG_DIR,
+        "media",
+        "remote-cache",
+        slugifySessionKey(sessionKey),
+      );
+    } else {
+      // Native image loading honors the configured root even with full session tool access.
+      if (!params.requireWorkspaceOnly && !resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId })) {
+        hostInputRoot = allocateHostInputRoot(params.turnSettled);
+      }
+      effectiveWorkspaceDir = hostInputRoot ?? workspaceDir;
+    }
+  }
   if (!effectiveWorkspaceDir) {
     console.warn("Inbound media staging skipped: no workspace directory resolved");
     return EMPTY_STAGE_RESULT;
   }
 
+  const inputDirectory = stagedInputDirectory(crypto.randomUUID());
+  const staged = new Map<number, string>();
+  await using _ = {
+    async [Symbol.asyncDispose]() {
+      if (hostInputRoot && staged.size === 0) {
+        // Cleanup runs after the copy settles, even if its signal was cancelled.
+        await runWorkspaceFilesystemOperation({
+          kind: "remove-empty-input",
+          dir: path.dirname(hostInputRoot),
+          directory: path.posix.join(path.basename(hostInputRoot), inputDirectory),
+        }).catch(() => {});
+      }
+    },
+  };
   if (!sandbox) {
     assertCurrent();
     await fs.mkdir(effectiveWorkspaceDir, { recursive: true });
@@ -203,10 +233,8 @@ async function stageSandboxMediaIntoWorkspace(
     : [];
 
   const usedNames = new Set<string>();
-  const staged = new Map<number, string>();
   const unavailable = new Map<number, string>();
   const stagedUrls = new Map<number, string>();
-  const inputDirectory = stagedInputDirectory(crypto.randomUUID());
   let stagingReady = false;
 
   for (const entry of pathEntries) {
@@ -419,7 +447,7 @@ async function stageSandboxMediaIntoWorkspace(
     )
   ) {
     throw new Error(
-      "Failed to prepare attachments in the agent workspace. Retry the message; if it persists, ask the gateway operator to check the workspace.",
+      "Failed to prepare attachments. Retry the message. If the problem persists, ask the gateway operator to check attachment storage.",
     );
   }
   if (unavailable.size > 0) {

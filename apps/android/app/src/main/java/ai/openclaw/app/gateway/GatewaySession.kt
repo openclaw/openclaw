@@ -128,8 +128,6 @@ sealed interface GatewayLoadedMedia {
   data class Buffered(
     val bytes: ByteArray,
     val mimeType: String,
-    val headers: Map<String, String>,
-    val client: OkHttpClient,
   ) : GatewayLoadedMedia
 
   /** A short-lived gateway capability resolved with the exact socket's HTTP transport policy. */
@@ -1307,13 +1305,13 @@ class GatewaySession(
     fun bufferedMedia(
       bytes: ByteArray,
       mimeType: String,
-    ): GatewayLoadedMedia.Buffered =
-      GatewayLoadedMedia.Buffered(
+    ): GatewayLoadedMedia.Buffered {
+      mediaTransportHeaders()
+      return GatewayLoadedMedia.Buffered(
         bytes = bytes,
         mimeType = mimeType,
-        headers = mediaTransportHeaders(),
-        client = client,
       )
+    }
 
     suspend fun loadTicketedMedia(
       ticketedPath: String,

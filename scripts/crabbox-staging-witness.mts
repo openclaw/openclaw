@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash, type Hash } from "node:crypto";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, type BigIntStats } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 
@@ -278,10 +278,24 @@ function validateSource(source: FrozenSource) {
   }
 }
 
+function storageStamp(stat: BigIntStats) {
+  return `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+function witnessChanged() {
+  return new Error("source witness changed while preservation was being verified");
+}
+
 function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadline: number) {
   const digest = createHash("sha256");
   let count = 0;
   let objectBytes = 0n;
+  const objects = join(gitDir, "objects");
+  const watched = new Map<string, string | undefined>([
+    [gitDir, undefined],
+    [objects, undefined],
+    [join(objects, "pack"), undefined],
+  ]);
   const record = (path: string) => {
     remainingTime(deadline);
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -297,9 +311,11 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
     if (++count > 250_000) {
       throw new Error("source witness object storage exceeds its inspection budget");
     }
-    digest.update(
-      `${path}\0${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}\0`,
-    );
+    const stamp = storageStamp(stat);
+    if (watched.has(path) && watched.get(path) === undefined) {
+      watched.set(path, stamp);
+    }
+    digest.update(`${path}\0${stamp}\0`);
     return stat;
   };
   if (
@@ -357,8 +373,16 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
       }
     }
   };
-  walk(join(gitDir, "objects"), 0);
-  return { identity: digest.digest("hex"), objectBytes };
+  walk(objects, 0);
+  const checkStoragePaths = () => {
+    for (const [path, stamp] of watched) {
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if ((current && storageStamp(current)) !== stamp) {
+        throw witnessChanged();
+      }
+    }
+  };
+  return { identity: digest.digest("hex"), objectBytes, checkStoragePaths };
 }
 
 async function verifyBlobs(
@@ -514,8 +538,21 @@ export async function verifySourceWitness(params: {
     const ref = resolveRef(location, refName, deadline);
     gitRead(location, ["merge-base", "--is-ancestor", commit, ref.commit], deadline);
     const noReferences = supportsNoReferences(location, deadline);
+    const invalidated = new AbortController();
+    const signal = params.signal
+      ? AbortSignal.any([params.signal, invalidated.signal])
+      : invalidated.signal;
+    const monitor = setInterval(() => {
+      try {
+        before.checkStoragePaths();
+      } catch (error) {
+        invalidated.abort(error);
+      }
+    }, 2_000);
+    monitor.unref();
     let fsckStatus: number;
     try {
+      before.checkStoragePaths();
       fsckStatus = await runManagedCommand({
         bin: "git",
         args: [
@@ -532,16 +569,24 @@ export async function verifySourceWitness(params: {
         env: gitEnvironment(),
         stdio: "ignore",
         timeoutMs: remainingTime(deadline),
-        signal: params.signal,
+        signal,
         requireProcessTreeExit: true,
       });
     } catch (error) {
-      if (!hasUnjoinedWork(error) && (error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
-        throw workBudgetExceeded();
+      if (!hasUnjoinedWork(error)) {
+        if (!params.signal?.aborted) {
+          invalidated.signal.throwIfAborted();
+        }
+        if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+          throw workBudgetExceeded();
+        }
       }
       throw error;
+    } finally {
+      clearInterval(monitor);
     }
-    params.signal?.throwIfAborted();
+    signal.throwIfAborted();
+    before.checkStoragePaths();
     if (fsckStatus !== 0) {
       throw new Error(
         fsckFailure(fsckStatus) ?? "source witness Git fsck could not verify local objects",
@@ -598,7 +643,7 @@ export async function verifySourceWitness(params: {
         after.oid !== ref.oid ||
         after.commit !== ref.commit
       ) {
-        throw new Error("source witness changed while preservation was being verified");
+        throw witnessChanged();
       }
     };
     revalidate();

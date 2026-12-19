@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { normalizeOpenRouterModelFamilyId } from "openclaw/plugin-sdk/model-ref-parse";
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderResolveDynamicModelContext,
@@ -45,6 +44,7 @@ import { openrouterMediaUnderstandingProvider } from "./media-understanding-prov
 import {
   isOpenRouterMistralModelId,
   normalizeOpenRouterApiModelId,
+  resolveOpenRouterModelFamilyId,
   stripOpenRouterRoutingSuffixes,
 } from "./models.js";
 import { buildOpenRouterMusicGenerationProvider } from "./music-generation-provider.js";
@@ -159,8 +159,7 @@ const moonshotTools = {
 };
 
 function resolveOpenRouterToolFamily(modelId: string) {
-  const normalized =
-    normalizeOpenRouterModelFamilyId(normalizeOpenRouterApiModelId(modelId)) ?? modelId;
+  const normalized = resolveOpenRouterModelFamilyId(modelId) ?? modelId;
   if (normalized.startsWith("moonshot/") || normalized.startsWith("moonshotai/")) {
     return moonshotTools;
   }
@@ -170,7 +169,7 @@ function resolveOpenRouterToolFamily(modelId: string) {
 const PROVIDER_ID = "openrouter";
 const OPENROUTER_FUSION_MODEL_ID = "openrouter/fusion";
 const OPENROUTER_CACHE_TTL_MODEL_FAMILY =
-  /^(?:(?:anthropic|deepseek|moonshot(?:ai)?|x-ai|z-?ai)\/|google\/gemini-(?:2\.5|3))/;
+  /^(?:(?:anthropic|deepseek|moonshot(?:ai)?|x-ai|z-?ai)\/|google\/gemini-(?!(?:1|2\.0)[-.]|(?:pro|flash)(?:$|:|-vision|-1\.)))/;
 const MAX_PROMPT_MODEL_ID_DISPLAY_CHARS = 256;
 const OPENROUTER_USAGE_RESPONSE_MAX_BYTES = 1024 * 1024;
 
@@ -519,7 +518,7 @@ export default defineSingleProviderPluginEntry({
       wrapStreamFn: wrapOpenRouterProviderStream,
       wrapSimpleCompletionStreamFn: wrapOpenRouterProviderStream,
       isCacheTtlEligible: ({ modelId }) =>
-        OPENROUTER_CACHE_TTL_MODEL_FAMILY.test(normalizeOpenRouterModelFamilyId(modelId) ?? ""),
+        OPENROUTER_CACHE_TTL_MODEL_FAMILY.test(resolveOpenRouterModelFamilyId(modelId) ?? ""),
       resolveUsageAuth: (ctx) => resolveProviderUsageApiKeyAuth(ctx, [ctx.env.OPENROUTER_API_KEY]),
       fetchUsageSnapshot: async (ctx) => {
         const providerConfig = ctx.config.models?.providers?.openrouter;

@@ -36,6 +36,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import { isTestDefaultMemorySlotDisabled } from "../plugins/config-state.js";
+import {
+  markPluginToolRefusedBeforeEntry,
+  PluginInstanceUnavailableError,
+  readPluginToolRefusedBeforeEntry,
+} from "../plugins/plugin-instance-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -498,6 +503,8 @@ async function invokeGatewayToolWithSignal(
         sessionPermissionPolicy,
         preparedSessionWorkspaceDir: sessionWorkspace,
         agentId: selectedAgentId,
+        modelProvider: sessionModel?.provider,
+        modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         messageProvider: params.messageChannel,
         accountId: params.accountId,
@@ -523,6 +530,11 @@ async function invokeGatewayToolWithSignal(
       owner: { disposals: params.disposals, sessionChecks },
       signal: params.signal,
     },
+  }).catch((error: unknown) => {
+    // No tool call has started while tools resolve, so a plugin swap here is safe to retry.
+    throw error instanceof PluginInstanceUnavailableError
+      ? markPluginToolRefusedBeforeEntry(error, toolName)
+      : error;
   });
   const { agentId, tools, workspaceDir } = resolved;
   const requestedAgentId = normalizeOptionalString(params.input.agentId);
@@ -567,27 +579,7 @@ async function invokeGatewayToolWithSignal(
         readToolExecutionRefusal(result)?.reason ?? formatErrorMessage(result),
       );
     }
-    const hookResult = await runBeforeToolCallHook({
-      toolName,
-      params: toolArgs,
-      toolCallId,
-      ctx: {
-        agentId,
-        config: params.cfg,
-        sessionKey,
-        approvalReviewerDeviceId: params.approvalReviewerDeviceId,
-        workspaceDir,
-      },
-      signal: params.signal,
-      approvalMode: params.approvalMode,
-    });
-    if (hookResult.blocked) {
-      return failure(403, "tool_call_blocked", hookResult.reason, {
-        requiresApproval: hookResult.deniedReason === "plugin-approval",
-      });
-    }
-    hasClientUploads ||= !internalRpc && isToolUploadRequest(toolName, hookResult.params);
-    const result = await withOperatorToolGatewayAuthority(
+    return await withOperatorToolGatewayAuthority(
       {
         authenticatedUserProfile,
         operatorRoleActor: params.operatorRoleActor,
@@ -596,9 +588,6 @@ async function invokeGatewayToolWithSignal(
         assertInputCommitAllowed: assertCapturedInputCommitAllowed,
       },
       async () => {
-        assertInvocationCurrent();
-        assertCapturedInputCommitAllowed();
-        createGatewayToolPolicyAssertion(tool, params.cfg)(hookResult.params);
         const scope = getPluginRuntimeGatewayRequestScope();
         const context = scope?.context;
         return await withGatewayToolCallerIdentity(
@@ -607,42 +596,70 @@ async function invokeGatewayToolWithSignal(
             sessionKey,
             gatewayContextResolver: scope?.resolveGatewayContext ?? (context && (() => context)),
           },
-          () =>
-            runWithSessionMcpToolCallAuthority(
+          async () => {
+            const hookResult = await runBeforeToolCallHook({
+              toolName,
+              params: toolArgs,
+              toolCallId,
+              ctx: {
+                agentId,
+                config: params.cfg,
+                sessionKey,
+                approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+                workspaceDir,
+              },
+              signal: params.signal,
+              approvalMode: params.approvalMode,
+            });
+            if (hookResult.blocked) {
+              return failure(403, "tool_call_blocked", hookResult.reason, {
+                requiresApproval: hookResult.deniedReason === "plugin-approval",
+              });
+            }
+            hasClientUploads ||= !internalRpc && isToolUploadRequest(toolName, hookResult.params);
+            assertInvocationCurrent();
+            assertCapturedInputCommitAllowed();
+            createGatewayToolPolicyAssertion(tool, params.cfg)(hookResult.params);
+            const result = await runWithSessionMcpToolCallAuthority(
               getPluginToolMeta(tool)?.mcp ? assertInvocationCurrent : undefined,
               () => tool.execute?.(toolCallId, hookResult.params, params.signal),
-            ),
+            );
+            const refusal = readToolExecutionRefusal(result);
+            if (refusal) {
+              return failure(403, "tool_call_blocked", refusal.reason);
+            }
+            const executedAction = asOptionalRecord(hookResult.params)?.action;
+            const delivery =
+              toolName === "message" &&
+              resolveToolSource(tool) === "core" &&
+              (isMessageToolSendActionName(executedAction) ||
+                executedAction === "poll" ||
+                executedAction === "broadcast")
+                ? readEmbeddedMessageDeliveryFact(
+                    asOptionalRecord(asOptionalRecord(result)?.details)?.messageDelivery,
+                  )
+                : undefined;
+            if (delivery?.status === "settled" || delivery?.partialDelivery === true) {
+              assertCallerCurrent();
+            } else {
+              assertInvocationCurrent();
+            }
+            return {
+              ok: true,
+              status: 200,
+              toolName,
+              source: resolveToolSource(tool),
+              result,
+            };
+          },
         );
       },
     );
-    const refusal = readToolExecutionRefusal(result);
-    if (refusal) {
-      return failure(403, "tool_call_blocked", refusal.reason);
-    }
-    const executedAction = asOptionalRecord(hookResult.params)?.action;
-    const delivery =
-      toolName === "message" &&
-      resolveToolSource(tool) === "core" &&
-      (isMessageToolSendActionName(executedAction) ||
-        executedAction === "poll" ||
-        executedAction === "broadcast")
-        ? readEmbeddedMessageDeliveryFact(
-            asOptionalRecord(asOptionalRecord(result)?.details)?.messageDelivery,
-          )
-        : undefined;
-    if (delivery?.status === "settled" || delivery?.partialDelivery === true) {
-      assertCallerCurrent();
-    } else {
-      assertInvocationCurrent();
-    }
-    return {
-      ok: true,
-      status: 200,
-      toolName,
-      source: resolveToolSource(tool),
-      result,
-    };
   } catch (err) {
+    // Only the requested tool's own pre-entry refusal is safe to retry; a nested tool's is not.
+    if (readPluginToolRefusedBeforeEntry(err) === toolName) {
+      throw err;
+    }
     const inputStatus = resolveToolInputErrorStatus(err);
     if (inputStatus !== null) {
       return failure(

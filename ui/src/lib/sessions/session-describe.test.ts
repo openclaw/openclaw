@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -100,6 +100,30 @@ describe("session descriptor reads", () => {
       expect(timestampReads).toBe(1);
       expect(await h.sessions.describe({ key })).toEqual({ session: { ...initial, updatedAt } });
     }
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
+  it("skips unchanged ancestor references when updating saved details", async () => {
+    const first = await h.sessions.describe({ key });
+    let reads = 0;
+    const child = { ...initial, key: "agent:main:child", sessionId: "child", spawnedBy: key };
+    const reference = {
+      get key() {
+        reads += 1;
+        return key;
+      },
+      sessionId: initial.sessionId,
+      revision: "unchanged",
+      snapshotAt: 2,
+    };
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      session: child,
+      ancestorSessions: [],
+      ancestorSessionRefs: [reference],
+    });
+    expect(reads).toBe(0);
+    expect(await h.sessions.describe({ key })).toEqual(first);
     expect(h.read).toHaveBeenCalledOnce();
   });
 
@@ -417,11 +441,7 @@ describe("session descriptor reads", () => {
   it("does not retain descriptors read during an event-subscription outage", async () => {
     h.list.mockResolvedValue(sessionsResult([], 1));
     h.subscribe.mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "observation offline",
-        retryable: true,
-      }),
+      gatewayRequestError("UNAVAILABLE", "observation offline", { retryable: true }),
     );
     h.publish(false);
     h.publish(true);

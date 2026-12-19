@@ -21,7 +21,7 @@ import {
   userTurnRunId,
 } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
-import { isRealUserInput, normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
@@ -213,24 +213,16 @@ export function projectChatSystemNotice(
     }
   }
   const provenance = asRecord(raw?.provenance);
-  const agentUpdate = provenance?.kind === "inter_session";
   let pendingText: string | undefined;
   if (pending?.status === "cancelled") {
-    const { endCause } = pending;
-    const canResend = pending.canResend && isRealUserInput(item.message);
+    const { endCause, canResend } = pending;
     if (
       endCause &&
       Object.hasOwn(registerChatSystemNoticeEnglish.catalog.chat.pendingInputs.reason, endCause)
     ) {
       pendingText = t(`chat.pendingInputs.${canResend ? "endCause" : "reason"}.${endCause}`);
     } else if (endCause !== "user-stop") {
-      pendingText = t(
-        agentUpdate
-          ? "chat.pendingInputs.agentUpdate.cancelled"
-          : canResend
-            ? "chat.pendingInputs.cancelled"
-            : "common.cancelled",
-      );
+      pendingText = t(canResend ? "chat.pendingInputs.cancelled" : "common.cancelled");
     }
   } else if (pending && pending.status !== "queued") {
     pendingText = t(`chat.pendingInputs.${pending.status}`);
@@ -250,10 +242,7 @@ export function projectChatSystemNotice(
   const notice = (
     timestamp: number,
     fields: Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">,
-  ): ChatItem[] => [
-    { kind: "notice", key: item.key, timestamp, ...fields },
-    ...(fields.text.trim() ? pendingItems : []),
-  ];
+  ): ChatItem[] => [{ kind: "notice", key: item.key, timestamp, ...fields }, ...pendingItems];
   const skillChanges = readSkillWorkshopChangeNotice(item.message);
   const runError = readRunFailureNotice(item.message, { audience: "desktop" });
   if (runError) {
