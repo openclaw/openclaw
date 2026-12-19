@@ -809,21 +809,20 @@ public final class GatewayTLSPinningSession: NSObject, WebSocketSessioning, URLS
             var current = request
             var target = url
             for _ in 0...20 {
-                let result = try await GatewayPinnedHTTP.load(
+                switch try await GatewayPinnedHTTP.load(
                     current,
                     url: target,
                     parameters: self.pinnedParameters(for: target),
                     file: file,
-                    maximumBytes: maximumBytes)
-                guard self.allowsRedirects, file == nil, current.httpMethod == "GET" || current.httpMethod == "HEAD",
-                      let response = result.1 as? HTTPURLResponse,
-                      [301, 302, 303, 307, 308].contains(response.statusCode),
-                      let location = response.value(forHTTPHeaderField: "Location"),
-                      let next = URL(string: location, relativeTo: target)?.absoluteURL,
-                      GatewayTLSAuthority(url: next) == GatewayTLSAuthority(url: url)
-                else { return result }
-                target = next
-                current.url = next
+                    maximumBytes: maximumBytes,
+                    allowsRedirects: self.allowsRedirects)
+                {
+                case let .response(data, response):
+                    return (data, response)
+                case let .redirect(next):
+                    target = next
+                    current.url = next
+                }
             }
             throw URLError(.httpTooManyRedirects)
         } catch {

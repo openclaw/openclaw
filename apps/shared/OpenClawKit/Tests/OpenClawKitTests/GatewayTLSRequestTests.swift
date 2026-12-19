@@ -153,6 +153,24 @@ struct GatewayTLSRequestTests {
     }
 
     #if os(macOS) || os(iOS)
+    @Test @MainActor func `pinned downloads bound only the final body after a permitted redirect`() async throws {
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
+        defer { server.stop() }
+        server.httpResponse = { request in
+            if request.target == "/start" {
+                return .init(status: 302, headers: ["Location": "/image"], body: Data(count: 20), holdBody: true)
+            }
+            return .init(body: Data([1, 2, 3]))
+        }
+        let session = GatewayTLSPinningSession(params: .init(
+            required: true, expectedFingerprint: server.fingerprint, allowTOFU: false, storeKey: nil))
+        defer { session.finishTasksAndInvalidate() }
+        let url = try #require(URL(string: "https://127.0.0.1:\(server.port)/start"))
+        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 3), maximumBytes: 3)
+        #expect(response.url?.path == "/image")
+        #expect(data == Data([1, 2, 3]))
+    }
+
     @Test func `a pinned socket refuses a request cancelled before dispatch`() async throws {
         let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
         defer { server.stop() }

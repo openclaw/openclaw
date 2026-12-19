@@ -4,6 +4,11 @@ import Foundation
 import Network
 
 struct GatewayPinnedHTTP: Sendable {
+    enum Result: Sendable {
+        case redirect(URL)
+        case response(Data, HTTPURLResponse)
+    }
+
     private let connection: NWConnection
     private let timeout: TimeInterval
 
@@ -12,7 +17,8 @@ struct GatewayPinnedHTTP: Sendable {
         url: URL,
         parameters: NWParameters,
         file: URL?,
-        maximumBytes: Int?) async throws -> (Data, URLResponse)
+        maximumBytes: Int?,
+        allowsRedirects: Bool) async throws -> Result
     {
         guard let authority = GatewayTLSAuthority(url: url),
               let port = UInt16(exactly: authority.port), port != 0,
@@ -28,7 +34,10 @@ struct GatewayPinnedHTTP: Sendable {
             defer { try? handle?.close() }
             try await transfer.sendHeaders(request, url: url, handle: handle)
             if let handle { return try await transfer.upload(handle, url: url) }
-            return try await transfer.read(url: url, maximumBytes: request.httpMethod == "HEAD" ? nil : maximumBytes)
+            return try await transfer.read(
+                url: url,
+                maximumBytes: request.httpMethod == "HEAD" ? nil : maximumBytes,
+                allowsRedirects: allowsRedirects && (request.httpMethod == "GET" || request.httpMethod == "HEAD"))
         } catch let error as NWError {
             throw URLError(.networkConnectionLost, userInfo: [NSUnderlyingErrorKey: error])
         }
@@ -69,8 +78,8 @@ struct GatewayPinnedHTTP: Sendable {
         try await self.write(bytes as Data)
     }
 
-    private func upload(_ handle: FileHandle, url: URL) async throws -> (Data, URLResponse) {
-        try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+    private func upload(_ handle: FileHandle, url: URL) async throws -> Result {
+        try await withThrowingTaskGroup(of: Result.self) { group in
             group.addTask {
                 try await Self(connection: self.connection, timeout: 0).read(url: url, maximumBytes: nil)
             }
@@ -91,7 +100,7 @@ struct GatewayPinnedHTTP: Sendable {
         }
     }
 
-    private func read(url: URL, maximumBytes: Int?) async throws -> (Data, URLResponse) {
+    private func read(url: URL, maximumBytes: Int?, allowsRedirects: Bool = false) async throws -> Result {
         let message = CFHTTPMessageCreateEmpty(nil, false).takeRetainedValue()
         var received = 0
         var ended = false
@@ -108,7 +117,14 @@ struct GatewayPinnedHTTP: Sendable {
         guard let response = Self.response(message, url: url) else {
             throw URLError(.badServerResponse)
         }
-        guard let maximumBytes, ![204, 304].contains(response.statusCode) else { return (Data(), response) }
+        if allowsRedirects, [301, 302, 303, 307, 308].contains(response.statusCode),
+           let location = response.value(forHTTPHeaderField: "Location"),
+           let next = URL(string: location, relativeTo: url)?.absoluteURL,
+           GatewayTLSAuthority(url: next) == GatewayTLSAuthority(url: url)
+        {
+            return .redirect(next)
+        }
+        guard let maximumBytes, ![204, 304].contains(response.statusCode) else { return .response(Data(), response) }
         guard response.value(forHTTPHeaderField: "Transfer-Encoding") == nil else {
             throw URLError(.cannotDecodeContentData)
         }
@@ -127,7 +143,7 @@ struct GatewayPinnedHTTP: Sendable {
             ended = complete
         }
         guard length < 0 || length == body.count else { throw URLError(.badServerResponse) }
-        return (body, response)
+        return .response(body, response)
     }
 
     static func response(_ message: CFHTTPMessage, url: URL) -> HTTPURLResponse? {
