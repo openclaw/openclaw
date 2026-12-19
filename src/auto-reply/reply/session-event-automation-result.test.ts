@@ -1289,66 +1289,26 @@ it.for(["retained", "missing"] as const)(
           },
         });
       }
-      const recoveryTrace: {
-        phase: string;
-        hookCalls: number;
-        rewrites: number;
-        eventOriginal?: boolean;
-        accepted?: boolean;
-        outcome?: string;
-        executionStarted?: boolean;
-        stagedOriginal?: boolean;
-        stageHookAvailable?: boolean;
-        staged?: boolean;
-      } = { phase: "recovery", hookCalls: 0, rewrites: 0 };
+      const receipts: ReturnType<typeof enqueueSessionEventForHost>[] = [];
       const enqueue = enqueueSessionEventForHost;
       using handoff = vi
         .spyOn(await import("./session-event-handoff.js"), "enqueueSessionEventForHost")
         .mockImplementation((...args) => {
-          recoveryTrace.eventOriginal = args[1].originalInput?.content === instructions;
           const receipt = enqueue(...args);
-          void receipt.accepted.then(
-            (result) => {
-              recoveryTrace.accepted = result.ok;
-            },
-            () => {
-              recoveryTrace.accepted = false;
-            },
-          );
-          void receipt.settled.then(
-            (result) => {
-              recoveryTrace.outcome = result.status;
-              recoveryTrace.executionStarted = result.executionStarted;
-            },
-            () => {
-              recoveryTrace.outcome = "rejected";
-            },
-          );
+          receipts.push(receipt);
           return receipt;
-        });
-      const stage = eventContext.stageSessionEventInput;
-      using staging = vi
-        .spyOn(eventContext, "stageSessionEventInput")
-        .mockImplementation(async (...args) => {
-          recoveryTrace.stagedOriginal = args[0].message?.content === instructions;
-          recoveryTrace.stageHookAvailable =
-            globalHooks.getGlobalHookRunner()?.hasHooks("before_message_write") === true;
-          await stage(...args);
-          recoveryTrace.staged = true;
         });
       globalHooks.initializeGlobalHookRunner(
         createMockPluginRegistry([
           {
             hookName: "before_message_write",
             handler: (event: unknown) => {
-              recoveryTrace.hookCalls++;
               const message = asOptionalRecord(asOptionalRecord(event)?.message);
               if (!message) {
                 throw new Error("Expected a transcript message in the rewrite hook.");
               }
               const provenance = asOptionalRecord(message.provenance);
               if (message.role === "user" && provenance?.sourceTool === "restart") {
-                recoveryTrace.rewrites++;
                 return {
                   message: { ...message, content: "Hook-rewritten restart context." },
                 };
@@ -1375,30 +1335,23 @@ it.for(["retained", "missing"] as const)(
       const entered = createDeferred();
       const release = createDeferred();
       model.mockReset().mockImplementation(async (params) => {
-        recoveryTrace.phase = "runtime-admission";
         await startEmbeddedTurn(params, "Memory restart turn");
-        recoveryTrace.phase = "selection";
         expect(params.toolBindings?.knowledge_scribe).toEqual(selection);
         const recorder = expectDefined(params.userTurnTranscriptRecorder, "restart recorder");
-        recoveryTrace.phase = "canonical-input";
         expect(recorder.message?.content).toBe(instructions);
-        recoveryTrace.phase = "rewritten-event";
         expect(recorder.getPersistedMessage?.()?.content).toBe("Hook-rewritten restart context.");
-        recoveryTrace.phase = "restart-reference";
         const current = await readSessionEntryInWorker(fixture.target);
         expect(current?.resumeAfterRestart).toMatchObject({
           sourceRunId: params.runId,
           memoryImport: selection,
           inputIdempotencyKey,
         });
-        recoveryTrace.phase = "import-dispatch";
         const text = await runAutomaticMemoryImport({
           selection: params.toolBindings?.knowledge_scribe,
           inputMessage: recorder.message,
           tools: [{ ...createStubTool("knowledge_memory_import_progress"), execute }],
           signal: params.abortSignal,
         });
-        recoveryTrace.phase = "import-entered";
         if (++attempts === 1) {
           entered.resolve();
           await release.promise;
@@ -1413,29 +1366,20 @@ it.for(["retained", "missing"] as const)(
       let recovering: Promise<void> | undefined;
       try {
         recovering = resumeMarkedSessions({ context, signal, log: { warn } });
+        await withinTest(recovering, signal);
         if (original === "missing") {
-          await withinTest(recovering, signal);
+          await withinTest(Promise.all(receipts.map((receipt) => receipt.settled)), signal);
           expect(model).not.toHaveBeenCalled();
           expect(execute).not.toHaveBeenCalled();
           expect(JSON.stringify(await loadTranscriptEvents(fixture.target))).toContain(
             "original Memory import input is unavailable",
           );
         } else {
+          const firstReceipt = expectDefined(receipts[0], "first restart execution");
           await withinTest(
             awaitGateBeforeSettlement(
               entered.promise,
-              recovering.then(() => {
-                throw new Error(
-                  `Memory import settled before entry: ${JSON.stringify({
-                    ...recoveryTrace,
-                    handoffs: handoff.mock.calls.length,
-                    stages: staging.mock.calls.length,
-                    runtimeCalls: model.mock.calls.length,
-                    importerCalls: execute.mock.calls.length,
-                    warnings: warn.mock.calls.length,
-                  })}`,
-                );
-              }),
+              firstReceipt.settled,
               "import never resumed",
             ),
             signal,
@@ -1445,11 +1389,14 @@ it.for(["retained", "missing"] as const)(
           expect(first?.resumeAfterRestart?.inputIdempotencyKey).toBe(inputIdempotencyKey);
           expect(first?.resumeAfterRestart?.sourceRunId).not.toBe(originalRunId);
           release.resolve();
-          await withinTest(recovering, signal);
+          await withinTest(firstReceipt.settled, signal);
           const restartedContext = createContext([], () => cfg);
           restartedContext.resolveGatewayContext = () => restartedContext;
           recovering = resumeMarkedSessions({ context: restartedContext, signal, log: { warn } });
           await withinTest(recovering, signal);
+          const secondReceipt = expectDefined(receipts[1], "second restart execution");
+          await withinTest(secondReceipt.settled, signal);
+          expect(handoff).toHaveBeenCalledTimes(2);
           expect(model).toHaveBeenCalledTimes(2);
           expect(execute.mock.calls.map((call) => call.slice(1, 2))).toEqual([
             [{ operation: "import", instructions }],
@@ -1464,6 +1411,10 @@ it.for(["retained", "missing"] as const)(
       } finally {
         release.resolve();
         await recovering?.catch(() => {});
+        for (const receipt of receipts) {
+          receipt.cancel();
+        }
+        await Promise.allSettled(receipts.map((receipt) => receipt.settled));
         model.mockReset();
         globalHooks.resetGlobalHookRunner();
         await drainGlobalSingletonLifecycleState("restart");

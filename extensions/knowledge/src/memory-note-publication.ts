@@ -283,7 +283,7 @@ export async function recoverNotePublications(
           intact = false;
           continue;
         }
-        const metadata = message.__openclaw;
+        const metadata = message["__openclaw"];
         if (
           isRecord(metadata) &&
           metadata.truncated === true &&

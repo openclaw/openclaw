@@ -2054,8 +2054,11 @@ it.each([
           maxChars: 64 * 1024,
         });
         expect(params).not.toHaveProperty("sessionId");
-        const page =
-          params?.cursor === undefined ? 1 : olderCursors.indexOf(String(params.cursor)) + 2;
+        const cursor = params?.cursor;
+        if (cursor !== undefined && typeof cursor !== "string") {
+          throw new Error("Expected an opaque history cursor.");
+        }
+        const page = cursor === undefined ? 1 : olderCursors.indexOf(cursor) + 2;
         return {
           sessionId: activity.sessionId,
           messages:
@@ -2183,9 +2186,9 @@ it.each([
         });
         expect(params).not.toHaveProperty("sessionId");
         expect(params).not.toHaveProperty("messageId");
-        const history = historyPayload(await rpc("chat.history", params));
-        handlerResponses.push(history);
-        return history;
+        const historyResult = historyPayload(await rpc("chat.history", params));
+        handlerResponses.push(historyResult);
+        return historyResult;
       });
       const claimsBefore = (await f.tool("knowledge_records", { kind: "claim" })).records;
       const publicationsBefore = (await f.tool("knowledge_history", {})).mutations;
@@ -2878,7 +2881,7 @@ it("covers all inventory pages and rereads no unchanged automatic sources", asyn
   Object.assign(f.context.toolBindings, {
     knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"], automatic: true },
   });
-  let included: string | undefined;
+  let included = "";
   const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
     const batch = JSON.parse(input.messages[0]!.content);
     if (included) {
