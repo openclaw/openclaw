@@ -1371,23 +1371,62 @@ describe("loadSessionDiff", () => {
     }
   });
 
+  const seedManagedComparison = () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    seedRepo({ "base.txt": "original\n" });
+    repoGit("remote", "add", "origin", "https://github.com/example/managed.git");
+    repoGit("update-ref", "refs/remotes/origin/main", revision());
+    repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    write("upstream.txt", "accepted\n");
+    commitFiles("accepted");
+    const baseCommit = revision();
+    repoGit("checkout", "-qb", "task");
+    write("task.txt", "authored\n");
+    commitFiles("task");
+    const linked = tempDir("openclaw-linked-base-");
+    repoGit("worktree", "add", "-qb", "other", linked);
+    return { baseCommit, linked };
+  };
+
+  it("revalidates the managed base when only the workspace Git pointer changes", async () => {
+    const { baseCommit, linked: workspaceRoot } = seedManagedComparison();
+    const other = tempDir("openclaw-other-");
+    repoGit("worktree", "add", "-qb", "sibling", other);
+    const cwd = path.join(workspaceRoot, "app");
+    fs.mkdirSync(cwd);
+    for (const name of ["base.txt", "upstream.txt", "task.txt", ".git"]) {
+      fs.copyFileSync(path.join(workspaceRoot, name), path.join(cwd, name));
+    }
+    for (const source of [cwd, other, cwd]) {
+      fs.copyFileSync(path.join(source, ".git"), path.join(workspaceRoot, ".git"));
+      const managed = source === cwd;
+      for (const summaryOnly of [false, true]) {
+        const input = { cwd, workspaceRoot, baseCommit, summaryOnly, refreshIndex: true };
+        for (const params of [input, { ...input, scope: "commit" as const, commit: baseCommit }]) {
+          const fresh = await collectCheckoutDiff(params);
+          expect(fresh.baseRef).toBe(managed ? baseCommit : "main");
+          expect(filePaths(fresh)).toEqual([
+            ...("commit" in params ? [] : ["task.txt"]),
+            ...(managed ? [] : ["upstream.txt"]),
+          ]);
+          expect(fresh.unavailableReason).toBe(
+            managed && "commit" in params ? "unknown_commit" : undefined,
+          );
+          for (let read = 0; read < 3; read++) {
+            expect
+              .soft(await runGitReadOperation({ type: "checkout.diff", input: params }))
+              .toEqual(fresh);
+          }
+        }
+      }
+    }
+  });
+
   it.each(["root", "nested", "resident", "below resident", "pointer"])(
     "matches managed Git metadata (%s)",
     async (layout) => {
-      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-      seedRepo({ "base.txt": "original\n" });
-      repoGit("remote", "add", "origin", "https://github.com/example/managed.git");
-      repoGit("update-ref", "refs/remotes/origin/main", revision());
-      repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-      write("upstream.txt", "accepted\n");
-      commitFiles("accepted");
-      const baseCommit = revision();
-      repoGit("checkout", "-qb", "task");
-      write("task.txt", "authored\n");
-      commitFiles("task");
-      const linked = tempDir("openclaw-linked-base-");
-      repoGit("worktree", "add", "-qb", "other", linked);
+      const { baseCommit, linked } = seedManagedComparison();
       const other = git(linked, "rev-parse", "--absolute-git-dir").trim();
       const app = path.join(repoRoot, "app");
       const root =

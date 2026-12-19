@@ -73,8 +73,46 @@ function resolveCheckoutLocation(
 }
 
 export function findSessionGitRoot(cwd: string, workspaceRoot?: string) {
-  const location = resolveCheckoutLocation({ cwd, workspaceRoot }, fs.realpathSync.native);
-  return location && findGitMarker(location.directory, undefined, location.limit);
+  return findSessionGitMarker({ cwd, workspaceRoot })?.root;
+}
+
+function findSessionGitMarker(input: GitCheckoutLocation) {
+  const location = resolveCheckoutLocation(input, fs.realpathSync.native);
+  if (!location) {
+    return undefined;
+  }
+  const root = findGitMarker(location.directory, undefined, location.limit);
+  return root ? { ...location, root } : undefined;
+}
+
+export function readSessionGitDiffMetadata(
+  input: GitCheckoutLocation & { checkWorkspaceGitDir?: boolean },
+) {
+  const marker = findSessionGitMarker(input);
+  if (!marker || path.dirname(marker.root).includes(path.delimiter)) {
+    return undefined;
+  }
+  const { directory, limit, root } = marker;
+  const directories = readGitMetadataDirectories(root);
+  if (!directories) {
+    return undefined;
+  }
+  return {
+    ...directories,
+    workspaceGitDir:
+      input.checkWorkspaceGitDir && limit && root !== limit
+        ? (readWorkspaceGitDir(directory, limit) ?? null)
+        : undefined,
+  };
+}
+
+function readWorkspaceGitDir(
+  directory: string,
+  workspace: string,
+  discovery?: GitCheckoutDiscovery,
+) {
+  const marker = findGitMarker(directory, discovery, workspace, "workspace");
+  return marker && readGitMetadataDirectories(marker)?.gitDir;
 }
 
 function findGitMarker(
@@ -201,13 +239,14 @@ export async function readSessionGitCheckout(
   }
   const marker = findGitMarker(directory, discovery, bound?.root ?? limit);
   const ownsBase = async (checkout: NonNullable<typeof bound>, workspace: string) => {
-    if (marker !== workspace && !findGitMarker(directory, discovery, workspace, "workspace")) {
-      return false;
-    }
     if (checkout.gitDir) {
       return (
-        marker === workspace || checkout.gitDir === readGitMetadataDirectories(workspace)?.gitDir
+        marker === workspace ||
+        checkout.gitDir === readWorkspaceGitDir(directory, workspace, discovery)
       );
+    }
+    if (marker !== workspace && !findGitMarker(directory, discovery, workspace, "workspace")) {
+      return false;
     }
     return Boolean((await probeSessionCheckout(checkout.root, workspace))?.checkout);
   };

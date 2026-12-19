@@ -6,10 +6,13 @@ import { unavailableDiffRevision, type DiffReadTiming } from "../infra/diff-read
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { createGitCommandError } from "../infra/git-exec.js";
 import type { GitReadOperations } from "../infra/git-read-operations.js";
-import { readGitMetadataDirectories, readGitMetadataPrefix } from "../infra/git-root.js";
+import { readGitMetadataPrefix } from "../infra/git-root.js";
 import { gitFilesystemEnvironmentRevision } from "../infra/git-worker-context.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import { findSessionGitRoot, runSessionGitDiscovery } from "../sessions/session-git-checkout.js";
+import {
+  readSessionGitDiffMetadata,
+  runSessionGitDiscovery,
+} from "../sessions/session-git-checkout.js";
 import { gitOutput } from "./control-ui-session-prs-landing.js";
 
 type GitInstallationFiles = { revision: string; config: string[]; attributes: string[] };
@@ -94,9 +97,10 @@ export async function readCheckoutDiffRevision(
     summaryOnly = false,
     refreshIndex = false,
     workspaceRoot,
+    checkWorkspaceGitDir,
   }: Pick<
     GitReadOperations["checkout.revision"]["input"],
-    "paths" | "summaryOnly" | "refreshIndex" | "workspaceRoot"
+    "paths" | "summaryOnly" | "refreshIndex" | "workspaceRoot" | "checkWorkspaceGitDir"
   > = {},
   timing?: DiffReadTiming,
 ): Promise<GitReadOperations["checkout.revision"]["output"]> {
@@ -115,16 +119,15 @@ export async function readCheckoutDiffRevision(
   if (process.platform === "win32") {
     return unavailableDiffRevision(timing, "no-revision-platform");
   }
-  const root = findSessionGitRoot(cwd, workspaceRoot);
-  if (!root || nodePath.dirname(root).includes(nodePath.delimiter)) {
-    return unavailableDiffRevision(timing, "no-revision-metadata");
-  }
-  const directories = readGitMetadataDirectories(root);
+  const directories = readSessionGitDiffMetadata({ cwd, workspaceRoot, checkWorkspaceGitDir });
   if (!directories) {
     return unavailableDiffRevision(timing, "no-revision-metadata");
   }
-  const { gitDir, commonDir } = directories;
+  const { physicalRoot: root, gitDir, commonDir, workspaceGitDir } = directories;
   const hash = createHash("sha256").update(environment);
+  if (workspaceGitDir !== undefined) {
+    hash.update(JSON.stringify(workspaceGitDir));
+  }
   let remaining = 10_000;
   const oversized = () => {
     if (timing) {

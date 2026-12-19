@@ -460,6 +460,26 @@ describe("typed Git read ownership", () => {
     expect(gitRead).toHaveBeenCalledTimes(4);
   });
 
+  it("only reuses completed managed summaries with a validated revision", async () => {
+    const input = { cwd: "/work/app", workspaceRoot: "/work", summaryOnly: true };
+    const managed = { ...input, baseCommit: "a".repeat(40) };
+    const read = (params: typeof input) =>
+      runGitReadOperation({ type: "checkout.diff", input: params });
+    readRevision.mockResolvedValue(null);
+    gitRead.mockResolvedValue(emptyDiff);
+    await read(input);
+    await Promise.all([read(managed), read(managed)]);
+    expect(gitRead).toHaveBeenCalledTimes(2);
+    await read(input);
+    expect(gitRead).toHaveBeenCalledTimes(2);
+    await read(managed);
+    expect(gitRead).toHaveBeenCalledTimes(3);
+    readRevision.mockResolvedValue({ key: "validated" });
+    await read(managed);
+    await read(managed);
+    expect(gitRead).toHaveBeenCalledTimes(4);
+  });
+
   it.each([-3_600_000, 3_600_000])("revisioned diffs across %dms steps", async (step) => {
     vi.useFakeTimers();
     const input = { cwd: `/versioned-diff-${step}` };
@@ -691,6 +711,13 @@ describe("typed Git read ownership", () => {
     await read(input);
     expect(readRevision).toHaveBeenCalledTimes(4);
     expect(gitRead).toHaveBeenCalledTimes(5);
+    const managed = { cwd: "/workspace/app", workspaceRoot: "/workspace" };
+    await Promise.all([
+      read({ ...managed, baseCommit: "a".repeat(40) }),
+      read({ ...managed, baseCommit: "b".repeat(40) }),
+    ]);
+    expect(readRevision).toHaveBeenCalledTimes(5);
+    expect(gitRead).toHaveBeenCalledTimes(7);
   });
 
   it("prepares request identity and Git environment once per warm poll while observing changes", async () => {

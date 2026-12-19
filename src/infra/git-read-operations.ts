@@ -68,6 +68,7 @@ export type GitReadOperations = {
     input: {
       root: string;
       workspaceRoot?: string;
+      checkWorkspaceGitDir?: boolean;
       scope: "context" | "refs" | "worktree" | "diff";
       gitSearchPath?: string;
       branch?: string;
