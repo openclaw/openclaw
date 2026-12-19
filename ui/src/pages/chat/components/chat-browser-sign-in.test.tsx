@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { webcrypto } from "node:crypto";
+import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import {
   createApplicationGateway,
@@ -10,14 +11,14 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { BrowserSignIn } from "./chat-browser-sign-in.tsx";
 
-function mount(request: Parameters<typeof createTestGatewayClient>[0]) {
+function mount(request: Parameters<typeof createTestGatewayClient>[0], recover = () => true) {
   const sessionKey = "agent:main:chat";
   const client = createTestGatewayClient(request);
   const { gateway, publishEvent } = createApplicationGateway(
     createApplicationGatewaySnapshot({ client, phase: "connected" }),
   );
   const view = mountSolid(() => (
-    <BrowserSignIn client={client} source={gateway} sessionKey={sessionKey} recover />
+    <BrowserSignIn client={client} source={gateway} sessionKey={sessionKey} recover={recover()} />
   ));
   return { view, publishEvent, sessionKey };
 }
@@ -80,4 +81,16 @@ it("skips the request without sending anything typed into the card", async ({ on
     "browser.request",
     { method: "DELETE", path: "/login", tabScope: { sessionKey }, body: { id: "pending" } },
   ]);
+});
+
+it("recovers an existing sign-in when browser history arrives after mounting", async () => {
+  const [recover, setRecover] = createSignal(false);
+  const request = vi.fn().mockResolvedValue({ pendingLoginId: "pending" });
+  const { view } = mount(request, recover);
+  await waitForSolid(() => expect(request).not.toHaveBeenCalled());
+  setRecover(true);
+  await waitForSolid(() =>
+    expect(view.getByRole("button", { name: "Open in browser" })).toBeTruthy(),
+  );
+  expect(request).toHaveBeenCalledOnce();
 });

@@ -1,5 +1,5 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { createSignal, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/context-types.ts";
 import { BROWSER_PANEL_TOGGLE_EVENT } from "../../../components/panel-toggle-contract.ts";
@@ -86,6 +86,17 @@ export function BrowserSignIn(props: {
     );
   }
 
+  const recovery = createMemo(() => props.recover);
+  let recoverRequest: (() => void) | undefined;
+  createEffect(
+    recovery,
+    (recover) => {
+      if (recover) {
+        recoverRequest?.();
+      }
+    },
+    { defer: true },
+  );
   onSettled(() => {
     let ended: Set<string> | undefined;
     async function read() {
@@ -152,10 +163,16 @@ export function BrowserSignIn(props: {
         }
       }
     });
-    if (props.recover && !untrack(pending)) {
-      void read();
+    recoverRequest = () => {
+      if (!untrack(pending)) {
+        void read();
+      }
+    };
+    if (recovery()) {
+      recoverRequest();
     }
     return () => {
+      recoverRequest = undefined;
       revision++;
       stop();
     };
