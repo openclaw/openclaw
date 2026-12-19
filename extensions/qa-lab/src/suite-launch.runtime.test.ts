@@ -13,6 +13,12 @@ import {
   validateQaEvidenceSummaryJson,
   type QaEvidenceSummaryV3Json as Evidence,
 } from "./evidence-summary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_LIVE_MODEL,
+  QA_GOOGLE_ULTRA_SCENARIO_ID,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
 import type { QaLabServerHandle as Lab } from "./lab-server.types.js";
 import { createQaChannelTransport } from "./qa-channel-transport.js";
 import * as scenarioCatalog from "./scenario-catalog.js";
@@ -75,7 +81,7 @@ vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => {
   return { ...actual, replaceFileAtomic: replaceFileAtomicMock };
 });
 
-import { runQaSuite } from "./suite-launch.runtime.js";
+import { runQaSuite, runQaSuiteFromLocalCli } from "./suite-launch.runtime.js";
 
 const ids = {
   baseline: "channel-chat-baseline",
@@ -509,6 +515,35 @@ it("keeps retained multi-instance script bundles inside repeated outer aggregate
     expect(outcomeStatuses(child)).toEqual(["pass", null]);
     expect(evidence.occurrences).toEqual(expect.arrayContaining(child.occurrences));
   }
+});
+
+it("forwards the selected Ultra state only after explicit local CLI admission", async () => {
+  vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, "/synthetic/operator-profile");
+  vi.stubEnv(QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR, "/synthetic/inherited-admission");
+  const params = {
+    repoRoot,
+    outputDir: suiteOutputDir,
+    providerMode: "live-frontier" as const,
+    primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
+    scenarioIds: [QA_GOOGLE_ULTRA_SCENARIO_ID],
+  };
+  await expect(runQaSuite(params)).rejects.toThrow("explicit local QA CLI");
+  await expect(runQaSuiteFromLocalCli(params, [])).rejects.toThrow("explicit local QA CLI");
+  await expect(
+    runQaSuiteFromLocalCli({ ...params, primaryModel: "google/other" }, [
+      QA_GOOGLE_ULTRA_SCENARIO_ID,
+    ]),
+  ).rejects.toThrow("--model google/gemini-3.5-flash-lite");
+  vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, undefined);
+  await expect(runQaSuiteFromLocalCli(params, [QA_GOOGLE_ULTRA_SCENARIO_ID])).rejects.toThrow(
+    "explicit local QA CLI",
+  );
+  expect(runQaTestFileScenarios).not.toHaveBeenCalled();
+  vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, "/synthetic/operator-profile");
+  await runQaSuiteFromLocalCli(params, [QA_GOOGLE_ULTRA_SCENARIO_ID]);
+  expect(runQaTestFileScenarios).toHaveBeenCalledWith(
+    expect.objectContaining({ googleUltraStateDir: "/synthetic/operator-profile" }),
+  );
 });
 
 it("retains child evidence but rejects a returned result from a foreign observation", async () => {

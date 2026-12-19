@@ -26,6 +26,7 @@ import {
   type QaGatewayChildCommand,
 } from "./gateway-child-command.js";
 import type { QaCliBackendAuthMode } from "./gateway-child.js";
+import { selectsGoogleUltraLiveQa } from "./google-ultra-admission.js";
 import {
   JSONL_REPLAY_NOT_RUN,
   inspectJsonlReplayFixtures,
@@ -38,6 +39,7 @@ import { runQaMultipass } from "./multipass.runtime.js";
 import { resolveQaChannelDriverSelection } from "./profile-channel-selection.runtime.js";
 import { qaProfileEvidencePlan } from "./profile-evidence-plan.js";
 import {
+  defaultQaProfileProviderMode,
   resolveQaRunProfileExecutionSelection,
   resolveQaRunProfileMembership,
 } from "./profile-planning.js";
@@ -80,7 +82,11 @@ import {
 } from "./scorecard-taxonomy.js";
 import { isQaSelfCheckSuccessful } from "./self-check.js";
 import { runQaSuiteWithInfraRetry } from "./suite-infra-retry.js";
-import { runQaFlowSuiteFromRuntime, runQaSuite } from "./suite-launch.runtime.js";
+import {
+  runQaFlowSuiteFromRuntime,
+  runQaSuite,
+  runQaSuiteFromLocalCli,
+} from "./suite-launch.runtime.js";
 import { resolveQaEfficiencyBenchmarkModels } from "./suite-model-selection.js";
 import {
   resolveQaSuiteScenarioChannel,
@@ -583,7 +589,7 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
   const taxonomyScenarios = membership.selectedScenarios;
   const missingScenarioIds = membership.excludedScenarioIds;
   const providerMode =
-    opts.providerMode ?? (profile === "smoke-ci" ? "mock-openai" : DEFAULT_QA_LIVE_PROVIDER_MODE);
+    opts.providerMode ?? defaultQaProfileProviderMode(profileReport.channelDriver);
   const normalizedProviderMode = normalizeQaProviderMode(providerMode);
   const primaryModel = opts.primaryModel?.trim() || defaultQaModelForMode(normalizedProviderMode);
   const missingScenarioIdSet = new Set(missingScenarioIds);
@@ -598,6 +604,7 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
     resolveQaChannelDriverSelection(profileReport.channelDriver);
   const executionSelection = resolveQaRunProfileExecutionSelection({
     scenarios: executionScenarios,
+    explicitScenarioSelection: requestedScenarioIds.length > 0,
     providerMode: normalizedProviderMode,
     primaryModel,
     channelDriver: profileReport.channelDriver,
@@ -925,7 +932,7 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     liveAdapterFactory?.isolatesInstances === true
       ? QA_CHANNEL_DEFAULT_SUITE_CONCURRENCY
       : undefined;
-  const runtimeResult = await runQaSuite({
+  const runParams: Parameters<typeof runQaSuite>[0] = {
     repoRoot,
     outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
     evidenceMode: opts.evidenceMode,
@@ -975,7 +982,13 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     ...(runtimePair ? { runtimePair } : {}),
     ...(opts.tokenEfficiency ? { runtimeSelection: "configured" } : {}),
     ...(sutOpenClawCommand ? { sutOpenClawCommand } : {}),
-  });
+  };
+  const runtimeResult = selectsGoogleUltraLiveQa(runParams.providerMode, runParams.scenarioIds)
+    ? await runQaSuiteFromLocalCli(
+        runParams,
+        opts.explicitScenarioSelection === false ? [] : (opts.scenarioIds ?? []),
+      )
+    : await runQaSuite(runParams);
   const result = runtimeResult.result;
   if (runtimeResult.executionKind === "flow") {
     process.stdout.write(`QA suite watch: ${runtimeResult.result.watchUrl}\n`);
