@@ -132,6 +132,7 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Chat is the single text-and-voice surface. Selecting a session opens its chat; tap the chat title and choose **Dashboard** to open its dashboard.
 
+- **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the earlier conversation as context. Tap **Show context** to read it. If the agent is busy, Side chat starts at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
 - **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
 - **Not sent**: tap it or touch and hold the message for **Try Again**, **Edit**, or **Discard**. If the final attempt is rejected, the text returns to the composer with **Not sent: … Your message is back in the composer.** **May not have sent** means delivery is uncertain; retrying can send a duplicate.
 - **While a reply runs**: Send uses the Gateway's [queue mode](/concepts/queue) and `/steer` works as a slash command. Touch and hold Send for **Steer Now** or **Queue Next**.

@@ -370,9 +370,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     if (sourceChanged || metadataOwnerChanged) {
       retireChatMetadataRequests(state, { keepPresentation: !metadataOwnerChanged });
     }
-    if (draftOwnerChanged || reactionOwnerChanged) {
-      this.sessionCompanionThreads.retire();
-    }
     if (sourceChanged) {
       if (state.chatSessionMessageSubscription) {
         disposeSelectedSessionMessageSubscription(state);

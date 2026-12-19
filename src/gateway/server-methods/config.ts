@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
@@ -427,6 +428,27 @@ async function commitGatewayConfigWriteOrRespond(
   if (lockout) {
     respondError(params.respond, ErrorCodes.INVALID_REQUEST, lockout);
     return null;
+  }
+  for (const [name, settings] of Object.entries(params.nextConfig.gateway?.nodes?.ssh ?? {})) {
+    if (isDeepStrictEqual(settings, params.snapshot.config.gateway?.nodes?.ssh?.[name])) {
+      continue;
+    }
+    const { runSshMachineCommand } = await import("../../agents/bash-tools.exec-ssh.js");
+    const checked = await runSshMachineCommand({
+      machine: { name, settings },
+      argv: ["/bin/sh", "-c", ":"],
+      timeoutMs: 10_000,
+    }).catch(() => undefined);
+    if (!checked?.success) {
+      respondError(
+        params.respond,
+        ErrorCodes.INVALID_REQUEST,
+        checked?.hostKeyFailed
+          ? "SSH host key verification failed. Check the saved host key before retrying."
+          : "Couldn’t connect over SSH. Check the address, username, and SSH access.",
+      );
+      return null;
+    }
   }
   const gateway = params.context.configRevisionProjector;
   const recoveryAtStart = configWriteRecovery.get(gateway);

@@ -109,7 +109,6 @@ type CompactionWorkOptions = {
   warmSummary?: WarmCheckpointSummary;
   precomputed?: PromptCacheIdleCompaction;
   summaryTimeoutMs?: number;
-  historyDropped?: boolean;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
 };
 
@@ -155,7 +154,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     options: {
       timeoutMs: number;
       reason?: "history_guard";
-      historyDropped?: boolean;
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
@@ -525,9 +523,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           ),
           previousSummary: preparation.previousSummary,
           historyDropped:
-            options.historyDropped ||
-            (this.sessionManager.startsAfterOmittedHistory() &&
-              !pathEntries.some((entry) => entry.type === "compaction")),
+            this.sessionManager.startsAfterOmittedHistory() &&
+            !pathEntries.some((entry) => entry.type === "compaction"),
         },
         toolNames: recoveryTools(),
         additionalInstructions: buildCoreCompactionInstructions(
@@ -773,7 +770,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     summary?: WarmCheckpointSummary;
     timeoutMs: number;
     reason?: "history_guard";
-    historyDropped?: boolean;
     historyGuardLimits?: { maxBytes: number; maxEvents: number };
     hooksHandled?: boolean;
     precomputed?: PromptCacheIdleCompaction;
@@ -795,7 +791,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const outcome = await this.runCompactionWork({
         itemId,
         mode: "auto",
-        ...(warm.historyDropped ? { historyDropped: true } : {}),
         ...(warm.historyGuardLimits
           ? {
               historyGuard: {

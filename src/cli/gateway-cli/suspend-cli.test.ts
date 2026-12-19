@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { createNonExitingRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
 import { runGatewayResume, runGatewaySuspend } from "./suspend-cli.js";
 
@@ -27,10 +28,7 @@ beforeEach(() => {
   callGateway.mockResolvedValue(readyResult);
   runtime = createNonExitingRuntimeEnv();
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 const suspend = (options: Partial<Parameters<typeof runGatewaySuspend>[0]>) =>
   runGatewaySuspend({ rpcOpts: {}, ...options }, { callGateway, runtime });
 
