@@ -90,6 +90,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [Runway](/providers/runway)
 - [SenseAudio](/providers/senseaudio)
 - [SGLang (local models)](/providers/sglang)
+- [Snowflake Cortex (development plugin)](/providers/snowflake)
 - [StepFun](/providers/stepfun)
 - [Synthetic](/providers/synthetic)
 - [Telnyx (AI inference)](/providers/telnyx)
