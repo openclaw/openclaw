@@ -15,6 +15,7 @@ import {
   createGatewayHarness,
 } from "../lib/config/config-test-harness.ts";
 import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
   createProfileAppearanceGateway,
@@ -507,16 +508,13 @@ describe("ShellGatewayOwner config invalidation", () => {
         if (attempts === 1) {
           const ack = (await server.request("config.set", params)) as { hash: string };
           persistedHash = ack.hash;
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "configuration persisted but was not applied",
-          });
+          throw gatewayRequestError("UNAVAILABLE", "configuration persisted but was not applied");
         }
         if (submitted.baseHash !== persistedHash) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "config changed since last load; re-run config.get and retry",
-          });
+          throw gatewayRequestError(
+            "INVALID_REQUEST",
+            "config changed since last load; re-run config.get and retry",
+          );
         }
       }
       return server.request(method, params);
@@ -550,10 +548,7 @@ describe("ShellGatewayOwner config invalidation", () => {
       const request = vi.fn(async (method: string, params?: unknown) => {
         if (method === "config.apply") {
           await server.request("config.set", params);
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "configuration persisted but was not applied",
-          });
+          throw gatewayRequestError("UNAVAILABLE", "configuration persisted but was not applied");
         }
         const response = await server.request(method, params);
         if (method === "config.get" && applied) {
@@ -644,10 +639,10 @@ describe("ShellGatewayOwner config invalidation", () => {
       }
       if (method === "config.set" && ++saves === 2) {
         return Promise.reject(
-          new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "config changed since last load; re-run config.get and retry",
-          }),
+          gatewayRequestError(
+            "INVALID_REQUEST",
+            "config changed since last load; re-run config.get and retry",
+          ),
         );
       }
       return method === "config.patch" ? patchRequest() : serverRequest(method, params);
@@ -696,10 +691,10 @@ describe("ShellGatewayOwner config invalidation", () => {
           (params as { baseHash: string }).baseHash !== "hash-2"
         ) {
           return Promise.reject(
-            new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "config changed since last load; re-run config.get and retry",
-            }),
+            gatewayRequestError(
+              "INVALID_REQUEST",
+              "config changed since last load; re-run config.get and retry",
+            ),
           );
         }
         return serverRequest(method, params);

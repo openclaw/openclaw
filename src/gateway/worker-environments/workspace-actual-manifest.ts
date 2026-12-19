@@ -34,6 +34,7 @@ import {
 import {
   isDerivedWorkspacePath,
   isIgnoredWorkspaceBuildOutput,
+  isWorkspaceBuildOutput,
   buildCacheInputPaths,
   type LegacyDerivedEligibilitySubset,
 } from "./workspace-path-exclusions.js";
@@ -209,6 +210,7 @@ export async function scanActualWorkspaceManifest(
     legacyDerivedEligibilitySubset?: LegacyDerivedEligibilitySubset;
     unchangedProbe?: boolean;
     btrfsSnapshot?: boolean;
+    loadGitIgnore?: () => Promise<NonNullable<ActualWorkspaceManifestOptions["gitIgnore"]>>;
     reuseFile?: (
       entryPath: string,
       stats: BigIntStats,
@@ -230,7 +232,7 @@ export async function scanActualWorkspaceManifest(
   const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
   const absolutePath = (relative: string) =>
     path.sep === "/" ? rootPrefix + relative : path.join(root, relative);
-  const ignored = params.gitIgnore?.paths;
+  let pendingGitIgnore: ReturnType<NonNullable<typeof params.loadGitIgnore>> | undefined;
   const isExcluded = async (relative: string): Promise<boolean> => {
     const retainedInput = retained.has(relative) || (await isStagedInput(relative));
     if (
@@ -243,10 +245,19 @@ export async function scanActualWorkspaceManifest(
     ) {
       return true;
     }
-    if (!ignored?.size || retainedInput || params.gitIgnore?.retainedPaths.has(relative)) {
+    if (retainedInput) {
       return false;
     }
-    return isIgnoredWorkspaceBuildOutput(relative, ignored);
+    const gitIgnore =
+      params.gitIgnore ??
+      (params.loadGitIgnore && isWorkspaceBuildOutput(relative)
+        ? await (pendingGitIgnore ??= params.loadGitIgnore())
+        : undefined);
+    return Boolean(
+      gitIgnore?.paths.size &&
+      !gitIgnore.retainedPaths.has(relative) &&
+      isIgnoredWorkspaceBuildOutput(relative, gitIgnore.paths),
+    );
   };
   let entryCount = 0;
   let totalBytes = 0;
