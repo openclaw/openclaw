@@ -39,6 +39,8 @@ Approving pairs the browser the same way `openclaw devices approve` would: it be
 
 If that browser is already paired and its operator token was revoked or rotated to fewer scopes, the command refuses instead of restoring it. To restore administrator access, run [`openclaw dashboard`](/cli/dashboard) on the Gateway host and open its link in that browser. Alternatively, remove the device with `openclaw devices remove <deviceId>` and run the same command again while the code is still valid.
 
+The command also refuses when that browser's operator token is bound to an identity verified by a [trusted proxy](/gateway/trusted-proxy-auth), because pairing codes do not establish proxy identity. Open the Control UI through the trusted proxy again, or remove the device with `openclaw devices remove <deviceId>` and approve the code again while it is still valid.
+
 Codes are not case-sensitive and the hyphen is optional. They expire after ten minutes and work once.
 
 ## Options
