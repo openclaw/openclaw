@@ -3153,6 +3153,16 @@
       "chunks": [
 
       ]
+    },
+    {
+      "version": "2026.12.15",
+      "buildId": "2026.12.15-release-5a832c27afe8-2026-12-17T14-55-38.000Z",
+      "commit": "5a832c27afe8ceb5d5b6b5c215d6f2199bf7d7a8",
+      "integrity": "sha512-8e/vK3xsGpHcLPp8Z8uU9LnukZPRVeAIt1qoe981jOQTRpbB/jp3/qm+9I6w6aqA8J5XcmuM3aidCrpjBPxAEA==",
+      "schemaVersions": {"state":42,"agent":48},
+      "chunks": [
+
+      ]
     }
   ]
 }

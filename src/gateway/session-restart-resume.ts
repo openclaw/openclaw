@@ -64,7 +64,6 @@ import {
   withAgentInputRecovery,
 } from "../state/agent-database-preparation-context.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
-import { ADMIN_SCOPE } from "./operator-scopes.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
@@ -774,9 +773,18 @@ async function resumeRestartStore(
           );
         } else {
           let failed = false;
+          let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
           try {
-            const memoryImport = marker.memoryImport;
+            const memoryImport = marker.memoryImport && {
+              kind: marker.memoryImport.kind,
+              sources: marker.memoryImport.sources.filter((source) => source !== "dreams"),
+            };
+            if (memoryImport?.sources.length === 0) {
+              throw new Error(
+                "The selected diary is no longer available. Choose another source in Knowledge.",
+              );
+            }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
             const operatorSource = selectRestartResumeOperatorSource(entry, marker);
             authority = await prepareSessionSystemTurnAuthority({
@@ -812,6 +820,8 @@ async function resumeRestartStore(
               }
               const { prepareSessionWorkspaceForRun } =
                 await import("./server-methods/session-create-project.js");
+              const { sessionWorktreeSetupRequest } =
+                await import("./session-worktree-preparation.js");
               await prepareSessionWorkspaceForRun({
                 entry,
                 cfg: context.getRuntimeConfig(),
@@ -822,7 +832,13 @@ async function resumeRestartStore(
                 signal,
                 runId: randomUUID(),
                 assertCurrent: assertRecoveryCurrent,
-                runSetupScript: authority?.authority.scopes.includes(ADMIN_SCOPE) === true,
+                setup:
+                  marker.operatorSource?.kind === "gateway" &&
+                  sessionWorktreeSetupRequest({
+                    runId: marker.sourceRunId,
+                    authority: authority?.authority,
+                    getCurrentConfig: context.getRuntimeConfig,
+                  }),
               });
             }
             admissionStage = "shell-recovery";
@@ -838,6 +854,7 @@ async function resumeRestartStore(
                 },
               }));
             const unresolved = checked?.pendingShellCalls;
+            pendingShellCalls = unresolved?.calls.length;
             const originalRoute =
               unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             const showProgress =
@@ -892,14 +909,14 @@ async function resumeRestartStore(
             authority = undefined;
             await accepted;
             replacement = memoryImport ? receipt.settled : undefined;
-            summary.record(agentId, sessionKey, "resumed");
+            summary.record(agentId, sessionKey, "resumed", pendingShellCalls);
           } catch (error) {
             signal.throwIfAborted();
             if (admissionStage === "shell-recovery") {
               throw error;
             }
             if (pendingShell) {
-              await pauseInterruptedShellTurn({
+              pendingShellCalls = await pauseInterruptedShellTurn({
                 target: { ...target, agentId, sessionKey },
                 entry,
                 marker,
@@ -923,7 +940,7 @@ async function resumeRestartStore(
               signal,
               log,
             });
-            summary.record(agentId, sessionKey, "admission-failed");
+            summary.record(agentId, sessionKey, "admission-failed", pendingShellCalls);
           }
           const acknowledge = () =>
             acknowledgeRestartResumeMarker(

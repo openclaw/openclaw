@@ -2,6 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import { sessionRpcHarness, patchReceipt } from "./session-rpc.test-support.ts";
 
@@ -38,10 +39,8 @@ function harness(
       updatedAt: number,
       permissionMode: GatewaySessionRow["permissionMode"] | null = "full",
     ) =>
-      capability.emitEvent({
-        type: "event",
-        event: "session.message",
-        payload: {
+      capability.emitEvent(
+        gatewayEventFrame("session.message", {
           ...row(key, sessionId),
           sessionKey: key,
           updatedAt,
@@ -49,8 +48,8 @@ function harness(
           archived: false,
           hasActiveRun: true,
           status: "running",
-        },
-      }),
+        }),
+      ),
   };
 }
 

@@ -50,7 +50,8 @@ import {
 } from "../session-request-agent.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
-  canRunSessionWorktreeSetup,
+  sessionWorktreeSetupRequest,
+  canInitializeSessionRepository,
   prepareSessionWorktreeCreation,
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
@@ -408,6 +409,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       sessionKey ??= buildDashboardSessionKey(sessionAgentId, { incognito: p.incognito });
     }
     let preparedWorktree: PreparedGatewaySessionLifecycle | undefined;
+    let readSetupWarning: (() => string | undefined) | undefined;
     const sessionExecCwd = requestedExecNode ? requestedCwd : undefined;
     let sessionCwd = requestedExecNode ? undefined : (projectRoot ?? requestedCwd);
     let prepareLifecycle: Parameters<typeof createGatewaySession>[0]["prepareLifecycle"];
@@ -432,12 +434,48 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, preparedRoot.error);
     }
     sessionCwd = preparedRoot?.value.sessionCwd;
+    const setupCaller = async () =>
+      options.req?.method === "sessions.create" &&
+      !requiredProfile &&
+      !agentCreated &&
+      preparedCreation.via === "operator" && {
+        runId: initialRunId,
+        client,
+        authority: (await operatorCapture.preparation)?.authority,
+        getCurrentConfig,
+      };
+    const spawnAgentId =
+      spawnRequesterSessionKey &&
+      spawnRequesterSessionKey === parentSessionKey &&
+      sessionCreation.actor?.type === "agent"
+        ? normalizeAgentId(sessionCreation.actor.id)
+        : undefined;
+    const spawnRepositoryOperator =
+      spawnAgentId &&
+      !requiredProfile &&
+      options.req?.method === "sessions.create" &&
+      client?.internal?.syntheticClient &&
+      client.internal.operatorRunAuthority &&
+      toolRequester?.assertCurrent &&
+      toolRequester.sessionKey === spawnRequesterSessionKey &&
+      normalizeAgentId(toolRequester.agentId) === spawnAgentId
+        ? operatorCapture.preparation
+        : undefined;
     if (repository) {
-      prepareLifecycle = prepareSessionRepositoryWorkspace(repository, {
-        branchPrefix: cfg.repositoryBranchPrefix,
-        runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),
-        assertCurrent: commitGuard,
-      });
+      prepareLifecycle = async (target) => {
+        const caller = await setupCaller();
+        const spawn = (await spawnRepositoryOperator)?.authority;
+        return prepareSessionRepositoryWorkspace(repository, {
+          branchPrefix: cfg.repositoryBranchPrefix,
+          runSetupScript: caller
+            ? canInitializeSessionRepository(caller)
+            : spawn?.grant.owner === true,
+          assertCurrent: () => {
+            commitGuard();
+            spawn?.signal?.throwIfAborted();
+          },
+        })(target);
+      };
     }
     if (p.worktree === true) {
       const agentId = explicitlyRequestedAgent.agentId;
@@ -476,16 +514,18 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         !projectRoot &&
         !requestedCwd &&
         !requestedProjectGitUrl &&
-        spawnRequesterSessionKey &&
-        spawnRequesterSessionKey === parentSessionKey &&
-        sessionCreation.actor?.type === "agent" &&
-        normalizeAgentId(sessionCreation.actor.id) === agentId;
+        spawnAgentId === agentId;
       prepareLifecycle = async (lifecycleTarget) => {
+        const caller = creationParams.worktree === true && (await setupCaller());
+        const setup = caller && sessionWorktreeSetupRequest(caller);
         const prepared = await prepareSessionWorktreeCreation({
           cfg,
           target: lifecycleTarget,
           workspace: emptyWorkspace ? { kind: "empty" } : (projectRoot ?? requestedCwd),
           inheritParentKey: inheritParentWorktree ? spawnRequesterSessionKey : undefined,
+          inheritedRepositoryAuthority: inheritParentWorktree
+            ? (await spawnRepositoryOperator)?.authority
+            : undefined,
           projectRequester: projectRequesterForClient(client, cfg),
           repositoryMutations: context.workerRepositoryWorkspaceMutationService,
           projectGitUrl: requestedProjectGitUrl,
@@ -497,7 +537,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           titleSource: initialTitleSource,
           currentUserMessage: message,
           useRequestedTitleSelection: Boolean(requestedModel && !personalModelSelection),
-          runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),
+          runSetupScript: setup,
+          onSetupWarning: (warning) => {
+            readSetupWarning = () => (setup && setup.allows(lifecycleTarget) ? warning : undefined);
+          },
           signal,
           commitGuard,
           onTitleError: (error) =>
@@ -770,6 +813,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
 
     diagnostics?.mark("response");
+    const setupWarning = readSetupWarning?.();
     respond(true, {
       ok: true,
       key: created.key,
@@ -781,6 +825,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(freshSession && runError ? { runError } : {}),
       resolved: created.resolved,
       ...(createdWorktree ? { worktree: createdWorktree } : {}),
+      ...(setupWarning ? { warnings: [setupWarning] } : {}),
     });
     diagnostics?.mark("handlerExit");
     for (const reason of [freshSession ? "create" : "new", ...(runStarted ? ["send"] : [])]) {

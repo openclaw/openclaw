@@ -962,9 +962,15 @@ also requires approval. Existing removal-only behavior and broader Admin/SecOps
 author exemptions remain. Workflow and native merge admission share this classification
 against the PR merge base.
 
-All versions of controlled `@openclaw/*` packages bypass the release-age cooldown,
-regardless of PR author. New packages still require approval. Third-party
-dependencies, including transitive dependencies, retain their cooldown.
+All versions of controlled `@openclaw/*` packages and the exact names
+`@clawdbot/lobster`, `acpx`, `clawpdf`, `libopus-wasm`, `openclaw`, and `rastermill`
+bypass the release-age cooldown, regardless of PR author. The exemptions live in
+`minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. Other internally developed
+packages outside the controlled scope need a reviewed exact-name exemption after
+verifying OpenClaw project ownership and npm publishing control. A maintainer's
+unrelated packages do not qualify automatically. New packages still require
+approval. Existing third-party exemptions remain; other third-party dependencies,
+including dependencies of internal packages, retain their cooldown.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
 write token, or GitHub explicitly denies the cleanup mutation's permissions, the
