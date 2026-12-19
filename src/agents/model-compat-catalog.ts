@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
+import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
@@ -110,4 +111,26 @@ export function resolveUniqueCatalogModelRoute<T extends ModelTransportRoute>(
     match = route;
   }
   return match;
+}
+
+/**
+ * Transport capabilities only the operator can know for a proxy route. Live inventory
+ * discovery (for example a proxy's `/v1/models`) reports which models exist, not what the
+ * proxy supports, so a discovered row must not override these declarations.
+ */
+const OPERATOR_DECLARED_TRANSPORT_COMPAT_KEYS = ["supportsUsageInStreaming"] as const;
+
+/** Reapply the operator's declared transport capabilities over a discovery-owned compat. */
+export function withOperatorTransportCapabilities(
+  compat: ModelCompatConfig | undefined,
+  configured: ModelCompatConfig | null | undefined,
+): ModelCompatConfig | undefined {
+  let result = compat;
+  for (const key of OPERATOR_DECLARED_TRANSPORT_COMPAT_KEYS) {
+    const value = configured?.[key];
+    if (typeof value === "boolean" && result?.[key] !== value) {
+      result = { ...result, [key]: value };
+    }
+  }
+  return result;
 }

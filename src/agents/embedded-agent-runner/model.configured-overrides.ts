@@ -33,7 +33,10 @@ import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.
 import { configuredModelKey } from "../configured-provider-model.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  withOperatorTransportCapabilities,
+} from "../model-compat-catalog.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
@@ -666,6 +669,17 @@ export function applyConfiguredProviderOverrides(params: {
         ),
       ));
     }
+  }
+  // With no catalog row for this route, the discovered row is inventory only; it cannot
+  // observe proxy capabilities, so the operator's transport declarations stay in effect.
+  // Read the authored projection so materialized catalog defaults are not mistaken for them.
+  if (
+    discoveredModel &&
+    metadataOverrideModel &&
+    !configuredStaticCatalogModel &&
+    catalogModel === discoveredModel
+  ) {
+    resolvedCompat = withOperatorTransportCapabilities(resolvedCompat, thinkingOverride?.compat);
   }
   const resolvedReasoning = resolveMergedConfiguredModelReasoning({
     provider: params.provider,
