@@ -26,7 +26,10 @@ import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
-import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
+import {
+  createBtrfsReservationProbe,
+  createHostIoPressureProbe,
+} from "../infra/host-io-pressure.js";
 import {
   cleanScratch,
   closeScratchCleanupCursor,
@@ -83,7 +86,8 @@ export function startWorktreeMaintenance(params: {
   onComplete: (result: ManagedWorktreeGcResult) => void;
   onPressureWait?: (message: string) => void;
   onError: (message: string) => void;
-}): MaintenanceOwner {
+  deferBackground?: boolean;
+}): MaintenanceOwner & { startBackground: () => void } {
   const previousDrain = owners.get(params.getRuntimeConfig)?.stop();
   const scheduler = params.scheduler.scope();
   const inOwnerContext = AsyncLocalStorage.snapshot();
@@ -96,12 +100,14 @@ export function startWorktreeMaintenance(params: {
   const configChanged = new Error(
     "Worktree cleanup canceled because its runtime configuration changed",
   );
+  let backgroundStarted = false;
   let manifestSweepPending = true;
   let nextRemovalAt = 0;
   let pressureBackoffUntil = 0;
   const scratchCursor: ScratchCleanupCursor = {};
   const scratchDeferred = new ScratchCleanupPressureError("host IO pressure");
   const hasIoPressure = createHostIoPressureProbe();
+  const hasStatePressure = createBtrfsReservationProbe({ reservationRoot: resolveStateDir });
   const isActive = () =>
     !scheduler.signal.aborted &&
     owners.get(params.getRuntimeConfig) === owner &&
@@ -245,7 +251,11 @@ export function startWorktreeMaintenance(params: {
     );
   };
   const stopTemplateRefresh = managedWorktrees.onTemplateUsed((repoRoot) => {
-    if (!isActive() || params.getRuntimeConfig().worktreeAcceleration === false) {
+    if (
+      !backgroundStarted ||
+      !isActive() ||
+      params.getRuntimeConfig().worktreeAcceleration === false
+    ) {
       return;
     }
     // Bounded like the recent-recipe map it refreshes from.
@@ -328,9 +338,16 @@ export function startWorktreeMaintenance(params: {
                 });
                 await previousDrain;
                 assertCurrent();
+                let hostPressure = false;
                 let scratchPressure = false;
+                const updateScratchPressure = async () => {
+                  hostPressure = await hasIoPressure();
+                  // Remember a high watermark even if the host is already under pressure.
+                  const statePressure = await hasStatePressure(!hostPressure);
+                  scratchPressure = hostPressure || statePressure;
+                };
                 try {
-                  scratchPressure = await hasIoPressure();
+                  await updateScratchPressure();
                   const assertScratchCurrent = () => {
                     assertBetweenRemovals();
                     if (scratchPressure) {
@@ -348,7 +365,7 @@ export function startWorktreeMaintenance(params: {
                         assertBetweenRemovals();
                         await pause(milliseconds, suspension.signal);
                         assertBetweenRemovals();
-                        scratchPressure = await hasIoPressure();
+                        await updateScratchPressure();
                       },
                       cursor: scratchCursor,
                       signal: scheduler.signal,
@@ -367,7 +384,8 @@ export function startWorktreeMaintenance(params: {
                     params.onError(`Scratch cleanup failed: ${String(error)}`);
                   }
                 }
-                if (scratchPressure) {
+                // A local reservation spike can skip scratch without delaying every removal.
+                if (hostPressure) {
                   pressureBackoffUntil = scheduler.now() + PRESSURE_BACKOFF_MS;
                   nextRemovalAt = Math.max(nextRemovalAt, pressureBackoffUntil);
                 }
@@ -383,7 +401,12 @@ export function startWorktreeMaintenance(params: {
                     await closeScratchCleanupCursor(scratchCursor, record.path);
                     await beforeRemoval();
                   },
-                  beforeTemplateRemoval: beforeRemoval,
+                  beforeTemplateRemoval: async (subvolume) => {
+                    assertBetweenRemovals();
+                    if (!subvolume) {
+                      await beforeRemoval();
+                    }
+                  },
                   beforeArtifactRemoval: assertBetweenRemovals,
                   beforeOrphanRemoval: async (alreadyRetired) => {
                     assertBetweenRemovals();
@@ -393,6 +416,10 @@ export function startWorktreeMaintenance(params: {
                   },
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
+                    current.issues = progress.issues.slice();
+                    if (progress.failuresByStage) {
+                      current.failuresByStage = { ...progress.failuresByStage };
+                    }
                     if ((yielding ||= suspension.signal.aborted)) {
                       return;
                     }
@@ -453,7 +480,7 @@ export function startWorktreeMaintenance(params: {
       return structuredClone(current);
     },
     notifyArchive: () => {
-      if (!isActive()) {
+      if (!backgroundStarted || !isActive()) {
         return false;
       }
       if (receipt?.state === "running") {
@@ -476,6 +503,9 @@ export function startWorktreeMaintenance(params: {
     },
   };
   const stopStoreArchives = onMaintenanceWorktreeArchive(resolveStateDir(), async (store) => {
+    if (!backgroundStarted) {
+      return false;
+    }
     try {
       if (store) {
         const config = params.getRuntimeConfig();
@@ -502,91 +532,107 @@ export function startWorktreeMaintenance(params: {
     }
   });
   owners.set(params.getRuntimeConfig, owner);
-  scheduler.schedule({
-    id: "maintenance:worktrees:artifacts",
-    delayMs: 0,
-    everyMs: PRESSURE_BACKOFF_MS,
-    phase: "maintenance",
-    run: async () => {
-      if (!isActive()) {
-        return;
-      }
-      const suspension = new AbortController();
-      const stopObserving = onGatewaySuspendAdmissionChange((phase) => {
-        if (phase !== "accepting") {
-          suspension.abort(suspended);
+  const startBackground = () => {
+    if (
+      backgroundStarted ||
+      scheduler.signal.aborted ||
+      owners.get(params.getRuntimeConfig) !== owner
+    ) {
+      return;
+    }
+    backgroundStarted = true;
+    scheduler.schedule({
+      id: "maintenance:worktrees:artifacts",
+      delayMs: 0,
+      everyMs: PRESSURE_BACKOFF_MS,
+      phase: "maintenance",
+      run: async () => {
+        if (!isActive()) {
+          return;
         }
-      });
-      const assertCurrent = () => {
-        suspension.signal.throwIfAborted();
-        assertActive();
-      };
-      await runWithGatewayIndependentRootWorkAdmission(
-        async () => {
-          await previousDrain;
-          assertCurrent();
-          const deadline = scheduler.now() + PRESSURE_BACKOFF_MS - REMOVAL_INTERVAL_MS;
-          const result = await managedWorktrees.collectArtifacts({
-            signal: scheduler.signal,
-            commitGuard: assertCurrent,
-            admitOrphanRemoval: (alreadyRetired) =>
-              alreadyRetired
-                ? scheduler.now() < deadline
-                : paceRemoval(assertCurrent, suspension.signal, deadline),
-          });
-          assertCurrent();
-          if (result.orphansDeleted || result.snapshotsPruned || result.issueCount) {
-            params.onComplete(result);
+        const suspension = new AbortController();
+        const stopObserving = onGatewaySuspendAdmissionChange((phase) => {
+          if (phase !== "accepting") {
+            suspension.abort(suspended);
           }
-          reportStall(artifactStall(result, scheduler.now()));
-        },
-        "runtime:worktree-artifact-cleanup",
-        scheduler.signal,
-      )
-        .catch((error: unknown) => {
-          if (error !== suspended && !scheduler.signal.aborted) {
-            params.onError(`Worktree artifact cleanup failed: ${String(error)}`);
-          }
-        })
-        .finally(stopObserving);
-    },
-  });
-  scheduler.schedule({
-    id: "maintenance:worktrees:git",
-    delayMs: PRESSURE_BACKOFF_MS,
-    everyMs: PRESSURE_BACKOFF_MS,
-    phase: "maintenance",
-    run: () =>
-      runWithGatewayIndependentRootWorkAdmission(
-        async () => {
-          await previousDrain;
+        });
+        const assertCurrent = () => {
+          suspension.signal.throwIfAborted();
           assertActive();
-          await managedWorktrees.maintainGit({
-            signal: scheduler.signal,
-            commitGuard: assertActive,
-            checkBacklog: true,
-            automatic: true,
-          });
-        },
-        "runtime:worktree-git-maintenance",
-        scheduler.signal,
-      ).catch((error: unknown) =>
-        params.onError(`Worktree Git maintenance failed: ${String(error)}`),
-      ),
-  });
-  scheduler.schedule({
-    id: "maintenance:worktrees",
-    delayMs: 0,
-    everyMs: WORKTREE_GC_INTERVAL_MS,
-    phase: "maintenance",
-    run: () => {
-      if (!isGatewayWorkAdmissionClosed()) {
-        manifestSweepPending = true;
-        owner.request({ automatic: true });
-      }
-    },
-  });
-  return owner;
+        };
+        await runWithGatewayIndependentRootWorkAdmission(
+          async () => {
+            await previousDrain;
+            assertCurrent();
+            const deadline = scheduler.now() + PRESSURE_BACKOFF_MS - REMOVAL_INTERVAL_MS;
+            const result = await managedWorktrees.collectArtifacts({
+              signal: scheduler.signal,
+              commitGuard: assertCurrent,
+              admitOrphanRemoval: (alreadyRetired) =>
+                alreadyRetired
+                  ? scheduler.now() < deadline
+                  : paceRemoval(assertCurrent, suspension.signal, deadline),
+            });
+            assertCurrent();
+            if (result.orphansDeleted || result.snapshotsPruned || result.issueCount) {
+              params.onComplete(result);
+            }
+            reportStall(artifactStall(result, scheduler.now()));
+          },
+          "runtime:worktree-artifact-cleanup",
+          scheduler.signal,
+        )
+          .catch((error: unknown) => {
+            if (error !== suspended && !scheduler.signal.aborted) {
+              params.onError(`Worktree artifact cleanup failed: ${String(error)}`);
+            }
+          })
+          .finally(stopObserving);
+      },
+    });
+    scheduler.schedule({
+      id: "maintenance:worktrees:git",
+      delayMs: PRESSURE_BACKOFF_MS,
+      everyMs: PRESSURE_BACKOFF_MS,
+      phase: "maintenance",
+      run: () =>
+        runWithGatewayIndependentRootWorkAdmission(
+          async () => {
+            await previousDrain;
+            assertActive();
+            await managedWorktrees.maintainGit({
+              signal: scheduler.signal,
+              commitGuard: assertActive,
+              checkBacklog: true,
+              automatic: true,
+            });
+          },
+          "runtime:worktree-git-maintenance",
+          scheduler.signal,
+        ).catch((error: unknown) =>
+          params.onError(`Worktree Git maintenance failed: ${String(error)}`),
+        ),
+    });
+    let startupSweep = params.deferBackground === true;
+    scheduler.schedule({
+      id: "maintenance:worktrees",
+      delayMs: 0,
+      everyMs: WORKTREE_GC_INTERVAL_MS,
+      phase: "maintenance",
+      run: () => {
+        const hasStartupReceipt = startupSweep && receipt !== undefined;
+        startupSweep = false;
+        if (!hasStartupReceipt && !isGatewayWorkAdmissionClosed()) {
+          manifestSweepPending = true;
+          owner.request({ automatic: true });
+        }
+      },
+    });
+  };
+  if (!params.deferBackground) {
+    startBackground();
+  }
+  return { ...owner, startBackground };
 }
 
 export function requestGatewayWorktreeMaintenance(

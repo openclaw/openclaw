@@ -171,7 +171,10 @@ export async function reloadGatewayPlugins(
   };
 
   const cache = createPluginCache();
-  const lifecycle = createPluginReloadLifecycle(params.pluginLifecycle?.operationId);
+  const lifecycle = createPluginReloadLifecycle(
+    params.pluginLifecycle?.operationId,
+    params.pluginLifecycle?.reason,
+  );
   const requestedIds = new Set(params.pluginLifecycle?.pluginIds ?? []);
   const { warnings, recordWarning, recordCleanup, cleanup } = createPluginReloadDiagnostics(log);
   const replacePluginIds = resolvePluginReloadReplacementIds(

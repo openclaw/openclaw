@@ -138,7 +138,6 @@ export async function prepareMemoryFlushAttempt(params: {
             agentId,
             sessionKey,
             sessionId: sessionEntry.sessionId,
-            requester: followupRun.operatorAuthority,
             senderIsOwner: followupRun.memoryAudienceSenderIsOwner ?? followupRun.run.senderIsOwner,
             storePath: sourceStorePath,
             resolveAgentStorePath: (hopAgentId) =>

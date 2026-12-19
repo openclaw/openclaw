@@ -20,6 +20,7 @@ import {
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
 import {
@@ -33,6 +34,7 @@ import {
   pathEntryExists as pathExists,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
+import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { retireFileLogForStateRemoval } from "../logging/logger.js";
 import { isValidAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -49,7 +51,7 @@ import {
   type CleanupPathEntry,
   type CleanupUnlistedLink,
 } from "./cleanup-path-dependencies.js";
-import { removeAgentSessionStores } from "./cleanup-session-stores.js";
+import { prepareAgentSessionCleanup, removeAgentSessionStores } from "./cleanup-session-stores.js";
 import { prepareWorkspaceRemoval, type RetainedWorkspaceState } from "./cleanup-workspace-plan.js";
 
 type RemovalResult = {
@@ -1364,33 +1366,110 @@ export async function removeAgentSessions(
   cleanup: AgentSessionCleanup,
   runtime: RuntimeEnv,
 ): Promise<void> {
-  await withStateCleanupOwnership(cleanup, false, () =>
-    removeAgentSessionStores(cleanup.cfg, runtime, false, [], cleanup.env),
-  );
+  await withStateCleanupOwnership(cleanup, false, async () => {
+    const sessions = await prepareAgentSessionCleanup(cleanup.cfg, cleanup.env);
+    await removeAgentSessionStores(sessions, runtime, false);
+  });
+}
+
+async function assertCredentialsPreserveResetData(
+  credentials: CleanupPathEntry,
+  workspaces: readonly string[],
+  databases: readonly string[],
+  registryAvailable: boolean,
+) {
+  const retained = await existingPaths([
+    ...new Set([...workspaces, ...databases.flatMap(resolveSqliteDatabaseFilePaths)]),
+  ]);
+  const dependencies = await collectCleanupPathDependencies(retained);
+  if (
+    dependencies.entries.some(({ entry }) => isCleanupEntryInside(credentials.entry, entry)) ||
+    dependencies.inputs.some(({ links }) =>
+      links.some(
+        (link) => link.kind === "unlisted" && cleanupEntryMayRemoveUnlistedLink(credentials, link),
+      ),
+    )
+  ) {
+    throw new Error(
+      `Cannot remove credentials at ${shortenHomeInString(credentials.requested)} because a workspace or database depends on this path. Check OPENCLAW_OAUTH_DIR and select a separate credentials directory before retrying.`,
+    );
+  }
+  if (!registryAvailable) {
+    const suffixes = resolveSqliteDatabaseFilePaths(".sqlite");
+    const possibleDatabase = (name: string) =>
+      suffixes.some((suffix) => name.toLowerCase().endsWith(suffix));
+    const conflict = credentials.stat?.isDirectory()
+      ? (await listDirectoryTreeStrict(credentials.entry)).some(
+          ({ dirent }) => dirent.isFile() && possibleDatabase(dirent.name),
+        )
+      : credentials.stat?.isFile() && possibleDatabase(credentials.entry);
+    if (conflict) {
+      throw new Error(
+        "Cannot verify which agent databases to keep because the registry is unavailable. Check OPENCLAW_OAUTH_DIR and select a credentials directory without SQLite files before retrying.",
+      );
+    }
+  }
 }
 
 export async function removeConfigCredentialsAndSessions(
-  cleanup: AgentSessionCleanup & Pick<CleanupResolvedPaths, "oauthDir">,
+  cleanup: AgentSessionCleanup & { oauthDir: string; workspaceDirs: readonly string[] },
   runtime: RuntimeEnv,
-  { dryRun, skipped = [] }: { dryRun: boolean; skipped?: readonly IncompatibleOpenClawDatabase[] },
+  options: {
+    dryRun: boolean;
+    skipped: readonly IncompatibleOpenClawDatabase[];
+    agentDatabasePaths: readonly string[];
+    registryAvailable: boolean;
+  },
 ): Promise<boolean> {
+  const { dryRun, skipped, agentDatabasePaths, registryAvailable } = options;
   return withStateCleanupOwnership(cleanup, dryRun, async (lock) => {
     const lockPaths = lock ? await resolveStateCleanupLockPaths(lock) : [];
     let removed = true;
     const skippedPaths = skipped.map((db) => db.path);
+    const credentials = await resolveLinkedCleanupEntry(cleanup.oauthDir, []);
+    let sessions;
+    if (credentials) {
+      if (isUnsafeRemovalTarget(credentials.entry, cleanup.env)) {
+        throw new Error(`Refusing to remove unsafe path: ${shortenHomeInString(cleanup.oauthDir)}`);
+      }
+      sessions = await prepareAgentSessionCleanup(cleanup.cfg, cleanup.env);
+      await assertCredentialsPreserveResetData(
+        credentials,
+        cleanup.workspaceDirs,
+        [
+          resolveOpenClawStateSqlitePath(cleanup.env),
+          ...agentDatabasePaths,
+          ...sessions.candidates.map((candidate) => candidate.path),
+          ...(sessions.recoveryExclusions?.databasePaths ?? []),
+          ...skippedPaths,
+        ],
+        registryAvailable,
+      );
+    }
     if (!skipped.some((db) => db.kind === "state")) {
       try {
-        await removeAgentSessionStores(cleanup.cfg, runtime, dryRun, skippedPaths, cleanup.env);
+        sessions ??= await prepareAgentSessionCleanup(cleanup.cfg, cleanup.env);
+        await removeAgentSessionStores(sessions, runtime, dryRun, skippedPaths);
       } catch (error) {
         runtime.error(`Failed to reset session history: ${String(error)}`);
         removed = false;
       }
     }
-    for (const target of [cleanup.configPath, cleanup.oauthDir]) {
+    for (const target of new Set([cleanup.configPath, cleanup.oauthDir])) {
       let entry = target;
       if (lock) {
         try {
-          entry = (await resolveLinkedCleanupEntry(target, lockPaths))?.entry ?? target;
+          if (target === cleanup.oauthDir) {
+            if (!credentials) {
+              runtime.log(`Not found: ${shortenHomeInString(target)}`);
+              continue;
+            }
+            await assertSelectedCleanupEntryCurrent(credentials);
+            assertCleanupEntryOutsideLocks(credentials.entry, target, lockPaths);
+            entry = credentials.entry;
+          } else {
+            entry = (await resolveLinkedCleanupEntry(target, lockPaths))?.entry ?? target;
+          }
           if (
             skippedPaths.some((db) =>
               isPathInside(entry, resolveIdentityPathViaExistingAncestorSync(db)),

@@ -48,8 +48,26 @@ pairing).
 | Gateway startup retry hints  | 100–2000 ms                                                        |
 | Requests refused at startup  | Wait doubles up to 8 s (or a longer server hint), then load        |
 | Dead-link check, idle        | After two heartbeat intervals of silence (60 s by default)         |
-| Dead-link check, pending ask | After about 5 s with no response to a request                      |
-| Probe window                 | 10 s, or 3× the last probe round trip; then the socket is replaced |
+| Dead-link check, pending ask | About 5 s after a request if nothing has arrived since             |
+| Probe window                 | 10 s or three times the last probe round trip, whichever is longer |
+| First reply                  | 60 s from the earliest unanswered request on this connection       |
+
+Any event or reply on this connection ends the silence check. The browser sends
+one confirmation halfway through the probe window and reconnects after another
+full window of silence. The window cannot exceed the longer of 10 seconds and
+two heartbeat intervals.
+
+Incoming data does not confirm delivery. Only a matching reply, error, or
+acceptance clears a request's first-reply deadline. Other traffic, later sends,
+and local timeouts do not restart it. The browser still waits for a final result
+after acceptance. For long operations such as downloads or workspace restores,
+older Gateways use only the silence check. Ordinary chat sends still use the
+60-second limit.
+
+The browser does not automatically replay a one-time approval command sent
+during another turn. Its reply deadline is 60 seconds, or five minutes on an
+older Gateway, including when you attach audio. If the command times out, check
+the conversation before trying again.
 
 Hidden tabs do not probe. Returning to a suspended tab or regaining network
 connectivity can recover a stale connection, but does not retry one that needs a
@@ -140,11 +158,23 @@ Sending waits during the first connection and account recovery; the draft stays
 in the composer. After that, ordinary text and attachment messages queue in a
 per-tab browser outbox and send automatically after reconnect.
 
-| State                     | Meaning                                                                             |
-| ------------------------- | ----------------------------------------------------------------------------------- |
-| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`        |
-| **Needs review**          | Its conversation is unknown; **Retry** binds it to the conversation you are viewing |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                               |
+A message queued offline in an open chat can send before history loads when the
+browser saved its conversation and position. A Gateway that supports this check
+accepts the message only while the conversation is idle. Otherwise the browser
+checks the conversation first. Messages without a saved position wait for
+history.
+
+| State                     | Meaning                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`               |
+| **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
+| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+
+- **Retry** on a message with an unknown conversation binds it to the
+  conversation you are viewing. If an older Gateway could not verify an earlier
+  send, **Retry** keeps the original ID.
+- If the Gateway confirms a stop before it accepted a message, only an explicit
+  **Retry** sends it again, with its original ID, conversation, and branch.
 
 - The Gateway recognizes a recorded submission in the same session, so a resend
   does not start a second turn. Reusing a key with different content is rejected.
@@ -322,3 +352,7 @@ Authenticated app documents include the presentation config from
 `control-ui-config.json`, so the first render shows the configured assistant
 identity before the WebSocket connects. These documents are private and
 `no-store`. Reconnects refresh the Gateway's config.
+
+<a id="temporary-disconnections" />
+
+During a disconnect, loaded data and page-local drafts stay in memory but may be stale. Reconnecting never replays Gateway actions.

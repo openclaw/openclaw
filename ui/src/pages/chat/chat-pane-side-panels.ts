@@ -1,34 +1,20 @@
-import type { SessionsCompanionStateResult } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
+import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { shellViewport } from "../../app/shell-viewport.ts";
-import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
-import { canCallGatewayMethod, canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
+import { t } from "../../i18n/index.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
-import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { chatBranchConversationIdentity, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
-import { sendSessionObserverVisibility } from "./chat-observer.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
 import { presentMobileSidebarLayout } from "./chat-pane-sidebar-layout.ts";
 import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
-import {
-  ChatSessionCompanionThreads,
-  type ChatSessionCompanionTurn,
-  createSessionCompanionAsk,
-} from "./chat-session-companion.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
-import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatProcessShowRequest } from "./components/chat-details-types.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
-import { reportChatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
-import {
-  isIncognitoComposerScope,
-  resolveChatComposerDurableScope,
-} from "./composer-persistence-state.ts";
 import type { SidebarLayout, SidebarSlotId } from "./sidebar-layout-types.ts";
 import {
   closeSlot,
@@ -215,7 +201,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       paneLabel: this.paneLabel,
       presented: this.presented,
       gatewaySnapshot,
-      setObserverVisibility: this.setSessionObserverVisibility,
       updateSidebarLayout: (layout) => this.commitSidebarLayout(layout),
       onOpenPanel: this.onSidebarPanelOpened,
     });
@@ -362,7 +347,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (this.mobilePresentation.destination.transient) {
       this.mobilePresentation.destination = this.mobilePresentation.persistentDestination;
     }
-    this.syncMobileObserverVisibility();
+    this.renewPresentedChatBranches();
   };
 
   private readonly setMobileDetailsMount = (element: HTMLElement | null): void => {
@@ -393,7 +378,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       this.mobilePresentation.suspended = false;
     }
     if (previousSuspended !== this.mobilePresentation.suspended) {
-      this.syncMobileObserverVisibility();
+      this.renewPresentedChatBranches();
     }
     this.onMobileViewportChange();
   };
@@ -421,7 +406,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
     const suspensionChanged = previousSuspended !== this.mobilePresentation.suspended;
     if (suspensionChanged) {
-      this.syncMobileObserverVisibility();
+      this.renewPresentedChatBranches();
     }
     if (
       suspensionChanged ||
@@ -462,49 +447,17 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     ) {
       this.mobilePresentation.detailsMount.scrollTop = 0;
     }
-    this.syncMobileObserverVisibility();
-  }
-
-  private syncMobileObserverVisibility(): void {
     this.renewPresentedChatBranches();
-    const layout = this.state?.sidebarLayout;
-    if (layout?.columns[0]?.panels.some((panel) => panel.slot === "companion")) {
-      this.setSessionObserverVisibility(this.isSlotShown(layout, "companion"));
-    }
   }
 
-  protected sessionCompanionHydrationKey = "";
-  protected sessionCompanionFocusGeneration = 0;
-  private sessionCompanionPresented = false;
   readonly companionIntents: {
-    focusRequest?: () => boolean;
     processesShowRequest?: () => ChatProcessShowRequest | undefined;
     subagentsShowRequest?: () => string | null | undefined;
     sideFocusOrigin?: () => HTMLElement | null;
-  } = { focusRequest: undefined, subagentsShowRequest: undefined, sideFocusOrigin: undefined };
-  readonly sessionCompanionThreads = new ChatSessionCompanionThreads({
-    scope: (sessionKey, agentId) => {
-      const state = this.state;
-      if (!state) {
-        return null;
-      }
-      const conversation = resolveUiConversationIdentity(state, sessionKey, agentId);
-      if (isIncognitoComposerScope(state, conversation)) {
-        return null;
-      }
-      const scope = resolveChatComposerDurableScope(state, conversation);
-      return scope ? { ...scope, scopeKey: `comments:v1:${scope.scopeKey}` } : null;
-    },
-    onError: () => {
-      if (this.state) {
-        reportChatComposerDraftStorageError(this.state);
-      }
-    },
-  });
-  protected readonly setSessionObserverVisibility = (visible: boolean) => {
-    void sendSessionObserverVisibility(this.context.gateway.snapshot, visible).catch(
-      () => undefined,
-    );
+  } = {
+    processesShowRequest: undefined,
+    subagentsShowRequest: undefined,
+    sideFocusOrigin: undefined,
   };
 
   protected restorePaneSidebarLayout(layout: SidebarLayout): SidebarLayout {
@@ -538,9 +491,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
     const renderedLayout = layout ?? state.sidebarLayout;
     const nextLayout = setSidebarOpen(renderedLayout, open);
-    if (renderedLayout.columns[0]?.panels.some((panel) => panel.slot === "companion")) {
-      this.setSessionObserverVisibility(isSidebarSlotVisible(nextLayout, "companion"));
-    }
     this.commitSidebarLayout(
       nextLayout,
       sidebarMainPanel(renderedLayout)?.slot === "dashboard"
@@ -553,27 +503,61 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     const changeSlot = isSidebarSlotVisible(layout, "conversation") ? closeSlot : openSlot;
     const nextLayout = changeSlot(layout, "conversation");
     this.commitSidebarLayout(nextLayout, { dashboardPresentation: "personal" });
-    if (layout.columns[0]?.panels.some((panel) => panel.slot === "companion")) {
-      this.setSessionObserverVisibility(isSidebarSlotVisible(nextLayout, "companion"));
-    }
   }
 
-  protected requestSessionRail(intent: "open" | "toggle"): void {
-    const state = this.state;
-    if (!state) {
-      return;
+  private sideForkPending = false;
+
+  protected async openSessionCompanion(
+    state: ChatPageHost,
+    question: string,
+    draft = "",
+  ): Promise<boolean> {
+    if (this.sideForkPending || !this.onPaneSessionChange || this.state !== state) {
+      return false;
     }
-    const closing =
-      intent === "toggle" &&
-      (this.usesMobileHost
-        ? this.isSlotShown(state.sidebarLayout, "companion")
-        : isSidebarSlotVisible(state.sidebarLayout, "companion"));
-    const changeSlot = closing ? closeSlot : openSlot;
-    this.commitSidebarLayout(changeSlot(state.sidebarLayout, "companion"));
-    if (!closing) {
-      this.navigateMobileHost({ area: "panels", slot: "companion" });
+    const parentSessionKey = state.sessionKey;
+    const client = state.client;
+    const agentId = resolveChatAgentId(state);
+    const row = selectedChatSessionRow(state);
+    const current = () =>
+      this.isConnected &&
+      this.state === state &&
+      state.client === client &&
+      state.sessionKey === parentSessionKey &&
+      resolveChatAgentId(state) === agentId;
+    this.sideForkPending = true;
+    try {
+      const created = await state.sessions.createResult({
+        agentId,
+        parentSessionKey,
+        fork: true,
+        surface: "side-chat",
+        ...(row?.hasActiveRun || state.chatRunId ? { forkFrom: "last-completed" as const } : {}),
+        ...(isIncognitoSessionKey(parentSessionKey) ? { incognito: true } : {}),
+        ...(question ? { message: question } : {}),
+      });
+      if (!current()) {
+        return created?.initialRun.status === "started";
+      }
+      if (!created) {
+        throw new Error(state.sessionsError ?? t("newSession.createFailed"));
+      }
+      const rejected = created.initialRun.status === "rejected" ? created.initialRun : undefined;
+      const opened = this.onPaneSessionChange(this.paneId, created.key, {
+        splitRight: { draft: rejected ? question : draft },
+      });
+      if (rejected) {
+        showToast({ severity: "error", message: rejected.error });
+      }
+      return opened !== false || created.initialRun.status === "started";
+    } catch (error) {
+      if (current()) {
+        showToast({ severity: "error", message: formatUiError(error) });
+      }
+      return false;
+    } finally {
+      this.sideForkPending = false;
     }
-    this.setSessionObserverVisibility(!closing);
   }
 
   protected showSubagents(subagentKey: string | null, focus = false): void {
@@ -619,15 +603,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   protected presentSidebarLayout(savedLayout: SidebarLayout): SidebarLayout {
-    const layout =
-      !savedLayout.columns[0]?.panels.some((panel) => panel.slot === "companion") ||
-      canPresentGatewayMethod(
-        this.context.gateway.snapshot,
-        "sessions.companion.state",
-        "operator.read",
-      )
-        ? savedLayout
-        : closeSlot(savedLayout, "companion");
+    const layout = savedLayout.columns[0]?.panels.some((panel) => panel.slot === "companion")
+      ? closeSlot(savedLayout, "companion")
+      : savedLayout;
     const mobile = this.mobileHost(layout);
     if (mobile) {
       return presentMobileSidebarLayout(layout, mobile);
@@ -690,157 +668,5 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!closing) {
       this.navigateMobileHost({ area: "panels", slot }, origin ?? undefined);
     }
-  }
-
-  protected syncSessionCompanionPresentation(presented: boolean): void {
-    if (
-      this.sessionCompanionPresented === presented &&
-      (presented || this.companionIntents.focusRequest === undefined)
-    ) {
-      return;
-    }
-    this.sessionCompanionPresented = presented;
-    if (presented && this.state) {
-      this.companionIntents.focusRequest ??= this.captureSessionCompanionFocus(
-        this.state,
-      ).requestFocus;
-    } else {
-      this.sessionCompanionFocusGeneration += 1;
-      this.companionIntents.focusRequest = undefined;
-    }
-  }
-
-  private captureSessionCompanionFocus(pageState: ChatPageHost) {
-    const sessionKey = pageState.sessionKey;
-    const agentId = resolveChatAgentId(pageState);
-    const generation = this.connectionGeneration;
-    const focusGeneration = this.sessionCompanionFocusGeneration;
-    const composer = getChatComposerState(this.presentationId);
-    const editRevision = composer.editRevision;
-    const draft = pageState.chatMessage;
-    const ownsFocus = () =>
-      this.state === pageState &&
-      pageState.sessionKey === sessionKey &&
-      resolveChatAgentId(pageState) === agentId &&
-      this.connectionGeneration === generation &&
-      this.sessionCompanionFocusGeneration === focusGeneration &&
-      composer.editRevision === editRevision &&
-      pageState.chatMessage === draft &&
-      this.sessionCompanionPresented &&
-      (this.element.ownerDocument.activeElement === this.element.ownerDocument.body ||
-        this.element.contains(this.element.ownerDocument.activeElement)) &&
-      this.isConnected &&
-      this.active &&
-      this.visuallyPresented &&
-      this.presented;
-    const requestFocus = () => {
-      if (this.companionIntents.focusRequest === requestFocus) {
-        this.companionIntents.focusRequest = undefined;
-      }
-      return ownsFocus();
-    };
-    return { ownsFocus, requestFocus };
-  }
-
-  protected async openSessionCompanion(pageState: ChatPageHost, question: string): Promise<void> {
-    const { ownsFocus, requestFocus } = this.captureSessionCompanionFocus(pageState);
-    this.companionIntents.focusRequest = requestFocus;
-    await this.submitSessionCompanionQuestion(question);
-    if (ownsFocus()) {
-      this.companionIntents.focusRequest = requestFocus;
-    }
-  }
-
-  protected readonly submitSessionCompanionQuestion = async (
-    question: string | ChatSessionCompanionTurn,
-  ) => {
-    const state = this.state;
-    if (!state || !state.sessionKey) {
-      return;
-    }
-    const { sessionKey, client, connected } = state;
-    const agentId = resolveChatAgentId(state);
-    this.requestSessionRail("open");
-    const text = typeof question === "string" ? question : question.question;
-    if (!text.trim()) {
-      return;
-    }
-    if (!connected || !client) {
-      this.sessionCompanionThreads.setDraft(sessionKey, text, agentId);
-      return;
-    }
-    const attachments =
-      typeof question === "string"
-        ? this.sessionCompanionThreads.view(sessionKey, agentId).attachments
-        : question.attachments;
-    if (
-      attachments?.some((attachment) => !attachment.selectionAnnotation) &&
-      !uploadsEnabled(state.uploadConfig)
-    ) {
-      showToast({ severity: "error", message: uploadsDisabledMessage() });
-      return;
-    }
-    const ask = createSessionCompanionAsk(
-      client,
-      agentId,
-      state.uploadConfig,
-      this.sessionCompanionThreads.view(sessionKey, agentId).modelSelection,
-    );
-    await this.sessionCompanionThreads.submit(sessionKey, question, ask, agentId);
-  };
-
-  protected readonly stageSessionCompanionAttachment = (
-    attachment: ChatAttachment,
-    sourceSessionKey: string,
-  ): boolean => {
-    const state = this.state;
-    if (!state || state.sessionKey !== sourceSessionKey || !attachment.selectionAnnotation) {
-      return false;
-    }
-    const agentId = resolveChatAgentId(state);
-    const thread = this.sessionCompanionThreads.view(sourceSessionKey, agentId);
-    if (
-      !this.sessionCompanionThreads.setAttachments(
-        sourceSessionKey,
-        [...(thread.attachments ?? []), attachment],
-        agentId,
-      )
-    ) {
-      return false;
-    }
-    this.requestSessionRail("open");
-    return true;
-  };
-
-  protected hydrateSessionCompanion(sessionKey: string): void {
-    const state = this.state;
-    if (
-      !state?.connected ||
-      !state.client ||
-      !sessionKey ||
-      parseCatalogSessionKey(sessionKey) ||
-      !canCallGatewayMethod(
-        this.context.gateway.snapshot,
-        "sessions.companion.state",
-        "operator.read",
-      )
-    ) {
-      return;
-    }
-    const agentId = resolveChatAgentId(state);
-    const hydrationKey = `${this.connectionGeneration}\0${agentId}\0${sessionKey}`;
-    if (this.sessionCompanionHydrationKey === hydrationKey) {
-      return;
-    }
-    this.sessionCompanionHydrationKey = hydrationKey;
-    void this.sessionCompanionThreads.hydrate(
-      sessionKey,
-      (key) =>
-        state.client!.request<SessionsCompanionStateResult>("sessions.companion.state", {
-          sessionKey: key,
-          ...(agentId ? { agentId } : {}),
-        }),
-      agentId,
-    );
   }
 }

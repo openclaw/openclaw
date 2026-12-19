@@ -396,10 +396,12 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
 
 type PromptContextAttempt = Pick<
   EmbeddedRunAttemptParams,
+  | "bashElevated"
   | "config"
   | "contextTokenBudget"
   | "currentInboundContext"
   | "currentInboundEventKind"
+  | "execOverrides"
   | "internalEvents"
   | "fallbackActive"
   | "runtimeContextFragments"
@@ -425,6 +427,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
   supportsTurnInstructionReferences?: boolean;
   sessionVersion?: number;
   executionHost?: boolean;
+  sandboxAvailable?: boolean;
   attempt: PromptContextAttempt;
   capabilityToolNames: ReadonlySet<string>;
   boundaryTimezone?: string;
@@ -482,6 +485,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     promptToolResultAggregateMaxChars,
     createToolResultPromptProjectionState(input.toolResultPromptProjectionState),
+    true,
   );
   const { aggregatePressureEngaged } = promptToolResultTruncation;
   sessionMessages = promptToolResultTruncation.messages;
@@ -550,7 +554,10 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       : await buildRuntimeFactsContext({
           capabilityToolNames: input.capabilityToolNames,
           executionHost: input.executionHost,
+          sandboxAvailable: input.sandboxAvailable,
           cfg: attempt.config ?? {},
+          execOverrides: attempt.execOverrides,
+          bashElevated: attempt.bashElevated,
           userMessage: attempt.skipPreparedUserTurnMessage
             ? undefined
             : attempt.userTurnTranscriptRecorder?.message,
@@ -636,8 +643,6 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     ...(runtimeContextMessageForCurrentTurn ? { runtimeContextMessageForCurrentTurn } : {}),
     runtimeContextFragments: contextFragments,
-    runtimeContextForHistory: (history: readonly unknown[]) =>
-      contextFragmentsFor(omitCarriedSnapshots(history)),
     systemPromptForHook,
   };
 }
