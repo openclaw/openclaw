@@ -114,7 +114,20 @@ async function runDurableLineLimitScenario(params: {
     const posted = posts.map((request) => JSON.parse(request.body) as PostedMessage);
     const chunks = posted.map((body) => body.content ?? "");
     const replies = posted.map((body) => body.message_reference?.message_id);
-    if (params.webhook && !replyToId) {
+    if (params.webhook && params.replyToIdSource === "implicit" && params.replyToMode === "first") {
+      expect(posts[0]?.path).toContain("/channels/789/messages");
+      expect(posts.length).toBeGreaterThan(1);
+      expect(result).toMatchObject({
+        receipt: { platformMessageIds: posts.map((_, index) => `message-${index + 1}`) },
+      });
+      for (const [index, post] of posts.slice(1).entries()) {
+        expect(post.path).toContain("/webhooks/fixture-webhook/");
+        expect(posted[index + 1]).toMatchObject({
+          username: persona.name,
+          avatar_url: persona.avatarUrl,
+        });
+      }
+    } else if (params.webhook && !replyToId) {
       expect(posts.every((request) => request.path?.includes("/webhooks/fixture-webhook/"))).toBe(
         true,
       );
@@ -134,6 +147,251 @@ async function runDurableLineLimitScenario(params: {
     setActivePluginRegistry(createEmptyPluginRegistry());
   }
 }
+
+it.each([
+  { tables: "code", chunkMode: "length" },
+  { tables: "bullets", chunkMode: "newline" },
+] as const)("keeps $tables rows across $chunkMode splits", async ({ tables, chunkMode }) => {
+  const days = Array.from({ length: 12 }, (_, i) => `Day${i + 1}`);
+  const text = ["| Day | Plan |", "| --- | --- |", ...days.map((day) => `| ${day} | Walk |`)].join(
+    "\n",
+  );
+  const work = { token: "fixture-token", textChunkLimit: 120, markdown: { tables } };
+  const { chunks, replies } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { markdown: { tables: "off" }, accounts: { work } } } },
+    accountId: "work",
+    text,
+    formatting: { chunkMode },
+    replyToMode: "first",
+  });
+
+  expect(chunks.length).toBeGreaterThan(1);
+  if (tables === "code") {
+    for (const chunk of chunks) {
+      expect(chunk).toMatch(/^```\n[\s\S]*\n```$/u);
+    }
+  } else {
+    expect(chunks.join("")).not.toContain("|");
+    expect(chunks.join("").match(/• Plan: Walk/gu)).toHaveLength(days.length);
+  }
+  const content = chunks.map((chunk) => chunk.replace(/^```\n|\n```$/gu, "")).join("");
+  expect(content.match(/Day\d+/gu)).toEqual(days);
+  expect(chunks.every((chunk) => chunk.length <= work.textChunkLimit)).toBe(true);
+  expect(replies).toEqual(chunks.map((_, i) => (i === 0 ? "fixture-reply" : undefined)));
+});
+
+it.each([
+  ["> ", 200],
+  ["> > ", 200],
+  ["> ", 45],
+] as const)(
+  "balances a padded table inside %j under %i characters",
+  async (prefix, textChunkLimit) => {
+    const rows = Array.from({ length: 8 }, (_, i) => `| ${i + 1} | a |`);
+    const text = ["| K | V |", "| - | - |", `| A | ${"X".repeat(50)} |`, ...rows]
+      .map((line) => prefix + line)
+      .join("\n");
+    const { chunks } = await runDurableLineLimitScenario({
+      cfg: { channels: { discord: { token: "fixture-token", textChunkLimit } } },
+      text,
+    });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    const body = chunks.flatMap((chunk) => {
+      expect(chunk.length).toBeLessThanOrEqual(textChunkLimit);
+      const lines = chunk.split("\n");
+      expect(lines[0]).toBe(prefix + "```");
+      expect(lines.at(-1)).toBe(prefix + "```");
+      expect(lines.every((line) => line.startsWith(prefix))).toBe(true);
+      return lines.slice(1, -1).map((line) => line.slice(prefix.length));
+    });
+    expect(body.join("").replaceAll(" ", "")).toContain(rows.join("").replaceAll(" ", ""));
+  },
+);
+
+it("keeps tables raw when the named default account disables conversion", async () => {
+  const text = "| Day | Plan |\n| --- | --- |\n| Mon | Walk |";
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: {
+      channels: {
+        discord: {
+          defaultAccount: "work",
+          markdown: { tables: "code" },
+          accounts: { work: { token: "fixture-token", markdown: { tables: "off" } } },
+        },
+      },
+    },
+    text,
+  });
+  expect(chunks).toEqual([text]);
+});
+
+const planTable = "| Day | Plan |\n| --- | --- |\n| Mon | Walk |\n| Tue | Rest |";
+
+it("honors newline grouping for a converted bullet table in a bound thread", async () => {
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: {
+      channels: {
+        discord: {
+          token: "fixture-token",
+          markdown: { tables: "bullets" },
+          streaming: { chunkMode: "newline" },
+        },
+      },
+    },
+    webhook: true,
+    text: planTable,
+    formatting: { textLimit: 30 },
+  });
+  expect(chunks).toEqual(["**Mon**\n• Plan: Walk", "**Tue**\n• Plan: Rest"]);
+});
+
+it("resumes the bound persona after the first native reply in a rendered table", async () => {
+  const { chunks, replies } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token" } } },
+    webhook: true,
+    replyToIdSource: "implicit",
+    replyToMode: "first",
+    text: planTable,
+    formatting: { tableMode: "bullets", textLimit: 30, chunkMode: "newline" },
+  });
+  expect(chunks).toEqual(["**Mon**\n• Plan: Walk", "**Tue**\n• Plan: Rest"]);
+  expect(replies).toEqual(["fixture-reply", undefined]);
+});
+
+it("selects the bound persona after table mentions expand past the limit", async () => {
+  const ops = "123456789012345678";
+  const { chunks, replies } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token", mentionAliases: { ops } } } },
+    webhook: true,
+    replyToIdSource: "implicit",
+    replyToMode: "first",
+    text: "| Day | Plan |\n| --- | --- |\n| Mon | @ops @ops @ops @ops @ops @ops |",
+    formatting: { tableMode: "bullets", textLimit: 100 },
+  });
+  expect(chunks.every((chunk) => chunk.length <= 100)).toBe(true);
+  expect(chunks.join("")).toBe(`**Mon**\n• Plan: ${Array(6).fill(`<@${ops}>`).join(" ")}`);
+  expect(replies).toEqual(["fixture-reply", undefined]);
+});
+
+it("renders structured fallback text in the requested mode before line splits", async () => {
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token", markdown: { tables: "off" } } } },
+    structured: true,
+    text: planTable,
+    formatting: { tableMode: "bullets", maxLinesPerMessage: 2 },
+  });
+  expect(chunks.every((chunk) => chunk.split("\n").length <= 2)).toBe(true);
+  expect(chunks.join("\n").split("\n").filter(Boolean)).toEqual([
+    "**Mon**",
+    "• Plan: Walk",
+    "**Tue**",
+    "• Plan: Rest",
+  ]);
+});
+
+it("preserves the caller's mention restrictions on bot and persona posts", async () => {
+  const { deliverDiscordReply } = await import("./monitor/reply-delivery.js");
+  const outbound = await import("openclaw/plugin-sdk/channel-outbound");
+  const send = outbound.sendDurableMessageBatch;
+  const queue = vi
+    .spyOn(outbound, "sendDurableMessageBatch")
+    .mockImplementationOnce((params) => send({ ...params, skipQueue: true }));
+  const cfg = { channels: { discord: { token: "fixture-token" } } };
+  let count = 0;
+  const loopback = await createDiscordLoopbackRest({
+    respond: ({ method }) =>
+      method === "GET"
+        ? { id: "789", type: ChannelType.PublicThread }
+        : { id: String(++count), channel_id: "789" },
+  });
+  const manager = await threadBindings.createThreadBindingManager({
+    cfg,
+    accountId: "default",
+    persist: false,
+    enableSweeper: false,
+  });
+  const sessionKey = "agent:main:subagent:fixture";
+  const allowedMentions = { parse: [], users: ["111111111111111111"], replied_user: false };
+  try {
+    vi.stubEnv("DISCORD_API_URL", `${loopback.rest.options.baseUrl}/api/v10`);
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordPlugin }]),
+    );
+    await manager.bindTarget({
+      threadId: "789",
+      channelId: "123",
+      targetKind: "subagent",
+      targetSessionKey: sessionKey,
+      agentId: "main",
+      webhookId: "fixture-webhook",
+      webhookToken: "fixture-webhook-token",
+    });
+    const result = await deliverDiscordReply({
+      cfg,
+      token: "fixture-token",
+      sessionKey,
+      threadBindings: manager,
+      target: "channel:789",
+      kind: "final",
+      replies: [
+        { text: "|N|Notification label|\n|-|-|\n|A|start|\n|B|next|\n|C|<@123456789012345678>|" },
+      ],
+      replyToId: "456",
+      replyToMode: "first",
+      tableMode: "bullets",
+      textLimit: 90,
+      chunkMode: "newline",
+      allowedMentions,
+    });
+    const posts = loopback.requests.filter((r) => r.method === "POST");
+    expect(posts.map((r) => r.path)).toEqual([
+      expect.stringContaining("/channels/789/messages"),
+      expect.stringContaining("/webhooks/"),
+    ]);
+    expect(result).toMatchObject({ messageIds: ["1", "2"] });
+    for (const post of posts) {
+      expect(JSON.parse(post.body).allowed_mentions).toEqual(allowedMentions);
+    }
+  } finally {
+    queue.mockRestore();
+    await manager.stop();
+    await loopback.close();
+    vi.unstubAllEnvs();
+    resetPluginRuntimeStateForTest();
+    setActivePluginRegistry(createEmptyPluginRegistry());
+  }
+});
+
+it("aligns only each post's rows when a late table cell is wide", async () => {
+  const rows = Array.from(
+    { length: 100 },
+    (_, i) => `| Item ${String(i + 1).padStart(3, "0")} | ready |`,
+  );
+  const log = "X".repeat(1500);
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token" } } },
+    text: ["| Item | Status |", "| --- | --- |", ...rows, `| Log | ${log} |`].join("\n"),
+    replyToMode: "first",
+  });
+  expect(chunks).toHaveLength(8);
+  expect(chunks[0]).toContain("| Item     | Status |");
+  expect(chunks.at(-1)).toBe(`\`\`\`\n| Log | ${log} |\n\`\`\``);
+  expect(
+    chunks.flatMap((chunk) => chunk.split("\n").filter((row) => row.includes("ready"))),
+  ).toEqual(rows.map((row, i) => (i < 13 ? row.replace("ready |", "ready  |") : row)));
+});
+
+it("retains inline code spacing when quoted table pages have different widths", async () => {
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token", maxLinesPerMessage: 5 } } },
+    text: "> | Name | Info |\n> | --- | --- |\n> | A | `  x  ` |\n> | B | `  y  ` |",
+  });
+  expect(chunks).toEqual([
+    "> ```\n> | Name | Info |\n> | ---- | ---- |\n> | A    |  x   |\n> ```",
+    "> ```\n> | B   |  y  |\n> ```",
+  ]);
+});
 
 it("uses the selected account limit for structured payload fallback text", async () => {
   const { chunks } = await runDurableLineLimitScenario({

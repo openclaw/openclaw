@@ -104,6 +104,35 @@ describe("Discord webhook delivery", () => {
     });
   });
 
+  it("returns every post ID for a direct bound-thread send with tables disabled", async () => {
+    const text = `| Key | Value |\n| --- | --- |\n| notes | ${"x".repeat(2000)} |`;
+    await withWebhookServer(accepted, async (contents) => {
+      const result = await sendBound(text, {
+        channels: { discord: { markdown: { tables: "off" } } },
+      });
+      expect(contents.length).toBeGreaterThan(1);
+      expect(result?.receipt?.platformMessageIds).toEqual(contents.map((_, i) => String(i + 1)));
+    });
+  });
+
+  it("keeps all webhook receipt IDs for unconverted payload text under a custom limit", async () => {
+    const text = `Options: A | B - choose one\n${"x".repeat(100)}`;
+    await withWebhookServer(accepted, async (contents) => {
+      mockDiscordBoundThreadManager(hoisted);
+      const result = await discordOutbound.sendPayload?.({
+        cfg,
+        to: "channel:parent-1",
+        threadId: "thread-1",
+        text,
+        payload: { text },
+        formatting: { textLimit: 40 },
+      });
+      expect(contents.length).toBeGreaterThan(1);
+      expect(contents.every((content) => content.length <= 40)).toBe(true);
+      expect(result?.receipt?.platformMessageIds).toEqual(contents.map((_, i) => String(i + 1)));
+    });
+  });
+
   it("resolves punctuated mentions outside code through bound-thread persona delivery", async () => {
     const text = "Example: `first\n@alice.`\nPlease review @alice. then `notify @alice.";
     await withWebhookServer(accepted, async (contents) => {
