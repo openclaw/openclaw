@@ -142,7 +142,8 @@ export abstract class CodexTurnProjection {
       }
     }
     this.nativeToolLifecycleProjector.finalizeActive(undefined, retainedCommands);
-    const rawAssistantTexts = toolTelemetry.finalSourceReplyDelivered
+    const finalSourceReplyDelivered = toolTelemetry.finalSourceReplyDelivered === true;
+    const rawAssistantTexts = finalSourceReplyDelivered
       ? []
       : this.assistantProjection.collectAssistantTexts();
     const hasDeliverableAssistantOnCompletedTurn =
@@ -155,11 +156,12 @@ export abstract class CodexTurnProjection {
       synthesize:
         !this.completedTurn ||
         this.completedTurn.status !== "completed" ||
-        this.assistantProjection.hasAssistantItemTextForSynthesis(),
+        this.assistantProjection.hasAssistantItemTextForSynthesis() ||
+        finalSourceReplyDelivered,
       retainedCommands,
       terminalDisposition: this.aborted
         ? "tool_error"
-        : hasDeliverableAssistantOnCompletedTurn
+        : hasDeliverableAssistantOnCompletedTurn || finalSourceReplyDelivered
           ? "diagnostic_only"
           : "prompt_error",
     });
