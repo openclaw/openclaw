@@ -45,12 +45,12 @@ import {
 import {
   resolveRepositoryFromRealPath,
   resolveRepositoryPaths,
-  type ResolvedRepository,
 } from "../agents/worktrees/repository-paths.js";
 import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
 import { ManagedWorktreeService, WorktreeRepositoryError } from "../agents/worktrees/service.js";
 import type {
   CreateManagedWorktreeParams,
+  WorktreeSetupRepository,
   WorktreeSourceStage,
   WorktreeWaitBudget,
 } from "../agents/worktrees/types.js";
@@ -244,7 +244,7 @@ function setupGitUrl(value: string | undefined) {
   return value && SETUP_GIT_URL.test(value) ? parseConfiguredProjectGitUrl(value)?.url : undefined;
 }
 
-type SetupCheckout = ResolvedRepository & { worktreePath: string };
+type SetupCheckout = WorktreeSetupRepository & { worktreePath: string };
 
 export const SESSION_SETUP_SKIPPED =
   "Repository setup was skipped because OpenClaw could not verify the selected repository. Check the repository and its Git origin before requesting a new worktree.";
@@ -796,6 +796,7 @@ export async function prepareSessionWorktreeCreation(params: {
   target: Parameters<PrepareGatewaySessionLifecycle>[0];
   workspace?: string | { kind: "empty" };
   inheritParentKey?: string;
+  inheritedRepositoryAuthority?: AdmittedRunOperatorAuthority;
   projectRequester: ProjectRequester;
   repositoryMutations?: Pick<ReturnType<typeof createRepositoryWorkspaceMutationService>, "fork">;
   projectGitUrl?: string;
@@ -864,11 +865,16 @@ export async function prepareSessionWorktreeCreation(params: {
       );
     }
     const { repository } = parentSource;
+    const authority = params.inheritedRepositoryAuthority;
+    const runSetupScript = repository.runSetupScript && authority?.grant.owner === true;
     const assertCurrent = composeSessionSourceAssertion(
       [parentSource.assertCurrent],
       (assertSources) => {
         commitGuard();
         assertSources();
+        if (runSetupScript) {
+          authority.signal?.throwIfAborted();
+        }
       },
     );
     if (!repository.baseCommit && !repository.diskAuthority) {
@@ -879,7 +885,7 @@ export async function prepareSessionWorktreeCreation(params: {
         },
         {
           branchPrefix: cfg.repositoryBranchPrefix,
-          runSetupScript: repository.runSetupScript && Boolean(setup),
+          runSetupScript,
           assertCurrent,
         },
       )(lifecycleTarget);
@@ -889,7 +895,7 @@ export async function prepareSessionWorktreeCreation(params: {
     const target = { agentId: lifecycleTarget.agentId, sessionKey: lifecycleTarget.key };
     const options = {
       branchPrefix: cfg.repositoryBranchPrefix,
-      runSetupScript: Boolean(setup),
+      runSetupScript,
       assertCurrent,
     };
     if (repository.diskAuthority && !params.repositoryMutations) {

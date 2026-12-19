@@ -8,6 +8,7 @@ import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createGitHubReadIdentity } from "../agents/github-read-identity.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
@@ -38,11 +39,17 @@ import {
 } from "../state/openclaw-state-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { resolveLeastPrivilegeOperatorScopesForMethod } from "./method-scopes.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
-import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
+import {
+  pairedOperator,
+  recoveryFixture,
+  restoreFixture,
+} from "./operator-run-recovery.test-support.js";
 import { createRemoteControlUiIngressTestContext } from "./remote-control-ui.test-support.js";
 import { createChatRunState } from "./server-chat-state.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
+import { resolveInProcessGatewayDispatch } from "./server-plugin-in-process-authority.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   controlUiClient,
@@ -871,6 +878,56 @@ test("sessions.create reports an unavailable registered project with truthful re
   );
 });
 
+async function expectRepositoryDispatch(
+  session: CreatedSession,
+  repository: Parameters<typeof syncSessionRepositoryWorkspace>[0]["repository"],
+  allowed: boolean,
+) {
+  using identity = vi.spyOn(repositoryIdentity, "prepareRepositoryGitHubIdentity");
+  identity.mockResolvedValue(
+    createGitHubReadIdentity({
+      token: undefined,
+      selection: { source: "anonymous" },
+      assertSelected() {},
+      readToken: async () => undefined,
+    }),
+  );
+  const syncWorkspace = vi
+    .fn<WorkerTunnelHandle["syncWorkspace"]>()
+    .mockRejectedValue(new Error("inert worker"));
+  const start = (runSetupScript: boolean, setupDisabled = false) =>
+    syncSessionRepositoryWorkspace({
+      repository,
+      sessionKey: session.key,
+      sessionId: session.sessionId,
+      agentId: "main",
+      generation: 1,
+      runSetupScript,
+      setupDisabled,
+      assertCurrent() {},
+      tunnel: {
+        environmentId: "repository-environment",
+        ownerEpoch: 1,
+        runWorkspaceCommand: vi.fn(),
+        stop: vi.fn(),
+        syncWorkspace,
+        quiesceWorkspace: vi.fn(),
+        reconcileWorkspace: vi.fn(),
+      },
+    });
+  if (allowed) {
+    await expect(start(false)).rejects.toThrow("requires administrator authorization");
+    expect(syncWorkspace).not.toHaveBeenCalled();
+  }
+  for (const disabled of [false, true]) {
+    await expect(start(true, disabled)).rejects.toThrow("inert worker");
+    expect(syncWorkspace.mock.lastCall?.[0].source).toMatchObject({
+      kind: "repository",
+      runSetupScript: allowed && !disabled,
+    });
+  }
+}
+
 test.each([
   { sourceIngress: "control-ui", scope: "operator.admin", sandboxed: false, remote: false },
   { sourceIngress: "control-ui", scope: "operator.write", sandboxed: false, remote: false },
@@ -917,49 +974,7 @@ test.each([
         );
         const allowed = scope === "operator.admin";
         expect(repository.runSetupScript).toBe(allowed);
-        using identity = vi.spyOn(repositoryIdentity, "prepareRepositoryGitHubIdentity");
-        identity.mockResolvedValue(
-          createGitHubReadIdentity({
-            token: undefined,
-            selection: { source: "anonymous" },
-            assertSelected() {},
-            readToken: async () => undefined,
-          }),
-        );
-        const syncWorkspace = vi
-          .fn<WorkerTunnelHandle["syncWorkspace"]>()
-          .mockRejectedValue(new Error("inert worker"));
-        const start = (runSetupScript: boolean, setupDisabled = false) =>
-          syncSessionRepositoryWorkspace({
-            repository,
-            sessionKey: session.key,
-            sessionId: session.sessionId,
-            agentId: "main",
-            generation: 1,
-            runSetupScript,
-            setupDisabled,
-            assertCurrent() {},
-            tunnel: {
-              environmentId: "repository-environment",
-              ownerEpoch: 1,
-              runWorkspaceCommand: vi.fn(),
-              stop: vi.fn(),
-              syncWorkspace,
-              quiesceWorkspace: vi.fn(),
-              reconcileWorkspace: vi.fn(),
-            },
-          });
-        if (allowed) {
-          await expect(start(false)).rejects.toThrow("requires administrator authorization");
-          expect(syncWorkspace).not.toHaveBeenCalled();
-        }
-        for (const disabled of [false, true]) {
-          await expect(start(true, disabled)).rejects.toThrow("inert worker");
-          expect(syncWorkspace.mock.lastCall?.[0].source).toMatchObject({
-            kind: "repository",
-            runSetupScript: allowed && !disabled,
-          });
-        }
+        await expectRepositoryDispatch(session, repository, allowed);
         expect(checkout).not.toHaveBeenCalled();
       },
     );
@@ -1121,12 +1136,19 @@ test("principal-bound requests keep worker setup separate from direct and fallba
 });
 
 test.each([
-  { initialized: false, scope: "operator.admin" },
-  { initialized: true, scope: "operator.admin" },
-  { initialized: true, scope: "operator.write" },
+  { source: "fresh", scope: "operator.admin", allowed: true },
+  { source: "checkpoint", scope: "operator.admin", allowed: true },
+  { source: "checkpoint", scope: "operator.write", allowed: false },
+  { source: "fresh", scope: "operator.write", allowed: false },
+  { source: "parent denied", scope: "operator.admin", allowed: false },
+  { source: "unadmitted", scope: "operator.admin", allowed: false },
+  { source: "restricted", scope: "operator.admin", allowed: false },
+  { source: "other caller", scope: "operator.admin", allowed: false },
+  { source: "required profile", scope: "operator.admin", allowed: false },
 ])(
-  "repository children inherit independent sources (initialized: $initialized, $scope)",
-  async ({ initialized, scope }) => {
+  "repository children inherit independent sources ($source, $scope)",
+  async ({ source, scope, allowed }) => {
+    const initialized = source === "checkpoint";
     await withSessionTestState(
       { layout: "state-only", prefix: "openclaw-repository-child-" },
       async (state) => {
@@ -1134,7 +1156,14 @@ test.each([
         await fs.mkdir(workspace);
         testState.agentConfig = { workspace };
         const { storePath } = await createSessionStoreDir();
-        const connect = gatewayConnect(["operator.admin"], { id: "cli", mode: "cli" });
+        using checkout = vi
+          .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+          .mockRejectedValue(new Error("Unexpected host checkout"));
+        const parentAllowed = source !== "parent denied";
+        const connect = gatewayConnect([parentAllowed ? "operator.admin" : "operator.write"], {
+          id: "cli",
+          mode: "cli",
+        });
         const parentKey = "agent:main:dashboard:repository-parent";
         const parent = await createSession(
           {
@@ -1145,21 +1174,24 @@ test.each([
         );
         const store = getSessionRepositoryWorkspaceStore();
         let original = (await store.get(parent.entry.repositoryWorkspaceId!))!;
-        expect(original.runSetupScript).toBe(true);
+        expect(original.runSetupScript).toBe(parentAllowed);
         if (initialized) {
           original = await publishRepositoryFixtureCheckpoint(store, original, workspace);
         }
-        const client = {
-          connect: { ...connect, scopes: [scope] },
-          internal: {
-            syntheticClient: true as const,
-            sessionCreation: {
-              via: "spawn" as const,
-              actor: { type: "agent" as const, id: "main" },
-              requesterSessionKey: parentKey,
-              inheritedToolPolicy: { version: 1 as const, allow: ["read"], deny: [] },
-            },
+        const operator = await recoveryFixture(
+          state.stateDir,
+          ensureProfileForEmail("spawner@example.test").id,
+          {
+            config: getRuntimeConfig(),
+            device: pairedOperator(),
+            scopes: [scope],
           },
+        );
+        using admitted = await restoreFixture(operator);
+        const caller = {
+          agentId: "main",
+          sessionKey: source === "other caller" ? "agent:main:dashboard:other" : parentKey,
+          assertCurrent: vi.fn(),
         };
         const selection = {
           parentSessionKey: parentKey,
@@ -1167,11 +1199,56 @@ test.each([
           worktree: true,
           label: "Repository child",
         };
-        const child = await createSession(selection, { client });
+        const { client } = await withGatewayToolCallerIdentity(
+          { ...caller, operatorAuthority: admitted.authority },
+          () =>
+            resolveInProcessGatewayDispatch("sessions.create", selection, {
+              resolveGatewayContext: () => operator.context,
+              forceSyntheticClient: true,
+              syntheticScopeMode: source === "restricted" ? "exact" : "minimum",
+              syntheticScopes: resolveLeastPrivilegeOperatorScopesForMethod(
+                "sessions.create",
+                selection,
+              ),
+              operatorRoleActor: { kind: "system" },
+              agentToolCaller: caller,
+              sessionCreation: {
+                via: "spawn",
+                actor: { type: "agent", id: "main" },
+                requesterSessionKey: parentKey,
+                inheritedToolPolicy: { version: 1, allow: ["read"], deny: [] },
+              },
+            }),
+        );
+        expect(client.connect.scopes?.includes("operator.admin")).toBe(
+          scope === "operator.admin" && source !== "restricted",
+        );
+        if (source === "unadmitted") {
+          client.internal = {
+            ...client.internal,
+            operatorRunAuthority: undefined,
+            operatorRoleActor: { kind: "system" },
+          };
+        }
+        const context =
+          source === "required profile"
+            ? {
+                getRuntimeConfig: () => ({
+                  ...getRuntimeConfig(),
+                  cloudWorkers: { requiredProfile: "development" },
+                }),
+                workerPlacementDispatchService: { withRequiredSession: vi.fn() },
+              }
+            : undefined;
+        const child = await createSession(selection, { client, context });
+        expect(caller.assertCurrent).toHaveBeenCalled();
         expect(child.entry.repositoryWorkspaceId).not.toBe(original.workspaceId);
         expect(child.entry.worktree).toBeUndefined();
         expect(readEntry(storePath, child.key)?.pendingWorktree).toBeUndefined();
-        const childWorkspace = await store.get(child.entry.repositoryWorkspaceId!);
+        const childWorkspace = expectDefined(
+          await store.get(child.entry.repositoryWorkspaceId!),
+          "child repository",
+        );
         expect(childWorkspace).toMatchObject({
           agentId: "main",
           sessionKey: child.key,
@@ -1179,9 +1256,11 @@ test.each([
           requestedRef: original.requestedRef,
           baseCommit: original.baseCommit,
           checkpointRef: initialized ? expect.any(String) : null,
-          runSetupScript: false,
+          runSetupScript: allowed,
         });
-        expect(childWorkspace?.diskAuthority).toBeUndefined();
+        expect(childWorkspace.diskAuthority).toBeUndefined();
+        await expectRepositoryDispatch(child, childWorkspace, allowed && !initialized);
+        expect(checkout).not.toHaveBeenCalled();
         expect(await store.get(original.workspaceId)).toEqual(original);
         expect(projectCloneMocks.materialize).not.toHaveBeenCalled();
         for (const options of [

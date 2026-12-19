@@ -498,11 +498,23 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       prepareLifecycle = async (lifecycleTarget) => {
         const caller = creationParams.worktree === true && (await setupCaller());
         const setup = caller && sessionWorktreeSetupRequest(caller);
+        const inheritedRepositoryAuthority =
+          inheritParentWorktree &&
+          !requiredProfile &&
+          options.req?.method === "sessions.create" &&
+          client?.internal?.syntheticClient &&
+          client.internal.operatorRunAuthority &&
+          toolRequester?.assertCurrent &&
+          toolRequester.sessionKey === spawnRequesterSessionKey &&
+          normalizeAgentId(toolRequester.agentId) === agentId
+            ? (await operatorCapture.preparation)?.authority
+            : undefined;
         const prepared = await prepareSessionWorktreeCreation({
           cfg,
           target: lifecycleTarget,
           workspace: emptyWorkspace ? { kind: "empty" } : (projectRoot ?? requestedCwd),
           inheritParentKey: inheritParentWorktree ? spawnRequesterSessionKey : undefined,
+          inheritedRepositoryAuthority,
           projectRequester: projectRequesterForClient(client, cfg),
           repositoryMutations: context.workerRepositoryWorkspaceMutationService,
           projectGitUrl: requestedProjectGitUrl,
