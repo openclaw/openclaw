@@ -15,6 +15,29 @@ import {
   normalizeZoomMeetingUrlForReuse,
 } from "./zoom-meetings-urls.js";
 
+const browserAdapterOptions = MeetingPlatformAdapter.createBrowserAdapterOptions<
+  ZoomMeetingsMode,
+  ZoomMeetingsChromeHealth,
+  ZoomMeetingsTranscriptSnapshot
+>({
+  displayName: "Zoom",
+  manualActionReasonPrefix: "zoom",
+  admissionReasons: [
+    "zoom-passcode-required",
+    "zoom-captcha-required",
+    "zoom-cloudflare-challenge-required",
+  ],
+  retryCaptions: true,
+  unavailableMessage:
+    "Open the OpenClaw browser profile, finish the Zoom sign-in, admission, or permission prompt, then retry.",
+  origin: (meetingUrl) =>
+    normalizeZoomMeetingUrlForReuse(meetingUrl) ? "https://app.zoom.us" : undefined,
+  scripts: zoomMeetingPageScripts,
+  statusFields: (parsed) => ({
+    meetingEnded: typeof parsed.meetingEnded === "boolean" ? parsed.meetingEnded : undefined,
+  }),
+});
+
 export const ZOOM_MEETINGS_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   MeetingBrowserJoinSession<ZoomMeetingsMode>,
   ZoomMeetingsMode,
@@ -58,22 +81,12 @@ export const ZOOM_MEETINGS_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
     isRecoverableTab: isRecoverableZoomMeetingTab,
     localeAction: () => undefined,
   },
-  ...MeetingPlatformAdapter.createBrowserAdapterOptions<
-    ZoomMeetingsMode,
-    ZoomMeetingsChromeHealth,
-    ZoomMeetingsTranscriptSnapshot
-  >({
-    displayName: "Zoom",
-    manualActionReasonPrefix: "zoom",
-    admissionReasons: ["zoom-passcode-required", "zoom-captcha-required"],
-    retryCaptions: true,
-    unavailableMessage:
-      "Open the OpenClaw browser profile, finish the Zoom sign-in, admission, or permission prompt, then retry.",
-    origin: (meetingUrl) =>
-      normalizeZoomMeetingUrlForReuse(meetingUrl) ? "https://app.zoom.us" : undefined,
-    scripts: zoomMeetingPageScripts,
-    statusFields: (parsed) => ({
-      meetingEnded: typeof parsed.meetingEnded === "boolean" ? parsed.meetingEnded : undefined,
-    }),
-  }),
+  ...browserAdapterOptions,
+  browser: {
+    ...browserAdapterOptions.browser,
+    shouldRetryJoinStatus: (health) =>
+      browserAdapterOptions.browser.shouldRetryJoinStatus?.(health) === true ||
+      (health.inCall !== true &&
+        health.manualAction?.reason === "zoom-cloudflare-challenge-required"),
+  },
 });
