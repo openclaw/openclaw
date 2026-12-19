@@ -256,6 +256,11 @@ WhatsApp sends inbound `message_received` hook payloads, which include message c
 
 For one account, use `channels.whatsapp.accounts.<id>.pluginHooks.messageReceived`. Enable it only for trusted plugins.
 
+For polls created by the connected WhatsApp account, the same hook also receives
+normalized `poll_created` and `poll_vote` events. Poll details are available under
+`event.metadata.whatsappPoll`. Vote observation lasts only for the current WhatsApp
+connection; polls seen before a reconnect are not retained.
+
 ## Access control
 
 ### Access control and activation
