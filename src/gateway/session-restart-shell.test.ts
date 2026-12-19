@@ -8,14 +8,26 @@ import type { GatewayLifecycleRuntime } from "./server-instance-runtime.types.js
 import { registerGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 
-it.each(["deliver", "replace-marker", "transcript-only"] as const)(
+it.each(["deliver", "requester-facts", "replace-marker", "transcript-only"] as const)(
   "guards the original channel, thread and reply before handoff (%s)",
   async (mode) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const db = openOpenClawAgentDatabase({ agentId: "main" });
       const target = { agentId: "main", sessionKey: "agent:main:original", storePath: db.path };
+      const requester = { channelId: "telegram", accountId: "fixture", senderId: "2222" };
       const runId = "interrupted",
-        marker = { sourceRunId: runId };
+        marker =
+          mode === "requester-facts"
+            ? {
+                sourceRunId: runId,
+                operatorSource: {
+                  kind: "channel-owner" as const,
+                  sender: requester,
+                  senderAliases: ["alias:2222"],
+                  conversationId: "2222",
+                },
+              }
+            : { sourceRunId: runId };
       writeSessionEntry(db, target.sessionKey, {
         sessionId: "window",
         updatedAt: 1,
@@ -44,20 +56,28 @@ it.each(["deliver", "replace-marker", "transcript-only"] as const)(
         accountId: "fixture",
         replyToId: "original-message",
       };
+      // The shell call saves who its turn ran for, without what the marker adds about them.
+      const savedNotice =
+        mode === "requester-facts"
+          ? { ...route, operatorSource: { kind: "channel-owner" as const, sender: requester } }
+          : route;
       const entry = await applySessionEntryOperation(target, {
         kind: "shell-call",
         runId,
         call: {
-          callId: mode === "deliver" ? "child" : `call_123__thought__${"YWJj".repeat(7_500)}`,
+          callId:
+            mode === "deliver" || mode === "requester-facts"
+              ? "child"
+              : `call_123__thought__${"YWJj".repeat(7_500)}`,
           key: "private-receipt",
         },
-        notice: route,
+        notice: savedNotice,
       });
       expect(entry?.delivery).toMatchObject({
         kind: "external",
         context: { to: "different-chat" },
       });
-      expect(entry?.pendingShellCalls?.notice).toEqual(route);
+      expect(entry?.pendingShellCalls?.notice).toEqual(savedNotice);
       const handedOff: string[] = [];
       const sendNotice: GatewayLifecycleRuntime["sendNotice"] = async (notice) => {
         expect(notice).toMatchObject(route);
@@ -90,7 +110,9 @@ it.each(["deliver", "replace-marker", "transcript-only"] as const)(
         });
         if (mode !== "replace-marker") {
           await expect(paused).resolves.toBe(1);
-          expect(handedOff).toEqual(mode === "deliver" ? ["original-chat"] : []);
+          expect(handedOff).toEqual(
+            mode === "deliver" || mode === "requester-facts" ? ["original-chat"] : [],
+          );
           const recovered = await readSessionEntryReadOnlyInWorker(target);
           expect(recovered?.resumeAfterRestart).toBeUndefined();
           expect(recovered?.pendingShellCalls).toBeUndefined();

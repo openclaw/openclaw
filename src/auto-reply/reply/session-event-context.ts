@@ -232,6 +232,7 @@ export function buildSessionEventContext(params: {
     | "sourceTurnId"
     | "internalPluginId"
     | "sourceRunId"
+    | "restartRequesterFacts"
     | "completedToolCall"
     | "scheduledAutomation"
     | "memoryImport"
@@ -397,8 +398,9 @@ export function buildSessionEventContext(params: {
       }
     }
   }
-  // A resumed turn keeps its requester's sender so sender-keyed tool policy still applies.
-  // Only on that sender's channel account, where the raw id names the same person.
+  // A resumed turn keeps its requester's sender, and what its message said beyond the sender id,
+  // so sender- and chat-keyed tool policy still applies. Only on that sender's channel account,
+  // where the raw ids name the same person and chat.
   const restartSender =
     options.source === "restart" && !isSubagentSessionKey(sessionKey)
       ? (operatorAuthority?.channelOwner ?? operatorAuthority?.channelRecoverySource?.sender)
@@ -409,6 +411,16 @@ export function buildSessionEventContext(params: {
     normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(restartSender.accountId)
   ) {
     ctx.SenderId = restartSender.senderId;
+    const facts = options.restartRequesterFacts;
+    if (facts?.senderAliases) {
+      ctx.SenderAliases = [...facts.senderAliases];
+    }
+    if (facts?.conversationId) {
+      ctx.ChatId = facts.conversationId;
+      // Saved only for a direct chat. A turn resumed on its shell call's route, not the
+      // session's, gets no chat type from the session, and direct-chat policy needs one.
+      ctx.ChatType ??= "direct";
+    }
   }
   setChannelSourceTurnId(ctx, options.sourceTurnId);
   return ctx;

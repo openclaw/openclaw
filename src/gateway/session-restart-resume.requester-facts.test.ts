@@ -1,0 +1,343 @@
+import "../test-utils/prepare-compiled-subprocesses.js";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
+import { expect, it, vi, type TestContext } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { runEmbeddedAgent } from "../agents/embedded-agent.js";
+import { bindCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
+import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
+import { captureInboundRequesterOrigin } from "../auto-reply/reply/reply-tool-authority-inbound.js";
+import {
+  configureEventState,
+  openEventToolHost,
+  runEventFixture,
+} from "../auto-reply/reply/session-event.test-support.js";
+import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../test-utils/channel-plugins.js";
+import { decideChannelOwnerPrincipal } from "./operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
+  persistRunningSessionsForRestart,
+  resumeMarkedSessions,
+} from "./session-restart-resume.js";
+
+// mock-isolation: Only model inference is synthetic; inbound reply, restart capture, resume, tool policy and exec stay real.
+vi.mock("../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
+const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
+await Promise.all([
+  import("../auto-reply/dispatch.js"),
+  import("../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
+    runtime.prewarmConfigDrivenReplyRuntime(),
+  ),
+]);
+
+const ACCOUNT = "default";
+const WILDCARD_DENY = { "*": { deny: ["exec", "process", "nodes", "gateway"] } };
+
+// Signal names a sender by phone number and reports their UUID as an alias (#222513).
+const SIGNAL_SENDER = "+15551234567";
+const SIGNAL_UUID = "uuid:123e4567-e89b-12d3-a456-426614174000";
+const { signalPlugin } = await loadBundledPluginFacade<{ signalPlugin: ChannelPlugin }>({
+  pluginId: "signal",
+  artifactBasename: "channel-plugin-api.ts",
+});
+// A Telegram private chat's id is the sender's user id.
+const TELEGRAM_SENDER = "2222";
+const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+  pluginId: "telegram",
+  artifactBasename: "channel-plugin-api.ts",
+});
+
+// What each channel's inbound context reports for a direct message from the requester.
+const requesters = {
+  signal: {
+    plugin: signalPlugin,
+    sender: { id: SIGNAL_SENDER, aliases: [SIGNAL_UUID] },
+    chatId: SIGNAL_SENDER,
+  },
+  telegram: {
+    // Thread bindings need a running account's adapter; the DM tool policy stays Telegram's own.
+    plugin: { ...telegramPlugin, conversationBindings: undefined },
+    sender: { id: TELEGRAM_SENDER },
+    chatId: TELEGRAM_SENDER,
+  },
+} satisfies Record<
+  string,
+  { plugin: ChannelPlugin; sender: { id: string; aliases?: string[] }; chatId: string }
+>;
+
+type Row = {
+  label: string;
+  channel: keyof typeof requesters;
+  channels?: OpenClawConfig["channels"];
+  toolsBySender?: Record<string, { deny?: string[] }>;
+  // The interrupted turn left an exec call unresolved, and a later message in the shared direct
+  // session moved its route to another chat, so the turn resumes on the call's saved route.
+  movedRoute?: true;
+  outcome: "ran" | "gated";
+};
+
+const externalDelivery = (route: { channel: string; to: string; accountId: string }) => ({
+  kind: "external" as const,
+  route: { channel: route.channel, accountId: route.accountId, target: { to: route.to } },
+  context: route,
+  origin: { provider: route.channel, chatType: "direct" as const, accountId: route.accountId },
+});
+
+// Runs the requester's direct message once as an ordinary turn, or interrupts it with a real
+// shutdown capture and resumes it through startup, then reports whether its exec call ran.
+async function runRequesterTurn(
+  row: Row,
+  arm: "ordinary" | "resumed",
+  { signal, onTestFinished }: TestContext,
+) {
+  const channel = row.channel;
+  const { plugin, sender, chatId } = requesters[channel];
+  const target = {
+    agentId: "main",
+    sessionKey: row.movedRoute ? "agent:main:main" : `agent:main:${channel}:direct:${chatId}`,
+    sessionId: `requester-facts-${arm}`,
+  };
+  const route = { channel, to: `${channel}:${chatId}`, accountId: ACCOUNT };
+  let result: { offered?: boolean; outcome?: string; ran: boolean; warn: number } | undefined;
+  await runEventFixture(`requester-facts-${arm}`, onTestFinished, async (state) => {
+    const registry = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
+    setActivePluginRegistry(createTestRegistry([{ pluginId: channel, source: "test", plugin }]));
+    const config = await configureEventState(state, {
+      commands: { ownerAllowFrom: [`${channel}:${sender.id}`] },
+      channels: row.channels ?? {},
+      tools: {
+        profile: "coding",
+        codeMode: false,
+        toolSearch: false,
+        exec: { host: "gateway", mode: "full" },
+        ...(row.toolsBySender ? { toolsBySender: row.toolsBySender } : {}),
+      },
+    });
+    await replaceSessionEntry(target, {
+      sessionId: target.sessionId,
+      updatedAt: Date.now(),
+      permissionMode: "full",
+      chatType: "direct",
+      delivery: externalDelivery(route),
+    });
+    const owner = expectDefined(
+      decideChannelOwnerPrincipal(config, {
+        channelId: channel,
+        accountId: ACCOUNT,
+        senderId: sender.id,
+      }),
+      "channel owner",
+    );
+    const operatorAuthority = captureChannelOperatorRunAuthority({
+      ...owner,
+      getRuntimeConfig: () => config,
+    });
+    const inbound = buildChannelInboundEventContext({
+      channel,
+      accountId: ACCOUNT,
+      messageId: "101",
+      from: route.to,
+      sender: { ...sender, name: "Requester" },
+      conversation: { kind: "direct", id: chatId, routePeer: { kind: "direct", id: chatId } },
+      route: { agentId: "main", accountId: ACCOUNT, routeSessionKey: target.sessionKey },
+      reply: { to: route.to },
+      message: { rawBody: "Run the report" },
+      access: { commands: { authorized: true } },
+    });
+    bindCommandOwnerAuthority(inbound, {
+      channelPrincipal: { channelId: channel, accountId: ACCOUNT, senderId: sender.id },
+      operatorAuthority,
+      isCurrent: () => true,
+    });
+    const marker = path.join(state.workspaceDir, `${arm}-exec.txt`);
+    const seen: { to?: string; offered?: boolean; outcome?: string } = {};
+    const ran = createDeferred();
+    runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+      seen.to = params.messageTo;
+      const { tools, close } = await openEventToolHost(params, `${arm} turn`, {
+        includeShellTools: true,
+      });
+      const exec = tools.find((tool) => tool.name === "exec");
+      seen.offered = Boolean(exec);
+      seen.outcome = await (
+        exec
+          ? exec.execute(`${arm}-exec`, { command: `printf ran > '${marker}'` }).then(
+              (output) =>
+                typeof output.details === "object" &&
+                output.details !== null &&
+                Reflect.get(output.details, "gated") === true
+                  ? "gated"
+                  : "ran",
+              (error: unknown) => (error instanceof Error ? error.message : String(error)),
+            )
+          : Promise.resolve("absent")
+      ).finally(close);
+      ran.resolve();
+      return { payloads: [], meta: { durationMs: 1 } };
+    });
+    const warn = vi.fn();
+    if (arm === "ordinary") {
+      await getReplyFromConfig(inbound, undefined, config);
+    } else {
+      // The same message, interrupted by a restart: the tool authority it was admitted with.
+      await withSessionTurn(target, async (operation) => {
+        await expectDefined(operation, "interrupted turn").bindToolAuthoritySnapshotAsync({
+          personalToolOwner: {
+            operatorAuthority,
+            senderId: sender.id,
+            requesterOrigin: captureInboundRequesterOrigin(inbound, target.sessionKey),
+          },
+          fingerprint: () => "requester-facts",
+          fingerprintAsync: async () => "requester-facts",
+          project: () => "requester-facts",
+          projectAsync: async () => "requester-facts",
+        });
+        await persistRunningSessionsForRestart({ cfg: config });
+      });
+      if (row.movedRoute) {
+        // A live turn's marker also names its run, which its shell calls are saved under.
+        const runId = "interrupted-run";
+        const saved = expectDefined(
+          (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
+          "restart marker",
+        );
+        await applySessionEntryOperation(target, {
+          kind: "fields",
+          patch: {
+            activeWriterRunId: runId,
+            resumeAfterRestart: { ...saved, sourceRunId: runId },
+            delivery: externalDelivery({ ...route, to: `${channel}:3333` }),
+          },
+        });
+        // What the exec tool saves for a call it started: the chat, and who the turn ran for.
+        await applySessionEntryOperation(target, {
+          kind: "shell-call",
+          runId,
+          call: {
+            callId: "interrupted-exec",
+            key: shellCallReceipt(runId, "interrupted-exec").key,
+          },
+          notice: {
+            ...route,
+            replyToId: "101",
+            operatorSource: captureQueuedOperatorRecoverySource(operatorAuthority),
+          },
+        });
+      }
+      await resumeMarkedSessions({
+        context: createContext([], () => config),
+        signal: new AbortController().signal,
+        log: { warn },
+      });
+    }
+    await withinTest(ran.promise, signal);
+    const wrote = await fs.readFile(marker, "utf8").then(
+      (text) => text === "ran",
+      () => false,
+    );
+    result = { ...seen, ran: wrote, warn: warn.mock.calls.length };
+  });
+  return expectDefined(result, `${arm} turn result`);
+}
+
+// A sender's exception to a wildcard deny, and optionally a deny for one of the sender's channel
+// addresses, which is matched before the sender id entry.
+const senderRules = (channel: string, senderId: string, deny?: string) => ({
+  [`id:${senderId}`]: {},
+  ...(deny ? { [`channel:${channel}:${deny}`]: { deny: ["exec"] } } : {}),
+  ...WILDCARD_DENY,
+});
+// Telegram resolves a private chat's tool policy from the chat id.
+const telegramDmDeny = {
+  telegram: { direct: { [TELEGRAM_SENDER]: { tools: { deny: ["exec"] } } } },
+};
+
+it.for<Row>([
+  {
+    label: "Signal sender exception only",
+    channel: "signal",
+    toolsBySender: senderRules("signal", SIGNAL_SENDER),
+    outcome: "ran",
+  },
+  {
+    label: "Signal phone-number deny",
+    channel: "signal",
+    toolsBySender: senderRules("signal", SIGNAL_SENDER, SIGNAL_SENDER),
+    outcome: "gated",
+  },
+  {
+    label: "Signal UUID alias deny",
+    channel: "signal",
+    toolsBySender: senderRules("signal", SIGNAL_SENDER, SIGNAL_UUID),
+    outcome: "gated",
+  },
+  {
+    label: "Telegram sender exception only",
+    channel: "telegram",
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    outcome: "ran",
+  },
+  {
+    label: "Telegram sender exception and DM deny",
+    channel: "telegram",
+    channels: telegramDmDeny,
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    outcome: "gated",
+  },
+  {
+    label: "Telegram DM deny only",
+    channel: "telegram",
+    channels: telegramDmDeny,
+    outcome: "gated",
+  },
+  {
+    label: "Telegram sender exception only, resumed on a moved route",
+    channel: "telegram",
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    movedRoute: true,
+    outcome: "ran",
+  },
+  {
+    label: "Telegram sender exception and DM deny, resumed on a moved route",
+    channel: "telegram",
+    channels: telegramDmDeny,
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    movedRoute: true,
+    outcome: "gated",
+  },
+])(
+  "applies the same tool policy to a turn resumed after a restart: $label",
+  async (row, context) => {
+    const results = {
+      ordinary: await runRequesterTurn(row, "ordinary", context),
+      resumed: await runRequesterTurn(row, "resumed", context),
+    };
+    const expected = {
+      // Both arms reply to the requester's chat, not where the shared session moved to.
+      to: `${row.channel}:${requesters[row.channel].chatId}`,
+      offered: true,
+      outcome: row.outcome,
+      ran: row.outcome === "ran",
+      warn: 0,
+    };
+    expect(results).toEqual({ ordinary: expected, resumed: expected });
+  },
+);

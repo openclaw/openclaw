@@ -323,6 +323,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-restart-resume-custody.refusal.test.ts",
   "src/gateway/session-restart-resume-custody.test.ts",
   "src/gateway/session-restart-resume.admission.test.ts",
+  "src/gateway/session-restart-resume.requester-facts.test.ts",
   "src/gateway/session-restart-resume.scope.test.ts",
   "src/gateway/session-restart-resume.test.ts",
   "src/gateway/session-restart-resume.upgrade.test.ts",
