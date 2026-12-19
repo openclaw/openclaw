@@ -2191,6 +2191,9 @@ it.each([
   "paged offline",
   "paged after error",
   "paged slow",
+  "paged slow failure",
+  "paged queued failure",
+  "paged queued failure without start",
 ] as const)("applies only a current terminal result across promotion (%s)", async (during) => {
   const {
     client,
@@ -2202,7 +2205,12 @@ it.each([
     submissionStore,
     readWorkerStatus,
   } = await startQueuedWorker();
-  await startTurn(client, "turn-c");
+  const failed = during.includes("failure");
+  const queuedFailure = during.startsWith("paged queued");
+  const slow = during.startsWith("paged slow");
+  if (during !== "paged queued failure without start") {
+    await startTurn(client, "turn-c");
+  }
   const full = completedFollowupHistory("B", "C");
   if (during === "empty") {
     full.thread.turns?.splice(-1, 1, ...(threadRead({ turnId: "turn-c" }).thread.turns ?? []));
@@ -2214,7 +2222,7 @@ it.each([
     expect(read.mock.calls.length).toBeGreaterThan(1);
     client.setThreadRead("child-thread", new Error("Worker unloaded"));
   } else if (during.startsWith("paged")) {
-    const missing = during !== "paged" && during !== "paged failure";
+    const missing = during !== "paged" && !failed;
     const details = createDeferred<void>();
     const reportError = () =>
       client.notify({
@@ -2235,7 +2243,7 @@ it.each([
         await headers.promise;
         return {
           data: ["turn-c", "turn-b", "turn-a"].map((id) =>
-            id === "turn-c" && during === "paged failure"
+            id === "turn-c" && failed
               ? { id, status: "failed", error: { message: "" }, items: [] }
               : { id, status: "completed", items: [] },
           ),
@@ -2243,10 +2251,13 @@ it.each([
       }
       if (method === "thread/items/list") {
         items((params as { turnId: string }).turnId);
-        if (during === "paged slow") {
+        if (slow) {
           await details.promise;
         }
-        if (during !== "paged" || (params as { cursor?: string }).cursor) {
+        if (
+          (during !== "paged" && during !== "paged slow failure") ||
+          (params as { cursor?: string }).cursor
+        ) {
           throw new Error("Worker unloaded");
         }
         return {
@@ -2260,13 +2271,13 @@ it.each([
       await vi.advanceTimersByTimeAsync(2000);
       expect(requested).toHaveBeenCalledOnce();
       client.setThreadRead("child-thread", new Error("Worker unloaded"));
-      if (during === "paged slow") {
+      if (slow || queuedFailure) {
         headers.resolve();
         await vi.advanceTimersByTimeAsync(0);
         expect(items).toHaveBeenCalledExactlyOnceWith("turn-c");
       }
       await completeTurn(client, "turn-b", "result B");
-      if (during !== "paged slow") {
+      if (!slow && !queuedFailure) {
         expect(items).not.toHaveBeenCalled();
         if (during === "paged after error") {
           await reportError();
@@ -2275,7 +2286,7 @@ it.each([
       }
       await vi.advanceTimersByTimeAsync(0);
       expect(items).toHaveBeenCalledExactlyOnceWith("turn-c");
-      if (missing) {
+      if (missing || slow) {
         if (during !== "paged after error") {
           await reportError();
         }
@@ -2324,7 +2335,8 @@ it.each([
     expect(readWorkerStatus()).not.toBe("completed");
     await completeTurn(client, "turn-c", "result C");
   }
-  if (during === "paged failure") {
+  const incompleteFailure = failed && !slow;
+  if (incompleteFailure) {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalledWith(
       expect.objectContaining({ childSessionKey: "codex-thread:child-thread:turn:turn-c" }),
@@ -2332,8 +2344,8 @@ it.each([
   }
   await vi.advanceTimersByTimeAsync(7_000);
 
-  await expectBothDelivered(during === "paged failure" ? "Subagent failed." : "result C");
-  if (during === "paged failure") {
+  await expectBothDelivered(incompleteFailure ? "Subagent failed." : "result C");
+  if (failed) {
     expect(runtime.deliverAgentHarnessCompletion).toHaveBeenLastCalledWith(
       expect.objectContaining({ status: "failed" }),
     );

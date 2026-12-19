@@ -2781,9 +2781,7 @@ class Monitor {
       transferQueuedModelExecution(child, pending);
       claimOwner = pending.admittedOwner;
       transitioned = true;
-      if (pending.admittedSubmission) {
-        this.submissions.transferQueued(known.parent, pending.admittedSubmission);
-      }
+      this.submissions.transferQueued(known.parent, pending);
       known.pendingTurns.shift();
       releaseCompletionCustody(pending);
       known.turnId = known.pendingTurns.at(-1)?.turnId ?? child.nativeTurnId;

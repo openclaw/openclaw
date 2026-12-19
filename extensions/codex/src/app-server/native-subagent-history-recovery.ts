@@ -397,8 +397,7 @@ export class CodexNativeSubagentHistoryRecovery {
       }
       const current = !latestTurn ? this.knownChildren.get(childThreadId)?.assignment : undefined;
       const unresolvedCurrentAssignment =
-        current?.runId === assignment.runId &&
-        this.children.get(current.runId)?.nativeTurnState !== "completed";
+        current?.runId === assignment.runId && !awaitsTurnDetails(this.children.get(current.runId));
       if (latestTurnStatus === "inprogress" && matchesAssignment) {
         selected = latestTurn;
         threadState = "active";
@@ -598,8 +597,15 @@ export function hasTurnFallback(child: ChildState): boolean {
   );
 }
 
-export function awaitsTurnDetails(child: ChildState): boolean {
-  return child.nativeTurnState === "completed" || hasTurnFallback(child);
+export function awaitsTurnDetails(child: ChildState | undefined): boolean {
+  if (!child) {
+    return false;
+  }
+  return (
+    child.nativeTurnState === "completed" ||
+    child.nativeTurnState === "failed" ||
+    hasTurnFallback(child)
+  );
 }
 
 export function retainTurnCompletion(

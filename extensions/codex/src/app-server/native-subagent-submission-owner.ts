@@ -64,8 +64,8 @@ import {
 } from "./protocol.js";
 import { CodexThreadHistory } from "./thread-history.js";
 
-type SubmissionHistory = HistoryCompletion & {
-  turn: JsonObject;
+type SubmissionTurn = HistoryCompletion & { turn: JsonObject };
+type SubmissionHistory = SubmissionTurn & {
   turns: readonly (CodexTurn | JsonObject)[];
 };
 
@@ -76,6 +76,7 @@ type SubmissionCustody = {
   release: () => void;
   recorded: Promise<void>;
   restartProtected: boolean;
+  pendingFailure?: SubmissionTurn;
   assignmentOnly?: boolean;
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
@@ -994,10 +995,16 @@ export class CodexNativeSubagentSubmissionOwner {
     return () => this.pauseWhileWaiting(state, custody);
   }
 
-  transferQueued(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
-    const custody = this.queuedCustody(state, receipt);
+  transferQueued(state: ParentState, pending: KnownChild["pendingTurns"][number]): void {
+    const receipt = pending.admittedSubmission;
+    const custody = receipt && this.queuedCustody(state, receipt);
     if (custody) {
       this.transferExecution(custody);
+      if (custody.pendingFailure && !pending.completion) {
+        void this.completePromotedTurn(state, custody, custody.pendingFailure).catch(
+          (error: unknown) => logRecoveryFailure(custody.receipt.childThreadId, error),
+        );
+      }
     }
   }
 
@@ -1167,16 +1174,19 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!successor || !isCurrent()) {
       return undefined;
     }
-    if (thread.historyMode === "paginated" && successor.status === "completed") {
+    if (
+      thread.historyMode === "paginated" &&
+      (successor.status === "completed" || successor.status === "failed")
+    ) {
       const child = this.promotedChild(state, custody);
       if (child && !awaitsTurnDetails(child)) {
-        child.nativeTurnState = "completed";
+        child.nativeTurnState = successor.status;
         this.dependencies.recovery.clearSystemErrorFallback(child);
       } else if (!child) {
         const known = this.dependencies.knownChildren.get(childThreadId);
         const pending = known?.pendingTurns.find((entry) => entry.admittedSubmission === receipt);
         if (pending && !pending.completion && known?.parent === state) {
-          pending.state = "completed";
+          pending.state = successor.status;
         }
       }
     }
@@ -1214,7 +1224,7 @@ export class CodexNativeSubagentSubmissionOwner {
   private async completePromotedTurn(
     state: ParentState,
     custody: SubmissionCustody,
-    history: SubmissionHistory,
+    history: SubmissionTurn,
   ): Promise<void> {
     const child = this.promotedChild(state, custody);
     if (!child) {
@@ -1329,11 +1339,12 @@ export class CodexNativeSubagentSubmissionOwner {
 
   private admitTurn(
     state: ParentState,
-    { receipt, owner, completionCustody }: SubmissionCustody,
+    custody: SubmissionCustody,
     turn: JsonObject,
     observation?: SubmissionHistory,
     options?: { deferPromotion: boolean },
   ): boolean {
+    const { receipt, owner, completionCustody } = custody;
     if (
       readString(turn, "id") !== receipt.submissionId ||
       this.disposed ||
@@ -1415,7 +1426,7 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     if (queuedOnly) {
       const completion = observation
-        ? observation.completion
+        ? (observation.completion ?? observation.fallbackCompletion)
         : hasTerminalPayload && readTurnCompletion(turn, receipt.childThreadId, "notification");
       if (
         !completion ||
@@ -1497,6 +1508,9 @@ export class CodexNativeSubagentSubmissionOwner {
       }
       if (!pending.completion) {
         pending.state = nativeState;
+        if (observation?.fallbackCompletion) {
+          custody.pendingFailure = { turn, fallbackCompletion: observation.fallbackCompletion };
+        }
       }
       pending.admittedSubmission = receipt;
       pending.completionCustody ??= completionCustody?.retain();
