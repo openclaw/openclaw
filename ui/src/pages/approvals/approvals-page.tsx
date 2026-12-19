@@ -492,10 +492,9 @@ export function ApprovalsPage() {
                       </For>
                     </ul>
                   )}
-                  <div class="data-table-pagination">
-                    <div class="data-table-pagination__info">{t("approvalHistory.retention")}</div>
-                    <div class="data-table-pagination__controls">
-                      {view().nextCursor ? (
+                  {view().nextCursor ? (
+                    <div class="data-table-pagination">
+                      <div class="data-table-pagination__controls">
                         <button
                           disabled={!view().connected || loadingMore()}
                           onClick={() => void loadPage(false)}
@@ -506,9 +505,9 @@ export function ApprovalsPage() {
                               : "approvalHistory.loadMore",
                           )}
                         </button>
-                      ) : null}
+                      </div>
                     </div>
-                  </div>
+                  ) : null}
                 </Loading>
               </SettingsSection>
             </>
