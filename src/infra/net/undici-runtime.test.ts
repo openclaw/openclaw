@@ -5,6 +5,7 @@ import {
   registerActiveManagedProxyUrl,
   stopActiveManagedProxyRegistration,
 } from "./proxy/active-proxy-state.js";
+import { createPooledHttp1Agent } from "./undici-dispatcher-options.js";
 import {
   createHttp1Agent,
   createHttp1EnvHttpProxyAgent,
@@ -44,7 +45,7 @@ class MockAgent extends EventEmitter {
     if (typeof factory !== "function") {
       throw new Error("expected origin dispatcher factory");
     }
-    return factory(new URL("https://service.test"), options) as EventEmitter;
+    return factory.call(this, new URL("https://service.test"), options) as EventEmitter;
   }
 }
 
@@ -149,6 +150,30 @@ it("loads lazily, retries failed initialization, and reuses the installed API be
   );
 
   expect(output.trim()).toBe("ok");
+});
+it("keeps a callable origin factory when an explicit factory is undefined", () => {
+  const agent = createHttp1Agent({ factory: undefined }) as unknown as MockAgent;
+  const client = agent.createOriginDispatcher({ connections: 1 });
+
+  expect(client).toBeInstanceOf(MockClient);
+  expect(poolCtor).not.toHaveBeenCalled();
+});
+it.each(["direct", "pooled"])("preserves the %s Agent as the custom factory receiver", (mode) => {
+  const customDispatcher = createHttp1Agent();
+  const receivers: unknown[] = [];
+  function factory(this: unknown) {
+    receivers.push(this);
+    return customDispatcher;
+  }
+  const dispatcher =
+    mode === "direct"
+      ? createHttp1Agent({ factory })
+      : createPooledHttp1Agent("https://service.test", { factory });
+  const agent = dispatcher as unknown as MockAgent;
+
+  expect(agent.createOriginDispatcher({ connections: 1 })).toBe(customDispatcher);
+  expect(receivers).toHaveLength(1);
+  expect(receivers[0]).toBe(agent);
 });
 it("handles an internal error from direct agent client before connect", () => {
   const agent = createHttp1Agent() as unknown as MockAgent;

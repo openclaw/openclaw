@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import { floorPositiveFiniteNumber as normalizedTimeout } from "@openclaw/normalization-core/number-coercion";
 import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Dispatcher } from "undici";
 import { addActiveManagedProxyTlsOptions } from "./proxy/managed-proxy-undici.js";
 import { withUndiciErrorDiagnostics } from "./undici-error-diagnostics.js";
 import { resolveUndiciAutoSelectFamilyConnectOptions } from "./undici-family-policy.js";
@@ -106,14 +107,20 @@ function createUndiciOriginDispatcher(
     : createUndiciPool(origin, options);
 }
 
+type Http1AgentOptions = NonNullable<UndiciAgentOptions> & {
+  factory: NonNullable<NonNullable<UndiciAgentOptions>["factory"]>;
+};
+
 export function buildHttp1AgentOptions(
   options: UndiciAgentOptions = {},
   timeoutMs?: number,
-): NonNullable<UndiciAgentOptions> {
+): Http1AgentOptions {
   const timeout = normalizedTimeout(timeoutMs);
+  // oxlint-disable-next-line typescript/unbound-method -- Undici invokes the factory with the Agent as its receiver.
+  const { factory = createUndiciOriginDispatcher } = options;
   return {
-    factory: createUndiciOriginDispatcher,
     ...options,
+    factory,
     allowH2: false,
     connect:
       typeof options.connect === "function"
@@ -126,6 +133,34 @@ export function buildHttp1AgentOptions(
     bodyTimeout: timeout ?? options.bodyTimeout ?? globalUndiciStreamTimeoutMs,
     headersTimeout: timeout ?? options.headersTimeout ?? globalUndiciStreamTimeoutMs,
   };
+}
+
+const pooledOriginDispatchers = new WeakMap<object, WeakRef<Dispatcher>>();
+
+export function createPooledHttp1Agent(
+  pooledOrigin: string,
+  options: UndiciAgentOptions,
+  timeoutMs?: number,
+): import("undici").Agent {
+  const { Agent } = loadUndiciModule(["Agent"]);
+  const prepared = buildHttp1AgentOptions(options, timeoutMs);
+  const agent: import("undici").Agent = new Agent({
+    ...prepared,
+    factory(origin, childOptions) {
+      const child = prepared.factory.call(this, origin, childOptions);
+      if ((typeof origin === "string" ? new URL(origin) : origin).origin === pooledOrigin) {
+        pooledOriginDispatchers.set(agent, new WeakRef(child));
+      }
+      return child;
+    },
+  });
+  return withUndiciErrorDiagnostics(agent);
+}
+
+export function takePooledHttp1OriginDispatcher(agent: object): Dispatcher | undefined {
+  const origin = pooledOriginDispatchers.get(agent);
+  pooledOriginDispatchers.delete(agent);
+  return origin?.deref();
 }
 
 export function buildHttp1ProxyAgentOptions(

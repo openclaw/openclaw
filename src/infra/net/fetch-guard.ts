@@ -40,7 +40,10 @@ import {
   SsrFBlockedError,
   type SsrFPolicy,
 } from "./ssrf.js";
-import { globalUndiciStreamTimeoutMs } from "./undici-dispatcher-options.js";
+import {
+  createPooledHttp1Agent,
+  globalUndiciStreamTimeoutMs,
+} from "./undici-dispatcher-options.js";
 import { resolveUndiciAutoSelectFamilyConnectOptions } from "./undici-family-policy.js";
 import { createHttp1EnvHttpProxyAgent } from "./undici-runtime.js";
 
@@ -577,12 +580,10 @@ async function fetchWithSsrFGuardInternal(
           dispatcherLease = params.dispatcherPool.acquire({
             key,
             createDispatcher: () =>
-              createPinnedDispatcher(
-                pinned,
-                familyConnect ? { mode: "direct", connect: familyConnect } : undefined,
-                policyForUrl,
+              createPooledHttp1Agent(
+                parsedUrl.origin,
+                { ...streamTimeouts, connect: { ...familyConnect, lookup: pinned.lookup } },
                 timeoutMs,
-                streamTimeoutMs,
               ),
           });
           dispatcher = dispatcherLease
