@@ -201,6 +201,9 @@ const enCron = {
       transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",
+      transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
+      transferDraftChanged:
+        "The automation changed during the transfer. Your edits are still here. Copy them before reloading the automation.",
       ownerUnassigned: "Unassigned",
       requiredSr: "required",
       fieldName: "Name",

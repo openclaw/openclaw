@@ -92,9 +92,10 @@ owner-only change to a personal profile also takes effect immediately when
 the automation can keep using that recipient's existing authorization.
 
 While a transfer offer is pending, the current owner and schedule stay in
-effect. The current owner can cancel the offer. When the recipient selects
-**Accept and use my account**, the automation keeps its next scheduled run
-and does not run immediately.
+effect. Save or discard any edits before accepting or canceling the offer.
+The current owner can cancel it. When the recipient selects **Accept and use
+my account**, the automation keeps its next scheduled run and does not run
+immediately.
 
 Transferring an active automation to **Shared owner** always requires
 acceptance. The recipient must connect as the OpenClaw ID owner

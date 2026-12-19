@@ -208,18 +208,34 @@ type CronSaveResult = { saved: false } | { saved: true; jobId: string };
 
 export async function acceptCronHandoff(state: CronState, job: CronJob, receiver: string) {
   if (
+    state.cronEditingJob !== job ||
     !job.pendingOwnerProfileId ||
     (job.pendingOwnerProfileId !== receiver && job.ownerProfileId !== receiver)
   ) {
     return;
   }
+  if (state.cronFormEdited) {
+    state.cronNotice = t("cron.form.transferDraft");
+    return;
+  }
+  const form = state.cronForm;
   await withCronBusy(state, job, async (client, _feedback, isCurrent) => {
     const saved = await patchCronJobDefinition(client, job, { ownerProfileId: receiver });
     if (!isCurrent()) {
       return;
     }
-    if (state.cronEditingJob?.id === saved.id) {
-      startCronEdit(state, saved);
+    if (state.cronEditingJob === job && saved.id === job.id) {
+      if (state.cronForm === form && !state.cronFormEdited) {
+        startCronEdit(state, saved);
+      } else if (state.cronFormEdited) {
+        state.cronEditingJob = { ...job, pendingOwnerProfileId: saved.pendingOwnerProfileId };
+        if (
+          saved.ownerProfileId !== job.ownerProfileId ||
+          saved.configRevision !== job.configRevision
+        ) {
+          state.cronNotice = t("cron.form.transferDraftChanged");
+        }
+      }
     }
     await reloadCronJobsSnapshot(state);
   });
