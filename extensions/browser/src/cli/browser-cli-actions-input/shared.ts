@@ -87,7 +87,7 @@ function decodeJsonInput(buffer: Buffer, source: string): string {
   if (!isUtf8(buffer)) {
     throw new Error(`${source} must be valid UTF-8.`);
   }
-  return buffer.toString("utf8");
+  return buffer.toString("utf8").replace(/^\uFEFF/, "");
 }
 
 export async function readFields(opts: {
