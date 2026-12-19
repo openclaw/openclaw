@@ -140,13 +140,13 @@ export async function sandboxRecreateCommand(
         : null;
       if (recovery) {
         runtime.log(
-          `Legacy runtime: ${recovery.containerName}\nEngine: ${recovery.engine} ${recovery.target}\nEndpoint: ${recovery.endpoint}\nContainer: ${recovery.id ?? "absent"}${recovery.store ? `\nStore: ${recovery.store}` : ""}${recovery.recoveryDirectory ? `\nRecovery: ${recovery.recoveryDirectory}` : "\nNo runtime data remains on this engine to archive."}`,
+          `Legacy runtime: ${recovery.containerName}\nEngine: ${recovery.engine} ${recovery.target}\nEndpoint: ${recovery.endpoint}\nContainer: ${recovery.id ?? "absent"}${recovery.store ? `\nStore: ${recovery.store}` : ""}${recovery.id ? "" : "\nNo runtime remains on this engine."}`,
         );
         if (
           !selected.force &&
           (await clackConfirm({
             message: recovery.id
-              ? "Confirm this is the original engine and runtime. Preserve its data and recreate it?"
+              ? "Confirm this is the original engine and runtime. Stop and retain it for recreation?"
               : "Confirm this is the original engine and the runtime is gone. Remove its stale registry entry?",
             initialValue: false,
           })) !== true
@@ -157,8 +157,8 @@ export async function sandboxRecreateCommand(
         assertCurrent();
         await recovery.run();
         runtime.log(
-          recovery.recoveryDirectory
-            ? `Recovered ${recovery.containerName} to ${recovery.recoveryDirectory}. The runtime will be recreated when its agent is next used.`
+          recovery.id
+            ? `Retained ${recovery.containerName} on its original engine. The runtime will be recreated when its agent is next used.`
             : `Removed the stale registry entry for ${recovery.containerName}. The runtime will be recreated when its agent is next used.`,
         );
         return;

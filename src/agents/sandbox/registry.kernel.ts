@@ -615,23 +615,12 @@ function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMig
     typeof value.id !== "string" ||
     !/^[a-f0-9]{64}$/u.test(value.id) ||
     (value.engineId !== "docker" && value.engineId !== "podman") ||
-    typeof value.recoveryDirectory !== "string" ||
-    !Array.isArray(value.files) ||
-    !value.files.every(
-      (file: unknown) =>
-        isRecord(file) &&
-        typeof file.path === "string" &&
-        typeof file.bytes === "number" &&
-        typeof file.sha256 === "string",
-    ) ||
     (value.engineTarget !== undefined &&
       (!isRecord(value.engineTarget) ||
         typeof value.engineTarget.key !== "string" ||
         !Array.isArray(value.engineTarget.globalArgs) ||
         !value.engineTarget.globalArgs.every((arg: unknown) => typeof arg === "string"))) ||
     (value.engineStore !== undefined && typeof value.engineStore !== "string") ||
-    (value.pausedByMigration !== undefined && typeof value.pausedByMigration !== "boolean") ||
-    (value.archiveRecovery !== undefined && typeof value.archiveRecovery !== "boolean") ||
     (value.retainedName !== undefined && typeof value.retainedName !== "string") ||
     (value.retainedAtMs !== undefined && typeof value.retainedAtMs !== "number") ||
     (value.replacementReadyAtMs !== undefined && typeof value.replacementReadyAtMs !== "number") ||
@@ -685,9 +674,6 @@ export function writeSharedWorkspaceMigrationInDatabase(
   }
   if (prior?.phase === "completed" || (input.begin && prior?.phase === "retained")) {
     return prior;
-  }
-  if (prior?.archiveRecovery) {
-    migration = { ...migration, archiveRecovery: true };
   }
   if (
     prior?.phase === "retained" &&

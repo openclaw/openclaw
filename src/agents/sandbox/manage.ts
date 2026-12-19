@@ -129,7 +129,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   assertCurrent: () => void;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
-  preserve?: (remove: (signal?: AbortSignal) => Promise<void>) => Promise<void>;
+  retain?: () => Promise<void>;
   retainRegistry?: boolean;
   dockerTarget?: SandboxContainerEngineTarget;
 }): Promise<void> {
@@ -167,7 +167,7 @@ export async function removeSandboxRuntimeGeneration(params: {
     id,
     assertCurrent,
     signal: params.signal,
-    preserve: params.preserve,
+    retain: params.retain,
   });
   const assertAbsent = async () => {
     const named = await execContainer(

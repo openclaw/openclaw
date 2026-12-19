@@ -3,7 +3,6 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 import { containerHasTerminated, containerState } from "./container-inspect.js";
 import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import type { SharedWorkspaceMigration } from "./shared-workspace-migration.types.js";
-import type { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
 function retainedName(id: string): string {
   return `openclaw-recovery-${id.slice(0, 40)}`;
@@ -15,7 +14,7 @@ function explicitRecoveryRequired(
   cause?: unknown,
 ): Error {
   return new Error(
-    `Legacy sandbox ${migration.containerName} ${reason}. Select its original engine and run openclaw sandbox recreate --runtime ${migration.containerName}${migration.kind === "browser" ? " --browser" : ""} to preserve its writable data.`,
+    `Legacy sandbox ${migration.containerName} ${reason}. Recover any needed data from immutable container ${migration.id} through its original ${migration.engineId} engine, then remove that exact container and run openclaw sandbox recreate --runtime ${migration.containerName}${migration.kind === "browser" ? " --browser" : ""} to reconcile its registry entry.`,
     { cause },
   );
 }
@@ -76,9 +75,13 @@ export async function assertRetainedSharedWorkspaceRuntimeStopped(params: {
   }
 }
 
-export async function retainSharedWorkspaceRuntime(
-  params: Parameters<typeof preserveSharedWorkspaceRuntime>[0],
-): Promise<void> {
+export async function retainSharedWorkspaceRuntime(params: {
+  engine: SandboxContainerEngine;
+  migration: SharedWorkspaceMigration;
+  assertCurrent: () => void;
+  signal?: AbortSignal;
+  recovered: (migration: SharedWorkspaceMigration) => Promise<void>;
+}): Promise<void> {
   const { engine, migration, assertCurrent, signal } = params;
   if (!/^[a-f0-9]{64}$/u.test(migration.id) || !migration.runtime) {
     throw new Error("Invalid retained sandbox identity");
@@ -136,7 +139,6 @@ export async function retainSharedWorkspaceRuntime(
     mountSources: state.mounts
       .filter((mount) => mount.type === "bind")
       .map((mount) => getSandboxHostPathPolicyKey(mount.source)),
-    pausedByMigration: false,
   };
   await assertRetainedSharedWorkspaceRuntimeStopped({ engine, migration: recovered, signal });
   assertCurrent();

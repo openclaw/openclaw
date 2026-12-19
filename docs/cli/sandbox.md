@@ -126,9 +126,11 @@ Podman pruning can also remove stopped containers. Interrupted preparation resum
 on retry. Only a relevant runtime whose ownership, engine, or safe stopping cannot
 be established requires operator intervention.
 
-Containers that remove themselves when stopped, or whose engine cannot disable an
-active restart policy, use the named recovery command below. This includes older
-Podman versions that cannot update restart policies in place.
+If a container removes itself when stopped, or its engine cannot disable an
+active restart policy, OpenClaw leaves it untouched. Recover any needed data
+through its original engine, remove that exact container, and use the named
+command below to reconcile its registry entry. This includes older Podman
+versions that cannot update restart policies in place.
 
 If automatic preparation identifies a blocker, select the original engine and run
 `sandbox recreate --runtime <name>` (add `--browser` for a browser runtime).

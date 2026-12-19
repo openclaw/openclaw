@@ -4,7 +4,6 @@ import type { SandboxBrowserRegistryEntry, SandboxRegistryEntry } from "./regist
 export type SharedWorkspaceRuntime =
   | { kind: "container"; entry: SandboxRegistryEntry }
   | { kind: "browser"; entry: SandboxBrowserRegistryEntry };
-export type SharedWorkspaceRecoveryFile = { path: string; bytes: number; sha256: string };
 export type SharedWorkspaceMigration = {
   key: string;
   phase: "pending" | "recovered" | "retained" | "completed";
@@ -16,10 +15,6 @@ export type SharedWorkspaceMigration = {
   engineId: "docker" | "podman";
   engineTarget?: SandboxContainerEngineTarget;
   engineStore?: string;
-  recoveryDirectory: string;
-  files: SharedWorkspaceRecoveryFile[];
-  pausedByMigration?: boolean;
-  archiveRecovery?: boolean;
   retainedName?: string;
   retainedAtMs?: number;
   replacementReadyAtMs?: number;

@@ -273,7 +273,6 @@ it.each([false, true])(
       target: "docker:original",
       endpoint: "--host unix:///tmp/original.sock",
       id: "1".repeat(64),
-      recoveryDirectory: "/tmp/recovery",
       run,
     });
     clackConfirm.mockResolvedValue(accepted);

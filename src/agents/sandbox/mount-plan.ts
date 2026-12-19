@@ -61,25 +61,21 @@ type ContainerMountInfo = {
   destination: string;
   backing: string;
   writable: boolean;
-  filesystem: string;
 };
 
-async function readContainerMountInfo(params: {
+export async function resolveSandboxContainerOnlyMounts(params: {
   engine: SandboxContainerEngine;
   containerName: string;
-  mountInfoPath?: "/proc/1/mountinfo";
   assertCurrent?: () => void;
-}): Promise<Map<string, ContainerMountInfo>> {
+  mounts?: readonly InspectedSandboxMount[];
+}): Promise<string[]> {
+  params.assertCurrent?.();
+  const inspected = params.mounts ?? (await inspectSandboxMounts(params));
   params.assertCurrent?.();
   const deadline = AbortSignal.timeout(5_000);
   const { stdout } = await execContainer(
     params.engine,
-    [
-      "exec",
-      params.containerName,
-      params.mountInfoPath ? "/bin/cat" : "cat",
-      params.mountInfoPath ?? "/proc/self/mountinfo",
-    ],
+    ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
     { signal: deadline },
   ).catch((error: unknown) => {
     if (deadline.aborted && isAbortError(error)) {
@@ -103,17 +99,11 @@ async function readContainerMountInfo(params: {
       destination: decodeMountInfoPath(destination),
       backing: `${device}\0${decodeMountInfoPath(root)}`,
       writable: options.split(",").includes("rw"),
-      filesystem: line.slice(separator + 3).split(" ")[0]!,
     });
   }
   if (entries.size === 0) {
     throw new Error("Container mountinfo did not return a mount table.");
   }
-  params.assertCurrent?.();
-  return entries;
-}
-
-function indexContainerMountInfo(entries: Map<string, ContainerMountInfo>) {
   const byDestination = new Map<string, ContainerMountInfo[]>();
   const byParent = new Map<string, ContainerMountInfo[]>();
   const covered = new Set<string>();
@@ -129,9 +119,6 @@ function indexContainerMountInfo(entries: Map<string, ContainerMountInfo>) {
     }
   }
   const visible = (entry: ContainerMountInfo) => {
-    if (covered.has(entry.id)) {
-      return false;
-    }
     const visited = new Set<string>();
     for (let current = entry; !visited.has(current.id);) {
       visited.add(current.id);
@@ -158,74 +145,10 @@ function indexContainerMountInfo(entries: Map<string, ContainerMountInfo>) {
     }
     return false;
   };
-  return { byDestination, visible };
-}
-
-export async function resolveSandboxRecoverableTmpfsMounts(params: {
-  engine: SandboxContainerEngine;
-  containerName: string;
-  mounts: readonly InspectedSandboxMount[];
-  mountInfoPath?: "/proc/1/mountinfo";
-  assertCurrent?: () => void;
-}): Promise<string[]> {
-  const entries = await readContainerMountInfo(params);
-  const { byDestination, visible } = indexContainerMountInfo(entries);
-  const ambiguous = () =>
-    new Error(
-      "Cannot establish legacy sandbox mount ownership from its live mount table. " +
-        "Runtime retained; recover it manually on its original engine before confirming cleanup.",
-    );
-  for (const mount of params.mounts) {
-    const actual = byDestination.get(mount.destination);
-    const entry = actual?.[0];
-    if (
-      actual?.length !== 1 ||
-      !entry ||
-      !visible(entry) ||
-      (mount.type === "tmpfs" && entry.filesystem !== "tmpfs") ||
-      (mount.type === "volume" && entry.filesystem === "tmpfs")
-    ) {
-      throw ambiguous();
-    }
-  }
-  const owners = params.mounts.toSorted(
-    (left, right) => right.destination.length - left.destination.length,
-  );
-  const destinations = new Set<string>();
-  for (const entry of entries.values()) {
-    if (entry.filesystem !== "tmpfs") {
-      continue;
-    }
-    if (!visible(entry)) {
-      throw ambiguous();
-    }
-    const owner = owners.find((mount) =>
-      isPathInsideContainerRoot(mount.destination, entry.destination),
-    );
-    if (!owner || owner.type === "tmpfs") {
-      destinations.add(entry.destination);
-    } else if (entry.destination !== owner.destination) {
-      throw ambiguous();
-    }
-  }
-  return [...destinations];
-}
-
-export async function resolveSandboxContainerOnlyMounts(params: {
-  engine: SandboxContainerEngine;
-  containerName: string;
-  assertCurrent?: () => void;
-  mounts?: readonly InspectedSandboxMount[];
-}): Promise<string[]> {
-  params.assertCurrent?.();
-  const inspected = params.mounts ?? (await inspectSandboxMounts(params));
-  params.assertCurrent?.();
-  const entries = await readContainerMountInfo(params);
-  const { byDestination, visible } = indexContainerMountInfo(entries);
   const masks = new Set(byDestination.keys());
   for (const mount of inspected) {
     const group = byDestination.get(mount.destination) ?? [];
-    const tops = group.filter(visible);
+    const tops = group.filter((entry) => !covered.has(entry.id) && visible(entry));
     const top = tops[0];
     if (
       mount.type === "bind" &&

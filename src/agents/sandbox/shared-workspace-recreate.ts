@@ -89,7 +89,7 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
     signal: createSharedWorkspaceProbeSignal(params.signal),
   });
   params.assertCurrent();
-  if (!state.exists && pending?.phase !== "recovered") {
+  if (!state.exists) {
     return {
       containerName: entry.containerName,
       engine: engine.displayName,
@@ -97,7 +97,6 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
       endpoint: target.globalArgs.join(" ") || "native local store",
       ...(engineStore ? { store: engineStore } : {}),
       id: null,
-      recoveryDirectory: null,
       run: async () => {
         if (backend === "docker") {
           await assertSharedWorkspaceDockerTargetSelected(target, params.signal);
@@ -154,7 +153,6 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
     endpoint: target.globalArgs.join(" ") || "native local store",
     ...(engineStore ? { store: engineStore } : {}),
     id: migration.id,
-    recoveryDirectory: migration.recoveryDirectory,
     run: async () => {
       params.assertCurrent();
       if (backend === "docker") {
@@ -168,7 +166,6 @@ export async function prepareLegacySharedWorkspaceRecreation(params: {
         assertCurrent: params.assertCurrent,
         signal: params.signal,
         pending: migration,
-        archiveRecovery: true,
       });
     },
   };

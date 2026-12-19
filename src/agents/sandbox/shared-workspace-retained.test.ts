@@ -29,8 +29,6 @@ const migration = (): SharedWorkspaceMigration => ({
   createdAtMs: 1,
   id,
   engineId: "docker",
-  recoveryDirectory: "/recovery",
-  files: [],
   runtime: {
     kind: "container",
     entry: {
@@ -45,9 +43,6 @@ const migration = (): SharedWorkspaceMigration => ({
 const callbacks = () => ({
   assertCurrent: vi.fn(),
   recovered: vi.fn(async (_migration: SharedWorkspaceMigration) => {}),
-  remove: vi.fn(async () => {}),
-  resume: vi.fn(async () => {}),
-  cleanupHelper: vi.fn(async () => {}),
 });
 
 beforeEach(() => {
@@ -134,7 +129,6 @@ it.each([DOCKER_SANDBOX_ENGINE, PODMAN_SANDBOX_ENGINE])(
         mountSources: ["/workspaces", "/custom"],
       }),
     );
-    expect(hooks.remove).not.toHaveBeenCalled();
     expect(vi.mocked(execContainer).mock.calls.map(([, args]) => args[0])).not.toContain("export");
   },
 );
@@ -201,7 +195,6 @@ it.each(["rejected", "ignored"])(
         .filter((args) => args[0] !== "inspect"),
     ).toEqual([["update", "--restart=no", id]]);
     expect(hooks.recovered).not.toHaveBeenCalled();
-    expect(hooks.remove).not.toHaveBeenCalled();
   },
 );
 

@@ -10,7 +10,6 @@ import {
   compareSandboxMountPlan,
   resolveSandboxContainerOnlyMounts,
   sandboxContainerShowsWorkspacePaths,
-  resolveSandboxRecoverableTmpfsMounts,
 } from "./mount-plan.js";
 
 vi.mock("./container-engine.js", () => ({
@@ -68,100 +67,6 @@ function prepare(access: "none" | "ro" | "rw", overrides: Partial<MountInput> = 
 }
 const prepareEmpty = (overrides: Partial<MountInput> = {}) =>
   prepare("none", { workspaceDir: path.join(root, "empty"), ...overrides });
-
-it("keeps every actual tmpfs generation in the recovery inventory", async () => {
-  vi.mocked(execContainer).mockResolvedValue({
-    stdout: [
-      "1 0 0:1 / / rw - overlay overlay rw",
-      "2 1 0:2 / /dev rw - tmpfs tmpfs rw",
-      "3 2 0:3 / /dev/shm rw - tmpfs shm rw",
-      "4 1 0:4 / /proc/custom ro - tmpfs tmpfs ro",
-      "5 1 0:5 / /work\\040cache rw - tmpfs tmpfs rw",
-    ].join("\n"),
-    stderr: "",
-    code: 0,
-  });
-  expect(
-    await resolveSandboxRecoverableTmpfsMounts({ engine, containerName: "retained", mounts: [] }),
-  ).toEqual(["/dev", "/dev/shm", "/proc/custom", "/work cache"]);
-});
-
-it("keeps external tmpfs-backed mounts out of recovery without dropping owned children", async () => {
-  vi.mocked(execContainer).mockResolvedValue({
-    stdout: [
-      "1 0 0:1 / / rw - overlay overlay rw",
-      "2 1 0:2 / /tmp rw - tmpfs tmpfs rw",
-      "3 2 0:3 /host /tmp/host ro - tmpfs tmpfs rw",
-      "5 3 0:5 / /tmp/host/owned rw - tmpfs tmpfs rw",
-      "6 1 0:6 / /volume rw - ext4 /dev/root rw",
-      "7 6 0:7 / /volume/owned rw - tmpfs tmpfs rw",
-      "8 1 0:8 / /volume-sibling rw - tmpfs tmpfs rw",
-    ].join("\n"),
-    stderr: "",
-    code: 0,
-  });
-  expect(
-    await resolveSandboxRecoverableTmpfsMounts({
-      engine,
-      containerName: "retained",
-      mounts: [
-        namespaceBind("/host", "/tmp/host", false),
-        { type: "tmpfs", source: "", destination: "/tmp", writable: true },
-        { type: "tmpfs", source: "", destination: "/tmp/host/owned", writable: true },
-        { type: "volume", source: "data", destination: "/volume", writable: true },
-        { type: "tmpfs", source: "", destination: "/volume/owned", writable: true },
-      ],
-    }),
-  ).toEqual(["/tmp", "/tmp/host/owned", "/volume/owned", "/volume-sibling"]);
-});
-
-it.each([
-  {
-    name: "unreported nested tmpfs",
-    mounts: [namespaceBind("/host", "/run", false)],
-    entries: ["2 1 0:2 /host /run ro - tmpfs tmpfs rw", "3 2 0:3 / /run/owned rw - tmpfs tmpfs rw"],
-  },
-  {
-    name: "tmpfs-backed volume",
-    mounts: [{ type: "volume", source: "data", destination: "/volume", writable: true }],
-    entries: ["2 1 0:2 / /volume rw - tmpfs tmpfs rw"],
-  },
-  {
-    name: "configured alias",
-    mounts: [namespaceBind("/host", "/var/run/data", false)],
-    entries: ["2 1 0:2 /host /run/data ro - tmpfs tmpfs rw"],
-  },
-  {
-    name: "changed alias",
-    mounts: [namespaceBind("/host", "/current/data", false)],
-    entries: ["2 1 0:2 /host /releases/a/data ro - tmpfs tmpfs rw"],
-  },
-  {
-    name: "stacked destination",
-    mounts: [{ type: "tmpfs", source: "", destination: "/run/data", writable: true }],
-    entries: [
-      "2 1 0:2 /host /run/data ro - tmpfs tmpfs rw",
-      "3 2 0:3 / /run/data rw - tmpfs tmpfs rw",
-    ],
-  },
-  {
-    name: "covered child",
-    mounts: [namespaceBind("/host", "/nested", false)],
-    entries: [
-      "2 1 0:2 / /nested/child rw - tmpfs tmpfs rw",
-      "3 1 0:3 /host /nested ro - ext4 /dev/root rw",
-    ],
-  },
-])("retains recovery when mount ownership is ambiguous: $name", async ({ mounts, entries }) => {
-  vi.mocked(execContainer).mockResolvedValue({
-    stdout: ["1 0 0:1 / / rw - overlay overlay rw", ...entries].join("\n"),
-    stderr: "",
-    code: 0,
-  });
-  await expect(
-    resolveSandboxRecoverableTmpfsMounts({ engine, containerName: "retained", mounts }),
-  ).rejects.toThrow("recover it manually on its original engine");
-});
 
 async function expectMounts(
   plan: Awaited<ReturnType<typeof prepareSandboxMountPlan>>,
@@ -435,29 +340,6 @@ it("distinguishes a mount-table timeout from an unrelated command abort", async 
 });
 
 describe("retained mount identity", () => {
-  it("checks the full read-only projection despite writable Gateway aliases", async () => {
-    fs.mkdirSync(path.join(root, "empty/project/subdir"), { recursive: true });
-    fs.mkdirSync(path.join(root, "writable-alias"));
-    const namespace = await resolveDockerSourceNamespace(engine);
-    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-      ...namespace!,
-      namespaceBind("/host/state/empty/project", path.join(root, "empty/project"), false),
-      namespaceBind("/host/state/empty/project/subdir", path.join(root, "writable-alias")),
-    ]);
-    const primary = bind("/host/state/empty", "/workspace");
-    const overlay = bind("/host/state/empty/project", "/workspace/project", false);
-    const writable = bind("/host/state/empty/project/subdir", "/workspace/project/subdir");
-    const plan = await prepareEmpty();
-    await expectMounts(plan, [primary, overlay]);
-    await expectMounts(plan, [primary], null, false);
-    await expectMounts(plan, [primary, { ...overlay, RW: true }], null, false);
-    await expectMounts(plan, [primary, overlay, writable], null, false);
-    const explicit = await prepareEmpty({
-      binds: ["/host/state/empty/project/subdir:/workspace/project/subdir:rw"],
-    });
-    await expectMounts(explicit, [primary, overlay, writable]);
-  });
-
   it.runIf(process.platform !== "win32").each(["/host/a\\b", "/host/a/b"])(
     "compares literal POSIX source bytes for retained %s",
     async (source) => {

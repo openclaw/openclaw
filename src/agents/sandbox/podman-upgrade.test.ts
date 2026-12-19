@@ -16,27 +16,10 @@ import { readRegistryEntry, readSharedWorkspaceMigrations, updateRegistry } from
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 
-const { spawnCommand, archiveRuntime } = vi.hoisted(() => ({
-  spawnCommand: vi.fn(),
-  archiveRuntime: vi.fn(),
-}));
+const { spawnCommand } = vi.hoisted(() => ({ spawnCommand: vi.fn() }));
 vi.mock("../../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../process/exec.js")>()),
   spawnCommand,
-}));
-vi.mock("./shared-workspace-recovery.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./shared-workspace-recovery.js")>()),
-  preserveSharedWorkspaceRuntime: async ({
-    migration,
-    recovered,
-    remove,
-  }: Parameters<
-    typeof import("./shared-workspace-recovery.js").preserveSharedWorkspaceRuntime
-  >[0]) => {
-    archiveRuntime(migration);
-    await recovered({ ...migration, phase: "recovered", files: [] });
-    await remove();
-  },
 }));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -52,7 +35,6 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
-  archiveRuntime.mockReset();
   vi.unstubAllEnvs();
 });
 
@@ -60,8 +42,7 @@ it.each([
   { machine: false, recovery: "automatic", version: "5.1.0" },
   { machine: true, recovery: "automatic", version: "5.1.0" },
   { machine: false, recovery: "unsupported-restart", version: "5.0.0" },
-  { machine: false, recovery: "explicit", version: "5.0.0" },
-  { machine: true, recovery: "explicit", version: "5.0.0" },
+  { machine: true, recovery: "unsupported-restart", version: "5.0.0" },
 ])(
   "recovers a HOST-pinned sandbox ($recovery, Machine: $machine)",
   async ({ machine, recovery, version }) => {
@@ -387,7 +368,6 @@ it.each([
       expect(commands("rename")).toEqual([]);
       expect(commands("rm")).toEqual([]);
       expect(commands("create")).toEqual([]);
-      expect(archiveRuntime).not.toHaveBeenCalled();
       await expectUntouched();
     }
     if (recovery === "automatic") {
@@ -452,12 +432,23 @@ it.each([
       ]);
       expect(commands("start")).toEqual([[...newTarget.globalArgs, "start", newId]]);
       expect(commands("rm")).toEqual([]);
-      expect(archiveRuntime).not.toHaveBeenCalled();
       await expectUntouched();
       return;
     }
+    await expect(recreate()).rejects.toThrow(`remove that exact container`);
+    expect(states.get(oldId)).toMatchObject({ running: true, restart: "always" });
+    expect(commands("rm")).toEqual([]);
+    const { execContainer } = await import("./container-engine.js");
+    const { bindPodmanSandboxEngine } = await import("./podman-runtime.js");
+    const originalEngine = bindPodmanSandboxEngine(oldTarget);
+    states.get(oldId)!.running = false;
+    const recoveredPath = path.join(root, "operator-recovered.txt");
+    await execContainer(originalEngine, ["cp", `${oldId}:${writablePath}`, recoveredPath]);
+    expect(await fs.readFile(recoveredPath, "utf8")).toBe(writableData);
+    await execContainer(originalEngine, ["rm", "-f", oldId]);
     await recreate();
     expect(await readRegistryEntry(containerName)).toBeNull();
+    expect(await readSharedWorkspaceMigrations()).toEqual([]);
     expect(commands("rm")).toEqual([[...oldTarget.globalArgs, "rm", "-f", oldId]]);
     expect(physical.get(oldUri)?.size).toBe(0);
     expect(physical.get(newUri)?.size).toBe(1);
@@ -473,6 +464,5 @@ it.each([
     expect(physical.get(newUri)?.size).toBe(2);
     await expectUntouched();
     expect(commands("rm")).toHaveLength(1);
-    expect(archiveRuntime).toHaveBeenCalledOnce();
   },
 );
