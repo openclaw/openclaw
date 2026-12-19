@@ -80,7 +80,7 @@ function dependenciesFor(record, file, root, projection) {
   if (record == null) {
     return { dependencies: null, dependencyReason: "record-unavailable" };
   }
-  if (!object(record) || record.version !== 1 || !object(record.projects)) {
+  if (!object(record) || ![1, 2].includes(record.version) || !object(record.projects)) {
     return { dependencies: null, dependencyReason: "invalid-record" };
   }
   if (!Object.hasOwn(record.projects, file.project)) {
@@ -98,8 +98,11 @@ function dependenciesFor(record, file, root, projection) {
   if (!nativeFile || !Object.hasOwn(project.files, nativeFile)) {
     return { dependencies: null, dependencyReason: "file-unavailable" };
   }
-  const fileIndexes = project.files[nativeFile];
-  const setupIndexes = project.globalSetup ?? [];
+  const fileRecord = project.files[nativeFile];
+  const setupRecord = project.globalSetup;
+  const fileIndexes = record.version === 2 ? fileRecord?.deps : fileRecord;
+  const setupIndexes =
+    setupRecord == null ? [] : record.version === 2 ? setupRecord.deps : setupRecord;
   if (!Array.isArray(fileIndexes) || !Array.isArray(setupIndexes)) {
     return { dependencies: null, dependencyReason: "invalid-record" };
   }
