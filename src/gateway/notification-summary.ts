@@ -2,6 +2,7 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import {
   sanitizeNotificationDetail,
   type NotificationSummarySource,
@@ -31,13 +32,14 @@ export type GenerateNotificationSummary = (params: {
   cfg: OpenClawConfig;
   signal: AbortSignal;
   timeoutMs: number;
+  requireRemainingMs: () => number;
 }) => Promise<string | undefined>;
 
 const generateNotificationSummary: GenerateNotificationSummary = async ({
   source,
   cfg,
   signal,
-  timeoutMs,
+  requireRemainingMs,
 }) => {
   const [
     { resolveUtilityModelRefForAgent },
@@ -56,6 +58,7 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     import("./session-store-key.js"),
     import("../agents/utility-completion.js"),
   ]);
+  requireRemainingMs();
   const { agentId } = resolveSessionStoreIdentity({
     cfg,
     sessionKey: source.sessionKey,
@@ -75,23 +78,25 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
     agentId,
     getEntry: () => entry,
     getConfig: () => cfg,
-    assertCurrent: () => signal.throwIfAborted(),
+    assertCurrent: requireRemainingMs,
   });
   try {
     const admission = await authority.prepare();
     if (admission.refused) {
       return undefined;
     }
+    requireRemainingMs();
     const prepared = await prepareUtilityCompletionForAgent({
       cfg,
       agentId,
       modelRef,
       useUtilityModel: true,
     });
+    requireRemainingMs();
     if (!(await hasAvailableUtilityCompletionAuth(prepared))) {
       return undefined;
     }
-    signal.throwIfAborted();
+    requireRemainingMs();
     const request =
       source.kind === "agent-finished"
         ? (await readRecentUserAssistantTextForSession({ ...scope, role: "user", limit: 1 }))[0]
@@ -110,9 +115,9 @@ const generateNotificationSummary: GenerateNotificationSummary = async ({
           ? { request: request?.slice(-REQUEST_MAX_LENGTH), reply: source.reply }
           : { question: source.question },
       ),
-      timeoutMs,
+      timeoutMs: requireRemainingMs(),
       abortSignal: signal,
-      assertCurrent: () => signal.throwIfAborted(),
+      assertCurrent: requireRemainingMs,
       answerTokenBudget: 120,
       streamParams: { temperature: 0.2 },
     });
@@ -131,10 +136,17 @@ export function createNotificationSummarizer(params: {
   const generate = params.generate ?? generateNotificationSummary;
   return async (source) => {
     const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(new Error("Notification summary timed out")),
-      timeoutMs,
-    );
+    const deadline = monotonicDeadlineAfter(timeoutMs);
+    const expire = () => controller.abort(new Error("Notification summary timed out"));
+    const requireRemainingMs = () => {
+      const remaining = remainingMonotonicMs(deadline);
+      if (remaining <= 0 && !controller.signal.aborted) {
+        expire();
+      }
+      controller.signal.throwIfAborted();
+      return Math.ceil(remaining);
+    };
+    const timer = setTimeout(expire, timeoutMs);
     try {
       const text = await racePromiseWithAbortSignal(
         () =>
@@ -143,10 +155,12 @@ export function createNotificationSummarizer(params: {
             cfg: params.getRuntimeConfig(),
             signal: controller.signal,
             timeoutMs,
+            requireRemainingMs,
           }),
         controller.signal,
         (signal) => signal.reason,
       );
+      requireRemainingMs();
       return sanitizeNotificationDetail(text);
     } catch (error) {
       log.info("notification summary skipped", {
