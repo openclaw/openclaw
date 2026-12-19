@@ -1115,7 +1115,10 @@ describe("chat loading skeleton", () => {
           cost: { input: 0.001, output: 0.002 },
         },
       ],
-      selectedSession: createContextUsageSessions().sessions[0],
+      selectedSession: {
+        ...expectDefined(createContextUsageSessions().sessions[0], "session"),
+        modelProvider: "openai",
+      },
     });
 
     container.querySelector<HTMLElement>(".context-usage summary")!.click();

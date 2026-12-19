@@ -198,7 +198,7 @@ function matchesChildStatus(
 async function appendChildStatusToRequester(
   batch: readonly SubagentRunRecord[],
   reason: string | undefined,
-): Promise<void> {
+): Promise<"requesterBusy" | undefined> {
   const shown = batch.filter(
     (child) =>
       child.expectsCompletionMessage !== false &&
@@ -209,7 +209,7 @@ async function appendChildStatusToRequester(
   );
   const first = shown[0];
   if (!first) {
-    return;
+    return undefined;
   }
   const requester = {
     agentId: first.requesterAgentId,
@@ -218,7 +218,12 @@ async function appendChildStatusToRequester(
   };
   const current = await readSessionEntryReadOnlyInWorker(requester);
   if (!current?.sessionId) {
-    return;
+    return undefined;
+  }
+  // An active run keeps its history in memory. A row written now would appear
+  // mid-history on its next run and change every later message position.
+  if (isSessionRunActive(current.sessionId)) {
+    return "requesterBusy";
   }
   const target = childStatusTarget(requester, current);
   const status = await prepareChildStatus(shown);
@@ -250,6 +255,7 @@ async function appendChildStatusToRequester(
     ...(reason ? { deliveryError: reason } : {}),
   });
   await appendChildStatusNotice(target, status, reason);
+  return undefined;
 }
 
 async function appendChildStatusNotice(
@@ -452,7 +458,7 @@ type CompletionMutationOptions = {
 
 type CompletionMutationPublication = {
   applied: boolean | null;
-  publication: "published" | "unchanged";
+  publication: "published" | "unchanged" | "requesterBusy";
 };
 
 function sameCompletionCancellationOwner(
@@ -617,10 +623,18 @@ export async function settleSubagentCompletionDelivery(
   );
 }
 
+/** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */
 export async function settleSubagentCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
-): Promise<boolean> {
-  await appendChildStatusToRequester([params.subagent], getDeliveryLastError(params.subagent));
+): Promise<boolean | "requesterBusy"> {
+  if (
+    (await appendChildStatusToRequester(
+      [params.subagent],
+      getDeliveryLastError(params.subagent),
+    )) === "requesterBusy"
+  ) {
+    return "requesterBusy";
+  }
   return settleSavedChildStatus(params);
 }
 
@@ -810,10 +824,13 @@ export async function mutateRequesterCompletionBatch(
     !params.committed
   ) {
     params.assertCurrent();
-    await appendChildStatusToRequester(
+    const appended = await appendChildStatusToRequester(
       params.entries.map((entry) => subagentRuns.get(entry.runId) ?? entry),
       params.operation.outcome.error,
     );
+    if (appended === "requesterBusy") {
+      return { applied: false, publication: "requesterBusy" };
+    }
   }
   const publication = await mutateCompletion(
     params.entries,

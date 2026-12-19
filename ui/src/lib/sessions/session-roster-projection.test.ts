@@ -184,17 +184,21 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
   });
   onTestFinished(() => connection.dispose());
   const lists = new Map<string, ObservedSessionList>();
+  const decorate = vi.fn((value: SessionsListResult | null) => value);
   const observations = createSessionRosterObservations(
     {
       connection,
       observerError: () => null,
       readState: () => ({ result: readResult(), agentId: "main" }),
-      decorate: (value) => value,
+      decorate,
     },
     lists,
   );
   return {
     observations,
+    decorate,
+    stageList: (rows: GatewaySessionRow[]) =>
+      observations.stageObservedRows(rows, connection.capture(), "main", undefined, false)(),
     list: (name: string, rows: GatewaySessionRow[], agentId = "main") =>
       lists.set(name, {
         scope: { agentId },
@@ -211,6 +215,41 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
       }),
   };
 }
+
+it("decorates a matching warm list without reading the remaining offered keys", () => {
+  const { list, stageList, decorate } = observationFixture();
+  const first = makeRow("first", "First");
+  const other = makeRow("other", "Other");
+  list("warm", [first]);
+  let reads = 0;
+  stageList([
+    { ...first, label: "Updated" },
+    {
+      ...other,
+      get key() {
+        reads += 1;
+        return other.key;
+      },
+    },
+  ]);
+  expect(decorate).toHaveBeenCalledTimes(1);
+  expect(reads).toBe(0);
+});
+
+it("checks later views for normalized overlap after a matching first view", () => {
+  const { list, stageList, decorate } = observationFixture();
+  const first = makeRow("first", "First");
+  const other = makeRow("other", "Other");
+  const last = makeRow("last", "Last");
+  list("warm", [first]);
+  list("unrelated", [other]);
+  list("overlap", [other, last]);
+  stageList([first, { ...last, key: last.key.toUpperCase() }]);
+  expect(decorate.mock.calls.map(([value]) => value?.sessions)).toEqual([[first], [other, last]]);
+  decorate.mockClear();
+  stageList([first, { ...last, key: "global" }]);
+  expect(decorate).toHaveBeenCalledTimes(3);
+});
 
 it("merges an adjacent warm copy of the primary row once", () => {
   let reads = 0;

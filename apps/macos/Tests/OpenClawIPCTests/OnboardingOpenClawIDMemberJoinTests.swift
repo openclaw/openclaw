@@ -109,12 +109,14 @@ struct OnboardingOpenClawIDMemberJoinTests {
         #expect(effects.installed.isEmpty)
     }
 
-    @Test func `a saved request resumes for its account and cancelling forgets its keys`() async throws {
+    @Test(arguments: [false, true])
+    func `cancelling a resumed join requires issuer sign in only for v2 claws`(ownsV2: Bool) async throws {
         let (defaults, suite) = try Self.defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let effects = Effects()
         effects.clipboard = try Self.link()
-        let first = Self.service(http: MemberDiscovery(), effects: effects, defaults: defaults)
+        let account = ownsV2 ? "test-owner" : "acct_bob"
+        let first = Self.service(http: MemberDiscovery(account: account), effects: effects, defaults: defaults)
         _ = try await first.perform(.signIn)
         _ = try await first.perform(.joinWithInvite)
         _ = try await first.perform(.pasteInvite)
@@ -124,10 +126,23 @@ struct OnboardingOpenClawIDMemberJoinTests {
             .pendingJoin())
         #expect(effects.forgotten.isEmpty)
 
-        let reopened = Self.service(http: MemberDiscovery(), effects: effects, defaults: defaults)
+        let owned = try ownsV2 ? [MacOpenClawIDV2SessionTests.listing()] : []
+        let reopened = Self.service(
+            http: MemberDiscovery(account: account, owned: owned),
+            effects: effects,
+            defaults: defaults)
         #expect(try await reopened.start(.connect) == .memberPending(claw: Self.claw, device: "Fixture Mac"))
-        // Not a member yet: cancelling leads back to joining with an invite.
-        #expect(try await reopened.perform(.cancelJoin) == .problem(.notInvited(account: "bob@example.test")))
+        let cancelled = try await reopened.perform(.cancelJoin)
+        if ownsV2 {
+            #expect(cancelled == .signIn)
+            guard case .claws = try await reopened.perform(.signIn) else {
+                Issue.record("Expected the claw picker after issuer sign-in")
+                return
+            }
+            #expect(try await reopened.perform(.selectClaw("test-claw")) == .requestV2(claw: "claw.example.test"))
+        } else {
+            #expect(cancelled == .problem(.notInvited(account: "bob@example.test")))
+        }
         #expect(effects.forgotten == [pending.deviceEnrollmentID])
         #expect(MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database()).pendingJoin() == nil)
 
@@ -325,6 +340,7 @@ struct OnboardingOpenClawIDMemberJoinTests {
     /// it also plays the member's other device approving this Mac over SAS.
     private actor MemberDiscovery: OpenClawIDNodeEnrollmentHTTP {
         private let account: String
+        private let owned: [OpenClawIDCanonicalJSON]
         private let member: Bool
         private let gateway = Curve25519.Signing.PrivateKey()
         private let ephemeralE = Curve25519.KeyAgreement.PrivateKey()
@@ -344,12 +360,14 @@ struct OnboardingOpenClawIDMemberJoinTests {
 
         init(
             account: String = "acct_bob",
+            owned: [OpenClawIDCanonicalJSON] = [],
             member: Bool = false,
             mailFailure: MailFailure? = nil,
             lookupFailures: Int = 0,
             bindFailures: Int = 0)
         {
             self.account = account
+            self.owned = owned
             self.member = member
             self.mailFailure = mailFailure
             self.lookupFailures = lookupFailures
@@ -371,6 +389,7 @@ struct OnboardingOpenClawIDMemberJoinTests {
                     "session": .string("ds_member"), "account_id": .string(self.account),
                     "email": .string("bob@example.test"), "expires_at": .integer(9_999_999_999),
                 ]))
+            case ("GET", "/v2/account/claws"): return json(.array(self.owned))
             case ("GET", "/v1/claws"):
                 self.claws += 1
                 let claws: [OpenClawIDCanonicalJSON] = listed || self.member ? [.object([

@@ -837,9 +837,9 @@ describe("history guard compaction at the request boundary", () => {
       replayCurrentTranscript: true,
       initialHistoryGuard: true,
     });
-    first.onModelRequest.mockImplementation((active, context) =>
-      resolvePersistedRequestAnchor(context.messages, active),
-    );
+    first.onModelRequest.mockImplementation((active, context) => ({
+      previousRequest: resolvePersistedRequestAnchor(context.messages, active),
+    }));
     replies = ["summary"];
     await first.submit(message.content);
     expect(first.events.filter((event) => event.type === "compaction_end")).toMatchObject([
@@ -995,9 +995,9 @@ describe("warm text compaction at the request boundary", () => {
         replayCurrentTranscript: recovery ? "with_tool_failure_instruction" : true,
       });
       if (retry === "measured") {
-        f.onModelRequest.mockImplementationOnce((active, context) =>
-          resolvePersistedRequestAnchor(context.messages, active),
-        );
+        f.onModelRequest.mockImplementationOnce((active, context) => ({
+          previousRequest: resolvePersistedRequestAnchor(context.messages, active),
+        }));
       }
       const description = "Read a record. ".repeat(1_400);
       f.session.agent.state.tools[0]!.description = description;
