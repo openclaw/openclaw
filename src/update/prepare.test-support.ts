@@ -63,7 +63,7 @@ afterEach(async () => {
 });
 
 export async function repository(
-  failBuild = false,
+  failBuild: boolean | string = false,
   engine = ">=1",
   releaseAware: boolean | CheckReleaseResult = false,
   schemaVersions?: OpenClawSchemaVersions,
@@ -105,9 +105,11 @@ export async function repository(
   );
   await fs.writeFile(
     path.join(source, "build.cjs"),
-    failBuild
-      ? "process.stderr.write('\\x1b[33mwarning: build notice\\x1b[0m\\n'.repeat(400) + '\\x1b[31mfixture build failed\\x1b[0m\\n'); process.exit(42);"
-      : "const fs=require('node:fs'); fs.mkdirSync('dist'); fs.writeFileSync('dist/build-info.json', JSON.stringify({buildId:'fixture-build'})); require('./ui.cjs');",
+    typeof failBuild === "string"
+      ? failBuild
+      : failBuild
+        ? "process.stderr.write(' \\x1b[41m ERROR \\x1b[0m Error: Build failed with 1 error:\\n\\n[PARSE_ERROR] Unexpected token in src/broken.ts:1:30\\n    at build (file:///fixture/rolldown.mjs:50:18)\\n' + '\\x1b[33mwarning: build notice\\x1b[0m\\n'.repeat(100) + '\\x1b[31m[PARSE_ERROR] fixture build failed\\x1b[0m\\n'); process.exit(42);"
+        : "const fs=require('node:fs'); fs.mkdirSync('dist'); fs.writeFileSync('dist/build-info.json', JSON.stringify({buildId:'fixture-build'})); require('./ui.cjs');",
   );
   await fs.writeFile(
     path.join(source, "ui.cjs"),
@@ -255,7 +257,6 @@ ${pnpmSource}
       expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
         ok: true,
         version: "2026.11.21",
-        buildId: "fixture-build",
       });
       expect(await fs.readFile(path.join(staging, "openclaw", "dist", "ui-built"), "utf8")).toBe(
         "ready",

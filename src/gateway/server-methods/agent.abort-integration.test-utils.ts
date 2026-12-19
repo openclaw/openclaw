@@ -24,6 +24,11 @@ import { registerAgentAbortSubagentTests } from "./agent.abort-subagents.test-ut
 import { registerAgentPreDispatchFailureTests } from "./agent.pre-dispatch-failure.test-utils.js";
 import { registerAgentGlobalGoalEventTest } from "./agent.session-events.test-utils.js";
 import {
+  addressedSessionParams,
+  sessionParams,
+  telegramFollowupParams,
+} from "./agent.session-fixtures.test-support.js";
+import {
   createElevatedExecApprovalFixture,
   mockTelegramSessionEntry,
   getAgentTestMocks,
@@ -416,12 +421,7 @@ describe("gateway agent handler chat.abort integration", () => {
         ? { ...operatorWriteCliClient(), connId: "preaccept-owner" }
         : null;
       const pending = invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: requestedSessionKey,
-          idempotencyKey: runId,
-        },
+        addressedSessionParams("hi", "main", requestedSessionKey, runId),
         { context, respond, client: ownerClient, reqId: runId, flushDispatch: false },
       );
       let cancellation: Promise<void> | undefined;
@@ -522,15 +522,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-selected-global-alias-abort-before-registration";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "work",
-        sessionKey: requestedSessionKey,
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(addressedSessionParams("hi", "work", requestedSessionKey, runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     let cancellation: Promise<void> | undefined;
     try {
       await waitForAssertion(() => expect(sessionWriteCalls).toBe(1));
@@ -600,15 +597,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-stop-before-registration";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: requestedSessionKey,
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(addressedSessionParams("hi", "main", requestedSessionKey, runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     let cancellation: Promise<void> | undefined;
     try {
       await waitForAssertion(() => expect(sessionWrite.calls).toBe(1));
@@ -1068,14 +1062,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-restart-during-session-write";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(sessionParams("hi", "agent:main:main", runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     await waitForAssertion(() => expect(releaseSessionWrite).toBeTypeOf("function"));
 
     mocks.lifecycleGeneration = "post-restart-generation";
@@ -1107,19 +1099,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-restart-during-bare-reset";
-    const pending = invokeAgent(
-      {
-        message: "/reset",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      {
-        context,
-        respond,
-        reqId: runId,
-        client: operatorWriteCliClient(["operator.admin"]),
-      },
-    );
+    const pending = invokeAgent(sessionParams("/reset", "agent:main:main", runId), {
+      context,
+      respond,
+      reqId: runId,
+      client: operatorWriteCliClient(["operator.admin"]),
+    });
     await waitForAssertion(() => expect(releaseReset).toBeTypeOf("function"));
 
     mocks.lifecycleGeneration = "post-restart-generation";
@@ -1288,13 +1273,7 @@ describe("gateway agent handler chat.abort integration", () => {
       await pending;
 
       const retryRespond = await invokeAgent(
-        {
-          message: "exec followup duplicate",
-          sessionKey: "agent:main:telegram:direct:123",
-          channel: "telegram",
-          idempotencyKey: secondRegistration.idempotencyKey,
-          internalRuntimeHandoffId: secondRegistration.handoffId,
-        },
+        telegramFollowupParams("exec followup duplicate", secondRegistration),
         {
           reqId: "exec-followup-preaccept-abort-2",
           client,

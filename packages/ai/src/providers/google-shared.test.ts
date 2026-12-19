@@ -392,6 +392,19 @@ it("closes partial text before reporting a failed candidate", async () => {
   });
 });
 
+it("reports a malformed Google response as a typed generation failure", async () => {
+  const { result } = await runFixture([
+    partialFinish(FinishReason.MALFORMED_RESPONSE, "Model output could not be parsed"),
+  ]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorCode: "MALFORMED_RESPONSE",
+    errorType: "google_generation_failed",
+    errorMessage:
+      "Google generation stopped (MALFORMED_RESPONSE): Model output could not be parsed",
+  });
+});
+
 it("preserves cancellation precedence over an observed candidate failure", async () => {
   const controller = new AbortController();
   const abortReason = Object.assign(new Error("Google run restarted"), { code: "GATEWAY_RESTART" });

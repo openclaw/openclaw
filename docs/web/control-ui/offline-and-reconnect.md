@@ -158,11 +158,23 @@ Sending waits during the first connection and account recovery; the draft stays
 in the composer. After that, ordinary text and attachment messages queue in a
 per-tab browser outbox and send automatically after reconnect.
 
-| State                     | Meaning                                                                             |
-| ------------------------- | ----------------------------------------------------------------------------------- |
-| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`        |
-| **Needs review**          | Its conversation is unknown; **Retry** binds it to the conversation you are viewing |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                               |
+A message queued offline in an open chat can send before history loads when the
+browser saved its conversation and position. A Gateway that supports this check
+accepts the message only while the conversation is idle. Otherwise the browser
+checks the conversation first. Messages without a saved position wait for
+history.
+
+| State                     | Meaning                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`               |
+| **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
+| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+
+- **Retry** on a message with an unknown conversation binds it to the
+  conversation you are viewing. If an older Gateway could not verify an earlier
+  send, **Retry** keeps the original ID.
+- If the Gateway confirms a stop before it accepted a message, only an explicit
+  **Retry** sends it again, with its original ID, conversation, and branch.
 
 - The Gateway recognizes a recorded submission in the same session, so a resend
   does not start a second turn. Reusing a key with different content is rejected.

@@ -2411,7 +2411,12 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
             ].map((match) => JSON.parse(match[1]!));
             expect(outcomes).toEqual(
               expect.arrayContaining([
-                { agentId: "other", sessionKey: key(cycle, "tool"), outcome: "resumed" },
+                {
+                  agentId: "other",
+                  sessionKey: key(cycle, "tool"),
+                  outcome: "resumed",
+                  pendingShellCalls: 1,
+                },
                 {
                   agentId: "main",
                   sessionKey: key(cycle, "parent"),
@@ -2420,7 +2425,15 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
                 },
               ]),
             );
-            expect(logs).toMatch(/startup restart resume: .*"parked":[1-9]/u);
+            const summaries = [...logs.matchAll(/startup restart resume: (\[[^\n]*\])/gu)].flatMap(
+              (match) => JSON.parse(match[1]!),
+            );
+            expect(summaries).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ agentId: "main", parked: 1 }),
+                expect.objectContaining({ agentId: "other", pendingShellCalls: 1 }),
+              ]),
+            );
           }
           if (cycle === 1) {
             const summary = provider.summaries.find(

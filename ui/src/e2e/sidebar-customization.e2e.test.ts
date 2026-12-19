@@ -474,11 +474,11 @@ suite.define(() => {
       await expect.poll(() => identityCard.isVisible()).toBe(true);
       await openSettingsFromIdentity();
       const { search: settingsSearch, sidebar: settingsSidebar } =
-        await waitForControlUiSettingsTakeover(page);
+        await waitForControlUiSettingsTakeover(page, "profile");
       await expect
         .poll(() =>
           settingsSidebar
-            .getByRole("link", { name: "Appearance" })
+            .getByRole("link", { name: "Profile" })
             .first()
             .getAttribute("aria-current"),
         )
