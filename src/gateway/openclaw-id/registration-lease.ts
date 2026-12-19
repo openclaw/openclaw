@@ -185,8 +185,10 @@ export function createRegistrationLease(params: {
       return;
     }
     const pin = params.signer.pin();
-    if (retired && retired !== pin?.clawId) {
-      retired = undefined;
+    if (retired) {
+      if (retired !== pin?.clawId) {
+        retired = undefined;
+      }
       notify();
     }
     if (!pin || retired) {

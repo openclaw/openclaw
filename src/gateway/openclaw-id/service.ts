@@ -370,7 +370,15 @@ export function createOpenClawIdService(params: {
         trust?.binding.clawId === registration.clawId ? stopRetiredWork(trust) : undefined;
       await stopRuntime();
       status = { state: "standby", reason: "checking" };
-      await live.retire(registration.clawId);
+      try {
+        await live.retire(registration.clawId);
+      } catch {
+        const reason = owner.current()
+          ? "Could not finish unlinking this claw. Check local storage; the Gateway will retry automatically."
+          : "Could not verify local storage after unlinking this claw. Check storage and restart the Gateway.";
+        status = { state: "failed", reason };
+        params.log.warn(`openclaw-id: ${reason}`);
+      }
       await stopping;
       return;
     }
