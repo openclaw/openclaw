@@ -130,10 +130,11 @@ thread anchor. Reject conflicting IDs and incomplete
 addresses before dispatch. For a typed reply, the plugin still receives
 the original command once through `resolveCliActionRequest`. Use the hook
 to validate or translate options like media. The declared action and
-the destination from `resolveTarget` take precedence. Without a reply
-declaration the hook also selects the action. For
-creation, `operations.create` selects the advertised action after the hook
-has translated the options.
+the destination from `resolveTarget` take precedence. OpenClaw removes
+the selected action's `deliveryTargetAliases` from the hook result and
+keeps resource references such as a post ID. Without a reply declaration,
+the hook also selects the action. For creation, `operations.create` selects
+the advertised action after the hook has translated the options.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 

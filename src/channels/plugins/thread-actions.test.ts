@@ -127,38 +127,52 @@ describe("channel thread operations", () => {
     });
   });
 
-  it("adapts typed reply options once without replacing the resolved address", () => {
-    const args = { target: "room", threadId: "001", media: "note", replyTo: "quote" };
-    const resolveCliActionRequest = vi.fn(() => ({
-      action: "thread-create" as const,
-      args: {
-        ...args,
-        target: "wrong",
-        channel_id: "other",
-        to: "other",
-        thread_id: "002",
-        messageId: "stale",
-        media: "note.txt",
-      },
-    }));
-    const reply = { action: "send" as const, resolveTarget: () => ({ target: "room/001" }) };
-    const result = resolveCliThreadAction(
-      {
-        threading: { operations: { reply } },
-        actions: { describeMessageTool: () => ({ actions: [] }), resolveCliActionRequest },
-      },
-      "thread-reply",
-      args,
-    );
-    expect(resolveCliActionRequest).toHaveBeenCalledExactlyOnceWith({
-      action: "thread-reply",
-      args,
-    });
-    expect(result).toEqual({
-      action: "send",
-      args: { target: "room/001", replyTo: "quote", media: "note.txt" },
-    });
-  });
+  it.each(["send", "thread-reply"] as const)(
+    "adapts typed reply options once without replacing the resolved %s address",
+    (action) => {
+      const args = { target: "room", threadId: "001", media: "note", replyTo: "quote" };
+      const resolveCliActionRequest = vi.fn(() => ({
+        action: "thread-create" as const,
+        args: {
+          ...args,
+          target: "wrong",
+          channel_id: "other",
+          to: "other",
+          thread_id: "002",
+          messageId: "stale",
+          conversationId: "room",
+          postId: "resource",
+          media: "note.txt",
+        },
+      }));
+      const reply = { action, resolveTarget: () => ({ target: "room/001" }) };
+      const result = resolveCliThreadAction(
+        {
+          threading: { operations: { reply } },
+          actions: {
+            describeMessageTool: () => ({ actions: [] }),
+            resolveCliActionRequest,
+            messageActionTargetAliases: {
+              [action]: {
+                aliases: ["conversationId", "postId"],
+                deliveryTargetAliases: ["conversationId"],
+              },
+            },
+          },
+        },
+        "thread-reply",
+        args,
+      );
+      expect(resolveCliActionRequest).toHaveBeenCalledExactlyOnceWith({
+        action: "thread-reply",
+        args,
+      });
+      expect(result).toEqual({
+        action,
+        args: { target: "room/001", replyTo: "quote", media: "note.txt", postId: "resource" },
+      });
+    },
+  );
 
   it("propagates plugin option validation on typed replies", () => {
     const actions = {

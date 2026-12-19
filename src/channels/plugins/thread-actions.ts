@@ -73,6 +73,8 @@ export function resolveCliThreadAction(
         "thread_id",
         "messageId",
         "message_id",
+        ...(plugin?.actions?.messageActionTargetAliases?.[operations.reply.action]
+          ?.deliveryTargetAliases ?? []),
       ]) {
         delete options[key];
       }
