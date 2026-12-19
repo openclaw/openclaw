@@ -1,10 +1,11 @@
 import { expect, it } from "vitest";
-import llama from "../../extensions/llama-cpp/provider-discovery.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import {
   captureProviderCatalogExpiries,
   withProviderCatalogExpiry,
 } from "../plugins/provider-catalog-expiry.js";
+import type { ProviderPlugin } from "../plugins/types.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { resolveCompactionContextTokenBudget } from "./embedded-agent-runner/compaction-runtime-context.js";
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { applyModelServingContextLimit } from "./model-serving-context.js";
@@ -12,6 +13,14 @@ import { applyModelServingContextLimit } from "./model-serving-context.js";
 it("bounds authored llama-server context only by current same-route ready chat peers", async () => {
   const provider = "llama-cpp",
     id = "shared";
+  const { default: llama } = await loadBundledPluginFacade<{ default: ProviderPlugin }>({
+    pluginId: provider,
+    artifactBasename: "provider-discovery.js",
+  });
+  const catalog = llama.catalog;
+  if (!catalog) {
+    throw new Error("Missing llama-cpp catalog hook");
+  }
   const ready = {
     id,
     task: "chat",
@@ -66,8 +75,8 @@ it("bounds authored llama-server context only by current same-route ready chat p
         probes.length = 0;
         const { value, servingLimits } = await captureProviderCatalogExpiries(() =>
           withProviderCatalogExpiry(
-            () =>
-              llama.catalog.run({
+            async () =>
+              catalog.run({
                 config,
                 env: {},
                 resolveProviderApiKey: () => ({ apiKey: undefined }),

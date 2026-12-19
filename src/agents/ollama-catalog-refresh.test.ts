@@ -1,11 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import plugin from "../../extensions/ollama/index.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { capturePluginRegistration } from "../plugins/captured-registration.js";
 import { augmentModelCatalogWithProviderPlugins } from "../plugins/provider-catalog-augment.js";
 import { copyProviderCatalogOutcomes } from "../plugins/provider-catalog-result.js";
 import type { ProviderPlugin } from "../plugins/types.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { discoverAuthStorageFacts } from "./agent-model-discovery.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { createProviderApiKeyResolverFromPreparedCredentials } from "./models-config.providers.secrets.js";
@@ -38,6 +38,9 @@ it.each([
 ] as const)(
   "keeps discovery task evidence during configured augmentation (%s)",
   async (scenario, eligible) => {
+    const { default: plugin } = await loadBundledPluginFacade<{
+      default: Parameters<typeof capturePluginRegistration>[0];
+    }>({ pluginId: "ollama", artifactBasename: "index.js" });
     const provider = expectDefined(
       capturePluginRegistration(plugin).providers.find((entry) => entry.id === "ollama"),
       "Ollama provider",
