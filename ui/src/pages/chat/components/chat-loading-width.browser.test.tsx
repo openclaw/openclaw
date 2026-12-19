@@ -19,6 +19,7 @@ afterEach(() => {
 });
 
 it.each([
+  { width: 1280, details: 0, mobile: false, savedWidth: "", cached: true },
   { width: 1280, details: 0, mobile: false, savedWidth: "" },
   { width: 1280, details: 320, mobile: false, savedWidth: "" },
   { width: 1280, details: 0, mobile: false, savedWidth: "600px" },
@@ -29,8 +30,8 @@ it.each([
   { width: 820, details: 320, mobile: false, savedWidth: "" },
   { width: 400, details: 0, mobile: true, savedWidth: "" },
 ])(
-  "keeps loading and loaded columns aligned at $width px with $details px details and $savedWidth saved width",
-  async ({ width, details, mobile, savedWidth }) => {
+  "keeps loading and loaded columns aligned at $width px with $details px details and $savedWidth saved width (cached $cached)",
+  async ({ width, details, mobile, savedWidth, cached = false }) => {
     await page.viewport(width, 800);
     const clock = createFrameClock();
     vi.stubGlobal("requestAnimationFrame", clock.request);
@@ -78,21 +79,52 @@ it.each([
     flush();
     clock.flush(performance.now());
     flush();
+    const expectVisibleSkeleton = () => {
+      expect(
+        requireElement(view.container, ".skeleton").checkVisibility({ visibilityProperty: true }),
+      ).toBe(true);
+    };
+    expectVisibleSkeleton();
     const loading = mobile ? bounds() : null;
     setProps(threadProps("loading-width", undefined, [], { selectedSession, loading: true }));
     flush();
+    expectVisibleSkeleton();
     const refreshLoading = mobile ? bounds() : null;
+    view.container.dataset.cachedSession = String(cached);
     setProps(threadProps("loading-width", undefined, undefined, { selectedSession }));
     flush();
     transcript.update();
+    const column = requireElement(view.container, ".chat-thread-inner--virtual");
+    expect(getComputedStyle(column).visibility).toBe("hidden");
+    const skeleton = requireElement(view.container, ".chat-thread-inner--virtual .skeleton");
+    expect(skeleton.checkVisibility({ visibilityProperty: true })).toBe(true);
+    const viewport = requireElement(view.container, ".chat-thread").getBoundingClientRect();
+    const rect = skeleton.getBoundingClientRect();
+    expect(rect.bottom).toBeGreaterThan(viewport.top);
+    expect(rect.top).toBeLessThan(viewport.bottom);
+    expect(rect.right).toBeGreaterThan(viewport.left);
+    expect(rect.left).toBeLessThan(viewport.right);
     await waitForSolid(() =>
       expect(view.container.querySelector(".chat-virtual-row")).not.toBeNull(),
     );
+    await waitForSolid(() => {
+      clock.flush(performance.now());
+      expect(getComputedStyle(column).visibility).toBe("visible");
+    });
+    expect(
+      view.container.querySelector(".chat-conversation-loading, openclaw-panel-loading-skeleton"),
+    ).toBeNull();
     const loaded = requireElement(view.container, ".chat-thread-inner").getBoundingClientRect();
     expect(loaded.width).toBeGreaterThan(0);
     for (const pending of [cold, loading, refreshLoading].filter((value) => value !== null)) {
       expect(pending.left).toBeCloseTo(loaded.left, 0);
       expect(pending.width).toBeCloseTo(loaded.width, 0);
     }
+    setProps(threadProps("loading-width", undefined, []));
+    flush();
+    expect(view.container.querySelector(".agent-chat__empty")).not.toBeNull();
+    expect(
+      view.container.querySelector(".chat-conversation-loading, openclaw-panel-loading-skeleton"),
+    ).toBeNull();
   },
 );

@@ -634,6 +634,21 @@ openclaw-pending-session-create {
   contain: size layout;
 }
 
+.chat-transcript-positioning {
+  --panel-loading-grace: 0s;
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  visibility: visible;
+  pointer-events: none;
+
+  & > openclaw-panel-loading-skeleton {
+    min-height: 0;
+    position: sticky;
+    top: 0;
+  }
+}
+
 .chat-virtual-block {
   contain: size;
   position: absolute;
