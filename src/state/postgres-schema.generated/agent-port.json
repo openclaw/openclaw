@@ -248,10 +248,6 @@
       "identities": []
     },
     {
-      "name": "session_transcript_cold_cleanup_marks",
-      "identities": []
-    },
-    {
       "name": "session_transcript_fts_rows",
       "identities": [
         {
@@ -578,10 +574,10 @@
   ],
   "preData": [
     0,
-    40258
+    39667
   ],
   "postData": [
-    40258,
-    59411
+    39667,
+    58448
   ]
 }

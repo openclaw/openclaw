@@ -263,7 +263,8 @@ export async function generatePostgresSchemas(
       );
       const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
       db.exec(
-        name === "state" && stateSchemaVersion === 42
+        // Continuation (karmaterminal): the fork's current state version when these arrived is 43.
+        name === "state" && stateSchemaVersion === 43
           ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
           : rawSchemaSql,
       );
@@ -281,7 +282,8 @@ export async function generatePostgresSchemas(
     if (name === "agent") {
       // SQLite permits extra indexes on downgrade; PostgreSQL v48 seals exact catalogs.
       // Adopt this index with the next natural agent migration, preserving v48 DDL.
-      if (OPENCLAW_AGENT_SCHEMA_VERSION === 48) {
+      // Continuation (karmaterminal): the fork's current agent version when these arrived is 50.
+      if (OPENCLAW_AGENT_SCHEMA_VERSION === 50) {
         for (const item of data.objects) {
           if (
             item.kind === "index" &&
