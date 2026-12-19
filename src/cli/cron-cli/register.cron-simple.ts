@@ -198,7 +198,7 @@ export function registerCronSimpleCommands(cron: Command) {
       .option("--query <text>", "Filter by run summary or error text")
       .option("--offset <n>", "Entries to skip before returning results")
       .addOption(new Option("--sort <direction>", "Sort by run time").choices(["asc", "desc"]))
-      .option("--limit <n>", "Max entries (default 50)", "50")
+      .option("--limit <n>", "Max entries per page (1-200, default 50)", "50")
       .action(async (idArg, opts) => {
         try {
           const argId = normalizeOptionalString(idArg);
@@ -215,6 +215,9 @@ export function registerCronSimpleCommands(cron: Command) {
             ? undefined
             : requireCronJobId(argId ?? flagId, "Pass it positionally or with --id.");
           const limit = parseCronIntegerOption(opts.limit ?? "50", "--limit");
+          if (limit !== undefined && limit > 200) {
+            throw new CronCliError("--limit must be at most 200. Use --offset for another page.");
+          }
           const offset = parseCronIntegerOption(opts.offset, "--offset", "non-negative");
           if (typeof opts.runId === "string" && !opts.runId.trim()) {
             throw new CronCliError("--run-id must not be blank");
