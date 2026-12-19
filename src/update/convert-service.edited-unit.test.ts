@@ -82,3 +82,28 @@ it.each([
     expect(await fs.readFile(f.sourcePath, "utf8")).toBe(original);
   }
 });
+
+it("skips the refresh and leaves a foreign-owned systemd definition unchanged", async () => {
+  const f = await fixture("linux");
+  const runningRoot = path.join(f.env.HOME!, "lib/node_modules/openclaw");
+  const entry = path.join(runningRoot, "dist/index.js");
+  await fs.mkdir(path.dirname(entry), { recursive: true });
+  await fs.writeFile(entry, "");
+  await fs.writeFile(
+    path.join(runningRoot, "package.json"),
+    JSON.stringify({ name: "openclaw", version: "2026.12.12" }),
+  );
+  f.command.programArguments = ["/usr/bin/node", entry, "gateway"];
+  const original = buildSystemdUnit(f.command);
+  await fs.writeFile(f.sourcePath, original);
+  vi.spyOn(process, "geteuid").mockReturnValue(process.geteuid!() + 1);
+  const actual = await vi.importActual<typeof service>("../daemon/service.js");
+  vi.spyOn(service, "resolveGatewayService").mockReturnValue(actual.resolveGatewayService());
+  const warn = vi.fn();
+  const launcher = path.join(f.env.OPENCLAW_STATE_DIR!, "git-install/openclaw-launcher.mjs");
+  await stageReleaseService({ runningRoot, launcher, env: f.env, warn });
+  expect(await fs.readFile(f.sourcePath, "utf8")).toBe(original);
+  expect(warn).toHaveBeenCalledWith(
+    "Service definition refresh skipped: the definition is sealed.",
+  );
+});

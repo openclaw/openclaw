@@ -52,16 +52,15 @@ export async function stageReleaseService(params: {
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }
-  const source = command.sourcePath?.replaceAll("\\", "/");
   if (
     (process.platform === "win32" &&
       probeScheduledTaskExists(resolveTaskName(params.env)) === false) ||
-    source?.startsWith("/Library/LaunchDaemons/") ||
-    source?.startsWith("/etc/systemd/") ||
-    source?.startsWith("/usr/lib/systemd/") ||
-    source?.startsWith("/lib/systemd/")
+    command.sourcePath?.startsWith("/Library/LaunchDaemons/")
   ) {
     return;
+  }
+  if ((await service.readDefinitionMutationCapability?.({ env: params.env }))?.kind === "sealed") {
+    return params.warn("Service definition refresh skipped: the definition is sealed.");
   }
   const managed = resolveManagedGatewayServiceCommand(command)!;
   const entry = resolveServiceEntrypointIndex(managed.programArguments);
