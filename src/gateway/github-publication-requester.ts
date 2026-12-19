@@ -39,12 +39,13 @@ import {
   prepareGitHubPublicationSource,
   type GitHubPublicationSourceCapability,
 } from "./github-publication-source.js";
-import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   OpenClawIdPrincipalChangedError,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipal,
+  snapshotTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import {
   GatewayOperatorAccessDeniedError,
@@ -317,8 +318,11 @@ export async function admitGitHubPublicationRequester(
       const principal =
         authority?.openclawIdPrincipal?.kind === "member" ||
         authority?.openclawIdPrincipal?.kind === "owner"
-          ? openClawIdRecoveryPrincipalSchema.parse(authority.openclawIdPrincipal)
+          ? snapshotTunnelPrincipal(authority.openclawIdPrincipal)
           : undefined;
+      if (principal && !operatorRecoveryPrincipalSchema.safeParse(principal).success) {
+        throw new GitHubPublicationRequesterUnavailableError();
+      }
       snapshot = {
         version: 1,
         authenticationSource: principal?.kind === "member" ? "openclaw-id-member" : "non-member",
@@ -326,14 +330,7 @@ export async function admitGitHubPublicationRequester(
           ? { kind: "operator", profileId: authority.profileId }
           : { kind: "system" },
         scopes: [...(authority?.scopes ?? request.client.connect.scopes ?? [])],
-        ...(principal
-          ? {
-              openclawIdPrincipal: Object.freeze({
-                ...principal,
-                authority: Object.freeze(principal.authority),
-              }),
-            }
-          : {}),
+        ...(principal ? { openclawIdPrincipal: principal } : {}),
         grant: grant && Object.freeze(grant),
         ...(participation ? { participation } : {}),
       };
