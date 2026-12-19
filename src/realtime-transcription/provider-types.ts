@@ -7,7 +7,7 @@ export type RealtimeTranscriptionSessionCallbacks = {
   onPartial?: (partial: string) => void;
   onTranscript?: (transcript: string) => void;
   onSpeechStart?: () => void;
-  onError?: (error: Error) => void;
+  onError?: (error: Error, disposition?: "terminal") => void;
   onClose?: () => void;
 };
 
