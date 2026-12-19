@@ -164,8 +164,78 @@ async function historyFixture(
     };
     return { base, linked, invoke, newPacks, requests };
   };
-  return { root, origin: oracle, file, git, reader };
+  return { root, origin: oracle, file, git, reader, env, shim };
 }
+
+it.skipIf(process.platform === "win32")("keeps filtered directory imports recoverable", () =>
+  withHistoryFixture(async ({ root, origin, reader, git }) => {
+    const { base, linked, invoke, requests } = await reader();
+    const multiline = path.join(root, "directory\npeer");
+    await fs.symlink(origin, multiline, "dir");
+    const peers = path.join(linked, "peers");
+    await fs.mkdir(peers);
+    const bundle = path.join(peers, "different.bundle");
+    git(origin, ["bundle", "create", bundle, "main"]);
+    const trailing = bundle + "\n";
+    await fs.symlink(origin, trailing, "dir");
+    const relative = path.relative(linked, trailing);
+    git(linked, ["config", "url.peers/.insteadOf", "source:"]);
+    git(linked, ["remote", "add", "peer", `source:${path.basename(trailing)}`]);
+    git(linked, ["config", "--add", "remote.peer.url", relative]);
+    const config = path.join(base, ".git", "config");
+    const before = await fs.readFile(config);
+    for (const [command, source] of [
+      ["fetch", origin],
+      ["pull", origin],
+      ["fetch", multiline],
+      ["pull", multiline],
+      ["fetch", trailing],
+    ] as const) {
+      const rejected = await invoke([command, "--filter=blob:none", source, "main"]);
+      expect(rejected.code).toBe(2);
+      expect(rejected.stderr).toContain("Use a named remote with --filter");
+      expect(await requests()).toEqual([]);
+      expect(await fs.readFile(config)).toEqual(before);
+    }
+
+    const fetched = await invoke(["fetch", "--filter=blob:none", "peer", "main"]);
+    expect(fetched.code, fetched.stderr).toBe(0);
+    expect(git(linked, ["rev-parse", "FETCH_HEAD"])).toBe(git(origin, ["rev-parse", "main"]));
+    expect(git(linked, ["config", "--get", "remote.peer.promisor"])).toBe("true\n");
+    const stored = path.join(await fs.realpath(linked), relative);
+    expect(git(linked, ["config", "--get-all", "remote.peer.url"])).toBe(
+      `${stored}\n${relative}\n`,
+    );
+  }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "fetches absolute directory imports without registering the path",
+  () =>
+    withHistoryFixture(async ({ root, origin, reader, git, env, shim }) => {
+      const tip = git(origin, ["rev-parse", "main"]).trim();
+      const trailing = path.join(root, "trailing\n");
+      await fs.symlink(origin, trailing, "dir");
+      for (const args of [
+        [origin, tip],
+        [origin, "main"],
+        [trailing, "main"],
+        ["--stdin", origin],
+      ]) {
+        const { base, linked } = await reader();
+        const config = path.join(base, ".git", "config");
+        const before = await fs.readFile(config);
+        const result = spawnSync(shim, ["-C", linked, "fetch", "--no-tags", ...args], {
+          input: args.includes("--stdin") ? `${tip}\n` : "",
+          env,
+          encoding: "utf8",
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(git(linked, ["rev-parse", "FETCH_HEAD"])).toBe(`${tip}\n`);
+        expect(await fs.readFile(config)).toEqual(before);
+      }
+    }),
+);
 
 it.skipIf(process.platform === "win32").each([
   { verb: "switch", order: "legacy origin last" },
