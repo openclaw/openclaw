@@ -516,7 +516,7 @@ it("shows plugin failure and the recorded recovery without failing the core upda
     origin: { nextAction },
     steps: [makeStep("plugin updates", "failed", "Plugin download failed.")],
   });
-  expect(text('[aria-label="Update report"]')).toContain("OpenClaw updated to 2026.9.2.");
+  expect(text('[aria-label="Update report"]')).toContain("⚠️ OpenClaw updated to 2026.9.2.");
   expect(text('[aria-label="Update report"]')).toContain("A follow-up step failed");
   expect(output()).toContain(nextAction);
   expect(output()).toContain("Plugin download failed.");
@@ -800,4 +800,26 @@ it.each([
   expect(view.report.lines.join(" ")).toContain(guidance);
   expect(view.report.lines.join(" ")).not.toContain("npm warn");
   expect(view.details).toContain("npm warn raw text");
+});
+
+it("keeps repair instructions visible after the updater reconciles an abandoned attempt", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "handoff-terminated",
+    steps: [makeStep("reconcile:abandoned", "failed", "termination trace")],
+  });
+  expect(view.report.lines.join(" ")).toContain("openclaw update repair");
+  expect(view.report.lines.join(" ")).not.toContain("termination trace");
+});
+
+it("keeps an already-current package free of Git checkout instructions", () => {
+  const view = project({
+    status: "skipped",
+    phase: "finished",
+    reason: "already-current",
+    target: { kind: "package" },
+    steps: [],
+  });
+  expect(view.report.lines.join(" ")).not.toMatch(/checkout|upstream/);
 });

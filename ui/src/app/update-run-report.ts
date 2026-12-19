@@ -136,6 +136,9 @@ function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
   if (cause === "node-unsupported") {
     return t("updates.run.node");
   }
+  if (run.steps.some((step) => step.step === "reconcile:abandoned" && step.status === "failed")) {
+    return t("updates.run.repairBeforeRetry");
+  }
   if (run.reason === "missing-tool") {
     return t("updates.run.missingTool");
   }

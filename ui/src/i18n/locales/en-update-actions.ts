@@ -56,6 +56,7 @@ const enUpdateActions = {
       inspect: "Open Step details to review the update output.",
       checkService: "Check the Gateway status before retrying.",
       disk: "Free up space, then retry.",
+      repairBeforeRetry: "Run openclaw update repair before retrying the update.",
       missingTool:
         "Check which command failed in the update details, then make sure the Gateway can run it.",
       node: "Check the Node.js version used by the Gateway against the new release’s requirements.",

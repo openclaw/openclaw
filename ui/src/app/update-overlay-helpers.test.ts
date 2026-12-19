@@ -430,7 +430,7 @@ describe("update status localization", () => {
       expect(resolveUpdateStatusBanner({ status: "error", reason })).toEqual({
         tone: "danger",
         details: reason,
-        text: `Couldn’t update OpenClaw. See the Gateway logs for the exact failure and retry once the cause is fixed.`,
+        text: `Couldn’t update OpenClaw. Open Step details to review the recorded update output.`,
       });
       expect(translate).toHaveBeenCalledWith("updates.failureReasons.default", undefined);
     },

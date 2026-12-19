@@ -623,7 +623,7 @@ const startupEnglish = {
       nix: "Nix manages this installation. Update OpenClaw through Nix.",
       confirmDowngrade:
         "This update may install an older version. Run openclaw update in a terminal to review and confirm the downgrade.",
-      alreadyCurrent: "This checkout is already at its tracked upstream revision.",
+      alreadyCurrent: "You’re already running the requested version.",
       managedServiceHandoffAlreadyRunning:
         "Another managed update is already running. Wait for it to complete, then refresh update status.",
       managedServiceHandoffUnavailable:
@@ -635,7 +635,7 @@ const startupEnglish = {
         "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
       managedServiceHandoffParentTimeout:
         "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
-      default: "See the Gateway logs for the exact failure and retry once the cause is fixed.",
+      default: "Open Step details to review the recorded update output.",
     },
   },
   devices: {

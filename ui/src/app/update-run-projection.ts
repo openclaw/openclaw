@@ -119,7 +119,8 @@ export function projectUpdateRun(
             (step) => step.status !== "failed" && step.step !== "finalize:repaired-run",
           ),
         }));
-  const [headline = summary, ...summaryLines] = summary.split("\n");
+  const [title = summary, ...summaryLines] = summary.split("\n");
+  const headline = partial ? title.replace(/^✅/u, "⚠️") : title;
   const reportLines: string[] = [];
   if (historical) {
     if (targetNote) {
