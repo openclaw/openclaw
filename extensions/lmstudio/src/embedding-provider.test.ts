@@ -111,6 +111,35 @@ async function readRequestedContextLength(config: OpenClawConfig): Promise<unkno
   return prepareLmstudioModelForInferenceMock.mock.calls[0]?.[0]?.requestedContextLength;
 }
 
+describe("createLmstudioEmbeddingProvider cold model identity", () => {
+  it("normalizes default and custom LM Studio prefixes before any model work", () => {
+    const adapter = requireEmbeddingAdapter();
+    const options = {
+      config: buildConfig({}),
+      fallback: "none" as const,
+    };
+    expect(
+      adapter.normalizeModel?.({
+        ...options,
+        provider: "lmstudio",
+        model: ` lmstudio/${EMBEDDING_MODEL} `,
+      }),
+    ).toBe(EMBEDDING_MODEL);
+    expect(
+      adapter.normalizeModel?.({
+        ...options,
+        provider: "lmstudio-spark",
+        model: `lmstudio-spark/${EMBEDDING_MODEL}`,
+      }),
+    ).toBe(EMBEDDING_MODEL);
+    expect(
+      adapter.normalizeModel?.({ ...options, provider: "lmstudio", model: EMBEDDING_MODEL }),
+    ).toBe(EMBEDDING_MODEL);
+    expect(prepareLmstudioModelForInferenceMock).not.toHaveBeenCalled();
+    expect(fetchLmstudioModelsMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("createLmstudioEmbeddingProvider preload context length", () => {
   beforeEach(() => {
     prepareLmstudioModelForInferenceMock.mockClear();
