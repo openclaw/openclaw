@@ -104,7 +104,7 @@ beforeEach(async (testContext) => {
       },
     });
   }
-  const html = await readFile("ui/index.html", "utf8");
+  const html = await readFile(new URL("../../index.html", import.meta.url), "utf8");
   const script = html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/u)?.[1];
   window.eval(expectDefined(script, "inline boot script"));
   const stylesheet = document.createElement("link");

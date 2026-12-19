@@ -31,6 +31,7 @@ import { applyTypefaceOverrides, resolveTypefaces, syncTypefaceStylesheets } fro
 declare global {
   interface Window {
     __OPENCLAW_THEME_CACHE__?: {
+      readAccent(key: string, theme: string): string | null | undefined;
       clear(): void;
       forget(key: string, theme: string): void;
       apply(

@@ -144,7 +144,32 @@
           });
           return result;
         }
+        function readPalette(key, theme) {
+          var raw = localStorage.getItem(key + ":palette");
+          if (!raw || new Blob([raw]).size > 65536) return;
+          var saved = JSON.parse(raw);
+          if (
+            saved.theme !== theme ||
+            !Number.isFinite(saved.savedAt) ||
+            saved.savedAt < 0 ||
+            (saved.accentOverride !== undefined &&
+              saved.accentOverride !== null &&
+              (typeof saved.accentOverride !== "string" ||
+                !/^#[0-9a-f]{6}$/.test(saved.accentOverride))) ||
+            (saved.fixedMode !== undefined &&
+              saved.fixedMode !== "light" &&
+              saved.fixedMode !== "dark")
+          )
+            return;
+          return { raw: raw, saved: saved };
+        }
         window.__OPENCLAW_THEME_CACHE__ = {
+          readAccent: function (key, theme) {
+            if (nativeIOS) return;
+            try {
+              return readPalette(key, theme)?.saved.accentOverride;
+            } catch (e) {}
+          },
           clear: function () {
             cacheStyle?.remove();
             cacheStyle = undefined;
@@ -166,22 +191,10 @@
           apply: function (key, theme, mode, includeComputed, accentPreference) {
             this.clear();
             try {
-              var raw = localStorage.getItem(key + ":palette");
-              if (!raw || new Blob([raw]).size > 65536) return;
-              var saved = JSON.parse(raw);
-              if (
-                saved.theme !== theme ||
-                !Number.isFinite(saved.savedAt) ||
-                saved.savedAt < 0 ||
-                (saved.accentOverride !== undefined &&
-                  saved.accentOverride !== null &&
-                  (typeof saved.accentOverride !== "string" ||
-                    !/^#[0-9a-f]{6}$/.test(saved.accentOverride))) ||
-                (saved.fixedMode !== undefined &&
-                  saved.fixedMode !== "light" &&
-                  saved.fixedMode !== "dark")
-              )
-                return;
+              var entry = readPalette(key, theme);
+              if (!entry) return;
+              var raw = entry.raw;
+              var saved = entry.saved;
               mode = saved.fixedMode || mode;
               if (mode === "system") {
                 mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
