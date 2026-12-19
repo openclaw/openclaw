@@ -1121,8 +1121,16 @@ describe("runReplyAgent :: scheduled turn in a shared session", () => {
     runEmbeddedAgentMock.mockImplementationOnce(
       async (runParams: RunEmbeddedAgentInternalParams) => {
         expect(runParams).toMatchObject({ trigger: "cron", jobId: expect.any(String) });
+        const gate = {
+          trigger: runParams.trigger,
+          jobId: runParams.jobId,
+          disableContinuationTools: runParams.disableContinuationTools,
+          drainsContinuationDelegateQueue: runParams.drainsContinuationDelegateQueue,
+          continueWorkOpts: runParams.continueWorkOpts,
+          requestCompactionOpts: runParams.requestCompactionOpts,
+        };
         const tools = createOpenClawContinuationTools(
-          withContinuationOpts(runParams, {
+          withContinuationOpts(gate, {
             config: runParams.config,
             agentSessionKey: runParams.sessionKey,
             sessionId: runParams.sessionId,

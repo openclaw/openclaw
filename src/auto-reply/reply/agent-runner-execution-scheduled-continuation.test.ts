@@ -39,18 +39,26 @@ describe("scheduled turn in a shared session", () => {
       async (runParams: RunEmbeddedAgentInternalParams) => {
         expect(runParams).toMatchObject({ trigger: "cron", jobId: expect.any(String) });
         // The run's own parameters through the gate and factory that build its continuation tools.
+        const gate = {
+          trigger: runParams.trigger,
+          jobId: runParams.jobId,
+          disableContinuationTools: runParams.disableContinuationTools,
+          drainsContinuationDelegateQueue: runParams.drainsContinuationDelegateQueue,
+          continueWorkOpts: runParams.continueWorkOpts,
+          requestCompactionOpts: runParams.requestCompactionOpts,
+        };
         const base = {
           config: runParams.config,
           agentSessionKey: runParams.sessionKey,
           sessionId: runParams.sessionId,
           runId: runParams.runId,
         };
-        toolNames = createOpenClawContinuationTools(withContinuationOpts(runParams, base)).map(
+        toolNames = createOpenClawContinuationTools(withContinuationOpts(gate, base)).map(
           (tool) => tool.name,
         );
         // A fixed listing names the tools of a refused turn too, so call one: it must schedule.
         const work = createOpenClawContinuationTools(
-          withContinuationOpts(runParams, { ...base, fixedToolListing: true }),
+          withContinuationOpts(gate, { ...base, fixedToolListing: true }),
         ).find((tool) => tool.name === "continue_work");
         fixedListingWork = await work?.execute("call-scheduled-work", {
           reason: "next heartbeat step",
