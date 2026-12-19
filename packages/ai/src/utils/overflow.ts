@@ -94,7 +94,7 @@ const CONTEXT_OVERFLOW_PATTERN_SCOPES = {
   "context-window-too-small": [/context window.*(too small|minimum is)/i],
   "request-body-too-large": [
     new RegExp(
-      String.raw`^\s*413\b(?![\s\S]*${CONTEXT_LIMIT_413_EVIDENCE})[\s\S]*(?:too large|(?:request(?: body)?|content-length) exceeds the (?:limit of|maximum size(?: of)?):?\s*[\d,]+\s*bytes?\b)`,
+      String.raw`^\s*(?:http\s*)?413\b(?![\s\S]*${CONTEXT_LIMIT_413_EVIDENCE})[\s\S]*(?:too large|(?:request(?: body)?|content-length) exceeds the (?:limit of|maximum size(?: of)?):?\s*[\d,]+\s*bytes?\b)`,
       "i",
     ),
   ],
