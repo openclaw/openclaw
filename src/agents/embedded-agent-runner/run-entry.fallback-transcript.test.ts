@@ -16,6 +16,7 @@ import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { resetStickySessionFallbacksForTest } from "../model-fallback-sticky.test-support.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
@@ -60,6 +61,7 @@ describe("run entry durable fallback notices", () => {
       ultrafastFallback?: { current?: "fast" | "standard" };
       sessionKey?: string;
       privateCompletion?: true;
+      toolPolicyRefusal?: boolean;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
@@ -194,6 +196,12 @@ describe("run entry durable fallback notices", () => {
               },
             });
           }
+          if (options.toolPolicyRefusal && provider === "openai") {
+            throw new AgentHarnessToolPolicyError(
+              "OpenCode cannot block `exec`, which this chat's tool policy denies. private-diagnostic-canary",
+              "OpenCode",
+            );
+          }
           if (provider === "openai") {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
@@ -327,6 +335,39 @@ describe("run entry durable fallback notices", () => {
       },
     ]);
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe(primary);
+  });
+
+  it("keeps the tool-policy explanation on the single saved backup divider", async () => {
+    using f = await fixture({ toolPolicyRefusal: true });
+    const reason = "the harness cannot enforce this chat's tool restrictions";
+    const result = await f.run();
+    expect(result.provider).toBe("anthropic");
+    expect(result.result.payloads).toEqual([{ text: "recovered" }]);
+    expect(f.candidates).toEqual([primary, backup]);
+    const events = await loadTranscriptEvents(f.scope);
+    const messages = events.map((event) => asOptionalRecord(event)?.message).filter(Boolean);
+    expect(messages.map((message) => readModelFallbackNotice(message)).filter(Boolean)).toEqual([
+      {
+        kind: "model-fallback",
+        runId: f.scope.runId,
+        fromModel: primary,
+        toModel: backup,
+        reason,
+      },
+    ]);
+    expect(messages).toMatchObject([
+      {
+        content: [
+          {
+            text: `Model switched from ${primary} to ${backup} (${reason}).`,
+          },
+        ],
+      },
+    ]);
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("cannot block");
+    expect(serialized).not.toContain("OpenCode");
+    expect(serialized).not.toContain("private-diagnostic-canary");
   });
 
   it.each(["daybreak_blue", "daybreak_red"] as const)(

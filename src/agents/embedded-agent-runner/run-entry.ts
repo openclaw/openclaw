@@ -605,6 +605,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       ...options.modelRoutingProvenance,
                       stage: "fallback",
                       fallbackReason: "unknown",
+                      fallbackReasonLabel: undefined,
                     }
                   : options.modelRoutingProvenance,
                 contextEngineLogicalTurnLease,
@@ -696,9 +697,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       to: actual,
                       backup,
                       reason: route.fallbackReason,
-                      ...(route.fallbackAfterRefusal
-                        ? { reasonLabel: PROVIDER_REFUSAL_FAILOVER_LABEL }
-                        : {}),
+                      ...(route.fallbackReasonLabel
+                        ? { reasonLabel: route.fallbackReasonLabel }
+                        : route.fallbackAfterRefusal
+                          ? { reasonLabel: PROVIDER_REFUSAL_FAILOVER_LABEL }
+                          : {}),
                       position: ++transition,
                       requestedFastMode: attempted.requestedFastMode,
                     },

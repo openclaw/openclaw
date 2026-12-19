@@ -44,7 +44,7 @@ import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js
 import { assertPluginHarnessConversationToolPolicySupport } from "./harness/support.js";
 import type { AgentHarness } from "./harness/types.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
-import { isFallbackSummaryError } from "./model-fallback-attempt.js";
+import { isFallbackSummaryError, type ModelFallbackRunOptions } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
 import { runWithModelFallback as runWithModelFallbackBase } from "./model-fallback-runner.js";
@@ -753,6 +753,49 @@ describe("runWithModelFallback", () => {
       }
     },
   );
+
+  it("keeps a bounded tool-policy explanation on the refused attempt and backup route", async () => {
+    const cfg = createModelFallbackConfig("openai/primary", ["openai/backup"]);
+    cfg.tools = { profile: "full", byProvider: { "openai/primary": { deny: ["exec"] } } };
+    const harness = registerFallbackHarness("native-fixture");
+    const run = vi.fn(
+      async (provider: string, model: string, _options?: ModelFallbackRunOptions) => {
+        const policies = await prepareAgentHarnessNativeToolPolicies(
+          { config: cfg, provider, modelId: model },
+          harness,
+        );
+        assertPluginHarnessConversationToolPolicySupport(harness, policies.toolPolicyRestricted);
+        return model;
+      },
+    );
+    const result = await runWithModelFallback({
+      cfg,
+      sessionId: "policy-fallback-notice",
+      model: "primary",
+      run,
+      resolveAgentHarnessRuntimeOverride: () => harness.id,
+    });
+    expect(result).toMatchObject({
+      result: "backup",
+      provider: "openai",
+      model: "backup",
+      attempts: [
+        {
+          provider: "openai",
+          model: "primary",
+          reason: "unknown",
+          reasonLabel: "the harness cannot enforce this chat's tool restrictions",
+        },
+      ],
+    });
+    expect(run.mock.calls[1]?.[2]).toMatchObject({
+      modelRoutingProvenance: {
+        stage: "fallback",
+        fallbackReason: "unknown",
+        fallbackReasonLabel: "the harness cannot enforce this chat's tool restrictions",
+      },
+    });
+  });
 
   it("keeps raw provider schema errors in fallback summaries", async () => {
     const rawError =
