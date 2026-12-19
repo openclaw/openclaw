@@ -1120,9 +1120,13 @@ test("principal-bound requests keep worker setup separate from direct and fallba
   );
 });
 
-test.each([false, true])(
-  "repository children inherit independent sources (initialized: %s)",
-  async (initialized) => {
+test.each([
+  { initialized: false, scope: "operator.admin" },
+  { initialized: true, scope: "operator.admin" },
+  { initialized: true, scope: "operator.write" },
+])(
+  "repository children inherit independent sources (initialized: $initialized, $scope)",
+  async ({ initialized, scope }) => {
     await withSessionTestState(
       { layout: "state-only", prefix: "openclaw-repository-child-" },
       async (state) => {
@@ -1146,7 +1150,7 @@ test.each([false, true])(
           original = await publishRepositoryFixtureCheckpoint(store, original, workspace);
         }
         const client = {
-          connect: { ...connect, scopes: initialized ? ["operator.write"] : ["operator.admin"] },
+          connect: { ...connect, scopes: [scope] },
           internal: {
             syntheticClient: true as const,
             sessionCreation: {

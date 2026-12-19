@@ -49,6 +49,7 @@ import * as restartResume from "./session-restart-resume.js";
 import {
   captureSessionSetupRepository,
   prepareSessionWorktreeCreation,
+  requestedSetupRepository,
   sessionWorktreeSetupRequest,
 } from "./session-worktree-preparation.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
@@ -465,10 +466,12 @@ it.for(["default", "shared"])(
 );
 
 it.for(
-  ["default", "shared"].flatMap((store) => [false, true].map((linked) => ({ store, linked }))),
+  ["default", "shared"].flatMap((store) =>
+    ["local", "linked", "registered"].map((source) => ({ store, source })),
+  ),
 )(
-  "resumes setup only for the admitted opening request after restart ($store store, linked: $linked)",
-  ({ store, linked }, { signal }) =>
+  "resumes setup only for the admitted opening request after restart ($store store, $source)",
+  ({ store, source }, { signal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir, workspaceDir }) => {
       const {
         setup,
@@ -479,24 +482,31 @@ it.for(
         selected: repo,
         setupDatabaseIdentity,
       } = await prepareRestartSetup(store, stateDir, workspaceDir);
-      const selected = linked ? path.join(workspaceDir, "linked") : repo;
+      const selected = source === "linked" ? path.join(workspaceDir, "linked") : repo;
       const originUrl = "https://github.com/example/restart.git";
-      if (linked) {
+      if (source !== "local") {
         await requireGit(repo, ["config", "protocol.https.allow", "never"]);
         await requireGit(repo, ["remote", "add", "origin", originUrl]);
+      }
+      if (source === "linked") {
         await requireGit(repo, ["config", "core.hooksPath", path.join(workspaceDir, "no-hooks")]);
         await requireGit(repo, ["worktree", "add", "-b", "review", selected]);
         await registerClonedProjectRegistry({ path: repo, name: "Canonical", originUrl });
       }
+      const projectId =
+        source === "registered"
+          ? (await registerProjectRegistry({ path: selected })).id
+          : undefined;
       const legacyIntent = { workspace: selected, name: "original", titleSource: "" };
       const workspace = projectPreparedSessionWorkspace(undefined, {
         entry,
+        projectId,
         pendingWorktree: legacyIntent,
         setupDatabaseIdentity,
         preparedLifecycle: {
           worktreeSetupSource: setup.sourceFor(
             target,
-            await captureSessionSetupRepository(selected),
+            await requestedSetupRepository(cfg, selected, { projectId }),
           ),
         },
       });
@@ -528,7 +538,7 @@ it.for(
       };
       await resume("opening");
       const withoutSetup = await resume("another-turn");
-      if (linked) {
+      if (source !== "local") {
         const rewrite = "url.https://github.com/example/other.git.insteadOf";
         await requireGit(repo, ["config", rewrite, originUrl]);
         await resume("opening");
@@ -545,7 +555,7 @@ it.for(
       expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([
         true,
         false,
-        ...(linked ? [false] : []),
+        ...(source !== "local" ? [false] : []),
         true,
         false,
         false,

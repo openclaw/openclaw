@@ -271,8 +271,11 @@ export async function captureSessionSetupRepository(
     ) {
       return undefined;
     }
-    const local = selection?.project.source === "registered" && !selection.gitUrl;
-    if (local && selection.project.repoRoot !== sourceRoot) {
+    const local =
+      selection?.project.source === "registered" && !selection.gitUrl
+        ? selection.project
+        : undefined;
+    if (local && local.repoRoot !== sourceRoot) {
       return undefined;
     }
     const clone = local ? undefined : selection;
@@ -291,14 +294,22 @@ export async function captureSessionSetupRepository(
       }
       project = record;
     }
-    if (project) {
-      const registered = setupGitUrl(project.originUrl);
-      if (
-        !registered ||
+    const cloneOrigin = setupGitUrl(project?.originUrl);
+    if (
+      project &&
+      (!cloneOrigin ||
         (clone && directory !== sourceRoot) ||
-        (clone?.gitUrl && clone.gitUrl !== registered) ||
-        setupGitUrl(originUrl) !== registered
-      ) {
+        (clone?.gitUrl && clone.gitUrl !== cloneOrigin))
+    ) {
+      return undefined;
+    }
+    const localOrigin = local?.originUrl;
+    if (localOrigin || cloneOrigin) {
+      const matchesOrigin = (url: string) =>
+        !/[\r\n]/u.test(url) &&
+        (!localOrigin || url === localOrigin) &&
+        (!cloneOrigin || setupGitUrl(url) === cloneOrigin);
+      if (!matchesOrigin(originUrl)) {
         return undefined;
       }
       if (checkout) {
@@ -307,7 +318,7 @@ export async function captureSessionSetupRepository(
       for (const cwd of checkouts) {
         const origins = await runGit(cwd, ["remote", "get-url", "--all", "origin"]);
         const effective = requireGitCommandOutput("git remote get-url --all origin", origins);
-        if (setupGitUrl(effective.replace(/\r?\n$/u, "")) !== registered) {
+        if (!matchesOrigin(effective.replace(/\r?\n$/u, ""))) {
           return undefined;
         }
       }

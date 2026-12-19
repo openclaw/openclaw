@@ -467,6 +467,13 @@ test("sessions.create rejects an invalid worktree base before persisting the ses
 });
 
 test.each([
+  { project: "registered replacement", deferred: false, allowed: false },
+  { project: "registered missing", deferred: true, allowed: false },
+  { project: "registered multiple", deferred: false, allowed: false },
+  { project: "registered rewrite", deferred: true, allowed: false },
+  { project: "registered launch", deferred: true, allowed: false },
+  { project: "registered matching", deferred: false, allowed: true },
+  { project: "registered file", deferred: true, allowed: true },
   { project: "other origin", deferred: false, allowed: false },
   { project: "other origin", deferred: true, allowed: false },
   { project: "missing origin", deferred: true, allowed: false },
@@ -490,28 +497,37 @@ test.each([
     if (project === "local" || project === "missing origin") {
       await git(repo, "remote", "remove", "origin");
       expect((await git(repo, "remote")).stdout.trim()).toBe("");
-    } else {
+    } else if (project !== "registered file") {
       await git(repo, "config", "protocol.https.allow", "never");
       const origin = project === "nondefault port" ? alternatePort : gitUrl;
-      const other =
-        project === "other origin" || project === "multiple origins" || project === "no script";
+      const other = project === "other origin" || project === "no script";
       await git(repo, "remote", "set-url", "origin", other ? otherOrigin : origin);
-      if (project === "multiple origins") {
-        await git(repo, "remote", "set-url", "--add", "origin", gitUrl);
-        expect((await git(repo, "remote", "get-url", "origin")).stdout.trim()).toBe(otherOrigin);
-        expect((await git(repo, "config", "--get", "remote.origin.url")).stdout.trim()).toBe(
-          gitUrl,
-        );
-      }
     }
     const selected =
-      project === "local"
+      project === "local" || project.startsWith("registered ")
         ? await registerProjectRegistry({ path: repo })
         : await registerClonedProjectRegistry({
             path: repo,
             name: "Selected",
             originUrl: project === "recorded port" ? alternatePort : gitUrl,
           });
+    if (project === "registered replacement") {
+      const replacement = await initializeRepository(root, "replacement");
+      await git(replacement, "config", "protocol.https.allow", "never");
+      await git(replacement, "remote", "set-url", "origin", otherOrigin);
+      await git(replacement, "branch", "base");
+      await fs.rename(repo, path.join(root, "original"));
+      await fs.rename(replacement, repo);
+    } else if (project === "registered missing") {
+      await git(repo, "remote", "remove", "origin");
+    } else if (project === "registered multiple" || project === "multiple origins") {
+      await git(repo, "remote", "set-url", "origin", otherOrigin);
+      await git(repo, "remote", "set-url", "--add", "origin", gitUrl);
+      expect((await git(repo, "remote", "get-url", "origin")).stdout.trim()).toBe(otherOrigin);
+      expect((await git(repo, "config", "--get", "remote.origin.url")).stdout.trim()).toBe(gitUrl);
+    } else if (project === "registered rewrite") {
+      await git(repo, "config", `url.${otherOrigin}.insteadOf`, gitUrl);
+    }
     const key = "agent:main:dashboard:project-identity";
     const client = operatorClient();
     const connection = new AbortController();
@@ -524,7 +540,7 @@ test.each([
     }
     const complete = repositorySetup.completeRepositoryWorktreeSetup;
     using preparation = vi.spyOn(repositorySetup, "completeRepositoryWorktreeSetup");
-    const rewrite = project.startsWith("rewrite");
+    const rewrite = project.startsWith("rewrite") || project === "registered launch";
     if (project === "removed" || rewrite) {
       preparation.mockImplementationOnce(async (...args) => {
         if (project === "removed") {
@@ -567,12 +583,12 @@ test.each([
       if (deferred) {
         expect(onResponse).toHaveBeenCalledBefore(preparation);
       }
-      if (project === "no script") {
+      if (project === "no script" || (allowed && !deferred)) {
         expect(created.warnings).toBeUndefined();
       } else {
         expect(created.warnings).toEqual([allowed || rewrite ? pendingWarning : skippedWarning]);
       }
-      expectNotice(created, project === "rewrite at launch");
+      expectNotice(created, project === "rewrite at launch" || project === "registered launch");
     } finally {
       await cleanupRun(context, storePath, key);
     }
