@@ -315,6 +315,7 @@ async function exercisePhoneRecording(
 suite.define(() => {
   it.each([
     { id: "alternate runtime", agentRuntime: { id: "agentsapi", source: "session" } },
+    { id: "remote execution", placement: createActiveSessionPlacement() },
     { id: "worker inference", placement: createActiveSessionPlacement({ inference: "worker" }) },
   ])("shows dictation setup rather than recording for $id", ({ id: _id, ...session }) =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {

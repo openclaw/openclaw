@@ -67,13 +67,6 @@ export type ProviderPolicySurface = ProviderModelProfilePolicy & {
   resolveThinkingProfile?: (
     ctx: ProviderDefaultThinkingPolicyContext,
   ) => ProviderThinkingProfile | null | undefined;
-  supportsNativeAudioInput?: (ctx: {
-    provider: string;
-    modelId: string;
-    api: string;
-    baseUrl?: string;
-    providerConfig?: ModelProviderConfig;
-  }) => boolean;
   resolveNativeWebSearch?: (ctx: ProviderNativeWebSearchPolicyContext) => boolean;
   resolveToolSearchMode?: (ctx: ProviderToolSearchPolicyContext) => "tools" | false | undefined;
   resolveModelRoutes?: (
@@ -89,6 +82,13 @@ export type ProviderPolicySurface = ProviderModelProfilePolicy & {
 };
 
 export type BundledProviderPolicySurface = ProviderPolicySurface & {
+  supportsNativeAudioInput?: (ctx: {
+    provider: string;
+    modelId: string;
+    api: string;
+    baseUrl?: string;
+    providerConfig?: ModelProviderConfig;
+  }) => boolean;
   projectRealtimeVoicePublicProjection?: (
     ctx: ProviderProjectRealtimeVoicePublicConfigContext,
   ) => RealtimeVoicePublicProjection | null | undefined;

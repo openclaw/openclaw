@@ -3,6 +3,7 @@ import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { createFooterControlRef } from "../../../app/shell-layout-traits-solid.tsx";
 import { createMemberWelcomeSlot } from "../../../components/openclaw-id/member-welcome-slot.tsx";
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
+import { isCloudWorkerPlacementState } from "../../../components/session-row-badge-presentation.ts";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
@@ -136,7 +137,8 @@ export function renderChatComposerView(
       !catalogState?.hasSnapshot ||
       catalogState.status !== "ready" ||
       catalogState.refreshFailed ||
-      (session?.placement?.state === "active" && session.placement.inference === "worker")
+      session?.deviceFolder ||
+      isCloudWorkerPlacementState(session?.placement?.state)
     ) {
       return false;
     }

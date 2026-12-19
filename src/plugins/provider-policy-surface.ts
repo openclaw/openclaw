@@ -34,7 +34,6 @@ const PROVIDER_POLICY_HOOK_KEYS = [
   "resolveConfigApiKey",
   "resolveThinkingProfile",
   "resolveToolSearchMode",
-  "supportsNativeAudioInput",
   "resolveNativeWebSearch",
   "resolveModelRoutes",
   "normalizeModelCatalogId",
@@ -62,6 +61,9 @@ function extractBundledProviderPolicySurface(
   mod: Record<string, unknown>,
 ): BundledProviderPolicySurface | null {
   const surface: BundledProviderPolicySurface = extractProviderPolicySurface(mod) ?? {};
+  if (typeof mod.supportsNativeAudioInput === "function") {
+    Object.assign(surface, { supportsNativeAudioInput: mod.supportsNativeAudioInput });
+  }
   if (typeof mod.projectRealtimeVoicePublicProjection === "function") {
     Object.assign(surface, {
       projectRealtimeVoicePublicProjection: mod.projectRealtimeVoicePublicProjection,

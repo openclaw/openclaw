@@ -130,15 +130,15 @@ it.each([390, 1100])(
       );
       await page.screenshot({ path: `.artifacts/audio-preview/${width}-caption.png` });
       expect(page.getByRole("button", { name: /^(un)?mute$/i }).all()).toHaveLength(0);
-      const seek = view.container.querySelector<HTMLInputElement>('input[type="range"]')!;
-      seek.value = "1";
-      seek.dispatchEvent(new Event("input", { bubbles: true }));
-      expect(media.currentTime).toBeCloseTo(1, 1);
       await expect.element(page.getByText(audioCaption)).toBeVisible();
       await userEvent.click(play);
       await waitForSolid(() => expect(media.currentTime).toBeGreaterThan(0));
       await userEvent.click(page.getByRole("button", { name: "Pause", exact: true }));
       expect(media.paused).toBe(true);
+      const seek = view.container.querySelector<HTMLInputElement>('input[type="range"]')!;
+      seek.value = "1";
+      seek.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(media.currentTime).toBeCloseTo(1, 1);
     } finally {
       cleanupSolid();
       URL.revokeObjectURL(url);

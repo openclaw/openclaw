@@ -212,16 +212,8 @@ function DraftBlock(props: {
   const dictationStatus = (
     <ComposerDictationStatus readDictation={() => props.page().dictation.dictation} />
   );
-  const supportsAudioInput = () => {
-    const profileId = place().cloudProfileId;
-    const profile = props
-      .page()
-      .gateway.cloudProfiles.find((candidate) => candidate.id === profileId);
-    return (
-      (!profileId || (profile && profile.inference !== "worker")) &&
-      place().modelControl.supportsAudioInput()
-    );
-  };
+  const supportsAudioInput = () =>
+    !place().remotePlacement && !place().deviceFolder && place().modelControl.supportsAudioInput();
   const voiceControl: NonNullable<NewSessionComposerOptions["voiceControl"]> = (voice) => (
     <DirectDictationView
       recordingControls={voice.recordingControls}
