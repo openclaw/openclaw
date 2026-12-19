@@ -234,7 +234,8 @@ that case.
 
 ### Pair via Telegram
 
-If you use the `device-pair` plugin, you can do first-time device pairing entirely from Telegram:
+Use the `device-pair` plugin to start first-time mobile device pairing from Telegram.
+For the Control UI, [pair your browser with a code](/web/control-ui/connect-and-pair#pair-a-browser-with-a-code).
 
 1. In Telegram, message your bot: `/pair`
 2. The bot replies with two messages: an instruction message and a separate **setup code** message (easy to copy/paste in Telegram).

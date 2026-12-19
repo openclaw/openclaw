@@ -147,6 +147,13 @@ function requireText(result: { text?: unknown } | null | undefined): string {
   return result.text;
 }
 
+function expectBrowserPairingGuidance(text: string) {
+  expect(text).toContain("Setup codes and QR codes from /pair are for the mobile app only.");
+  expect(text).toContain(
+    "To pair a browser, choose Pair this browser in the Control UI and run the displayed command yourself on the Gateway host.",
+  );
+}
+
 function expectSetupCodeGuidance(text: string) {
   expect(text).toContain("Settings → Gateway and tap Add Gateway or Upgrade access.");
   expect(text).toContain("If the QR scanner is already open, tap Paste setup code instead.");
@@ -154,6 +161,7 @@ function expectSetupCodeGuidance(text: string) {
   expect(text).toContain("IMPORTANT: Run /pair cleanup when you’re done with this setup code.");
   expect(text).toContain("If this setup code leaks, run /pair cleanup immediately.");
   expect(text.match(/\/pair cleanup/g)).toHaveLength(2);
+  expectBrowserPairingGuidance(text);
 }
 
 type SendPayload = { to: string; text: string; mediaUrl?: string; [key: string]: unknown };
@@ -253,6 +261,7 @@ describe("device-pair /pair qr", () => {
 
     expect(pluginApiMocks.issueDeviceBootstrapToken).toHaveBeenCalledWith(FULL_SETUP_REQUEST);
     expect(text).toContain("Scan this QR code with the OpenClaw iOS app:");
+    expectBrowserPairingGuidance(text);
     expect(payload.mediaUrl).toBeUndefined();
     expect(payload.channelData?.openclawPairingQr).toEqual({
       setupCode: expect.any(String),
@@ -291,6 +300,7 @@ describe("device-pair /pair qr", () => {
     const payload = sendMessage.mock.calls[0]![0];
     const caption = payload.text;
     expect(caption).toContain("Scan this QR code with the OpenClaw iOS app:");
+    expectBrowserPairingGuidance(caption);
     expect(caption).toContain("IMPORTANT: After pairing finishes, run /pair cleanup.");
     expect(caption).toContain("If this QR code leaks, run /pair cleanup immediately.");
     const mediaUrl = requireText({ text: payload.mediaUrl });

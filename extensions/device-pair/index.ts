@@ -245,6 +245,10 @@ function buildQrFollowUpLines(autoNotifyArmed: boolean): string[] {
     : ["After scanning, run `/pair approve` to complete pairing."];
 }
 
+const BROWSER_PAIRING_GUIDANCE =
+  "Setup codes and QR codes from /pair are for the mobile app only. " +
+  "To pair a browser, choose Pair this browser in the Control UI and run the displayed command yourself on the Gateway host.";
+
 function formatSetupReply(
   payload: SetupPayload,
   authLabel: string,
@@ -255,6 +259,8 @@ function formatSetupReply(
     heading,
     "",
     ...buildPairingFlowLines("Paste the setup code below and tap Connect"),
+    "",
+    BROWSER_PAIRING_GUIDANCE,
     "",
     "Setup code:",
     setupCode,
@@ -274,6 +280,8 @@ function formatSetupInstructions(expiresAtMs: number): string {
     "Pairing setup code generated.",
     "",
     ...buildPairingFlowLines("Paste the setup code from the next message and tap Connect"),
+    "",
+    BROWSER_PAIRING_GUIDANCE,
     "",
     ...buildSecurityNoticeLines({
       kind: "setup code",
@@ -302,6 +310,8 @@ function buildQrInfoLines(params: {
     ...buildQrFollowUpLines(params.autoNotifyArmed),
     "",
     "If your camera still won’t lock on, run `/pair` for a pasteable setup code.",
+    "",
+    BROWSER_PAIRING_GUIDANCE,
   ];
 }
 
