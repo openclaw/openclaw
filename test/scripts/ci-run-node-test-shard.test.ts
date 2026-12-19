@@ -394,7 +394,9 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(result.code).toBe(0);
     expect(result.calls.length).toBeGreaterThan(0);
     for (const [args] of result.calls) {
-      expect(parseTestProjectsArgs(args).nativeCommand).toBe("list");
+      const parsed = parseTestProjectsArgs(args);
+      expect(parsed.nativeCommand).toBe("list");
+      expect(parsed.targetArgs).toEqual([bunConfig]);
     }
   });
 

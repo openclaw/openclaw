@@ -847,6 +847,10 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
       },
       policy,
     ) ?? [{ runtime: "node" as const }];
+  const runtimeVitestArgs = (selection: CiTestRuntimeSelection, vitestExtraArgs: string[]) =>
+    getVitestSubcommand(vitestExtraArgs) === "list"
+      ? appendVitestFileFilters(vitestExtraArgs, selection.vitestArgs ?? [])
+      : [...(selection.vitestArgs ?? []), ...vitestExtraArgs];
   const listingInvocations: { config: string; args: string[] }[] = [];
   for (const entry of admittedPlans) {
     const vitestExtraArgs = extraArgs(entry);
@@ -858,7 +862,7 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
     for (const selection of selectRuntime(selections)) {
       listingInvocations.push({
         config: entry.name,
-        args: [...(selection.vitestArgs ?? []), ...vitestExtraArgs],
+        args: runtimeVitestArgs(selection, vitestExtraArgs),
       });
     }
   }
@@ -950,14 +954,12 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
           const selectedArgs =
             selection.targets ??
             (selectedEntry.kind === "target" ? [selectedEntry.target] : selectedEntry.plan.configs);
-          const selectedVitestArgs = [...(selection.vitestArgs ?? []), ...vitestExtraArgs];
+          const selectedVitestArgs = runtimeVitestArgs(selection, vitestExtraArgs);
           let args = nativeBun
             ? ["--native-bun", ...selection.files.map((file) => `./${file}`)]
-            : getVitestSubcommand(selectedVitestArgs) === "list"
-              ? appendVitestFileFilters(selectedVitestArgs, selectedArgs)
-              : selectedVitestArgs.length > 0
-                ? [...selectedArgs, "--", ...selectedVitestArgs]
-                : selectedArgs;
+            : selectedVitestArgs.length > 0
+              ? [...selectedArgs, "--", ...selectedVitestArgs]
+              : selectedArgs;
           const childEnv = nativeBun
             ? prepareChildEnv(entry, { ...baseEnv, OPENCLAW_VITEST_RUNTIME: "bun" })
             : buildChildEnv(selectedEntry, baseEnv, scratchDir, index, {
