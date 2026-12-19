@@ -5,7 +5,7 @@ import { normalizeOptionalString as readTrimmedString } from "@openclaw/normaliz
 import type { PlainTextToolCallNameMatcher } from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks } from "./payload.js";
 
-type ToolCallShapedTextDetection = {
+export type ToolCallShapedTextDetection = {
   kind: "json_tool_call" | "xml_tool_call" | "bracketed_tool_call" | "react_action";
   toolName?: string;
 };

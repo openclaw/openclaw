@@ -2,12 +2,16 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
-import { detectToolCallShapedText } from "../../packages/tool-call-repair/src/index.js";
+import {
+  assessToolCallShapedTerminalText,
+  detectToolCallShapedText,
+} from "../../packages/tool-call-repair/src/index.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { resolveAssistantMessagePhase } from "../shared/chat-message-content.js";
+import { createCodeRegionResolver } from "../shared/text/code-regions.js";
 import { isToolCallBlockType } from "../shared/tool-block-contract.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
@@ -48,6 +52,12 @@ import {
 } from "./embedded-agent-utils.js";
 import type { AgentEvent, AgentMessage } from "./runtime/index.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+
+/**
+ * A whole reply shaped as one of these calls is an envelope this boundary decodes itself (see
+ * extractStandaloneMessageToolText), not leaked protocol, so it is never suppressed.
+ */
+const UNWRAPPED_ENVELOPE_TOOL_NAMES: ReadonlySet<string> = new Set(["message"]);
 
 function isRegisteredToolName(
   toolName: string | undefined,
@@ -154,30 +164,56 @@ export function handleMessageEnd(
   }
   const sourceContent = assistantMessage.content;
   promoteThinkingTagsToBlocks(assistantMessage);
+  const structuredToolInvocation = assistantMessage.content.some((block) =>
+    isToolCallBlockType(block.type),
+  );
+  const visibleContentText =
+    extractTextFromChatContent(assistantMessage.content, {
+      joinWith: "\n",
+      normalizeText: (chunk) => chunk.trim(),
+    }) ?? "";
+  const toolCallShapedTerminal = structuredToolInvocation
+    ? undefined
+    : assessToolCallShapedTerminalText(visibleContentText, {
+        resolveProtectedRanges: createCodeRegionResolver(),
+        exemptToolNames: UNWRAPPED_ENVELOPE_TOOL_NAMES,
+      });
 
   let rawText: string | undefined;
   const getRawText = () => (rawText ??= extractEmbeddedAssistantText(assistantMessage));
   const snapshot = extractAssistantStreamSnapshot(ctx, assistantMessage);
-  const preparedReply = prepareAgentRunTerminalReply({ rawText: snapshot.rawText });
   const rawVisibleText = snapshot.text;
+  const messageToolText = extractStandaloneMessageToolText(rawVisibleText, {
+    allowRoutedReply: isOpenAiCompletionsAssistantMessage(assistantMessage),
+    allowCurrentSourceReply:
+      ctx.params.sourceReplyDeliveryMode === "message_tool_only" &&
+      ctx.builtinToolNames?.has("message") === true,
+  });
+  // Malformed tool protocol that the model emitted as text instead of a structured invocation is
+  // not chat content: deliver nothing instead of the raw protocol. The transcript keeps the raw
+  // text verbatim (getRawText reads the untouched message), and a reply this boundary unwraps
+  // itself as a message-tool payload stays deliverable.
+  const suppressToolCallShapedText =
+    toolCallShapedTerminal?.suppressible === true && messageToolText === undefined;
+  const deliveredVisibleText = suppressToolCallShapedText ? "" : rawVisibleText;
+  const preparedReply = prepareAgentRunTerminalReply({
+    rawText: suppressToolCallShapedText ? "" : snapshot.rawText,
+  });
   appendRawMessage(getRawText);
   {
-    const structuredToolInvocation = assistantMessage.content.some((block) =>
-      isToolCallBlockType(block.type),
-    );
-    const text =
-      extractTextFromChatContent(assistantMessage.content, {
-        joinWith: "\n",
-        normalizeText: (chunk) => chunk.trim(),
-      }) ?? "";
-    const toolDetection = structuredToolInvocation ? null : detectToolCallShapedText(text);
+    const text = visibleContentText;
+    const toolDetection = structuredToolInvocation
+      ? null
+      : (toolCallShapedTerminal?.detection ?? detectToolCallShapedText(text));
     if (toolDetection) {
       const provider = normalizeOptionalString(assistantMessage.provider);
       const model = normalizeOptionalString(assistantMessage.model);
       const registeredTool = isRegisteredToolName(toolDetection.toolName, ctx.builtinToolNames);
       const sessionId = normalizeOptionalString(diagnosticSessionId);
       ctx.log.warn(
-        "Assistant reply looks like a tool call, but no structured tool invocation was emitted; treating it as text.",
+        suppressToolCallShapedText
+          ? "Assistant reply is tool-call-shaped protocol text with no structured tool invocation; suppressed from delivery."
+          : "Assistant reply looks like a tool call, but no structured tool invocation was emitted; treating it as text.",
         {
           runId: ctx.params.runId,
           ...(sessionId ? { sessionId } : {}),
@@ -186,6 +222,7 @@ export function handleMessageEnd(
           pattern: toolDetection.kind,
           ...(toolDetection.toolName ? { toolName: toolDetection.toolName } : {}),
           ...(registeredTool !== undefined ? { registeredTool } : {}),
+          ...(suppressToolCallShapedText ? { suppressed: true } : {}),
         },
       );
     }
@@ -215,15 +252,9 @@ export function handleMessageEnd(
       );
     }
   }
-  const messageToolText = extractStandaloneMessageToolText(rawVisibleText, {
-    allowRoutedReply: isOpenAiCompletionsAssistantMessage(assistantMessage),
-    allowCurrentSourceReply:
-      ctx.params.sourceReplyDeliveryMode === "message_tool_only" &&
-      ctx.builtinToolNames?.has("message") === true,
-  });
   const text =
     messageToolText === undefined
-      ? rawVisibleText
+      ? deliveredVisibleText
       : extractAssistantVisibleText(
           scopeAssistantMessageToStreamBlock(assistantMessage, snapshot.parts[0]?.index, undefined),
           () => messageToolText,

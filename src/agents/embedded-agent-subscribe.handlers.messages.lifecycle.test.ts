@@ -101,6 +101,63 @@ describe("handleMessageEnd", () => {
     });
   });
 
+  it("suppresses a whole replay-notation protocol reply from delivery", async () => {
+    const warn = vi.fn();
+    const finalizeAssistantTexts = vi.fn();
+    const ctx = createMessageEndContext({
+      warn,
+      onBlockReply,
+      finalizeAssistantTexts,
+      builtinToolNames: new Set(["read"]),
+    });
+    await endText(
+      ctx,
+      '[tool call id=a1 name=read] {"path":"README.md"}\n[tool result id=a1 name=read] {"ok":true}',
+      { provider: "vllm", model: "qwen-local", stopReason: "stop" },
+    );
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("suppressed from delivery"), {
+      runId: "run-1",
+      sessionId: "session-1",
+      provider: "vllm",
+      model: "qwen-local",
+      pattern: "bracketed_tool_call",
+      toolName: "read",
+      registeredTool: true,
+      suppressed: true,
+    });
+    expect(finalizeAssistantTexts).toHaveBeenCalledWith(expect.objectContaining({ text: "" }));
+    expect(onBlockReply).not.toHaveBeenCalled();
+    expect(JSON.stringify(finalizeAssistantTexts.mock.calls)).not.toContain("README.md");
+  });
+
+  it("keeps mixed prose and replay protocol visible with a log-only diagnostic", async () => {
+    const warn = vi.fn();
+    const finalizeAssistantTexts = vi.fn();
+    const ctx = createMessageEndContext({
+      warn,
+      finalizeAssistantTexts,
+      builtinToolNames: new Set(["read"]),
+    });
+    await endText(
+      ctx,
+      'Status:\n[tool call id=a1 name=read] {"path":"README.md"}\nDone.',
+      { provider: "vllm", model: "qwen-local", stopReason: "stop" },
+    );
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("treating it as text"), {
+      runId: "run-1",
+      sessionId: "session-1",
+      provider: "vllm",
+      model: "qwen-local",
+      pattern: "bracketed_tool_call",
+      toolName: "read",
+      registeredTool: true,
+    });
+    const finalized = JSON.stringify(finalizeAssistantTexts.mock.calls);
+    expect(finalized).toContain("Status:");
+    expect(finalized).toContain("Done.");
+    expect(finalized).toContain("[tool call id=a1");
+  });
+
   it("diagnoses spoiler-wrapped transcript turns without logging their text", async () => {
     const warn = vi.fn();
     const ctx = createMessageEndContext({ warn });

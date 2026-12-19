@@ -30,3 +30,7 @@ export {
   type PromotedPlainTextToolCallBlockFactory,
   type ToolCallRepairNameResolver,
 } from "./promote.js";
+export {
+  assessToolCallShapedTerminalText,
+  type ToolCallShapedTerminalText,
+} from "./terminal-text.js";
