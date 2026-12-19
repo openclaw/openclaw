@@ -388,7 +388,7 @@ const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboun
           payloadContext.formatting = { ...formatting, textLimit, tableMode: "off" };
           plan.renderedTableChunkMode =
             formatting?.chunkMode ?? resolveChunkMode(cfg, "discord", accountId);
-        } else {
+        } else if (ctx.deliveryPartIndex !== undefined) {
           plan.textChunkLimit = textLimit;
         }
       }
