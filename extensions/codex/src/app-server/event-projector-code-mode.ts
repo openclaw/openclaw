@@ -6,15 +6,16 @@ export type CodeModeNativeCall = {
   arguments: { input: string } | { command: string; cwd?: string };
 };
 
+export type CodeModeShellCall = {
+  tool: "exec" | "sandbox_exec";
+  arguments: Record<string, unknown>;
+};
+
 const IDENTIFIER = /[A-Za-z_$][\w$]*/u.source;
 const STRING = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`/u.source;
 const SCALAR = `(?:${STRING}|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null)`;
 const PROPERTY = `(?:${IDENTIFIER}|${STRING})\\s*:\\s*${SCALAR}`;
 const INPUT = `(?:${STRING}|\\{\\s*(?:${PROPERTY}(?:\\s*,\\s*${PROPERTY})*\\s*,?)?\\s*\\})`;
-export type CodeModeShellCall = {
-  name: "exec" | "sandbox_exec";
-  arguments: Record<string, unknown>;
-};
 const TOOL_NAME = "apply_patch|exec_command|openclaw_direct__(?:sandbox_)?exec";
 const NATIVE_CALL = `await\\s+tools\\.(?<tool>${TOOL_NAME})\\(\\s*(?<input>${INPUT}|${IDENTIFIER})\\s*\\)`;
 const SEPARATOR = `\\s*(?:;|[\\r\\n])\\s*`;
@@ -90,7 +91,7 @@ export function readCodeModeSingleCall(
       isJsonObject(input) &&
       typeof input.command === "string"
     ) {
-      return { name: tool === "openclaw_direct__exec" ? "exec" : "sandbox_exec", arguments: input };
+      return { tool: tool === "openclaw_direct__exec" ? "exec" : "sandbox_exec", arguments: input };
     }
     if (
       tool === "apply_patch" &&

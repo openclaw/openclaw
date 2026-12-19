@@ -110,6 +110,13 @@ describe("Codex tool response fidelity", () => {
   const direct = "text(await tools.openclaw_direct__exec({command: 'printf hello'}))";
   it.each([
     { scenario: "direct echo", input: direct, collapse: true },
+    { scenario: "replayed outer pair", input: direct, collapse: true, replay: true },
+    {
+      scenario: "changed replay output",
+      input: direct,
+      replay: true,
+      body: ["hello", "additional output"],
+    },
     {
       scenario: "sandbox shell echo",
       input: direct.replace("__exec", "__sandbox_exec"),
@@ -132,7 +139,7 @@ describe("Codex tool response fidelity", () => {
     },
   ])(
     "checkpoints the command and preserves independent script output: $scenario",
-    async ({ input, tool = "exec", body = ["hello"], collapse = false }) => {
+    async ({ input, tool = "exec", body = ["hello"], collapse = false, replay = false }) => {
       const target = await createSqliteMirrorTarget("codex-shell-echo-");
       const projector = await h.createProjector({
         ...(await h.createParams()),
@@ -141,7 +148,8 @@ describe("Codex tool response fidelity", () => {
       });
       const outer = "call_outer";
       const inner = "exec-11111111-2222-4333-8444-555555555555";
-      await raw(projector, { type: "custom_tool_call", call_id: outer, name: "exec", input });
+      const script = { type: "custom_tool_call", call_id: outer, name: "exec", input };
+      await raw(projector, script);
       projector.recordDynamicToolCall({
         callId: inner,
         tool,
@@ -156,7 +164,12 @@ describe("Codex tool response fidelity", () => {
       const output = ["Script completed\nWall time 0.1 seconds\nOutput:\n", ...body].map(
         (text) => ({ type: "input_text", text }),
       );
-      await raw(projector, { type: "custom_tool_call_output", call_id: outer, output });
+      const completion = { type: "custom_tool_call_output", call_id: outer, output };
+      if (replay) {
+        await raw(projector, { ...completion, output: output.slice(0, 2) });
+        await raw(projector, script);
+      }
+      await raw(projector, completion);
       expect(await readMirrorMessages(target)).toEqual([
         { role: "assistant", text: undefined },
         { role: "toolResult", text: "hello" },

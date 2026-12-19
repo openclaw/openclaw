@@ -16,8 +16,8 @@ import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   codeModeCommandFailed,
   readCodeModeSingleCall,
-  type CodeModeShellCall,
   type CodeModeNativeCall,
+  type CodeModeShellCall,
 } from "./event-projector-code-mode.js";
 import {
   auditNativeToolTerminalStatus,
@@ -78,6 +78,21 @@ type ToolApprovalReviewState = {
   unresolvedReviewIds: Set<string> | null;
 };
 
+function isCompletedScriptEcho(output: unknown, text: string): boolean {
+  if (!Array.isArray(output) || output.length !== 2) {
+    return false;
+  }
+  const [header, echo] = output;
+  return (
+    isJsonObject(header) &&
+    header.type === "input_text" &&
+    CODE_MODE_COMPLETED_HEADER.test(readString(header, "text") ?? "") &&
+    isJsonObject(echo) &&
+    echo.type === "input_text" &&
+    echo.text === text
+  );
+}
+
 function toolApprovalReviewOutcome(state: ToolApprovalReviewState): ToolApprovalReviewOutcome {
   return state.denied
     ? "denied"
@@ -101,10 +116,13 @@ export class CodexToolTranscriptProjection {
   private execEchoCandidate?: {
     outerId: string;
     call: CodeModeShellCall;
-    innerId?: string;
+    messageCount: number;
     text?: string;
   };
-  private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
+  private readonly rawCallsById = new Map<
+    string,
+    ToolTranscriptCallInput & { verifiedEcho?: string }
+  >();
   private readonly codeModeNativeCallsByCallId = new Map<
     string,
     {
@@ -184,16 +202,24 @@ export class CodexToolTranscriptProjection {
     resultContentSource?: ToolTranscriptResultInput["resultContentSource"],
   ): void {
     const candidate = this.execEchoCandidate;
-    const [part] = params.contentItems;
-    if (
-      candidate?.innerId === params.callId &&
-      !this.resultIds.has(params.callId) &&
-      params.success &&
-      params.contentItems.length === 1 &&
-      part?.type === "inputText" &&
-      typeof part.text === "string"
-    ) {
-      candidate.text = part.text;
+    if (candidate && this.messages.length === candidate.messageCount + 1) {
+      const message = this.messages[candidate.messageCount];
+      const call = message?.role === "assistant" ? message.content[0] : undefined;
+      const [part] = params.contentItems;
+      if (
+        call?.type === "toolCall" &&
+        call.id === params.callId &&
+        call.id.startsWith("exec-") &&
+        call.name === candidate.call.tool &&
+        isDeepStrictEqual(call.arguments, candidate.call.arguments) &&
+        !this.resultIds.has(call.id) &&
+        params.success &&
+        params.contentItems.length === 1 &&
+        part?.type === "inputText" &&
+        typeof part.text === "string"
+      ) {
+        candidate.text = part.text;
+      }
     }
     this.recordToolResult({
       id: params.callId,
@@ -275,6 +301,16 @@ export class CodexToolTranscriptProjection {
       (type === "custom_tool_call" || type === "function_call") &&
       typeof item.name === "string"
     ) {
+      const previous = this.rawCallsById.get(callId);
+      if (
+        previous?.verifiedEcho !== undefined &&
+        type === "custom_tool_call" &&
+        item.name === previous.name &&
+        isJsonObject(previous.arguments) &&
+        previous.arguments.input === item.input
+      ) {
+        return;
+      }
       this.rawCallsById.set(callId, {
         id: callId,
         name: item.name,
@@ -297,11 +333,11 @@ export class CodexToolTranscriptProjection {
         args = { input: item.input };
       } else if (type === "custom_tool_call" && item.name === "exec") {
         const call = readCodeModeSingleCall(item.input);
-        if (call && (call.name === "exec" || call.name === "sandbox_exec")) {
+        if (call && "tool" in call) {
           if (this.pendingRawOutputIds.size === 1) {
-            this.execEchoCandidate = { outerId: callId, call };
+            this.execEchoCandidate = { outerId: callId, call, messageCount: this.messages.length };
           }
-        } else if (call && (call.name === "bash" || call.name === "apply_patch")) {
+        } else if (call) {
           this.codeModeNativeCallsByCallId.set(callId, { call, nativeItemObserved: false });
         }
         return;
@@ -338,29 +374,23 @@ export class CodexToolTranscriptProjection {
       return;
     }
     this.pendingRawOutputIds.delete(callId);
-    const rawCall = this.rawCallsById.get(callId);
     const candidate = this.execEchoCandidate;
     this.execEchoCandidate = undefined;
+    const rawCall = this.rawCallsById.get(callId);
+    const echo =
+      rawCall?.verifiedEcho ??
+      (candidate?.outerId === callId && this.messages.length === candidate.messageCount + 2
+        ? candidate.text
+        : undefined);
     if (
       type === "custom_tool_call_output" &&
-      candidate?.outerId === callId &&
-      candidate.text !== undefined &&
-      Array.isArray(item.output) &&
-      item.output.length === 2
+      rawCall &&
+      echo !== undefined &&
+      !this.resultIds.has(callId) &&
+      isCompletedScriptEcho(item.output, echo)
     ) {
-      const [header, echo] = item.output;
-      if (
-        isJsonObject(header) &&
-        header.type === "input_text" &&
-        typeof header.text === "string" &&
-        CODE_MODE_COMPLETED_HEADER.test(header.text) &&
-        isJsonObject(echo) &&
-        echo.type === "input_text" &&
-        echo.text === candidate.text
-      ) {
-        this.rawCallsById.delete(callId);
-        return;
-      }
+      rawCall.verifiedEcho = echo;
+      return;
     }
     const text = readCodexResponseOutput(item);
     if (text === undefined) {
@@ -679,18 +709,6 @@ export class CodexToolTranscriptProjection {
   recordToolCall(params: ToolTranscriptCallInput): void {
     if (!params.id || !params.name || this.namesById.has(params.id)) {
       return;
-    }
-    if (this.execEchoCandidate) {
-      if (
-        params.name === this.execEchoCandidate.call.name &&
-        isDeepStrictEqual(params.arguments, this.execEchoCandidate.call.arguments) &&
-        params.id.startsWith("exec-") &&
-        !this.execEchoCandidate.innerId
-      ) {
-        this.execEchoCandidate.innerId = params.id;
-      } else {
-        this.execEchoCandidate = undefined;
-      }
     }
     this.namesById.set(params.id, params.name);
     this.progress.recordTranscriptCall(params);
