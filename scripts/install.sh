@@ -3312,6 +3312,11 @@ try {
     const prior = process.argv[2] ? JSON.parse(process.argv[2]) : null;
     const same = prior && prior.unit === systemd.unit && prior.pid === pid && prior.port === port &&
       prior.root === service.layout?.packageRootReal && !service.installationDrift;
+    if (process.env.OPENCLAW_DIAGNOSTIC_EXPECTED_BUILD) {
+      const source = servingVersion ? "current-rpc" : same && prior.servingVersion ? "retained" :
+        !prior ? "no-predecessor" : "identity-changed";
+      console.error("Published-running: stage=upgrade source=" + source);
+    }
     console.log("stage-running");
     console.log(gateway.portSource === "service args" ? port : "");
     console.log(JSON.stringify({ unit: systemd.unit, pid, port,
@@ -3326,6 +3331,18 @@ try {
       // A PID change alone cannot prove a same-version replacement.
       const restored = before.pid !== pid && before.servingVersion && servingVersion &&
         before.servingVersion !== servingVersion && servingInstalledBuild();
+      // Compare the report already in hand, even when the restoration predicate short-circuits.
+      // The archive hint is not service authority or proof of the files currently installed.
+      const expected = process.env.OPENCLAW_DIAGNOSTIC_EXPECTED_BUILD;
+      if (expected) {
+        const build = rpc?.ok === true && rpc.server?.buildId;
+        const match = typeof build !== "string" || !build ? "unknown" : build === expected ? "match" : "different";
+        const reason = restored ? "restored" : stopped ? "stopped" : before.pid === pid ? "same-process" :
+          !before.servingVersion ? "no-before-proof" : !servingVersion ? "no-serving-proof" :
+          before.servingVersion === servingVersion ? "same-version" : "installed-build-unverified";
+        console.error("Published-running: stage=final rpc-build=" + match +
+          " listener=" + (servingVersion ? "linked" : "unverified") + " reason=" + reason);
+      }
       console.log(restored ? "restored" : "restart");
     }
   } else {

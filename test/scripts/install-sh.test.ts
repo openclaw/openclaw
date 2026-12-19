@@ -1637,6 +1637,7 @@ EOF
       promote_supported_node_binary() { :; }; ensure_default_node_active_shell() { return 0; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
+      export OPENCLAW_DIAGNOSTIC_EXPECTED_BUILD=replacement
       ORIGINAL_PATH="${root}:$ORIGINAL_PATH"
       mkdir "${root}/dist"
       echo '{"version":"${outcome === "supervisor-same-version" ? "2026.11.34" : "2026.11.33"}","buildId":"original"}' > "${root}/dist/build-info.json"
@@ -1700,6 +1701,14 @@ EOF
     expect(result.stdout.includes("Could not confirm Gateway restoration")).toBe(
       unverified.includes(outcome),
     );
+    if (
+      ["supervisor-same-version", "supervisor-wrong-build", "foreign-listener"].includes(outcome)
+    ) {
+      const match = outcome === "supervisor-wrong-build" ? "different" : "match";
+      const owner = outcome === "foreign-listener" ? "unverified" : "linked";
+      expect(result.stderr).toContain(`stage=final rpc-build=${match} listener=${owner}`);
+      expect(result.stderr).not.toContain(root);
+    }
     const failed = outcome === "failed";
     expect(result.status, result.stderr + result.stdout).toBe(failed ? 9 : 0);
     expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([

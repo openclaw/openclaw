@@ -2,6 +2,7 @@ import { captureUpdateCommandExecutorAuthority } from "../cli/update-cli/update-
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
+import { observeUpdateAdmission } from "../infra/update-admission-diagnostic.js";
 import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { createUpdateFailureFact } from "../infra/update-failure-facts.js";
@@ -65,7 +66,9 @@ export function resolveDoctorUpdateAdmission(
           },
         );
       }
-      throw new Error(admission.message);
+      return observeUpdateAdmission("driver-conflict", () => {
+        throw new Error(admission.message);
+      });
     }
     if (legacyPostCore && admission.kind !== "continuation") {
       throw new Error("Legacy post-core Doctor could not verify its active update run.");
