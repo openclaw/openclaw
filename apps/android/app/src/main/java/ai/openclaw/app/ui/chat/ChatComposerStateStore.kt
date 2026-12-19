@@ -124,7 +124,7 @@ internal class ChatComposerStateStore(
       if (inputSnapshot.length > CHAT_COMPOSER_MAX_SEND_CHARS) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.MessageTooLong)
       }
-      val commandId = UUID.randomUUID().toString()
+      val commandId = textDrafts.retainedCommandId(owner)?.takeIf { attachments.isEmpty() } ?: UUID.randomUUID().toString()
       if (!textDrafts.beginAdmission(commandId, owner, inputSnapshot)) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.CheckpointFull)
       }

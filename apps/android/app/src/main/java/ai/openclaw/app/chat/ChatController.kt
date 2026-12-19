@@ -49,6 +49,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -56,6 +57,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -83,6 +86,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 // Bounds one-shot search list fetches like the primary session list.
 internal const val SESSION_LIST_FETCH_LIMIT = 200
@@ -260,6 +264,7 @@ class ChatController internal constructor(
   private val onSessionDeleted: (ChatSessionDeletion) -> Unit = {},
   private val onOfflineDefaultAgentRestored: (String) -> Unit = {},
   private val onAssistantReplyFinalized: (owner: ChatComposerOwner, runId: String, text: String) -> Unit = { _, _, _ -> },
+  internal val sideChatOwner: ChatComposerOwner? = null,
 ) {
   internal constructor(
     scope: CoroutineScope,
@@ -494,7 +499,10 @@ class ChatController internal constructor(
   private val _messagesFromCache = MutableStateFlow(false)
   val messagesFromCache: StateFlow<Boolean> = _messagesFromCache.asStateFlow()
 
+  private val incognitoSessionKey = Regex("agent:[^:]+:(dashboard|subagent|internal-session-effects):incognito-[^:]+", RegexOption.IGNORE_CASE)
+
   private data class LiveHistoryMarker(
+    val incognito: Boolean,
     val sessionKey: String,
     val sessionId: String?,
     val generation: Long,
@@ -1070,6 +1078,7 @@ class ChatController internal constructor(
 
   /** Clears transient chat state when the operator gateway session disconnects. */
   fun onDisconnected(message: String) {
+    sideChatVisit.getAndSet(null)?.job?.cancel()
     setReactionAccess(ChatReactionAccess())
     retireChatMetadataRefresh()
     retireMainSessionReadiness()
@@ -1186,6 +1195,7 @@ class ChatController internal constructor(
 
   /** Invalidates and clears gateway-bound UI state before a target switch can race old responses. */
   fun onGatewayScopeChanging(retireRunState: Boolean = false) {
+    sideChatVisit.getAndSet(null)?.job?.cancel()
     setReactionAccess(ChatReactionAccess())
     val retiredSettings =
       synchronized(gatewayScopeApplyLock) { retireSessionSettingsLanes { _, _ -> true } }
@@ -1695,10 +1705,196 @@ class ChatController internal constructor(
     switchSession("main", rememberSelection = false)
   }
 
+  private data class SideChatVisit(
+    val child: ChatController,
+    val job: Job,
+    val current: () -> Boolean,
+  )
+
+  private val sideChatVisit = AtomicReference<SideChatVisit?>(null)
+  private val openingSideChat = AtomicBoolean(false)
+
+  internal fun canOpenSideChat(): Boolean =
+    sideChatOwner == null && gatewayAdvertisesCapability("session-side-chat-v1") == true &&
+      gatewayAdvertisesMethod("sessions.create") == true && sideChatParent() != null
+
+  internal suspend fun openSideChat(
+    canWrite: () -> Boolean,
+    createOutbox: (CoroutineScope) -> ChatCommandOutbox,
+  ): ChatController? {
+    if (!openingSideChat.compareAndSet(false, true)) return null
+    try {
+      val parent = sideChatParent()
+      val gateway = parent?.selection?.gatewayScope
+      val lease = gateway?.let(captureRequestLease)
+      if (parent == null || gateway == null || lease == null || !canOpenSideChat() || !canWrite()) {
+        reportSideChatFailure()
+        return null
+      }
+      val key =
+        forkSession(
+          parentKey = parent.selection.sessionKey,
+          ownerAgentId = parent.selection.ownerAgentId,
+          fromLastCompleted = selectedActiveRunPresentationState.value.count > 0 || _pendingRunCount.value > 0 || currentSelectedSession()?.hasActiveRun == true,
+          sideChat = parent,
+          requestLease = lease,
+        ) ?: return null
+      currentCoroutineContext().ensureActive()
+      val owner = parent.selection.ownerAgentId
+      val subscription =
+        buildJsonObject {
+          put("key", JsonPrimitive(key))
+          put("agentId", JsonPrimitive(owner))
+          put("subscriptionId", JsonPrimitive(UUID.randomUUID().toString()))
+        }.toString()
+      val job = SupervisorJob(scope.coroutineContext[Job])
+      val childScope = CoroutineScope(scope.coroutineContext + job)
+
+      fun current() = job.isActive && lease.isCurrent() && ownsSideChat(parent) && canWrite()
+
+      suspend fun request(
+        method: String,
+        params: String?,
+      ): String {
+        val caller = currentCoroutineContext()
+        val response =
+          lease.request(method, params) { enqueue ->
+            caller.ensureActive()
+            if (!current()) throw GatewayRequestNotEnqueued("Side chat closed")
+            enqueue()
+          }
+        if (!current()) throw CancellationException("Side chat closed")
+        return response
+      }
+      var opened = false
+      try {
+        val child =
+          ChatController(
+            scope = childScope,
+            json = json,
+            requestGateway = ::request,
+            sideChatOwner = ChatComposerOwner(gateway.gatewayId, owner, key),
+            sessionRouting = sessionRouting,
+            loadGatewayImageArtifact = { _, session, _, artifact ->
+              if (session == key && current()) loadGatewayImageArtifact(gateway.gatewayId, key, owner, artifact)?.takeIf { current() } else null
+            },
+            loadGatewayInboundImage = { _, session, _, source ->
+              if (session == key && current()) loadGatewayInboundImage(gateway.gatewayId, key, owner, source)?.takeIf { current() } else null
+            },
+            loadGatewayMediaArtifact = { _, session, _, artifact, kind, playback ->
+              if (session == key && current()) loadGatewayMediaArtifact(gateway.gatewayId, key, owner, artifact, kind, playback)?.takeIf { current() } else null
+            },
+            commandOutbox = createOutbox(childScope),
+            cacheScope = { gateway.takeIf { current() } },
+            currentDefaultAgentId = { owner },
+            gatewayAdvertisesMethod = gatewayAdvertisesMethod,
+            gatewayAdvertisesCapability = gatewayAdvertisesCapability,
+            currentGatewayCatalogRevision = currentGatewayCatalogRevision,
+          )
+        val generation = child.beginHistoryLoad(key, ownerAgentId = owner, refreshSessions = false)
+        val visit = SideChatVisit(child, job, ::current)
+        sideChatVisit.getAndSet(visit)?.job?.cancel()
+        job.invokeOnCompletion {
+          sideChatVisit.compareAndSet(visit, null)
+          child.onGatewayScopeChanging(retireRunState = true)
+          if (lease.isCurrent()) scope.launch { runCatchingCancellable { lease.request("sessions.messages.unsubscribe", subscription) } }
+        }
+        childScope.launch {
+          combine(selectionGeneration, sessionId) { _, _ -> ownsSideChat(parent) }.first { !it }
+          closeSideChat(child)
+        }
+        request("sessions.messages.subscribe", subscription)
+        child.bootstrap(key, generation).await()
+        currentCoroutineContext().ensureActive()
+        if (!current()) return null
+        if (!child.hasCurrentHistorySnapshot(key) || child.sessionId.value.isNullOrBlank() || child.sessionId.value == parent.sessionId) {
+          reportSideChatFailure()
+          return null
+        }
+        opened = true
+        return child
+      } catch (error: Exception) {
+        currentCoroutineContext().ensureActive()
+        if (ownsSideChat(parent)) reportSideChatFailure()
+        return null
+      } finally {
+        if (!opened) job.cancel()
+      }
+    } finally {
+      openingSideChat.set(false)
+    }
+  }
+
+  internal fun closeSideChat(child: ChatController) {
+    val visit = sideChatVisit.get() ?: return
+    if (visit.child === child && sideChatVisit.compareAndSet(visit, null)) visit.job.cancel()
+  }
+
+  private fun routeSideChatEvent(
+    event: String,
+    payloadJson: String?,
+  ) {
+    val visit = sideChatVisit.get() ?: return
+    if (!visit.current()) {
+      closeSideChat(visit.child)
+      return
+    }
+    val child = visit.child
+    when (event) {
+      "question.resolved" -> {
+        val id = payloadJson?.let { runCatching { json.parseToJsonElement(it).asObjectOrNull() }.getOrNull() }.nonBlankString("id") ?: return
+        if (child.questions.value.none { it.record.id == id }) return
+      }
+
+      "tick", "health", "seqGap", "chat.metadata.changed", "config.changed" -> {}
+
+      else -> {
+        val payload = payloadJson?.let { runCatching { json.parseToJsonElement(it).asObjectOrNull() }.getOrNull() } ?: return
+        val key = payload.nonBlankString("sessionKey") ?: payload.nonBlankString("key") ?: payload["session"].asObjectOrNull().nonBlankString("key")
+        if (key != child.sessionKey.value && (key != null || payload.nonBlankString("runId")?.let(child::isLocallyOwnedRun) != true)) return
+      }
+    }
+    child.handleGatewayEvent(event, payloadJson)
+  }
+
+  private data class SideChatParent(
+    val selection: SessionActionSnapshot,
+    val sessionId: String,
+    val incognito: Boolean,
+  )
+
+  private fun sideChatParent(): SideChatParent? =
+    synchronized(gatewayScopeApplyLock) {
+      val selection = currentSessionActionSnapshot(_sessionKey.value) ?: return null
+      val key = selection.sessionKey
+      val id = _sessionId.value?.takeIf { it.isNotBlank() } ?: return null
+      if (selection.gatewayScope == null || key == "main" || !hasCurrentHistorySnapshot(key) || _sessionBranchSwitching.value) return null
+      val window = historyWindow?.takeIf { it.owner == currentHistoryOwner() } ?: return null
+      val row = currentSelectedSession()
+      val info = window.history.sessionInfo
+      if (row?.sessionId?.let { it != id } == true || row?.ownerAgentId?.let { !it.equals(selection.ownerAgentId, ignoreCase = true) } == true) return null
+      if (info?.modelSelectionLocked == true || row?.modelSelectionLocked == true || isSessionModelSelectionLocked(sessionSettingsKey(key))) return null
+      SideChatParent(selection, id, liveHistoryMarker?.incognito == true || incognitoSessionKey.matches(key))
+    }
+
+  private fun ownsSideChat(parent: SideChatParent): Boolean = isCurrentSessionAction(parent.selection) && _sessionId.value == parent.sessionId
+
+  private fun reportSideChatFailure() {
+    updateLocalizedErrorText(nativeText("Couldn’t open side chat. Check your Gateway connection and write access, then try again."))
+  }
+
   suspend fun forkSession(
     parentKey: String,
     ownerAgentId: String? = null,
     fromLastCompleted: Boolean = false,
+  ): String? = forkSession(parentKey, ownerAgentId, fromLastCompleted, null, null)
+
+  private suspend fun forkSession(
+    parentKey: String,
+    ownerAgentId: String?,
+    fromLastCompleted: Boolean,
+    sideChat: SideChatParent?,
+    requestLease: GatewaySession.RequestLease?,
   ): String? {
     val sessionKey = parentKey.trim().takeIf { it.isNotEmpty() } ?: return null
     val requestCacheScope = currentCacheScope()
@@ -1711,16 +1907,36 @@ class ChatController internal constructor(
           put("parentSessionKey", JsonPrimitive(sessionKey))
           put("fork", JsonPrimitive(true))
           if (fromLastCompleted) put("forkFrom", JsonPrimitive("last-completed"))
+          if (sideChat != null) {
+            put("surface", JsonPrimitive("side-chat"))
+            if (sideChat.incognito) put("incognito", JsonPrimitive(true))
+          }
           // Keep the fork under the selected row's captured agent; omitting agentId can
           // create the child under a newer gateway default for unscoped parent keys.
           capturedOwnerAgentId?.let { put("agentId", JsonPrimitive(it)) }
         }
-      val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
-      val createdKey = parseCreatedSessionKey(json, requestSessionCreate(requestCacheScope, params, lease))
-      fetchSessionsForCurrentWindow(archived = false)
+      val lease = requestLease ?: captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
+      val createdKey = parseCreatedSessionKey(json, requestSessionCreate(requestCacheScope, params, lease, sideChat))
+      if (sideChat != null) {
+        if (!ownsSideChat(sideChat) || !lease.isCurrent()) return null
+        if (createdKey == null || createdKey.equals(sessionKey, ignoreCase = true) || createdKey == "main" ||
+          !sideChat.selection.ownerAgentId.equals(resolveAgentIdFromMainSessionKey(createdKey), ignoreCase = true)
+        ) {
+          reportSideChatFailure()
+          return null
+        }
+        refreshSessionsForCurrentWindow()
+      } else {
+        fetchSessionsForCurrentWindow(archived = false)
+      }
       createdKey
     } catch (err: Throwable) {
-      updateErrorText(err.message)
+      if (sideChat == null) {
+        updateErrorText(err.message)
+      } else {
+        currentCoroutineContext().ensureActive()
+        if (ownsSideChat(sideChat)) reportSideChatFailure()
+      }
       null
     }
   }
@@ -3492,6 +3708,7 @@ class ChatController internal constructor(
     canAdmit: () -> Boolean = { true },
   ): Boolean {
     val sendCacheScope = currentCacheScope()
+    if (sideChatOwner != null && (!scope.isActive || sendCacheScope == null || sideChatOwner.sessionKey != _sessionKey.value || !_healthOk.value)) return false
     val sendSelectionGeneration = chatSelectionGeneration.value
     val trimmed = message.trim()
     if (trimmed.isEmpty() && attachments.isEmpty()) return false
@@ -3558,19 +3775,19 @@ class ChatController internal constructor(
         ownerAgentId = capturedOwner.agentId,
         idempotencyKey = idempotencyKey,
       ) ?: return false
-    if (!ownsCapturedUi()) {
-      // Restore the draft only when the still-queued row is atomically removed. A reconnect
-      // flush may already own it; then the durable row remains the single input owner.
+
+    suspend fun withdrawForComposer(): Boolean {
       val deleted =
         runCatchingCancellable {
-          commandOutbox.deleteIfQueued(journaled.id)
+          commandOutbox.withdrawForComposer(journaled.id, includeFailed = sideChatOwner != null)
         }.getOrDefault(false)
       publishOutbox()
       return !deleted
     }
+    if (!ownsCapturedUi()) return withdrawForComposer()
     if (!_healthOk.value) {
       // Captured for reconnect: the queued bubble is visible and flush delivers it later.
-      return true
+      return sideChatOwner == null || withdrawForComposer()
     }
     if (
       (rename != null && rename.liveIntent?.isCurrent() != true) ||
@@ -3578,6 +3795,7 @@ class ChatController internal constructor(
     ) {
       // A remote branch mutation invalidates ownership before its async refresh starts.
       // Keep new input durable, but let the reconciled FIFO lane decide its branch.
+      if (sideChatOwner != null) return withdrawForComposer()
       requestOutboxFlush()
       return true
     }
@@ -3588,11 +3806,12 @@ class ChatController internal constructor(
     if (!recoverInterruptedOutboxSends()) {
       _healthOk.value = false
       publishOutbox()
-      return true
+      return sideChatOwner == null || withdrawForComposer()
     }
     if (sessionHasDurableBacklog(journaled)) {
       // An older row for this session is still queued or unresolved; a direct dispatch
       // would reorder the conversation, so the FIFO flush owns delivery.
+      if (sideChatOwner != null) return withdrawForComposer()
       requestOutboxFlush()
       return true
     }
@@ -3603,6 +3822,7 @@ class ChatController internal constructor(
     if (claimed == null) {
       // The claim could not be made durable, so the admitted row still has no dispatcher.
       // Hand delivery to the flush lane instead of reporting success with no active owner.
+      if (sideChatOwner != null) return withdrawForComposer()
       requestOutboxFlush()
       return true
     }
@@ -3623,16 +3843,17 @@ class ChatController internal constructor(
     if (ownsCapturedUi()) projectPendingRun(runId)
 
     // The controller owns a claimed dispatch even if its UI caller stops awaiting it.
-    scope
-      .async {
-        dispatchClaimedSend(
-          attachments = attachments,
-          projection = projection,
-          direct = DirectSendContext(projection, sendCacheScope),
-          renameLease = rename?.liveIntent,
-        )
-      }.await()
-    return true
+    val outcome =
+      scope
+        .async {
+          dispatchClaimedSend(
+            attachments = attachments,
+            projection = projection,
+            direct = DirectSendContext(projection, sendCacheScope),
+            renameLease = rename?.liveIntent,
+          )
+        }.await()
+    return sideChatOwner == null || outcome == OutboxSendOutcome.Sent || withdrawForComposer()
   }
 
   private fun ChatComposerOwner.matches(
@@ -4087,6 +4308,7 @@ class ChatController internal constructor(
     event: String,
     payloadJson: String?,
   ) {
+    routeSideChatEvent(event, payloadJson)
     when (event) {
       "tick" -> {
         if (restoreRunStateOnReconnect) {
@@ -4861,6 +5083,7 @@ class ChatController internal constructor(
           return changed
         }
 
+        var historyIncognito: Boolean? = null
         var outboxChangedDuringPublication: Boolean? = null
         val applied =
           try {
@@ -4893,7 +5116,9 @@ class ChatController internal constructor(
                         }
                       }
                     }
-                  return parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)
+                  return parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional) {
+                    if (!directional) historyIncognito = it
+                  }
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
@@ -5077,7 +5302,13 @@ class ChatController internal constructor(
                     ?.takeIf { it.key == sessionKey }
                     ?.observedSessionId = sessionId
                 }
-                liveHistoryMarker = LiveHistoryMarker(sessionKey = sessionKey, sessionId = history.sessionId, generation = generation)
+                liveHistoryMarker =
+                  LiveHistoryMarker(
+                    incognito = historyIncognito ?: (liveHistoryMarker?.takeIf { it.sessionKey == sessionKey && it.sessionId == history.sessionId }?.incognito == true),
+                    sessionKey = sessionKey,
+                    sessionId = history.sessionId,
+                    generation = generation,
+                  )
                 if (historyLoadErrorGeneration == generation) {
                   updateErrorText(null)
                 }
@@ -6792,7 +7023,7 @@ class ChatController internal constructor(
               }
             }
           }
-          return OutboxSendOutcome.Sent
+          return if (accepted || sideChatOwner == null) OutboxSendOutcome.Sent else OutboxSendOutcome.Continue
         }
         if (persisted == null) {
           _healthOk.value = false
@@ -8448,6 +8679,7 @@ class ChatController internal constructor(
     previousMessages: List<ChatMessage>,
     previousHistory: ChatHistory? = null,
     directional: Boolean = false,
+    onIncognito: (Boolean?) -> Unit = {},
   ): ChatHistory {
     val root =
       runCatching { json.parseToJsonElement(historyJson).asObjectOrNull() }.getOrNull()
@@ -8459,6 +8691,7 @@ class ChatController internal constructor(
     if (kind != null && !delta) throw InvalidHistoryCursor()
     if (delta && (previousHistory == null || directional || root.nonBlankString("deltaCursor") == null)) throw InvalidHistoryCursor()
     val infoObject = root["sessionInfo"].asObjectOrNull()
+    onIncognito(infoObject?.get("incognito").asBooleanOrNull() ?: root["incognito"].asBooleanOrNull())
     val sessionInfo = infoObject?.let { parseSessionEntry(it, fallbackKey = sessionKey) }
     if (root.nonBlankString("sessionKey")?.let { !sameOutboxSession(it, sessionKey) } == true) throw InvalidHistoryCursor()
     val sid = root.nonBlankString("sessionId") ?: sessionInfo?.sessionId ?: previousHistory?.sessionId.takeIf { delta }
@@ -8736,6 +8969,7 @@ class ChatController internal constructor(
       ownerAgentId = obj.nonBlankString("agentId"),
       createdActorType = obj["createdActor"].asObjectOrNull()?.nonBlankString("type"),
       createdVia = obj.nonBlankString("createdVia"),
+      createdSurface = obj.nonBlankString("createdSurface"),
       subject = obj["subject"].asStringOrNull()?.trim(),
       classification = obj.nonBlankString("classification"),
       accountId = obj.nonBlankString("accountId"),
@@ -9249,6 +9483,7 @@ class ChatController internal constructor(
     gatewayScope: ChatCacheScope?,
     params: JsonObject,
     lease: GatewaySession.RequestLease,
+    sideChat: SideChatParent? = null,
   ): String {
     val parent =
       params["parentSessionKey"].asStringOrNull()?.let { key ->
@@ -9256,6 +9491,7 @@ class ChatController internal constructor(
       }
 
     fun requireMutableParent() {
+      if (sideChat != null && sideChatParent() != sideChat) throw GatewayRequestNotEnqueued("Side chat parent changed")
       if (gatewayScope != currentCacheScope()) throw GatewayRequestNotEnqueued("gateway connection changed")
       if (parent != null && isSessionModelSelectionLocked(parent)) {
         throw GatewayRequestNotEnqueued("Model-selection-locked sessions cannot create child sessions from parent context.")
@@ -10196,6 +10432,7 @@ internal fun mergeChatSessionEntry(
     ownerAgentId = next.ownerAgentId ?: existing.ownerAgentId,
     createdActorType = next.createdActorType ?: existing.createdActorType,
     createdVia = next.createdVia ?: existing.createdVia,
+    createdSurface = next.createdSurface ?: existing.createdSurface,
     subject = next.subject ?: existing.subject,
     classification = if (next.hasClassificationMetadata) next.classification else existing.classification,
     accountId = if (next.hasClassificationMetadata) next.accountId else existing.accountId,

@@ -193,10 +193,13 @@ class ChatControllerOutboxTest {
       store.delete(id)
     }
 
-    override suspend fun deleteIfQueued(id: String): Boolean {
+    override suspend fun withdrawForComposer(
+      id: String,
+      includeFailed: Boolean,
+    ): Boolean {
       deleteFailure?.let { throw it }
       beforeDeleteIfQueued?.invoke()
-      return store.deleteIfQueued(id)
+      return store.withdrawForComposer(id, includeFailed)
     }
 
     override suspend fun deleteForSession(

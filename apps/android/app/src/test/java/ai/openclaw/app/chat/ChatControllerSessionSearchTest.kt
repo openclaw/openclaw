@@ -180,6 +180,26 @@ class ChatControllerSessionSearchTest {
     }
 
   @Test
+  fun sessionListPreservesSideChatSurfaceAcrossPartialUpdates() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "sessions.list",
+        """{"sessions":[
+          {"key":"agent:main:dashboard:side","createdSurface":"side-chat"},
+          {"key":"agent:main:dashboard:ordinary"}
+        ]}""",
+      )
+      val rows = requireNotNull(newController(gateway).fetchSessionList(search = null, archived = false))
+      val side = rows.single { it.key == "agent:main:dashboard:side" }
+      assertEquals("side-chat", side.createdSurface)
+      assertNull(rows.single { it.key == "agent:main:dashboard:ordinary" }.createdSurface)
+      val partial = ChatSessionEntry(key = side.key, updatedAtMs = 2L)
+      assertEquals("side-chat", mergeChatSessionEntry(side, partial).createdSurface)
+      assertEquals("side-chat", mergeChatSessionEntry(partial, side).createdSurface)
+    }
+
+  @Test
   fun sessionNavigationUsesGatewayProvenanceWithoutChangingPins() =
     runTest {
       val gateway = ScriptedGateway(json)

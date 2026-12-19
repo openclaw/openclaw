@@ -43,6 +43,30 @@ class RoomChatTranscriptCacheTest {
   private val store = RoomChatTranscriptCache(database = database)
 
   @Test
+  fun historyPreservesInheritedAndLocalPositionsThroughOfflineReload() =
+    runTest {
+      val controller =
+        createChatController { method, _ ->
+          if (method == "chat.history") {
+            """{"messages":[
+              {"role":"user","content":"Parent","__openclaw":{"transcriptPosition":{"source":"parent","rawSeq":4,"inherited":true}}},
+              {"role":"assistant","content":"Local","__openclaw":{"transcriptPosition":{"source":"child","rawSeq":1}}},
+              {"role":"user","content":"Unpositioned"}
+            ]}"""
+          } else {
+            emptyChatGatewayResponse(method)
+          }
+        }
+      controller.load("main")
+      advanceUntilIdle()
+      val expected = listOf(ChatHistoryPosition("parent", 4, inherited = true), ChatHistoryPosition("child", 1), null)
+      val live = controller.messages.value
+      assertEquals(expected, live.map { it.displayPosition })
+      saveTranscript(live)
+      assertEquals(expected, loadTranscript().map { it.displayPosition })
+    }
+
+  @Test
   fun privateCommandCachesOnlyCanonicalContent() =
     runTest {
       val safe = listOf(ChatMessageContent(type = "text", text = "[login code redacted]"))
