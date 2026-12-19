@@ -22,6 +22,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import {
   appendSessionTranscriptMessageByIdentity,
   filterAnsweredChannelHistory,
@@ -1179,26 +1180,29 @@ describe("Slack platform-authoritative automatic room history", () => {
     ["warm", "supplemental context", true],
     ["initial", "supplemental context", false],
     ["forced DM", "supplemental context", false],
+    ["forced DM filter", "supplemental context", false],
   ] as const)(
     "keeps page-one native edits for %s during %s (transient: %s)",
     async (kind, phase, failPage) => {
+      const afterFilter = kind === "forced DM filter";
+      const forcedDm = kind === "forced DM" || afterFilter;
       const f = fixture(3, "all");
       f.ctx.cfg.messages = { ackReactionScope: "off" };
       f.ctx.cfg.channels!.slack!.channels = { C1: { users: ["U1"], requireMention: true } };
       setRuntimeConfigSnapshot(f.ctx.cfg);
       const root = { ts: "30.000", user: "U1", text: "thread root" };
-      const channelId = kind === "forced DM" ? "D1" : "C1";
-      const channelType = kind === "forced DM" ? "im" : "channel";
+      const channelId = forcedDm ? "D1" : "C1";
+      const channelType = forcedDm ? "im" : "channel";
       const question: Partial<SlackMessageEvent> = {
         channel: channelId,
         channel_type: channelType,
         ts: "40.000",
         thread_ts: root.ts,
-        text: kind === "forced DM" ? "current request" : "<@B1> current request",
+        text: forcedDm ? "current request" : "<@B1> current request",
       };
       const original = {
         ts: "38.000",
-        user: kind === "forced DM" ? "U1" : "U2",
+        user: forcedDm ? "U1" : "U2",
         text: "Thursday",
         thread_ts: root.ts,
       };
@@ -1212,11 +1216,35 @@ describe("Slack platform-authoritative automatic room history", () => {
             lastInteractionAt: now,
             sessionStartedAt: 30_000,
           },
-          kind === "forced DM"
-            ? "agent:main:main"
-            : `agent:main:slack:channel:c1:thread:${root.ts}`,
+          forcedDm ? "agent:main:main" : `agent:main:slack:channel:c1:thread:${root.ts}`,
         );
       }
+      if (afterFilter) {
+        const target = {
+          agentId: "main",
+          sessionId: "warm-thread",
+          sessionKey: "agent:main:main",
+          storePath: f.storePath,
+        };
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: "Thursday",
+            timestamp: now,
+            __openclaw: {
+              transport: { channel: "slack", messageId: original.ts, messageIds: [original.ts] },
+            },
+          },
+        });
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: { role: "assistant", content: "answered", stopReason: "stop", timestamp: now },
+        });
+      }
+      const filtered = Promise.withResolvers<void>();
+      const releaseFilter = Promise.withResolvers<void>();
+      let holdFilter = false;
       const controller = new AbortController();
       let heldPage = Promise.withResolvers<ServerResponse>();
       let holdPage = phase === "preparation";
@@ -1262,12 +1290,26 @@ describe("Slack platform-authoritative automatic room history", () => {
           const ctx = f.createContext(app);
           const handleSlackMessage = vi.fn(async () => false);
           registerSlackMessageEvents({ ctx, handleSlackMessage });
+          if (afterFilter) {
+            const filterHistory = SessionTranscriptRuntime.filterAnsweredChannelHistory;
+            vi.spyOn(SessionTranscriptRuntime, "filterAnsweredChannelHistory").mockImplementation(
+              async (params) => {
+                const remaining = await filterHistory(params);
+                if (holdFilter) {
+                  expect(remaining.map((entry) => entry.messageId)).not.toContain(original.ts);
+                  filtered.resolve();
+                  await releaseFilter.promise;
+                }
+                return remaining;
+              },
+            );
+          }
           if (phase === "supplemental context") {
             const initial = await f.prepare(
               question,
               {
                 abortSignal: controller.signal,
-                source: kind === "forced DM" ? "message" : "app_mention",
+                source: forcedDm ? "message" : "app_mention",
               },
               ctx,
             );
@@ -1280,22 +1322,37 @@ describe("Slack platform-authoritative automatic room history", () => {
               expect(initial?.ThreadHistoryBody).toContain("Thursday");
               expect(initial?.ThreadHistoryBody).toContain("other note");
             }
-            if (kind === "forced DM") {
+            if (forcedDm) {
               expect(initial).toMatchObject({
                 ChatType: "direct",
                 SessionKey: "agent:main:main",
                 TransportThreadId: root.ts,
               });
             }
+            if (afterFilter) {
+              expect(
+                initial?.ThreadHistoryBodyForReusedSession?.body ?? initial?.ThreadHistoryBody,
+              ).not.toContain("Thursday");
+            }
             holdPage = true;
           }
+          holdFilter = afterFilter;
+          const editHistory = () =>
+            channelEvents(app)({
+              type: "message",
+              subtype: "message_changed",
+              channel: channelId,
+              channel_type: channelType,
+              message: { ...original, text: "Friday" },
+              event_ts: "41.000",
+            });
           const reading =
             phase === "preparation"
               ? f.prepare(
                   question,
                   {
                     abortSignal: controller.signal,
-                    source: kind === "forced DM" ? "message" : "app_mention",
+                    source: forcedDm ? "message" : "app_mention",
                   },
                   ctx,
                 )
@@ -1309,14 +1366,9 @@ describe("Slack platform-authoritative automatic room history", () => {
               }),
             ]);
             vi.mocked(enqueueRoutedSystemEvent).mockClear();
-            await channelEvents(app)({
-              type: "message",
-              subtype: "message_changed",
-              channel: channelId,
-              channel_type: channelType,
-              message: { ...original, text: "Friday" },
-              event_ts: "41.000",
-            });
+            if (!afterFilter) {
+              await editHistory();
+            }
           } finally {
             pageTwo?.writeHead(failPage ? 503 : 200, { "content-type": "application/json" });
             pageTwo?.end(
@@ -1326,6 +1378,19 @@ describe("Slack platform-authoritative automatic room history", () => {
                   : { ok: true, messages: [later] },
               ),
             );
+            if (afterFilter) {
+              try {
+                await Promise.race([
+                  filtered.promise,
+                  Promise.resolve(reading).then(() => {
+                    throw new Error("Slack history completed before answer filtering");
+                  }),
+                ]);
+                await editHistory();
+              } finally {
+                releaseFilter.resolve();
+              }
+            }
             await reading;
           }
 
@@ -1346,6 +1411,12 @@ describe("Slack platform-authoritative automatic room history", () => {
               body.indexOf(`[slack message id: ${original.ts}`),
             );
           }
+          if (afterFilter) {
+            const effectiveHistory =
+              payload?.ThreadHistoryBodyForReusedSession?.body ?? payload?.ThreadHistoryBody;
+            expect(effectiveHistory).toContain("Friday");
+            expect(effectiveHistory).not.toContain("Thursday");
+          }
           if (phase === "preparation") {
             expect(payload).toMatchObject({
               RawBody: expect.stringContaining("current request"),
@@ -1364,7 +1435,7 @@ describe("Slack platform-authoritative automatic room history", () => {
             });
           await lateEdit("42.000");
           expect(names.mock.calls.some(([id]) => id === "U9")).toBe(false);
-          if (phase === "supplemental context" && !failPage && kind !== "forced DM") {
+          if (phase === "supplemental context" && !failPage && !forcedDm) {
             heldPage = Promise.withResolvers<ServerResponse>();
             const cancellation = new Error("history read cancelled");
             const cancelling = f.readSupplementalContext();
@@ -1386,7 +1457,7 @@ describe("Slack platform-authoritative automatic room history", () => {
             }
           }
           expect(handleSlackMessage).not.toHaveBeenCalled();
-          if (kind !== "forced DM") {
+          if (!forcedDm) {
             expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
           }
         },
