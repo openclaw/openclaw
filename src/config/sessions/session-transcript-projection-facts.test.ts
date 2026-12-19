@@ -898,7 +898,6 @@ it("skips covered messages when reading events for transcript byte counts", asyn
     });
     const byteSize = Buffer.byteLength(`${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`);
     expect(result).toEqual({ kind: "value", value: { eventCount: 2, byteSize } });
-    // Only the assistant with missing facts and the custom checkpoint need their events.
     expect(reads).toEqual(new Set([1, 2]));
   });
 });

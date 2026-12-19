@@ -693,8 +693,6 @@ export function readVisibleTranscriptStats(
           "=",
           "custom",
         );
-      // Custom entries retain their type in dependency navigation. Only the empty
-      // projection rules them out without consulting the original event.
       return eb
         .case()
         .when("facts.dependency_navigation_json", "=", "{}")

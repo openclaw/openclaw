@@ -128,7 +128,6 @@ if (values.flow === "repeat") {
             values["baseline-sha256"],
           );
           const sources = JSON.parse(source);
-          // Older accounting bundles predate the reset query and tree selector.
           const bundleFiles =
             values.operation === "accounting" &&
             !values["first-read"] &&
@@ -254,7 +253,6 @@ if (values.flow === "repeat") {
       return result.value;
     });
   await read(fixture.sessions - 1, true);
-  // Warm the worker on a different session without caching the target's accounting result.
   if (!values.cold && !values["first-read"]) {
     await read(selected);
   }
