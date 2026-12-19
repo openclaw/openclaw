@@ -31,7 +31,7 @@ For the full key index and the other top-level config domains, see [Configuratio
 
 - `enabled`: execute stored automation jobs (default: `true`). Set `false` to pause all automation execution without deleting jobs.
 - `skipMissedJobs`: skip missed recurring (`cron`/`every`) slots at startup and advance to the next future occurrence (default: `false`). One-shot (`at`) catch-up is unchanged.
-- `labelResults`: open each announced result with a `[job name]` line, or the job id when unnamed (default: `false`).
+- `labelResults`: open each announced result with a `[job name]` line, or the job id when unnamed (default: `false`). Available in `2026.12.18-beta.1`. Omit this key on `2026.12.15`, even when set to `false`. Check your configuration with `openclaw config validate`.
 - `triggers.enabled`: run event-driven automation triggers (default: `true`). Set `false` to disable condition triggers, script payloads, stream schedules, and event-source admission.
 - `sessionRetention`: how long to keep completed isolated automation run sessions before pruning SQLite session rows. Also controls cleanup of archived deleted automation transcripts. Default: `24h`; set `false` or a zero duration such as `"0h"` to disable (negative durations are invalid).
 - Terminal run history is retained for 7 days (`lost` rows for 24 hours), with the newest 2000 rows per job and history class enforced as an additional ceiling.

@@ -46,7 +46,7 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 
 When `gateway.publicOrigin` is configured and the Control UI is enabled, chat notifications include an `Inspect` link: command and script completions open the automation run, isolated agent announcements open the run's session. Telegram and Discord show a compact **Inspect run** link; other channels show `Inspect: <URL>`.
 
-With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
+With [`cron.labelResults: true`](/gateway/config-automation) (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name). On `2026.12.15`, leave this key out so `openclaw config validate` passes.
 
 With `announce`, the chat that receives the result owns it. After the channel confirms delivery, OpenClaw writes the content actually sent as one assistant message in that chat's transcript, so the next reply can use it as context. Retries do not duplicate it. A destination chat created this way inherits the source session's required sandbox policy. A new visible result refreshes the destination's idle freshness; daily reset still uses the session start time.
 
