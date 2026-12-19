@@ -159,13 +159,13 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     });
   }
 
-  async function readCatalog(workspace: string, signal: AbortSignal) {
+  async function readCatalog(signal: AbortSignal) {
     if (process.env.MISTRAL_API_KEY?.trim()) {
       return [];
     }
     const root = await ensureVibePluginRoot();
     signal.throwIfAborted();
-    const server = startServer(root.builtinRoot, workspace);
+    const server = startServer(root.builtinRoot, root.pluginRoot);
     try {
       const init = await initializeChannel(server.channel, {
         version: vibePackage.version,
@@ -1150,15 +1150,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     modelCatalogProviderIds: ["mistral"],
     async verifySetup(ctx) {
       ctx.assertCurrent();
-      const entries = await readCatalog(ctx.workspaceDir, ctx.signal);
+      const entries = await readCatalog(ctx.signal);
       ctx.assertCurrent();
       if (!entries.some((entry) => entry.provider === ctx.provider && entry.id === ctx.modelId)) {
         throw new Error(`${ctx.provider}/${ctx.modelId} is not available on this Vibe plan.`);
       }
     },
-    async loadModelCatalog(params) {
+    async loadModelCatalog() {
       const request = readCatalog(
-        params.workspaceDir,
         AbortSignal.any([catalogAbort.signal, AbortSignal.timeout(30000)]),
       );
       inFlight.add(request);

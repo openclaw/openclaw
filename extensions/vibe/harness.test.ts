@@ -164,13 +164,13 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Vibe app-server harness", () => {
-  it("verifies the signed-in model without starting a session or running tools", async () => {
+  it("verifies the signed-in model before the workspace exists without starting a session", async () => {
     const { harness, requests } = setup();
     const ctx = {
       config: {},
       provider: "mistral",
       modelId: "mistral-5-0-nano",
-      workspaceDir: workspace,
+      workspaceDir: join(workspace, "not-created"),
       signal: AbortSignal.timeout(10000),
       assertCurrent: vi.fn(),
     };
