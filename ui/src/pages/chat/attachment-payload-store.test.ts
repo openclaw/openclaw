@@ -102,7 +102,11 @@ it.each([false, true])(
     };
     const stored = getChatAttachmentStorageData(snapshot);
     assert(stored, "Missing decoded storage data");
-    expect(stored).toBeInstanceOf(temporary ? ArrayBuffer : Blob);
+    if (temporary) {
+      expect(Object.prototype.toString.call(stored)).toBe("[object ArrayBuffer]");
+    } else {
+      expect(stored).toBeInstanceOf(Blob);
+    }
     if (stored instanceof Blob) {
       expect(stored.type).toBe("text/plain");
     }
