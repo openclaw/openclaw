@@ -442,7 +442,11 @@ const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboun
   ...createAttachedChannelResultAdapter({
     channel: "discord",
     sendText: async (ctx) => {
-      if (!payloadPlan && needsDiscordTableContext(ctx.text, ctx.formatting)) {
+      if (
+        !payloadPlan &&
+        ctx.deliveryPartIndex !== undefined &&
+        needsDiscordTableContext(ctx.text, ctx.formatting)
+      ) {
         return discordOutbound.sendPayload!({ ...ctx, payload: { text: ctx.text } });
       }
       if (!ctx.silent && !resolveDiscordReplyReference(ctx)) {

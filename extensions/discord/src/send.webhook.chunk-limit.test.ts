@@ -104,6 +104,17 @@ describe("Discord webhook delivery", () => {
     });
   });
 
+  it("returns every post ID for a direct bound-thread send with tables disabled", async () => {
+    const text = `| Key | Value |\n| --- | --- |\n| notes | ${"x".repeat(2000)} |`;
+    await withWebhookServer(accepted, async (contents) => {
+      const result = await sendBound(text, {
+        channels: { discord: { markdown: { tables: "off" } } },
+      });
+      expect(contents.length).toBeGreaterThan(1);
+      expect(result?.receipt?.platformMessageIds).toEqual(contents.map((_, i) => String(i + 1)));
+    });
+  });
+
   it("resolves punctuated mentions outside code through bound-thread persona delivery", async () => {
     const text = "Example: `first\n@alice.`\nPlease review @alice. then `notify @alice.";
     await withWebhookServer(accepted, async (contents) => {
