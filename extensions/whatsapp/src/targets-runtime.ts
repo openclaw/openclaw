@@ -36,7 +36,6 @@ const WHATSAPP_CODE_MARKERS = {
 
 const WHATSAPP_INDENT_GUARD = "\u2060";
 const WHATSAPP_MARKERS = ["*", "_", "~", "`"] as const;
-// Two more placeholders mark where emphasis opens and closes, so spacing can be decided after rendering.
 const WHATSAPP_PLACEHOLDER_COUNT = WHATSAPP_MARKERS.length + 2;
 const WORD_CHARACTER_RE = /[\p{L}\p{M}\p{N}]/u;
 const CJK_CHARACTER_RE =
@@ -268,8 +267,6 @@ export async function resolveJidToE164(
   }, ` for ${jid}`);
 }
 
-// WhatsApp shows an emphasis marker as typed when a letter or number touches its outer side.
-// CJK text has no spaces between words, so put one there. Latin intraword emphasis stays as is.
 function spaceCjkEmphasis(rendered: string, openGuard: string, closeGuard: string): string {
   const chars = Array.from(rendered);
   const isEdge = (char: string) =>
