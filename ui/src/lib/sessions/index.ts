@@ -3,7 +3,6 @@ import type { SessionCatalogPullRequestSummary } from "../../../../packages/gate
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../../src/gateway/control-ui-contract.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { SessionsListResult } from "../../api/types.ts";
-import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { type SelectedAgentSource, watchSelectedAgent } from "../agents/watch-selected-agent.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
@@ -516,7 +515,7 @@ export function createSessionCapability(
             ...roster.lastOptions(),
             agentId: agentSelection.state.selectedId ?? undefined,
           },
-          canonicalListScopeKey === presentationScope.key && !pendingReconnectReply(scope.client),
+          canonicalListScopeKey === presentationScope.key,
         )
         .then(() => {
           if (connection.isCurrent(scope)) {

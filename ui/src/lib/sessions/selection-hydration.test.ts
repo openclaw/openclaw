@@ -95,9 +95,15 @@ describe("session selection hydration", () => {
     expectRoster(sessions, "main", result);
     expect(reads).toBe(2);
   });
-  it.each([false, true])(
-    "admits one drawer read during a reconnect reply (previous roster: %s)",
-    async (warm) => {
+  it.each([
+    { warm: false, opened: "after hello" },
+    { warm: true, opened: "after hello" },
+    { warm: false, opened: "offline" },
+    { warm: true, opened: "offline" },
+    { warm: false, opened: "cancelled offline" },
+  ])(
+    "admits one drawer read during a reconnect reply (previous roster: $warm, opened: $opened)",
+    async ({ warm, opened }) => {
       const coordinator = createConnectionBootstrapCoordinator();
       const result = sessionsResult([row("agent:main:active")]);
       const read = vi.fn(() => result);
@@ -116,6 +122,16 @@ describe("session selection hydration", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(read).toHaveBeenCalledTimes(Number(warm));
       h.disconnect();
+      const open = () => {
+        h.sessions.setNavigationRosterVisible(false);
+        h.sessions.setNavigationRosterVisible(true);
+      };
+      if (opened !== "after hello") {
+        open();
+        if (opened === "cancelled offline") {
+          h.sessions.setNavigationRosterVisible(false);
+        }
+      }
       const pane = {};
       const sessionKey = "agent:main:main";
       let run: string | undefined = "foreground";
@@ -129,10 +145,11 @@ describe("session selection hydration", () => {
       coordinator.prioritizeReconnect(h.client);
       h.connect();
       await vi.advanceTimersByTimeAsync(0);
-      expect(read).toHaveBeenCalledTimes(Number(warm));
-      h.sessions.setNavigationRosterVisible(false);
-      h.sessions.setNavigationRosterVisible(true);
-      await vi.advanceTimersByTimeAsync(0);
+      if (opened !== "offline") {
+        expect(read).toHaveBeenCalledTimes(Number(warm));
+        open();
+        await vi.advanceTimersByTimeAsync(0);
+      }
       expect(read).toHaveBeenCalledTimes(Number(warm) + 1);
       expectRoster(h.sessions, "main", result);
       run = undefined;

@@ -6,6 +6,7 @@ export type ConnectionBootstrapCoordinator = ReturnType<
 
 const MAX_CONNECTION_BOOTSTRAP_CONCURRENCY = 2;
 const MAX_RECONNECT_PRIORITY_MS = 120_000;
+const MAX_RECONNECT_TURNS = 128;
 const replies = new WeakMap<object, Promise<boolean>>();
 
 export function pendingReconnectReply(client: object) {
@@ -32,8 +33,10 @@ export function createConnectionBootstrapCoordinator() {
   let active = 0;
   let foregroundRoute: string | null | undefined = null;
   let foregroundPane: (ForegroundPane & { owner: object }) | undefined;
-  let budget: { turn: string; until: number } | undefined;
-  let priority: { owner: object; client: object; finish: (resume: boolean) => void } | undefined;
+  const deadlines = new Map<string, number>();
+  let priority:
+    | { owner: object; client: object; turn: string; finish: (resume: boolean) => void }
+    | undefined;
   const foregroundTurn = (source: object) => {
     if (foregroundPane?.client !== source || foregroundPane.sessionKey !== foregroundRoute) {
       return undefined;
@@ -41,9 +44,18 @@ export function createConnectionBootstrapCoordinator() {
     const runId = foregroundPane.replyRunId?.();
     return runId && JSON.stringify([foregroundRoute, runId]);
   };
-  const waitingForReply = (source: object) => {
+  const priorityWindow = (source: object) => {
     const turn = foregroundTurn(source);
-    return turn != null && (turn !== budget?.turn || Date.now() < budget.until);
+    if (!turn) {
+      return undefined;
+    }
+    const now = Date.now();
+    const prior = deadlines.get(turn);
+    if (prior === undefined && deadlines.size >= MAX_RECONNECT_TURNS) {
+      return undefined;
+    }
+    const until = prior ?? now + MAX_RECONNECT_PRIORITY_MS;
+    return until > now ? { turn, until, remaining: until - now } : undefined;
   };
   const finishPriority = (resume: boolean) => {
     if (priority) {
@@ -64,7 +76,15 @@ export function createConnectionBootstrapCoordinator() {
     if (priority) {
       const changedPane = priority.owner !== foregroundPane?.owner;
       const turn = changedPane ? undefined : foregroundTurn(priority.client);
-      if (changedPane || (turn !== null && turn !== budget?.turn)) {
+      if (changedPane || (turn !== null && turn !== priority.turn)) {
+        if (
+          !changedPane &&
+          turn === undefined &&
+          foregroundPane?.client === priority.client &&
+          foregroundPane.sessionKey === foregroundRoute
+        ) {
+          deadlines.delete(priority.turn);
+        }
         finishPriority(true);
       }
     }
@@ -96,7 +116,7 @@ export function createConnectionBootstrapCoordinator() {
   const reset = (retainBudget = false) => {
     finishPriority(false);
     if (!retainBudget) {
-      budget = undefined;
+      deadlines.clear();
     }
     client = null;
     active = 0;
@@ -111,25 +131,20 @@ export function createConnectionBootstrapCoordinator() {
 
   return {
     reset,
-    waitingForReply,
+    waitingForReply: (source: object) => priorityWindow(source) !== undefined,
     prioritizeReconnect(this: void, source: object) {
-      const turn = foregroundTurn(source);
-      if (priority || !foregroundPane || !turn) {
+      const window = priorityWindow(source);
+      if (priority || !foregroundPane || !window) {
         return;
       }
-      const now = Date.now();
-      if (turn !== budget?.turn) {
-        budget = { turn, until: now + MAX_RECONNECT_PRIORITY_MS };
-      }
-      if (budget.until <= now) {
-        return;
-      }
+      deadlines.set(window.turn, window.until);
       const reply = createDeferredCore<boolean>();
       const timer = setTimeout(() => {
         finishPriority(true);
         drain();
-      }, budget.until - now);
+      }, window.remaining);
       priority = {
+        turn: window.turn,
         client: source,
         owner: foregroundPane.owner,
         finish: (resume) => {

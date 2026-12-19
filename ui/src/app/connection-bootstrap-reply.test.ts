@@ -49,12 +49,13 @@ function boot() {
   const plan = (advertised = true) =>
     buildBrowserGatewayConnectPlan({
       opts: client.testOptions,
-      connectNonce: "fixture",
-      connectChallengeTs: 1_800_000_000_000,
+      nonce: "fixture",
+      challengeTs: 1_800_000_000_000,
       generation: 1,
       serverCapabilities: advertised ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] : [],
-      nativeSignal: new AbortController().signal,
-      selectAuth: () => ({}),
+      signal: new AbortController().signal,
+      remoteIngress: false,
+      pendingDeviceTokenRetry: false,
     });
   const accept = () => client.testOptions.onHello?.({ ...GATEWAY_STORE_TEST_HELLO });
   const close = () =>
@@ -214,6 +215,41 @@ it("keeps one total priority budget when the same turn reconnects again", async 
   await queue(later);
   expect(later).toHaveBeenCalledOnce();
   gateway.stop();
+});
+
+it("keeps the original deadline after reconnecting through another unfinished conversation", async () => {
+  const coordinator = createConnectionBootstrapCoordinator();
+  const client = {};
+  const reconnect = (sessionKey: string) => {
+    coordinator.synchronize({ client, connected: false });
+    coordinator.setForegroundRoute(sessionKey);
+    coordinator.setForegroundPane(
+      {},
+      { sessionKey, client, ready: true, replyRunId: () => "active" },
+    );
+    const waiting = coordinator.waitingForReply(client);
+    coordinator.prioritizeReconnect(client);
+    coordinator.synchronize({ client, connected: true });
+    return waiting;
+  };
+  try {
+    expect(reconnect("agent:main:a")).toBe(true);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(reconnect("agent:main:b")).toBe(true);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(reconnect("agent:main:a")).toBe(true);
+    const read = vi.fn(async () => {});
+    const queued = coordinator.run("roster", read, { background: true });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledOnce();
+    await queued;
+    expect(reconnect("agent:main:a")).toBe(false);
+    expect(reconnect("agent:main:b")).toBe(true);
+  } finally {
+    coordinator.reset();
+  }
 });
 
 it("keeps a visible roster behind the answer without delaying manual refresh", async () => {
