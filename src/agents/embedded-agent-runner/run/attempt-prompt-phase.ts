@@ -14,7 +14,6 @@ import {
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
-import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import {
   createCompactionRequestBudget,
   estimateCompactedRequestTokens,
@@ -236,6 +235,94 @@ export async function runEmbeddedAttemptPromptPhase(
     });
     runAbortController.signal.throwIfAborted();
     promptAssembly.assertHostActive?.();
+    const reserveTokens = settingsManager.getCompactionReserveTokens();
+    const pendingContextMessages = promptContext.runtimeContextMessageForCurrentTurn
+      ? [promptContext.runtimeContextMessageForCurrentTurn]
+      : [];
+    const prepareRequestBudget = () => {
+      const fixedTokenPressure = estimateFixedRequest({
+        systemPrompt: promptContext.systemPromptForHook,
+        tools: activeSession.agent.state.tools,
+      });
+      const userTurnRecorder = attempt.userTurnTranscriptRecorder;
+      const pendingUserIdempotencyKey =
+        attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
+          ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
+          : undefined;
+      const compactionRequestBudget = createCompactionRequestBudget({
+        contextWindow: promptContext.contextTokenBudget,
+        reserveTokens,
+        fixedTokenPressure,
+        systemPrompt: promptContext.systemPromptForHook,
+        tools: activeSession.agent.state.tools,
+        pendingPrompt: promptContext.llmBoundaryPromptForPrecheck,
+        pendingImageCount: imageResult.images.length,
+        pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
+          messages: activeSession.messages,
+          pendingContextMessages,
+          persistedUserIdempotencyKey: pendingUserIdempotencyKey,
+        }).pendingContextMessages,
+        pendingAdditivePrompt: promptContext.isDispatchedCanonicalFallback
+          ? undefined
+          : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
+        pendingUserIdempotencyKey,
+      });
+      return { fixedTokenPressure, compactionRequestBudget };
+    };
+    const { handoffStubs } = preparedStreamRuntime.history;
+    const handoffBudget =
+      !skipPromptSubmission && handoffStubs ? prepareRequestBudget() : undefined;
+    if (handoffBudget && handoffStubs) {
+      const { compactionRequestBudget } = handoffBudget;
+      const available =
+        compactionRequestBudget.contextWindow -
+        resolveEffectiveCompactionReserveTokens({
+          contextTokenBudget: compactionRequestBudget.contextWindow,
+          reserveTokens,
+        });
+      const projected = promptContext.hookMessagesForCurrentPrompt;
+      const budget = {
+        ...compactionRequestBudget,
+        pendingTokens:
+          compactionRequestBudget.pendingTokens -
+          (compactionRequestBudget.pendingQueuedContextTokens ?? 0),
+      };
+      if (estimateCompactedRequestTokens(projected, budget) > available) {
+        const identity = (message: AgentMessage) =>
+          TOOL_RESULT_PROJECTION_KEY in message &&
+          typeof message[TOOL_RESULT_PROJECTION_KEY] === "string"
+            ? message[TOOL_RESULT_PROJECTION_KEY]
+            : message;
+        const replacements = new Map<AgentMessage | string, AgentMessage>();
+        for (const [full, stub] of handoffStubs) {
+          replacements.set(identity(full), stub);
+        }
+        const compact = projected.map((message) => replacements.get(identity(message)) ?? message);
+        const cost = estimateCompactedRequestTokens(compact, budget);
+        let remaining = Math.floor((available - cost) / SAFETY_MARGIN);
+        replacements.clear();
+        for (let index = projected.length - 1; index >= 0; index--) {
+          const full = projected[index]!;
+          const stub = compact[index]!;
+          if (stub === full) {
+            continue;
+          }
+          const extra = estimateMessageTokenPressure(full) - estimateMessageTokenPressure(stub);
+          if (extra <= remaining) {
+            compact[index] = full;
+            remaining -= extra;
+          } else {
+            replacements.set(identity(full), stub);
+          }
+        }
+        if (replacements.size) {
+          activeSession.agent.state.messages = activeSession.messages.map(
+            (message) => replacements.get(identity(message)) ?? message,
+          );
+          promptContext.hookMessagesForCurrentPrompt = compact;
+        }
+      }
+    }
     if (!skipPromptSubmission && attempt.operation !== "settled-tool-finalization") {
       if (hookRunner?.hasHooks("before_agent_run", hookCtx)) {
         await scheduledNoticePrompt(attempt.runId)?.();
@@ -318,7 +405,6 @@ export async function runEmbeddedAttemptPromptPhase(
 
     const prepareNotice = scheduledNoticePrompt(attempt.runId);
     let noticeHandoff: Promise<void> | undefined;
-    const reserveTokens = settingsManager.getCompactionReserveTokens();
     const terminal = projectAgentRunAttemptTerminal(input.state.terminal);
     let state: PromptPreflightState = {
       contextBudgetStatus: promptState.contextBudgetStatus,
@@ -365,44 +451,13 @@ export async function runEmbeddedAttemptPromptPhase(
     }
     publishDispatchState(state);
 
-    const fixedTokenPressure = state.skipPromptSubmission
+    const requestBudget = state.skipPromptSubmission
       ? undefined
-      : estimateFixedRequest({
-          systemPrompt: promptContext.systemPromptForHook,
-          tools: activeSession.agent.state.tools,
-        });
-    let compactionRequestBudget: CompactionRequestBudget | undefined;
+      : (handoffBudget ?? prepareRequestBudget());
+    const fixedTokenPressure = requestBudget?.fixedTokenPressure;
     let forkHistoryBounded = false;
-    if (!state.skipPromptSubmission) {
-      const userTurnRecorder = attempt.userTurnTranscriptRecorder;
-      const pendingUserIdempotencyKey =
-        attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
-          ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
-          : undefined;
-      const foregroundBudget = {
-        contextWindow: promptContext.contextTokenBudget,
-        reserveTokens,
-      };
-      const pendingContextMessages = promptContext.runtimeContextMessageForCurrentTurn
-        ? [promptContext.runtimeContextMessageForCurrentTurn]
-        : [];
-      compactionRequestBudget = createCompactionRequestBudget({
-        ...foregroundBudget,
-        fixedTokenPressure,
-        systemPrompt: promptContext.systemPromptForHook,
-        tools: activeSession.agent.state.tools,
-        pendingPrompt: promptContext.llmBoundaryPromptForPrecheck,
-        pendingImageCount: imageResult.images.length,
-        pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
-          messages: activeSession.messages,
-          pendingContextMessages,
-          persistedUserIdempotencyKey: pendingUserIdempotencyKey,
-        }).pendingContextMessages,
-        pendingAdditivePrompt: promptContext.isDispatchedCanonicalFallback
-          ? undefined
-          : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
-        pendingUserIdempotencyKey,
-      });
+    if (requestBudget) {
+      const { compactionRequestBudget } = requestBudget;
       attempt.onCompactionRequestBudget?.(
         compactionRequestBudget,
         promptAssembly.hasSystemPromptHook
@@ -413,59 +468,7 @@ export async function runEmbeddedAttemptPromptPhase(
             )
           : undefined,
       );
-      const { explicitChatFork, handoffStubs } = preparedStreamRuntime.history;
-      if (handoffStubs) {
-        const available =
-          compactionRequestBudget.contextWindow -
-          resolveEffectiveCompactionReserveTokens({
-            contextTokenBudget: compactionRequestBudget.contextWindow,
-            reserveTokens,
-          });
-        const projected = promptContext.hookMessagesForCurrentPrompt;
-        const budget = {
-          ...compactionRequestBudget,
-          pendingTokens:
-            compactionRequestBudget.pendingTokens -
-            (compactionRequestBudget.pendingQueuedContextTokens ?? 0),
-        };
-        if (estimateCompactedRequestTokens(projected, budget) > available) {
-          const identity = (message: AgentMessage) =>
-            TOOL_RESULT_PROJECTION_KEY in message &&
-            typeof message[TOOL_RESULT_PROJECTION_KEY] === "string"
-              ? message[TOOL_RESULT_PROJECTION_KEY]
-              : message;
-          const replacements = new Map<AgentMessage | string, AgentMessage>();
-          for (const [full, stub] of handoffStubs) {
-            replacements.set(identity(full), stub);
-          }
-          const compact = projected.map(
-            (message) => replacements.get(identity(message)) ?? message,
-          );
-          const cost = estimateCompactedRequestTokens(compact, budget);
-          let remaining = Math.floor((available - cost) / SAFETY_MARGIN);
-          replacements.clear();
-          for (let index = projected.length - 1; index >= 0; index--) {
-            const full = projected[index]!;
-            const stub = compact[index]!;
-            if (stub === full) {
-              continue;
-            }
-            const extra = estimateMessageTokenPressure(full) - estimateMessageTokenPressure(stub);
-            if (extra <= remaining) {
-              compact[index] = full;
-              remaining -= extra;
-            } else {
-              replacements.set(identity(full), stub);
-            }
-          }
-          if (replacements.size) {
-            activeSession.agent.state.messages = activeSession.messages.map(
-              (message) => replacements.get(identity(message)) ?? message,
-            );
-            promptContext.hookMessagesForCurrentPrompt = compact;
-          }
-        }
-      } else if (explicitChatFork) {
+      if (preparedStreamRuntime.history.explicitChatFork) {
         const history = boundForkWorkingContext(
           activeSession.messages,
           compactionRequestBudget,

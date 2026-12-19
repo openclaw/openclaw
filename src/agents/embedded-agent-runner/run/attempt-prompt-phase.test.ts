@@ -160,6 +160,13 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       });
       await runEmbeddedAttemptPromptPhase(input, promptState);
       expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      const expected = JSON.stringify(
+        mocks.preparePromptPreflight.mock.calls[0]?.[0].hookMessagesForCurrentPrompt,
+      );
+      expect(JSON.stringify(mocks.beforeAgentRun.mock.calls[0]?.[0].messages)).toBe(expected);
+      expect(
+        JSON.stringify(mocks.observePrompt.mock.calls[0]?.[0].hookMessagesForCurrentPrompt),
+      ).toBe(expected);
       expect(activeSession.messages).toEqual([
         goal,
         ...(competing ? [olderStub] : []),
