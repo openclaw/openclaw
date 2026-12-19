@@ -4188,11 +4188,23 @@ async function main() {
         { cause: error },
       );
     }
+    const lines = log.split("\n");
+    let uploaded = false;
+    for (const line of lines) {
+      if (line.includes("Uploading artifact:")) {
+        uploaded = false;
+      } else if (line.includes("Finished uploading artifact content to blob storage!")) {
+        uploaded = true;
+      } else if (uploaded && line.includes("##[error]Failed to FinalizeArtifact:")) {
+        console.error(
+          `[frv logs] Job ${jobId}: byte upload completed; finalization failed. ` +
+            "Do not reuse the upload. Require a verified sealed artifact on replay.",
+        );
+        uploaded = false;
+      }
+    }
     const output = options.grep
-      ? log
-          .split("\n")
-          .filter((line) => line.includes(options.grep))
-          .join("\n")
+      ? lines.filter((line) => line.includes(options.grep)).join("\n")
       : log;
     process.stdout.write(`${output}${output.endsWith("\n") ? "" : "\n"}`);
     return;
