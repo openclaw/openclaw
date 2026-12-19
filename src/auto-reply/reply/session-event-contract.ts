@@ -121,6 +121,7 @@ export type SessionEventOptions = {
   contextKey?: string;
   sourceTurnId?: string;
   internalPluginId?: string;
+  workerRevisionAsUser?: { sessionKey: string; sessionId: string };
   sourceRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
@@ -210,6 +211,7 @@ export type ScheduledSessionAutomation = {
 };
 
 export type SessionEventExecution = {
+  workerRevisionAsUser?: SessionEventOptions["workerRevisionAsUser"];
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;

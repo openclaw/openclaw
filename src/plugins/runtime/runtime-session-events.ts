@@ -1,5 +1,8 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import type { SessionEventTarget as HostTarget } from "../../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventOptions,
+  SessionEventTarget as HostTarget,
+} from "../../auto-reply/reply/session-event-contract.js";
 import type { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -50,6 +53,8 @@ function enqueueSessionEvent(
     expectedTarget?: SessionEventTarget;
     createIfMissing?: true;
     presentation?: "internal";
+    /** Request owner attribution only for revisions sent back to this delegated worker. */
+    workerRevisionAsUser?: SessionEventOptions["workerRevisionAsUser"];
   },
   enqueueForHost: typeof enqueueSessionEventForHost,
 ) {
@@ -89,6 +94,9 @@ function enqueueSessionEvent(
     source: "plugin",
     ...(internal
       ? { internalPluginId: scope?.pluginId, deliver: false, replyExpectation: "optional" }
+      : {}),
+    ...(internal && options.workerRevisionAsUser
+      ? { workerRevisionAsUser: { ...options.workerRevisionAsUser } }
       : {}),
     ...(sourceTurnId ? { sourceTurnId } : {}),
     contextKey: options.contextKey,

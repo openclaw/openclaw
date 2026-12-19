@@ -107,6 +107,14 @@ available for failed-open and process-exit cleanup.
     confidential. Explicit sends and approval requests still happen. Check
     `settled` for failure.
 
+    To let a trusted coordinator request revisions as the owner, include
+    `workerRevisionAsUser: { sessionKey, sessionId }` on the internal review event.
+    Use the key and ID of the worker whose result you're reviewing. The Gateway
+    must [allow that coordinator to message workers as the owner](/concepts/session-tool#let-one-agent-start-sessions-as-you).
+    Only `sessions_send` to that delegated worker can use the owner's profile.
+    The review can't create another worker as the owner. Omit this field for
+    ordinary agent messages. Older hosts ignore it.
+
     Use `createIfMissing` only for new authorized ingress, not for a completion
     tied to an earlier target. The event source is always the plugin.
     `receipt.cancel()` requests cancellation.

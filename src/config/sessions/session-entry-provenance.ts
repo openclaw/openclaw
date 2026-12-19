@@ -10,6 +10,7 @@ import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-pr
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { HookExternalContentSource } from "../../security/external-content.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import type { SessionEntry } from "./types.js";
 
 export type SessionActor = SchemaContract<
   Pick<ProjectedSessionCreatedActor, "type" | "id" | "label">
@@ -54,6 +55,18 @@ export function sessionCreatorProfileId(actor: CreatorInput | undefined): string
 
 export function sessionIsolationProfileId(actor: CreatorInput | undefined): string | undefined {
   return actor?.type === "human" && actor.source === "profile" ? actor.id : undefined;
+}
+
+export function isOwnerOrchestratorSession(source: SessionEntry, profileId: string): boolean {
+  return (
+    source.createdVia === "operator" &&
+    !source.createdActor?.delegatedBy &&
+    sessionIsolationProfileId(source.createdActor) === profileId &&
+    !source.spawnedBy &&
+    !source.parentSessionKey &&
+    !source.sandbox &&
+    !source.incognito
+  );
 }
 
 export function attributeDelegatedSessionCreator(

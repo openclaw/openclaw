@@ -719,6 +719,7 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          workerRevisionAsUser: options.internalPluginId ? options.workerRevisionAsUser : undefined,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId

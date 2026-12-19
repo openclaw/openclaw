@@ -524,6 +524,7 @@ export async function prepareSessionsSendCommunication(params: {
               expectedParentSessionId: params.source.entry?.sessionId,
             },
             context,
+            { source: params.source, target: currentTarget, caller },
           )
         : undefined;
     const ownerRequest =
