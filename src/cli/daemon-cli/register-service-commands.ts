@@ -130,7 +130,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
           }
         }
         const { runDaemonInstall } = await import("./install.js");
-        await runDaemonInstall(options);
+        await runDaemonInstall({ ...options, explicitInstall: true });
       });
     });
 
