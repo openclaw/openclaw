@@ -428,7 +428,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       resetReplySegment();
     }
 
-    const result = parseClaudeCliJsonlResult({ backend, providerId, parsed, sessionId, usage });
+    const result = parseClaudeCliJsonlResult({
+      backend,
+      providerId,
+      parsed,
+      sessionId,
+      usage,
+      preserveTerminalFailure: params.preserveTerminalFailure,
+    });
     if (result) {
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";

@@ -19,6 +19,8 @@ it.each([
   "ordinary",
   "ordinary-budget-stop",
   "budget-stop",
+  "stopped-reply",
+  "ordinary-stopped-reply",
   "failed",
   "unmatched",
   "missing",
@@ -99,11 +101,20 @@ it.each([
     records.push(
       scenario === "success"
         ? { type: "result", subtype: "success", result: "https://example.test/final" }
-        : ["other-stop", "budget-stop", "ordinary-budget-stop"].includes(scenario)
+        : [
+              "other-stop",
+              "budget-stop",
+              "ordinary-budget-stop",
+              "stopped-reply",
+              "ordinary-stopped-reply",
+            ].includes(scenario)
           ? {
               type: "result",
-              terminal_reason: scenario === "other-stop" ? "hook_stopped" : "budget_exhausted",
-              result: "",
+              subtype: "success",
+              terminal_reason: scenario.includes("budget-stop")
+                ? "budget_exhausted"
+                : "hook_stopped",
+              result: scenario.endsWith("stopped-reply") ? "partial answer" : "",
             }
           : {
               type: "result",
@@ -122,7 +133,14 @@ it.each([
   supervisorSpawnMock.mockResolvedValueOnce(
     createManagedRun({
       ...createSuccessfulProcessExit(),
-      exitCode: ["success", "incomplete", "budget-stop", "ordinary-budget-stop"].includes(scenario)
+      exitCode: [
+        "success",
+        "incomplete",
+        "budget-stop",
+        "ordinary-budget-stop",
+        "stopped-reply",
+        "ordinary-stopped-reply",
+      ].includes(scenario)
         ? 0
         : 1,
       exitSignal: scenario === "signal" ? "SIGTERM" : null,
@@ -130,7 +148,7 @@ it.each([
     }),
   );
   const run = wrapPreparedCliRunWithTestAdmission(executePreparedCliRun)(context);
-  if (scenario === "ordinary-budget-stop") {
+  if (["ordinary-budget-stop", "ordinary-stopped-reply"].includes(scenario)) {
     await expect(run).resolves.not.toHaveProperty("terminalFailure");
     expect(receive).not.toHaveBeenCalled();
   } else if (["max-turns", "success", "empty-hits"].includes(scenario)) {
