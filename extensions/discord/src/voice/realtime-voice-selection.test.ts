@@ -820,4 +820,6 @@ defineDiscordVoiceTests(
       }
     });
   },
+  // Exercise real audio budgets without discovering installed media providers.
+  { plugins: { enabled: false } },
 );

@@ -55,7 +55,7 @@ const createRuntime = createVoiceTestRuntime;
 const decryptError = () =>
   new Error("Failed to decrypt: DecryptionFailed(UnencryptedWhenPassthroughDisabled)");
 
-function buildVoiceTestHarness() {
+function buildVoiceTestHarness(defaultConfig: OpenClawConfig) {
   const { startTranscripts, stopTranscripts } = createDiscordVoiceTranscriptFixture();
   const managers = new Set<Manager>();
   afterEach(async () => {
@@ -157,7 +157,7 @@ function buildVoiceTestHarness() {
   const createManager = (
     discordConfig: DiscordConfig = { voice: { enabled: true, mode: "stt-tts" } },
     clientOverride?: ReturnType<typeof createClient>,
-    cfgOverride: OpenClawConfig = {},
+    cfgOverride: OpenClawConfig = defaultConfig,
     accountId = "default",
     botUserId?: string,
   ) => {
@@ -536,6 +536,7 @@ export type DiscordVoiceTestHarness = ReturnType<typeof buildVoiceTestHarness>;
 
 export function defineDiscordVoiceTests(
   register: (harness: DiscordVoiceTestHarness) => void,
+  defaultConfig: OpenClawConfig = {},
 ): void {
-  describe("DiscordVoiceManager", () => register(buildVoiceTestHarness()));
+  describe("DiscordVoiceManager", () => register(buildVoiceTestHarness(defaultConfig)));
 }
