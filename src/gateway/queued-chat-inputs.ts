@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.exec-notify.js";
 import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
@@ -151,13 +152,28 @@ async function recoverScriptWake(
     throw new Error("The automation for this follow-up changed or no longer exists.");
   }
   const { captureCronJobTurnTarget } = await import("./cron-job-turn-target.js");
-  const expectedTarget = await captureCronJobTurnTarget({
-    job,
-    context,
-    agentId: target.agentId,
-    sessionKey: target.sessionKey,
-    purpose: "followup",
-  });
+  let expectedTarget: Awaited<ReturnType<typeof captureCronJobTurnTarget>>;
+  try {
+    expectedTarget = await captureCronJobTurnTarget({
+      job,
+      context,
+      agentId: target.agentId,
+      sessionKey: target.sessionKey,
+      purpose: "followup",
+    });
+  } catch (error) {
+    assertCurrent();
+    if (
+      error instanceof WorkerTaskError &&
+      (error.code === "timeout" || error.code === "overloaded")
+    ) {
+      context.logGateway.warn(
+        `Unable to read the conversation for a queued automation follow-up: ${String(error)}`,
+      );
+      return { error, retryScriptWake: true };
+    }
+    throw error;
+  }
   assertCurrent();
   if (
     expectedTarget.retainedScriptWake?.jobRevision !== origin.jobRevision ||

@@ -1,6 +1,9 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
+import { err } from "@openclaw/normalization-core/result";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
@@ -20,6 +23,7 @@ import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authori
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import * as cronTurnTarget from "./cron-job-turn-target.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import * as operatorAdmission from "./operator-admission.js";
 import * as operatorRecovery from "./operator-run-recovery.js";
@@ -48,6 +52,8 @@ it.for([false, true])(
       let unavailableAttempts = 0;
       let scriptJobId: string | undefined;
       let transientReads = 0;
+      let captureAvailable = false;
+      let captureRefusals = 0;
       let generationRefused = false;
       // oxlint-disable-next-line typescript/unbound-method -- The spy passes its receiver via call.
       const readJob = CronService.prototype.readJob;
@@ -62,6 +68,31 @@ it.for([false, true])(
           );
         }
         return readJob.call(this, id);
+      });
+      const replayCapture = new AsyncLocalStorage<boolean>();
+      const captureTarget = cronTurnTarget.captureCronJobTurnTarget;
+      using targetCaptures = vi.spyOn(cronTurnTarget, "captureCronJobTurnTarget");
+      targetCaptures.mockImplementation((params) =>
+        !humanFirst && restarted && params.job.id === scriptJobId && params.purpose === "followup"
+          ? replayCapture.run(true, () => captureTarget(params))
+          : captureTarget(params),
+      );
+      const readEntry = entryReads.withSessionEntryReadOnlyInWorker;
+      using captureReads = vi.spyOn(entryReads, "withSessionEntryReadOnlyInWorker");
+      captureReads.mockImplementation((scope, assertCurrent, consume, ...args) => {
+        if (
+          !captureAvailable &&
+          replayCapture.getStore() &&
+          scope.sessionKey === target.sessionKey
+        ) {
+          assertCurrent();
+          const code = captureRefusals++ === 0 ? "timeout" : "overloaded";
+          return consume(err(new WorkerTaskError("target capture read unavailable", code)), {
+            kind: "unresolved",
+            assertCurrent,
+          });
+        }
+        return readEntry(scope, assertCurrent, consume, ...args);
       });
       const readEntries = entryReads.withSessionEntriesFromStoresInWorker;
       using generationReads = vi.spyOn(entryReads, "withSessionEntriesFromStoresInWorker");
@@ -221,6 +252,22 @@ it.for([false, true])(
           const before = fixture.requests.length;
           restarted = true;
           await fixture.restart();
+          if (!humanFirst) {
+            await vi.waitFor(
+              async () => {
+                expect(
+                  await readSessionPendingInput(
+                    { ...target, sessionId: entry.sessionId },
+                    queuedWake.id,
+                  ),
+                  "target capture failure retains the original queued row",
+                ).toMatchObject({ id: queuedWake.id, runId: queuedWake.runId, state: "queued" });
+                expect(captureRefusals).toBeGreaterThanOrEqual(2);
+              },
+              { timeout: 10_000, interval: 250 },
+            );
+            captureAvailable = true;
+          }
           await expect(
             withinTest(unavailable.promise, AbortSignal.any([signal, AbortSignal.timeout(85_000)])),
             "startup retains ownership past ten unavailable admissions",
