@@ -4,8 +4,7 @@ import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import { listRouteBindings } from "../config/bindings.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { peerKindMatches } from "./peer-kind-match.js";
-import { resolveAgentRoute, type ResolveAgentRouteInput, type RoutePeer } from "./resolve-route.js";
+import { resolveAgentRoute } from "./resolve-route.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId, normalizeAgentId } from "./session-key.js";
 
 type ChannelRouteTarget = {
@@ -90,55 +89,4 @@ export function collectChannelRouteTargets(cfg: OpenClawConfig): ChannelRouteTar
       channels: Array.from(channels).toSorted(),
     }))
     .toSorted((a, b) => a.agentId.localeCompare(b.agentId));
-}
-
-export function collectChannelAccountRouteAgentIds(
-  cfg: OpenClawConfig,
-  channel: string,
-  accountId: string,
-  options: {
-    peerKind?: RoutePeer["kind"];
-    routeContext?: Pick<ResolveAgentRouteInput, "guildId" | "teamId" | "memberRoleIds">;
-  } = {},
-): string[] {
-  const scopes = listRouteBindings(cfg)
-    .filter((binding) => normalizeLowercaseStringOrEmpty(binding.match.channel) === channel)
-    .map(({ match }) => ({
-      peer: match.peer,
-      guildId: match.guildId,
-      teamId: match.teamId,
-      memberRoleIds: match.roles,
-    }));
-  const agents = new Set<string>();
-  for (const scope of [{ peer: undefined }, ...scopes]) {
-    const peers = scope.peer
-      ? [scope.peer]
-      : [
-          { kind: "direct" as const, id: "*" },
-          { kind: "group" as const, id: "*" },
-        ];
-    for (const sampledPeer of peers) {
-      if (options.peerKind && !peerKindMatches(sampledPeer.kind, options.peerKind)) {
-        continue;
-      }
-      const peer = options.peerKind ? { ...sampledPeer, kind: options.peerKind } : sampledPeer;
-      try {
-        agents.add(
-          resolveAgentRoute({
-            cfg,
-            channel,
-            accountId,
-            ...scope,
-            ...options.routeContext,
-            peer,
-          }).agentId,
-        );
-      } catch (error) {
-        if (!(error instanceof AgentSelectionRequiredError)) {
-          throw error;
-        }
-      }
-    }
-  }
-  return [...agents];
 }

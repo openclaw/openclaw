@@ -1,7 +1,6 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { CUSTOM_LOCAL_AUTH_MARKER } from "openclaw/plugin-sdk/provider-auth";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
@@ -16,7 +15,6 @@ import {
   createStreamingResponse,
 } from "../../test-support/streaming-error-response.js";
 import plugin from "../index.js";
-import { normalizeConfig } from "../provider-policy-api.js";
 import { LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH } from "./defaults.js";
 import {
   discoverLmstudioModels,
@@ -25,16 +23,14 @@ import {
 } from "./models.fetch.js";
 import {
   mapLmstudioWireModelsToConfig,
+  normalizeLmstudioProviderConfig,
   resolveLmstudioReasoningCompat,
   type LmstudioModelWire,
 } from "./models.js";
 import { discoverLmstudioProvider } from "./setup.js";
 
 const guardedFetch = vi.hoisted(() => vi.fn());
-function expectRequest(
-  mock: ReturnType<typeof vi.fn>,
-  headers: Record<string, string> | undefined,
-) {
+function expectRequest(mock: ReturnType<typeof vi.fn>, headers: Record<string, string>) {
   expect(mock).toHaveBeenCalledWith("http://localhost:1234/api/v1/models", {
     headers,
     signal: expect.any(AbortSignal),
@@ -105,12 +101,9 @@ describe("lmstudio-models", () => {
   const loadCall = (fetchMock: ReturnType<typeof mockLoad>) =>
     fetchMock.mock.calls.find((call) => String(call[0]).endsWith("/models/load"));
 
-  it("normalizes provider policy URLs while preserving explicit network policy and headers", () => {
+  it("preserves an explicit network policy and request headers", () => {
     expect(
-      normalizeConfig({
-        provider: "lmstudio",
-        providerConfig: { baseUrl: "http://192.168.1.10:1234", models: [] },
-      }),
+      normalizeLmstudioProviderConfig({ baseUrl: "http://192.168.1.10:1234", models: [] }),
     ).toEqual({
       baseUrl: "http://192.168.1.10:1234/v1",
       request: { allowPrivateNetwork: true },
@@ -121,7 +114,7 @@ describe("lmstudio-models", () => {
       request: { allowPrivateNetwork: false, headers: { "X-Proxy-Auth": "token" } },
       models: [],
     };
-    expect(normalizeConfig({ provider: "lmstudio", providerConfig: config })).toEqual(config);
+    expect(normalizeLmstudioProviderConfig(config)).toEqual(config);
   });
 
   it("omits reasoning compatibility when only off is supported", () => {
@@ -540,12 +533,11 @@ it.each<Partial<ModelProviderConfig>>([
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it.each<[string, string | undefined, Record<string, string> | undefined, string | undefined]>([
+it.each<[string, string | undefined, Record<string, string> | undefined, string]>([
   ["configured-key", undefined, undefined, "configured-key"],
   ["configured-key", "discovery-key", undefined, "discovery-key"],
   ["${LMSTUDIO_API_KEY}", "discovery-key", undefined, "discovery-key"],
   ["configured-key", "stale-key", headerAuth, "custom-token"],
-  [CUSTOM_LOCAL_AUTH_MARKER, undefined, undefined, undefined],
 ])(
   "selects discovery credentials for %s / %s / %j",
   async (apiKey, discoveryApiKey, headers, expected) => {
@@ -554,7 +546,7 @@ it.each<[string, string | undefined, Record<string, string> | undefined, string 
       {},
       discoveryApiKey,
     );
-    expectRequest(fetchMock, expected ? { Authorization: `Bearer ${expected}` } : undefined);
+    expectRequest(fetchMock, { Authorization: `Bearer ${expected}` });
     if (headers) {
       expect(result?.provider).toMatchObject({
         baseUrl: "http://localhost:1234/v1",
@@ -567,30 +559,6 @@ it.each<[string, string | undefined, Record<string, string> | undefined, string 
     }
   },
 );
-
-it("uses a profile bound to the default catalog endpoint without an explicit provider", async () => {
-  const fetchMock = vi.fn(async () =>
-    Response.json({ models: [{ type: "llm", key: "qwen3-8b-instruct" }] }),
-  );
-  vi.stubGlobal("fetch", fetchMock);
-  const result = await runCatalog({
-    ...context(),
-    config: {},
-    resolveProviderApiKey: (_providerId, options) =>
-      options?.baseUrl === "http://localhost:1234/v1"
-        ? {
-            apiKey: "profile-key",
-            discoveryApiKey: "profile-key",
-            profileId: "lmstudio:profile",
-          }
-        : { apiKey: undefined },
-  });
-  expectRequest(fetchMock, { Authorization: "Bearer profile-key" });
-  expect(result).toMatchObject({
-    provider: { baseUrl: "http://localhost:1234/v1" },
-    outcomes: [{ provider: "lmstudio", profileId: "lmstudio:profile", status: "ready" }],
-  });
-});
 
 it.each([401, 503, "disconnect", "invalid-json", "missing-models", "header"])(
   "reports %s as failed acquisition while preserving the public advisory helper",

@@ -24,13 +24,13 @@ import {
   prepareLmstudioModelForInference,
   type LmstudioPreparedModel,
 } from "./models.fetch.js";
-import { resolveLmstudioListedModel } from "./models.js";
-import { hasLmstudioAuthorizationHeader } from "./provider-auth.js";
 import {
   normalizeLmstudioProviderConfig,
+  resolveLmstudioListedModel,
   resolveLmstudioInferenceBase,
   resolveLmstudioServerBase,
-} from "./provider-base-url.js";
+} from "./models.js";
+import { hasLmstudioAuthorizationHeader } from "./provider-auth.js";
 import {
   buildLmstudioAuthHeaders,
   resolveLmstudioConfiguredApiKeyForProvider,

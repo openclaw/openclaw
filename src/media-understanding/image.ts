@@ -34,7 +34,6 @@ import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createMediaAssistantTextCoercer, MediaAssistantNoTextError } from "./assistant-text.js";
 import { resolveImageRuntime } from "./image-model-runtime.js";
-import { supportsImageRequestEndpoint } from "./image-request-endpoint.js";
 import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provider-types.js";
 
 const coerceImageAssistantText = createMediaAssistantTextCoercer("Image");
@@ -472,7 +471,7 @@ export async function describeImagesWithModelPayloadTransformCore(
           : onPayload;
         const timeoutMs = configuredTimeoutMs;
         const streamOptions = {
-          ...(supportsImageRequestEndpoint(model.api) &&
+          ...(model.api === "ollama" &&
             params.requestEndpoint && { requestEndpoint: params.requestEndpoint }),
           apiKey,
           maxTokens,

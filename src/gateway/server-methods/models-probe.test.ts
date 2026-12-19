@@ -208,71 +208,30 @@ it("does not invent a native default for a harness-runtime agent", async () => {
   });
 });
 
-it.each(["auth", "skipped"] as const)(
-  "reports provider success alongside a %s target when one credential works",
-  async (status) => {
-    mocks.runAuthProbes.mockResolvedValue(
-      summary([
-        target({
-          profileId: "other",
-          label: "Other",
-          status,
-          ...(status === "skipped" ? { reasonCode: "media_endpoint" } : { latencyMs: 20 }),
-          error: "Raw check detail",
-        }),
-        target({ profileId: "work", label: "Work", latencyMs: 125 }),
-      ]),
-    );
-    const { respond } = await probe({ provider: "openai", timeoutMs: 90_000 });
-    expectProbe({
-      options: expect.objectContaining({ includeDirectKeys: true, timeoutMs: 60_000 }),
-    });
-    expectSuccess(respond, {
-      provider: "openai",
-      status: "ok",
-      latencyMs: 125,
-      results: [
-        {
-          profileId: "other",
-          label: "Profile Other",
-          status,
-          ...(status === "auth" ? { latencyMs: 20 } : {}),
-          error: status === "skipped" ? "Used on another server." : "Authentication failed.",
-        },
-        { profileId: "work", label: "Profile Work", status: "ok", latencyMs: 125 },
-      ],
-    });
-  },
-);
-
-it.each([false, true])("rolls up skipped targets without hiding failures (%s)", async (failed) => {
+it("maps target results and reports provider success when one credential works", async () => {
   mocks.runAuthProbes.mockResolvedValue(
     summary([
-      target({
-        profileId: "media",
-        label: "Media",
-        status: "skipped",
-        reasonCode: "media_endpoint",
-        error: "Raw media endpoint detail",
-      }),
-      ...(failed ? [target({ status: "auth" })] : []),
+      target({ profileId: "old", label: "Old", status: "auth", error: "expired", latencyMs: 20 }),
+      target({ profileId: "work", label: "Work", latencyMs: 125 }),
     ]),
   );
-  const { respond } = await probe({ provider: "openai" });
+  const { respond } = await probe({ provider: "openai", timeoutMs: 90_000 });
+  expectProbe({
+    options: expect.objectContaining({ includeDirectKeys: true, timeoutMs: 60_000 }),
+  });
   expectSuccess(respond, {
     provider: "openai",
-    status: failed ? "auth" : "skipped",
-    ...(failed ? { error: "Authentication failed." } : {}),
+    status: "ok",
+    latencyMs: 125,
     results: [
       {
-        profileId: "media",
-        label: "Profile Media",
-        status: "skipped",
-        error: "Used on another server.",
+        profileId: "old",
+        label: "Profile Old",
+        status: "auth",
+        latencyMs: 20,
+        error: "Authentication failed.",
       },
-      ...(failed
-        ? [{ label: "Profile env", status: "auth", error: "Authentication failed." }]
-        : []),
+      { profileId: "work", label: "Profile Work", status: "ok", latencyMs: 125 },
     ],
   });
 });

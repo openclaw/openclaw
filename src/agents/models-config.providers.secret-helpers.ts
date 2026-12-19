@@ -24,10 +24,7 @@ type ProfileApiKeyResolution = {
   discoveryApiKey?: string;
 };
 
-export type ProviderApiKeyResolver = (
-  provider: string,
-  options?: { excludeProfileIds?: readonly string[] },
-) => {
+export type ProviderApiKeyResolver = (provider: string) => {
   apiKey: string | undefined;
   discoveryApiKey?: string;
   mode?: "api_key" | "oauth" | "token";

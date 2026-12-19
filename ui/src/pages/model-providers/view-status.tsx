@@ -161,21 +161,12 @@ export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
 }
 
 export function probeStatus(result: ModelsProbeResult): {
-  kind: "ok" | "warn" | "danger" | "muted";
+  kind: "ok" | "warn" | "danger";
   label: string;
 } {
-  const partial =
-    result.status === "ok" &&
-    result.results.some((target) => target.status !== "ok" && target.status !== "skipped");
+  const partial = result.status === "ok" && result.results.some((target) => target.status !== "ok");
   return {
-    kind:
-      result.status === "skipped"
-        ? "muted"
-        : partial
-          ? "warn"
-          : result.status === "ok"
-            ? "ok"
-            : "danger",
+    kind: partial ? "warn" : result.status === "ok" ? "ok" : "danger",
     label: t(`modelProviders.probe.status.${partial ? "partial" : result.status}`),
   };
 }

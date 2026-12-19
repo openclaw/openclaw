@@ -178,27 +178,12 @@ it("ModelsProbe schemas: accepts bounded request and secret-free result shapes",
     { provider: "openai", profileId: "work", timeoutMs: 20_000, agentId: "writer" },
     { provider: "openai", agentId: "" },
   );
-  accepts(
-    S.ModelsProbeResultSchema,
-    {
-      provider: "openai",
-      status: "ok",
-      latencyMs: 125,
-      results: [{ profileId: "work", label: "Work", status: "ok", latencyMs: 125 }],
-    },
-    {
-      provider: "openai",
-      status: "skipped",
-      results: [
-        {
-          profileId: "media",
-          label: "Media",
-          status: "skipped",
-          error: "Used on another server.",
-        },
-      ],
-    },
-  );
+  accepts(S.ModelsProbeResultSchema, {
+    provider: "openai",
+    status: "ok",
+    latencyMs: 125,
+    results: [{ profileId: "work", label: "Work", status: "ok", latencyMs: 125 }],
+  });
 });
 
 it("ToolsEffectiveResultSchema: keeps tool quarantine notices strict", () => {

@@ -12,12 +12,12 @@ import {
   LMSTUDIO_PROVIDER_ID as PROVIDER_ID,
 } from "./defaults.js";
 import { discoverLmstudioModels } from "./models.fetch.js";
+import { resolveLmstudioInferenceBase } from "./models.js";
 import {
   hasLmstudioAuthorizationHeader,
   resolveLmstudioProviderAuthMode,
   resolvePersistedLmstudioApiKey,
 } from "./provider-auth.js";
-import { resolveLmstudioInferenceBase } from "./provider-base-url.js";
 import {
   LmstudioConfigResolutionError,
   resolveLmstudioConfiguredApiKey,
@@ -45,10 +45,7 @@ export async function discoverLmstudioProvider(
     apiKey: _apiKey,
     ...explicitWithoutHeaders
   } = explicit ?? {};
-  const baseUrl = resolveLmstudioInferenceBase(explicit?.baseUrl);
-  const { apiKey, discoveryApiKey, profileId } = ctx.resolveProviderApiKey(PROVIDER_ID, {
-    baseUrl,
-  });
+  const { apiKey, discoveryApiKey, profileId } = ctx.resolveProviderApiKey(PROVIDER_ID);
   let resolvedHeaders: Record<string, string> | undefined;
   let hasAuthorizationHeader: boolean;
   let configuredDiscoveryApiKey: string | undefined;
@@ -74,6 +71,7 @@ export async function discoverLmstudioProvider(
     ? undefined
     : (discoveryApiKey ?? configuredDiscoveryApiKey);
   const resolvedApiKey = apiKey ?? explicit?.apiKey;
+  const baseUrl = resolveLmstudioInferenceBase(explicit?.baseUrl);
   const quiet = !apiKey && !explicit && !resolvedDiscoveryApiKey;
   const catalogProfileId =
     !hasAuthorizationHeader && discoveryApiKey && !isNonSecretApiKeyMarker(discoveryApiKey)

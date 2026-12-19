@@ -29,7 +29,6 @@ import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
 import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
-import { createMediaEndpointProfileResolver } from "../../agents/media-endpoint-profiles.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -78,12 +77,10 @@ export type AuthProbeStatus =
   | "timeout"
   | "format"
   | "unknown"
-  | "no_model"
-  | "skipped";
+  | "no_model";
 
 export type AuthProbeReasonCode =
   | "excluded_by_auth_order"
-  | "media_endpoint"
   | keyof typeof ELIGIBILITY_PROBE_ERRORS
   | "no_model";
 
@@ -250,12 +247,6 @@ export async function buildProbeTargets(params: {
   const requestedProviders = providerFilterKey
     ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
     : providers;
-  const mediaEndpointExclusions = await createMediaEndpointProfileResolver({
-    cfg,
-    store,
-    agentId: params.agentId ?? resolveDefaultAgentId(cfg),
-    workspaceDir,
-  });
   const catalog = await loadProbeModelCatalog(
     { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
     requestedProviders.filter((provider) => !candidates.has(normalizeProviderId(provider))),
@@ -398,26 +389,6 @@ export async function buildProbeTargets(params: {
         config: cfg,
         profile,
       });
-      if (
-        mediaEndpointExclusions?.({
-          provider: providerKey,
-          model: profileModel?.model,
-          api: profileModel?.api,
-          baseUrl: profileModel?.baseUrl,
-        }).includes(profileId)
-      ) {
-        results.push({
-          provider: providerKey,
-          profileId,
-          label: resolveAuthProfileDisplayLabel({ cfg, store, profileId }),
-          source: "profile",
-          mode: profile?.type,
-          status: "skipped",
-          reasonCode: "media_endpoint",
-          error: "Used on another server.",
-        });
-        continue;
-      }
       const mode = profile?.type;
       const label = resolveAuthProfileDisplayLabel({ cfg, store, profileId });
       const target: AuthProbeTarget = {

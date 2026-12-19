@@ -64,10 +64,10 @@ function probePriority(provider: string, modelId: string): number {
 export function selectProbeModel(params: {
   provider: string;
   candidates: ReadonlyMap<string, string>;
-  catalog: Array<Pick<ModelCatalogEntry, "provider" | "id" | "status" | "api" | "baseUrl">>;
+  catalog: Array<Pick<ModelCatalogEntry, "provider" | "id" | "status">>;
   config?: OpenClawConfig;
   profile?: AuthProfileCredential;
-}): ({ provider: string; model: string } & Pick<ModelCatalogEntry, "api" | "baseUrl">) | null {
+}): { provider: string; model: string } | null {
   const { provider, candidates, catalog, profile } = params;
   const direct = candidates.get(provider);
   if (direct) {
@@ -101,12 +101,5 @@ export function selectProbeModel(params: {
       );
     })
     .toSorted((a, b) => probePriority(provider, a.id) - probePriority(provider, b.id))[0];
-  return fromCatalog
-    ? {
-        provider,
-        model: fromCatalog.id,
-        ...(fromCatalog.api ? { api: fromCatalog.api } : {}),
-        ...(fromCatalog.baseUrl ? { baseUrl: fromCatalog.baseUrl } : {}),
-      }
-    : null;
+  return fromCatalog ? { provider, model: fromCatalog.id } : null;
 }

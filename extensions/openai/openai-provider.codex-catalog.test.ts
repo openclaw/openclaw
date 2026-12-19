@@ -188,97 +188,53 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
     }
   });
 
-  it.each([false, true])(
-    "uses runtime OAuth profiles when catalog auth is empty (host callback: %s)",
-    async (hostCallback) => {
-      mocks.resolveApiKeyForProvider.mockResolvedValue({
-        mode: "oauth",
-        apiKey: "fresh-oauth-token",
-        source: "profile:openai:chatgpt",
-        profileId: "openai:chatgpt",
-      });
-      mocks.resolveProviderAuthProfileMetadata.mockReturnValue({
-        profileId: "openai:chatgpt",
-        accountId: "acct-openai-workspace",
-      });
-      const resolveRuntimeProviderAuth = vi.fn(async () => ({
-        mode: "oauth" as const,
-        apiKey: "host-oauth-token",
-        source: "profile:openai:chatgpt",
-        profileId: "openai:chatgpt",
-      }));
-      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        Response.json({
-          models: [
-            {
-              slug: "gpt-5.5",
-              display_name: "GPT-5.5",
-              visibility: "list",
-            },
-          ],
-        }),
-      );
-
-      try {
-        const result = await discoveryProvider.catalog?.run({
-          resolveProviderAuth: () => ({
-            mode: "none",
-            apiKey: undefined,
-            discoveryApiKey: undefined,
-            source: "none",
-          }),
-          ...catalogContext,
-          ...(hostCallback ? { resolveRuntimeProviderAuth } : {}),
-        } as never);
-
-        if (!result || "provider" in result) {
-          throw new Error("expected OpenAI Codex live provider catalog");
-        }
-        if (hostCallback) {
-          expect(resolveRuntimeProviderAuth).toHaveBeenCalledWith("openai");
-          expect(mocks.resolveApiKeyForProvider).not.toHaveBeenCalled();
-        } else {
-          expect(mocks.resolveApiKeyForProvider).toHaveBeenCalledWith({
-            provider: "openai",
-            cfg: { auth: { profiles: {} } },
-            agentDir: "/tmp/openai-agent",
-            workspaceDir: "/tmp/openai-workspace",
-          });
-        }
-        expect(new Headers(fetchSpy.mock.calls[0]?.[1]?.headers).get("authorization")).toBe(
-          hostCallback ? "Bearer host-oauth-token" : "Bearer fresh-oauth-token",
-        );
-        expect(result.providers.openai?.api).toBe("openai-chatgpt-responses");
-        expect(result.providers.openai?.auth).toBe("oauth");
-        expect(result.providers.openai?.models.map((model) => model.id)).toEqual(["gpt-5.5"]);
-        expect(fetchSpy).toHaveBeenCalledOnce();
-      } finally {
-        fetchSpy.mockRestore();
-      }
-    },
-  );
-
-  it("does not reopen SDK auth when the host has no eligible runtime credential", async () => {
+  it("uses runtime OAuth profiles when catalog auth resolution is empty", async () => {
     mocks.resolveApiKeyForProvider.mockResolvedValue({
       mode: "oauth",
-      apiKey: "ineligible-runtime-token",
-      source: "profile:openai:private",
-      profileId: "openai:private",
+      apiKey: "fresh-oauth-token",
+      source: "profile:openai:chatgpt",
+      profileId: "openai:chatgpt",
     });
-    const resolveRuntimeProviderAuth = vi.fn(async () => undefined);
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ models: [] }));
+    mocks.resolveProviderAuthProfileMetadata.mockReturnValue({
+      profileId: "openai:chatgpt",
+      accountId: "acct-openai-workspace",
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({
+        models: [
+          {
+            slug: "gpt-5.5",
+            display_name: "GPT-5.5",
+            visibility: "list",
+          },
+        ],
+      }),
+    );
+
     try {
       const result = await discoveryProvider.catalog?.run({
+        resolveProviderAuth: () => ({
+          mode: "none",
+          apiKey: undefined,
+          discoveryApiKey: undefined,
+          source: "none",
+        }),
         ...catalogContext,
-        env: {},
-        resolveProviderAuth: () => ({ mode: "none", apiKey: undefined, source: "none" }),
-        resolveProviderApiKey: () => ({ apiKey: undefined }),
-        resolveRuntimeProviderAuth,
+      } as never);
+
+      if (!result || "provider" in result) {
+        throw new Error("expected OpenAI Codex live provider catalog");
+      }
+      expect(mocks.resolveApiKeyForProvider).toHaveBeenCalledWith({
+        provider: "openai",
+        cfg: { auth: { profiles: {} } },
+        agentDir: "/tmp/openai-agent",
+        workspaceDir: "/tmp/openai-workspace",
       });
-      expect(result).toBeNull();
-      expect(resolveRuntimeProviderAuth).toHaveBeenCalledWith("openai");
-      expect(mocks.resolveApiKeyForProvider).not.toHaveBeenCalled();
-      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(result.providers.openai?.api).toBe("openai-chatgpt-responses");
+      expect(result.providers.openai?.auth).toBe("oauth");
+      expect(result.providers.openai?.models.map((model) => model.id)).toEqual(["gpt-5.5"]);
+      expect(fetchSpy).toHaveBeenCalledOnce();
     } finally {
       fetchSpy.mockRestore();
     }

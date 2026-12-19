@@ -42,6 +42,7 @@ import {
   mapLmstudioWireModelsToConfig,
   type LmstudioModelWire,
   resolveLoadedContextWindow,
+  resolveLmstudioInferenceBase,
 } from "./models.js";
 import {
   hasLmstudioAuthorizationHeader,
@@ -49,7 +50,6 @@ import {
   resolvePersistedLmstudioApiKey,
   shouldUseLmstudioApiKeyPlaceholder,
 } from "./provider-auth.js";
-import { resolveLmstudioInferenceBase } from "./provider-base-url.js";
 import {
   resolveLmstudioConfiguredApiKey,
   resolveLmstudioProviderHeaders,
