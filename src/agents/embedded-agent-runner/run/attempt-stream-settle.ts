@@ -583,8 +583,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   };
   session[agentSessionDeferredToolNames] = readDeferredToolNames;
   session.agent.streamFn = (model, context, options) => {
-    // SAFETY: Only the optional provider-owned symbol is read; ordinary stream options fall back to the session catalog.
     const names =
+      // SAFETY: Only the optional provider-owned symbol is read; ordinary stream options fall back to the session catalog.
       (options as ProviderStreamOptions | undefined)?.[PROVIDER_DEFERRED_TOOL_NAMES] ??
       readDeferredToolNames();
     const providerOptions = {
