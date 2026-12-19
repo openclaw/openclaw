@@ -145,6 +145,14 @@ export function dailyNoteClaims(sourcePath: string, learning: ResolvedImportLear
     }
     return learning;
   }
+  return sourceDatedClaims(day, learning, sourcePath);
+}
+
+export function sourceDatedClaims(
+  day: string,
+  learning: ResolvedImportLearning,
+  sourceLabel: string,
+) {
   const excerpt = learning.excerpt.replace(/\s+/gu, " ");
   const items = learning.items.filter((item) => {
     const text = item.text.trim().replace(/\s+/gu, " ");
@@ -208,7 +216,7 @@ export function dailyNoteClaims(sourcePath: string, learning: ResolvedImportLear
     });
     if (!supported && Object.values(item.sourceRelativeDates ?? {}).some(Boolean)) {
       throw new Error(
-        `Invalid relative-date evidence for ${sourcePath}. Check the resolved values and quote the relevant event exactly, using an expression found in that quote. This call saved no claims or checkpoints; correct and resubmit the whole batch.`,
+        `Invalid relative-date evidence for ${sourceLabel}. Check the resolved values and quote the relevant event exactly, using an expression found in that quote. This call saved no claims or checkpoints; correct and resubmit the whole batch.`,
       );
     }
     return supported;

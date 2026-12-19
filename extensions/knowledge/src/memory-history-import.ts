@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/memory-host-search";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
+import { sourceDatedClaims } from "./memory-import-sources.js";
 import {
   assertImportCurrent,
   importTextPrefix,
@@ -44,11 +45,19 @@ function historySpeaker(line: HistoryLine) {
   return `${line.role}; ${line.provenance.originClass}; ${line.provenance.sessionKind}`;
 }
 
+function historyReferenceDate(line: HistoryLine) {
+  return line.timestamp > 0 ? new Date(line.timestamp).toISOString().slice(0, 10) : undefined;
+}
+
 function historyInput(lines: readonly HistoryLine[]): MemoryImportBatch["input"] {
   const first = lines[0];
-  return lines.length === 1 && first
-    ? { text: first.text, speaker: historySpeaker(first) }
-    : { text: lines.map((line) => `[${historySpeaker(line)}]\n${line.text}`).join("\n") };
+  const referenceDate = first && historyReferenceDate(first);
+  return {
+    ...(lines.length === 1 && first
+      ? { text: first.text, speaker: historySpeaker(first) }
+      : { text: lines.map((line) => `[${historySpeaker(line)}]\n${line.text}`).join("\n") }),
+    ...(referenceDate && { referenceDate }),
+  };
 }
 
 function historyInputFits(input: MemoryImportBatch["input"]) {
@@ -81,14 +90,25 @@ function historyTextPrefix(line: HistoryLine) {
 function bindHistoryLessons(lessons: MemoryImportLesson[], units: readonly HistoryUnit[]) {
   const bound: BoundHistoryLesson[] = [];
   for (const lesson of lessons) {
-    if (!lesson.kind || lesson.sourceRelativeDates !== undefined) {
-      throw new Error(
-        "History facts cannot use note-relative dates or missing source attribution.",
-      );
-    }
+    if (!lesson.kind) throw new Error("History facts require source attribution.");
     const matches = units.filter((unit) => unit.fragment.text.includes(lesson.excerpt));
     if (matches.length !== 1) return undefined;
-    bound.push({ lesson, unit: matches[0]! });
+    const unit = matches[0]!;
+    const referenceDate = historyReferenceDate(unit.fragment);
+    if (!referenceDate && lesson.sourceRelativeDates !== undefined) {
+      throw new Error("Source-relative dates require an original history message timestamp.");
+    }
+    if (
+      referenceDate &&
+      !sourceDatedClaims(
+        referenceDate,
+        { excerpt: lesson.excerpt, items: [{ ...lesson, kind: lesson.kind }] },
+        "history message",
+      ).items.length
+    ) {
+      throw new Error("History learning returned a date not supported by its source passage.");
+    }
+    bound.push({ lesson, unit });
   }
   return bound;
 }
@@ -397,7 +417,10 @@ export async function* memoryHistorySources(
               const fragment = { ...line, text };
               if (
                 units.length &&
-                !historyInputFits(historyInput([...units.map((unit) => unit.fragment), fragment]))
+                (historyReferenceDate(units[0]!.fragment) !== historyReferenceDate(fragment) ||
+                  !historyInputFits(
+                    historyInput([...units.map((unit) => unit.fragment), fragment]),
+                  ))
               ) {
                 await flush();
                 continue;

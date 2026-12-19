@@ -1,20 +1,38 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { memoryFixture, useTestTempDirs } from "../extensions/knowledge/test-api.js";
 import { resolveSessionTranscriptsDirForAgent } from "../src/config/sessions/paths.js";
-import { sessionPathForFile } from "../src/plugin-sdk/memory-core-host-engine-sessions.js";
+import {
+  appendTranscriptEvent,
+  persistSessionTranscriptTurn,
+  upsertSessionEntryCore,
+} from "../src/config/sessions/session-accessor.js";
+import * as memoryCore from "../src/plugin-sdk/memory-core-bundled-runtime.js";
+import {
+  sessionPathForFile,
+  sessionPathForSessionIdentity,
+} from "../src/plugin-sdk/memory-core-host-engine-sessions.js";
 import {
   openMemoryHistoryReader,
   type MemoryHistoryPage,
   type MemoryHistoryOpenParams,
 } from "../src/plugin-sdk/memory-host-search.js";
+import type {
+  OpenClawPluginApi,
+  OpenClawPluginToolContext,
+} from "../src/plugin-sdk/plugin-entry.js";
 import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state-store.js";
 import {
+  AUDIENCE_ROOT_KEY,
   AUDIENCE_CHILD_KEY,
   childMemoryContext,
   withChildAudience,
 } from "../src/plugins/memory-provider-runtime.audience.test-support.js";
+import { setActiveDegradedSecretOwners } from "../src/secrets/runtime-degraded-state.js";
+import { runtimeMemorySecretOwnerId } from "../src/secrets/runtime-memory-secret-owner.js";
 
 const tempDirs = useTestTempDirs();
 const cfg: MemoryHistoryOpenParams["cfg"] = {
@@ -22,7 +40,7 @@ const cfg: MemoryHistoryOpenParams["cfg"] = {
   tools: { sessions: { visibility: "all" } },
 };
 
-type Prompt = { text: string; speaker?: string };
+type Prompt = { text: string; speaker?: string; referenceDate?: string };
 
 it("retains rendered history provenance across reopen and missing-timestamp append without relearning (fake LLM control-flow proof)", () =>
   withChildAudience(true, async ({ audience, root, child }) => {
@@ -76,14 +94,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       })),
     );
 
-    const f = await memoryFixture(tempDirs);
-    Object.assign(
-      f.api.runtime.state,
-      createPluginStateRuntimeStores("knowledge", f.tool.tool.assertInvocationCurrent),
-    );
-    const currentConfig = f.api.runtime.config.current;
-    f.api.runtime.config.current = () => ({ ...currentConfig({ clone: true }), ...cfg });
-    f.setAudience(audience);
+    const f = await historyImport(audience);
     const note = "The compass label is gold.";
     await fs.writeFile(path.join(f.root, "MEMORY.md"), note);
     Object.assign(f.tool.tool, {
@@ -95,7 +106,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       },
     });
     let calls = 0;
-    const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
+    const complete = f.complete.mockImplementation(async (input) => {
       if (++calls === 3) {
         throw new Error("interrupted extraction");
       }
@@ -104,6 +115,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         inputText.speaker ? ["speaker", "text"] : ["text"],
       );
       expect(input.purpose).toBe("knowledge.memory-import");
+      expect(input.model).toBeUndefined();
       expect(Buffer.byteLength(input.messages[0]!.content)).toBeLessThanOrEqual(16 * 1024);
       expect(Buffer.byteLength(inputText.text)).toBeLessThanOrEqual(16 * 1024);
       const excerpts = [
@@ -131,12 +143,6 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         stopReason: "stop",
       };
     });
-    f.api.runtime.llm = {
-      complete,
-      acquireLocalService: async () => {
-        throw new Error("unused");
-      },
-    };
     const live = f.services.find(
       (service: { id: string }) => service.id === "knowledge:live-state",
     );
@@ -257,14 +263,7 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
         },
       }) + "\n";
     await fs.writeFile(archive, ordinary.map((text) => serialize("user", text)).join(""));
-    const f = await memoryFixture(tempDirs);
-    Object.assign(
-      f.api.runtime.state,
-      createPluginStateRuntimeStores("knowledge", f.tool.tool.assertInvocationCurrent),
-    );
-    const currentConfig = f.api.runtime.config.current;
-    f.api.runtime.config.current = () => ({ ...currentConfig({ clone: true }), ...cfg });
-    f.setAudience(audience);
+    const f = await historyImport(audience);
     Object.assign(f.tool.tool, {
       sessionKey: AUDIENCE_CHILD_KEY,
       workspaceDir: f.root,
@@ -275,7 +274,7 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
     });
     const repeated = "The reference kit is called Copper Wren.";
     const discarded = "This unbound batch result must not be saved.";
-    const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
+    const complete = f.complete.mockImplementation(async (input) => {
       const prompt: Prompt = JSON.parse(input.messages[0]!.content);
       expect(Object.keys(prompt).toSorted()).toEqual(
         prompt.speaker ? ["speaker", "text"] : ["text"],
@@ -307,12 +306,6 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
         stopReason: "stop",
       };
     });
-    f.api.runtime.llm = {
-      complete,
-      acquireLocalService: async () => {
-        throw new Error("unused");
-      },
-    };
     const live = f.services.find(
       (service: { id: string }) => service.id === "knowledge:live-state",
     );
@@ -350,5 +343,424 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
       }
     } finally {
       await live.stop();
+    }
+  }));
+
+async function historyImport(audience: Parameters<typeof childMemoryContext>[0]) {
+  const f = await memoryFixture(tempDirs);
+  const api: OpenClawPluginApi = f.api;
+  const tool: OpenClawPluginToolContext = f.tool.tool;
+  Object.assign(
+    api.runtime.state,
+    createPluginStateRuntimeStores("knowledge", () => tool.assertInvocationCurrent?.()),
+  );
+  const current = api.runtime.config.current({ clone: true });
+  api.runtime.config.current = () => ({ ...current, ...cfg });
+  tool.sessionKey = AUDIENCE_CHILD_KEY;
+  f.setAudience(audience);
+  tool.workspaceDir = f.root;
+  tool.toolBindings = {
+    knowledge_scribe: { kind: "memory", sources: ["sessions"], automatic: true },
+  };
+  const complete = vi.fn<OpenClawPluginApi["runtime"]["llm"]["complete"]>(async (input) => {
+    const prompt: Prompt = JSON.parse(input.messages[0]!.content);
+    const excerpt = prompt.text.trim();
+    return {
+      text: JSON.stringify({
+        lessons: [{ kind: "fact", text: excerpt.replace(/^(User|Assistant): /u, ""), excerpt }],
+      }),
+      provider: "fixture",
+      model: "fake-metadata-cost",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
+  api.runtime.llm = {
+    complete,
+    acquireLocalService: async () => {
+      throw new Error("unused");
+    },
+  };
+  return {
+    ...f,
+    complete,
+    run: () => f.service.memory_import_progress({ operation: "import" }, f.tool),
+    claims: () => f.service.records_detail({ kind: "claim" }, f.tool),
+    checkpoint: async () => {
+      const found = await f.service.lookup(
+        { query: "Knowledge scribe checkpoint · Learn from conversations" },
+        f.tool,
+      );
+      return found.outcome === "found" ? f.current(found.hits[0].record.id) : undefined;
+    },
+    async stop() {
+      for (const service of f.services) {
+        await service.stop?.();
+      }
+    },
+  };
+}
+
+function publishedHistoryWindows(root: string) {
+  const db = new DatabaseSync(path.join(path.dirname(root), "state.sqlite"), { readOnly: true });
+  try {
+    return db
+      .prepare(
+        `SELECT json_extract(plan, '$.conversationWindow.sessionKey') AS sourcePath,
+          json_extract(plan, '$.conversationWindow.sourceWindow.start') AS start,
+          json_extract(plan, '$.conversationWindow.sourceWindow.end') AS end,
+          json_extract(plan, '$.conversationWindow.sourceWindow.prefixHash') AS prefixHash
+        FROM mutations WHERE state='published'
+          AND json_extract(plan, '$.conversationWindow.sourceWindow.complete')=1`,
+      )
+      .all();
+  } finally {
+    db.close();
+  }
+}
+
+it("imports a canonical multi-source corpus from one inventory without growing a near-full ordinary checkpoint (fake model metadata cost)", async () => {
+  await withChildAudience(true, async ({ audience, root, storePath }) => {
+    const sourceCount = 4;
+    const sourcePaths: string[] = [];
+    for (let index = 0; index < sourceCount - 1; index++) {
+      const sessionId = index === 0 ? root.sessionId : randomUUID();
+      sourcePaths.push(sessionPathForSessionIdentity("main", sessionId));
+      const sessionKey = index === 0 ? AUDIENCE_ROOT_KEY : `agent:main:synthetic-history-${index}`;
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey, storePath },
+        { sessionId, updatedAt: 1 },
+      );
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionId, sessionKey, storePath },
+        {
+          messages: [
+            {
+              message: {
+                role: "user",
+                content: `Synthetic harbor fact ${index}.`,
+                __openclaw: { senderIsOwner: true },
+              },
+            },
+          ],
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+    }
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "synthetic-history.jsonl.deleted.2026-10-01T12-00-00.000Z",
+    );
+    await fs.mkdir(path.dirname(archive), { recursive: true });
+    await fs.writeFile(
+      archive,
+      JSON.stringify({
+        type: "message",
+        timestamp: "2026-10-01T11:00:00.000Z",
+        message: {
+          role: "user",
+          content: "Synthetic archived harbor fact.",
+          __openclaw: { senderIsOwner: true },
+        },
+      }),
+    );
+    sourcePaths.push(sessionPathForFile(archive));
+    const f = await historyImport(audience);
+    const row = () =>
+      [
+        `agent:main:${randomUUID()}`,
+        "2026-10-01T11:00:00.000Z",
+        "1790852400000",
+        randomUUID(),
+      ].join("\t") + "\n";
+    const body = Array.from({ length: Math.floor(24_000 / row().length) }, row).join("");
+    using inventory = vi.spyOn(memoryCore, "listMemorySessionCorpusEntries");
+    using stats = vi.spyOn(fs, "stat");
+    try {
+      const checkpoint = await f.save(
+        "Knowledge scribe checkpoint · Learn from conversations",
+        body,
+      );
+      await expect(f.run()).resolves.toMatchObject({
+        completed: [],
+        importSummary: { complete: true, saved: sourceCount },
+      });
+      expect(inventory.mock.calls.filter(([options]) => !options.target)).toHaveLength(1);
+      const targets = inventory.mock.calls.flatMap(([options]) =>
+        options.target ? [options.target] : [],
+      );
+      expect(new Set(targets.map((target) => target.artifactPath ?? target.sessionId)).size).toBe(
+        sourceCount,
+      );
+      expect(
+        stats.mock.calls.filter(
+          ([file, options]) =>
+            file === archive && typeof options === "object" && options?.bigint === true,
+        ).length,
+      ).toBe(1 + targets.filter((target) => target.artifactPath === archive).length);
+      expect((await f.claims()).total).toBe(sourceCount);
+      expect(f.complete).toHaveBeenCalledTimes(sourceCount);
+      inventory.mockClear();
+      await expect(f.run()).resolves.toMatchObject({
+        completed: [],
+        importSummary: { complete: true, saved: 0 },
+      });
+      expect(inventory).toHaveBeenCalledTimes(1);
+      expect(f.complete).toHaveBeenCalledTimes(sourceCount);
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionId: root.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
+        {
+          messages: [
+            {
+              message: {
+                role: "user",
+                content: "Synthetic appended harbor fact.",
+                __openclaw: { senderIsOwner: true },
+              },
+            },
+          ],
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+      f.complete.mockClear();
+      await f.run();
+      expect(f.complete).toHaveBeenCalledTimes(1);
+      expect(f.complete.mock.calls[0]![0].messages[0]!.content).not.toContain(
+        "Synthetic harbor fact 0.",
+      );
+      expect((await f.claims()).total).toBe(sourceCount + 1);
+      expect(
+        (await fs.readFile(path.join(f.root, "private", checkpoint.path), "utf8")).replace(
+          /^---\n[\s\S]*?\n---\n/u,
+          "",
+        ),
+      ).toBe(body);
+      setActiveDegradedSecretOwners([
+        {
+          ownerKind: "capability",
+          ownerId: runtimeMemorySecretOwnerId("main"),
+          state: "unavailable",
+          paths: ["memory.search.remote.apiKey"],
+          refKeys: ["env:default:MISSING_MEMORY_KEY"],
+          reason: "secret reference was not found",
+        },
+      ]);
+      const config: MemoryHistoryOpenParams["cfg"] = {
+        ...f.api.runtime.config.current(),
+        memory: { search: { sources: ["memory"] } },
+      };
+      f.api.runtime.config.current = () => config;
+      f.tool.tool.toolBindings = {
+        knowledge_scribe: { kind: "memory", sources: ["memory-md", "sessions"], automatic: true },
+      };
+      await fs.writeFile(path.join(f.root, "MEMORY.md"), "Synthetic saved notebook preference.");
+      f.complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({
+        importSummary: { complete: true, saved: 1 },
+      });
+      expect(f.complete).toHaveBeenCalledOnce();
+      expect(JSON.parse(f.complete.mock.calls[0]![0].messages[0]!.content)).toEqual({
+        text: "Synthetic saved notebook preference.",
+      });
+      expect((await f.claims()).total).toBe(sourceCount + 2);
+      f.revoke();
+      await expect(f.run()).rejects.toThrow("revoked");
+    } finally {
+      setActiveDegradedSecretOwners([]);
+      await f.stop();
+    }
+    const windows = publishedHistoryWindows(f.root);
+    expect(windows).toHaveLength(sourceCount + 1);
+    const completedPaths = [...new Set(windows.map((window) => window.sourcePath))].toSorted(
+      (left, right) => String(left).localeCompare(String(right)),
+    );
+    expect(completedPaths).toEqual(
+      sourcePaths.toSorted((left, right) => left.localeCompare(right)),
+    );
+    for (const window of windows) {
+      expect(window.start).toBe(window.end);
+      expect(window.end).toBeGreaterThan(0);
+      expect(window.prefixHash).toMatch(/^[a-f0-9]{64}$/u);
+    }
+  });
+});
+
+it("settles a trailing Dreaming exclusion without lessons or checkpoint before continuing to valid history", () =>
+  withChildAudience(true, async ({ audience, root, storePath }) => {
+    const scope = {
+      agentId: "main",
+      sessionId: root.sessionId,
+      sessionKey: AUDIENCE_ROOT_KEY,
+      storePath,
+    };
+    const messages = Array.from({ length: 6 }, (_, index) => ({
+      message: { role: "user", content: `row${index} `.repeat(200_000) },
+    }));
+    await persistSessionTranscriptTurn(scope, {
+      messages,
+      touchSessionEntry: true,
+      updateMode: "none",
+    });
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw:bootstrap-context:full",
+      data: { runId: "dreaming-narrative-synthetic-history" },
+    });
+    const f = await historyImport(audience);
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "valid-history.jsonl.deleted.2026-10-01T12-00-00.000Z",
+    );
+    try {
+      await expect(f.run()).resolves.toMatchObject({
+        completed: [],
+        importSummary: { complete: true, saved: 0 },
+      });
+      expect(f.complete).not.toHaveBeenCalled();
+      expect((await f.claims()).total).toBe(0);
+      expect(await f.checkpoint()).toBeUndefined();
+      await fs.mkdir(path.dirname(archive), { recursive: true });
+      await fs.writeFile(
+        archive,
+        JSON.stringify({
+          type: "message",
+          timestamp: "2026-10-01T11:00:00.000Z",
+          message: {
+            role: "user",
+            content: "Synthetic valid harbor fact.",
+            __openclaw: { senderIsOwner: true },
+          },
+        }),
+      );
+      await expect(f.run()).resolves.toMatchObject({
+        completed: [],
+        importSummary: { complete: true, saved: 1 },
+      });
+      expect(f.complete).toHaveBeenCalledTimes(1);
+      expect((await f.claims()).total).toBe(1);
+      expect((await f.checkpoint()).body).toBe("");
+    } finally {
+      await f.stop();
+    }
+    expect(publishedHistoryWindows(f.root).map((window) => window.sourcePath)).toEqual([
+      sessionPathForFile(archive),
+    ]);
+  }));
+
+it("grounds historical relative dates by message day on the selected model without dating undated facts (fake LLM boundary proof)", () =>
+  withChildAudience(true, async ({ audience, root }) => {
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      `${root.sessionId}.jsonl.deleted.2026-10-03T12-00-00.000Z`,
+    );
+    const serialize = (content: string, timestamp?: string) =>
+      JSON.stringify({
+        type: "message",
+        timestamp,
+        message: { role: "user", content, __openclaw: { senderIsOwner: true } },
+      }) + "\n";
+    const inspection = "The inspection is tomorrow.";
+    const preference = "I prefer concise reports.";
+    const permit = "The permit was approved yesterday.";
+    await fs.mkdir(path.dirname(archive), { recursive: true });
+    await fs.writeFile(
+      archive,
+      serialize(`${inspection} ${preference}`, "2026-09-30T23:00:00.000Z") +
+        serialize(permit, "2026-10-02T11:00:00.000Z"),
+    );
+    const f = await historyImport(audience);
+    f.tool.tool.activeModel = {
+      provider: "fixture",
+      modelId: "selected-import",
+      modelRef: "fixture/selected-import",
+    };
+    let unsupported = true;
+    f.complete.mockImplementation(async (input) => {
+      const prompt: Prompt = JSON.parse(input.messages[0]!.content);
+      expect(input.model).toBe("fixture/selected-import");
+      expect(input.agentId).toBe("main");
+      expect(input.execution).toEqual({ mode: "isolated-agent-runtime" });
+      expect(Buffer.byteLength(input.messages[0]!.content)).toBeLessThanOrEqual(16 * 1024);
+      const lessons = prompt.text.includes(inspection)
+        ? [
+            {
+              kind: "event",
+              text: "The inspection is on October 1, 2026.",
+              excerpt: inspection,
+              occurred_at: "2026-10-01",
+              sourceRelativeDates: { occurred_at: { quote: inspection, expression: "tomorrow" } },
+            },
+            {
+              kind: "preference",
+              text: preference,
+              excerpt: preference,
+              ...(unsupported && { occurred_at: "2026-09-30" }),
+            },
+          ]
+        : [
+            {
+              kind: "event",
+              text: "The permit was approved on October 1, 2026.",
+              excerpt: permit,
+              occurred_at: "2026-10-01",
+              sourceRelativeDates: { occurred_at: { quote: permit, expression: "yesterday" } },
+            },
+          ];
+      return {
+        text: JSON.stringify({ lessons }),
+        provider: "fixture",
+        model: "fake-control-flow",
+        agentId: "main",
+        usage: {},
+        execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+        audit: { caller: { kind: "plugin", id: "knowledge" } },
+        stopReason: "stop",
+      };
+    });
+    try {
+      await expect(f.run()).rejects.toThrow("date not supported by its source passage");
+      expect((await f.claims()).total).toBe(0);
+      expect(await f.checkpoint()).toBeUndefined();
+      unsupported = false;
+      f.complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 3 } });
+      expect(f.complete).toHaveBeenCalledTimes(2);
+      const prompts = f.complete.mock.calls.map(
+        ([input]) => JSON.parse(input.messages[0]!.content) as Prompt,
+      );
+      expect(prompts.map((prompt) => prompt.referenceDate)).toEqual(["2026-09-30", "2026-10-02"]);
+      expect(prompts[0]!.text).not.toContain(permit);
+      expect(prompts[1]!.text).not.toContain(inspection);
+      const claims = await f.claims();
+      for (const [title, occurredAt, timestamp] of [
+        ["The inspection is on October 1, 2026.", "2026-10-01", "2026-09-30T23:00:00.000Z"],
+        [preference, undefined, "2026-09-30T23:00:00.000Z"],
+        ["The permit was approved on October 1, 2026.", "2026-10-01", "2026-10-02T11:00:00.000Z"],
+      ] as const) {
+        const claim = claims.records.find((record) => record.title === title)!;
+        const detail = await f.service.record_detail(
+          { id: claim.id, includeMetadata: true },
+          f.tool,
+        );
+        expect(detail.record!.metadata!.occurred_at).toBe(occurredAt);
+        const attribution = detail.record!.metadata!.attribution!;
+        const locator = JSON.parse(attribution.slice(attribution.indexOf("{")));
+        expect(locator.timestamp).toBe(Date.parse(timestamp));
+      }
+      f.complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 0 } });
+      expect(f.complete).not.toHaveBeenCalled();
+      await fs.appendFile(archive, serialize(permit));
+      await expect(f.run()).rejects.toThrow("require an original history message timestamp");
+      const last = f.complete.mock.calls.at(-1)![0];
+      expect((JSON.parse(last.messages[0]!.content) as Prompt).referenceDate).toBeUndefined();
+      expect((await f.claims()).total).toBe(3);
+    } finally {
+      await f.stop();
     }
   }));
