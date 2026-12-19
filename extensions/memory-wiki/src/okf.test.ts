@@ -447,4 +447,35 @@ describe("importMemoryWikiOkfBundle", () => {
     const files = await fs.readdir(path.join(config.vault.path, "concepts"));
     expect(files.filter((f) => f !== "index.md")).toHaveLength(1);
   });
+
+  it("keeps ordinary BOM-free producer IDs separate from earlier ID-less imports at the same path", async () => {
+    const { bundlePath, config, run, page, read, write } = await createImport("reused-path-okf");
+    await write("tables/customers.md", "Earlier customers.\n");
+    await write("tables/legacy.md", "Earlier legacy.\n", "Legacy");
+    const first = await run();
+    const earlierCustomersPath = page(first.pagePaths, "customers");
+    const earlierLegacyPath = page(first.pagePaths, "legacy");
+
+    await fs.rm(path.join(bundlePath, "tables", "legacy.md"));
+    await fs.writeFile(
+      path.join(bundlePath, "index.md"),
+      '---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n',
+    );
+    await write("tables/customers.md", "New sales customers.\n");
+
+    const second = await run(Date.UTC(2026, 5, 12, 11));
+    expect(second).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 1,
+      updatedCount: 0,
+      removedCount: 0,
+      removedPagePaths: [],
+    });
+    expect(second.pagePaths[0]).toMatch(/^concepts\/okf-sales-okf-tables-customers-/);
+    await expect(read(earlierCustomersPath)).resolves.toContain("Earlier customers.");
+    await expect(read(earlierLegacyPath)).resolves.toContain("Earlier legacy.");
+    await expect(read(page(second.pagePaths))).resolves.toContain("New sales customers.");
+    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
+    expect(files.filter((f) => f !== "index.md")).toHaveLength(3);
+  });
 });

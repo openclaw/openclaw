@@ -464,17 +464,18 @@ export async function importMemoryWikiOkfBundle(params: {
     bundleName,
     bundlePath,
   });
-  const fallbackBundleKey = createOkfBundleKey({
-    rootFrontmatter: {},
-    bundleName,
-    bundlePath,
-  });
   await fs.mkdir(path.join(params.config.vault.path, "concepts"), { recursive: true });
-  const bundleKey = await resolvePersistedOkfBundleKey({
-    vaultRoot: params.config.vault.path,
-    bundleKey: preferredBundleKey,
-    fallbackBundleKey,
-  });
+  const bundleKey = rootIndexContent?.startsWith("\uFEFF")
+    ? await resolvePersistedOkfBundleKey({
+        vaultRoot: params.config.vault.path,
+        bundleKey: preferredBundleKey,
+        fallbackBundleKey: createOkfBundleKey({
+          rootFrontmatter: {},
+          bundleName,
+          bundlePath,
+        }),
+      })
+    : preferredBundleKey;
   const pages = concepts.map((concept) =>
     Object.assign({}, concept, createOkfPageIdentity(bundleKey, concept.conceptId)),
   );
