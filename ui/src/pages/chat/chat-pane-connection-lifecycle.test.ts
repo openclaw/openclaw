@@ -13,6 +13,7 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { mockDocumentVisibility as trackVisibility } from "../../test-helpers/mock-cleanup.ts";
+import { preserveDocumentStyle } from "../../test-helpers/preserve-document-style.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
@@ -601,6 +602,27 @@ describe("chat pane connection lifecycle", () => {
     expect(outputsDemand(pane)).toBeUndefined();
     expect(retain!()).toBeUndefined();
     expect(requestCalls(request, "artifacts.list")).toHaveLength(1);
+  });
+
+  it("publishes Details demand when the transcript settles without another pane update", async () => {
+    preserveDocumentStyle();
+    const { pane, state } = reconnectPane({ messages: [], sessionId: "outputs-session" });
+    await loadChatHistory(state, { startup: true });
+    const render = pane.render.bind(pane);
+    let retain: ReturnType<typeof outputsDemand>;
+    pane.render = () => {
+      retain = render().layout?.header?.header.header.detailsControl?.chat?.retainOutputs;
+      return emptyPresentation();
+    };
+    connectPaneTestView(pane);
+    await pane.updateComplete;
+    expect(retain).toBeTypeOf("function");
+    const transcript = createDeferred<boolean>();
+    pane.deferSessionHydrationUntilTranscript(state.sessionKey, transcript.promise);
+    flush();
+    expect(retain).toBeUndefined();
+    transcript.resolve(true);
+    await waitForSolid(() => expect(retain).toBeTypeOf("function"));
   });
 
   it("retires only Details Outputs demand before replacing connected clients", async () => {
