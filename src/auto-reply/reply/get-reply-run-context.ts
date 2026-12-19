@@ -325,16 +325,21 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : 0
     : undefined;
   const extraSystemPromptStatic = staticSystemPromptParts.join("\n\n");
+  // Bind the reusable CLI session only to what stays in its system prompt. The
+  // conversation and exec context go beside each turn, and system-event turns do
+  // not carry them, so hashing them would restart the warm CLI process on wakes.
   const cliSessionBindingFacts = {
-    extraSystemPromptStatic,
+    extraSystemPromptStatic: groupSystemPrompt,
     ...(sessionPromptSourceReplyDeliveryMode
       ? { sourceReplyDeliveryMode: sessionPromptSourceReplyDeliveryMode }
       : {}),
   };
+  // Do not key this on the per-turn conversation context: user turns carry it and
+  // system-event turns (wakes, heartbeats, completions) do not, so toggling here
+  // rewrites the system prompt between turns of one session and drops its cache.
   const silentReplyPromptMode: SilentReplyPromptMode =
     isInternalPromptChannel ||
     terminalReplyExpectation === "result-required" ||
-    sessionStableConversationContext ||
     sourceReplyDeliveryMode === "message_tool_only"
       ? "none"
       : "generic";
