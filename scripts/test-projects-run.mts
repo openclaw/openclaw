@@ -505,7 +505,7 @@ export async function runTestProjects(
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
       spec.fsModuleCache = execution?.options.fsModuleCache;
       spec.recordDependencies = execution?.options.experimental?.recordDependencies;
-      spec.nonRunCommand = hasNonRunVitestSubcommand(cliArgs);
+      spec.nonRunCommand = hasNonRunVitestSubcommand(forwardedArgs);
       if (!execution || execution.options.fsModuleCachePath !== undefined) {
         spec.cacheAssignment = { kind: "caller" };
       }
@@ -525,7 +525,7 @@ export async function runTestProjects(
       }
     }
     const compiled = runnable.filter(
-      ({ spec, execution }) => !spec.nonRunCommand && !spec.watchMode && !execution?.options.watch,
+      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
     );
     const code = await prepareVitestRuntime(
       runnable.flatMap((entry) => {

@@ -136,7 +136,6 @@ import { resolveVitestCliEntry } from "./lib/vitest-build-prerequisites.mts";
 import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest-cache-slots.mts";
 import {
   collectVitestFileFilters,
-  hasNonRunVitestSubcommand,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
   vitestOptionConsumesNextArg,
@@ -4389,7 +4388,7 @@ export function createVitestArgs(
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode || hasNonRunVitestSubcommand(params.forwardedArgs) ? [] : ["run"]),
+    ...(params.watchMode ? [] : ["run"]),
     "--config",
     params.config,
     ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),

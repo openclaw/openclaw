@@ -4,10 +4,7 @@ import { afterAll, beforeAll, describe, it, vi, type TestContext } from "vitest"
 import { parseCLI, type CliOptions, type JsonTestResults } from "vitest/node";
 import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
 import type { VitestReportCapture } from "../../scripts/lib/vitest-report-capture.mts";
-import {
-  canParallelizeVitestOutput,
-  createVitestReportOwner,
-} from "../../scripts/lib/vitest-report-owner.mts";
+import { canParallelizeVitestOutput } from "../../scripts/lib/vitest-report-owner.mts";
 import {
   createVitestWorkerRun,
   type VitestWorkerRun,
@@ -104,61 +101,6 @@ it.for([
   ([input, owner, admitted], { expect }) => {
     const options = Array.isArray(input) ? parseCLI(["vitest", "run", ...input]).options : input;
     expect(canParallelizeVitestOutput(options, owner)).toBe(admitted);
-  },
-);
-
-it.for(["related", "bench", "list"])(
-  "rejects shared native %s JSON destinations before writing",
-  async (command, { expect, onTestFinished }) => {
-    const lifetime = createFixtureLifetime();
-    onTestFinished(() => lifetime.cleanup());
-    await lifetime.run(async () => {
-      const cwd = lifetime.createTempDir("native-json-destination-");
-      const output = path.join(cwd, "results.json");
-      fs.writeFileSync(output, "retained output");
-      const invocation = (config: string, destination = output) => ({
-        config,
-        args: [
-          "--config",
-          config,
-          command,
-          ...(command === "list"
-            ? [`--json=${destination}`]
-            : ["--run", "--reporter=json", `--outputFile=${destination}`]),
-        ],
-      });
-      await expect(
-        createVitestReportOwner([invocation("a.config.ts"), invocation("b.config.ts")], cwd),
-      ).rejects.toThrow("require distinct JSON output files");
-      expect(fs.readFileSync(output, "utf8")).toBe("retained output");
-      await expect(
-        createVitestReportOwner(
-          [invocation("a.config.ts"), invocation("b.config.ts", path.join(cwd, "other.json"))],
-          cwd,
-        ),
-      ).resolves.toBeNull();
-      if (command === "list") {
-        await expect(createVitestReportOwner([invocation("a.config.ts")], cwd)).resolves.toBeNull();
-        await expect(
-          createVitestReportOwner(
-            [invocation("a.config.ts"), invocation("b.config.ts")].map((entry) => ({
-              ...entry,
-              args: [...entry.args, "--help"],
-            })),
-            cwd,
-          ),
-        ).resolves.toBeNull();
-        await expect(
-          createVitestReportOwner(
-            ["a.config.ts", "b.config.ts"].map((config) => ({
-              config,
-              args: ["--config", config, "list", "--json"],
-            })),
-            cwd,
-          ),
-        ).resolves.toBeNull();
-      }
-    });
   },
 );
 

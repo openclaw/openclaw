@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliOptions, JsonTestResults } from "vitest/node";
-import { hasNonRunVitestSubcommand, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
+import { vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
 import { parseVitestExecutionArgs } from "./vitest-cli.mts";
 import { vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import type { VitestReportCapture } from "./vitest-report-capture.mts";
@@ -27,14 +27,6 @@ const consoleReporters = new Set([
   "tree",
   "hanging-process",
 ]);
-const nativeListCommand = new Set(["list"]);
-
-function assertDistinctNativeOutputs(destinations: string[]) {
-  assert(
-    new Set(destinations).size === destinations.length,
-    "Native subcommands across multiple projects require distinct JSON output files. Run each project separately.",
-  );
-}
 
 export function canParallelizeVitestOutput(
   options: Pick<CliOptions, "coverage" | "outputFile" | "reporter" | "reporters">,
@@ -81,26 +73,9 @@ function caseInventory(reports: JsonTestResults[]) {
 }
 
 export async function createVitestReportOwner(invocations: Invocation[], cwd: string) {
-  if (invocations.length > 1) {
-    const lists = invocations.filter(({ args }) =>
-      hasNonRunVitestSubcommand(args, nativeListCommand),
-    );
-    if (lists.length > 1) {
-      const { parseCLI } = await import("vitest/node");
-      const destinations = lists.flatMap(({ args }) => {
-        const { options } = parseCLI(["vitest", ...args], { allowUnknownOptions: true });
-        if ("help" in options && options.help) {
-          return [];
-        }
-        return "json" in options && typeof options.json === "string" && options.json
-          ? [path.resolve(cwd, options.json)]
-          : [];
-      });
-      assertDistinctNativeOutputs(destinations);
-    }
-  }
   if (
     invocations.length < 2 ||
+    invocations.some(({ args }) => args[0] !== "run") ||
     !invocations.some(({ args }) => args.some((arg) => /^--reporters?(?:=|$)/u.test(arg))) ||
     !invocations.some(({ args }) =>
       args.some((arg) => /^--output(?:File|-file)(?:\.|=|$)/u.test(arg)),
@@ -121,13 +96,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
     return reporters.includes("json") && output && !option.watch ? { reporters, output } : null;
   });
   if (requests.every((request) => !request)) {
-    return null;
-  }
-  if (invocations.some(({ args }) => args[0] !== "run")) {
-    const destinations = requests.flatMap((request) =>
-      request ? [path.resolve(cwd, request.output)] : [],
-    );
-    assertDistinctNativeOutputs(destinations);
     return null;
   }
   assert(requests.every(Boolean), "Every invocation must share the explicit JSON file request");
