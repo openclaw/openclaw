@@ -54,7 +54,7 @@ export function projectToolResultDetails(
   if (
     typeof name === "string" &&
     isExecLikeToolName(name) &&
-    (record.host === "gateway" || isDisplayRouteIdentifier(record.nodeId, 256)) &&
+    (record.host === "gateway" || isDisplayRouteIdentifier(record.nodeId, 4 + 48 * 9)) &&
     (record.status === "running" || record.status === "completed" || record.status === "failed")
   ) {
     if (record.host === "gateway") {
