@@ -319,6 +319,23 @@ it("normalizes context markers independently from assistant billing", () => {
   ]);
 });
 
+it("sends canonical counters for replies saved with provider usage names", () => {
+  const usage = {
+    inputTokens: 1_200,
+    outputTokens: 340,
+    cache_read_input_tokens: 500,
+    cache_creation_input_tokens: 60,
+  };
+  const projected = sanitizeChatHistoryMessages([
+    assistant("done", { usage }),
+    assistant("done", { api: "cli", usage }),
+  ]) as Array<{ usage?: Record<string, unknown> }>;
+  expect(projected.map((entry) => entry.usage)).toMatchObject([
+    { input: 1_200, output: 340, cacheRead: 500, cacheWrite: 60 },
+    { input: 1_200, output: 340, cacheRead: 500, cacheWrite: 60 },
+  ]);
+});
+
 describe("transcript display metadata", () => {
   it("keeps display identity while omitting upstream prompt metadata", () => {
     const metadata = { id: "message-1", mirrorIdentity: "turn-1:prompt", replyToId: "message-0" };

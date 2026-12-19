@@ -1,6 +1,7 @@
 import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
+import { isTranscriptArtifactProvider } from "../../../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
@@ -176,10 +177,16 @@ export function extractGroupMeta(
     if (m.role !== "assistant") {
       continue;
     }
-    if (typeof m.model === "string" && m.model !== "gateway-injected") {
+    const usageRecord = asNullableRecord(m.usage);
+    // A transcript notice made no model call: it names no model and adds no usage. An interrupted
+    // partial is saved the same way and still reports that its usage is unavailable.
+    if (isTranscriptArtifactProvider(m.provider)) {
+      usageUnavailable ||= asNullableRecord(usageRecord?.usageReport)?.state === "unavailable";
+      continue;
+    }
+    if (typeof m.model === "string") {
       model = m.model;
     }
-    const usageRecord = asNullableRecord(m.usage);
     // SAFETY: Gateway display projection validates numeric usage, including the generation rate.
     const usage = usageRecord as Record<string, number> | null;
     generationTokensPerSecond =
@@ -192,14 +199,15 @@ export function extractGroupMeta(
     }
     if (usage) {
       hasUsage = true;
-      const callInput = usage.input ?? usage.inputTokens ?? 0;
-      const callOutput = usage.output ?? usage.outputTokens ?? 0;
-      const callCacheRead = usage.cacheRead ?? usage.cache_read_input_tokens ?? 0;
-      const callCacheWrite = usage.cacheWrite ?? usage.cache_creation_input_tokens ?? 0;
+      const callInput = usage.input ?? 0;
+      const callCacheRead = usage.cacheRead ?? 0;
+      const callCacheWrite = usage.cacheWrite ?? 0;
       input += callInput;
-      output += callOutput;
+      output += usage.output ?? 0;
       cacheRead += callCacheRead;
       cacheWrite += callCacheWrite;
+      // Estimate for replies saved without contextUsage; goes with follow-up f-reply-context-usage.
+      // An explicit snapshot wins over a legacy estimate in either order (#173854).
       const context = asOptionalRecord(usageRecord?.contextUsage);
       if (context?.state === "available" && typeof context.promptTokens === "number") {
         hasContextUsage = true;

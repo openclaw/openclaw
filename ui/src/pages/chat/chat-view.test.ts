@@ -1115,7 +1115,10 @@ describe("chat loading skeleton", () => {
           cost: { input: 0.001, output: 0.002 },
         },
       ],
-      selectedSession: createContextUsageSessions().sessions[0],
+      selectedSession: {
+        ...expectDefined(createContextUsageSessions().sessions[0], "session"),
+        modelProvider: "openai",
+      },
     });
 
     container.querySelector<HTMLElement>(".context-usage summary")!.click();
@@ -1317,6 +1320,7 @@ describe("chat voice controls", () => {
   });
 
   it("keeps the fallback meter and Stop usable when decorative canvas is unavailable", async () => {
+    await import("./talk/microphone-meter.ts");
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const inputLevel = new RealtimeTalkLevelSignal();
     const onToggleRealtimeTalk = vi.fn();

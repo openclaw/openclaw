@@ -7,6 +7,7 @@ import type { DeferredHookWake } from "../cron/wake-contract.js";
 import type { CronExitWatchers } from "./cron-exit-watchers.js";
 
 export type GatewayCronServiceContract = CronServiceContract & {
+  stopOpenClawIdRuns?: import("../cron/service.js").CronService["stopOpenClawIdRuns"];
   suspendOpenClawIdJobs?: import("../cron/service.js").CronService["suspendOpenClawIdJobs"];
   reauthorizeOpenClawIdJobs?: import("../cron/service.js").CronService["reauthorizeOpenClawIdJobs"];
   openClawIdResetImpact?: ScheduledWorkImpact;
