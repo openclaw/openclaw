@@ -428,9 +428,11 @@ describe("messageCommand", () => {
 
   it("leaves a remote operator deletion account for the executing Gateway to validate", async () => {
     const plugin = createAccountPlugin("telegram", ["main"]);
+    const handleAction = vi.fn();
     plugin.actions = {
-      listActions: () => ["thread-delete"],
-      handleAction: vi.fn(),
+      describeMessageTool: () => ({ actions: [] }),
+      describeOperatorThreadActions: () => ["thread-delete"],
+      handleAction,
       resolveExecutionMode: () => "gateway",
     };
     setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
@@ -456,7 +458,7 @@ describe("messageCommand", () => {
       conversationReadOrigin: "direct-operator",
       params: { accountId: "remote-only" },
     });
-    expect(plugin.actions.handleAction).not.toHaveBeenCalled();
+    expect(handleAction).not.toHaveBeenCalled();
   });
 
   it("validates the enabled channel's local account before a delegated send", async () => {
