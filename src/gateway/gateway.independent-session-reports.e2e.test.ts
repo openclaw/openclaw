@@ -231,11 +231,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
   const prompts = new Map<string, string>();
-  const reviews = new Map([
-    ["REVIEW", "REVISION"],
-    ["NOTICE", "ORDINARY"],
-    ["RESET", "STALE"],
-  ]);
+  let reviewStep = 0;
   const guidance = `${marker}_GUIDANCE`;
   using steering = await observeProofSteeringAdmission(guidance);
   registerProofModelScript(
@@ -267,8 +263,29 @@ it("limits owner attribution to direct assignments and reviews of the same worke
       if (step === "BRIEF") {
         return { text: "NO_REPLY" };
       }
-      if (["CHECK", "UNRELATED", "GUIDANCE", "REVISION", "ORDINARY", "STALE"].includes(step)) {
+      if (
+        ["CHECK", "UNRELATED", "GUIDANCE", "REVISION", "ORDINARY", "OTHERWORKER", "STALE"].includes(
+          step,
+        )
+      ) {
         return { text: "Worker ready" };
+      }
+      if (step === "REVIEW") {
+        const action = ["ORDINARY", "OTHERWORKER", "REVISION", "STALE"][reviewStep++];
+        if (!action) {
+          return { text: "Done" };
+        }
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: results.get(action === "OTHERWORKER" ? "EMPTY" : "CREATE")?.sessionKey,
+              mode: "followup",
+              message: `${marker}_${action}`,
+              ...(action !== "ORDINARY" && { revisionOf: results.get("SEND")?.runId }),
+            },
+          },
+        };
       }
       if (issued.has(step)) {
         results.set(step, result ?? { error: output });
@@ -298,9 +315,8 @@ it("limits owner attribution to direct assignments and reviews of the same worke
           "followup",
         );
       }
-      const request = reviews.get(step);
-      if (request) {
-        return proofSend(results.get("CREATE")?.sessionKey, `${marker}_${request}`, "followup");
+      if (step === "REPLAY") {
+        return { text: "Done" };
       }
       if (step === "SEND" || step === "RELAY") {
         const sessionKey = step === "SEND" ? results.get("CREATE")?.sessionKey : orchestrator;
@@ -357,9 +373,11 @@ it("limits owner attribution to direct assignments and reviews of the same worke
     mode: direct?.permissionMode,
     tools: tools.get("MANUAL")?.toSorted(),
   });
+  await start(orchestrator, `${marker}_EMPTY`);
   await start(orchestrator, `${marker}_SEND`);
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
-  assert(worker);
+  const resultId = results.get("SEND")?.runId;
+  assert(typeof resultId === "string");
   await withPluginRuntimeGatewayRequestScope(
     {
       pluginId: "provenance-sink",
@@ -368,34 +386,31 @@ it("limits owner attribution to direct assignments and reviews of the same worke
     },
     async () => {
       const enqueue = createSessionEventEnqueuer(enqueueSessionEventForHost);
-      for (const step of reviews.keys()) {
+      for (const step of ["REVIEW", "REPLAY"]) {
         const receipt = enqueue(`${marker}_${step}`, {
           agentId: "research",
           sessionKey: orchestrator,
           expectedTarget: await captureSessionEventTarget("research", orchestrator),
           presentation: "internal",
           idempotencyKey: step,
-          ...(step !== "NOTICE" && {
-            workerRevisionAsUser: {
-              sessionKey,
-              sessionId: step === "RESET" ? randomUUID() : worker.sessionId,
-            },
-          }),
+          workerRevisionAsUser: resultId,
         });
         expect(await receipt.settled).toMatchObject({ status: "completed" });
         await expectProofIdle();
       }
     },
   );
-  expect(prompts.get("ORDINARY")).toContain("[Inter-session message]");
-  expect(prompts.get("STALE")).toContain("[Inter-session message]");
+  for (const step of ["ORDINARY", "OTHERWORKER", "STALE"]) {
+    expect(prompts.get(step), step).toContain("[Inter-session message]");
+  }
+  expect(prompts.get("REVIEW")).toContain(`revisionOf="${resultId}"`);
+  expect(prompts.get("REPLAY")).not.toContain("revisionOf=");
   await start(restricted, `${marker}_RESTRICTED`);
   await start(restricted, `${marker}_RELAY`);
   const busy = start(sessionKey, `${marker}_BUSY`);
   await busy;
   expect(results.get("STEER")).toMatchObject({ status: "accepted", targetDisposition: "steered" });
   expect(tools.get("GUIDANCE")?.toSorted()).toEqual(tools.get("BUSY")?.toSorted());
-  await start(orchestrator, `${marker}_EMPTY`);
   await start(orchestrator, `${marker}_ASSIGN`);
   expect(results.get("ASSIGN")).toMatchObject({
     status: "accepted",

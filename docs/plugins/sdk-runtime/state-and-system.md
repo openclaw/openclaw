@@ -99,21 +99,15 @@ available for failed-open and process-exit cleanup.
     support is absent or uncertain; do not probe by sending it or fall back to an
     ordinary event. The presence of `enqueueSessionEvent` does not prove support.
 
-    To review a result in the original session without posting the event or the
-    agent's response to chat, set `presentation: "internal"` with a captured
-    `expectedTarget` and a stable `idempotencyKey`, and omit `deliveryContext` and
-    `createIfMissing`. The turn keeps its normal tool permissions, and its
-    messages stay in the transcript. This controls display only and is not
-    confidential. Explicit sends and approval requests still happen. Check
-    `settled` for failure.
+    For internal review, pass `presentation: "internal"`, a captured `expectedTarget`
+    and a stable `idempotencyKey`. Omit `deliveryContext` and `createIfMissing`.
+    Chat hides the event and reply. Both remain in the transcript. Normal
+    permissions, explicit sends and approvals still apply. Check `settled`.
 
-    To let a trusted coordinator request revisions as the owner, include
-    `workerRevisionAsUser: { sessionKey, sessionId }` on the internal review event.
-    Use the key and ID of the worker whose result you're reviewing. The Gateway
-    must [allow that coordinator to message workers as the owner](/concepts/session-tool#let-one-agent-start-sessions-as-you).
-    Only `sessions_send` to that delegated worker can use the owner's profile.
-    The review can't create another worker as the owner. Omit this field for
-    ordinary agent messages. Older hosts ignore it.
+    For [trusted coordinators](/concepts/session-tool#let-one-agent-start-sessions-as-you),
+    pass the completed assignment's run ID as `workerRevisionAsUser`. One
+    `sessions_send` follow-up to that worker with matching `revisionOf` can use
+    the owner's profile before the result expires. Older hosts ignore this option.
 
     Use `createIfMissing` only for new authorized ingress, not for a completion
     tied to an earlier target. The event source is always the plugin.

@@ -1,4 +1,5 @@
 import { isOwnerOrchestratorSession } from "../../config/sessions/session-entry-provenance.js";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
@@ -21,6 +22,7 @@ export const asUserRefusal = operatorRefusalText(
 );
 
 type WorkerSend = {
+  revisionOf: string;
   source: CommunicationEndpoint;
   target: CommunicationEndpoint;
   caller: ReturnType<typeof getGatewayToolCallerIdentity>;
@@ -68,6 +70,7 @@ export function captureOrchestratorGrant(
   return {
     agentId,
     isOriginalInput,
+    consumeReview: review?.consume,
     profileId: grant.profileId,
     matchesCaller: (caller: ReturnType<typeof getGatewayToolCallerIdentity>) =>
       caller?.agentId === agentId &&
@@ -94,7 +97,7 @@ export function captureOrchestratorGrant(
   };
 }
 
-function captureWorkerReview(runId: string, { source, target, caller }: WorkerSend) {
+function captureWorkerReview(runId: string, { source, target, caller, revisionOf }: WorkerSend) {
   const owner = caller?.operatorAuthority;
   if (
     !owner ||
@@ -105,28 +108,30 @@ function captureWorkerReview(runId: string, { source, target, caller }: WorkerSe
     return undefined;
   }
   const operation = findSessionControllerOperationByRunId(runId);
-  if (
-    !operation ||
-    operation.sessionId !== source.entry.sessionId ||
-    operation.agentId !== source.agentId
-  ) {
+  if (!operation || operation.agentId !== source.agentId || operation.key !== source.sessionKey) {
     return undefined;
   }
   const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
   const input = claim?.sources[0];
   const event = input?.run.internalEventExecution;
-  const worker = event?.workerRevisionAsUser;
+  const review = event?.workerReview;
+  const worker = review?.assignment.target;
   if (
     !claim ||
     !input?.sessionPrincipalTurn ||
     !event?.assertCurrent ||
+    !review ||
+    review.resultId !== revisionOf ||
+    review.assignment.profileId !== owner.profileId ||
     !worker ||
+    worker.agentId !== target.agentId ||
     worker.sessionKey !== target.sessionKey ||
-    worker.sessionId !== target.entry?.sessionId
+    !captureSessionEntryView(worker, ["sessionId", "lifecycleRevision"]).matches(target.entry)
   ) {
     return undefined;
   }
   return {
+    consume: review.consume,
     profileId: owner.profileId,
     operatorSource: owner.source,
     assertCurrent: event.assertCurrent,

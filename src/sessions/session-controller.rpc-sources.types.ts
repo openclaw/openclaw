@@ -25,6 +25,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   lifecycleGeneration?: string;
   operationalRunInstance?: OperationalRunInstanceRef;
   createSessionsAsUser?: { profileId: string; assertCurrent: () => void };
+  workerAssignment?: import("../gateway/session-send-delivery.js").WorkerAssignment;
   questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;
