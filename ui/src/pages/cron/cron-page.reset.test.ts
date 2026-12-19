@@ -4,8 +4,9 @@ import { createStore } from "../../components/sidebar-attention-store.test-suppo
 import { SidebarAttentionStoreOwner } from "../../components/sidebar-attention-store.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { operatorHello } from "./cron-page.test-support.tsx";
+import { cronListResponse, operatorHello } from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
+import { createCronViewJob } from "./view.test-support.ts";
 
 const jobs = [
   { id: "one", name: "Morning digest", revision: "rev1", wasEnabled: true },
@@ -208,7 +209,28 @@ it("retries a failed read and reconciles an uncertain restore without repeating 
   expect(list).toHaveBeenCalledTimes(3);
 });
 
-it("leaves the reset review unloaded in attention while OpenClaw ID is off", async () => {
+it("keeps reset pauses in attention after OpenClaw ID is turned off", async () => {
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([createCronViewJob("one", { enabled: false })]),
+    "cron.listSuspended": () => ({ jobs: jobs.slice(0, 1) }),
+    "models.authStatus": () => ({ ts: 0, providers: [] }),
+  });
+  const { gateway, page } = mountCronPage(request, { render: false });
+  const attention = createStore(gateway);
+  try {
+    attention.activate(SidebarAttentionStoreOwner);
+    await waitForSolid(() =>
+      expect(attention.entries).toContainEqual(
+        expect.objectContaining({ label: "1 automation paused by the reset" }),
+      ),
+    );
+  } finally {
+    attention.dispose();
+    page.remove();
+  }
+});
+
+it("leaves the reset review unloaded while OpenClaw ID is off and no automation is off", async () => {
   const list = vi.fn(() => ({ jobs }));
   const request = cronRpc({
     "cron.listSuspended": list,

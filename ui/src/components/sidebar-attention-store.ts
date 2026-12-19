@@ -192,10 +192,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.#synchronizeGateway();
   }
 
-  #requestAutomationRecovery() {
+  #requestAutomationRecovery(disabledAutomations = false) {
     if (
       this.#automationRecoveryRequested ||
-      this.sources.config.current.openclawIdEnabled !== true
+      (!disabledAutomations && this.sources.config.current.openclawIdEnabled !== true)
     ) {
       return;
     }
@@ -510,6 +510,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               this.#cronRetryAt = inventory ? undefined : Date.now() + 60_000;
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
+                if (inventory.jobs.some((job) => !job.enabled)) {
+                  this.#requestAutomationRecovery(true);
+                }
                 for (const job of inventory.jobs) {
                   const { id, review, enabled, lastRunStatus, autoDisabled, lastMeaningfulResult } =
                     job;
