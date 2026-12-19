@@ -42,7 +42,7 @@ terminal command. `<state>` below is `~/.openclaw`; for a named profile, use
    `git-install` holds the release the app selected. `openclaw gateway install`
    from the npm CLI runs the npm package either way, but while `git-install`
    stays there `openclaw update` cannot take over updates, and `openclaw update
-   status` asks you to move it aside. If
+   status` points to this page. If
    `<state>.app-release` already exists, use another unused path. Keep the copy
    until you have verified the switch.
 

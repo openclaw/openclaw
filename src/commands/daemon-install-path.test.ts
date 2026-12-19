@@ -77,7 +77,7 @@ function buildPlan(params: Partial<Parameters<typeof buildGatewayInstallPlan>[0]
 }
 
 describe("Gateway install resident entrypoint", () => {
-  it.each(["release", "pending", "legacy", "orphan", "app", "app-cli"] as const)(
+  it.each(["release", "pending", "legacy", "orphan", "app", "app-cli", "app-pending"] as const)(
     "selects the resident owner from the captured install environment (%s)",
     async (layout) => {
       const originalArgv = process.argv;
@@ -98,7 +98,7 @@ describe("Gateway install resident entrypoint", () => {
           const release = path.join(prefix, "releases", "active", "openclaw");
           const launcher = path.join(prefix, "openclaw-launcher.mjs");
           fs.mkdirSync(release, { recursive: true });
-          const appOwned = layout === "app" || layout === "app-cli";
+          const appOwned = layout.startsWith("app");
           if (appOwned) {
             fs.writeFileSync(
               path.join(release, "openclaw-install-owner.json"),
@@ -118,7 +118,7 @@ describe("Gateway install resident entrypoint", () => {
               "junction",
             );
           }
-          if (layout === "pending") {
+          if (layout === "pending" || layout === "app-pending") {
             fs.writeFileSync(
               path.join(prefix, "releases", ".trial"),
               JSON.stringify({

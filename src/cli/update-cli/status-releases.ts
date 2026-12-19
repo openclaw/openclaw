@@ -106,24 +106,24 @@ export async function inspectUpdateReleaseStatus({
               : trialGitDir;
           const action = progressUnavailable
             ? ""
-            : releaseOwner
-              ? ` ${releaseOwner.displayName} selected this release, so openclaw update cannot replace it from this CLI. To let this installation own updates, move ${resolvePrefix()} aside, then run: ${formatCliCommand("openclaw update")}`
-              : olderCli
-                ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
-                : ` Run: ${formatCliCommand("openclaw update")}`;
-          const notice = split
-            ? olderCli
-              ? `The selected resident release is newer than this CLI. It was not downgraded.${action}`
-              : comparison !== null && comparison > 0
-                ? `${cli.version} is installed but is not selected by the resident launcher.${action}`
-                : `CLI and selected release builds differ or could not be verified.${action}`
-            : gateway.kind !== "responding"
-              ? "Gateway version is not verified; registry freshness describes the CLI only."
-              : gateway.version !== selectedRelease.version ||
-                  !gateway.buildId ||
-                  gateway.buildId !== selectedRelease.build
-                ? `Running Gateway and selected release differ or their builds could not be verified.${action}`
-                : undefined;
+            : olderCli
+              ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
+              : ` Run: ${formatCliCommand("openclaw update")}`;
+          const notice = releaseOwner
+            ? `${releaseOwner.displayName} selected the active release, so this CLI cannot update it. ${releaseOwner.owner === "macos-app" ? "To hand Gateway updates to this installation, follow https://docs.openclaw.ai/platforms/mac/switch-to-npm" : releaseOwner.updateHint}`
+            : split
+              ? olderCli
+                ? `The selected resident release is newer than this CLI. It was not downgraded.${action}`
+                : comparison !== null && comparison > 0
+                  ? `${cli.version} is installed but is not selected by the resident launcher.${action}`
+                  : `CLI and selected release builds differ or could not be verified.${action}`
+              : gateway.kind !== "responding"
+                ? "Gateway version is not verified; registry freshness describes the CLI only."
+                : gateway.version !== selectedRelease.version ||
+                    !gateway.buildId ||
+                    gateway.buildId !== selectedRelease.build
+                  ? `Running Gateway and selected release differ or their builds could not be verified.${action}`
+                  : undefined;
           return {
             cli,
             registryScope: "cli",

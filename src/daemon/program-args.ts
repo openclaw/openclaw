@@ -18,7 +18,7 @@ import {
   resolveOpenClawPackageRootSync,
 } from "../infra/openclaw-root.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
-import { hasReleaseUpdateOwner } from "../update/store.js";
+import { hasReleaseUpdateOwner, readTrial } from "../update/store.js";
 import {
   buildGatewayDistEntrypointCandidates,
   buildGatewayInstallEntrypointCandidates,
@@ -36,6 +36,8 @@ type GatewayProgramArgs = {
 export const OPENCLAW_WRAPPER_ENV_KEY = "OPENCLAW_WRAPPER";
 
 export type PlannedCliEntrypoint = { planned: string };
+
+const ACTIVE_TRIAL_PHASES = new Set(["pending", "trial", "restoring"]);
 
 export async function planCliEntrypoint(params: {
   sourceEntrypoint: string;
@@ -262,7 +264,8 @@ async function resolveCliProgramArguments(params: {
           ? params.cliEntrypoint
           : null
         : readInstallOwnerSync(servingGitReleaseSlot(prefix)) &&
-            !readInstallOwnerSync(resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url }))
+            !readInstallOwnerSync(resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })) &&
+            !ACTIVE_TRIAL_PHASES.has((await readTrial(prefix))?.phase ?? "")
           ? null
           : (await hasReleaseUpdateOwner(params.env))
             ? path.join(prefix, GIT_RELEASE_LAUNCHER)
