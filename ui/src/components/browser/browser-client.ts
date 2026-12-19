@@ -226,7 +226,7 @@ function normalizeTab(value: unknown): BrowserPanelTab | null {
     targetId,
     title:
       record?.urlUnavailableReason === "private"
-        ? t("browser.privateTab")
+        ? t("browser.signIn")
         : stringOrEmpty(record?.title),
     ...(typeof record?.muted === "boolean" && {
       muted: record.muted,

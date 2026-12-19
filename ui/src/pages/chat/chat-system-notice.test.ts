@@ -93,10 +93,10 @@ afterEach(() => resetChatThreadState());
 
 describe("system notices through pending-to-history promotion", () => {
   it.each([
-    ["Browser sign-in returned tab", "Your agent can check the page now."],
-    ["Browser sign-in completed. The user handed back tab", "Your agent can check the page now."],
-    ["Browser sign-in cancelled for", "Sign-in cancelled."],
-  ])("shows a plain browser notice for %s", (prefix, text) => {
+    "Browser sign-in returned tab",
+    "Browser sign-in completed. The user handed back tab",
+    "Browser sign-in cancelled for",
+  ])("keeps %s as a silent handoff in pending and saved chats", (prefix) => {
     const content = prefix + ' {"target":"host","profile":"work","targetId":"private-tab"}.';
     const message = {
       ...baseMessage,
@@ -104,8 +104,9 @@ describe("system notices through pending-to-history promotion", () => {
       provenance: { kind: "internal_system", sourceTool: "plugin" },
     };
     const inputs = pending(message);
-    expect(render([], inputs)).toMatchObject([{ kind: "notice", text }]);
-    expect(render([message], inputs)).toMatchObject([{ kind: "notice", text }]);
+    const boundary = [{ kind: "notice", text: "", handoffBoundary: true }];
+    expect(render([], inputs)).toMatchObject(boundary);
+    expect(render([message], inputs)).toMatchObject(boundary);
     expect(render([{ ...baseMessage, content }], [])).toMatchObject([
       { kind: "group", role: "user" },
     ]);

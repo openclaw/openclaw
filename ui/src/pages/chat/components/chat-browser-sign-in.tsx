@@ -47,7 +47,6 @@ export function BrowserSignIn(props: {
   const [pending, setPending] = createSignal<SignIn | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [sending, setSending] = createSignal(false);
   let revision = 0;
   const request = (method: "GET" | "POST" | "DELETE", id?: string, answers?: string[]) =>
     props.client.request<{
@@ -73,7 +72,6 @@ export function BrowserSignIn(props: {
     revision++;
     setBusy(false);
     setError("");
-    setSending(false);
     setPending(
       id
         ? { id, closed, site, publicKey: globalThis.crypto?.subtle ? publicKey : undefined }
@@ -160,7 +158,6 @@ export function BrowserSignIn(props: {
       return;
     }
     setBusy(true);
-    setSending(Boolean(form));
     setError("");
     try {
       const answers =
@@ -185,22 +182,14 @@ export function BrowserSignIn(props: {
       if (current(version)) {
         if (form) {
           setPending({ ...login, publicKey: undefined });
+        } else if (!login.closed) {
+          setError(t(cancel ? "browser.signInNotifyFailed" : "browser.signInViewFailed"));
         }
-        setError(
-          t(
-            form
-              ? "browser.signInCheck"
-              : cancel
-                ? "browser.signInNotifyFailed"
-                : "browser.signInViewFailed",
-          ),
-        );
       }
     } finally {
       form?.reset();
       if (current(version)) {
         setBusy(false);
-        setSending(false);
       }
     }
   }
@@ -266,7 +255,7 @@ export function BrowserSignIn(props: {
                 </button>
                 <Show when={login.publicKey}>
                   <button type="submit" class="btn primary btn--sm" disabled={busy()}>
-                    {t(sending() ? "browser.signingIn" : "browser.signIn")}
+                    {t("browser.signIn")}
                   </button>
                 </Show>
               </div>

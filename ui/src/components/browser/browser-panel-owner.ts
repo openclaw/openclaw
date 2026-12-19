@@ -854,7 +854,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         const current = () => panel.login === login && operations.captureClient() === client;
         const confirmed = await showConfirmDialog({
           title: t("browser.cancelSignInTitle"),
-          message: t("browser.cancelSignInMessage"),
+          message: t("browser.signInUnavailable"),
           cancelLabel: t("browser.keepSigningIn"),
           confirmLabel: t("browser.cancelSignIn"),
           canConfirm: current,
@@ -863,18 +863,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           return;
         }
       }
-      const epoch = operations.epoch;
       const sending = { ...login, sending: true };
       panel.setState("login", sending);
       panel.setState("errorText", null);
       try {
         await finishBrowserLogin(client, login.id, cancel);
-        if (panel.login === sending || (!panel.login && operations.isLive(epoch, client))) {
+        if (panel.login === sending) {
           panel.setState("login", null);
-          panel.setState(
-            "noticeText",
-            t(cancel ? "browser.loginCancelled" : "browser.loginReturned"),
-          );
         }
       } catch (error) {
         if (panel.login === sending) {
@@ -883,7 +878,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             return;
           }
           panel.setState("login", login);
-          panel.setState("errorText", t("browser.loginNotifyFailed"));
+          panel.setState(
+            "errorText",
+            t(cancel ? "browser.signInNotifyFailed" : "browser.loginNotifyFailed"),
+          );
           errorFromAction = true;
           panel.checkLogin();
         }

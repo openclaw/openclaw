@@ -797,17 +797,14 @@ describe("Browser panel streaming", () => {
     expect(controller.login).toBeNull();
   });
 
-  it("clears the last handback notice when another sign-in starts", async () => {
-    const { controller, host } = setup();
-    host.sessionKey = "agent:main:chat";
+  it.each([true, false])("dismisses sign-in silently (cancel: %s)", async (cancel) => {
+    const { controller, calls } = await live();
     controller.setState("login", signIn);
-    await controller.finishLogin(false);
-    expect(controller.noticeText).toBe("Your agent can continue.");
-    controller.handleGatewayEvent({
-      type: "event",
-      event: "plugin.browser.login_requested",
-      payload: host.sessionKey,
-    });
+    await controller.finishLogin(cancel);
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([
+      { method: cancel ? "DELETE" : "POST", body: { id: signIn.id } },
+    ]);
+    expect(controller.login).toBeNull();
     expect(controller.noticeText).toBeNull();
   });
 

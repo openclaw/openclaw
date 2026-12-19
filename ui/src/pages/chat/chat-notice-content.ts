@@ -275,14 +275,8 @@ export function eventNotice(
     case "plugin":
       if (
         text.startsWith("Browser sign-in returned tab {") ||
-        text.startsWith("Browser sign-in completed. The user handed back tab {")
-      ) {
-        return { text: t("chat.systemNotice.browserHandback") };
-      }
-      if (text.startsWith("Browser sign-in cancelled for {")) {
-        return { text: t("chat.systemNotice.browserSignInCancelled") };
-      }
-      if (
+        text.startsWith("Browser sign-in completed. The user handed back tab {") ||
+        text.startsWith("Browser sign-in cancelled for {") ||
         /^(?:Slack (?:presence event|interaction):|Discord online-presence event:|PR preparation result:)/u.test(
           text,
         ) ||

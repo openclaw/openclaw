@@ -74,13 +74,13 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             }
             try {
               await finishBrowserLogin(client, pendingCancellationId, true);
-              if (current() && host.noticeText === t("browser.loginNotifyFailed")) {
+              if (current() && host.noticeText === t("browser.signInNotifyFailed")) {
                 host.setState("noticeText", null);
               }
             } catch {
               if (current() && !probe.ended?.has(pendingCancellationId)) {
                 probed = undefined;
-                host.setState("noticeText", t("browser.loginNotifyFailed"));
+                host.setState("noticeText", t("browser.signInNotifyFailed"));
               }
             }
           },

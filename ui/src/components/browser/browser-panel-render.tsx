@@ -549,7 +549,7 @@ export function BrowserPanelChrome(
         props.controller.login.waitingFor === "release") ? (
         <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
           {props.controller.login?.waitingFor === "release" ? (
-            <div>{t("browser.signInSwitch")}</div>
+            <div>{t("browser.signInRelease")}</div>
           ) : props.controller.loginUnavailable ? (
             <div>{t("browser.signInUnavailable")}</div>
           ) : (

@@ -131,7 +131,7 @@ export async function requestBrowserLogin(params: {
     label: tab.label,
     profile,
     message:
-      "The sign-in card is in this conversation. Reply only with “Please use the sign-in card here. I’ll continue once you’re signed in.” End your turn and wait for the browser to notify you.",
+      "The card asks the user to sign in. End your turn without another message and wait for the browser to notify you.",
   };
 }
 
