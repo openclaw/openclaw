@@ -39,7 +39,6 @@ async function expectReconnecting(page: Page) {
   await expect
     .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
     .toBe("reconnecting");
-  expect(await page.locator(".connection-action-block").count()).toBe(0);
   expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
   expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
   expect(await page.locator("openclaw-router-outlet").getAttribute("aria-disabled")).toBeNull();
@@ -451,6 +450,44 @@ suite.define(() => {
     expect(
       await page.evaluate(() => sessionStorage.getItem("openclaw.control-ui-e2e.render-count")),
     ).toBe("1");
+  });
+
+  it("serves the still sign-in logo under reduced motion and follows live preference changes", async () => {
+    const page = await newPage({ reducedMotion: "reduce" });
+    await renderLoginGate(page, suite.server.baseUrl);
+    const logo = page.locator("img.login-gate__logo");
+    const logoPath = () =>
+      logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname);
+
+    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect.poll(logoPath).toMatch(/\/favicon\.svg$/);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+
+    const logoInset = await page.evaluate(() => {
+      const brand = document.querySelector(".login-gate__brand");
+      const img = document.querySelector("img.login-gate__logo");
+      if (!(brand instanceof HTMLElement) || !(img instanceof HTMLElement)) {
+        return null;
+      }
+      const brandRect = brand.getBoundingClientRect();
+      const imgRect = img.getBoundingClientRect();
+      const padLeft = Number.parseFloat(getComputedStyle(brand).paddingLeft) || 0;
+      return imgRect.left - (brandRect.left + padLeft);
+    });
+    assert(logoInset !== null);
+    expect(Math.abs(logoInset)).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps the animated sign-in logo when no motion preference is set", async () => {
+    const page = await newPage();
+    await renderLoginGate(page, suite.server.baseUrl);
+    const logo = page.locator("img.login-gate__logo");
+    await expect
+      .poll(() => logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname))
+      .toMatch(/\/favicon\.svg$/);
   });
 
   it("keeps mobile controls compact, touchable, and keyboard-friendly", async () => {

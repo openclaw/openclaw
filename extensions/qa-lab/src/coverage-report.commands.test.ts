@@ -12,7 +12,9 @@ import { makeQaSuiteTestScenario } from "./suite-test-helpers.js";
 
 const suiteArgv = ["pnpm", "openclaw", "qa", "suite"];
 type SuiteSelection = Parameters<typeof selectQaFlowSuiteScenarios>[0];
-type SuiteFilters = Partial<Pick<SuiteSelection, "providerMode" | "channel" | "channelDriver">>;
+type SuiteFilters = Partial<Pick<SuiteSelection, "providerMode" | "channel" | "channelDriver">> & {
+  model?: string;
+};
 
 vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/qa-runner-runtime")>()),
@@ -57,7 +59,7 @@ function selectReportedCommands(scenarios: QaSeedScenarioWithSource[]) {
       ...opts,
       scenarioIds: opts.scenario,
       providerMode,
-      primaryModel: defaultQaModelForMode(providerMode),
+      primaryModel: opts.model ?? defaultQaModelForMode(providerMode),
     });
     const ids = selected.map(({ id }) => id);
     expect(ids, command).toEqual(opts.scenario);
@@ -81,6 +83,15 @@ describe("QA coverage command selection", () => {
   ] as const)("selects exactly %s from its generated command", (input, driver) => {
     const scenario = typeof input === "string" ? readQaScenarioById(input) : input;
     expect(selectReportedCommands([scenario])).toEqual([{ driver, ids: [scenario.id] }]);
+  });
+
+  it("selects conflicting catalog model requirements through separate commands", () => {
+    const scenarioIds = ["gateway-restart-full-access-live", "gateway-restart-multi-live"];
+    const scenarios = scenarioIds.map((id) => readQaScenarioById(id));
+
+    expect(selectReportedCommands(scenarios)).toEqual(
+      scenarioIds.map((id) => ({ driver: "qa-channel", ids: [id] })),
+    );
   });
 
   it("separates conflicting drivers on the same channel and groups compatible scenarios", () => {

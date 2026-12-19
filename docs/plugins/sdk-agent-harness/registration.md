@@ -209,10 +209,10 @@ Plugin callers request isolated execution through
 the harness callback is the provider-side enforcement SPI, not a second caller
 API.
 
-The legacy `runIsolatedCompletion(params)` host-auth-only capability is
-deprecated and remains available for external plugins through 2026-10-12.
-Implement V2 for harness-owned or native authentication; OpenClaw never invents
-a host credential when only the legacy capability is present.
+The deprecated `runIsolatedCompletion(params)` accepts only host authentication.
+Migrate to `runIsolatedCompletionV2` and read `params.authorization` to
+distinguish host and harness ownership. OpenClaw never invents a host credential
+when only the legacy capability is present.
 
 Native agent servers often have ambient built-in tools even when OpenClaw sends
 an empty tool list. Disable and attest those native capabilities for the fresh

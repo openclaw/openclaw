@@ -126,13 +126,13 @@ export default definePluginEntry({
               ctx,
               providerId: provider.providerId,
               buildProvider: provider.buildProvider,
+              manifestModelDefaults: ctx.manifestModelDefaults,
               modelDiscovery: { unknownModelChatEvidence: "unlikely" },
             }),
         },
-        staticCatalog: {
-          order: "simple",
-          run: async () => ({ provider: provider.buildProvider() }),
-        },
+        staticCatalog: TENCENT_PROVIDER_CATALOG.staticDiscovery.find(
+          (entry) => entry.id === provider.providerId,
+        )?.staticCatalog,
         augmentModelCatalog: () =>
           TENCENT_PROVIDER_CATALOG.augmentModelCatalog().filter(
             (entry) => entry.provider === provider.providerId,

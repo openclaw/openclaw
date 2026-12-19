@@ -180,17 +180,22 @@ export async function handleChatHistoryRequest({
       physicalPaths: rowProjection.physicalPaths,
       resolveGatewayContext: context.resolveGatewayContext,
     };
-    const isCurrentSession = sessionId === entry?.sessionId;
+    const describesPage = (candidate: typeof entry) => sessionId === candidate?.sessionId;
+    const isCurrentSession =
+      describesPage(entry) && (!retainedSessionId || describesPage(selection.currentRecord?.entry));
     const historyEntry = isCurrentSession ? entry : undefined;
     const currentFailure = () =>
       pendingSessionFailure(selection.currentRecord?.facts?.pendingFailure(), sessionId);
     const pendingFailure = currentFailure();
-    const failureView = captureSessionEntryView(selection.currentRecord?.entry, [
-      "lastRunId",
-      "lastRunError",
-    ]);
+    // A retained transcript can outlive the root's rollover. Its successor's terminal
+    // metadata does not describe this page; keep checking the selected failure event.
+    const failureEntry = () => {
+      const current = selection.currentRecord?.entry;
+      return retainedSessionId && !describesPage(current) ? undefined : current;
+    };
+    const failureView = captureSessionEntryView(failureEntry(), ["lastRunId", "lastRunError"]);
     const failureChanged = () =>
-      currentFailure() !== pendingFailure || !failureView.matches(selection.currentRecord?.entry);
+      currentFailure() !== pendingFailure || !failureView.matches(failureEntry());
     const resolvedSessionModel = resolveSessionModelRef(cfg, entry, sessionAgentId, {
       allowPluginNormalization: false,
     });
@@ -256,7 +261,8 @@ export async function handleChatHistoryRequest({
           limit: max,
           maxChars: effectiveMaxChars,
           cronStorePath: context.cronStorePath,
-          isCurrentSession,
+          // Retained pages publish recorded messages, not the root's live input queue.
+          isCurrentSession: isCurrentSession && !retainedTranscript,
           inputRunIds,
           messageId,
           client,
@@ -537,7 +543,9 @@ export async function handleChatHistoryRequest({
           });
         };
       }
-      const inFlightRun = readInFlightRun(read.physicalPaths);
+      // A successor can replace its live buffer while the recorded generation is read.
+      // Keep transcript ownership, sharing and run binding checks at publication below.
+      const inFlightRun = retainedTranscript ? undefined : readInFlightRun(read.physicalPaths);
       if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
         return "run-changed" as const;
       }

@@ -9,12 +9,12 @@ import {
 import { formatSlackFileReferenceList } from "../file-reference.js";
 import type { SlackAttachment, SlackFile } from "../types.js";
 import {
+  formatSlackForwardedMessage,
   hasSlackTableBlock,
   isSlackUnfurlAttachment,
   resolveSlackBlocksText,
   resolveSlackMessageText as resolveSharedSlackMessageText,
 } from "./block-text.js";
-import { inferSlackChannelType } from "./channel-type.js";
 import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
 
 export type SlackThreadStarter = {
@@ -57,8 +57,10 @@ function resolveSlackAttachmentFallbackText(
     return undefined;
   }
 
-  const parts: string[] = [];
+  const result: string[] = [];
   for (const attachment of attachments) {
+    const forwarded = attachment.is_share === true;
+    const parts: string[] = forwarded ? [] : result;
     const excludeTableBlocks = isSlackUnfurlAttachment(attachment);
     const fallbackBlocks = (blocks: unknown[] | undefined) =>
       excludeTableBlocks ? blocks?.filter((block) => !hasSlackTableBlock([block])) : blocks;
@@ -81,8 +83,11 @@ function resolveSlackAttachmentFallbackText(
     pushUniqueText(parts, resolveSlackBlocksText(fallbackBlocks(attachment.message_blocks))?.text, {
       preserveWhitespace: true,
     });
+    if (forwarded && parts.length > 0) {
+      result.push(formatSlackForwardedMessage(parts.join("\n"), attachment.author_name));
+    }
   }
-  return parts.length > 0 ? parts.join("\n") : undefined;
+  return result.length > 0 ? result.join("\n") : undefined;
 }
 
 function resolveSlackMessageText(
@@ -217,8 +222,6 @@ export async function resolveSlackThreadHistory(params: {
   }
 
   const fetchLimit = 200;
-  const readText =
-    inferSlackChannelType(params.channelId) === "im" ? readNonBlankString : normalizeOptionalString;
   const retained: Array<[message: SlackRepliesPageMessage, text: string | undefined]> = [];
   let cursor: string | undefined;
   let pagesFetched = 0;
@@ -240,7 +243,7 @@ export async function resolveSlackThreadHistory(params: {
 
       for (const msg of response.messages ?? []) {
         const timestamp = resolveSlackTimestampMs(msg.ts);
-        const text = resolveSlackMessageText(msg, readText);
+        const text = resolveSlackMessageText(msg, readNonBlankString);
         if (!text && !msg.files?.length) {
           continue;
         }

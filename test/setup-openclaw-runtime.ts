@@ -27,7 +27,7 @@ type WorkerCleanupHelpers = {
   resetFileLockStateForTest: typeof import("../src/plugin-sdk/file-lock.js").resetFileLockStateForTest;
   resetModelsJsonReadyCacheForTest: typeof import("../src/agents/models-config-state.test-support.js").resetModelsJsonReadyCacheForTest;
   resetPreparedModelRuntimeSnapshotsForTest: typeof import("../src/agents/prepared-model-runtime.test-support.js").resetPreparedModelRuntimeSnapshotsForTest;
-  resetStickyRateLimitFallbacksForTest: typeof import("../src/agents/model-fallback-sticky.test-support.js").resetStickyRateLimitFallbacksForTest;
+  resetStickySessionFallbacksForTest: typeof import("../src/agents/model-fallback-sticky.test-support.js").resetStickySessionFallbacksForTest;
 };
 
 type ReplyToModeResolver = NonNullable<
@@ -99,7 +99,7 @@ function loadWorkerCleanupHelpers(): Promise<WorkerCleanupHelpers> {
       resetModelsJsonReadyCacheForTest: modelsConfigState.resetModelsJsonReadyCacheForTest,
       resetPreparedModelRuntimeSnapshotsForTest:
         preparedModelRuntime.resetPreparedModelRuntimeSnapshotsForTest,
-      resetStickyRateLimitFallbacksForTest: stickyFallbacks.resetStickyRateLimitFallbacksForTest,
+      resetStickySessionFallbacksForTest: stickyFallbacks.resetStickySessionFallbacksForTest,
     };
   })();
   return globalState[WORKER_CLEANUP_HELPERS];
@@ -383,7 +383,7 @@ afterEach(async () => {
     resetFileLockStateForTest,
     resetModelsJsonReadyCacheForTest,
     resetPreparedModelRuntimeSnapshotsForTest,
-    resetStickyRateLimitFallbacksForTest,
+    resetStickySessionFallbacksForTest,
   } = await loadWorkerCleanupHelpers();
   await drainOpenClawAgentWriteQueuesForTest();
   await drainSessionStoreWriterQueuesForTest();
@@ -392,7 +392,7 @@ afterEach(async () => {
   resetFileLockStateForTest();
   resetContextWindowCacheForTest();
   resetModelsJsonReadyCacheForTest();
-  resetStickyRateLimitFallbacksForTest();
+  resetStickySessionFallbacksForTest();
   await resetPreparedModelRuntimeSnapshotsForTest();
   await installDefaultPluginRegistry();
 });

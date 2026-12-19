@@ -5,6 +5,7 @@ import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { z } from "zod";
 import { ignoreMissingPath } from "../infra/errno.js";
+import type { SystemdUserUnitIdentity } from "../infra/gateway-supervision.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 
 const identityField = z.union([
@@ -45,6 +46,8 @@ export type GatewayServiceDefinitionBackupReceipt = z.infer<
 >;
 export type GatewayServiceDefinitionTransactionHooks = {
   preservePolicy?: readonly string[];
+  execStartOnly?: boolean;
+  systemdUserUnit?: SystemdUserUnitIdentity;
   assertCurrent: () => void;
   beforeWrite: () => Promise<void>;
   filePrepared: (sourcePath: string, temporaryPath: string | null) => Promise<void>;

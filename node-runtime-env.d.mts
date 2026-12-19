@@ -9,6 +9,8 @@ export function hasNodeStartupHooks(
 
 export function nodeRuntimePathEntries(value: string | undefined): string[];
 
+export function resolveSystemdUserUnitDir(home: string, configHome: string | undefined): string;
+
 export function withNodeRuntimePath(
   env: NodeJS.ProcessEnv,
   nodePath: string,

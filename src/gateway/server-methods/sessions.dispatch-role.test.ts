@@ -4,6 +4,7 @@ import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   getActivePluginRegistry,
@@ -22,7 +23,7 @@ import {
 } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { bindDeviceWorkerAvailability } from "../worker-environments/device-provider.js";
 import { createNodeWorkerBundleTestNode } from "../worker-environments/node-worker-bundle.test-support.js";
@@ -129,7 +130,11 @@ it.each([
         await release.promise;
       };
       const node = createNodeWorkerBundleTestNode({
-        workerHost: { capturedExecPolicy: true, promptContext: 1 },
+        workerHost: {
+          capturedExecPolicy: true,
+          promptContext: 1,
+          sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
+        },
       });
       const allocate = vi.fn(async () => ({
         leaseId: "synthetic-lease",
@@ -137,7 +142,7 @@ it.each([
       }));
       const destroy = vi.fn(async () => {});
       const provider = createProvider({
-        supportedExecutionModes: ["worker-turn"],
+        supportedExecutionModes: ["remote-exec"],
         prepareProvision: async () => {
           if (scenario === "provider preparation") {
             await pause();
@@ -192,47 +197,41 @@ it.each([
         workerPlacementDispatchService: harness.service,
         workerSessionPlacementService: placements,
       });
-      const request = async (
+      const request = (
         scope: "operator.read" | "operator.write" | "operator.admin",
         method = "sessions.dispatch",
       ) => {
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: {
-            type: "req",
-            id: "dispatch-provider-authority",
-            method,
-            params:
-              method === "environments.list"
-                ? { projection: "profiles" }
-                : { key: sessionKey, profileId: scenario === "ungranted" ? "other" : "test" },
-          },
-          respond,
-          client: {
-            connId: "writer-connection",
-            authenticatedUserProfile: {
-              profileId: person.id,
-              displayName: null,
-              hasAvatar: false,
-              updatedAt: person.updatedAt,
+        return dispatchAuthorizationRequest(
+          method,
+          method === "environments.list"
+            ? { projection: "profiles" }
+            : { key: sessionKey, profileId: scenario === "ungranted" ? "other" : "test" },
+          {
+            client: {
+              connId: "writer-connection",
+              authenticatedUserProfile: {
+                profileId: person.id,
+                displayName: null,
+                hasAvatar: false,
+                updatedAt: person.updatedAt,
+              },
+              preparedSessionProfile: readResidentUserProfileIdentity(person.id),
+              connect: {
+                role: "operator",
+                scopes: [scope],
+                client: { id: "test", version: "1", platform: "test", mode: "test" },
+                minProtocol: 1,
+                maxProtocol: 1,
+              },
             },
-            preparedSessionProfile: readResidentUserProfileIdentity(person.id),
-            connect: {
-              role: "operator",
-              scopes: [scope],
-              client: { id: "test", version: "1", platform: "test", mode: "test" },
-              minProtocol: 1,
-              maxProtocol: 1,
+            context,
+            extraHandlers: {
+              ...environmentsHandlers,
+              "sessions.dispatch": getSessionDispatchHandler(),
             },
           },
-          isWebchatConnect: () => false,
-          context,
-          extraHandlers: {
-            ...environmentsHandlers,
-            "sessions.dispatch": getSessionDispatchHandler(),
-          },
-        });
-        return respond;
+          "dispatch-provider-authority",
+        );
       };
       const dispatch = request(
         scenario === "legacy admin"

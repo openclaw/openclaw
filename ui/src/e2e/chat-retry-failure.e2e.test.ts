@@ -776,8 +776,11 @@ suite.define(() => {
       await retry.waitFor();
       await gateway.setMethodResponse("chat.history", { messages: [...messages, pluginEvent] });
       await page.reload();
-      await page.locator(".chat-thread").getByText(pluginText, { exact: true }).waitFor();
       await paragraph(page, partial).waitFor();
+      await retry.waitFor();
+      expect(
+        await page.locator(".chat-thread").getByText(pluginText, { exact: true }).count(),
+      ).toBe(0);
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         await page.screenshot({
           path: suite.artifactDir + "/projected-plugin-event.png",
@@ -1469,6 +1472,10 @@ suite.define(() => {
         await send.click();
         await assertContinuation();
         if (finish === "continue") {
+          await gateway.resolveDeferred("chat.send", {
+            runId: "retry:" + runId,
+            status: "started",
+          });
           await page.clock.fastForward(30 * 60_000 + 1_000);
           expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         } else if (!knownReset) {

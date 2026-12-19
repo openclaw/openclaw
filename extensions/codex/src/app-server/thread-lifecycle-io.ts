@@ -380,6 +380,10 @@ export async function resumeExistingCodexThread(
       ...resumeBinding,
       threadId: response.thread.id,
       ...resumePatch,
+      admittedModelIdentity: {
+        model: response.model,
+        modelProvider: response.modelProvider ?? undefined,
+      },
       liveThreadConfigFingerprint: fingerprintCodexThreadConfig(
         resumeParams,
         authProfileId,
@@ -714,6 +718,10 @@ export async function startFreshCodexThread(
   );
   return {
     ...startedBinding,
+    admittedModelIdentity: {
+      model: response.model,
+      modelProvider: response.modelProvider ?? undefined,
+    },
     modelProvider:
       response.modelProvider ?? requestModelProvider ?? startModelProvider ?? modelProvider,
     preparedOpenClawBaseInstructions: baseInstructions,

@@ -12,7 +12,10 @@ import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
 import { resolveAvatar } from "../lib/identity-avatar.ts";
 import { invalidateModelCatalogCache } from "../lib/model-catalog-cache.ts";
 import { loadModelCatalog } from "../lib/model-catalog-store.ts";
-import { requestSessionList } from "../lib/sessions/session-requests.ts";
+import {
+  buildSessionListParams,
+  requestSessionListParams,
+} from "../lib/sessions/session-requests.ts";
 import { cronJobsListResponse } from "../test-helpers/cron.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
 import {
@@ -122,12 +125,13 @@ describe("createApplicationGateway connection ownership", () => {
       vi.stubGlobal("crypto", undefined);
       const plan = await buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
-        connectNonce: "catalog-challenge",
-        connectChallengeTs: 1_800_000_000_000,
+        nonce: "catalog-challenge",
+        challengeTs: 1_800_000_000_000,
         generation: 1,
         serverCapabilities: advertised ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] : [],
-        nativeSignal: new AbortController().signal,
-        selectAuth: () => ({}),
+        signal: new AbortController().signal,
+        remoteIngress: false,
+        pendingDeviceTokenRetry: false,
       });
       expect(plan.params.modelCatalog).toEqual(advertised ? scope : undefined);
       current().testOptions.onHello?.(HELLO);
@@ -158,12 +162,13 @@ describe("createApplicationGateway connection ownership", () => {
     const plan = (serverCapabilities: string[]) =>
       buildBrowserGatewayConnectPlan({
         opts: current().testOptions,
-        connectNonce: "catalog-challenge",
-        connectChallengeTs: 1_800_000_000_000,
+        nonce: "catalog-challenge",
+        challengeTs: 1_800_000_000_000,
         generation: 1,
         serverCapabilities,
-        nativeSignal: new AbortController().signal,
-        selectAuth: () => ({}),
+        signal: new AbortController().signal,
+        remoteIngress: false,
+        pendingDeviceTokenRetry: false,
       });
     await plan([GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT]);
     current().testOptions.onHello?.(HELLO);
@@ -620,8 +625,8 @@ describe("createApplicationGateway connection ownership", () => {
       const stale = current();
       const row = { key: "agent:main:held", kind: "direct" as const };
       stale.request.mockResolvedValue({ sessions: [row], rowsRevision: "held-revision" });
-      const query = { rowMode: "sidebar" as const };
-      await requestSessionList(gateway.snapshot.client!, query, () => true);
+      const query = buildSessionListParams({ rowMode: "sidebar" });
+      await requestSessionListParams(gateway.snapshot.client!, query, () => true);
       if (observer) {
         gateway.subscribe((snapshot) => {
           if (snapshot.lastError?.startsWith("event gap detected")) {
@@ -641,11 +646,9 @@ describe("createApplicationGateway connection ownership", () => {
           rowsRevision: "held-revision",
           rowsUnchanged: true,
         });
-        expect(await requestSessionList(gateway.snapshot.client!, query, () => true)).toMatchObject(
-          {
-            sessions: [row],
-          },
-        );
+        expect(
+          await requestSessionListParams(gateway.snapshot.client!, query, () => true),
+        ).toMatchObject({ sessions: [row] });
         expect(stale.request).toHaveBeenLastCalledWith(
           "sessions.list",
           expect.objectContaining({ ifRowsRevision: "delta:held-revision" }),

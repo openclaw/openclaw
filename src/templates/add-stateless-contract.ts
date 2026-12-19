@@ -35,6 +35,7 @@ export type StatelessTemplateAddOptions = TemplateMutationStateOptions & {
     workspaceIdentity: string;
     phase?: "admitted" | "configured";
     preparing?: TemplateInitializationIntent;
+    previousAdditions?: TemplateInitializationIntent["workspaceAdditions"];
     planDigest?: string;
     sourceIntegrity?: string;
     assertCurrent: () => Promise<void>;

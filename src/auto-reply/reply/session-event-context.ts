@@ -26,6 +26,7 @@ import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -234,6 +235,9 @@ export function buildSessionEventContext(params: {
     | "completedToolCall"
     | "scheduledAutomation"
     | "memoryImport"
+    | "groupSpace"
+    | "groupParentId"
+    | "groupChannel"
   >;
   readmissionAttempt?: number;
   occurrenceId: string;
@@ -284,6 +288,9 @@ export function buildSessionEventContext(params: {
           : {}),
     },
     ChatType: sessionRoute ? target.chatType : undefined,
+    GroupSpace: options.groupSpace,
+    ThreadParentId: options.groupParentId,
+    GroupChannel: options.groupChannel,
     Surface: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     Provider: deliveryContext?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     OriginatingChannel: deliveryContext?.channel,
@@ -389,6 +396,19 @@ export function buildSessionEventContext(params: {
         ctx.SenderE164 = requester.senderE164;
       }
     }
+  }
+  // A resumed turn keeps its requester's sender so sender-keyed tool policy still applies.
+  // Only on that sender's channel account, where the raw id names the same person.
+  const restartSender =
+    options.source === "restart" && !isSubagentSessionKey(sessionKey)
+      ? (operatorAuthority?.channelOwner ?? operatorAuthority?.channelRecoverySource?.sender)
+      : undefined;
+  if (
+    restartSender &&
+    deliveryContext?.channel === restartSender.channelId &&
+    normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(restartSender.accountId)
+  ) {
+    ctx.SenderId = restartSender.senderId;
   }
   setChannelSourceTurnId(ctx, options.sourceTurnId);
   return ctx;

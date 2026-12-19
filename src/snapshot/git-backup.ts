@@ -188,19 +188,29 @@ export async function initializeGitBackupRepository(params: {
       `Git backup repository must be outside the OpenClaw state directory: ${stateDir}`,
     );
   }
+  let admissionError: unknown;
   try {
-    await ensurePrivateSnapshotRepositoryRoot(repositoryPath);
+    await ensurePrivateSnapshotRepositoryRoot(repositoryPath, async () => {
+      try {
+        const probe = await runGit(repositoryPath, ["rev-parse", "--show-toplevel"]);
+        if (probe.code !== 0) {
+          await requireGit(repositoryPath, ["init"]);
+        }
+        await assertGitRepository(repositoryPath);
+      } catch (error) {
+        admissionError = error;
+        throw error;
+      }
+    });
   } catch (error) {
+    if (error === admissionError) {
+      throw error;
+    }
     throw new Error(
       `Git backup repository must be owned by the current user and not writable by other users: ${repositoryPath}. ${gitBackupRepositoryPrivacyRemediation(repositoryPath, error)}`,
       { cause: error },
     );
   }
-  const probe = await runGit(repositoryPath, ["rev-parse", "--show-toplevel"]);
-  if (probe.code !== 0) {
-    await requireGit(repositoryPath, ["init"]);
-  }
-  await assertGitRepository(repositoryPath);
   const remote = params.remote?.trim();
   if (remote) {
     const existing = await runGit(repositoryPath, ["remote", "get-url", "origin"]);

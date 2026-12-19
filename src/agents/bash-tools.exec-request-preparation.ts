@@ -25,6 +25,7 @@ import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
+import { getActiveSkillEnvOverlay } from "../skills/runtime/env-overrides.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js";
@@ -399,6 +400,7 @@ export function resolvePreparedExecEnvironment(params: {
   warnings: string[];
 }): {
   env: Record<string, string>;
+  shellPathBaseline?: string;
   requestedEnv?: Record<string, string>;
   hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
@@ -407,7 +409,8 @@ export function resolvePreparedExecEnvironment(params: {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
-  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(process.env));
+  const hostEnv = mergeProcessEnv([getActiveSkillEnvOverlay(), process.env]);
+  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(hostEnv));
   const executionContext: SystemRunExecutionContext = {
     senderId: normalizeOptionalString(params.channelContext?.sender?.id),
     chatId: normalizeOptionalString(params.channelContext?.chat?.id),
@@ -508,19 +511,22 @@ export function resolvePreparedExecEnvironment(params: {
   const env =
     params.sandbox && params.host === "sandbox"
       ? buildSandboxEnv({
-          defaultPath: DEFAULT_PATH,
+          // A placed node keeps its own PATH; it receives only the configured prefixes.
+          defaultPath: params.sandbox.placementNodeId ? "" : DEFAULT_PATH,
           paramsEnv: untrustedExecutionEnv,
           sandboxEnv: params.sandbox.env,
           containerWorkdir: params.sandbox.containerWorkdir,
         })
       : (hostEnvResult?.env ?? inheritedBaseEnv);
 
+  let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
     const shellPath = getShellPathFromLoginShell({
       env: process.env,
       timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
     });
     applyShellPath(env, shellPath);
+    shellPathBaseline = env.PATH;
   }
 
   if (params.host === "node") {
@@ -528,12 +534,18 @@ export function resolvePreparedExecEnvironment(params: {
       params.warnings.push(EXEC_NODE_PATH_PREPEND_WARNING);
     }
   } else {
-    applyPathPrepend(env, params.defaultPathPrepend);
+    // A placed node never receives the Gateway's own agent-cli/agent-git directories.
+    applyPathPrepend(
+      env,
+      params.sandbox?.placementNodeId
+        ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+        : params.defaultPathPrepend,
+    );
   }
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {
     for (const name of ["GH_TOKEN", "GITHUB_TOKEN"] as const) {
-      const value = process.env[name];
+      const value = resolveEnvironmentValue(hostEnv, name);
       if (typeof value === "string") {
         env[name] = value;
       }
@@ -575,6 +587,7 @@ export function resolvePreparedExecEnvironment(params: {
 
   return {
     env: executionEnv,
+    shellPathBaseline,
     hostAddedEnvKeys:
       params.host === "gateway"
         ? Object.keys({ ...routingEnv, ...preparedEnv }).filter(

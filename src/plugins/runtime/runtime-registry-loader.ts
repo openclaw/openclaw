@@ -1,5 +1,6 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntries } from "../../agents/agent-scope-config.js";
+import { CORE_SANDBOX_BACKEND_IDS } from "../../agents/sandbox/config-contract.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withActivatedPluginIds } from "../activation-context.js";
@@ -23,8 +24,6 @@ export type PluginRegistryScope =
   | "memory"
   | "sandbox-backends"
   | "all";
-
-const CORE_SANDBOX_BACKEND_IDS = new Set(["docker", "podman", "ssh"]);
 
 function resolveMemoryPluginIds(
   context: ReturnType<typeof resolvePluginRuntimeLoadContext>,

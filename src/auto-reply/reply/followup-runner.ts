@@ -9,6 +9,7 @@ import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
@@ -21,6 +22,10 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
+import {
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -196,8 +201,23 @@ export function createFollowupRunner(
     let terminalReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
+    const followupExecRequestOwners = new Set<ExecRequestOwner>(
+      queued.run.internalEventExecution?.execRequestOwners ?? [],
+    );
+    const onExecRequestOwnersCaptured = (owners: readonly ExecRequestOwner[]) => {
+      for (const owner of owners) {
+        if (terminalReplySent) {
+          owner.unansweredUserReply = false;
+        } else {
+          followupExecRequestOwners.add(owner);
+        }
+      }
+    };
     const onObservedReplyDelivery = async (terminal = true) => {
       terminalReplySent ||= terminal;
+      if (terminal) {
+        setExecRequestOwnersUnansweredUserReply([...followupExecRequestOwners], false);
+      }
       if (visibleReplySent) {
         return;
       }
@@ -265,6 +285,7 @@ export function createFollowupRunner(
             turn.session.current(),
           );
       }
+      const admittedGoalBudget = captureSessionGoalBudget(turn.session.current()?.goal);
       executionEntered = true;
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
         executeFollowupTurn({
@@ -272,6 +293,7 @@ export function createFollowupRunner(
           defaults,
           onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
           onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
+          onExecRequestOwnersCaptured,
         }),
       );
       disposition = { kind: "consumed" };
@@ -321,6 +343,7 @@ export function createFollowupRunner(
             turn,
             defaults,
             execution,
+            admittedGoalBudget,
             completion: turnCompletion,
           });
           const resolved = await resolveFollowupDeliveryDecision({
@@ -368,6 +391,7 @@ export function createFollowupRunner(
         const { key: sessionKey, storePath } = turn.session;
         await withSessionControllerOwner(turn.operation, () =>
           enqueueTurnSuccessor({
+            admittedGoalId: admittedGoalBudget?.id,
             goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,

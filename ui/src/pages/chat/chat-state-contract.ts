@@ -48,6 +48,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatSubmissions?: ApplicationChatSubmissions;
   reconcileApprovalTerminals?: ApplicationOverlays["reconcileApprovalTerminals"];
   hasPendingInitialTurn?: (sessionKey: string) => boolean;
+  hasPendingStoredInitialTurn?: (sessionKey: string) => boolean;
   isRouteSessionPending?: () => boolean;
   connectionEpoch: number;
   mediaPolicyEpoch?: number;
@@ -99,8 +100,6 @@ export type ChatState = StreamCausalBoundaryState & {
   chatSessionApprovalQueue?: ExecApprovalRequest[];
   chatSessionApprovalReplay?: SessionApprovalReplayState;
   chatBranches?: SessionBranch[];
-  chatBranchesSessionKey?: string | null;
-  chatBranchesConnectionEpoch?: number | null;
   transcriptLoadingChanged?: () => void;
   historyRecoveryChanged?: () => void;
 } & ToolStreamState &

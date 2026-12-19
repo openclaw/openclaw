@@ -93,7 +93,7 @@ import {
   type MemorySourceIndexHeader,
   type MemorySourceIndexRow,
 } from "./manager-source-index-kernel.js";
-import { refreshMemorySessionSourceState } from "./manager-source-state.js";
+import { refreshMemorySourceState, restoreMemoryFileProvenance } from "./manager-source-state.js";
 
 type PublicationConnection =
   | MemoryShadowConnection
@@ -469,10 +469,13 @@ function createPublicationBackend(
           writeSingleStatement(() => writeMemoryEmbeddingRefusal(db, command.input)),
         );
       }
-      if (command.type === "source.refresh") {
+      if (command.type === "source.refresh" || command.type === "source.restoreFileProvenance") {
         return withFacts(
           write(() => {
-            const changed = refreshMemorySessionSourceState(db, command.input);
+            const changed =
+              command.type === "source.refresh"
+                ? refreshMemorySourceState(db, command.input)
+                : restoreMemoryFileProvenance(db, command.input);
             if (changed) {
               advanceMemoryIndexRevision(db);
             }

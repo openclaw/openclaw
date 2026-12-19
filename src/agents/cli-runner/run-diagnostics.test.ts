@@ -130,6 +130,20 @@ describe("Claude CLI run diagnostics", () => {
     }
   });
 
+  it("reports the CLI failure kind without publishing the failure message", async () => {
+    const diagnostics = captureLifecycle("run-claude-result-error");
+    await diagnostics.run(async () => ({
+      payloads: [],
+      meta: { durationMs: 1, error: { kind: "incomplete_turn", message: "private detail" } },
+    }));
+    const event = diagnostics.eventOf("harness.run.completed");
+    expect(event).toMatchObject({ outcome: "error", errorCategory: "incomplete_turn" });
+    expect(JSON.stringify(event)).not.toContain("private detail");
+    expect(diagnostics.record("harness.run.completed")?.privateData.errorMessage).toBe(
+      "private detail",
+    );
+  });
+
   it("nests model calls beneath synthetic run and harness spans", async () => {
     const runId = "run-claude-hierarchy";
     const diagnostics = captureLifecycle(runId);

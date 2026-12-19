@@ -106,7 +106,7 @@ async function withAdmission(
 
 async function prepareAdmission(
   storePath: string,
-  options: Parameters<typeof withAdmission>[1] = {},
+  options: NonNullable<Parameters<typeof withAdmission>[1]>,
 ) {
   const runId = randomUUID();
   const target = {
@@ -672,7 +672,10 @@ describe("host-owned current admission annotation", () => {
         sessionId: f.target.sessionId,
         ownerEpoch: 7,
       });
-      let placement = await placements.startDispatch(f.target);
+      let placement = await placements.startDispatch({
+        ...f.target,
+        executionMode: "worker-turn",
+      });
       for (const [from, to, patch] of [
         ["requested", "provisioning", { environmentId: "annotation-worker" }],
         ["provisioning", "syncing", { workerBundleHash: "a".repeat(64) }],

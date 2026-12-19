@@ -35,7 +35,12 @@ export const CANONICAL_COERCION_HELPER_OWNERS = [
   {
     file: "packages/normalization-core/src/agent-id.ts",
     kind: "function",
-    names: ["isValidAgentId", "normalizeAgentId", "normalizeAgentIdStrict"],
+    names: [
+      "isValidAgentId",
+      "normalizeAgentId",
+      "normalizeAgentIdSelectorStrict",
+      "normalizeAgentIdStrict",
+    ],
   },
   {
     file: "packages/normalization-core/src/string-coerce.ts",
@@ -229,6 +234,22 @@ const MIXED_CANONICAL_COERCION_MODULES = ["scripts/lib/arg-utils.runtime.mjs"] a
 
 export const DEFERRED_CANONICAL_COERCION_EXPORTS = [
   {
+    file: "packages/normalization-core/src/number-coercion.ts",
+    name: "clamp",
+    reason:
+      "Serialized UI placement and dependency-light test scheduling retain this generic name.",
+  },
+  {
+    file: "packages/normalization-core/src/number-coercion.ts",
+    name: "clampInt",
+    reason: "Plugin configuration uses this name for optional input with a fallback value.",
+  },
+  {
+    file: "packages/normalization-core/src/number-coercion.ts",
+    name: "clampNumber",
+    reason: "Retry and plugin configuration use this name for fallback and rounding policies.",
+  },
+  {
     file: "packages/normalization-core/src/error-coercion.ts",
     name: "extractErrorCode",
     reason: "Provider adapters share this name for nested response-code extraction.",
@@ -274,12 +295,6 @@ const EXCEPTIONAL_COERCION_HELPER_CARVE_OUTS = [
     name: "asStandaloneRecord",
     kind: "variable",
     reason: "Serialized standalone app closure cannot capture module imports.",
-  },
-  {
-    file: "scripts/lib/kova-report-gate.mts",
-    name: "isRecord",
-    kind: "function",
-    reason: "Copied standalone report gate cannot rely on workspace package resolution.",
   },
   {
     file: "scripts/lib/record-shared.mjs",

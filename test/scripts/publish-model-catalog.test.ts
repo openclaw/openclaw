@@ -984,11 +984,6 @@ describe("publish model catalog", () => {
       "secondary-wins": { input: 11, output: 12 },
       "unknown/new-model": { input: 1_000_000, output: 1_000_000 },
     });
-    expect(bundle.pricing).not.toHaveProperty("anthropic/claude-3.5-sonnet");
-    expect(bundle.pricing).not.toHaveProperty("openrouter/forbidden-model");
-    expect(bundle.pricing).not.toHaveProperty("mapped/wrong-source");
-    expect(bundle.pricing).not.toHaveProperty("gpt-special");
-    expect(bundle.pricing).not.toHaveProperty("openai/gpt-special");
     expect(summarizeModelCatalogBundle(bundle)).toMatchObject({
       models: 200,
       costModels: 2,
@@ -1167,7 +1162,6 @@ describe("publish model catalog", () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ data: [] }));
     await enrichModelCatalogPricing({ bundle, manifests, fetchImpl });
     const urls = fetchImpl.mock.calls.map(([input]) => requestUrl(input));
-    expect(urls.filter((fetched) => fetched === VENICE_PRICING_URL)).toHaveLength(0);
     expect(urls.toSorted()).toEqual(
       [LITELLM_PRICING_URL, MODELS_DEV_CATALOG_URL, OPENROUTER_MODELS_URL].toSorted(),
     );

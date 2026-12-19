@@ -53,6 +53,7 @@ import {
   providerReplayContextMatches,
   type ProviderReplayContext,
 } from "./provider-replay-context.js";
+import { setResponsesInputOrigin } from "./responses-image-input-sanitizer.js";
 import { buildResponsesInputImage } from "./responses-image-payload-sanitizer.js";
 import { sanitizeTransportPayloadText } from "./transport-stream-shared.js";
 
@@ -628,7 +629,11 @@ function convertResponsesMessagesWithStyle(
       }
     }
     if (reusable && options?.mutableInput) {
-      output = cloneResponsesInputForPayloadHook(output);
+      output = output.map((item) => {
+        const copy = cloneResponsesInputForPayloadHook(item);
+        setResponsesInputOrigin(copy, item);
+        return copy;
+      });
     }
     if (msg.role === "assistant") {
       if (completed && msg.stopReason === "stop" && msg.endTurn !== false) {

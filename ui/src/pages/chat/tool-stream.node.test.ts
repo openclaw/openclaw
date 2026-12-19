@@ -102,9 +102,16 @@ it.each(["live", "history"] as const)(
   "anchors only first-observed live tools and commentary (%s)",
   (source) => {
     useToolStreamFakeTimers();
+    const waiting = steer("waiting", "Waiting");
     const host = createHost({
       chatRunId: "run-1",
-      chatMessages: [steer("steer", "Steer")],
+      chatMessages: [
+        steer("steer", "Steer"),
+        {
+          ...waiting,
+          __openclaw: { ...waiting["__openclaw"], kind: "pending-send", state: "sending" },
+        },
+      ],
     });
     const tool = agentEvent("run-1", 1, "tool", {
       phase: "start",

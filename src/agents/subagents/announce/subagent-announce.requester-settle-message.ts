@@ -43,7 +43,7 @@ export function buildRequesterSettleWakeMessage(params: {
         runId: child.runId,
         label: child.label ?? null,
       }),
-      `The child will resume only through sessions_send to ${child.childSessionKey}. Do not wait for its completion without sending the needed continuation.`,
+      `The child will resume only through sessions_send to ${child.childSessionKey} without mode, or with mode "resume"; mode "followup" starts a separate turn and ends this wait. Do not wait for its completion without sending the needed continuation.`,
       wrapPromptDataBlock({ label: "Acknowledgment", text: pauseNotice.acknowledgment }),
     ].join("\n");
   }

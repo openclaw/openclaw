@@ -249,9 +249,8 @@ function createGatewaySessionsTestHarness(startServer: boolean, setup?: GatewayS
   let sessionStoreCaseSeq = 0;
 
   beforeEach(async () => {
-    const { clearConfigCache, clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
+    const { clearRuntimeConfigSnapshot } = await getGatewayConfigModule();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     sessionCleanupMocks.clearSessionQueues.mockClear();
     sessionCleanupMocks.stopSessionResetSubagents.mockClear();
     sessionHookMocks.hasInternalHookListeners.mockReset().mockReturnValue(true);
@@ -387,13 +386,10 @@ function createGatewaySessionsTestHarness(startServer: boolean, setup?: GatewayS
       )}\n`,
       "utf-8",
     );
-    const { clearConfigCache, clearRuntimeConfigSnapshot, getRuntimeConfig } =
-      await getGatewayConfigModule();
+    const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await getGatewayConfigModule();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
 
     return {
-      clearConfigCache,
       clearRuntimeConfigSnapshot,
       configPath,
       getRuntimeConfig,
@@ -403,18 +399,16 @@ function createGatewaySessionsTestHarness(startServer: boolean, setup?: GatewayS
   }
 
   async function resetConfiguredGlobalAgentSessionStore({
-    clearConfigCache,
     clearRuntimeConfigSnapshot,
     configPath,
   }: Pick<
     Awaited<ReturnType<typeof createConfiguredGlobalAgentSessionStore>>,
-    "clearConfigCache" | "clearRuntimeConfigSnapshot" | "configPath"
+    "clearRuntimeConfigSnapshot" | "configPath"
   >) {
     testState.sessionStorePath = undefined;
     testState.sessionConfig = undefined;
     await fs.writeFile(configPath, "{}\n", "utf-8");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   }
 
   async function seedActiveMainSession() {

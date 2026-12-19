@@ -1,10 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { KeyedAsyncQueue, type KeyedAsyncQueueHooks } from "../../plugin-sdk/keyed-async-queue.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   createOpenClawTestState,
@@ -88,8 +88,7 @@ it.each(["begin", "chunk", "commit"])(
   async (stage) => {
     const params = await prepare(stage);
     const before = snapshot();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     // oxlint-disable-next-line typescript/unbound-method -- The observer calls the original with its queue receiver.
     const enqueue = KeyedAsyncQueue.prototype.enqueue;
     using lock = vi.spyOn(KeyedAsyncQueue.prototype, "enqueue").mockImplementation(function <T>(
@@ -102,8 +101,7 @@ it.each(["begin", "chunk", "commit"])(
         this,
         key,
         async () => {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           return task();
         },
         hooks,
@@ -112,18 +110,18 @@ it.each(["begin", "chunk", "commit"])(
     const pending = call(stage, params);
     try {
       await Promise.race([
-        entered.promise,
+        gate.entered,
         pending.then(() => {
           throw new Error("request did not acquire upload lock");
         }),
       ]);
       setEnabled(false);
-      release.resolve();
+      gate.release();
       expectDisabled(await pending);
       expect(snapshot()).toEqual(before);
       expect(lock).toHaveBeenCalled();
     } finally {
-      release.resolve();
+      gate.release();
       await pending;
     }
   },

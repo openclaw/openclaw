@@ -38,17 +38,21 @@ active mode before submission and reports supported modes in `action=list`.
 
 <Steps>
   <Step title="Configure auth">
-    Set an API key for any supported provider:
+    For Google's Gemini Omni, set a Gemini API key:
 
     ```bash
     export GEMINI_API_KEY="your-key"
     ```
 
   </Step>
-  <Step title="Pick a default model (optional)">
+  <Step title="Select Gemini Omni">
+    Google requires explicit selection. Set the default below or name
+    `google/gemini-omni-1.2-flash` in each request.
+
     ```bash
-    openclaw config set agents.defaults.mediaModels.video.primary "google/veo-3.1-fast-generate-preview"
+    openclaw config set agents.defaults.mediaModels.video.primary "google/gemini-omni-1.2-flash"
     ```
+
   </Step>
   <Step title="Ask the agent">
     > Generate a 5-second cinematic video of a friendly lobster surfing at sunset.
@@ -177,9 +181,11 @@ Standard value: `reference_audio`.
 </ParamField>
 
 <Note>
-Role hints are forwarded to the provider as-is. Standard values come from
-the `VideoGenerationAssetRole` union but providers may accept additional
-role strings. `*Roles` arrays must not have more entries than the
+Unsupported image roles skip incompatible providers before submission; generation
+fails if none support the role. Unlabeled inputs and third-party providers without
+role declarations keep existing behavior. For declared providers, standard image
+roles are trimmed and lowercased; custom image roles and video/audio roles pass
+through unchanged. `*Roles` arrays must not have more entries than the
 corresponding reference list; off-by-one mistakes fail with a clear error.
 Use an empty string to leave a slot unset. For xAI, set every image role to
 `reference_image` to use its `reference_images` generation mode; omit the
@@ -299,6 +305,11 @@ If a candidate fails during generation, its provider, model, and error log at
 | `status`   | Check the state of the in-flight video task for the current session without starting another generation. |
 | `list`     | Show available providers, models, and their capabilities.                                                |
 
+Exact retries reuse active or recently completed tasks. Local image, video, and
+audio references are loaded before duplicate detection, so replacing a file at
+the same path starts new work. Remote reference URLs are passed to the provider
+and remain URL-based identities; OpenClaw does not download them to detect changes.
+
 ## Model selection
 
 For `video_generate`, OpenClaw resolves the model in this order:
@@ -322,9 +333,9 @@ OpenClaw does not append auto-detected providers.
     defaults: {
       mediaModels: {
         video: {
-          primary: "google/veo-3.1-fast-generate-preview",
+          primary: "google/gemini-omni-1.2-flash",
           fallbacks: ["runway/gen4.5", "qwen/wan2.6-t2v"],
-          timeoutMs: 180000, // optional per-tool provider request timeout override
+          timeoutMs: 600000, // optional per-tool provider request timeout override
         },
       },
     },
@@ -397,17 +408,25 @@ OpenClaw does not append auto-detected providers.
     image-to-video through the configured graph.
   </Accordion>
   <Accordion title="fal">
-    Uses a queue-backed flow for long-running jobs. OpenClaw waits up to 20
-    minutes by default before treating an in-progress fal queue job as timed
-    out. Most fal video models
-    accept a single image reference. Seedance 2.0 reference-to-video
-    models accept up to 9 images, 3 videos, and 3 audio references, with
-    at most 12 total reference files.
+    The queue timeout defaults to 20 minutes. Choose a [fal endpoint](/providers/fal#video-generation)
+    for your input. Seedance reference-to-video accepts up to 9 images,
+    3 videos, and 3 audio references, with 12 files total.
   </Accordion>
-  <Accordion title="Google (Gemini / Veo)">
-    Supports one image or one video reference. Generated-audio requests are
-    ignored with a warning on the Gemini API path because that API rejects
-    the `generateAudio` parameter for current Veo video generation.
+  <Accordion title="Google (Gemini Omni Flash)">
+    Uses Gemini Omni Flash through the Interactions API and needs a Gemini API
+    key on a paid-tier project. Supports one local image. With the default
+    `first_frame` role, OpenClaw asks Omni to start from the image, but the
+    model decides how to use it; `reference_image` sends it as a guide. Other image roles such as `last_frame`,
+    remote image URLs, and video inputs are rejected. Durations run from 3 to 15 seconds. Omni always
+    generates audio, so the `audio` toggle is reported as ignored. Retired
+    `google/veo-*` models fail before any request is sent. Google stores each
+    request, including the prompt and any reference image, as an interaction
+    for its [retention period](https://aistudio.google.com/docs/interactions-overview#data-storage-retention).
+    Choose `google/gemini-omni-1.2-flash` explicitly per request or in
+    `agents.defaults.mediaModels.video`. A Gemini API key alone leaves
+    Google out of automatic video selection.
+    A custom Google base URL must serve both the Interactions API and the
+    Files API; Veo-only endpoints don't work.
   </Accordion>
   <Accordion title="Kie AI">
     Uses Kie's market task API for Kling, Grok Imagine, Wan, Hailuo, and
@@ -502,6 +521,7 @@ capabilities: {
     enabled: true,
     maxVideos: 1,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     maxInputImagesByModel: { "provider/reference-to-video": 9 },
     maxDurationSeconds: 5,
   },
@@ -523,6 +543,9 @@ mode support from those declarations.
 When one model in a provider has wider reference-input support than the
 rest, use `maxInputImagesByModel`, `maxInputVideosByModel`, or
 `maxInputAudiosByModel` instead of raising the mode-wide limit.
+
+See [provider role capabilities](/plugins/sdk-provider-plugins/media-and-search)
+for declarations and adapter-owned combination checks.
 
 ## Live tests
 

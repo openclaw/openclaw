@@ -172,7 +172,7 @@ it("keeps ordinary and source-only templates warm when their callers interleave"
   expect(backend.createTemplate).toHaveBeenCalledTimes(2);
 });
 
-it("reuses and refreshes source-only templates without running host filters", async () => {
+it("reuses and advances from source-only templates without running host filters", async () => {
   await configure("repository", "smudge", repo);
   const first = await createSourceOnly("template-first");
   const [original] = await listTemplatesAsync(process.env);
@@ -198,10 +198,8 @@ it("reuses and refreshes source-only templates without running host filters", as
   const third = await createSourceOnly("template-third");
   expect(await fs.readFile(path.join(third.path, "README.md"), "utf8")).toBe("new revision\r\n");
   expect(backend.createTemplate).toHaveBeenCalledTimes(2);
-  expect(backend.cloneTemplate).toHaveBeenCalledTimes(5);
-  expect((await readTemplateAsync(process.env, original!.cacheKey))?.id).not.toBe(
-    policyTemplate?.id,
-  );
+  expect(backend.cloneTemplate).toHaveBeenCalledTimes(4);
+  expect((await readTemplateAsync(process.env, original!.cacheKey))?.id).toBe(policyTemplate?.id);
   expect(await fs.readFile(path.join(policyTemplate!.path, "README.md"), "utf8")).toBe("base\r\n");
   await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
 });
