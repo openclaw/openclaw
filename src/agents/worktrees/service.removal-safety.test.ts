@@ -468,6 +468,447 @@ describe("managed removal custody", () => {
     await expect(git(repo, "show-ref", "--verify", pendingRef)).rejects.toThrow();
     expect(await git(repo, "branch", "--list", created.branch)).toBe("");
   });
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "preserves checkout files and Git administration when lossless removal hits a read-only directory",
+    async () => {
+      await fs.mkdir(path.join(repo, "locked"));
+      await fs.writeFile(path.join(repo, "locked", "nested.txt"), "keep-nested\n");
+      await fs.writeFile(path.join(repo, "sibling.txt"), "keep-sibling\n");
+      await git(repo, "add", "locked/nested.txt", "sibling.txt");
+      await git(repo, "commit", "-m", "add nested and sibling files");
+      await git(repo, "push", "origin", "main");
+      const created = await materialize("readonly-dir");
+      const nestedDir = path.join(created.path, "locked");
+
+      const adminDir = path.resolve(
+        created.path,
+        await git(created.path, "rev-parse", "--git-dir"),
+      );
+      const originalIndex = await fs.readFile(path.join(adminDir, "index"));
+      await fs.chmod(nestedDir, 0o555);
+      try {
+        await expect(service.removeIfLossless(created.id)).rejects.toThrow(/permission denied/i);
+        expect(await read(created.path, "locked/nested.txt")).toBe("keep-nested\n");
+        expect(await read(created.path, "sibling.txt")).toBe("keep-sibling\n");
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(adminDir, "index"))).toEqual(originalIndex);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+          `worktree ${await fs.realpath(created.path)}`,
+        );
+        expect(registry(created.id)?.removedAt).toBeUndefined();
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${created.id}`),
+        ).rejects.toThrow();
+      } finally {
+        await fs.chmod(nestedDir, 0o755);
+      }
+
+      await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+      await expect(fs.lstat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+    "does not block lossless removal on a symlink to an external read-only directory",
+    async () => {
+      const outside = path.join(root, "outside-locked");
+      await fs.mkdir(outside);
+      await fs.writeFile(path.join(outside, "data.txt"), "external\n");
+      await fs.symlink(outside, path.join(repo, "ext-link"));
+      await git(repo, "add", "ext-link");
+      await git(repo, "commit", "-m", "add symlink to external dir");
+      await git(repo, "push", "origin", "main");
+      await fs.chmod(outside, 0o555);
+      try {
+        const created = await materialize("symlink-readonly");
+
+        await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+        await expect(fs.lstat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(path.join(outside, "data.txt"), "utf8")).toBe("external\n");
+      } finally {
+        await fs.chmod(outside, 0o755);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux" && process.geteuid?.() !== 0)(
+    "preserves raw non-UTF-8 directory bytes in the lossless removability walk",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+      const created = await materialize("non-utf8-readonly");
+      const rawScratch = Buffer.concat([
+        Buffer.from(path.join(created.path, ".openclaw", "tmp")),
+        Buffer.from("/raw-"),
+        Buffer.from([0xff]),
+      ]);
+      const lockedDir = Buffer.concat([rawScratch, Buffer.from("/locked")]);
+      const nestedFile = Buffer.concat([lockedDir, Buffer.from("/keep.txt")]);
+      await fs.mkdir(lockedDir, { recursive: true });
+      await fs.writeFile(nestedFile, "keep-raw\n");
+      const adminDir = path.resolve(
+        created.path,
+        await git(created.path, "rev-parse", "--git-dir"),
+      );
+      const originalIndex = await fs.readFile(path.join(adminDir, "index"));
+
+      await fs.chmod(lockedDir, 0o555);
+      try {
+        await expect(service.removeIfLossless(created.id)).rejects.toThrow(/permission denied/i);
+        expect(await fs.readFile(nestedFile, "utf8")).toBe("keep-raw\n");
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(adminDir, "index"))).toEqual(originalIndex);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+          `worktree ${await fs.realpath(created.path)}`,
+        );
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${created.id}`),
+        ).rejects.toThrow();
+      } finally {
+        await fs.chmod(lockedDir, 0o755);
+      }
+
+      await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+      await expect(fs.lstat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "allows an empty ignored mode-000 directory while refusing a non-empty mode-000 directory",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const emptyCheckout = await materialize("empty-000");
+      const emptyLocked = path.join(emptyCheckout.path, ".openclaw", "tmp", "empty-000");
+      await fs.mkdir(emptyLocked, { recursive: true });
+      await fs.chmod(emptyLocked, 0o000);
+      try {
+        await expect(service.removeIfLossless(emptyCheckout.id)).resolves.toBe(true);
+        await expect(fs.lstat(emptyCheckout.path)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await fs.chmod(emptyLocked, 0o755).catch(() => undefined);
+      }
+
+      const nonemptyCheckout = await materialize("nonempty-000");
+      const nonemptyLocked = path.join(nonemptyCheckout.path, ".openclaw", "tmp", "nonempty-000");
+      const nestedFile = path.join(nonemptyLocked, "keep.txt");
+      await fs.mkdir(nonemptyLocked, { recursive: true });
+      await fs.writeFile(nestedFile, "keep-000\n");
+      const adminDir = path.resolve(
+        nonemptyCheckout.path,
+        await git(nonemptyCheckout.path, "rev-parse", "--git-dir"),
+      );
+      await fs.chmod(nonemptyLocked, 0o000);
+      try {
+        await expect(service.removeIfLossless(nonemptyCheckout.id)).rejects.toThrow(
+          /permission denied/i,
+        );
+        expect((await fs.lstat(nonemptyLocked)).mode & 0o777).toBe(0o000);
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${nonemptyCheckout.id}`),
+        ).rejects.toThrow();
+        await fs.chmod(nonemptyLocked, 0o755);
+        expect(await fs.readFile(nestedFile, "utf8")).toBe("keep-000\n");
+      } finally {
+        await fs.chmod(nonemptyLocked, 0o755).catch(() => undefined);
+      }
+
+      await expect(service.removeIfLossless(nonemptyCheckout.id)).resolves.toBe(true);
+      await expect(fs.lstat(nonemptyCheckout.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "runs the lossless permission walk only once for an ordinary checkout removal without buffer-dirent readdir",
+    async () => {
+      const created = await materialize("single-preflight-walk");
+      const realCreated = await fs.realpath(created.path);
+      const readdir = fs.readdir.bind(fs);
+      let bufferDirentWalks = 0;
+      let rootWalks = 0;
+      vi.spyOn(fs, "readdir").mockImplementation((async (
+        target: Parameters<typeof fs.readdir>[0],
+        options?: Parameters<typeof fs.readdir>[1],
+      ) => {
+        if (
+          typeof options === "object" &&
+          options !== null &&
+          options.encoding === "buffer" &&
+          options.withFileTypes === true
+        ) {
+          bufferDirentWalks += 1;
+        }
+        if (String(target) === created.path || String(target) === realCreated) {
+          rootWalks += 1;
+        }
+        return await readdir(target, options as never);
+      }) as typeof fs.readdir);
+
+      await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+      expect(bufferDirentWalks).toBe(0);
+      expect(rootWalks).toBe(1);
+    },
+  );
+
+  it.runIf(process.platform === "linux" && process.geteuid?.() !== 0)(
+    "remains compatible when stock Bun returns bare Buffers for encoding:buffer withFileTypes:true",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const readdir = fs.readdir.bind(fs);
+      vi.spyOn(fs, "readdir").mockImplementation((async (
+        target: Parameters<typeof fs.readdir>[0],
+        options?: Parameters<typeof fs.readdir>[1],
+      ) => {
+        if (
+          typeof options === "object" &&
+          options !== null &&
+          options.encoding === "buffer" &&
+          options.withFileTypes === true
+        ) {
+          return await readdir(target, { encoding: "buffer" } as never);
+        }
+        return await readdir(target, options as never);
+      }) as typeof fs.readdir);
+
+      const clean = await materialize("bun-clean-remove");
+      await expect(service.removeIfLossless(clean.id)).resolves.toBe(true);
+
+      const nonUtf8 = await materialize("bun-non-utf8-0555");
+      const rawDir = Buffer.concat([
+        Buffer.from(path.join(nonUtf8.path, ".openclaw", "tmp")),
+        Buffer.from("/bun-raw-"),
+        Buffer.from([0xff]),
+      ]);
+      const locked = Buffer.concat([rawDir, Buffer.from("/locked")]);
+      await fs.mkdir(locked, { recursive: true });
+      await fs.writeFile(Buffer.concat([locked, Buffer.from("/keep.txt")]), "bun-keep\n");
+      await fs.chmod(locked, 0o555);
+      try {
+        await expect(service.removeIfLossless(nonUtf8.id)).rejects.toThrow(/permission denied/i);
+      } finally {
+        await fs.chmod(locked, 0o755);
+      }
+      await expect(service.removeIfLossless(nonUtf8.id)).resolves.toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "refuses root-owned sticky directories containing foreign entries while allowing caller-owned entries",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const callerUid = process.geteuid!();
+      const rootUid = 0;
+
+      const blocked = await materialize("sticky-foreign-entry");
+      const stickyDir = path.join(blocked.path, ".openclaw", "tmp", "sticky-1777");
+      const foreignFile = path.join(stickyDir, "root-owned.txt");
+      await fs.mkdir(stickyDir, { recursive: true });
+      await fs.writeFile(foreignFile, "owned-by-root\n");
+      await fs.chmod(stickyDir, 0o1777);
+      const adminDir = path.resolve(
+        blocked.path,
+        await git(blocked.path, "rev-parse", "--git-dir"),
+      );
+      const originalIndex = await fs.readFile(path.join(adminDir, "index"));
+
+      const realLstat = fs.lstat.bind(fs);
+      const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        options?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        const stat = await realLstat(target, options as never);
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        if (key === stickyDir || key === foreignFile) {
+          return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+            uid: rootUid,
+          });
+        }
+        return stat;
+      }) as typeof fs.lstat);
+
+      try {
+        await expect(service.removeIfLossless(blocked.id)).rejects.toThrow(/permission denied/i);
+        expect(await fs.readFile(foreignFile, "utf8")).toBe("owned-by-root\n");
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(adminDir, "index"))).toEqual(originalIndex);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+          `worktree ${await fs.realpath(blocked.path)}`,
+        );
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${blocked.id}`),
+        ).rejects.toThrow();
+      } finally {
+        lstatSpy.mockRestore();
+      }
+      await expect(service.removeIfLossless(blocked.id)).resolves.toBe(true);
+
+      const allowed = await materialize("sticky-caller-entry");
+      const allowedSticky = path.join(allowed.path, ".openclaw", "tmp", "sticky-caller");
+      await fs.mkdir(allowedSticky, { recursive: true });
+      await fs.writeFile(path.join(allowedSticky, "caller.txt"), "owned-by-caller\n");
+      await fs.chmod(allowedSticky, 0o1777);
+
+      const allowedLstat = fs.lstat.bind(fs);
+      vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        options?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        const stat = await allowedLstat(target, options as never);
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        if (key === allowedSticky) {
+          return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+            uid: rootUid,
+          });
+        }
+        if (key === path.join(allowedSticky, "caller.txt")) {
+          return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+            uid: callerUid,
+          });
+        }
+        return stat;
+      }) as typeof fs.lstat);
+
+      await expect(service.removeIfLossless(allowed.id)).resolves.toBe(true);
+      await expect(fs.lstat(allowed.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform === "linux" && process.geteuid?.() !== 0)(
+    "falls back to raw buffer listing when decoded withFileTypes readdir throws ENOENT",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const created = await materialize("dirent-enoent-fallback");
+      const scratchDir = path.join(created.path, ".openclaw", "tmp");
+      const rawChild = Buffer.concat([
+        Buffer.from(scratchDir),
+        Buffer.from("/raw-"),
+        Buffer.from([0xff]),
+      ]);
+      const locked = Buffer.concat([rawChild, Buffer.from("/locked")]);
+      const keep = Buffer.concat([locked, Buffer.from("/keep.txt")]);
+      await fs.mkdir(locked, { recursive: true });
+      await fs.writeFile(keep, "must-survive\n");
+      await fs.chmod(locked, 0o555);
+
+      const realReaddir = fs.readdir.bind(fs);
+      const realScratch = await fs.realpath(scratchDir);
+      let bufferFallbackUsed = false;
+      vi.spyOn(fs, "readdir").mockImplementation((async (
+        target: Parameters<typeof fs.readdir>[0],
+        options?: Parameters<typeof fs.readdir>[1],
+      ) => {
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        if (
+          (key === scratchDir || key === realScratch) &&
+          typeof options === "object" &&
+          options !== null
+        ) {
+          if (options.withFileTypes === true && options.encoding !== "buffer") {
+            throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          }
+          if (options.encoding === "buffer") {
+            bufferFallbackUsed = true;
+          }
+        }
+        return await realReaddir(target, options as never);
+      }) as typeof fs.readdir);
+
+      try {
+        await expect(service.removeIfLossless(created.id)).rejects.toThrow(/permission denied/i);
+        expect(bufferFallbackUsed).toBe(true);
+        expect(await fs.readFile(keep, "utf8")).toBe("must-survive\n");
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${created.id}`),
+        ).rejects.toThrow();
+      } finally {
+        await fs.chmod(locked, 0o755);
+      }
+
+      await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "refuses foreign-owned unreadable mode-000 directories non-destructively without removing an empty sibling",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const otherUid = process.geteuid!() + 1;
+      const checkout = await materialize("other-user-two-000");
+      const emptyLocked = path.join(checkout.path, ".openclaw", "tmp", "a-empty-other-000");
+      const nonemptyLocked = path.join(checkout.path, ".openclaw", "tmp", "b-nonempty-other-000");
+      const keepFile = path.join(nonemptyLocked, "keep.txt");
+      await fs.mkdir(emptyLocked, { recursive: true });
+      await fs.mkdir(nonemptyLocked, { recursive: true });
+      await fs.writeFile(keepFile, "keep-other\n");
+      const adminDir = path.resolve(
+        checkout.path,
+        await git(checkout.path, "rev-parse", "--git-dir"),
+      );
+      const originalIndex = await fs.readFile(path.join(adminDir, "index"));
+      await fs.chmod(emptyLocked, 0o000);
+      await fs.chmod(nonemptyLocked, 0o000);
+
+      const realLstat = fs.lstat.bind(fs);
+      const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+        options?: Parameters<typeof fs.lstat>[1],
+      ) => {
+        const stat = await realLstat(target, options as never);
+        const key = Buffer.isBuffer(target) ? target.toString("utf8") : String(target);
+        return key === emptyLocked || key === nonemptyLocked
+          ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { uid: otherUid })
+          : stat;
+      }) as typeof fs.lstat);
+      const rmdirSpy = vi.spyOn(fs, "rmdir");
+      try {
+        await expect(service.removeIfLossless(checkout.id)).rejects.toThrow(/permission denied/i);
+        expect(rmdirSpy).not.toHaveBeenCalled();
+        expect((await realLstat(emptyLocked)).isDirectory()).toBe(true);
+        expect((await realLstat(nonemptyLocked)).isDirectory()).toBe(true);
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(adminDir, "index"))).toEqual(originalIndex);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+          `worktree ${await fs.realpath(checkout.path)}`,
+        );
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${checkout.id}`),
+        ).rejects.toThrow();
+        await fs.chmod(nonemptyLocked, 0o755);
+        expect(await fs.readFile(keepFile, "utf8")).toBe("keep-other\n");
+      } finally {
+        lstatSpy.mockRestore();
+        rmdirSpy.mockRestore();
+        await fs.chmod(emptyLocked, 0o755).catch(() => undefined);
+        await fs.chmod(nonemptyLocked, 0o755).catch(() => undefined);
+      }
+
+      await expect(service.removeIfLossless(checkout.id)).resolves.toBe(true);
+      await expect(realLstat(checkout.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
 });
 
 describe("managed exact-state retirement", () => {
