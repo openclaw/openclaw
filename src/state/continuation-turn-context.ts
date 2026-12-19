@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -11,18 +10,18 @@ import {
   type ContinuationEffectKind,
 } from "./continuation-effect-ledger.js";
 import { reenterApprovedPendingAction } from "./continuation-owner-decisions.js";
+import {
+  getActiveContinuationTurnContext,
+  runWithContinuationTurnContext,
+  type ContinuationTurnExecutionContext,
+} from "./continuation-turn-context-store.js";
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 
-export type ContinuationTurnExecutionContext = {
-  db: DatabaseSync;
-  turnRunId: string;
-  entryIds: readonly string[];
-  rootEntryIds: readonly string[];
-  frozenContextEntryIds?: readonly string[];
-  pendingActionId?: string | null;
-  existingInvocationKey?: string | null;
-  invocationHandle?: { invocationKey?: string };
+export {
+  getActiveContinuationTurnContext,
+  runWithContinuationTurnContext,
+  type ContinuationTurnExecutionContext,
 };
 
 export type ContinuationRouteHint = {
@@ -54,20 +53,6 @@ export class ContinuationEffectBlockedError extends Error {
     this.existingOpId = result.existingOpId;
     this.pendingActionId = result.pendingActionId;
   }
-}
-
-const continuationTurnContextStorage = new AsyncLocalStorage<ContinuationTurnExecutionContext>();
-
-/** @internal Directly tested; production calls via runWithAdoptedContinuationTurnContext. */
-export function runWithContinuationTurnContext<T>(
-  ctx: ContinuationTurnExecutionContext,
-  fn: () => T,
-): T {
-  return continuationTurnContextStorage.run(ctx, fn);
-}
-
-export function getActiveContinuationTurnContext(): ContinuationTurnExecutionContext | undefined {
-  return continuationTurnContextStorage.getStore();
 }
 
 function tryOpenExistingAgentDb(
@@ -183,7 +168,7 @@ export function runWithAdoptedContinuationTurnContext<T>(
   hint: ContinuationRouteHint,
   fn: () => T,
 ): T {
-  const existing = continuationTurnContextStorage.getStore();
+  const existing = getActiveContinuationTurnContext();
   if (existing) {
     return fn();
   }
@@ -191,7 +176,7 @@ export function runWithAdoptedContinuationTurnContext<T>(
   if (!resolved) {
     return fn();
   }
-  return continuationTurnContextStorage.run(resolved, fn);
+  return runWithContinuationTurnContext(resolved, fn);
 }
 
 export function claimActiveContinuationEffect(params: {
@@ -203,7 +188,7 @@ export function claimActiveContinuationEffect(params: {
   routeHint?: ContinuationRouteHint;
   now?: number;
 }): { opId: string; invocationKey: string; db: DatabaseSync } | undefined {
-  const ctx = continuationTurnContextStorage.getStore();
+  const ctx = getActiveContinuationTurnContext();
   if (!ctx) {
     if (hasAdoptedEntryOrLiveInventoryWithoutContext(params.routeHint)) {
       throw new ContinuationEffectBlockedError({ reason: "missing_continuation_context" });
@@ -302,7 +287,7 @@ export function recordActiveContinuationTimeoutBarrier(
 }
 
 export function assertActiveContinuationTurnNotFenced(routeHint?: ContinuationRouteHint): void {
-  const ctx = continuationTurnContextStorage.getStore();
+  const ctx = getActiveContinuationTurnContext();
   if (!ctx) {
     if (hasAdoptedEntryOrLiveInventoryWithoutContext(routeHint)) {
       throw new ContinuationEffectBlockedError({ reason: "missing_continuation_context" });

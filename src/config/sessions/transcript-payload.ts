@@ -17,7 +17,7 @@ import {
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
-import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context.js";
+import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context-store.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";

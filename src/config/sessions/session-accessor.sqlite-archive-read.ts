@@ -8,6 +8,7 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import { isDeliveryMirrorAssistantMessage } from "../../sessions/transcript-delivery-mirror.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -15,7 +16,6 @@ import {
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import {
   isAssistantResultEventForRun,
-  isDeliveryMirrorAssistantMessage,
   isEligibleRawContinuationBracketEventForRun,
   isVisibleAssistantResultEventForRun,
 } from "../../sessions/transcript-visible-record.js";

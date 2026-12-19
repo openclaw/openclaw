@@ -11,6 +11,7 @@ import {
 import { MODEL_FALLBACK_NOTICE_KIND } from "../shared/model-fallback-notice.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { readNestedToolActivity } from "./nested-tool-activity.js";
+import { isDeliveryMirrorAssistantMessage } from "./transcript-delivery-mirror.js";
 import {
   readSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
@@ -44,18 +45,6 @@ export function isVisibleAssistantResultEventForRun(event: unknown, runId: strin
   }
   const text = extractStoredAssistantText(event.message);
   return Boolean(text?.trim()) && !isSilentAssistantTranscriptMessage(event.message);
-}
-
-export function isDeliveryMirrorAssistantMessage(message: unknown): boolean {
-  if (!isRecord(message)) {
-    return false;
-  }
-  return (
-    message.display === true ||
-    message.model === "delivery-mirror" ||
-    isRecord(message.openclawDeliveryMirror) ||
-    Boolean(readTerminalSourceReplyDeliveryMirror(message))
-  );
 }
 
 export function isEligibleRawContinuationBracketEventForRun(

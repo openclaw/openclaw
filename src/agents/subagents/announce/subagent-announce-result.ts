@@ -2,7 +2,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
-import { isDeliveryMirrorAssistantMessage } from "../../../sessions/transcript-visible-record.js";
+import { isDeliveryMirrorAssistantMessage } from "../../../sessions/transcript-delivery-mirror.js";
 import { resolveRawAssistantAnswerParts } from "../../../shared/assistant-answer-text.js";
 import { truncateUtf16WithEllipsis } from "../../../shared/text-truncate.js";
 import {
