@@ -74,7 +74,7 @@ type AnthropicSseTextDelta = Record<string, unknown> & {
   delta: { text: string };
 };
 
-const ignoredAnthropicFrame = Symbol();
+const ignoredAnthropicFrame = Symbol("ignored Anthropic SSE frame");
 
 function isAnthropicSseTextDelta(event: unknown): event is AnthropicSseTextDelta {
   if (

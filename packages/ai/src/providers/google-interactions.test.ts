@@ -1240,12 +1240,13 @@ describe("google-interactions provider", () => {
     const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
       apiKey: "test-api-key",
     });
-    const events = await Array.fromAsync(stream);
-    expect(events.flatMap((event) => (event.type === "text_delta" ? [event.delta] : []))).toEqual([
-      "ab",
-      "c",
-      "d",
-    ]);
+    const deltas: string[] = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        deltas.push(event.delta);
+      }
+    }
+    expect(deltas).toEqual(["ab", "c", "d"]);
     expect((await stream.result()).content).toEqual([{ type: "text", text: "abcd" }]);
   });
 

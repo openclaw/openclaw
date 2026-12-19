@@ -109,12 +109,13 @@ it("coalesces text before projecting the current Anthropic content block", async
       frame([text(" c"), ...anthropicEvents.slice(7)]),
     ]),
   );
-  const events = await Array.fromAsync(stream);
-  expect(events.flatMap((event) => (event.type === "text_delta" ? [event.delta] : []))).toEqual([
-    "Hello",
-    " a b",
-    " c",
-  ]);
+  const deltas: string[] = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      deltas.push(event.delta);
+    }
+  }
+  expect(deltas).toEqual(["Hello", " a b", " c"]);
   expect((await stream.result()).content).toContainEqual({ type: "text", text: "Hello a b c" });
 });
 

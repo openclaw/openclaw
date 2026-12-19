@@ -188,7 +188,7 @@ export async function resolveNextResponsesEncryptedContentAttempt<
     : { kind: "reasoning-stripped", request: reasoningStripped };
 }
 
-const ignoredResponsesFrame = Symbol();
+const ignoredResponsesFrame = Symbol("ignored Responses SSE frame");
 
 type ResponsesSseTextDelta = Record<string, unknown> & { delta: string };
 

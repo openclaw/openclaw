@@ -114,7 +114,11 @@ describe("Responses SSE decoding", () => {
       ),
       encode(text("j"), text("k")),
     ]);
-    expect(await Array.fromAsync(stream)).toEqual([
+    const events: unknown[] = [];
+    for await (const event of stream) {
+      events.push(event);
+    }
+    expect(events).toEqual([
       text("ab"),
       annotation,
       text("c"),
