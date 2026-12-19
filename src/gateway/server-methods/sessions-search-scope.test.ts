@@ -136,7 +136,12 @@ async function seed(
 
 test("rejects rewritten agent selectors without changing search scope defaults", async () => {
   await withSearchState(async () => {
-    const cfg: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { sessionStore: { agentId: "main" } },
+        entries: { main: {}, work: {} },
+      },
+    };
     setRuntimeConfigSnapshot(cfg);
     const owner = ensureProfileForEmail("search-selector@example.test").id;
     const main = await seed("main", "main", owner, "needle");
@@ -166,9 +171,9 @@ test("rejects rewritten agent selectors without changing search scope defaults",
     ] as const) {
       const result = await search(context, client, { query: "needle", ...params });
       expect(result.ok, result.error?.message).toBe(true);
-      expect(result.payload?.results.map((hit) => hit.sessionKey).toSorted()).toEqual(
-        keys.toSorted(),
-      );
+      expect(
+        result.payload?.results.map((hit) => hit.sessionKey).toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(keys.toSorted((a, b) => a.localeCompare(b)));
     }
   });
 });
