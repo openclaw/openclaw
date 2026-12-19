@@ -62,6 +62,7 @@ import { resolveExplicitSessionName } from "../session-title-state.js";
 import {
   captureSessionSetupRepository,
   prepareSessionWorktree,
+  requestedSetupRepository,
   sessionWorktreeSetupRequest,
   type SessionWorktreeSetupRequest,
   resolveSessionWorktreeBase,
@@ -528,7 +529,7 @@ export async function prepareSessionWorkspaceForRun(params: {
       const database = readSource?.databaseIdentity;
       const expectsFreshClone =
         gitUrl &&
-        request?.direct &&
+        request &&
         pending &&
         !pending.baseCommit &&
         pending.setupConsent ===
@@ -572,9 +573,10 @@ export async function prepareSessionWorkspaceForRun(params: {
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
       pending ??= { titleSource: "" };
-      const clone = project && gitUrl ? { gitUrl, project } : undefined;
       const repository = request
-        ? await captureSessionSetupRepository(directory, clone)
+        ? project && gitUrl
+          ? await captureSessionSetupRepository(directory, { gitUrl, project })
+          : await requestedSetupRepository(cfg, directory, { projectId: saved.projectId })
         : undefined;
       const setupSource = request?.sourceFor(target, repository);
       assertProjectCurrent();

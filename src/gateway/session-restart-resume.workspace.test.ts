@@ -7,6 +7,7 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { requireGit } from "../agents/worktrees/git.js";
+import { resolveRepository } from "../agents/worktrees/repository-paths.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -17,6 +18,7 @@ import {
 } from "../config/sessions/session-entry-read-runtime.js";
 import * as storeCandidates from "../config/sessions/session-store-read-candidates.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as cloneRuntime from "../projects/project-clone-runtime.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -28,6 +30,7 @@ import {
   createOperatorRecoveryFixture,
   pairedOperator,
 } from "./operator-run-recovery.test-support.js";
+import { projectRequesterForClient } from "./project-access.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   createProductState,
@@ -38,6 +41,7 @@ import { projectPreparedSessionWorkspace } from "./session-lifecycle-preparation
 import * as restartResume from "./session-restart-resume.js";
 import {
   captureSessionSetupRepository,
+  prepareSessionWorktreeCreation,
   sessionWorktreeSetupRequest,
 } from "./session-worktree-preparation.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
@@ -63,10 +67,16 @@ it(
         "-m",
         "Initial",
       ]);
+      const originUrl = "https://github.com/example/project.git";
+      const upstream = path.join(state.workspaceDir, "upstream.git");
+      await requireGit(root, ["clone", "--bare", root, upstream]);
+      await requireGit(root, ["config", "protocol.https.allow", "never"]);
+      await requireGit(root, ["config", `url.${upstream}.insteadOf`, originUrl]);
+      await requireGit(root, ["remote", "add", "origin", originUrl]);
       const project = await registerClonedProjectRegistry({
         path: root,
         name: "Project",
-        originUrl: "https://github.com/example/project.git",
+        originUrl,
       });
       const token = "gateway-checkout-test";
       gateway = await startGatewayWithClient({
@@ -106,71 +116,187 @@ it(
   },
 );
 
+async function prepareRestartSetup(store: string, stateDir: string, workspaceDir: string) {
+  const shared = store === "shared" ? path.join(stateDir, "shared.json") : undefined;
+  const cfg = {
+    agents: { entries: { main: { workspace: workspaceDir } } },
+    ...(shared ? { session: { store: shared } } : {}),
+  };
+  setRuntimeConfigSnapshot(cfg);
+  const requester = await createOperatorRecoveryFixture({
+    stateDir,
+    profileId: ensureProfileForEmail("checkout@example.test").id,
+    context: createContext([], () => cfg),
+    config: cfg,
+    sourceIngress: "internal",
+    device: pairedOperator(),
+    parentSessionKey: null,
+    sessionKey: "agent:main:dashboard:restart-setup",
+  });
+  const { client, sourceAuthority, entry } = requester;
+  const target = { ...requester.target, storePath: shared ?? requester.target.storePath };
+  if (shared) {
+    replaceSessionEntrySync(
+      { ...target, storePath: path.join(stateDir, "shared.main.sqlite") },
+      entry,
+    );
+  }
+  const operatorSource = captureQueuedOperatorRecoverySource(sourceAuthority);
+  const setup = sessionWorktreeSetupRequest({
+    client,
+    authority: sourceAuthority,
+    runId: "opening",
+    getCurrentConfig: () => cfg,
+  });
+  if (!setup || operatorSource?.kind !== "gateway") {
+    throw new Error("Expected an admitted Gateway administrator");
+  }
+  const selected = path.join(workspaceDir, "selected");
+  await fs.mkdir(selected, { recursive: true });
+  await requireGit(selected, ["init", "-b", "main"]);
+  await requireGit(selected, [
+    "-c",
+    "user.name=OpenClaw Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "Initial",
+  ]);
+  const setupDatabaseIdentity = await withSessionEntryReadOnlyInWorker(
+    target,
+    () => {},
+    async (read, owner) => {
+      if (!read.ok) {
+        throw read.error;
+      }
+      return owner.source?.databaseIdentity;
+    },
+  );
+  return { client, setup, cfg, target, entry, operatorSource, selected, setupDatabaseIdentity };
+}
+
+it.for(
+  ["default", "shared"].flatMap((store) =>
+    ["fresh", "later registration", "different turn", "missing consent"].map((source) => ({
+      store,
+      source,
+    })),
+  ),
+)(
+  "resumes only the original fresh clone ($store store, $source)",
+  ({ store, source }, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir, workspaceDir }) => {
+      const { client, setup, cfg, target, entry, operatorSource, selected, setupDatabaseIdentity } =
+        await prepareRestartSetup(store, stateDir, workspaceDir);
+      const gitUrl = "https://github.com/example/restart.git";
+      await requireGit(selected, ["config", "protocol.https.allow", "never"]);
+      await requireGit(selected, ["remote", "add", "origin", gitUrl]);
+      await requireGit(selected, ["branch", "chosen"]);
+      const prepared = await prepareSessionWorktreeCreation({
+        cfg,
+        target: { key: target.sessionKey, agentId: target.agentId, storePath: target.storePath },
+        projectRequester: projectRequesterForClient(client, cfg),
+        projectGitUrl: gitUrl,
+        name: "restart-clone",
+        baseRef: "chosen",
+        deferWorktree: true,
+        hasInitialTurn: true,
+        titleSource: "",
+        useRequestedTitleSelection: false,
+        runSetupScript: setup,
+        commitGuard() {},
+        onTitleError() {},
+        onTitleStateChanged() {},
+      });
+      if (!prepared.ok || !prepared.value.pendingWorktree) {
+        throw new Error("Expected a pending clone request");
+      }
+      const workspace = projectPreparedSessionWorkspace(undefined, {
+        entry,
+        pendingWorktree: prepared.value.pendingWorktree,
+        pendingProjectGitUrl: gitUrl,
+        setupDatabaseIdentity,
+        preparedLifecycle: prepared.value,
+      });
+      expect(workspace.pendingWorktree?.setupConsent).toEqual(expect.any(String));
+      if (source === "later registration") {
+        await registerClonedProjectRegistry({ path: selected, name: "Later", originUrl: gitUrl });
+      }
+      using transport = vi
+        .spyOn(cloneRuntime, "cloneProjectCheckout")
+        .mockImplementation(async ({ target: destination }) => {
+          await fs.cp(selected, destination, { recursive: true });
+        });
+      let currentConfig: OpenClawConfig = cfg;
+      const starts: boolean[] = [];
+      let pinned: typeof workspace.pendingWorktree;
+      using checkout = vi
+        .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+        .mockImplementation(async (params) => {
+          pinned = (await readSessionEntryReadOnlyInWorker(target))?.pendingWorktree;
+          const check = params.canStartSetup;
+          starts.push(
+            Boolean(
+              params.runSetupScript &&
+              check &&
+              (await check.matchesRepository(await resolveRepository(params.repoRoot))) &&
+              check.allows(),
+            ),
+          );
+          if (check) {
+            currentConfig = { ...cfg, cloudWorkers: { requiredProfile: "cloud" } };
+            starts.push(check.allows());
+            currentConfig = cfg;
+          }
+          throw new Error("checkout interrupted");
+        });
+      replaceSessionEntrySync(target, {
+        ...entry,
+        ...workspace,
+        ...(source === "missing consent"
+          ? { pendingWorktree: prepared.value.pendingWorktree }
+          : {}),
+        updatedAt: Date.now(),
+        resumeAfterRestart: {
+          sourceRunId: source === "different turn" ? "another" : "opening",
+          operatorSource,
+        },
+      });
+      const context = createContext([], () => currentConfig);
+      context.resolveGatewayContext = () => context;
+      await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
+      expect(transport).toHaveBeenCalledTimes(source === "later registration" ? 0 : 1);
+      expect(checkout).toHaveBeenCalledOnce();
+      const saved = await readSessionEntryReadOnlyInWorker(target);
+      expect(saved?.pendingWorktree?.baseCommit).toBe(
+        await requireGit(selected, ["rev-parse", "HEAD"]),
+      );
+      expect(pinned).toEqual(saved?.pendingWorktree);
+      expect(starts).toEqual(source === "fresh" ? [true, false] : [false]);
+      if (source === "fresh") {
+        expect(saved?.pendingWorktree?.setupConsent).toEqual(expect.any(String));
+        expect(saved?.pendingWorktree?.setupConsent).not.toBe(
+          workspace.pendingWorktree?.setupConsent,
+        );
+      } else {
+        expect(saved?.pendingWorktree?.setupConsent).toBeUndefined();
+      }
+    }),
+);
+
 it.for(["default", "shared"] as const)(
   "resumes setup only for the admitted opening request after restart (%s store)",
   (store, { signal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir, workspaceDir }) => {
-      const shared = store === "shared" ? path.join(stateDir, "shared.json") : undefined;
-      const cfg = {
-        agents: { entries: { main: { workspace: workspaceDir } } },
-        ...(shared ? { session: { store: shared } } : {}),
-      };
-      setRuntimeConfigSnapshot(cfg);
-      const requester = await createOperatorRecoveryFixture({
-        stateDir,
-        profileId: ensureProfileForEmail("checkout@example.test").id,
-        context: createContext([], () => cfg),
-        config: cfg,
-        sourceIngress: "internal",
-        device: pairedOperator(),
-        parentSessionKey: null,
-        sessionKey: "agent:main:dashboard:restart-setup",
-      });
-      const { client, sourceAuthority, entry } = requester;
-      const target = { ...requester.target, storePath: shared ?? requester.target.storePath };
-      if (shared) {
-        replaceSessionEntrySync(
-          { ...target, storePath: path.join(stateDir, "shared.main.sqlite") },
-          entry,
-        );
-      }
-      const operatorSource = captureQueuedOperatorRecoverySource(sourceAuthority);
-      const setup = sessionWorktreeSetupRequest({
-        client,
-        authority: sourceAuthority,
-        runId: "opening",
-        getCurrentConfig: () => cfg,
-      });
-      if (!setup || operatorSource?.kind !== "gateway") {
-        throw new Error("Expected an admitted Gateway administrator");
-      }
-      const selected = path.join(workspaceDir, "selected");
-      await fs.mkdir(selected, { recursive: true });
-      await requireGit(selected, ["init", "-b", "main"]);
-      await requireGit(selected, [
-        "-c",
-        "user.name=OpenClaw Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "Initial",
-      ]);
+      const { setup, cfg, target, entry, operatorSource, selected, setupDatabaseIdentity } =
+        await prepareRestartSetup(store, stateDir, workspaceDir);
       const legacyIntent = { workspace: selected, name: "original", titleSource: "" };
       const workspace = projectPreparedSessionWorkspace(undefined, {
         entry,
         pendingWorktree: legacyIntent,
-        setupDatabaseIdentity: await withSessionEntryReadOnlyInWorker(
-          target,
-          () => {},
-          async (read, owner) => {
-            if (!read.ok) {
-              throw read.error;
-            }
-            return owner.source?.databaseIdentity;
-          },
-        ),
+        setupDatabaseIdentity,
         preparedLifecycle: {
           worktreeSetupSource: setup.sourceFor(
             target,

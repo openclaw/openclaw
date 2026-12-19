@@ -65,6 +65,7 @@ import { parseConfiguredProjectGitUrl } from "../projects/project-git-url.runtim
 import {
   findProjectsByCanonicalGitUrl,
   listWorkspaceProjects,
+  resolveProjectRegistry,
 } from "../projects/project-registry.js";
 import type { ProjectRegistryRecord } from "../projects/project-registry.types.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -285,13 +286,25 @@ export async function captureSessionSetupRepository(
   }
 }
 
-async function requestedSetupRepository(
+export async function requestedSetupRepository(
   cfg: OpenClawConfig,
   workspace: string,
-  projectGitUrl?: string,
-  checkout?: ResolvedRepository,
+  selection: { projectId?: string; projectGitUrl?: string; checkout?: ResolvedRepository },
 ) {
+  const { projectId, projectGitUrl, checkout } = selection;
   if (!projectGitUrl) {
+    if (projectId) {
+      const project = await resolveProjectRegistry(cfg, projectId).catch(() => undefined);
+      if (!project || project.id !== projectId) {
+        return undefined;
+      }
+      if (project.source === "cloned") {
+        const gitUrl = project.originUrl && parseConfiguredProjectGitUrl(project.originUrl)?.url;
+        return gitUrl
+          ? captureSessionSetupRepository(workspace, { gitUrl, project }, checkout)
+          : undefined;
+      }
+    }
     return captureSessionSetupRepository(workspace, undefined, checkout);
   }
   const gitUrl = parseConfiguredProjectGitUrl(projectGitUrl)?.url;
@@ -328,7 +341,6 @@ export function sessionWorktreeSetupRequest(params: SessionSetupCaller) {
     return false;
   }
   return {
-    direct: Boolean(client),
     sourceFor(target: { agentId: string; sessionKey: string }, repository: string | undefined) {
       return (
         repository &&
@@ -566,12 +578,11 @@ export async function prepareSessionWorktree(params: {
             ? {
                 matchesRepository: async (checkout) =>
                   setup.repository ===
-                  (await requestedSetupRepository(
-                    params.cfg,
-                    workspace,
-                    setup.projectGitUrl,
+                  (await requestedSetupRepository(params.cfg, workspace, {
+                    projectId: target.projectId,
+                    projectGitUrl: setup.projectGitUrl,
                     checkout,
-                  )),
+                  })),
                 allows: setup.allows,
               }
             : undefined,
@@ -849,7 +860,10 @@ export async function prepareSessionWorktreeCreation(params: {
   }
   const repository =
     setup && typeof workspace === "string"
-      ? await requestedSetupRepository(cfg, workspace, params.projectGitUrl)
+      ? await requestedSetupRepository(cfg, workspace, {
+          projectId: lifecycleTarget.projectId,
+          projectGitUrl: params.projectGitUrl,
+        })
       : undefined;
   commitGuard();
   const resolvedBase =

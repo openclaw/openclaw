@@ -15,7 +15,7 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import * as processes from "../../process/exec.js";
 import * as cloneRuntime from "../../projects/project-clone-runtime.js";
 import { refreshProjectClone } from "../../projects/project-clone.js";
-import { registerProjectRegistry } from "../../projects/project-registry.js";
+import { registerProjectRegistry, removeProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
@@ -418,6 +418,75 @@ test("sessions.create rejects an invalid worktree base before persisting the ses
   expect(readSession(storePath, sessionKey)).toBeUndefined();
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 });
+
+test.each([
+  { project: "other origin", deferred: false, allowed: false },
+  { project: "other origin", deferred: true, allowed: false },
+  { project: "missing origin", deferred: true, allowed: false },
+  { project: "matching", deferred: true, allowed: true },
+  { project: "local", deferred: true, allowed: true },
+  { project: "removed", deferred: false, allowed: false },
+] as const)(
+  "project ID setup checks the selected checkout ($project, deferred: $deferred)",
+  async ({ project, deferred, allowed }) => {
+    const { root, storePath } = await workspaceFixture("project-identity");
+    const repo = await initializeRepository(root, "selected");
+    await git(repo, "branch", "base");
+    if (project === "local" || project === "missing origin") {
+      await git(repo, "remote", "remove", "origin");
+      expect((await git(repo, "remote")).stdout.trim()).toBe("");
+    } else {
+      await git(repo, "config", "protocol.https.allow", "never");
+      await git(
+        repo,
+        "remote",
+        "set-url",
+        "origin",
+        project === "other origin" ? "https://github.com/example/other.git" : gitUrl,
+      );
+    }
+    const selected =
+      project === "local"
+        ? await registerProjectRegistry({ path: repo })
+        : await registerClonedProjectRegistry({ path: repo, name: "Selected", originUrl: gitUrl });
+    const key = "agent:main:dashboard:project-identity";
+    const context = runContext();
+    using setup = await observeSetup(repo, true);
+    const complete = repositorySetup.completeRepositoryWorktreeSetup;
+    using preparation = vi.spyOn(repositorySetup, "completeRepositoryWorktreeSetup");
+    if (project === "removed") {
+      preparation.mockImplementationOnce(async (...args) => {
+        expect(await removeProjectRegistry(selected)).toBe(true);
+        return complete(...args);
+      });
+    }
+    try {
+      await createRun(
+        {
+          key,
+          projectId: selected.id,
+          worktreeName: "selected",
+          worktreeBaseRef: "base",
+          ...(deferred ? { message: "start" } : {}),
+        },
+        { client: operatorClient(), context },
+      );
+      if (deferred) {
+        await settleWorkspaceRuns(context, storePath, key);
+      }
+      expect(readSession(storePath, key)).toMatchObject({
+        projectId: selected.id,
+        worktree: { repoRoot: repo },
+      });
+      if (project === "removed") {
+        expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
+      }
+      expect(setup.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    } finally {
+      await cleanupRun(context, storePath, key);
+    }
+  },
+);
 
 test("a redirected workspace preserves checkout without starting the replacement setup", async () => {
   const { root, workspace, storePath } = await workspaceFixture("redirected");
