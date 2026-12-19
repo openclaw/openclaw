@@ -16,6 +16,7 @@ import {
   resolveOpenClawIdSignInRoute,
 } from "../openclaw-id/channel.js";
 import type { OpenClawIdAccount } from "../openclaw-id/claw-store.js";
+import type { InviteRegistration } from "../openclaw-id/invite-profile.js";
 import { decodeInviteProfile, decodeInviteProofKey } from "../openclaw-id/invites-view.js";
 import { resolveOpenClawIdOwnerAccount } from "../openclaw-id/owner-account.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
@@ -812,7 +813,15 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       if ("ok" in profile) {
         return refuse(opts, profile);
       }
-      const input = { cap: params.cap, proofKey, ...profile };
+      const input: InviteRegistration = { cap: params.cap, proofKey, ...profile };
+      if (isMemberInvite && params.returning === "invite_token") {
+        const issuer = opts.context.getRuntimeConfig().gateway?.openclawId?.issuerUrl;
+        if (!issuer) {
+          return refuse(opts, { code: "unconfigured", detail: "OpenClaw ID is not configured." });
+        }
+        input.issueToken = (email, expiresAt) =>
+          accountSignIn.inviteToken(issuer, email, expiresAt);
+      }
       const result = isMemberInvite
         ? await service.registerInvite(channel, input)
         : await service.registerNodeInvite(channel, input);
@@ -822,6 +831,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       opts.respond(true, {
         status: result.status,
         link: await linkAfterWrite(service, opts),
+        ...("token" in result && result.token ? { token: result.token } : {}),
         ...("profileId" in result && result.profileId ? { profileId: result.profileId } : {}),
         ...(!isMemberInvite
           ? {

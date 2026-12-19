@@ -102,12 +102,15 @@ describe("Access page", () => {
   });
 
   it("keeps the existing-person selection local to invite registration", async () => {
-    const { container, request } = await mountPage([
-      linked({
-        rootPub: pendingInvite.pending!.devicePub,
-        existingProfiles: [{ id: "person-mia", displayName: "Mia's existing profile" }],
-      }),
-    ]);
+    const { container, request } = await mountPage(
+      [
+        linked({
+          rootPub: pendingInvite.pending!.devicePub,
+          existingProfiles: [{ id: "person-mia", displayName: "Mia's existing profile" }],
+        }),
+      ],
+      { token: "sealed-invitation" },
+    );
     await vi.waitFor(() =>
       expect(container.querySelector('[aria-label="Existing person on this claw"]')).not.toBeNull(),
     );
@@ -128,6 +131,13 @@ describe("Access page", () => {
         expect.objectContaining({ action: "register_invite", existingProfileId: "person-mia" }),
       ),
     );
+    await vi.waitFor(() => expect(container.querySelector(".ocid-access__url")).not.toBeNull());
+    const url = container.querySelector(".ocid-access__url")?.textContent ?? "";
+    expect(request.mock.calls.filter(([method]) => method === "openclawId.authority")).toHaveLength(
+      1,
+    );
+    expect(url).toContain("&invite_token=sealed-invitation");
+    expect(url).not.toContain("friend@example.test");
     const { signAsOwner } = await import("./owner-signing.ts");
     expect(signAsOwner).toHaveBeenLastCalledWith(
       expect.anything(),
@@ -400,7 +410,7 @@ describe("Access page", () => {
         statement: { signed: { op: "remove_node", peer_key: "iroh:node" } },
       }),
     );
-    pending.resolve({});
+    pending.resolve({ token: "sealed-invitation" });
     await vi.waitFor(() => expect(container.textContent).toContain("Send this link privately."));
     expect(button(container, "Add node")?.disabled).toBe(false);
   });

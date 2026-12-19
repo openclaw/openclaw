@@ -31,6 +31,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
     "Access changed or could not be updated. Refresh this page and review the current access before trying again.",
   seq_conflict:
     "Access changed while you were making this update. Refresh this page and review the current access before trying again.",
+  invite_signin_unavailable: "No invite link was created. Try again when OpenClaw ID is available.",
   invite_not_pending:
     "This request is no longer waiting for approval. Refresh this page to see its status.",
   invite_unknown: "This invitation is no longer available. Refresh this page to see its status.",
