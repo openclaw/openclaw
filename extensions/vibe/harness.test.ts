@@ -1,0 +1,1001 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as AgentHarnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
+import type {
+  AgentHarnessAttemptParamsV2,
+  AgentHarnessAttemptResult,
+  AnyAgentTool,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
+import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
+import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
+import {
+  loadUserTurnTranscriptRecorderFactoryForTest,
+  runInHarnessToolAuthorityForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { isPidDefinitelyDead } from "openclaw/plugin-sdk/process-runtime";
+import type * as TranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createVibeAgentHarness as createHarnessImpl, type VibeSessionBinding } from "./harness.js";
+
+const writes = vi.hoisted(() => ({
+  append: vi.fn(async (params: { messages: unknown[] }) => params.messages),
+  publish: vi.fn(async () => undefined),
+}));
+vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof TranscriptRuntime>()),
+  appendSessionTranscriptMessagesByIdentity: writes.append,
+  publishSessionTranscriptUpdateByIdentity: writes.publish,
+}));
+const approvals = vi.hoisted(() => ({
+  load: vi.fn<typeof ExecApprovalsRuntime.loadExecApprovalsReadOnlyAsync>(),
+}));
+vi.mock("openclaw/plugin-sdk/exec-approvals-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof ExecApprovalsRuntime>()),
+  loadExecApprovalsReadOnlyAsync: approvals.load,
+}));
+
+const fixture = fileURLToPath(
+  new URL("./src/test-support/fake-vibe-app-server.mjs", import.meta.url),
+);
+let workspace: string;
+beforeAll(async () => {
+  workspace = await mkdtemp(join(tmpdir(), "vibe-harness-test-"));
+});
+afterAll(() => rm(workspace, { recursive: true, force: true }));
+beforeEach(() => {
+  approvals.load.mockResolvedValue({ version: 1, agents: {} });
+  vi.spyOn(SessionManager, "openModelContextAsync").mockResolvedValue(SessionManager.inMemory());
+  vi.stubEnv("OPENCLAW_STATE_DIR", join(workspace, "state"));
+});
+const harnesses = new Set<ReturnType<typeof createHarnessImpl>>();
+afterEach(async () => {
+  await Promise.all([...harnesses].map(async (harness) => await harness.dispose?.()));
+  harnesses.clear();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  writes.append.mockClear();
+});
+
+function lookupTool(
+  execute = vi.fn(async (_id: string, args: unknown) => ({
+    content: [{ type: "text" as const, text: `found ${JSON.stringify(args)}` }],
+    details: {},
+  })),
+) {
+  const tool = {
+    name: "lookup",
+    label: "Lookup",
+    description: "Looks something up.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string" } },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    execute,
+  } as unknown as AnyAgentTool;
+  return { tool, execute };
+}
+
+function chat(name: string) {
+  const sessionId = crypto.randomUUID();
+  const sessionKey = "agent:main:" + name;
+  return {
+    sessionId,
+    sessionKey,
+    sessionFile: join(workspace, sessionId + ".jsonl"),
+    sessionTarget: { sessionKey, sessionId, storePath: join(workspace, "sessions.json") },
+  };
+}
+
+function setup(
+  options: { idleReleaseMs?: number; interruptGraceMs?: number; tools?: AnyAgentTool[] } = {},
+) {
+  const log = join(workspace, `${crypto.randomUUID()}.jsonl`);
+  vi.stubEnv("VIBE_FAKE_LOG", log);
+  const bindings = new Map<string, VibeSessionBinding>();
+  const warn = vi.fn();
+  const harness = createHarnessImpl({
+    logger: { warn },
+    binaryPath: fixture,
+    idleReleaseMs: options.idleReleaseMs,
+    interruptGraceMs: options.interruptGraceMs,
+    sessionStore: {
+      lookup: async (key) => bindings.get(key),
+      register: async (key, value) => void bindings.set(key, value),
+      delete: async (key) => bindings.delete(key),
+    },
+  });
+  harnesses.add(harness);
+  const requestApproval = vi.fn(async () => ({ decision: "allow-once" as const }));
+  const events: Array<{ stream: string; data: Record<string, unknown> }> = [];
+  const authStorage = AuthStorage.inMemory();
+  const sessionId = crypto.randomUUID();
+  const params: AgentHarnessAttemptParamsV2 = {
+    runId: crypto.randomUUID(),
+    sessionId,
+    sessionKey: "agent:main:vibe-test",
+    agentId: "main",
+    workspaceDir: workspace,
+    agentDir: workspace,
+    provider: "mistral",
+    modelId: "mistral-large-4-0",
+    model: {
+      id: "mistral-large-4-0",
+      name: "Mistral Large 4",
+      provider: "mistral",
+      api: "openai-completions",
+      baseUrl: "https://api.mistral.ai/v1",
+      reasoning: true,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 8192,
+    },
+    authStorage,
+    modelRegistry: ModelRegistry.inMemory(authStorage),
+    thinkLevel: "medium",
+    sessionFile: join(workspace, "session.jsonl"),
+    timeoutMs: 10_000,
+    prompt: "hello",
+    sessionTarget: {
+      sessionId: "transcript-id",
+      sessionKey: "agent:main:vibe-test",
+      storePath: join(workspace, "sessions.json"),
+    },
+    authProfileStore: { version: 1, profiles: {} },
+    onAgentEvent: async (event) => void events.push(event),
+    hostCapabilities: {
+      kind: "agent-harness-host-capability",
+      version: 1,
+      assertActive: () => undefined,
+      bindToolSurface: (tools) => tools,
+      createToolSurfaceAsync: async () => options.tools ?? [],
+      runBeforeToolCall: async (request) => ({ blocked: false, params: request.params }),
+      requestApproval,
+      waitForApproval: vi.fn(async () => undefined),
+    },
+  };
+  const run = (overrides: Partial<AgentHarnessAttemptParamsV2> = {}) =>
+    runInHarnessToolAuthorityForTest(
+      { ...params, runId: crypto.randomUUID(), ...overrides },
+      "vibe",
+      (admitted) => harness.runAttempt(admitted),
+    );
+  const requests = async () =>
+    (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { pid: number; method: string; params: Record<string, unknown> },
+      );
+  return { harness, params, run, requests, events, bindings, requestApproval, warn };
+}
+
+async function correctionRecorder(text: string) {
+  const create = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const recorder = create({ input: { text }, target: () => undefined });
+  const persistApproved = vi.spyOn(recorder, "persistApproved").mockResolvedValue(undefined);
+  vi.spyOn(recorder, "hasPersisted").mockImplementation(
+    () => persistApproved.mock.calls.length > 0,
+  );
+  return { recorder, persistApproved };
+}
+
+function terminal(result: AgentHarnessAttemptResult) {
+  if (!("terminal" in result)) {
+    throw new Error("Vibe must return a canonical attempt terminal.");
+  }
+  return result.terminal;
+}
+
+describe("Vibe app-server harness", () => {
+  it("offers the signed-in model with its native thinking default instead of off", async () => {
+    const { harness } = setup();
+    const models = await harness.loadModelCatalog?.({
+      config: {},
+      agentId: "main",
+      agentDir: workspace,
+      workspaceDir: workspace,
+    });
+    expect(models).toMatchObject([
+      {
+        id: "mistral-5-0-nano",
+        reasoning: true,
+        compat: { thinkingLevels: ["low", "high", "max"], defaultThinkingLevel: "high" },
+      },
+    ]);
+  });
+
+  it("verifies the signed-in model before the workspace exists without starting a session", async () => {
+    const { harness, requests } = setup();
+    const ctx = {
+      config: {},
+      provider: "mistral",
+      modelId: "mistral-5-0-nano",
+      workspaceDir: join(workspace, "not-created"),
+      signal: AbortSignal.timeout(10000),
+      assertCurrent: vi.fn(),
+    };
+    await harness.verifySetup?.(ctx);
+    await expect(harness.verifySetup?.({ ...ctx, modelId: "mistral-large-4-0" })).rejects.toThrow(
+      "not available",
+    );
+    await expect(harness.verifySetup?.({ ...ctx, modelId: "mistral-local" })).rejects.toThrow(
+      "not available",
+    );
+    expect((await requests()).map((r) => r.method)).not.toContain("session/start");
+  });
+
+  it.each([false, true])("compacts only the matching session (idle: %s)", async (idle) => {
+    const { run, harness, params, bindings, requests } = setup(idle ? { idleReleaseMs: 20 } : {});
+    await run({ resolvedApiKey: "test" });
+    const input = {
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      sessionFile: params.sessionFile,
+      workspaceDir: params.workspaceDir,
+      model: params.modelId,
+      provider: params.provider,
+      currentTokenCount: 1234,
+      customInstructions: "Keep decisions",
+      resolvedApiKey: "test",
+      hostCapabilities: {
+        kind: "agent-harness-host-capability" as const,
+        version: 1 as const,
+        assertActive: vi.fn(),
+        retainSourceAuthority: () => undefined,
+      },
+    };
+    const saved = bindings.get(input.sessionId)?.sessionId;
+    if (idle) {
+      await vi.waitFor(async () =>
+        expect((await requests()).some((request) => request.method === "process/end")).toBe(true),
+      );
+    }
+    expect(await harness.compact?.({ ...input, model: "another-model" })).toMatchObject({
+      ok: false,
+      compacted: false,
+    });
+    expect(await harness.compact?.({ ...input, resolvedApiKey: "other" })).toMatchObject({
+      ok: false,
+      compacted: false,
+    });
+    expect(await harness.compact?.(input)).toMatchObject({
+      ok: true,
+      compacted: true,
+      result: { summary: "Saved context", tokensBefore: 1234 },
+    });
+    if (idle) {
+      expect(
+        (await requests())
+          .filter((r) => r.method === "session/resume")
+          .map((r) => r.params.sessionId),
+      ).toEqual([saved]);
+    }
+    await run({ resolvedApiKey: "test" });
+    const calls = await requests();
+    expect(calls.filter((r) => r.method === "session/compact").map((r) => r.params)).toEqual([
+      { sessionId: saved, extraInstructions: "Keep decisions" },
+    ]);
+    expect(calls.filter((r) => r.method === "session/start")).toHaveLength(1);
+  });
+
+  it("sends prepared images in order with the current prompt", async () => {
+    const { run, requests } = setup();
+    await run({
+      prompt: "Compare",
+      images: [
+        { type: "image", mimeType: "image/png", data: "AQ==" },
+        { type: "image", mimeType: "image/jpeg", data: "Ag==" },
+      ],
+    });
+    expect(
+      (await requests()).find((request) => request.method === "turn/start")?.params.message,
+    ).toEqual([
+      { type: "text", text: "Compare" },
+      {
+        type: "image",
+        attachment: {
+          alias: "image-1",
+          mimeType: "image/png",
+          source: { kind: "inline", data: "AQ==" },
+        },
+      },
+      {
+        type: "image",
+        attachment: {
+          alias: "image-2",
+          mimeType: "image/jpeg",
+          source: { kind: "inline", data: "Ag==" },
+        },
+      },
+    ]);
+  });
+
+  it("only claims explicit vibe routes on Mistral's official endpoint", () => {
+    const { harness } = setup();
+    const supported = (modelProvider: Record<string, unknown>, requestedRuntime = "vibe") =>
+      harness.supports({
+        provider: "mistral",
+        modelId: "mistral-large-4-0",
+        requestedRuntime,
+        modelProvider,
+      }).supported;
+    expect(supported({ endpointOverrides: "none" })).toBe(true);
+    expect(supported({ endpointOverrides: "present", baseUrl: "https://proxy.example/v1" })).toBe(
+      false,
+    );
+    expect(supported({ endpointOverrides: "none" }, "auto")).toBe(false);
+  });
+
+  it("shares one process across ten concurrent chats, with distinct sessions and warm turns", async () => {
+    const { run, requests, bindings } = setup();
+    const chats = Array.from({ length: 10 }, (_, n) => chat("chat-" + n));
+    const replies = await Promise.all(
+      chats.map((input) => run({ ...input, prompt: input.sessionKey })),
+    );
+    expect(replies.map((r) => r.assistantTexts)).toEqual(
+      chats.map((c) => ["echo: " + c.sessionKey]),
+    );
+    expect(new Set((await requests()).map((r) => r.pid)).size).toBe(1);
+    expect(new Set([...bindings.values()].map((b) => b.sessionId)).size).toBe(10);
+    await Promise.all(chats.map((input) => run(input)));
+    expect((await requests()).filter((r) => r.method === "initialize")).toHaveLength(10);
+  }, 20000);
+
+  it("does not share across API keys, profiles or workspaces", async () => {
+    const { run, requests } = setup();
+    const other = await mkdtemp(join(workspace, "other-"));
+    await run({ ...chat("one"), resolvedApiKey: "a" });
+    await run({ ...chat("two"), resolvedApiKey: "b" });
+    await run({ ...chat("three"), resolvedApiKey: "b", authProfileId: "mistral:work" });
+    await run({ ...chat("four"), resolvedApiKey: "a", workspaceDir: other });
+    const starts = (await requests()).filter((r) => r.method === "session/start");
+    expect(new Set(starts.map((r) => r.pid)).size).toBe(4);
+  });
+
+  it("routes concurrent tools and approvals with matching RPC ids to the correct chat", async () => {
+    const { run, params, requests } = setup();
+    const invoke = (name: string, decision: "deny" | "allow-once", prompt: string) =>
+      run({
+        ...chat(name),
+        prompt,
+        hostCapabilities: {
+          ...params.hostCapabilities,
+          createToolSurfaceAsync: async () => [
+            lookupTool(
+              vi.fn(async () => ({
+                content: [{ type: "text" as const, text: name }],
+                details: {},
+              })),
+            ).tool,
+          ],
+          requestApproval: async () => ({ decision }),
+        },
+      });
+    const pair = (prompt: string) =>
+      Promise.all([invoke("one", "deny", prompt), invoke("two", "allow-once", prompt)]);
+    const [first, second] = await pair("call-tool");
+    expect(first.assistantTexts).toEqual(["tool said one"]);
+    expect(second.assistantTexts).toEqual(["tool said two"]);
+    const [a, b] = await pair("needs-approval");
+    expect(a.assistantTexts).toEqual(["approval deny"]);
+    expect(b.assistantTexts).toEqual(["approval approve"]);
+    expect(new Set((await requests()).map((r) => r.pid)).size).toBe(1);
+  });
+
+  it("interrupts a parked turn without cutting off a sibling awaiting approval", async () => {
+    const { run, requests, requestApproval, warn } = setup({ interruptGraceMs: 200 });
+    const approval = Promise.withResolvers<{ decision: "allow-once" }>();
+    requestApproval.mockReturnValueOnce(approval.promise);
+    const healthy = run({ ...chat("healthy"), prompt: "needs-approval" });
+    await vi.waitFor(() => expect(requestApproval).toHaveBeenCalledOnce(), { timeout: 5000 });
+    try {
+      expect(terminal(await run({ prompt: "hang-parked", timeoutMs: 500 })).kind).toBe("timeout");
+      const log = await requests();
+      const interrupted = log.find((r) => r.method === "turn/interrupt");
+      expect(interrupted).toBeDefined();
+      expect(log.filter((r) => r.method === "session/resume")).toMatchObject([
+        {
+          pid: log[0].pid,
+          params: { sessionId: interrupted?.params.sessionId, interruptLeftTurn: true },
+        },
+      ]);
+      expect(log.filter((r) => r.method === "turn/start")).toHaveLength(2);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      approval.resolve({ decision: "allow-once" });
+    }
+    expect((await healthy).assistantTexts).toEqual(["approval approve"]);
+    expect((await run()).assistantTexts).toEqual(["echo: hello"]);
+    expect(new Set((await requests()).map((r) => r.pid)).size).toBe(1);
+  });
+
+  it.each(["foreign", "running"])(
+    "retires the process if recovery returns a %s session",
+    async (fault) => {
+      const { run, requests } = setup({ interruptGraceMs: 200 });
+      const sibling = chat("sibling");
+      await run(sibling);
+      const result = await run({ prompt: "hang-parked-" + fault, timeoutMs: 500 });
+      expect(terminal(result).kind).toBe("timeout");
+      expect((await run(sibling)).assistantTexts).toEqual(["echo: hello"]);
+      const log = await requests();
+      expect(log.some((r) => r.method === "session/resume" && r.pid === log[0].pid)).toBe(true);
+      expect(
+        log.some((r) => r.method === "session/stop" && r.params.sessionId === "another-session"),
+      ).toBe(false);
+      expect(log.at(-1)?.pid).not.toBe(log[0].pid);
+    },
+  );
+
+  it("drains a healthy sibling while routing new turns away from an unresponsive channel", async () => {
+    const { run, requests, requestApproval, warn } = setup({ interruptGraceMs: 800 });
+    const approval = Promise.withResolvers<{ decision: "allow-once" }>();
+    requestApproval.mockReturnValueOnce(approval.promise);
+    const warm = chat("warm");
+    await run(warm);
+    const healthy = run({ ...chat("healthy"), prompt: "needs-approval" });
+    await vi.waitFor(() => expect(requestApproval).toHaveBeenCalledOnce());
+    const stuck = run({ prompt: "hang-stop", timeoutMs: 500 });
+    try {
+      await vi.waitFor(() => expect(warn).toHaveBeenCalled(), { timeout: 3500 });
+      expect((await run(warm)).assistantTexts).toEqual(["echo: hello"]);
+    } finally {
+      approval.resolve({ decision: "allow-once" });
+    }
+    expect((await healthy).assistantTexts).toEqual(["approval approve"]);
+    expect(terminal(await stuck).kind).toBe("timeout");
+    const log = await requests();
+    const original = log[0].pid;
+    expect(log.find((r) => r.method === "callback/result")?.pid).toBe(original);
+    const resumes = log.filter((r) => r.method === "session/resume");
+    expect(resumes).toHaveLength(1);
+    expect(resumes[0].pid).not.toBe(original);
+    expect(isPidDefinitelyDead(original)).toBe(true);
+  });
+
+  it("bounds retirement even if a sibling cannot finish", async () => {
+    const { run, requests } = setup({ interruptGraceMs: 80 });
+    const pending = run({ ...chat("blocked"), prompt: "slow" });
+    await vi.waitFor(async () =>
+      expect((await requests()).some((r) => r.method === "turn/start")).toBe(true),
+    );
+    const stuck = await run({ prompt: "freeze-process", timeoutMs: 500 });
+    expect(terminal(stuck).kind).toBe("timeout");
+    expect(terminal(await pending).kind).not.toBe("ok");
+    expect(isPidDefinitelyDead((await requests())[0].pid)).toBe(true);
+  }, 4000);
+
+  it("retires a frozen process when session shutdown is not acknowledged and resumes on a fresh process", async () => {
+    const { run, requests } = setup({ interruptGraceMs: 80 });
+    const sibling = chat("sibling");
+    await run(sibling);
+    const stuck = await run({ prompt: "freeze-process", timeoutMs: 500 });
+    expect(terminal(stuck).kind).toBe("timeout");
+    expect((await run(sibling)).assistantTexts).toEqual(["echo: hello"]);
+    const starts = (await requests()).filter((r) => r.method === "initialize");
+    expect(starts).toHaveLength(3);
+    expect(starts[0].pid).toBe(starts[1].pid);
+    expect(starts[2].pid).not.toBe(starts[0].pid);
+    expect((await requests()).some((r) => r.method === "session/resume")).toBe(true);
+  });
+
+  it("streams the reply, records it, and reuses the open Vibe session on the next turn", async () => {
+    const { run, requests, events } = setup();
+    const first = await run({ prompt: "hello" });
+    expect(terminal(first).kind).toBe("ok");
+    expect(first.assistantTexts).toEqual(["echo: hello"]);
+    expect(
+      events
+        .filter((event) => event.stream === "assistant")
+        .map((event) => event.data.delta)
+        .join(""),
+    ).toBe("echo: hello");
+    expect(writes.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messages: [
+          expect.objectContaining({ message: expect.objectContaining({ role: "assistant" }) }),
+        ],
+      }),
+    );
+    const second = await run({ prompt: "again" });
+    expect(second.assistantTexts).toEqual(["echo: again"]);
+    const methods = (await requests()).map((request) => request.method);
+    expect(methods.filter((method) => method === "initialize")).toHaveLength(1);
+    expect(methods.filter((method) => method === "session/start")).toHaveLength(1);
+    expect(methods.filter((method) => method === "turn/start")).toHaveLength(2);
+  });
+
+  it("fills notification gaps in order without repeating a tool or a turn", async () => {
+    const { tool, execute } = lookupTool();
+    const { run, requests, events } = setup({ tools: [tool] });
+    const result = await run({ prompt: "call-tool fault-lost" });
+    const answer = 'tool said found {"query":"penguins"}';
+    expect(result.assistantTexts).toEqual([answer]);
+    expect(
+      events
+        .filter((event) => event.stream === "assistant")
+        .map((event) => event.data.delta)
+        .join(""),
+    ).toBe(answer);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect((await requests()).filter((r) => r.method === "turn/start")).toHaveLength(1);
+    expect((await run({ prompt: "next" })).assistantTexts).toEqual(["echo: next"]);
+  });
+
+  it("ignores duplicate live deltas without reading history", async () => {
+    const { run, requests } = setup();
+    expect((await run({ prompt: "fault-duplicate" })).assistantTexts).toEqual([
+      "echo: fault-duplicate",
+    ]);
+    expect((await requests()).some((r) => r.method === "events/read")).toBe(false);
+  });
+
+  it.each(["expired", "foreign"])(
+    "rejects %s replay data and resumes on the next turn",
+    async (fault) => {
+      const { run, requests } = setup();
+      const result = await run({ prompt: `fault-${fault}` });
+      expect(terminal(result)).toMatchObject({
+        kind: "failed",
+        error: expect.objectContaining({ message: expect.stringContaining("missing Vibe events") }),
+      });
+      expect(result.assistantTexts).toEqual([]);
+      expect((await run({ prompt: "next" })).assistantTexts).toEqual(["echo: next"]);
+      expect((await requests()).filter((r) => r.method === "session/resume")).toHaveLength(1);
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
+    "reaps a running child when the app server crashes",
+    async () => {
+      const { run, requests } = setup();
+      const result = await run({ prompt: "crash-with-child" });
+      expect(terminal(result).kind).toBe("failed");
+      const pid = (await requests()).find((request) => request.method === "child")?.params.pid;
+      if (typeof pid !== "number") {
+        throw new Error("Vibe fixture did not start its command");
+      }
+      expect(isPidDefinitelyDead(pid)).toBe(true);
+    },
+  );
+
+  it("separates per-turn tokens from the latest context and counts each model response once", async () => {
+    const { run, params } = setup();
+    const reportOutputTokens = vi.fn();
+    for (const prompt of ["usage-check", "usage-check again"]) {
+      const result = await run({
+        prompt,
+        hostCapabilities: { ...params.hostCapabilities, reportOutputTokens },
+      });
+      expect(result.contextTokens).toBe(128000);
+      expect(writes.append).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messages: [
+            expect.objectContaining({
+              message: expect.objectContaining({
+                role: "assistant",
+                usage: expect.objectContaining({ totalTokens: 280, cacheRead: 120 }),
+              }),
+            }),
+          ],
+        }),
+      );
+      expect(result.attemptUsage).toMatchObject({
+        input: 140,
+        output: 20,
+        cacheRead: 120,
+        total: 280,
+        contextUsage: { state: "available", promptTokens: 160, totalTokens: 168 },
+      });
+    }
+    expect(reportOutputTokens.mock.calls).toEqual([[12], [8], [12], [8]]);
+  });
+
+  it("reports a failed native read and its successful retry in live activity", async () => {
+    const { run, events } = setup();
+    await run({ prompt: "read-retry" });
+    expect(
+      events.filter((e) => e.stream === "item" && e.data.phase === "end").map((e) => e.data.status),
+    ).toEqual(["failed", "completed"]);
+  });
+
+  it("runs OpenClaw tools that Vibe calls through the turn's tool surface", async () => {
+    const { tool, execute } = lookupTool();
+    const { run, requests } = setup({ tools: [tool] });
+    const result = await run({ prompt: "call-tool" });
+    expect(terminal(result).kind).toBe("ok");
+    expect(execute).toHaveBeenCalledWith(
+      expect.any(String),
+      { query: "penguins" },
+      expect.anything(),
+    );
+    expect(result.assistantTexts).toEqual(['tool said found {"query":"penguins"}']);
+    expect(result.toolMetas).toEqual([
+      expect.objectContaining({ toolName: "lookup", isError: false }),
+    ]);
+    const initialize = (await requests()).find((request) => request.method === "initialize");
+    expect(initialize?.params.capabilities).toMatchObject({
+      clientTools: ["tools/call"],
+      clientToolDefinitions: [expect.objectContaining({ namespace: "openclaw", name: "lookup" })],
+    });
+  });
+
+  it("passes the transformed OpenClaw tool output back to Vibe", async () => {
+    const realRunner = AgentHarnessRuntime.createAgentToolResultMiddlewareRunner;
+    const middleware = vi.fn(() => ({
+      result: { content: [{ type: "text" as const, text: "short result" }], details: {} },
+    }));
+    vi.spyOn(AgentHarnessRuntime, "createAgentToolResultMiddlewareRunner").mockImplementation(
+      (ctx) => realRunner(ctx, [middleware]),
+    );
+    const { run, params } = setup({ tools: [lookupTool().tool] });
+    const result = await run({ prompt: "call-tool" });
+    expect(result.assistantTexts).toEqual(["tool said short result"]);
+    expect(middleware).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: "lookup", args: { query: "penguins" } }),
+      expect.objectContaining({ runtime: "vibe", sessionId: params.sessionId, agentId: "main" }),
+    );
+  });
+
+  it("runs OpenClaw tools inside the attempt's async context", async () => {
+    const caller = new AsyncLocalStorage<string>();
+    const seen: Array<string | undefined> = [];
+    const { tool } = lookupTool(
+      vi.fn(async () => {
+        seen.push(caller.getStore());
+        return { content: [{ type: "text" as const, text: "ok" }], details: {} };
+      }),
+    );
+    const { run } = setup({ tools: [tool] });
+    await caller.run("first-turn", () => run({ prompt: "warm up" }));
+    await caller.run("second-turn", () => run({ prompt: "call-tool" }));
+    expect(seen).toEqual(["second-turn"]);
+  });
+
+  it("requests approvals inside the attempt's async context", async () => {
+    const caller = new AsyncLocalStorage<string>();
+    const { run, requestApproval } = setup();
+    const seen: Array<string | undefined> = [];
+    requestApproval.mockImplementation(async () => {
+      seen.push(caller.getStore());
+      return { decision: "allow-once" as const };
+    });
+    await caller.run("first-turn", () => run({ prompt: "warm up" }));
+    await caller.run("second-turn", () => run({ prompt: "needs-approval" }));
+    expect(seen).toEqual(["second-turn"]);
+  });
+
+  it("answers Vibe approvals with the OpenClaw decision", async () => {
+    const allowed = setup();
+    const approved = await allowed.run({ prompt: "needs-approval" });
+    expect(allowed.requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Vibe: file_system.bash",
+        description: "bash: rm -rf build",
+      }),
+    );
+    expect(approved.assistantTexts).toEqual(["approval approve"]);
+    const denied = setup();
+    denied.requestApproval.mockResolvedValueOnce({ decision: "deny" as const });
+    const refused = await denied.run({ prompt: "needs-approval" });
+    expect(refused.assistantTexts).toEqual(["approval deny"]);
+  });
+
+  it("releases an idle session and resumes the saved Vibe session on the next turn", async () => {
+    const { run, requests, bindings, params } = setup({ idleReleaseMs: 20 });
+    await run({ prompt: "first", currentInboundContext: { text: "quote-one" } });
+    const saved = bindings.get(params.sessionId)?.sessionId;
+    expect(saved).toMatch(/^vibe-session-/u);
+    await vi.waitFor(async () =>
+      expect((await requests()).some((request) => request.method === "process/end")).toBe(true),
+    );
+    const result = await run({ prompt: "second", currentInboundContext: { text: "thread-two" } });
+    const inputs = (await requests())
+      .filter((r) => r.method === "turn/start")
+      .map((r) => JSON.stringify(r.params.message));
+    expect(inputs[0]).toContain("quote-one");
+    expect(inputs[1]).toContain("thread-two");
+    expect(inputs[1]).not.toContain("quote-one");
+    expect(result.assistantTexts).toEqual(["echo: second"]);
+    const resume = (await requests()).find((request) => request.method === "session/resume");
+    expect(resume?.params.sessionId).toBe(saved);
+  });
+
+  it("refuses a withdrawn steer before sending the next authorized input", async () => {
+    let handle: Parameters<typeof AgentHarnessRuntime.setActiveEmbeddedRun>[1] | undefined;
+    vi.spyOn(AgentHarnessRuntime, "setActiveEmbeddedRun").mockImplementation((_id, registered) => {
+      handle = registered;
+      return undefined;
+    });
+    const { run, params, requests } = setup();
+    const started = Promise.withResolvers<void>();
+    const running = run({
+      prompt: "slow",
+      model: { ...params.model, input: ["text", "image"] },
+      onExecutionStarted: () => started.resolve(),
+    });
+    await Promise.race([started.promise, running]);
+    const injection = handle?.messageInjectionV2;
+    if (!injection?.isAvailable() || !injection.queueMessageAsync) {
+      throw new Error("Missing asynchronous steering");
+    }
+    const { recorder } = await correctionRecorder("also this");
+    const onQueueAccepted = vi.fn();
+    const onQueueSettled = vi.fn();
+    const authority = {
+      prepareCurrent: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("steer withdrawn"))
+        .mockResolvedValue(undefined),
+      assertCurrent: vi.fn(),
+      compatAssertCurrent: vi.fn(),
+    };
+    await expect(
+      injection.queueMessageAsync("withdrawn", { onQueueSettled }, authority, "run"),
+    ).rejects.toThrow("steer withdrawn");
+    expect(onQueueSettled).toHaveBeenCalledOnce();
+    expect((await requests()).some((request) => request.method === "turn/steer")).toBe(false);
+    const outcome = await injection.queueMessageAsync(
+      "also this",
+      {
+        userTurnTranscriptRecorder: recorder,
+        onQueueAccepted,
+        currentInboundContext: { text: "steered quote" },
+        images: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA3sAAAAASUVORK5CYII=",
+          },
+        ],
+      },
+      authority,
+      "run",
+    );
+    expect(authority.prepareCurrent).toHaveBeenCalledTimes(2);
+    expect(outcome).toBeUndefined();
+    expect(onQueueAccepted).toHaveBeenCalledWith(true);
+    expect(recorder.persistApproved).toHaveBeenCalledOnce();
+    const result = await running;
+    expect(result.assistantTexts).toEqual(["echo: slow +steered quote\n\nalso this"]);
+    expect(handle?.supportsQueueMessageImages).toBe(true);
+    expect((await requests()).find((r) => r.method === "turn/steer")?.params.message).toMatchObject(
+      [
+        { type: "text", text: "steered quote\n\nalso this" },
+        {
+          type: "image",
+          attachment: {
+            mimeType: "image/png",
+            source: { kind: "inline", data: expect.any(String) },
+          },
+        },
+      ],
+    );
+    expect(injection.isAvailable()).toBe(false);
+  });
+
+  it.each(["mid-sentence", "two-corrections", "stop-with-steer"])(
+    "keeps transcript order during %s",
+    async (prompt) => {
+      let handle: Parameters<typeof AgentHarnessRuntime.setActiveEmbeddedRun>[1] | undefined;
+      vi.spyOn(AgentHarnessRuntime, "setActiveEmbeddedRun").mockImplementation(
+        (_id, registered) => {
+          handle = registered;
+          return undefined;
+        },
+      );
+      const { run } = setup();
+      const started = Promise.withResolvers<void>();
+      const running = run({
+        prompt,
+        onAgentEvent: async (event) => {
+          if (event.stream === "assistant") {
+            started.resolve();
+          }
+        },
+      });
+      await Promise.race([started.promise, running]);
+      const injection = handle?.messageInjectionV2;
+      const queueMessage = injection?.queueMessageAsync?.bind(injection);
+      if (!queueMessage) {
+        throw new Error("Missing steering");
+      }
+      const send = async (text: string) => {
+        const { recorder, persistApproved } = await correctionRecorder(text);
+        const accepted = Promise.withResolvers<void>();
+        const saved = queueMessage(
+          text,
+          { userTurnTranscriptRecorder: recorder, onQueueAccepted: () => accepted.resolve() },
+          {
+            prepareCurrent: async () => {},
+            assertCurrent: () => {},
+            compatAssertCurrent: () => {},
+          },
+          "run",
+        );
+        await Promise.race([accepted.promise, running]);
+        return { persistApproved, saved };
+      };
+      const first = await send("change");
+      const corrections = [first];
+      if (prompt === "two-corrections") {
+        corrections.push(await send("again"));
+      }
+      if (prompt === "stop-with-steer") {
+        handle?.cancel?.();
+      }
+      const result = await running;
+      await Promise.all(corrections.map((c) => c.saved));
+      let previous = writes.append.mock.invocationCallOrder[0];
+      for (const { persistApproved } of corrections) {
+        expect(persistApproved).toHaveBeenCalledOnce();
+        expect(persistApproved.mock.invocationCallOrder[0]).toBeGreaterThan(previous);
+        previous = persistApproved.mock.invocationCallOrder[0];
+      }
+      if (prompt === "stop-with-steer") {
+        expect(result.lastAssistant?.stopReason).toBe("aborted");
+        return;
+      }
+      expect(writes.append.mock.calls.map(([p]) => p.messages)).toMatchObject([
+        [{ message: { content: [{ text: "Before correction." }] } }],
+        [{ message: { content: [{ text: "After correction." }] } }],
+      ]);
+      expect(previous).toBeLessThan(writes.append.mock.invocationCallOrder[1]);
+    },
+  );
+
+  it("records a stopped partial reply as interrupted, not a successful answer", async () => {
+    const { run } = setup();
+    const controller = new AbortController();
+    const result = await run({
+      prompt: "stop-partial",
+      abortSignal: controller.signal,
+      onAgentEvent: async (event) => {
+        if (event.stream === "assistant") {
+          controller.abort();
+        }
+      },
+    });
+    expect(terminal(result).kind).toBe("aborted");
+    expect(result.lastAssistant).toMatchObject({
+      stopReason: "aborted",
+      content: [{ text: "Before" }],
+    });
+    expect(result.currentAttemptCompletedAssistant).toBeUndefined();
+  });
+
+  it("completes a turn that Vibe finishes in the same write as accepting it", async () => {
+    const { run } = setup();
+    const result = await run({ prompt: "instant", timeoutMs: 3000 });
+    expect(terminal(result).kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["echo: instant"]);
+  });
+
+  it("tears down an unresponsive Vibe after an abort and serves the next turn", async () => {
+    const { run, requests } = setup({ interruptGraceMs: 50 });
+    const controller = new AbortController();
+    const stuck = run({ prompt: "hang", abortSignal: controller.signal });
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await requests().catch(() => [])).some((request) => request.method === "turn/start"),
+        ).toBe(true),
+      { timeout: 10_000 },
+    );
+    controller.abort();
+    const aborted = await stuck;
+    expect(terminal(aborted).kind).toBe("aborted");
+    const next = await run({ prompt: "after" });
+    expect(next.assistantTexts).toEqual(["echo: after"]);
+  }, 20_000);
+
+  it("updates session-only reasoning and refuses a level the model does not offer", async () => {
+    const { run, requests } = setup();
+    await run({ thinkLevel: "low" });
+    await run({ thinkLevel: "high" });
+    const changes = (await requests()).filter((r) => r.method === "config/model/write");
+    expect(changes.map((r) => r.params)).toMatchObject([
+      { reasoningEffort: "low", sessionOnly: true },
+      { reasoningEffort: "high", sessionOnly: true },
+    ]);
+    const refused = await run({ thinkLevel: "off" });
+    expect(terminal(refused)).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({ message: expect.stringMatching(/off.*low.*high/u) }),
+    });
+    expect((await requests()).filter((r) => r.method === "turn/start")).toHaveLength(2);
+  });
+
+  it.each(["initialize", "session/start", "session/resume", "turn/start"])(
+    "bounds cancellation during %s",
+    async (method) => {
+      const { run, requests, bindings, params } = setup({
+        interruptGraceMs: 50,
+        idleReleaseMs: 20,
+      });
+      await run();
+      await vi.waitFor(
+        async () => expect((await requests()).some((r) => r.method === "process/end")).toBe(true),
+        { timeout: 1500 },
+      );
+      if (method === "session/start") {
+        bindings.delete(params.sessionId);
+      }
+      vi.stubEnv("VIBE_FAKE_FREEZE", method);
+      const controller = new AbortController();
+      const pending = run({ abortSignal: controller.signal });
+      await vi.waitFor(async () =>
+        expect((await requests()).some((r) => r.method === "frozen")).toBe(true),
+      );
+      controller.abort();
+      expect(terminal(await pending).kind).toBe("aborted");
+      vi.stubEnv("VIBE_FAKE_FREEZE", undefined);
+      expect((await run()).assistantTexts).toEqual(["echo: hello"]);
+    },
+  );
+  it("times out before initialize replies", async () => {
+    vi.stubEnv("VIBE_FAKE_FREEZE", "initialize");
+    const { run } = setup({ interruptGraceMs: 50 });
+    expect(terminal(await run({ timeoutMs: 500 })).kind).toBe("timeout");
+  });
+  it("keeps a sibling turn alive when a frozen chat is killed", async () => {
+    const { run, requests } = setup({ interruptGraceMs: 50 });
+    const siblingKey = "agent:main:sibling";
+    const pending = run({
+      prompt: "delayed",
+      sessionId: crypto.randomUUID(),
+      sessionKey: siblingKey,
+      sessionTarget: {
+        sessionKey: siblingKey,
+        sessionId: "sibling",
+        storePath: join(workspace, "sessions.json"),
+      },
+    });
+    await vi.waitFor(async () =>
+      expect((await requests()).some((r) => r.method === "turn/start")).toBe(true),
+    );
+    const stuck = await run({ prompt: "hang", timeoutMs: 500 });
+    expect(terminal(stuck).kind).toBe("timeout");
+    expect((await pending).assistantTexts).toEqual(["echo: delayed"]);
+    expect((await requests()).filter((r) => r.method === "initialize")).toHaveLength(2);
+  });
+
+  it.each([
+    ["mistral:test", "selected OpenClaw Mistral profile"],
+    [undefined, "MISTRAL_API_KEY on the Gateway"],
+  ])(
+    "directs invalid key recovery to the OpenClaw credential (profile: %s)",
+    async (authProfileId, hint) => {
+      const { run } = setup();
+      const result = await run({
+        prompt: "invalid-key",
+        authProfileId,
+        resolvedApiKey: "test-key",
+      });
+      expect(terminal(result)).toMatchObject({
+        kind: "failed",
+        error: expect.objectContaining({
+          message: expect.stringContaining(hint),
+          cause: expect.objectContaining({ status: 401 }),
+        }),
+      });
+    },
+  );
+
+  it("fails clearly when Vibe speaks another protocol version", async () => {
+    vi.stubEnv("VIBE_FAKE_PROTOCOL", "2");
+    const { run } = setup();
+    const result = await run({ prompt: "hello" });
+    expect(terminal(result)).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({ message: expect.stringContaining("requires protocol 1") }),
+    });
+  });
+});

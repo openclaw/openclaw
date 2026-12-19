@@ -216,7 +216,7 @@ Each entry lists the package, distribution route, and description.
 
 ## Official external packages
 
-104 plugins
+105 plugins
 
 - **[abliteration](/plugins/reference/abliteration)** (`@openclaw/abliteration-provider`) - npm or ClawHub: `@openclaw/abliteration-provider`. OpenClaw Abliteration provider plugin.
 
@@ -405,6 +405,8 @@ Each entry lists the package, distribution route, and description.
 - **[venice](/plugins/reference/venice)** (`@openclaw/venice-provider`) - npm or ClawHub: `@openclaw/venice-provider`. Adds Venice model provider support to OpenClaw.
 
 - **[vercel-ai-gateway](/plugins/reference/vercel-ai-gateway)** (`@openclaw/vercel-ai-gateway-provider`) - npm or ClawHub: `@openclaw/vercel-ai-gateway-provider`. Adds Vercel AI Gateway model provider support to OpenClaw.
+
+- **[vibe](/plugins/vibe)** (`@openclaw/vibe`) - npm or ClawHub: `@openclaw/vibe`. Runs Mistral models through Vibe with a separate session for each chat.
 
 - **[voice-call](/plugins/voice-call)** (`@openclaw/voice-call`) - npm or ClawHub: `@openclaw/voice-call`. OpenClaw voice-call plugin for Twilio, Telnyx, and Plivo phone calls.
 

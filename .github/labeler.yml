@@ -204,6 +204,11 @@
       - any-glob-to-any-file:
           - "extensions/muse/**"
           - "docs/plugins/muse.md"
+"plugin: vibe":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/vibe/**"
+          - "docs/plugins/vibe.md"
 "plugin: mxc":
   - changed-files:
       - any-glob-to-any-file:

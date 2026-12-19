@@ -11,18 +11,20 @@ describe("Mistral Vibe runtime compatibility", () => {
           baseUrl: "https://api.mistral.ai/v1",
           authRequirement: "api-key",
           requestTransportOverrides: "none",
-          runtimePolicy: { compatibleIds: ["openclaw", "acp-vibe"] },
+          runtimePolicy: { compatibleIds: ["openclaw", "acp-vibe", "vibe"] },
         },
       ],
     });
   });
-  it("offers Vibe for an explicit Vibe intent on the official route", () => {
+  it.each(["acp-vibe", "vibe"])("offers %s on the official route", (runtimeId) => {
     expect(
       resolveModelRoutes({
         provider: "mistral",
-        routeIntent: { runtimeId: "acp-vibe", source: "explicit" },
+        routeIntent: { runtimeId, source: "explicit" },
       }),
-    ).toMatchObject({ routes: [{ runtimePolicy: { compatibleIds: ["openclaw", "acp-vibe"] } }] });
+    ).toMatchObject({
+      routes: [{ runtimePolicy: { compatibleIds: ["openclaw", "acp-vibe", "vibe"] } }],
+    });
   });
   it("refuses a custom provider endpoint even when the model names the official one", () => {
     expect(
