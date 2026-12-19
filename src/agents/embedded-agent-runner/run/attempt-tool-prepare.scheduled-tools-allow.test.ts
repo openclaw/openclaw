@@ -3,8 +3,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { normalizeTestText } from "../../../../test/helpers/normalize-text.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
-import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.entry.js";
+import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
@@ -746,12 +746,14 @@ describe("embedded current-session status fallback chain", () => {
   });
   afterAll(async () => await state.cleanup());
 
-  async function renderCurrentStatus(params: {
-    entry?: Partial<SessionEntry>;
-    attempt?: Partial<EmbeddedRunAttemptInternalParams>;
-    channelModel?: boolean;
-    recorded?: boolean;
-  } = {}) {
+  async function renderCurrentStatus(
+    params: {
+      entry?: Partial<SessionEntry>;
+      attempt?: Partial<EmbeddedRunAttemptInternalParams>;
+      channelModel?: boolean;
+      recorded?: boolean;
+    } = {},
+  ) {
     const config: OpenClawConfig = {
       ...baseConfig,
       plugins: { enabled: false },

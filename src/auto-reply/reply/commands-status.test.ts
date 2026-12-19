@@ -11,11 +11,11 @@ import {
 } from "../../agents/cli-backends.test-support.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
-import { withActiveStatusModelIdentity } from "../../agents/tools/session-status-model.js";
 import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { withActiveStatusModelIdentity } from "../../agents/tools/session-status-model.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   clearRuntimeConfigSnapshot,
