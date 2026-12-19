@@ -88,6 +88,7 @@ export function finalizeCronRunsInWorker(
                 : Math.max(0, timeoutMs - (completed.endedAt - completed.startedAt)));
             const retryAfterRestart =
               completed.interruptedByRestart === true &&
+              !completed.hadPotentialSideEffects &&
               !completed.request &&
               receipt !== undefined &&
               storedJob !== undefined &&
@@ -266,7 +267,9 @@ export function finalizeCronRunsInWorker(
               job,
               {
                 ...completed,
-                interruptedByRestart: retryAfterRestart,
+                interruptedByRestart: completed.hadPotentialSideEffects
+                  ? completed.interruptedByRestart
+                  : retryAfterRestart,
               },
               {
                 eventPlan,

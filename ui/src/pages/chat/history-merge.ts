@@ -29,6 +29,8 @@ import {
 import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
+  uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
@@ -36,7 +38,11 @@ import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
 import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
 import { steerTargetRunId } from "./stream-causal-boundary.ts";
-import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
+import type {
+  ChatContextHandoff,
+  CompactionStatus,
+  ProviderPolicyNotice,
+} from "./tool-stream-contract.ts";
 
 const chatSessionProjections = new WeakMap<
   object,
@@ -65,6 +71,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
     compactionStatus?: CompactionStatus | null;
     compactionClearTimer?: number | null;
     providerPolicyNotice?: ProviderPolicyNotice | null;
+    chatContextHandoff?: ChatContextHandoff | null;
   };
 
 function resetCompactionProjection(owner: ChatSessionProjectionOwner): void {
@@ -105,13 +112,19 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   const sessionKey = scope.sessionKey ?? owner.sessionKey;
   const client = owner.client;
   const handoff = submissions.readInitial(sessionKey, client ?? null, scope.sessionId);
-  const key = chatOutboxDeliveryKey(owner, {
-    sessionKey,
-    agentId: scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
-  });
+  // Custody uses stored addresses; the entry's live target is checked below.
+  const key = chatOutboxDeliveryKey(
+    owner,
+    resolveStoredUiConversationIdentity(
+      owner,
+      sessionKey,
+      scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
+    ),
+  );
   const deliveredInScope = (runId: string) => {
     const entry = submissions.readDelivered(key + runId, client ?? owner);
     return entry?.kind === "delivered" &&
+      uiConversationMatches(owner, sessionKey, entry.sessionKey, entry.agentId, scope.agentId) &&
       (!entry.sessionId || !scope.sessionId || entry.sessionId === scope.sessionId)
       ? entry
       : undefined;
@@ -544,6 +557,7 @@ export function publishChatSessionProjection(
     if (sessionChanged) {
       owner.chatReasoning = null;
       owner.providerPolicyNotice = null;
+      owner.chatContextHandoff = null;
     }
     if (
       sessionChanged ||
@@ -965,6 +979,7 @@ export function reduceChatSessionProjection(
     delete owner.chatHistoryCursor;
     resetCompactionProjection(owner);
     owner.providerPolicyNotice = null;
+    owner.chatContextHandoff = null;
   }
   const initialIndex = initialRunId
     ? projection.entries.findIndex((entry) => entry.pending && entry.pendingRunId === initialRunId)

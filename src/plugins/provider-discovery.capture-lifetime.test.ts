@@ -6,7 +6,9 @@ import { promisify } from "node:util";
 import { isMainThread } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withPluginMetadataSnapshotScope } from "./current-plugin-metadata-snapshot.js";
 import {
+  bindPluginMetadataSnapshotCache,
   createPluginCache,
   getPluginMetadataSnapshotCache,
   retirePluginCache,
@@ -21,6 +23,11 @@ import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capt
 import { resolveRuntimePluginDiscoveryProviders } from "./provider-discovery.js";
 import { packagedDiscoveryProbePath } from "./provider-discovery.packaged.test-support.js";
 import { resolvePluginDiscoveryProvidersRuntime } from "./provider-discovery.runtime.js";
+import {
+  prepareProviderModelPolicySurfaces,
+  resolveProviderModelPolicySurface,
+} from "./provider-model-routes.js";
+import { withInstalledOfficialProviderCustody } from "./provider-policy-custody.test-support.js";
 import { resolveSyntheticAuthWithProvider } from "./provider-synthetic-auth.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
@@ -92,6 +99,62 @@ it("prepares discovery in the snapshot's cache and keeps sync readers unchanged"
     expect(sync).toEqual([]);
   } finally {
     await retirePluginCache(foreign);
+  }
+});
+
+it("refuses an installed provider policy read that Doctor never prepared", async () => {
+  expect(isMainThread).toBe(true);
+  await expect(
+    withInstalledOfficialProviderCustody(temp.make("policy-cold-"), async (snapshot) =>
+      resolveProviderModelPolicySurface("arcee", snapshot),
+    ),
+  ).rejects.toThrow("Plugin arcee Doctor source must be prepared before loading");
+});
+
+it("reads an installed provider policy Doctor prepared in its repair scope's cache", async () => {
+  expect(isMainThread).toBe(true);
+  const repairScope = createPluginCache();
+  try {
+    const surface = await withInstalledOfficialProviderCustody(
+      temp.make("policy-prepared-"),
+      async (snapshot) => {
+        bindPluginMetadataSnapshotCache(snapshot, repairScope);
+        const prepared = await withPluginCache(repairScope, () =>
+          withPluginMetadataSnapshotScope(snapshot, async () => {
+            await prepareProviderModelPolicySurfaces();
+            return resolveProviderModelPolicySurface("arcee", snapshot);
+          }),
+        );
+        expect(prepared).not.toBeNull();
+        expect([...repairScope.setupModules.keys()]).toEqual([
+          expect.stringMatching(/^setup:arcee:/),
+        ]);
+        return resolveProviderModelPolicySurface("arcee", snapshot);
+      },
+    );
+    expect(surface).not.toBeNull();
+  } finally {
+    await retirePluginCache(repairScope);
+  }
+});
+
+it("does not serve a provider policy prepared for an earlier inventory", async () => {
+  expect(isMainThread).toBe(true);
+  const [earlier, refreshed] = [createPluginCache(), createPluginCache()];
+  try {
+    await expect(
+      withInstalledOfficialProviderCustody(temp.make("policy-refresh-"), async (snapshot) => {
+        bindPluginMetadataSnapshotCache(snapshot, earlier);
+        await withPluginCache(earlier, () =>
+          withPluginMetadataSnapshotScope(snapshot, () => prepareProviderModelPolicySurfaces()),
+        );
+        const next = { ...snapshot, plugins: [...snapshot.plugins] };
+        bindPluginMetadataSnapshotCache(next, refreshed);
+        return resolveProviderModelPolicySurface("arcee", next);
+      }),
+    ).rejects.toThrow("Plugin arcee Doctor source must be prepared before loading");
+  } finally {
+    await Promise.all([retirePluginCache(earlier), retirePluginCache(refreshed)]);
   }
 });
 

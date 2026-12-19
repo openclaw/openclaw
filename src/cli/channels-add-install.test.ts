@@ -5,6 +5,7 @@ import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
 import { withTempHome } from "../config/home-env.test-harness.js";
 import { ExitError } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import * as clackPrompter from "../wizard/clack-prompter.js";
 import { registerChannelsCli } from "./channels-cli.js";
@@ -15,10 +16,7 @@ vi.mock("../version.js", async (importOriginal) => ({
   VERSION: "2026.12.1",
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function expectInstallFailure(
   install: { npmSpec?: string; clawhubSpec?: string; localPath?: string },
