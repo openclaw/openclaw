@@ -325,6 +325,23 @@ describe("ensureOutboundSessionEntry", () => {
     },
   );
 
+  it("preserves a required producer sandbox when the action uses another policy session", async () => {
+    const sourceSessionKey = "agent:main:restricted-run";
+    mocks.loadSessionEntryReadOnly.mockImplementation(({ sessionKey }) =>
+      sessionKey === sourceSessionKey
+        ? { sessionId: "restricted", updatedAt: 1, sandbox: "required" }
+        : undefined,
+    );
+    await ensureOutboundSessionEntry({
+      cfg: {},
+      channel: "reef",
+      route: routeFixture(),
+      sourceSessionKey,
+      policySessionKey: "agent:main:action",
+    });
+    expect(readMetadata().ctx).toMatchObject({ SessionCreation: { sandbox: "required" } });
+  });
+
   it.each([
     ["best-effort send", ensureOutboundSessionEntry, false],
     ["required conversation binding", bindOutboundSessionEntry, true],

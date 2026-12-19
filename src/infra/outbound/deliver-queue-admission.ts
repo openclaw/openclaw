@@ -1,5 +1,6 @@
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { resolveQueuedPluginActionSession } from "../../sessions/plugin-action-history.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { throwSqliteLifecycleErrors } from "../sqlite-lifecycle-errors.js";
@@ -139,6 +140,7 @@ export async function stageAndEnqueueOutboundDelivery(
     const queuedPreparedBatch = mapPreparedOutboundAcceptedPayloads(preparedBatch, staged.payloads);
     const delivery = {
       ...projectQueuedDeliveryOptions(params),
+      session: resolveQueuedPluginActionSession(params.session),
       channel,
       to,
       queuePolicy,
