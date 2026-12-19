@@ -54,6 +54,7 @@ import * as queueStorage from "./delivery-queue-storage.js";
 import {
   claimDeliveryPlatformSendAttempt,
   enqueueDeliveryOnce,
+  findDeliveryIntentOwner,
   markDeliveryPlatformOutcomeUnknown,
   markDeliveryPlatformSendAttemptStarted,
   reserveDeliveryAttempt,
@@ -411,6 +412,28 @@ describe("durable outbound queue delivery", () => {
     ).toBe("completed");
     await expect(deliverOutboundPayloads(params)).resolves.toEqual([]);
     expect(sendMatrix).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a bounded receipt its delivery intent cannot own before sending", async () => {
+    const auditEvents: TrustedMessageAuditEvent[] = [];
+    onTrustedMessageAuditEvent((event) => auditEvents.push(event));
+    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "unowned-receipt-message" });
+    const deliveryIntentId = "restart-resume:unowned-receipt";
+
+    await expect(
+      deliverMatrix({
+        payloads: [{ text: "never sent" }],
+        deps: { matrix: sendMatrix },
+        bestEffort: true,
+        queuePolicy: "best_effort",
+        deliveryIntentId,
+        completionRetention: boundedCronCompletionRetention,
+        reusePendingDeliveryIntent: true,
+      }),
+    ).rejects.toThrow(`Invalid bounded delivery completion retention: ${deliveryIntentId}`);
+    expect(sendMatrix).not.toHaveBeenCalled();
+    expect(auditEvents).toMatchObject([{ outcome: "failed", failureStage: "queue" }]);
+    await expect(findDeliveryIntentOwner(deliveryIntentId, tmpDir)).resolves.toBeNull();
   });
 
   it.each(["returned", "thrown"] as const)(
