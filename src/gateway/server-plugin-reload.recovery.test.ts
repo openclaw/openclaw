@@ -8,6 +8,7 @@ import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
 import type { PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
+import { recordPluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
 import {
   createPluginCommandRuntime,
   isActiveRunSafePluginCommand,
@@ -561,81 +562,100 @@ it("keeps native command channels running when an unrelated plugin reloads", asy
   }
 });
 
-it.each(["overlap-command-add", "skill-config-reload", "skill-explicit-reload"] as const)(
-  "restarts native channels on %s without restarting on config-only skill reloads",
-  async (mode) => {
-    const starts: string[] = [];
-    let firstReloads = 0;
-    let firstSkills = mode === "overlap-command-add" ? [] : ["first-skill"];
-    let firstVersion = "1.0.0";
-    const makeSnapshot = () =>
-      Object.assign(
-        createPluginMetadataSnapshotFixture({
-          plugins: [{ id: "first", skills: firstSkills, version: firstVersion }, { id: "sibling" }],
-        }),
-        { discovery: { candidates: [], diagnostics: [] } },
-      );
-    mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(makeSnapshot);
-    const fixture = await createRecoveryFixture({
-      pluginMetadataSnapshot: makeSnapshot(),
-      automatic: mode === "skill-config-reload",
-      generationOverlap: mode === "overlap-command-add",
-      abortOnCandidateStart: false,
-      register(api, owner) {
-        if (owner === "first") {
-          firstReloads += 1;
-          if (mode === "overlap-command-add" && firstReloads > 1) {
-            api.registerCommand({
-              name: "added",
-              description: "k",
-              handler: async () => ({ text: "new" }),
-            });
-          }
-          return;
-        }
-        api.registerCommand({
-          name: "stay",
-          description: "k",
-          handler: async () => ({ text: "ok" }),
-        });
-        for (const id of ["native", "plain"]) {
-          const base = createChannelTestPluginBase({
-            id,
-            capabilities: { chatTypes: ["direct"], nativeCommands: id === "native" },
-          });
-          const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
-            starts.push(id);
-            await waitForChannelAbort(abortSignal);
-          };
-          api.registerChannel({ plugin: { ...base, gateway: { startAccount } } });
-        }
-      },
+it.each([
+  "overlap-command-add",
+  "skill-config-reload",
+  "skill-explicit-npm",
+  "skill-explicit-local",
+] as const)("handles native channel restarts on %s", async (mode) => {
+  const starts: string[] = [];
+  let firstReloads = 0;
+  let firstSkills = mode === "overlap-command-add" ? [] : ["first-skill"];
+  let firstVersion = "1.0.0";
+  const isNpm = mode === "skill-explicit-npm";
+  const makeSnapshot = () => {
+    const first = { id: "first", skills: firstSkills, version: firstVersion };
+    const snap = createPluginMetadataSnapshotFixture({
+      plugins: [
+        isNpm ? recordPluginManifestInstallOwner(first, "first") : first,
+        { id: "sibling" },
+      ],
     });
-    const manager = createRecoveryChannelManager(fixture);
-    fixture.runtime.channelManager = manager;
-    try {
-      await manager.startChannel("plain");
-      await manager.startChannel("native");
-      const changedPaths = mode === "skill-config-reload" ? ["plugins.entries.first.config"] : [];
-      await fixture.reload(undefined, ["first"], changedPaths);
-      if (mode === "overlap-command-add") {
-        expect(starts).toEqual(["plain", "native", "native", "plain"]);
-      } else if (mode === "skill-explicit-reload") {
-        expect(starts).toEqual(["plain", "native", "native"]);
-      } else {
-        expect(starts).toEqual(["plain", "native"]);
-        firstVersion = "1.0.1";
-        await fixture.reload(undefined, ["first"], changedPaths);
-        expect(starts).toEqual(["plain", "native", "native"]);
-        firstSkills = [];
-        await fixture.reload(undefined, ["first"], changedPaths);
-        expect(starts).toEqual(["plain", "native", "native", "native"]);
+    const installRecords = isNpm
+      ? { first: { source: "npm" as const, version: firstVersion } }
+      : {};
+    return Object.assign(snap, {
+      index: { ...snap.index, installRecords },
+      discovery: { candidates: [], diagnostics: [] },
+    });
+  };
+  mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(makeSnapshot);
+  const fixture = await createRecoveryFixture({
+    pluginMetadataSnapshot: makeSnapshot(),
+    automatic: mode === "skill-config-reload",
+    generationOverlap: mode === "overlap-command-add",
+    abortOnCandidateStart: false,
+    register(api, owner) {
+      if (owner === "first") {
+        if (mode === "overlap-command-add" && ++firstReloads > 1) {
+          api.registerCommand({
+            name: "added",
+            description: "k",
+            handler: async () => ({ text: "new" }),
+          });
+        }
+        return;
       }
-    } finally {
-      await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
+      api.registerCommand({
+        name: "stay",
+        description: "k",
+        handler: async () => ({ text: "ok" }),
+      });
+      for (const id of ["native", "plain"]) {
+        const base = createChannelTestPluginBase({
+          id,
+          capabilities: { chatTypes: ["direct"], nativeCommands: id === "native" },
+        });
+        api.registerChannel({
+          plugin: {
+            ...base,
+            gateway: {
+              startAccount: async ({ abortSignal }) => {
+                starts.push(id);
+                await waitForChannelAbort(abortSignal);
+              },
+            },
+          },
+        });
+      }
+    },
+  });
+  const manager = createRecoveryChannelManager(fixture);
+  fixture.runtime.channelManager = manager;
+  try {
+    await manager.startChannel("plain");
+    await manager.startChannel("native");
+    const changedPaths = mode === "skill-config-reload" ? ["plugins.entries.first.config"] : [];
+    await fixture.reload(undefined, ["first"], changedPaths);
+    const afterFirst =
+      mode === "overlap-command-add"
+        ? ["plain", "native", "native", "plain"]
+        : mode === "skill-explicit-local"
+          ? ["plain", "native", "native"]
+          : ["plain", "native"];
+    expect(starts).toEqual(afterFirst);
+    if (mode === "skill-config-reload") {
+      firstVersion = "1.0.1";
+      await fixture.reload(undefined, ["first"], changedPaths);
+      expect(starts).toEqual(["plain", "native", "native"]);
+      firstSkills = [];
+      await fixture.reload(undefined, ["first"], changedPaths);
+      expect(starts).toEqual(["plain", "native", "native", "native"]);
     }
-  },
-);
+  } finally {
+    await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
+  }
+});
 
 it("keeps cold accounts isolated while replacing their plugin and healthy accounts", () =>
   verifyColdAccountReplacement(createRecoveryFixture));

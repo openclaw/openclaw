@@ -674,7 +674,8 @@ when initialization must finish before the child runs.
     planning the catalog, merge its candidates with built-in and skill entries,
     and retain the winning candidate object in the registered handler closure.
     Registry replacement restarts affected channel accounts only when their
-    plugin, plugin commands, or plugin skills change; unrelated reloads keep
+    plugin, plugin commands, or plugin skills change (including explicit reloads
+    of local or path-linked source skill plugins); unrelated reloads keep
     unchanged accounts running, and retained candidates rebind new
     `prepareDispatch(rawArgs)` calls while their registration stays retained.
     A retained runtime object does not follow a replacement; create a new

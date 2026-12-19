@@ -10,23 +10,26 @@ import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
 
 function skillSignatures(registry: PluginRegistry, metadata?: PluginMetadataSnapshot) {
-  const byId = metadata?.byPluginId;
-  return new Map(
-    registry.plugins
-      .filter((r) => r.enabled && r.status === "loaded")
-      .map((r) => {
-        const m = byId?.get(r.id);
-        const dir = r.agentSkillsDir ?? m?.agentSkillsDir ?? "";
-        const skills = (m?.skills ?? []).join(",");
-        if (!dir && !skills) {
-          return [r.id, ""] as const;
-        }
-        const owner = m ? resolvePluginManifestInstallOwner(m) : undefined;
-        const art = owner ? (artifactKey(metadata?.index.installRecords[owner]) ?? "") : "";
-        return [r.id, `${dir}:${skills}:${r.version ?? m?.version ?? ""}:${art}`] as const;
-      })
-      .filter(([, sig]) => sig !== ""),
-  );
+  const out = new Map<string, { sig: string; local: boolean }>();
+  for (const r of registry.plugins) {
+    if (!r.enabled || r.status !== "loaded") {
+      continue;
+    }
+    const m = metadata?.byPluginId.get(r.id);
+    const dir = r.agentSkillsDir ?? m?.agentSkillsDir ?? "";
+    const skills = (m?.skills ?? []).join(",");
+    if (!dir && !skills) {
+      continue;
+    }
+    const owner = m ? resolvePluginManifestInstallOwner(m) : undefined;
+    const install = owner ? metadata?.index.installRecords[owner] : undefined;
+    const art = artifactKey(install) ?? "";
+    out.set(r.id, {
+      sig: `${dir}:${skills}:${r.version ?? m?.version ?? ""}:${art}`,
+      local: !art || install?.source === "path",
+    });
+  }
+  return out;
 }
 
 type ChannelManager = Awaited<ReturnType<typeof prepareGatewayLifecycle>>["channelManager"];
@@ -128,14 +131,11 @@ export function createPluginReloadChannels({
       nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
     const prevSkills = skillSignatures(previousRegistry, previousMetadata);
     const nextSkills = skillSignatures(nextRegistry, nextMetadata);
-    const explicitSkillReload =
-      reloadParams.pluginLifecycle?.reason === "reload" ||
-      reloadParams.pluginLifecycle?.reason === "install";
     const skillsChanged =
       prevSkills.size !== nextSkills.size ||
-      [...prevSkills].some(([id, sig]) => nextSkills.get(id) !== sig) ||
-      (explicitSkillReload &&
-        [...changedPluginIds].some((id) => prevSkills.has(id) || nextSkills.has(id)));
+      [...prevSkills].some(([id, entry]) => nextSkills.get(id)?.sig !== entry.sig) ||
+      (reloadParams.pluginLifecycle?.reason === "reload" &&
+        [...changedPluginIds].some((id) => prevSkills.get(id)?.local || nextSkills.get(id)?.local));
     return [...previousRegistry.channels, ...nextRegistry.channels]
       .filter(
         ({ plugin, pluginId }) =>
