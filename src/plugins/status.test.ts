@@ -47,6 +47,10 @@ vi.mock("./loader.js", () => ({
     mocks.load({ ...options, activate: false }),
   resolveCompatibleRuntimePluginRegistry: mocks.runtimeRegistry,
 }));
+// mock-isolation: status projections use an inert registry instead of loading plugin runtimes.
+vi.mock("./loader-runtime-load.js", () => ({
+  loadOpenClawPluginsAsync: async (options: Record<string, unknown>) => mocks.load(options),
+}));
 vi.mock("./runtime/metadata-registry-loader.js", () => ({
   loadPluginMetadataRegistrySnapshot: mocks.metadataRegistry,
 }));

@@ -19,6 +19,7 @@ import {
   resolveEffectivePluginIdsAsync,
 } from "./effective-plugin-ids.js";
 import { buildPluginShapeSummary } from "./inspect-shape.js";
+import { loadOpenClawPluginsAsync } from "./loader-runtime-load.js";
 import {
   acquirePluginRegistryForInspection,
   loadPluginRegistryHandle,
@@ -371,7 +372,15 @@ export async function withPluginDiagnosticsReport<T>(
   consume: (report: PluginStatusReport) => T | Promise<T>,
 ): Promise<T> {
   await using cache = createPluginCache();
-  return await withPluginCache(cache, () => consume(buildPluginReport(params, true)));
+  return await withPluginCache(cache, async () => {
+    const prepared = preparePluginReport(params);
+    const registry = await tracePluginLifecyclePhaseAsync(
+      "runtime plugin registry load",
+      () => loadOpenClawPluginsAsync({ ...prepared.runtimeLoadOptions, activate: false }),
+      { surface: "status", onlyPluginCount: prepared.onlyPluginIds?.length },
+    );
+    return consume(projectPluginReport(registry, prepared, params, true));
+  });
 }
 
 export async function withPluginDiagnosticsReportForInspection<Result extends string | undefined>(
