@@ -49,6 +49,45 @@ it("writes directory bundles with restrictive file permissions and byte inventor
   expect(fs.statSync(path.join(outputDir, "nested", "summary.md")).mode & 0o777).toBe(0o600);
 });
 
+it("reuses one bounded UTF-8 buffer across large directory files", async () => {
+  const outputDir = path.join(tempDir, "bundle");
+  const limit = 512 * 1024;
+  const files = [
+    textSupportBundleFile("events.jsonl", "a".repeat(limit - 1) + "🦞" + "中".repeat(limit / 2)),
+    textSupportBundleFile("nested/branch.txt", "b".repeat(limit) + "\ud800"),
+  ];
+
+  const buffers = new Set<ArrayBufferLike>();
+  const open = fsp.open;
+  let written = 0;
+  using _ = vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    const write = handle.writeFile.bind(handle);
+    handle.writeFile = (data, options) => {
+      if (ArrayBuffer.isView(data)) {
+        buffers.add(data.buffer);
+        written += data.byteLength;
+      }
+      return write(data, options);
+    };
+    return handle;
+  });
+  const contents = await writeSupportBundleDirectory({ outputDir, files });
+
+  expect(written).toBe(files.reduce((total, file) => total + Buffer.byteLength(file.content), 0));
+  expect(buffers.size).toBe(1);
+  for (const buffer of buffers) {
+    expect(buffer.byteLength).toBeLessThanOrEqual(limit);
+  }
+  for (const [index, file] of files.entries()) {
+    const target = path.join(outputDir, file.path);
+    const expected = Buffer.from(file.content);
+    expect(fs.readFileSync(target).equals(expected)).toBe(true);
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+    expect(contents[index]?.bytes).toBe(expected.length);
+  }
+});
+
 it("rejects absolute and traversal bundle paths", async () => {
   expect(() => jsonSupportBundleFile("../escape.json", {})).toThrow(/Invalid bundle/u);
   expect(() => textSupportBundleFile("/tmp/escape.txt", "nope")).toThrow(/Invalid bundle/u);
