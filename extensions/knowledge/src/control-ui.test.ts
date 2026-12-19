@@ -500,6 +500,33 @@ it("recovers an exact original report beyond the display history budget", async 
     .mockResolvedValueOnce({
       sessionId,
       sessionInfo,
+      olderCursor: cursor("original"),
+      messages: [
+        {
+          ...importReport(original.idempotencyKey),
+          openclawStreamFallback: {
+            source: "segment",
+            itemId: "progress",
+            replacementText: "Scribe status: done — Files checked.",
+          },
+        },
+        { ...importReport(original.idempotencyKey, "complete"), phase: "final_answer" },
+      ],
+    });
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+
+  wait.mockResolvedValueOnce({ status: "timeout" });
+  send.mockResolvedValueOnce({
+    runId: original.idempotencyKey,
+    status: "ok",
+    inputCompletion: "success",
+  });
+  history
+    .mockResolvedValueOnce(newest)
+    .mockResolvedValueOnce(middle)
+    .mockResolvedValueOnce({
+      sessionId,
+      sessionInfo,
       messages: [importReport("unrelated-oldest")],
     });
   await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
@@ -517,7 +544,7 @@ it("recovers an exact original report beyond the display history budget", async 
     windowReset: true,
   });
   await expect(invoke()).rejects.not.toMatchObject({ name: "MemoryImportError" });
-  expect(history).toHaveBeenCalledTimes(8);
+  expect(history).toHaveBeenCalledTimes(11);
   expect(create).toHaveBeenCalledTimes(2);
   expect(preflight).toHaveBeenCalledTimes(2);
 });

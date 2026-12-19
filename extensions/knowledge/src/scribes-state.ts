@@ -456,7 +456,7 @@ export async function memoryReport(
         break;
       }
       const selected = selectMemoryReport(session, page, visible, Boolean(page.olderCursor), runId);
-      if (selected.result || !page.olderCursor) {
+      if (selected.result || !selected.needsOlder || !page.olderCursor) {
         return { ...selected, needsOlder: false };
       }
       if (page.olderCursor === cursor) {
@@ -508,6 +508,16 @@ function selectMemoryReport(
   const messages = runId
     ? (history.messages ?? []).filter((message) => turnKey(message) === runId)
     : (history.messages ?? []);
+  const terminal = runId
+    ? messages.findLast(
+        (message) =>
+          isRecord(message) &&
+          message.role === "assistant" &&
+          !message.openclawAutomation &&
+          !message.openclawStreamFallback &&
+          message.phase !== "commentary",
+      )
+    : undefined;
   const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
   const lastPrompt = messages[lastSent(messages)];
   const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
@@ -553,14 +563,15 @@ function selectMemoryReport(
     memorySources: previousMemorySources(
       isRecord(metadata) ? metadata.knowledgeMemorySources : undefined,
     ),
-    ...parseScribeResult(messages, { answers }),
+    ...parseScribeResult(runId ? [terminal] : messages, { answers }),
   };
-  const { index, result } = answer;
+  const { result } = answer;
+  const index = runId ? messages.indexOf(terminal) : answer.index;
   if (!result) {
     return {
       ...answer,
       state: memoryImportState(session, history),
-      needsOlder: canReadOlder && (visible || !unconfirmed),
+      needsOlder: canReadOlder && (!runId || terminal === undefined) && (visible || !unconfirmed),
     };
   }
   const at = messageTime(messages[index]);
