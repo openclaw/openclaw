@@ -207,12 +207,7 @@ export function pruneExpiredCacheTtlToolResults(params: {
     }
     (next ??= messages.slice())[index] = replacement;
   };
-  if (
-    !params.pruneNewRounds ||
-    !params.lastCacheTouchAt ||
-    settings.ttlMs <= 0 ||
-    params.now - params.lastCacheTouchAt < settings.ttlMs
-  ) {
+  if (!params.pruneNewRounds || settings.ttlMs <= 0) {
     return unchanged;
   }
   const cutoff =
