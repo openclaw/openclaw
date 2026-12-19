@@ -50,6 +50,12 @@ relative wait and an absolute date (using the UI locale and
 `agents.defaults.model.fallbacks` in Settings. These waits are in memory and reset
 when the Gateway restarts; saved auth-profile cooldowns persist.
 
+For a provider whose plugin declares `managesOwnAvailability`, such as ClawRouter,
+OpenRouter, or Kilo Gateway, this timed hold lasts at most one minute instead of
+the provider's full retry time. Like other waits, it stays in memory for one more
+minute, and a turn with a healthy configured fallback can try that fallback first
+during that minute. Organization TPM limits keep the provider's full retry floor.
+
 While waiting, interactive turns go before subagents and background work such as
 reviews and titles. The status reads **Waiting for rate limit**. Cancellation,
 run deadlines, retry budgets, and delay caps still apply. A fallback model on the
