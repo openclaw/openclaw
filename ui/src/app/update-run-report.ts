@@ -67,21 +67,56 @@ export function hasFailedUpdateFollowUp(run: UpdateRunRecord) {
   );
 }
 
+function recordedCommand(run: UpdateRunRecord, command: string) {
+  const action = run.origin.nextAction ?? "";
+  for (const match of action.matchAll(
+    /`openclaw (--profile [a-z0-9][a-z0-9_-]{0,63}|--container [a-z0-9][a-z0-9_.-]{0,127}) ([a-z -]+)`/giu,
+  )) {
+    if ("openclaw " + match[2] === command) {
+      return match[0].slice(1, -1);
+    }
+  }
+  return command;
+}
+
+function admittedInstalledGateway(run: UpdateRunRecord) {
+  const { recovery } = run.verification;
+  return (
+    recovery?.serviceRestartSafe &&
+    recovery.service === "healthy" &&
+    !recovery.packageRollbackVerified &&
+    !recoveryUnverified(run) &&
+    run.verification.serviceRunning !== false &&
+    run.steps.some(
+      (step) =>
+        step.step === "installed gateway recovery admission" &&
+        step.status === "completed" &&
+        step.exitCode === 0,
+    )
+  );
+}
+
 export function updateCompletionGuidance(run: UpdateRunRecord) {
   if (run.status !== "succeeded") {
     return undefined;
   }
   if (run.reason === "manual-gateway-start") {
-    return t("updates.run.startGateway");
+    return t("updates.run.startGateway", {
+      command: recordedCommand(run, "openclaw gateway start"),
+    });
   }
   const { recovery } = run.verification;
   if (recovery?.serviceRestartSafe && recovery.service === "healthy") {
-    return t("updates.run.finishRepair");
+    return t("updates.run.finishRepair", {
+      command: recordedCommand(run, "openclaw update repair"),
+    });
   }
   if (
     run.origin.nextAction?.startsWith("Plugins updated; Gateway restart skipped (--no-restart).")
   ) {
-    return t("updates.run.activatePlugins");
+    return t("updates.run.activatePlugins", {
+      command: recordedCommand(run, "openclaw gateway restart"),
+    });
   }
   return undefined;
 }
@@ -125,6 +160,9 @@ function recoveryMessage(
   if (rollbackOutcome?.status === "failed") {
     return t("updates.run.restoreFailed");
   }
+  if (admittedInstalledGateway(run)) {
+    return t("updates.run.retainedState");
+  }
   const restored =
     rollbackOutcome?.status === "succeeded" ||
     recovery?.packageRollbackVerified ||
@@ -162,11 +200,18 @@ function recoveryMessage(
 }
 
 function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
+  if (admittedInstalledGateway(run)) {
+    return t("updates.run.stopBeforeRepair", {
+      command: recordedCommand(run, "openclaw update repair"),
+    });
+  }
   if (run.reason === UPDATE_ACTIVATION_TIMEOUT_REASON) {
-    return formatUpdateActivationTimeoutGuidance();
+    return formatUpdateActivationTimeoutGuidance((command) => recordedCommand(run, command));
   }
   if (run.verification.recovery?.serviceRestartSafe === false) {
-    return t("updates.run.keepSnapshots");
+    return t("updates.run.keepSnapshots", {
+      command: recordedCommand(run, "openclaw update repair"),
+    });
   }
   if (run.target.installationMethod === "ocm") {
     return t("updates.run.ocm");
@@ -182,7 +227,9 @@ function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
     return t("updates.run.node");
   }
   if (run.steps.some((step) => step.step === "reconcile:abandoned" && step.status === "failed")) {
-    return t("updates.run.repairBeforeRetry");
+    return t("updates.run.repairBeforeRetry", {
+      command: recordedCommand(run, "openclaw update repair"),
+    });
   }
   if (run.reason === "missing-tool") {
     return t("updates.run.missingTool");

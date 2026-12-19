@@ -776,6 +776,26 @@ describe("renderUpdates", () => {
     },
   );
 
+  it("shows the stop-before-repair sequence when the installed Gateway resumed on retained state", () => {
+    const run = createUpdateRunFixture({
+      status: "failed",
+      phase: "finished",
+      reason: "post-update-failed",
+      verification: {
+        rollbackOutcome: { status: "failed", reason: "not restored" },
+        recovery: { serviceRestartSafe: true, service: "healthy", version: "2026.12.1" },
+      },
+      origin: {
+        nextAction: "Keep the snapshots, then run `openclaw --profile work update repair`.",
+      },
+      steps: [{ step: "installed gateway recovery admission", status: "completed", exitCode: 0 }],
+    });
+    renderUpdates({ update: { updateRun: run, diagnosableUpdateFailureId: run.runId } });
+    expect(now().querySelector('[role="alert"] > p')?.textContent).toMatch(
+      /Keep the recovery snapshots.*[Ss]top the Gateway through its service owner.*openclaw --profile work update repair/,
+    );
+  });
+
   it.each([
     { cause: "plugin-failed", primary: "Ask OpenClaw", text: "The discord plugin didn’t load" },
     { cause: "network", primary: "Retry update", text: "OpenClaw couldn’t download the update." },

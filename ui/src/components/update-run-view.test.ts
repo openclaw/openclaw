@@ -895,3 +895,36 @@ it.each([
     expect(view.details).toContain(nextAction);
   },
 );
+
+it("retains a container target only for the recorded Gateway action", () => {
+  const view = project({
+    status: "succeeded",
+    phase: "finished",
+    reason: "manual-gateway-start",
+    origin: {
+      nextAction:
+        "To start the Gateway, run `openclaw --container staging-1 gateway start`. Other text.",
+    },
+    steps: [],
+  });
+  expect(view.report.lines.join(" ")).toContain("openclaw --container staging-1 gateway start");
+  expect(view.report.lines.join(" ")).not.toContain("Other text");
+});
+
+it("retains profile-specific timeout commands without copying arbitrary output", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "update-activation-timeout",
+    origin: {
+      nextAction:
+        "Inspect `openclaw --profile work update status` and `openclaw --profile work doctor`. Wait, then run `openclaw --profile work update repair`. Other text.",
+    },
+    steps: [],
+  });
+  const report = view.report.lines.join(" ");
+  expect(report).toContain("openclaw --profile work update status");
+  expect(report).toContain("openclaw --profile work doctor");
+  expect(report).toContain("openclaw --profile work update repair");
+  expect(report).not.toContain("Other text");
+});
