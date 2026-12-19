@@ -27,7 +27,7 @@ import {
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { createDiscordActionGate } from "./accounts.js";
+import { createDiscordActionGate, resolveDefaultDiscordAccountId } from "./accounts.js";
 import { formatDiscordApprovalDisplayValue } from "./approval-message-safety.js";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordAttachedOutboundTarget } from "./channel.conversation.js";
@@ -364,7 +364,8 @@ const createDiscordOutbound = (
     if (!literalText && !componentSpec && !nativeComponents && !embeds?.length && !filename) {
       const adapter = createDiscordOutbound(sendContext);
       if (!mediaUrls.length && needsDiscordTableContext(payload.text, ctx.formatting)) {
-        const { cfg, accountId, formatting } = ctx;
+        const { cfg, formatting } = ctx;
+        const accountId = ctx.accountId ?? resolveDefaultDiscordAccountId(cfg);
         const tableMode =
           formatting?.tableMode ?? resolveMarkdownTableMode({ cfg, channel: "discord", accountId });
         const textLimit =

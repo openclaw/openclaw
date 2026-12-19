@@ -167,6 +167,23 @@ it.each([
   expect(replies).toEqual(chunks.map((_, i) => (i === 0 ? "fixture-reply" : undefined)));
 });
 
+it("keeps tables raw when the named default account disables conversion", async () => {
+  const text = "| Day | Plan |\n| --- | --- |\n| Mon | Walk |";
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: {
+      channels: {
+        discord: {
+          defaultAccount: "work",
+          markdown: { tables: "code" },
+          accounts: { work: { token: "fixture-token", markdown: { tables: "off" } } },
+        },
+      },
+    },
+    text,
+  });
+  expect(chunks).toEqual([text]);
+});
+
 it("renders structured fallback text in the requested mode before line splits", async () => {
   const { chunks } = await runDurableLineLimitScenario({
     cfg: { channels: { discord: { token: "fixture-token", markdown: { tables: "off" } } } },
