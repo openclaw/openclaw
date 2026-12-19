@@ -428,6 +428,28 @@ describe("Vibe app-server harness", () => {
     expect((await requests()).filter((r) => r.method === "initialize")).toHaveLength(2);
   });
 
+  it.each([
+    ["mistral:test", "selected OpenClaw Mistral profile"],
+    [undefined, "MISTRAL_API_KEY on the Gateway"],
+  ])(
+    "directs invalid key recovery to the OpenClaw credential (profile: %s)",
+    async (authProfileId, hint) => {
+      const { run } = setup();
+      const result = await run({
+        prompt: "invalid-key",
+        authProfileId,
+        resolvedApiKey: "test-key",
+      });
+      expect(terminal(result)).toMatchObject({
+        kind: "failed",
+        error: expect.objectContaining({
+          message: expect.stringContaining(hint),
+          cause: expect.objectContaining({ status: 401 }),
+        }),
+      });
+    },
+  );
+
   it("fails clearly when Vibe speaks another protocol version", async () => {
     vi.stubEnv("VIBE_FAKE_PROTOCOL", "2");
     const { run } = setup();

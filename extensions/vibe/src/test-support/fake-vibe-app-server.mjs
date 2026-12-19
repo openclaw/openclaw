@@ -65,6 +65,19 @@ async function runTurn(state, sessionId, turnId, text) {
   state.turn = { turn, steers: [] };
   markLeft(sessionId, true);
   notify("turn/started", { sessionId, turn });
+  if (text.includes("invalid-key")) {
+    markLeft(sessionId, false);
+    state.turn = undefined;
+    notify("turn/completed", {
+      sessionId,
+      turn: {
+        ...turn,
+        status: "failed",
+        error: { code: "invalid_api_key", message: "Unauthorized" },
+      },
+    });
+    return;
+  }
   let reply = `echo: ${text.split("\n").at(-1)}`;
   if (text.includes("delayed")) {
     await delay(1200);

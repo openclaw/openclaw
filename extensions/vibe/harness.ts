@@ -95,19 +95,21 @@ function sha256(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function turnError(turn: Record<string, unknown>): Error {
+function turnError(turn: Record<string, unknown>, authProfileId?: string): Error {
   const error = isRecord(turn.error) ? turn.error : {};
   const code = typeof error.code === "string" ? error.code : "";
+  if (code === "invalid_api_key") {
+    const recovery = authProfileId
+      ? "Update the API key in the selected OpenClaw Mistral profile."
+      : "Check the Mistral API key configured in OpenClaw or MISTRAL_API_KEY on the Gateway.";
+    return Object.assign(new Error(`Invalid API key (${code}). ${recovery}`), { status: 401 });
+  }
   const message =
     typeof error.message === "string" ? error.message : `Vibe turn ${String(turn.status)}`;
   const status =
     code === "usage_limit" ? 429 : /api_key|sign_in|auth|credential/u.test(code) ? 401 : undefined;
-  const hint =
-    status === 401
-      ? " Run `vibe` as the Gateway user to sign in, or set MISTRAL_API_KEY for the Gateway."
-      : "";
   return Object.assign(
-    new Error(`${message}${code ? ` (${code})` : ""}.${hint}`),
+    new Error(`${message}${code ? ` (${code})` : ""}.`),
     status ? { status } : {},
   );
 }
@@ -824,7 +826,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         settled = true;
         await projection.flush();
         if (turn.status === "failed" && !aborted) {
-          throw turnError(turn);
+          throw turnError(turn, params.authProfileId);
         }
         if ((turn.status === "cancelled" || turn.status === "interrupted") && !failure) {
           aborted = true;
