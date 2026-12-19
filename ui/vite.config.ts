@@ -53,47 +53,32 @@ const require = createRequire(import.meta.url);
 const json5EsmPath = require.resolve("json5/dist/index.mjs");
 
 function inlineControlUiThemePresentation(html: string, inputs: Set<string>): string {
-  const themeDir = path.join(here, "public/themes");
-  const styles = [
-    ...fs
-      .readdirSync(themeDir)
-      .filter((name) => name.endsWith(".css"))
-      .toSorted()
-      .map((name) => path.join(themeDir, name)),
-    path.join(here, "src/styles/base.css"),
-  ];
-  const css = transformSync(
-    styles
-      .map((file) => {
-        inputs.add(file);
-        const source = fs.readFileSync(file, "utf8");
-        if (!file.endsWith("/base.css")) {
-          return source;
-        }
-        const tokens = postcss.parse(source);
-        tokens.walkDecls((declaration) => {
-          if (!declaration.prop.startsWith("--")) {
-            declaration.remove();
-          }
-        });
-        tokens.walkRules((rule) => {
-          if (!rule.selector.startsWith(":root") || !rule.nodes.length) {
-            rule.remove();
-          }
-        });
-        tokens.walkAtRules((rule) => {
-          if (!rule.nodes?.length) {
-            rule.remove();
-          }
-        });
-        tokens.walkComments((comment) => {
-          comment.remove();
-        });
-        return tokens.toString();
-      })
-      .join("\n"),
-    { loader: "css", minify: true, legalComments: "none" },
-  ).code;
+  const base = path.join(here, "src/styles/base.css");
+  inputs.add(base);
+  const tokens = postcss.parse(fs.readFileSync(base, "utf8"));
+  tokens.walkDecls((declaration) => {
+    if (!declaration.prop.startsWith("--")) {
+      declaration.remove();
+    }
+  });
+  tokens.walkRules((rule) => {
+    if (!rule.selector.startsWith(":root") || !rule.nodes.length) {
+      rule.remove();
+    }
+  });
+  tokens.walkAtRules((rule) => {
+    if (!rule.nodes?.length) {
+      rule.remove();
+    }
+  });
+  tokens.walkComments((comment) => {
+    comment.remove();
+  });
+  const css = transformSync(tokens.toString(), {
+    loader: "css",
+    minify: true,
+    legalComments: "none",
+  }).code;
   const bundled = buildSync({
     absWorkingDir: here,
     stdin: {
@@ -124,7 +109,7 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
     "/* control-ui-theme-presentation */",
     `${source}
     var themeTokens = document.createElement("style");
-    themeTokens.id = "openclaw-theme-tokens";
+    themeTokens.id = "openclaw-theme-base-tokens";
     themeTokens.textContent = ${cssLiteral};
     document.head.appendChild(themeTokens);`,
   );

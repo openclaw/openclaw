@@ -516,6 +516,13 @@ suite.define(() => {
           await page.close();
           const reader = await context.newPage();
           await reader.emulateMedia({ colorScheme: mode });
+          const paletteGate = createDeferred();
+          const paletteUrl = /\/themes\/rose\.css(?:\?|$)/u;
+          const requestedPalette = theme === "rose" ? reader.waitForRequest(paletteUrl) : undefined;
+          await reader.route(paletteUrl, async (route) => {
+            await paletteGate.promise;
+            await route.continue();
+          });
           await reader.addInitScript((names) => {
             const frames: Array<Record<string, string>> = [];
             Reflect.set(window, "canonicalPaletteFrames", frames);
@@ -569,6 +576,8 @@ suite.define(() => {
             await reader.goto(new URL(readerPath, suite.server.baseUrl).href, {
               waitUntil: "commit",
             });
+            await requestedPalette;
+            paletteGate.resolve();
             await reader.locator("[data-entry-pending]").waitFor({ state: "visible" });
             await reader.waitForFunction(
               () => Reflect.get(window, "canonicalPaletteFrames")?.length >= 2,
@@ -578,6 +587,7 @@ suite.define(() => {
               await reader.evaluate((storageKey) => localStorage.getItem(storageKey), key),
             ).toBe(raw);
           } finally {
+            paletteGate.resolve();
             gate.resolve();
             await reader.unrouteAll({ behavior: "wait" });
           }

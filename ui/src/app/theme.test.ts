@@ -179,6 +179,13 @@ it("uses the selected Gateway in app and reader documents while preserving bound
       if (expected === "custom-light") {
         expect(page.window.getComputedStyle(root).getPropertyValue("--accent")).toBe("#abcdef");
       }
+      const pending = root.querySelector("link[id^=openclaw-theme-palette-]");
+      if (pending) {
+        page.window["__OPENCLAW_THEME_CACHE__"]?.clear();
+        root.dataset.theme = "light";
+        pending.dispatchEvent(new page.window.Event("load"));
+        expect(root.dataset.theme).toBe("light");
+      }
     } finally {
       page.window.close();
     }

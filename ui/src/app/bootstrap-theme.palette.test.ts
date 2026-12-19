@@ -13,6 +13,10 @@ let theme: ReturnType<typeof createApplicationTheme>;
 let snapshots: Mock<() => (string | undefined)[]>;
 beforeEach(({ onTestFinished }) => {
   const existingFontLinks = new Set(document.querySelectorAll('link[id^="openclaw-typeface-"]'));
+  const baseTokens = document.createElement("style");
+  baseTokens.id = "openclaw-theme-base-tokens";
+  document.head.append(baseTokens);
+  onTestFinished(() => baseTokens.remove());
   const previous = loadSettings();
   saveSettings({ ...previous, theme: "claw", themeMode: "light" });
   const { gateway } = createGatewayStoreTestStore({ settings: loadSettings() });

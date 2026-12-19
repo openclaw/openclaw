@@ -1,5 +1,6 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createControlUiChatHistoryMessage as historyMessage } from "../test-helpers/control-ui-chat-history-fixtures.ts";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -11,6 +12,7 @@ import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts
 import { resolveRenderedColors, type RenderedColor } from "../test-helpers/rendered-colors.ts";
 import { openPicker, selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
 import { selectFileAction } from "./chat-file-actions.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createThemedChatOpener, themeConfigResponse } from "./theme-typography.test-support.ts";
 
@@ -218,7 +220,7 @@ suite.define(() => {
   });
 
   it.each([["knot", "openknot", "#0c0c0c", "#f0f0f3"]])(
-    "applies %s in both modes without the app bundle",
+    "loads %s before paint in both modes without the app bundle",
     async (theme, resolved, dark, light) => {
       for (const mode of ["dark", "light"] as const) {
         const { page } = await openThemedChat(theme, mode, {
@@ -227,15 +229,35 @@ suite.define(() => {
         await page.route("**/assets/**.js", (route) => route.abort());
         await page.goto(`${suite.server.baseUrl}chat`);
         const report = await page.evaluate(() => ({
+          buildId: document.documentElement.getAttribute("data-openclaw-control-ui-build-id"),
           background: getComputedStyle(document.documentElement).getPropertyValue("--bg").trim(),
           resolvedTheme: document.documentElement.dataset.theme,
+          palette: performance
+            .getEntriesByType("resource")
+            .filter((entry) => new URL(entry.name).pathname.includes("/themes/"))
+            .map((entry) => ({
+              pathname: new URL(entry.name).pathname,
+              version: new URL(entry.name).searchParams.get("v"),
+              blocking: (entry as PerformanceResourceTiming & { renderBlockingStatus: string })
+                .renderBlockingStatus,
+            })),
         }));
+        expect(report.buildId).toMatch(/-[a-f0-9]{64}$/u);
         const colors = await page.evaluate(resolveRenderedColors, {
           actual: report.background,
           expected: mode === "dark" ? dark : light,
         });
         expect(colors.actual).toEqual(colors.expected);
-        expect(report.resolvedTheme).toBe(mode === "dark" ? resolved : `${resolved}-light`);
+        expect(report).toMatchObject({
+          resolvedTheme: mode === "dark" ? resolved : `${resolved}-light`,
+          palette: [
+            {
+              pathname: `/themes/${theme}.css`,
+              version: report.buildId?.slice(-64),
+              blocking: "blocking",
+            },
+          ],
+        });
       }
     },
   );
@@ -367,9 +389,15 @@ suite.define(() => {
     await expectChrome(canvasColor);
   });
 
-  it("publishes runtime palette changes with their colors already available", async () => {
+  it("publishes a runtime palette only when its colors are ready and ignores superseded loads", async () => {
     const { page, gateway } = await openThemedChat("knot", "light");
     await page.setViewportSize({ width: 720, height: 900 });
+    const { promise: paletteGate, resolve: releasePalette } = createDeferred();
+    const tidePaletteUrl = /\/themes\/tide\.css(?:\?|$)/u;
+    await page.route(tidePaletteUrl, async (route) => {
+      await paletteGate;
+      await route.continue();
+    });
     await page.goto(`${suite.server.baseUrl}chat`);
     await waitForComposer(page);
     await page.evaluate(() => {
@@ -387,26 +415,44 @@ suite.define(() => {
       await gateway.emitGatewayEvent("config.changed", { hash: `theme-${theme}`, ts: Date.now() });
     };
     const palette = await page.evaluate(resolveRenderedColors, {
+      knot: "#f0f0f3",
       tide: "#edeff1",
     });
-    await changeTheme("beacon");
-    await expectTheme(page, "beacon-light");
-    await changeTheme("tide");
-    await expect
-      .poll(async () => {
-        const observed = await attribute(page, "data-observed-theme-background");
-        return observed
-          ? (await page.evaluate(resolveRenderedColors, { background: observed })).background
-          : undefined;
-      })
-      .toEqual(palette.tide);
-    const chromeColors = await page.evaluate(resolveRenderedColors, {
-      chrome:
-        (await page.locator('meta[name="theme-color"]').first().getAttribute("content")) ?? "",
-    });
-    expect(chromeColors.chrome).toEqual(palette.tide);
-    await changeTheme("claw");
-    await expectTheme(page, "light");
+    try {
+      const request = page.waitForRequest(tidePaletteUrl);
+      await changeTheme("tide");
+      await request;
+      expect(await attribute(page, "data-theme")).toBe("openknot-light");
+      const pendingColors = await page.evaluate(resolveRenderedColors, {
+        background: await cssToken(page, "--bg"),
+      });
+      expect(pendingColors.background).toEqual(palette.knot);
+      await changeTheme("beacon");
+      await expectTheme(page, "beacon-light");
+      const response = page.waitForResponse(tidePaletteUrl);
+      releasePalette();
+      await response;
+      await twoFrames(page);
+      expect(await attribute(page, "data-theme")).toBe("beacon-light");
+      await changeTheme("tide");
+      await expect
+        .poll(async () => {
+          const observed = await attribute(page, "data-observed-theme-background");
+          return observed
+            ? (await page.evaluate(resolveRenderedColors, { background: observed })).background
+            : undefined;
+        })
+        .toEqual(palette.tide);
+      const chromeColors = await page.evaluate(resolveRenderedColors, {
+        chrome:
+          (await page.locator('meta[name="theme-color"]').first().getAttribute("content")) ?? "",
+      });
+      expect(chromeColors.chrome).toEqual(palette.tide);
+      await changeTheme("claw");
+      await expectTheme(page, "light");
+    } finally {
+      releasePalette();
+    }
   });
 
   it("resolves the font stylesheet against a configured mount path", async () => {
@@ -428,6 +474,11 @@ suite.define(() => {
       );
       await route.fulfill({ response, body: html });
     });
+    await page.route(`**${basePath}/themes/**`, async (route) => {
+      const url = new URL(route.request().url());
+      url.pathname = url.pathname.slice(basePath.length);
+      await route.fulfill({ response: await route.fetch({ url: url.href }) });
+    });
     await page.route(`**${basePath}/fonts/**`, async (route) => {
       fontRequests.push(new URL(route.request().url()));
       await route.fulfill({ status: 404, body: "", contentType: "text/css" });
@@ -448,6 +499,13 @@ suite.define(() => {
     expect(fontUrl?.pathname).toBe(`${basePath}/fonts/space-grotesk.css`);
     expect(fontUrl?.searchParams.get("v")).toBe(publicAssetVersion);
     await expect.poll(() => page.locator("#openclaw-typeface-space-grotesk").count()).toBe(0);
+    const paletteHref = await page.evaluate(
+      () =>
+        document.getElementById("openclaw-theme-palette-absolutely")?.getAttribute("href") ?? null,
+    );
+    const paletteUrl = new URL(paletteHref ?? "", suite.server.baseUrl);
+    expect(paletteUrl.pathname).toBe(`${basePath}/themes/absolutely.css`);
+    expect(paletteUrl.searchParams.get("v")).toBe(publicAssetVersion);
     expect(await cssToken(page, "--bg-content")).toBe("#1b1b1a");
   });
 });

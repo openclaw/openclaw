@@ -121,6 +121,7 @@
           (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
         var settingsKey = "openclaw.control.settings.v1:" + bootScope;
         var cacheStyle;
+        var cancelBootPalette;
         var cacheRecord;
         var cacheComputed = false;
         var cacheAccentOverride;
@@ -169,6 +170,8 @@
             } catch (e) {}
           },
           clear: function () {
+            cancelBootPalette?.();
+            cancelBootPalette = undefined;
             cacheStyle?.remove();
             cacheStyle = undefined;
             cacheComputed = false;
@@ -356,7 +359,7 @@
           }
         } catch (e) {}
         if (reader && !nativeIOS && !s) {
-          document.getElementById("openclaw-theme-tokens")?.remove();
+          document.getElementById("openclaw-theme-base-tokens")?.remove();
           return;
         }
         try {
@@ -373,7 +376,7 @@
           var media = mode === "system" && window.matchMedia("(prefers-color-scheme: light)");
           if (media) mode = media.matches ? "light" : "dark";
           var family = theme === "knot" ? "openknot" : theme;
-          if (!bootPresentation && (theme !== "claw" || nativeIOS)) {
+          if ((THEMES[theme] && theme !== "claw") || nativeIOS) {
             var buildId = document.documentElement.getAttribute(
               "data-openclaw-control-ui-build-id",
             );
@@ -387,12 +390,17 @@
               palette.remove();
             };
             palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
-            document.head.appendChild(palette);
+            document.head.insertBefore(
+              palette,
+              document.getElementById("openclaw-theme-base-tokens"),
+            );
           }
           if (!nativeIOS && (bootPresentation || (s && (THEMES[t] || LEGACY[t])))) {
             document.documentElement.setAttribute("data-theme-id", theme);
           }
           function applyMode(nextMode) {
+            cancelBootPalette?.();
+            cancelBootPalette = undefined;
             bootPresentation?.clearControlUiThemeColors();
             var resolved =
               theme === "claw" ? nextMode : family + (nextMode === "light" ? "-light" : "");
@@ -407,7 +415,7 @@
                 true,
                 s?.accent,
               );
-              if (bootPresentation && !cacheComputed) {
+              if (bootPresentation && !cacheComputed && (!palette?.isConnected || palette.sheet)) {
                 bootPresentation.applyControlUiAccent(
                   s?.accent === "theme"
                     ? undefined
@@ -415,6 +423,17 @@
                 );
                 bootPresentation.syncControlUiThemeLinks();
               }
+            }
+            if (palette?.isConnected && !palette.sheet) {
+              var finishPalette = function () {
+                applyMode(nextMode);
+              };
+              palette.addEventListener("load", finishPalette);
+              palette.addEventListener("error", finishPalette);
+              cancelBootPalette = function () {
+                palette.removeEventListener("load", finishPalette);
+                palette.removeEventListener("error", finishPalette);
+              };
             }
           }
           applyMode(mode);

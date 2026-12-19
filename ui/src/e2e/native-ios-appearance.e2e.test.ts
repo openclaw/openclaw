@@ -111,6 +111,12 @@ suite.define(() => {
       await suite.withPage(
         { viewport: device, colorScheme: device.mode, hasTouch: true, serviceWorkers: "block" },
         async ({ page, context }) => {
+          const paletteRequests: string[] = [];
+          page.on("request", (request) => {
+            if (new URL(request.url()).pathname.endsWith("/themes/native-ios.css")) {
+              paletteRequests.push(request.url());
+            }
+          });
           await installNativeEmbed(page, { platform: "ios", formFactor: device.formFactor });
           const settingsKey = controlUiBundledSettingsStorageKey(suite.server.baseUrl);
           const saved = {
@@ -178,6 +184,7 @@ suite.define(() => {
           expect(await page.evaluate(() => window.nativeAppearanceBackgrounds)).toEqual([
             device.mode === "dark" ? "rgb(27, 27, 26)" : "rgb(247, 246, 245)",
           ]);
+          expect(paletteRequests).toHaveLength(1);
           await page.goto(new URL("settings/talk", suite.server.baseUrl).toString());
           await waitForControlUiRoute(page, { routeId: "talk" });
           await expect.poll(appearance).toMatchObject({ mode: device.mode, theme: device.mode });

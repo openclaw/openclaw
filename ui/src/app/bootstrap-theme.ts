@@ -106,8 +106,7 @@ function applyThemePresentation(
   const stylesheet = document.getElementById(`openclaw-theme-palette-${settings.theme}`);
   const livePalette = dynamic
     ? Boolean(catalogTheme)
-    : document.getElementById("openclaw-theme-tokens") !== null ||
-      settings.theme === "claw" ||
+    : settings.theme === "claw" ||
       settings.theme === "custom" ||
       (stylesheet instanceof HTMLLinkElement && Boolean(stylesheet.sheet));
   const cachedMode =

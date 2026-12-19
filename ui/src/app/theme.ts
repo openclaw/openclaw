@@ -43,7 +43,6 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
     document.documentElement.classList.contains("openclaw-native-ios");
   if (
     typeof document === "undefined" ||
-    document.getElementById("openclaw-theme-tokens") !== null ||
     (!nativeIOS && (theme === "claw" || !isBuiltinThemeId(theme)))
   ) {
     ready();
@@ -70,6 +69,6 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
     link.id = id;
     link.rel = "stylesheet";
     link.href = inferControlUiPublicAssetPath(`themes/${palette}.css`);
-    document.head.append(link);
+    document.head.insertBefore(link, document.getElementById("openclaw-theme-base-tokens"));
   }
 }
