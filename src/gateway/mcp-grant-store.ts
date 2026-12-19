@@ -100,6 +100,7 @@ export type McpLoopbackRequestContext = {
   toolSurfacePresentation?: AgentToolSurfacePresentation;
   toolBindings?: Readonly<Record<string, unknown>>;
   nativeSpawnToolAllowlist?: string[];
+  goalContinuationUnavailable?: true;
   nativeCronCreatorToolAllowlist?: string[] | null;
   toolExecutionAllow?: string[];
   delegationCapability?: DelegationCapability;

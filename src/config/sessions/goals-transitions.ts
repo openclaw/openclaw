@@ -35,11 +35,6 @@ function normalizeTokenBudget(value: number | undefined): number | undefined {
   return normalized && normalized > 0 ? normalized : undefined;
 }
 
-/**
- * Runtimes that start automatic Goal turns. Every path that can make a Goal active has to
- * agree on this, so a Goal is never stored as active where nothing will pursue it.
- * Mirrors docs/tools/goal.md: built-in chat plus supported local and cloud-worker Codex.
- */
 export function isSessionGoalPursuitRuntime(
   entry: Pick<SessionEntry, "agentHarnessId"> | undefined,
 ): boolean {

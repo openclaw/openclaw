@@ -152,7 +152,10 @@ describe("goal tools", () => {
         `agent:ops:harness:${agentHarnessId}:sess-1`,
         { agentHarnessId },
       );
-      const result = await createCreateGoalTool(options).execute("call-unsupported-runtime", {
+      const result = await createCreateGoalTool({
+        ...options,
+        goalContinuationUnavailable: true,
+      }).execute("call-unsupported-runtime", {
         objective: "Ship the release checklist",
       });
 
@@ -192,6 +195,121 @@ describe("goal tools", () => {
       });
     },
   );
+
+  it("refuses create_goal on an external runtime's first turn, before it records the harness", async () => {
+    const { options, readGoal } = await createStoreConfig("agent:ops:harness:acp-opencode:sess-1");
+    expect(readGoal()).toBeUndefined();
+    const result = await createCreateGoalTool({
+      ...options,
+      goalContinuationUnavailable: true,
+    }).execute("call-first-turn", { objective: "Ship the release checklist" });
+
+    expect(result.details).toMatchObject({
+      status: "refused",
+      reason: "runtime_cannot_pursue_goals",
+    });
+    expect(result.details).not.toHaveProperty("runtime");
+    expect(readToolExecutionRefusal(result)?.kind).toBe("gated");
+    expect(readGoal()).toBeUndefined();
+  });
+
+  it("refuses update_goal resume but still clears the goal on a runtime that never pursues goals", async () => {
+    const previous = makeGoal({ status: "blocked" });
+    const { options, readGoal } = await createStoreConfig("agent:ops:harness:acp-opencode:sess-1", {
+      goal: previous,
+    });
+    const tool = createUpdateGoalTool({ ...options, goalContinuationUnavailable: true });
+    const resumed = await tool.execute("resume-blocked", {
+      status: "resume",
+      goal_id: previous.id,
+    });
+
+    expect(resumed.details).toMatchObject({
+      status: "refused",
+      reason: "runtime_cannot_pursue_goals",
+    });
+    expect(resumed.details).toHaveProperty(
+      "nextAction",
+      expect.stringContaining("Do not retry update_goal"),
+    );
+    expect(readGoal()).toMatchObject({ status: "blocked" });
+
+    expect(
+      (await tool.execute("clear-blocked", { status: "clear", goal_id: previous.id })).details,
+    ).toMatchObject({ status: "cleared" });
+    expect(readGoal()).toBeUndefined();
+  });
+
+  it("refuses update_goal resume on a recorded external runtime", async () => {
+    const previous = makeGoal({ status: "blocked" });
+    const { options, readGoal } = await createStoreConfig("agent:ops:harness:acp-codex:sess-1", {
+      agentHarnessId: "acp-codex",
+      goal: previous,
+    });
+    const result = await createUpdateGoalTool({
+      ...options,
+      goalContinuationUnavailable: true,
+    }).execute("resume", {
+      status: "resume",
+      goal_id: previous.id,
+    });
+
+    expect(result.details).toMatchObject({
+      status: "refused",
+      reason: "runtime_cannot_pursue_goals",
+      runtime: "acp-codex",
+    });
+    expect(readGoal()).toMatchObject({ status: "blocked" });
+  });
+
+  it("creates a goal on the first supported turn after a chat switched off an external runtime", async () => {
+    // The session ran through acpx last turn, so the saved entry still carries
+    // agentHarnessId="acp-codex". This turn runs on the built-in runtime, which
+    // does not set goalContinuationUnavailable; admission must follow the
+    // executing runtime, not the stale harness id, or base behaviour regresses.
+    const { options, readGoal } = await createStoreConfig("agent:ops:main", {
+      agentHarnessId: "acp-codex",
+    });
+    const result = await createCreateGoalTool(options).execute("call-switched-to-builtin", {
+      objective: "Ship the release checklist",
+    });
+
+    expect(result.details).toMatchObject({ status: "created" });
+    expect(readGoal()).toMatchObject({
+      objective: "Ship the release checklist",
+      status: "active",
+    });
+  });
+
+  it("resumes a goal on the first supported turn after a chat switched off an external runtime", async () => {
+    const previous = makeGoal({ status: "blocked" });
+    const { options, readGoal } = await createStoreConfig("agent:ops:main", {
+      agentHarnessId: "acp-codex",
+      goal: previous,
+    });
+    const result = await createUpdateGoalTool(options).execute("resume-switched-to-builtin", {
+      status: "resume",
+      goal_id: previous.id,
+    });
+
+    expect(result.details).toMatchObject({ status: "updated", goal: { status: "active" } });
+    expect(readGoal()).toMatchObject({ status: "active" });
+  });
+
+  it("resumes a goal on the recorded openclaw runtime", async () => {
+    const previous = makeGoal({ status: "blocked" });
+    const { options, readGoal } = await createStoreConfig("agent:ops:main", {
+      agentHarnessId: "openclaw",
+      goal: previous,
+    });
+    const result = await createUpdateGoalTool(options).execute("resume", {
+      status: "resume",
+      goal_id: previous.id,
+    });
+
+    expect(result.details).toMatchObject({ status: "updated", goal: { status: "active" } });
+    expect(readGoal()).toMatchObject({ status: "active" });
+  });
 
   it.each(["42.9", 0])("rejects invalid token budget %s", async (tokenBudget) => {
     const { options, readGoal } = await createStoreConfig();
