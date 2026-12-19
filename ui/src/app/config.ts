@@ -41,6 +41,7 @@ type ApplicationConfig = {
   pluginAssetsRequireAuth: boolean;
   pluginFrameGrants: ControlUiPluginFrameGrantAck[];
   pluginControlUiModules: NonNullable<ControlUiBootstrapConfig["pluginControlUiModules"]>;
+  browserTelemetry: { sampleRate: number } | null;
 };
 
 export type ApplicationConfigCapability = ReturnType<typeof createApplicationConfigCapability>;
@@ -83,6 +84,7 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   pluginAssetsRequireAuth: true,
   pluginFrameGrants: [],
   pluginControlUiModules: [],
+  browserTelemetry: null,
 };
 
 function loadControlUiPresentation(
@@ -137,6 +139,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     cliAgentsEnabled: Boolean(parsed.cliAgentsEnabled),
     pluginAssetsRequireAuth: parsed.pluginAssetsRequireAuth !== false,
     pluginControlUiModules: parsed.pluginControlUiModules ?? [],
+    browserTelemetry: parsed.browserTelemetry ?? null,
     pluginFrameGrants: (parsed.pluginFrameGrants ?? [])
       .filter(
         (grant): grant is ControlUiPluginFrameGrantAck =>

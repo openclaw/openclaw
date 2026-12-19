@@ -206,6 +206,23 @@ describe("event automation durable admission", () => {
     }
   });
 
+  it("refuses an unavailable event before saving a temporary watch", async () => {
+    const f = await fixture({
+      validateEventWatch: async () => {
+        throw new TypeError("Missing event source");
+      },
+    });
+    await expect(
+      f.cron.add(
+        { ...f.input, deleteAfterRun: true },
+        {
+          sourceConversation: { sessionKey: "agent:main:request", sessionId: "request" },
+        },
+      ),
+    ).rejects.toThrow("Missing event source");
+    expect((await loadCronStore(f.storePath)).jobs.map((job) => job.id)).toEqual([f.job.id]);
+  });
+
   it("consumes a temporary watch on its first event even when the run fails", async () => {
     const f = await fixture();
     const watch = await f.cron.add(

@@ -9,17 +9,14 @@ export function watchExample(deferredId?: string): string {
   const call = (args: object) => JSON.stringify(deferredId ? { id: deferredId, args } : args);
   const name = "Report available";
   return [
-    "One-time watch example. Use a single check that returns fire:true only on a match.",
+    "One-time watch. Use the requested path exactly. File triggers take {path,exists:true|false} or {path,contains:string}. For other conditions use trigger {script} with a read-only tool such as web_fetch({url}) for public data (.text), never exec. For changes, compare with trigger.state and return the new state.",
     call({ action: "plan", names: [name] }),
     call({
       action: "add",
       job: {
         name,
         schedule: { kind: "every", everyMs: 30000 },
-        trigger: {
-          script:
-            "const r = await exec({command:'test -f report.pdf'}); return {fire:r.exitCode===0};",
-        },
+        trigger: { path: "report.pdf", exists: true },
         payload: { kind: "agentTurn", message: "The report is ready. Notify me now." },
         deleteAfterRun: true,
       },

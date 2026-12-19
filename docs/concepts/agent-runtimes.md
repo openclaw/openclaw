@@ -105,7 +105,7 @@ Decision tree:
 
 For the OpenAI-family prefix split, see [OpenAI](/providers/openai) and
 [Model providers](/concepts/model-providers). For the Codex runtime support
-contract, see [Codex harness runtime](/plugins/codex-harness-runtime#v1-support-contract).
+contract, see [Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract#v1-support-contract).
 
 ## Runtime ownership
 
@@ -298,7 +298,7 @@ it supports:
 | What is intentionally unsupported?     | Users should not assume OpenClaw equivalence where the native runtime owns more state.            |
 
 The Codex runtime support contract is documented in
-[Codex harness runtime](/plugins/codex-harness-runtime#v1-support-contract).
+[Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract#v1-support-contract).
 
 ## Status labels
 
@@ -318,7 +318,7 @@ reject the turn. The completed result records the runtime that actually ran.
 ## Related
 
 - [Codex harness](/plugins/codex-harness)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - [GitHub Copilot agent runtime](/plugins/copilot)
 - [Muse Code agent runtime](/plugins/muse)
 - [OpenAI](/providers/openai)

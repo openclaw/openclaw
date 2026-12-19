@@ -9,7 +9,8 @@ import { createConnectionBootstrapCoordinator } from "../app/connection-bootstra
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
-import { outboxStorageScope } from "../lib/chat/outbox-payload-store.runtime.ts";
+import { listStoredChatOutboxes } from "../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope } from "../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../lib/chat/outbox-store.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
@@ -1337,6 +1338,14 @@ describe("sidebar attention source publication", () => {
         row,
       ),
     ).toBe("admitted");
+    const storedOutboxes = listStoredChatOutboxes(host);
+    const storedRow = storedOutboxes[0]?.queue[0];
+    expect(storedRow).toMatchObject({
+      id: row.id,
+      text: row.text,
+      sessionKey: host.sessionKey,
+      agentId: "main",
+    });
     store = activate(harness);
     await import("../lib/chat/outbox-attention.ts");
     await waitForFast(() =>
@@ -1358,9 +1367,12 @@ describe("sidebar attention source publication", () => {
     expect(request.mock.calls).toHaveLength(calls);
     harness.update({ phase: "connected", hello });
     expect(store.entries.some((entry) => entry.type === "outbox")).toBe(false);
+    expect(listStoredChatOutboxes(host)).toEqual(storedOutboxes);
     expect(
-      updateStoredChatComposerQueueItems(host, host.sessionKey, [{ expected: row, next: null }]),
-    ).toBe(true);
+      updateStoredChatComposerQueueItems(host, host.sessionKey, [
+        { expected: storedRow!, next: null },
+      ]),
+    ).toBe("committed");
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
   });
 });

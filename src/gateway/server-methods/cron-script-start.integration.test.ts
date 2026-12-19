@@ -13,6 +13,10 @@ import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronJobCreate } from "../../cron/types.js";
 import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../../plugins/legacy-sdk-resource-host.js";
+import {
   linkUserChannelIdentity,
   unlinkUserChannelIdentity,
 } from "../../state/user-channel-identities.js";
@@ -78,6 +82,8 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
         setRuntimeConfigSnapshot(config);
         const context = createContext([], () => config);
         context.resolveGatewayContext = () => context;
+        const resources = new LegacyPluginSdkResourceHost();
+        bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, resources);
         const ui = (scopes: string[]): GatewayClient => ({
           connId: email,
           connect: gatewayConnect(
@@ -105,12 +111,15 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             context: { config, agentId: "main", sessionKey: "agent:main:cron:script" },
             scheduledToolPolicy: undefined,
             createTools: async () =>
-              ["probe", "sessions_history"].map((name) => ({
+              ["probe", "sessions_history", "ls"].map((name) => ({
                 name,
                 label: name,
                 description: name,
                 parameters: { type: "object", properties: {} },
                 execute: async () => {
+                  if (name === "ls") {
+                    return jsonResult({ content: "report.csv" });
+                  }
                   effects(name);
                   return jsonResult({ recorded: true });
                 },
@@ -118,6 +127,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
           }),
         });
         const scheduler = createTestGatewayScheduler();
+        resources.bindScheduler(scheduler);
         const cron = new CronService({
           storePath: path.join(stateDir, "cron", "jobs.json"),
           scheduler,
@@ -195,6 +205,29 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
               )
             : rpc<{ id: string }>(admin, "cron.add", job);
         try {
+          if (transport === "control-ui") {
+            const sessionKey = "agent:main:dashboard:watch";
+            replaceSessionEntrySync(
+              { sessionKey },
+              {
+                sessionId: "watch",
+                updatedAt: 1,
+                createdActor: { type: "human", source: "profile", id: profile.id },
+              },
+            );
+            const watch = await add({
+              ...settings,
+              name: "Report changes",
+              sessionKey,
+              sessionTarget: "current",
+              deleteAfterRun: true,
+              payload: { kind: "agentTurn", message: "Report the change", toolsAllow: ["ls"] },
+              trigger: {
+                script: "const r = await ls({}); return { fire: false, state: r.content };",
+              },
+            });
+            expect((await cron.readJob(watch.id))?.state.triggerState).toBe("report.csv");
+          }
           const ordinary = await add({
             ...settings,
             name: "Ordinary script",
@@ -344,6 +377,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
         } finally {
           cron.stop();
           await scheduler.stop();
+          await resources.close();
           clearRuntimeConfigSnapshot();
         }
       },

@@ -213,9 +213,10 @@ To require both, use croner's `+` day-of-week modifier (`0 9 15 * +1`), or sched
 ## Event triggers (condition watchers)
 
 Ask “Let me know here when the report is ready in my workspace.” The agent
-can use a read-only check for a file, a command’s output, or a service it can
-already read. You do not need a webhook. The agent still needs access to the
-source, such as a connected account for private mail.
+can check a folder for a new file, read a log, or check a connected service.
+You do not need a webhook. Before saving a one-time condition, OpenClaw tries
+to read the source. If it cannot, connect the account or check the folder
+permissions and ask again. For command output, use a stream.
 
 For a single alert, the agent sets `deleteAfterRun: true` on a condition watcher,
 a stream, or a [connected event](/automation/mcp-events). A check that finds

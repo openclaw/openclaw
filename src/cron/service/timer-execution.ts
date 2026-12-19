@@ -303,9 +303,17 @@ export async function executeJobCore(
     let effectiveJob = job;
     let triggerEval: CronTriggerEvalOutcome | undefined;
     if (job.trigger) {
+      const unmatched = {
+        triggerEval: { fired: false, stateChanged: false },
+        deliveryState: {
+          status: "not-requested",
+          failureNotification: { status: "not-requested" },
+        },
+      } as const;
       const evaluator = state.deps.evaluateCronTrigger;
       if (!evaluator) {
         return {
+          ...unmatched,
           status: "error",
           error: "cron trigger evaluator is unavailable",
           ...cronScriptFailureMetadata("trigger", "runtime_unavailable"),
@@ -326,14 +334,14 @@ export async function executeJobCore(
         return resolveAbortError();
       }
       if ("status" in evaluation) {
-        return evaluation;
+        return { ...unmatched, ...evaluation };
       }
       if (evaluation.kind === "error") {
         return {
           status: "error",
           error: formatCronScriptFailure("trigger", evaluation.code, evaluation.error),
           ...cronScriptFailureMetadata("trigger", evaluation.code),
-          triggerEval: { fired: false, stateChanged: false },
+          ...unmatched,
         };
       }
       const stateChanged = Object.hasOwn(evaluation, "state");
@@ -344,7 +352,7 @@ export async function executeJobCore(
         ...(stateChanged ? { state: evaluation.state } : {}),
       };
       if (!evaluation.fire) {
-        return { status: "ok", triggerEval };
+        return { status: "ok", triggerEval, deliveryState: unmatched.deliveryState };
       }
       const runSlot = await options?.onConditionFired?.({
         signal: abortSignal,

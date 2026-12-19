@@ -117,10 +117,7 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`), and any existing diary (`DREAMS.md`), all in the
-agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
-saved by `/new` or `/reset`.
+The tool lists the selected Memory files from the agent’s configured memory folders, including daily and reset notes. Search can be off. Use the returned paths rather than assuming a filename or folder. Historical DREAMS.md files remain a separate selection.
 
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.

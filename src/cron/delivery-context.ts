@@ -68,14 +68,14 @@ export async function resolveCronStoredDeliveryContext(params: {
 export async function resolveCronCreationDelivery(params: {
   cfg: OpenClawConfig;
   agentId?: string;
-  job?: { agentId?: unknown; delivery?: Record<string, unknown> };
+  job?: { agentId?: unknown } & Parameters<typeof cronDeliveryUsesDefaultDestination>[0];
   requesterOrigin?: RequesterOrigin;
   currentDeliveryContext?: DeliveryContext;
   agentSessionKey?: string;
 }): Promise<CronDelivery | null> {
   const jobAgentId = typeof params.job?.agentId === "string" ? params.job.agentId.trim() : "";
   if (
-    cronDeliveryUsesDefaultDestination({ delivery: params.job?.delivery }, "announce") &&
+    cronDeliveryUsesDefaultDestination(params.job ?? {}, "announce") &&
     resolveCronDefaultDeliveryDestination({
       cronConfig: params.cfg.cron,
       agentId: jobAgentId || params.agentId,

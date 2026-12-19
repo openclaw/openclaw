@@ -208,20 +208,8 @@ vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
 }));
 
 vi.mock("../media-generation-task-status.js", async (importOriginal) => ({
-  MEDIA_TASKS_HEADING: (await importOriginal<typeof import("../media-generation-task-status.js")>())
-    .MEDIA_TASKS_HEADING,
+  ...(await importOriginal<typeof import("../media-generation-task-status.js")>()),
   buildMediaTaskRuntimeContext: vi.fn(() => undefined),
-  VIDEO_GENERATION_TASK_KIND: "video_generation",
-  buildVideoGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildVideoGenerationTaskStatusText: vi.fn(() => ""),
-  findActiveVideoGenerationTaskForSession: vi.fn(() => undefined),
-  IMAGE_GENERATION_TASK_KIND: "image_generation",
-  buildImageGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildImageGenerationTaskStatusText: vi.fn(() => ""),
-  MUSIC_GENERATION_TASK_KIND: "music_generation",
-  buildMusicGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildMusicGenerationTaskStatusText: vi.fn(() => ""),
-  findActiveMusicGenerationTaskForSession: vi.fn(() => undefined),
 }));
 
 const mockGetGlobalHookRunner = vi.mocked(getGlobalHookRunner);

@@ -1,4 +1,3 @@
-import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type { ChatSendShortcut } from "../app/settings.ts";
@@ -8,12 +7,17 @@ import {
   type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
 import { confirmIme } from "./chat-flow.test-support.ts";
-import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import {
+  openSideFork,
+  sideForkResponse,
+  sideForkKey,
+  visibleChats,
+} from "./chat-side-fork.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "side-chat composer" });
 type SideChatRun = (gateway: MockGatewayControls, composer: Locator, page: Page) => Promise<void>;
-const ask = "sessions.companion.ask";
+const ask = "chat.send";
 async function withSideChat(run: SideChatRun, chatSendShortcut: ChatSendShortcut = "enter") {
   await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
     await page.addInitScript(
@@ -23,15 +27,10 @@ async function withSideChat(run: SideChatRun, chatSendShortcut: ChatSendShortcut
       { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), shortcut: chatSendShortcut },
     );
     const gateway = await installMockGateway(page, {
-      methodResponses: {
-        [ask]: { answer: "The next step is ready.", ts: 1 },
-        "sessions.companion.state": { exchanges: [] },
-      },
+      methodResponses: sideForkResponse,
     });
     await page.goto(`${suite.server.baseUrl}chat`);
-    await openChatSidePanelType(page, "Side chat");
-
-    await run(gateway, page.getByRole("textbox", { name: "Ask in side chat", exact: true }), page);
+    await run(gateway, await openSideFork(page, gateway), page);
   });
 }
 
@@ -53,13 +52,11 @@ async function dropSideChatImage(
     },
     { content: image, name: fileName },
   );
-  const side = composer.page().locator("openclaw-chat-session-rail");
+  const side = visibleChats(composer.page()).last();
   const preview = side.locator('.chat-attachment-thumb[aria-busy="false"] img');
   await preview.waitFor();
   await preview.evaluate((element) => (element as HTMLImageElement).decode());
-  await expect
-    .poll(() => side.locator(".chat-session-rail__composer button[type=submit]").isEnabled())
-    .toBe(true);
+  await expect.poll(() => side.locator(".chat-send-btn--send").isEnabled()).toBe(true);
   return image;
 }
 
@@ -70,7 +67,7 @@ function composerHeight(composer: Locator) {
 suite.define(() => {
   it("sends a picked image without a written question", async () => {
     await withSideChat(async (gateway, composer, page) => {
-      const side = page.locator("openclaw-chat-session-rail");
+      const side = visibleChats(page).last();
       const fileName = "image-only.png";
       const image =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
@@ -81,78 +78,29 @@ suite.define(() => {
       });
       await side.locator('.chat-attachment-thumb[aria-busy="false"] img').waitFor();
       expect(await composer.inputValue()).toBe("");
-      const send = side.getByRole("button", { name: "Ask", exact: true });
+      const send = side.locator(".chat-send-btn--send");
       await expect.poll(() => send.isEnabled()).toBe(true);
       await send.click();
       expect((await gateway.waitForRequest(ask)).params).toMatchObject({
-        question: "What does this image show?",
+        sessionKey: sideForkKey,
         attachments: [{ mimeType: "image/png", fileName, content: image }],
       });
-      await side.getByText("The next step is ready.", { exact: true }).waitFor();
-      expect(await gateway.getRequests("chat.send")).toEqual([]);
+      expect(await gateway.getRequests(ask)).toHaveLength(1);
     });
   });
 
-  it("previews and sends a Side chat image, then retries without consuming the next draft", async () => {
+  it("keeps a dropped image in the fork and sends it with its question", async () => {
     await withSideChat(async (gateway, composer, page) => {
-      const side = page.locator("openclaw-chat-session-rail");
-      const text = (value: string) => side.getByText(value, { exact: true });
-      const question = "Describe this image";
-      const fileName = "retry-image.png";
-      await composer.fill(question);
+      const fileName = "side.png";
       const image = await dropSideChatImage(composer, fileName);
-      await side.getByRole("button", { name: `Open image ${fileName}`, exact: true }).click();
-      const dialog = page.getByRole("dialog", { name: `Image preview: ${fileName}` });
-      await dialog.waitFor();
-      await dialog
-        .locator("img")
-        .first()
-        .evaluate((element: HTMLImageElement) => element.decode());
-      await page.keyboard.press("Escape");
-      await dialog.waitFor({ state: "detached" });
-      expect(await side.locator(".chat-attachment-thumb").count()).toBe(1);
-      expect(await page.locator(".agent-chat__composer-shell .chat-attachment-thumb").count()).toBe(
-        0,
-      );
-      await gateway.deferNext(ask);
+      expect(await visibleChats(page).first().locator(".chat-attachment-thumb").count()).toBe(0);
+      await composer.fill("Describe this");
       await composer.press("Enter");
-      const original = await gateway.waitForRequest(ask);
-      expect(original.params).toMatchObject({
-        question,
+      expect((await gateway.waitForRequest(ask)).params).toMatchObject({
+        message: "Describe this",
+        sessionKey: sideForkKey,
         attachments: [{ mimeType: "image/png", fileName, content: image }],
       });
-      expect(
-        await side.locator(".chat-session-rail__composer .chat-attachment-thumb").count(),
-      ).toBe(0);
-      await gateway.rejectDeferred(ask, {
-        code: "UNAVAILABLE",
-        message: "This session's model can't answer side questions.",
-        retryable: false,
-        details: { reason: "model-unavailable" },
-      });
-      await text(
-        "This chat’s model can’t answer side questions. Choose another model in the Side chat model picker, then select Retry.",
-      ).waitFor();
-      const retry = side.getByRole("button", { name: "Retry", exact: true });
-      expect(await retry.isEnabled()).toBe(true);
-      expect(await gateway.getRequests(ask)).toHaveLength(1);
-      await composer.fill("Keep my next question");
-      await gateway.deferNext(ask);
-      await retry.click();
-      await expect.poll(async () => (await gateway.getRequests(ask)).length).toBe(2);
-      const { askId: originalId, ...originalInput } = asRecord(original.params);
-      const { askId: retryId, ...retryInput } = asRecord(
-        (await gateway.getRequests(ask))[1]?.params,
-      );
-      expect(retryInput).toEqual(originalInput);
-      expect(retryId).not.toBe(originalId);
-      const answer = "The image shows a sunny landscape.";
-      await gateway.resolveDeferred(ask, { answer, ts: 2 });
-      await text(answer).waitFor();
-      expect(await retry.count()).toBe(0);
-      expect(await composer.inputValue()).toBe("Keep my next question");
-      expect(await gateway.getRequests("sessions.companion.reset")).toEqual([]);
-      expect(await gateway.getRequests("chat.send")).toEqual([]);
     });
   });
 
@@ -187,7 +135,7 @@ suite.define(() => {
           }
           await composer.press(shortcut);
           const request = await gateway.waitForRequest(ask);
-          expect(request.params).toMatchObject({ question });
+          expect(request.params).toMatchObject({ message: question, sessionKey: sideForkKey });
           await expect.poll(() => composer.inputValue()).toBe("");
           if (empty !== null) {
             await expect.poll(() => composerHeight(composer)).toBe(empty);

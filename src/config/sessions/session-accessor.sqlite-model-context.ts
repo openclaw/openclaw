@@ -344,12 +344,15 @@ function withTranscriptContextSnapshot<T>(
 ): { found: true; value: T } | { found: false } {
   const { through, limits } = selection.kind === "model" ? selection : {};
   const seed = selection.kind === "messages" ? selection.seed : undefined;
+  const compactedReader = !isMainThread && (selection.kind === "messages" || limits !== undefined);
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
       withTranscriptNavigationSnapshot(
         database.db,
-        limits?.maxEvents === undefined ? undefined : resolved.sessionId,
+        limits !== undefined || (compactedReader && !isPostgresSqlConnection(database.db))
+          ? resolved.sessionId
+          : undefined,
         (navigationWriteRevision) => {
           const db = getSessionKysely(database.db);
           const nativeJsonValid = jsonValid(database.db, sql`coalesce(event_json, '{}')`);
@@ -454,13 +457,16 @@ function withTranscriptContextSnapshot<T>(
             ),
             readRows,
             readCompacted:
-              (selection.kind === "messages" || limits !== undefined) &&
+              compactedReader &&
               (!fence || (selection.kind === "model" && !through)) &&
-              !isMainThread &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
                       kind: selection.kind,
+                      prefixToken:
+                        typeof navigationWriteRevision === "string"
+                          ? navigationWriteRevision
+                          : undefined,
                       through,
                       fence,
                     })

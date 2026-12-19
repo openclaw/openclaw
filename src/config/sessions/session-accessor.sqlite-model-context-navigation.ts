@@ -43,10 +43,19 @@ import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 
-const verifiedMessagePrefixes = createSqliteQueryCache(
-  () =>
-    new Map<string, { token: string; start: number; version: SessionTranscriptContextVersion }>(),
-);
+type VerifiedPrefix = {
+  token: string;
+  start: number;
+  version: SessionTranscriptContextVersion;
+  thinking?: {
+    event_seq: number;
+    active_position: number;
+    event_id: string;
+    event_type: "thinking_level_change";
+  };
+};
+
+const verifiedPrefixes = createSqliteQueryCache(() => new Map<string, VerifiedPrefix>());
 
 function readCompactedModelContextPageSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -108,6 +117,7 @@ export function readCompactedModelContextNavigation(
   ) => Iterable<ModelContextNavigationRow>,
   options: {
     kind: "model" | "messages";
+    prefixToken: string | undefined;
     through?: TranscriptEntryAnchor;
     fence?: ReturnType<typeof resolveSqliteSessionTranscriptReadFence>;
   },
@@ -273,14 +283,20 @@ export function readCompactedModelContextNavigation(
           return undefined;
         }
       }
+      // A turn fence or anchor checks different ancestry. Only share complete prefix
+      // checks when the session token still matches the one captured before the snapshot.
       const token =
-        kind === "messages" &&
+        !fence &&
+        !through &&
+        options.prefixToken !== undefined &&
         projection.version.generation !== null &&
-        !hasUncommittedSqliteWrites(database.db)
-          ? readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
+        !hasUncommittedSqliteWrites(database.db) &&
+        options.prefixToken ===
+          readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
+          ? options.prefixToken
           : undefined;
       const verified =
-        token === undefined ? undefined : verifiedMessagePrefixes(database.db).get(sessionId);
+        token === undefined ? undefined : verifiedPrefixes(database.db).get(sessionId);
       const reusePrefix =
         verified !== undefined &&
         verified.token === token &&
@@ -336,7 +352,7 @@ export function readCompactedModelContextNavigation(
           ),
       );
       const pending = new Map<string, (typeof window)[number]>();
-      let thinking: (typeof window)[number] | undefined;
+      let thinking = reusePrefix ? verified.thinking : undefined;
       for (const row of reusePrefix ? [] : prefix) {
         if (
           row.event_id === null ||
@@ -350,7 +366,12 @@ export function readCompactedModelContextNavigation(
           continue;
         }
         if (row.event_type === "thinking_level_change") {
-          thinking = row;
+          thinking = {
+            event_seq: row.event_seq,
+            active_position: row.active_position,
+            event_id: row.event_id,
+            event_type: row.event_type,
+          };
           continue;
         }
         if (row.dependency_navigation_json === null) {
@@ -427,9 +448,9 @@ export function readCompactedModelContextNavigation(
         return undefined;
       }
       if (token !== undefined && !reusePrefix && pending.size === 0) {
-        const prefixes = verifiedMessagePrefixes(database.db);
+        const prefixes = verifiedPrefixes(database.db);
         prefixes.delete(sessionId);
-        prefixes.set(sessionId, { token, start, version: projection.version });
+        prefixes.set(sessionId, { token, start, version: projection.version, thinking });
         pruneMapToMaxSize(prefixes, 64);
       }
       return {

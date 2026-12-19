@@ -173,7 +173,8 @@ export async function sessionsCommand(
 ) {
   const signal = getAsyncWorkSignal();
   const aggregateAgents = opts.allAgents === true;
-  const cfg = await captureRuntimeConfigAsyncReader()();
+  // Saved catalogs can reuse the derived plugin index only with a captured configuration.
+  const { config: cfg } = await captureRuntimeConfigAsyncReader({ capture: true })();
   const { resolveModelContextTokenProjection } = await import("../agents/context.js");
   const { loadPreparedModelCatalogSnapshot } = await import("../agents/prepared-model-catalog.js");
   const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");

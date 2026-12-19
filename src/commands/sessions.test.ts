@@ -4,6 +4,7 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { loadPreparedModelCatalogSnapshot } from "../agents/prepared-model-catalog.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
+import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import { assignSessionOwner, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../config/sessions/types.js";
@@ -599,9 +600,11 @@ describe("sessionsCommand", () => {
     let active = 0;
     let peak = 0;
     const requests: Array<string | undefined> = [];
+    const configs = new Set<OpenClawConfig | undefined>();
     await vi.mocked(loadPreparedModelCatalogSnapshot).withImplementation(
       async (options) => {
         requests.push(options?.workspaceDir);
+        configs.add(options?.config);
         peak = Math.max(peak, ++active);
         await Promise.resolve();
         active--;
@@ -631,6 +634,8 @@ describe("sessionsCommand", () => {
     );
     expect(peak).toBe(1);
     expect(requests).toEqual(["/workspace/alpha", "/workspace/beta", "/workspace/gamma"]);
+    expect(configs.size).toBe(1);
+    expect(getRuntimeConfigCapture([...configs][0])).toBeDefined();
   });
 
   it("allows full JSON output with --limit all", async () => {

@@ -295,7 +295,18 @@ function createCronTriggerSchema(): TSchema {
     },
     { additionalProperties: false },
   );
-  return Type.Optional(Type.Union([trigger, Type.Null()]));
+  const file = { path: Type.String({ minLength: 1 }), once: Type.Optional(Type.Boolean()) };
+  return Type.Optional(
+    Type.Union([
+      trigger,
+      Type.Object({ ...file, exists: Type.Boolean() }, { additionalProperties: false }),
+      Type.Object(
+        { ...file, contains: Type.String({ minLength: 1 }) },
+        { additionalProperties: false },
+      ),
+      Type.Null(),
+    ]),
+  );
 }
 
 function createCronDeliverySchema(): TSchema {

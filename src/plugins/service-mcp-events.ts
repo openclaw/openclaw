@@ -198,7 +198,10 @@ export function projectMcpEventRequester(
   };
 }
 
-function jobPrincipal(job: CronStoredJob, defaultAgentId?: string): McpEventPrincipal {
+export function resolveMcpEventJobPrincipal(
+  job: CronStoredJob,
+  defaultAgentId?: string,
+): McpEventPrincipal {
   const policy = resolveCronScheduledToolPolicy({
     toolsAllow: job.payload.toolsAllow,
     owner: job.owner,
@@ -319,7 +322,7 @@ export function createPluginServiceMcpEvents(params: {
         throw new Error("MCP Events creator authority or configuration changed.");
       }
     };
-    return { job, cfg, principal: jobPrincipal(job), assertCurrent };
+    return { job, cfg, principal: resolveMcpEventJobPrincipal(job), assertCurrent };
   };
   const opaque = (value: unknown) =>
     createHash("sha256").update(JSON.stringify(value)).digest("hex");

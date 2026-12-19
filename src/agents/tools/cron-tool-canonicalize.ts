@@ -1,3 +1,4 @@
+import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
@@ -372,6 +373,33 @@ function nestDottedCronKey(
   return "recovered";
 }
 
+function fileCondition(trigger: Record<string, unknown>) {
+  const file = trigger.path;
+  if (
+    !isNonEmptyString(file) ||
+    Object.keys(trigger).some((key) => !["path", "exists", "contains", "once"].includes(key)) ||
+    "exists" in trigger === "contains" in trigger
+  ) {
+    throw new Error("Specify a file path and either exists or contains.");
+  }
+  const once = trigger.once === undefined ? {} : { once: trigger.once };
+  if (isNonEmptyString(trigger.contains)) {
+    return {
+      ...once,
+      script: `const r = await read({path:${JSON.stringify(file)}}); if (r.kind !== "text" || r.truncation) throw Error("Need the complete text file"); return {fire:r.content.includes(${JSON.stringify(trigger.contains)})};`,
+    };
+  }
+  if (typeof trigger.exists !== "boolean") {
+    throw new Error("Use a boolean for exists or nonempty text for contains.");
+  }
+  const parent = JSON.stringify(path.dirname(file));
+  const name = JSON.stringify(path.basename(file));
+  return {
+    ...once,
+    script: `const r = await ls({path:${parent}}); if (r.nextAfter) throw Error("Incomplete listing"); return {fire:r.content.split("\\n").includes(JSON.stringify(${name})) === ${trigger.exists}};`,
+  };
+}
+
 function canonicalizeCronToolObject(value: Record<string, unknown>): Record<string, unknown> {
   const unwrapped = isRecord(value.data) ? value.data : isRecord(value.job) ? value.job : value;
   const next = { ...unwrapped };
@@ -379,6 +407,9 @@ function canonicalizeCronToolObject(value: Record<string, unknown>): Record<stri
   repairConcatenatedCronToolKeys(next);
   canonicalizeCronToolSchedule(next);
   canonicalizeCronToolPayload(next);
+  if (isRecord(next.trigger) && "path" in next.trigger) {
+    next.trigger = fileCondition(next.trigger);
+  }
   return next;
 }
 

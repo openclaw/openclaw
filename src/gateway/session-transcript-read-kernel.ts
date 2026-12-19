@@ -9,7 +9,10 @@ import {
   readSessionTranscriptHistoryEventPageFromProjection,
   readSessionTranscriptHistoryAnchorPageFromProjection,
 } from "../config/sessions/session-accessor.sqlite-history-query.js";
-import { readSessionTranscriptSourcePageFromProjection } from "../config/sessions/session-accessor.sqlite-history-source.js";
+import {
+  readActiveMessageCandidates,
+  readSessionTranscriptSourcePageFromProjection,
+} from "../config/sessions/session-accessor.sqlite-history-source.js";
 import type {
   CurrentTranscriptProjection,
   SessionTranscriptMessageEvent,
@@ -251,6 +254,10 @@ function selectSessionTranscriptProjection(
         : { found: false, oversized: false };
     }
     case "source": {
+      if (selection.options.mode === "probe-active-ids") {
+        const events = readActiveMessageCandidates(projection, selection.options.messageIds ?? []);
+        return { messages: projectSqliteHistoryEvents(events), transcriptPath: sessionFile };
+      }
       const { events, ...page } = readSessionTranscriptSourcePageFromProjection(
         projection,
         selection.options,

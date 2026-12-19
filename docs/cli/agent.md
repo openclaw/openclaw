@@ -63,7 +63,7 @@ Exec builds the run config in memory and never writes it to disk. Its defaults a
 
 Use `--state-dir <dir>` to retain sessions and other run state. The directory must already exist; the command never creates or deletes it. Exec refuses to start while a Gateway or another embedded writer uses that directory. Omit `--state-dir` for temporary state, or stop the Gateway first with `openclaw gateway stop`.
 
-Temporary and `--isolated` runs always use SQLite, even when config selects PostgreSQL. Retained runs use the effective [database engine configuration](/reference/database-engines).
+Temporary and `--isolated` runs always use SQLite, even when config selects PostgreSQL. Retained runs use the effective [database engine configuration](/gateway/postgresql).
 
 ### Config
 

@@ -234,6 +234,7 @@ export type ManagedWorktreeGcResult = {
   eligibleCount: number;
   deferredCount: number;
   failedCount: number;
+  failuresByStage?: Partial<Record<ManagedWorktreeGcResult["issues"][number]["stage"], number>>;
   protectedCount: number;
   protectionReasons: Record<string, number>;
   limitsSatisfied: boolean | null;

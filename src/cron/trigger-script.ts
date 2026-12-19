@@ -34,6 +34,7 @@ import {
   resolveScheduledToolPolicyContext,
   type ScheduledToolPolicyContext,
 } from "../agents/scheduled-tool-policy.js";
+import { isToolResultError, readToolResultStatus } from "../agents/tool-result-error.js";
 import {
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
@@ -468,6 +469,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
 
   return async function runCronCodeModeScript(
     params: CronScriptInvocation & {
+      requireSourceRead?: boolean;
       wallClockMs: number;
       maxToolCalls: number;
       label: string;
@@ -496,6 +498,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         deps.resolveGatewayContext?.(),
         evaluationScope,
         params.deliveryAttemptFence,
+        params.assertProposedJobCurrent,
       );
       const { job } = params;
       const toolsAllow = resolveCronRunToolsAllow(job);
@@ -550,6 +553,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         );
       }
       admission = prepareCronRunAdmission({
+        assertSourceCurrent: params.assertProposedJobCurrent,
         scheduledExecution,
         operatorAuthority: operator?.authority,
         cfg: runtime.context.config,
@@ -620,13 +624,37 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         tools = [...tools, ...surface.tools];
         mcpUnavailable = surface.unavailable;
       }
+      const execute = createCronScriptToolExecutor(caller, assertActive, evaluationScope.signal);
+      let reads = 0;
+      let failedRead = false;
       const ctx: ToolSearchToolContext = {
         ...runtime.context,
         runtimeConfig: runtime.context.config,
         runId,
         catalogRef,
         abortSignal: evaluationScope.signal,
-        executeTool: createCronScriptToolExecutor(caller, assertActive, evaluationScope.signal),
+        executeTool: !params.requireSourceRead
+          ? execute
+          : async (call) => {
+              try {
+                if (!call.replaySafe) {
+                  throw new Error("Use a read-only tool for this watch.");
+                }
+                const result = await execute(call);
+                if (
+                  ("isError" in result && result.isError) ||
+                  isToolResultError(result) ||
+                  readToolResultStatus(result) === "not_found"
+                ) {
+                  throw new Error("The watch could not read its source.");
+                }
+                reads++;
+                return result;
+              } catch (error) {
+                failedRead = true;
+                throw error;
+              }
+            },
       };
 
       return await withPluginRuntimeRegistryScope(runtime.pluginRegistry, async () => {
@@ -652,6 +680,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           return scriptFailure(
             mcpUnavailable ? `${result.error} (${mcpUnavailable})` : result.error,
             result.code,
+          );
+        }
+        if (params.requireSourceRead && (!reads || failedRead)) {
+          return scriptFailure(
+            "The watch needs a successful read from its source.",
+            "invalid_input",
           );
         }
         assertActive();
@@ -697,6 +731,9 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
     evaluateTrigger: async (params: CronScriptInvocation): Promise<CronTriggerEvaluationResult> => {
       const outcome = await run({
         ...params,
+        requireSourceRead:
+          Boolean(params.job.sourceConversation?.watchSchedulerId) &&
+          params.job.schedule.kind !== "stream",
         wallClockMs: HEADLESS_TRIGGER_WALL_CLOCK_MS,
         maxToolCalls: HEADLESS_TRIGGER_TOOL_BUDGET,
         label: "cron trigger evaluation",

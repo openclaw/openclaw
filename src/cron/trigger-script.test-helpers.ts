@@ -12,6 +12,7 @@ type ScriptFixture = Omit<
   Parameters<NonNullable<RuntimeDeps["prepareRuntime"]>>[0],
   "runtimeConfig" | "signal"
 > & {
+  sourceConversation?: CronStoredJob["sourceConversation"];
   script: string;
   state: unknown;
   streamBatch?: string;
@@ -41,6 +42,7 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
           }
         : {}),
     }),
+    sourceConversation: params.sourceConversation,
     scheduledToolPolicy: params.scheduledToolPolicy,
     toolsAllowExecTarget: params.execTarget,
   });

@@ -9,7 +9,7 @@ read_when:
 title: "Database schemas"
 ---
 
-OpenClaw stores control-plane state in the shared state database and agent data in one database per agent. SQLite is the default; shared state and agent stores also support the [PostgreSQL engine](/reference/database-engines). SQLite schema migrations run forward when a database opens. Doctor supports owner-supplied consecutive forward migrations for PostgreSQL state and agent schemas, with exact predecessor backups. Older OpenClaw builds refuse databases written by a newer schema.
+OpenClaw stores control-plane state in the shared state database and agent data in one database per agent. SQLite is the default; shared state and agent stores also support the [PostgreSQL engine](/gateway/postgresql). SQLite schema migrations run forward when a database opens. Doctor supports owner-supplied consecutive forward migrations for PostgreSQL state and agent schemas, with exact predecessor backups. Older OpenClaw builds refuse databases written by a newer schema.
 
 Linux [durable background exec](/gateway/background-process) stores its restart
 ownership facts in the first-use `durable_background_processes` shared-state table.
@@ -21,7 +21,7 @@ For runtime contributors, start with
 owners, admission once per load, scoped write receipts, memory-only final
 authority guards, and session actors. The
 [migration inventory](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access-inventory.md)
-records remaining main-thread call sites and their classifications.
+records remaining main-thread call sites and the ratchet that prevents growth.
 
 PostgreSQL shared-state generation requires PostgreSQL 16+, preserves lazy feature
 fragments, and keeps engine schema versions in lockstep. See
@@ -511,7 +511,7 @@ reader job. Open the page that matches your task and stay there.
 
 | Page                                                                                                                                               | Read it when                                                                                             |
 | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [Database engines](/reference/database-engines)                                                                                                    | Selecting PostgreSQL, understanding SQLite anchors, or observing statements and worker requests.         |
+| [PostgreSQL operator guide](/gateway/postgresql)                                                                                                   | Selecting PostgreSQL, understanding SQLite anchors, or observing statements and worker requests.         |
 | [Database layout](/reference/database-schemas/layout)                                                                                              | The two database roles, their on-disk paths, and the tables behind individual features.                  |
 | [Versioning contract](/reference/database-schemas/versioning)                                                                                      | How schema versions are recorded, when a bump is required, and how updaters cross one.                   |
 | [Per-person and companion storage](/reference/database-schemas/personal-data)                                                                      | Personal GitHub connections, personal model accounts, and Apple companion delivery journals.             |

@@ -71,6 +71,17 @@ function isExecCall(node: unknown): boolean {
   return isNode(call) && call.type === "CallExpression" && identifierName(call.callee) === "exec";
 }
 
+function comparesNegationWithNonBoolean(left: unknown, right: unknown): boolean {
+  return (
+    isNode(left) &&
+    left.type === "UnaryExpression" &&
+    left.operator === "!" &&
+    isNode(right) &&
+    right.type === "Literal" &&
+    typeof right.value !== "boolean"
+  );
+}
+
 function mayNotRun(parent: AnyNode, child: AnyNode): boolean {
   switch (parent.type) {
     case "TryStatement":
@@ -114,8 +125,17 @@ export function findCronScriptDefect(
   const dereferenced = new Set<AnyNode>();
   const typeofNames = new Set<string>();
   let emitsJson = false;
+  let constantComparison = false;
   const visit = (node: AnyNode, scriptScope: boolean, uncertain: boolean) => {
     switch (node.type) {
+      case "BinaryExpression": {
+        if (!uncertain && (node.operator === "===" || node.operator === "!==")) {
+          constantComparison ||=
+            comparesNegationWithNonBoolean(node.left, node.right) ||
+            comparesNegationWithNonBoolean(node.right, node.left);
+        }
+        break;
+      }
       case "VariableDeclarator": {
         patternNames(node.id, declare);
         const name = identifierName(node.id);
@@ -202,6 +222,10 @@ export function findCronScriptDefect(
   const script = isNode(wrapper?.expression) ? wrapper.expression : undefined;
   for (const child of script ? children(script) : []) {
     visit(child, true, false);
+  }
+
+  if (constantComparison) {
+    return "compares a negated boolean with a non-boolean literal. Negate the whole comparison with parentheses or reverse the comparison operator.";
   }
 
   const guarded = new Set<string>();

@@ -88,6 +88,8 @@ extension OpenClawChatViewModel {
                 self.questionAttentionOwnerID = UUID()
                 self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
                 self.applyProgressCard(nil)
+                // A gap keeps its connection, so a settled run failure stays visible.
+                self.errorText = nil
             default: break
             }
             // Apple transports publish replacement sockets through either event.
@@ -98,11 +100,15 @@ extension OpenClawChatViewModel {
             self.pullRequestWatch.key = nil
             self.modelAvailabilityIsSessionScoped = false
             self.invalidateComposerCapabilities()
-            self.errorText = nil
             self.swarmEnabled = false
             self.resetSwarmProgress()
             self.invalidateHistoryAfterTransportEvent(evt)
             self.invalidateRunSnapshots()
+            if case .seqGap = evt {
+                self.gapReleasedRunIDs.formUnion(self.pendingRuns)
+            } else {
+                self.gapReleasedRunIDs.removeAll()
+            }
             self.clearPendingRuns()
             self.invalidateIncompleteLiveRunUsage()
             self.clearStreamingActivity()
@@ -662,6 +668,7 @@ extension OpenClawChatViewModel {
                 includeAdvertisedRuns: false)
             : nil
         let ownsTerminalRun = terminalRunID.map { self.pendingRuns.contains($0) } == true
+        let releasedByGap = isTerminal && explicitRunID.map { self.gapReleasedRunIDs.remove($0) != nil } == true
         let settlesAdvertisedRun = matchesCurrentSession && explicitRunID.map {
             self.activeSessionRunIDs.contains($0)
         } == true
@@ -687,6 +694,9 @@ extension OpenClawChatViewModel {
             // Another client's completion refreshes durable history, but cannot
             // erase singleton activity owned by this client's selected run.
             if isTerminal {
+                if releasedByGap, chat.state == "error", let explicitRunID {
+                    self.presentRunFailure(chat, runID: explicitRunID)
+                }
                 if self.liveLocalRunIDs.isEmpty {
                     self.updateStreamingAssistantText(nil)
                     self.turnToolCallsById = [:]
@@ -699,14 +709,7 @@ extension OpenClawChatViewModel {
         }
 
         guard isTerminal, let terminalRunID else { return nil }
-        if chat.state == "error" {
-            chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
-            #if os(iOS)
-            if !self.postRunBlockingFailure(chat) { self.showFailedReply(runID: terminalRunID) }
-            #else
-            self.errorText = String(localized: "Couldn’t finish the reply.")
-            #endif
-        }
+        if chat.state == "error" { self.presentRunFailure(chat, runID: terminalRunID) }
         let hapticEvent: OpenClawChatHaptics.Event? = switch chat.state {
         case "final": .runCompleted
         case "error": .runFailed
@@ -717,6 +720,15 @@ extension OpenClawChatViewModel {
         let context = self.beginHistoryRequest()
         self.applyDeferredExternalStateIfReady()
         return self.clearStreamingActivityAfterHistory(context)
+    }
+
+    private func presentRunFailure(_ chat: OpenClawChatEventPayload, runID: String) {
+        chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
+        #if os(iOS)
+        if !self.postRunBlockingFailure(chat) { self.showFailedReply(runID: runID) }
+        #else
+        self.errorText = String(localized: "Couldn’t finish the reply.")
+        #endif
     }
 
     /// A lifecycle failure already settled this client's run; its later chat error only adds the cause.

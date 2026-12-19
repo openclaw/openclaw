@@ -2,6 +2,7 @@ import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { MCP_EVENTS_PROTOCOL_VERSION, requestMcpEvent } from "../../agents/mcp-event-request.js";
+import { validateJsonSchemaValue } from "../../plugins/schema-validator.js";
 import {
   prepareMcpEventConnection,
   projectMcpEventRequester,
@@ -55,6 +56,73 @@ function projectCatalog(value: unknown, serverName: string) {
     events: events.filter((event) => event.delivery.includes("webhook")),
     ...(value.nextCursor !== undefined ? { nextCursor: value.nextCursor } : {}),
   };
+}
+
+export async function readMcpEventCatalog(
+  params: Parameters<typeof prepareMcpEventConnection>[0] & {
+    signal?: AbortSignal;
+    cursor?: string;
+    watch?: Readonly<Record<string, unknown>>;
+  },
+) {
+  const { serverName, signal, watch } = params;
+  let cursor = params.cursor;
+  const connection = await prepareMcpEventConnection(params);
+  try {
+    const discovered = await requestMcpEvent({
+      ...connection,
+      serverName,
+      method: "server/discover",
+      signal,
+      assertCurrent: connection.assertCurrent,
+    });
+    connection.assertCurrent();
+    if (
+      !isRecord(discovered) ||
+      !Array.isArray(discovered.supportedVersions) ||
+      !discovered.supportedVersions.includes(MCP_EVENTS_PROTOCOL_VERSION) ||
+      !isRecord(discovered.capabilities) ||
+      !Object.hasOwn(discovered.capabilities, "events")
+    ) {
+      throw new Error("This MCP server does not advertise the supported Events protocol.");
+    }
+    const seen = new Set<string>();
+    for (;;) {
+      const result = projectCatalog(
+        await requestMcpEvent({
+          ...connection,
+          serverName,
+          method: "events/list",
+          params: typeof cursor === "string" ? { cursor } : {},
+          signal,
+          assertCurrent: connection.assertCurrent,
+        }),
+        serverName,
+      );
+      connection.assertCurrent();
+      if (!watch) {
+        return result;
+      }
+      const selected = result.events.find((entry) => entry.name === watch.name);
+      if (selected) {
+        if (
+          !validateJsonSchemaValue({ schema: selected.inputSchema, value: watch.arguments ?? {} })
+            .ok
+        ) {
+          throw new TypeError("Check the event filters.");
+        }
+        return result;
+      }
+      const next = result.nextCursor;
+      if (typeof next !== "string" || seen.has(next) || seen.size >= 99) {
+        throw new TypeError("The event is unavailable.");
+      }
+      seen.add(next);
+      cursor = next;
+    }
+  } finally {
+    connection.release();
+  }
 }
 
 export const mcpEventsHandlers: GatewayRequestHandlers = {
@@ -133,46 +201,15 @@ export const mcpEventsHandlers: GatewayRequestHandlers = {
     };
     try {
       assertCurrent();
-      const connection = await prepareMcpEventConnection({
+      const result = await readMcpEventCatalog({
         cfg,
         principal,
         serverName,
         assertCurrent,
+        signal,
+        cursor: typeof cursor === "string" ? cursor : undefined,
       });
-      try {
-        const discovered = await requestMcpEvent({
-          ...connection,
-          serverName,
-          method: "server/discover",
-          signal,
-          assertCurrent: connection.assertCurrent,
-        });
-        connection.assertCurrent();
-        if (
-          !isRecord(discovered) ||
-          !Array.isArray(discovered.supportedVersions) ||
-          !discovered.supportedVersions.includes(MCP_EVENTS_PROTOCOL_VERSION) ||
-          !isRecord(discovered.capabilities) ||
-          !Object.hasOwn(discovered.capabilities, "events")
-        ) {
-          throw new Error("This MCP server does not advertise the supported Events protocol.");
-        }
-        const result = projectCatalog(
-          await requestMcpEvent({
-            ...connection,
-            serverName,
-            method: "events/list",
-            params: typeof cursor === "string" ? { cursor } : {},
-            signal,
-            assertCurrent: connection.assertCurrent,
-          }),
-          serverName,
-        );
-        connection.assertCurrent();
-        respond(true, { serverName, ...result }, undefined);
-      } finally {
-        connection.release();
-      }
+      respond(true, { serverName, ...result }, undefined);
     } catch {
       respondError(
         respond,

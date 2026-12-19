@@ -229,12 +229,19 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
   }
   async function isExistingDependency(name, version) {
     const source = registryDependencySource(version);
-    if (source === null) {
+    const workspaceRange =
+      typeof version === "string" ? /^workspace:(.*)$/u.exec(version)?.[1] : undefined;
+    const workspace =
+      workspaceRange !== undefined &&
+      (workspaceRange === "^" || workspaceRange === "~" || validRange(workspaceRange) !== null);
+    if (source === null && !workspace) {
       return false;
     }
     const matches = (manifest) =>
-      dependencyDeclarationFields.some(
-        (field) => registryDependencySource(manifest?.[field]?.[name]) === source,
+      dependencyDeclarationFields.some((field) =>
+        workspace
+          ? manifest?.[field]?.[name] === version
+          : registryDependencySource(manifest?.[field]?.[name]) === source,
       );
     if ([...baseManifests.values()].some(matches)) {
       return true;

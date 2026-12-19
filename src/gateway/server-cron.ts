@@ -311,6 +311,15 @@ export function buildGatewayCronService(params: {
   const readAgentDatabaseAdmissionRefusal = bindAgentDatabaseAdmissionRefusalReader({ env });
   const cron = new CronService({
     env,
+    retiringOpenClawIdLineage: () =>
+      params.resolveGatewayContext?.()?.openclawIdService?.retiringScheduleLineage(),
+    resumeOpenClawIdSuspension: async () => {
+      const context = params.resolveGatewayContext?.();
+      if (params.resolveGatewayContext && !context) {
+        throw new Error("Gateway scheduler context is unavailable during reset recovery");
+      }
+      await context?.openclawIdService?.resumeResetSuspension();
+    },
     onProvisionedJobsReloaded: async () => {
       await Promise.all([
         reconcileExitWatchers(),
@@ -333,6 +342,31 @@ export function buildGatewayCronService(params: {
     hostExecutionDisabled,
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),
     admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
+    validateEventWatch: async (job, assertCurrent) => {
+      if (job.schedule.kind !== "event" || job.schedule.source !== "mcp-events") {
+        return;
+      }
+      const { server } = job.schedule.options;
+      if (typeof server !== "string") {
+        throw new TypeError("Choose a connected event source.");
+      }
+      const { readMcpEventCatalog } = await import("./server-methods/mcp-events.js");
+      const { resolveMcpEventJobPrincipal } = await import("../plugins/service-mcp-events.js");
+      try {
+        const { cfg, agentId } = resolveCronAgent(job.agentId);
+        await readMcpEventCatalog({
+          cfg,
+          principal: resolveMcpEventJobPrincipal(job, agentId),
+          serverName: server,
+          assertCurrent,
+          watch: job.schedule.options,
+        });
+      } catch {
+        throw new TypeError(
+          "Watch not saved. Check that the event source is connected and the filters match an available event.",
+        );
+      }
+    },
     ...(scriptRuntime ? { evaluateCronTrigger: scriptRuntime.evaluateTrigger } : {}),
     ...(defaultAgentId ? { defaultAgentId } : {}),
     resolveDefaultAgentId: () => tryResolveAmbientOwnerAgentId(getRuntimeConfig()),
@@ -531,6 +565,14 @@ export function buildGatewayCronService(params: {
       getChildLogger({ module: "cron", storeKey: storePath }),
       getFileLogLevel(),
     ),
+    stopSuspendedWatcher: async (job) => {
+      if (cron.getJob(job.id)?.openClawIdSuspension) {
+        cancelDisabledExitWatcher(job);
+        if (job.schedule.kind === "stream") {
+          await routeStreamWatcherMutation(job.id, "updated");
+        }
+      }
+    },
     onDefinitionChange: publishCronInventoryChange,
     onEvent: (evt, eventContext) => {
       const jobSnapshot = evt.job ?? cron.getJob(evt.jobId);
@@ -741,6 +783,16 @@ export function buildGatewayCronService(params: {
         "cron-stream: post-commit lifecycle routing failed",
       );
     }
+  };
+  const reauthorize = cron.reauthorizeOpenClawIdJobs.bind(cron);
+  cron.reauthorizeOpenClawIdJobs = async (jobs, assertCurrent) => {
+    const result = await reauthorize(jobs, assertCurrent);
+    for (const { id, enabled } of result.restored) {
+      if (enabled && cron.getJob(id)?.schedule.kind === "stream") {
+        await routeLiveStreamJobLogged(id);
+      }
+    }
+    return result;
   };
   const updateWithWatchers = bindCronStreamUpdate({
     cron,

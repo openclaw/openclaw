@@ -23,6 +23,7 @@ import { runInNewContext } from "node:vm";
 import JSZip from "jszip";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { measureInstalledPackageTree } from "../../scripts/check-openclaw-installed-package-budget.mts";
 import { listFirstHopSourceVersions } from "../../scripts/e2e/lib/update-first-hop-package-fixtures.mjs";
 import { buildFullReleaseCandidateBinding } from "../../scripts/full-release-candidate-contract.mjs";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
@@ -31,7 +32,6 @@ import {
   updateFirstHopCompatLaneName,
 } from "../../scripts/lib/update-first-hop-lanes.mjs";
 import { parseUpgradeSurvivorScenarios } from "../../scripts/lib/upgrade-survivor-policy.mjs";
-import { measureInstalledPackageTree } from "../../scripts/measure-installed-package.mts";
 import {
   createReleaseCheckSelection,
   createReleaseWorkflowMatrixPlan,
@@ -8524,15 +8524,15 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(JSON.stringify(npm12Job)).not.toContain("secrets.");
   });
 
-  it("measures the installed package tree immediately after npm 12 installation", () => {
+  it("checks the installed package tree budget immediately after npm 12 installation", () => {
     const job = packageAcceptance.job("npm_12_install_sh");
     const install = workflowStep(job, "Run install.sh with npm 12");
-    const measurement = workflowStep(job, "Measure installed package tree");
+    const budget = workflowStep(job, "Check installed package tree budget");
     const steps = job.steps ?? [];
-    expect(steps.indexOf(measurement)).toBe(steps.indexOf(install) + 1);
-    expect(measurement.shell).toBe("bash");
-    expect(measurement.run).toBe(
-      'set -euo pipefail\nnode scripts/measure-installed-package.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"\n',
+    expect(steps.indexOf(budget)).toBe(steps.indexOf(install) + 1);
+    expect(budget.shell).toBe("bash");
+    expect(budget.run).toBe(
+      'set -euo pipefail\nnode scripts/check-openclaw-installed-package-budget.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"\n',
     );
   });
 
@@ -8637,10 +8637,10 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(existsSync(report + ".partial")).toBe(false);
   });
 
-  it("uploads only a complete npm 12 inventory after measuring the tree", () => {
+  it("uploads only a complete npm 12 inventory after an unchanged failing budget gate", () => {
     const job = packageAcceptance.job("npm_12_install_sh");
     const install = workflowStep(job, "Run install.sh with npm 12");
-    const measurement = workflowStep(job, "Measure installed package tree");
+    const budget = workflowStep(job, "Check installed package tree budget");
     const upload = workflowStep(job, "Upload npm 12 installed tree inventory");
     expect(install.id).toBe("npm12_install");
     expect(upload.if).toBe("always() && steps.npm12_install.outcome == 'success'");
@@ -8662,8 +8662,8 @@ test "$package_manager" = "pnpm@12.1.0"
       "if-no-files-found": "error",
       "retention-days": 7,
     });
-    expect(job.steps?.indexOf(upload)).toBe((job.steps?.indexOf(measurement) ?? -1) + 1);
-    expect(measurement["continue-on-error"]).toBeUndefined();
+    expect(job.steps?.indexOf(upload)).toBe((job.steps?.indexOf(budget) ?? -1) + 1);
+    expect(budget["continue-on-error"]).toBeUndefined();
     const directory = tempDirs.make("npm12-inventory-incomplete-");
     const root = join(directory, "package");
     const report = join(directory, "inventory.jsonl");
@@ -14137,6 +14137,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(enforcePluginCompatibility.if).toBe(
       "needs.resolve_target.outputs.plugin_compatibility_required == 'true'",
     );
+    const mockExports = workflowStep(pluginCompatibilityJob, "Check target mock exports");
+    expect(mockExports.env).toMatchObject({
+      TARGET_SHA: "${{ needs.resolve_target.outputs.sha }}",
+    });
+    expect(mockExports.run).toContain('pnpm check:test-mock-exports --base "$TARGET_SHA"');
+    expect(mockExports.if).toBeUndefined();
     expect(enforcePluginCompatibility.run).toBe("pnpm plugins:boundary-report:ci");
     for (const jobName of [
       "normal_ci",

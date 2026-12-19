@@ -40,13 +40,13 @@ import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { holdParticipationTool } from "../src/agents/participation-access-hold.js";
 import { requestParticipationToolAccess } from "../src/agents/participation-access-request.js";
+import { createSandboxFsBridge } from "../src/agents/sandbox/fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
 import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-policy.js";
 import { createReadTool } from "../src/agents/sessions/tools/read.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
-import { createHostSandboxFsBridge } from "../src/agents/test-helpers/host-sandbox-fs-bridge.js";
 import { applyToolPolicyPipeline } from "../src/agents/tool-policy-pipeline.js";
 import { replaceWithEffectiveToolAllowlist } from "../src/agents/tool-policy.js";
 import { ToolSearchRuntime } from "../src/agents/tool-search-runtime.js";
@@ -294,11 +294,11 @@ it("resumes a partial transfer without duplicating rows or touching workspace pr
   expect((await f.tool(progress, { operation: "check" })).nextAction).toContain("read");
 });
 
-async function openDailyImport(excerpt: string) {
+async function openDailyImport(excerpt: string, note = "memory/2026-11-09-handover.md") {
   const { f, workspace } = await openImport("");
   const sources = ["daily-notes"] as const;
-  const note = "memory/2026-11-09-handover.md";
-  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  f.context.config = { memory: { search: { enabled: false, extraPaths: ["custom-memory"] } } };
+  await mkdir(path.dirname(path.join(workspace, note)), { recursive: true });
   await writeFile(path.join(workspace, note), excerpt);
   const check = { operation: "check", files: [{ path: note }] };
   const start = () => {
@@ -307,8 +307,11 @@ async function openDailyImport(excerpt: string) {
       knowledge_scribe: { kind: "memory", sources },
       knowledge_memory_import_progress: work.observe,
     });
-    return wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
-      work.observe({ completed: [], readPage: page }),
+    return wrapReadSourceCapture(
+      createReadTool(workspace),
+      workspace,
+      (page) => work.observe({ completed: [], readPage: page }),
+      { workspaceDir: workspace, sources },
     );
   };
   const submit = async (
@@ -357,6 +360,7 @@ it("imports source-relative dates without dating an undated fact", async () => {
   const undated = "The team prefers short handoffs.";
   const { f, submit, note } = await openDailyImport(
     [today, month, deadline, timed, offset, repair, undated].join("\n"),
+    "custom-memory/nested/2026-11-09-handover.md",
   );
   const items = [
     {
@@ -715,6 +719,7 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   const fact = "The reference kit is called Copper Wren.";
   const source = `Bench decision: ${fact}`;
   const { f, file, checkpoints, key } = await openImport(source);
+  await f.tool(progress, { operation: "check" });
   const save = (excerpt: string) =>
     f.tool(progress, {
       operation: "save",
@@ -865,6 +870,35 @@ it.each([false, true])(
     const admission = mcp.prepareAdmission(runId, runId, { cfg });
     onTestFinished(() => admission.close());
     const sources = ["daily-notes"] as const;
+    const sandbox = bound
+      ? createSandboxTestContext({
+          overrides: {
+            tools: resolveSandboxToolPolicyForAgent(cfg, "main"),
+            workspaceDir: guest,
+            agentWorkspaceDir: guest,
+            containerWorkdir: guest,
+            backend: {
+              id: "fixture",
+              runtimeId: runId,
+              runtimeLabel: runId,
+              workdir: guest,
+              buildExecSpec: async ({ command, env, stdin }) => ({
+                argv: ["sh", "-c", command],
+                env,
+                cwd: guest,
+                stdinMode: stdin ? "pipe-open" : "pipe-closed",
+              }),
+              runShellCommand: createLocalRemoteShellScriptRunner(),
+            },
+          },
+          dockerOverrides: { workdir: guest },
+        })
+      : undefined;
+    if (sandbox?.backend) {
+      sandbox.fsBridge = createSandboxFsBridge({
+        sandbox: { ...sandbox, backend: sandbox.backend },
+      });
+    }
     const turn = await mintCliMcpClientGrant({ sessionId }, "main", {
       turnAudience: { memoryAudience: audience.audience },
       runtimeOwnerToken: runtime.ownerToken,
@@ -879,29 +913,7 @@ it.each([false, true])(
         toolBindings: { knowledge_scribe: { kind: "memory", sources } },
       },
       observeMemoryImport: new MemoryScribeWork(sources).observe,
-      preparedSandbox: bound
-        ? createSandboxTestContext({
-            overrides: {
-              tools: resolveSandboxToolPolicyForAgent(cfg, "main"),
-              workspaceDir: guest,
-              agentWorkspaceDir: workspace,
-              fsBridge: createHostSandboxFsBridge(guest),
-              backend: {
-                id: "fixture",
-                runtimeId: runId,
-                runtimeLabel: runId,
-                workdir: "/workspace",
-                buildExecSpec: async ({ command, env, stdin }) => ({
-                  argv: ["sh", "-c", command],
-                  env,
-                  cwd: guest,
-                  stdinMode: stdin ? "pipe-open" : "pipe-closed",
-                }),
-                runShellCommand: createLocalRemoteShellScriptRunner(),
-              },
-            },
-          })
-        : undefined,
+      preparedSandbox: sandbox,
       bundledTools: [createReadTool(workspace)],
     });
     onTestFinished(turn.cleanup);
@@ -913,7 +925,12 @@ it.each([false, true])(
       await mcp.request(runtime, { jsonrpc: "2.0", id: 1, method: "tools/list" }, grant),
     );
     expect(list.result?.tools?.map((tool) => tool.name)).not.toContain("knowledge_status");
-    const page = await call("read", { path: "/workspace/" + note });
+    if (bound) {
+      expect(list.result?.tools?.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining(["read", progress]),
+      );
+    }
+    const page = await call("read", { path: path.join(guest, note) });
     if (!bound) {
       expect(page).toMatchObject({
         isError: true,

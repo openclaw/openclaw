@@ -11,7 +11,6 @@ import {
   Loading,
   Show,
 } from "solid-js";
-import { projectUpdateRunHistory } from "../../../../src/infra/update-run-history-projection.ts";
 import { isAcknowledgedAbandonedUpdateRun } from "../../../../src/infra/update-run-record.ts";
 import { isReleaseUpdateRun } from "../../../../src/infra/update-run-timing.ts";
 import {
@@ -19,7 +18,9 @@ import {
   isReportableUpdateRun,
 } from "../../../../src/shared/update-outcome-classification.ts";
 import type { UpdateFailureReportNotice } from "../../app/overlays-types.ts";
+import { historicalUpdateHeadline } from "../../app/update-guidance.ts";
 import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
+import { describeUpdateFailure } from "../../app/update-run-report.ts";
 import {
   formatUpdateCampaignLabel,
   getUpdateGitComparison,
@@ -45,7 +46,7 @@ import { UpdatesSchedule } from "./updates-schedule.tsx";
 import {
   createUpdateHistory,
   DebugReport,
-  describeUpdateFailure,
+  UpdateWarnings,
   formatUpdateTime,
   PastUpdates,
   typicalUpdate,
@@ -188,7 +189,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const restartScheduled = () => props.update.updateRunRestartScheduled;
   const historical = () => {
     const current = run();
-    return current ? projectUpdateRunHistory(current, serving()) : null;
+    return current ? historicalUpdateHeadline(current, serving()) : null;
   };
   const settings = createMemo(() => {
     const update = asConfigRecord(props.configObject.update);
@@ -468,7 +469,10 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           );
         }
         if (state.kind === "failed") {
-          const failure = () => describeUpdateFailure(state.run);
+          const failure = createMemo(() => {
+            getLocale();
+            return describeUpdateFailure(state.run);
+          });
           const askFirst = () =>
             failure().cause === "plugin-failed" && Boolean(props.update.diagnosableUpdateFailureId);
           const target = () => updateTarget(state.run);
@@ -485,6 +489,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               runId={state.run.runId}
             >
               <p class="updates-event__body">{failure().summary}</p>
+              <UpdateWarnings run={state.run} />
               <div class="settings-group updates-card" role="alert">
                 <Show when={failure().next}>{(next) => <p>{next()}</p>}</Show>
                 <div class="updates-actions">
@@ -574,6 +579,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               >
                 {text}
               </p>
+              <RecordedUpdateDetails output={recorded ? state.banner.details : undefined} />
               <div class="updates-actions">
                 <CheckButton label={t("updates.page.checkStatus")} />
                 <Show when={props.update.diagnosableUpdateFailureId}>
@@ -642,12 +648,15 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               fallback={
                 <Show when={props.update.updateStatusBanner}>
                   {(banner) => (
-                    <p
-                      class="updates-event__body"
-                      role={banner().tone === "info" ? undefined : "status"}
-                    >
-                      {banner().text}
-                    </p>
+                    <>
+                      <p
+                        class="updates-event__body"
+                        role={banner().tone === "info" ? undefined : "status"}
+                      >
+                        {banner().text}
+                      </p>
+                      <RecordedUpdateDetails output={banner().details} />
+                    </>
                   )}
                 </Show>
               }
@@ -1044,5 +1053,20 @@ export function Updates(props: UpdatesViewProps & { full?: boolean; historyHref?
         </Show>
       </SettingsPage>
     </div>
+  );
+}
+
+function RecordedUpdateDetails(props: { output?: string }) {
+  return (
+    <Show when={props.output}>
+      {(output) => (
+        <details class="updates-output">
+          <summary>{t("updates.run.details")}</summary>
+          <pre class="code-block" tabindex={0}>
+            {output()}
+          </pre>
+        </details>
+      )}
+    </Show>
   );
 }

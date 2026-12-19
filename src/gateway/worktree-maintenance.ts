@@ -401,7 +401,12 @@ export function startWorktreeMaintenance(params: {
                     await closeScratchCleanupCursor(scratchCursor, record.path);
                     await beforeRemoval();
                   },
-                  beforeTemplateRemoval: beforeRemoval,
+                  beforeTemplateRemoval: async (subvolume) => {
+                    assertBetweenRemovals();
+                    if (!subvolume) {
+                      await beforeRemoval();
+                    }
+                  },
                   beforeArtifactRemoval: assertBetweenRemovals,
                   beforeOrphanRemoval: async (alreadyRetired) => {
                     assertBetweenRemovals();
@@ -411,6 +416,10 @@ export function startWorktreeMaintenance(params: {
                   },
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
+                    current.issues = progress.issues.slice();
+                    if (progress.failuresByStage) {
+                      current.failuresByStage = { ...progress.failuresByStage };
+                    }
                     if ((yielding ||= suspension.signal.aborted)) {
                       return;
                     }

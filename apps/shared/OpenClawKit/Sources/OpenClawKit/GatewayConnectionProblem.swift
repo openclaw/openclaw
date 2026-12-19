@@ -496,6 +496,7 @@ extension GatewayConnectionProblemMapper {
                 : " This device could not verify the new certificate."
             let message = "The saved TLS certificate pin for \(failure.host) "
                 + "no longer matches the gateway certificate.\(trustedSuffix)"
+            // swiftlint:disable line_length
             let messagePresentation: GatewayConnectionProblem.PresentationText = systemTrustOk
                 ? .localizedFormat(
                     "The saved TLS certificate pin for %@ no longer matches the gateway certificate. The new certificate is trusted by this device; this is commonly caused by certificate rotation.",
@@ -503,6 +504,7 @@ extension GatewayConnectionProblemMapper {
                 : .localizedFormat(
                     "The saved TLS certificate pin for %@ no longer matches the gateway certificate. This device could not verify the new certificate.",
                     [failure.host])
+            // swiftlint:enable line_length
             return GatewayConnectionProblem(
                 kind: .tlsPinMismatch,
                 owner: systemTrustOk ? .network : .unknown,
