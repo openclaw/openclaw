@@ -384,8 +384,8 @@ remote access**, or in config:
 ```
 
 No service URL has a production default yet; the Gateway reports
-`unconfigured` until `relayUrl` is set. Changes apply without a restart. See the
-[`openclawId` configuration keys](/gateway/config-gateway) for the full list.
+`unconfigured` until a relay is set. The default v1 settings apply without a restart.
+[OpenClaw ID v2](/gateway/config-gateway#openclaw-id-protocol) requires an explicit protocol choice and a Gateway restart.
 
 ### Member roles
 

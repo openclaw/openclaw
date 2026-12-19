@@ -1,0 +1,197 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, vi } from "vitest";
+import {
+  clientRecoveryPublicKey,
+  issueOwnerKit,
+  nativeRecoveryMlDsa87,
+  prepareClawBinding,
+  proveOwnership,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { readStoredClaw } from "./claw-store.js";
+import { checkDeviceTokenPeer } from "./device-token-binding.js";
+import { createOpenClawIdService } from "./service.js";
+import { ed25519PublicKeyHex, loadKeyFile } from "./tunnel-child/keyfile.js";
+import { tunnelKeyPath } from "./tunnel-runtime.js";
+
+const it = stateTest("id-production");
+const discoveryUrl = "https://discovery.example.test/";
+const config = {
+  enabled: true,
+  issuerUrl: "https://issuer.example.test/api/auth",
+  clientId: "control-ui",
+  discoveryUrl,
+  loaderDomain: "example.test",
+  relayUrl: "https://relay.example.test/",
+};
+const v2 = { ...config, protocol: "v2" } as const;
+function service(stateDir: string, settings: GatewayOpenClawIdConfig) {
+  return createOpenClawIdService({
+    getConfig: () => settings,
+    getGatewayServer: () => undefined,
+    getStateDir: () => stateDir,
+    log: { warn: vi.fn(), info: vi.fn() },
+  });
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+it("keeps the original unversioned v1 response and does not initialize v2 keys", async ({
+  state,
+}) => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected network"));
+  for (const settings of [
+    config,
+    { ...config, protocol: "v1" as const },
+    { ...v2, enabled: false },
+  ]) {
+    const owner = service(state.stateDir, settings);
+    try {
+      await owner.loadTokenBindings();
+      expect(await owner.liveAuthority()).toBeNull();
+      expect(await owner.localSetup()).toBeNull();
+      expect(JSON.stringify(await owner.linkSummary())).toBe('{"linked":false}');
+      if (!settings.enabled) {
+        await owner.reconcileRuntimePolicy();
+        expect(owner.status()).toStrictEqual({ state: "off" });
+      }
+    } finally {
+      await owner.stop();
+    }
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  await expect(fs.stat(path.join(state.stateDir, "openclaw-id"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+it("does not fall back to v1 when v2 settings are incomplete", async ({ state }) => {
+  const owner = service(state.stateDir, { protocol: "v2", enabled: true });
+  try {
+    await owner.loadTokenBindings();
+    await owner.resumeResetSuspension();
+    expect(
+      await checkDeviceTokenPeer({ deviceId: "local", role: "operator", peerKey: undefined }),
+    ).toEqual({ ok: true });
+    await owner.reconcileRuntimePolicy();
+    expect(owner.status()).toMatchObject({
+      state: "unconfigured",
+      missing: ["issuerUrl", "discoveryUrl", "loaderDomain", "relayUrl"],
+    });
+    expect(await owner.prepareLink("local_operator", {})).toMatchObject({ code: "not_available" });
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("requires local sign-in and account confirmation for the exact binding before publishing, then pins both keys", async ({
+  state,
+}) => {
+  const connection = new AbortController();
+  const other = new AbortController();
+  const account = { sub: "owner", exp: Date.now() / 1000 + 600, name: null, email: null };
+  const hostname = "studio-abcde.example.test";
+  const begin = { action: "setup_key", hostname };
+  const guard = vi.fn();
+  let approved = false;
+  let submitted = false;
+  const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    expect(init?.redirect).toBe("error");
+    const target = new URL(String(url));
+    expect(target.origin).toBe("https://discovery.example.test");
+    if (target.pathname === "/v1/sessions") {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-identity");
+      return Response.json({ session: "test-session", account_id: account.sub }, { status: 201 });
+    }
+    if (target.pathname === "/v2/claws/confirm") {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-session");
+      return new Response(null, { status: approved ? 204 : 403 });
+    }
+    if (target.pathname === "/v2/claws") {
+      const pending = (await readStoredClaw())?.client_trust?.delivery?.pending;
+      expect(JSON.parse(String(init?.body))).toEqual({
+        code: "test-code",
+        request: pending?.request,
+        receipt: pending?.receipt,
+        ...pending?.evidence,
+      });
+      submitted = true;
+      return Response.json(pending?.target, { status: 201 });
+    }
+    throw new Error("No active registration");
+  });
+  let owner = service(state.stateDir, v2);
+  try {
+    expect(await owner.linkSummary()).toStrictEqual({ version: 2, linked: false });
+    const setup = (await owner.localSetup())!;
+    const run = (params: unknown) => setup.run(connection.signal, params, guard);
+    expect(await run(begin)).toBeNull();
+    setup.signedIn(connection.signal, account);
+    expect(await run({ ...begin, hostname: "studio.unrelated.test" })).toBeNull();
+    const context = await run(begin);
+    if (!context || !("gatewayKeyId" in context)) {
+      throw new Error("missing setup target");
+    }
+    expect(context).toMatchObject({
+      accountId: account.sub,
+      hostname,
+      audience: "https://discovery.example.test",
+    });
+    const issued = await issueOwnerKit(context, context.gatewayKeyId, nativeRecoveryMlDsa87);
+    const keys = {
+      ownerKey: issued.publicKey,
+      rootPin: issued.context.rootPin,
+      recoveryKey: await clientRecoveryPublicKey(issued.kit, issued.context, nativeRecoveryMlDsa87),
+    };
+    const approval = await run({ action: "setup_prepare", keys });
+    if (!approval || !("request" in approval)) {
+      throw new Error("missing approval");
+    }
+    const plan = await prepareClawBinding(approval.request);
+    const commit = {
+      action: "setup_commit",
+      confirmed: true,
+      idToken: "test-identity",
+      enrollmentCode: "test-code",
+      ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
+      bindingDigest: plan.bindingDigest,
+    };
+    setup.signedIn(other.signal, account);
+    expect(await setup.run(other.signal, commit, guard)).toBeNull();
+    expect(await run({ ...commit, confirmed: false })).toBeNull();
+    expect(await run({ ...commit, bindingDigest: "x".repeat(43) })).toBeNull();
+    expect(network).not.toHaveBeenCalled();
+    expect(await run(commit)).toBeNull();
+    expect(await readStoredClaw()).toBeUndefined();
+    approved = true;
+    expect(await run(commit)).toEqual({ published: true, clawId: context.clawId });
+    expect(submitted).toBe(true);
+    const saved = await readStoredClaw();
+    expect(JSON.stringify(saved)).not.toContain("test-identity");
+    expect(JSON.stringify(saved)).not.toContain("test-code");
+    const endpoint = tunnelKeyPath(state.stateDir);
+    const key = (await loadKeyFile(endpoint))!;
+    expect(saved?.client_trust?.delivery?.accepted?.serverKey).toBe(
+      `iroh:${ed25519PublicKeyHex(key)}`,
+    );
+    key.fill(0);
+    expect(saved?.client_trust?.publicBinding?.gatewayKey).toBe(context.gatewayKey);
+    await owner.stop();
+    owner = service(state.stateDir, v2);
+    expect(await owner.linkSummary()).toMatchObject({ version: 2, linked: true, hostname });
+    await owner.stop();
+    await fs.rename(endpoint, `${endpoint}.backup`);
+    owner = service(state.stateDir, v2);
+    await owner.loadTokenBindings();
+    await owner.resumeResetSuspension();
+    expect(
+      await checkDeviceTokenPeer({ deviceId: "local", role: "operator", peerKey: undefined }),
+    ).toEqual({ ok: true });
+    await expect(owner.liveAuthority()).rejects.toThrow("keys_missing");
+    await expect(fs.stat(endpoint)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await owner.stop();
+  }
+});
