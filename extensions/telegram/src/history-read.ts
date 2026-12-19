@@ -241,7 +241,7 @@ export async function readTelegramHistoryAction(
         : undefined;
     const deleted =
       deletionKey !== undefined &&
-      (await readTelegramTopicDeletions([deletionKey], assertCurrent)).has(deletionKey);
+      (await readTelegramTopicDeletions([deletionKey], { assertCurrent })).has(deletionKey);
     assertCurrent();
     return jsonResult({
       ok: true,

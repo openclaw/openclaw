@@ -18,6 +18,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
+import { computeBackoffMs } from "../delivery-recovery.shared.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
@@ -25,8 +26,13 @@ import {
   type OutboundDeliveryResult,
 } from "./deliver-types.js";
 import { attachOutboundDeliveryCommitHook } from "./delivery-commit-hooks.js";
+import * as deliveryCompletion from "./delivery-completion.js";
 import { pruneOrphanedDeliveryQueueMedia } from "./delivery-queue-media-spool.js";
-import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
+import {
+  drainPendingDeliveriesCore,
+  recoverPendingDeliveries,
+  type DeliverFn,
+} from "./delivery-queue-recovery.js";
 import * as deliveryQueueStorage from "./delivery-queue-storage.js";
 import {
   claimDeliveryPlatformSendAttempt,
@@ -510,9 +516,109 @@ describe("delivery-queue recovery", () => {
       expect(result).toEqual(RECOVERY_SUMMARY.failed);
     },
   );
-  it.each(["suppressed", "rejected", "sent"] as const)(
-    "acks a persisted %s conversation operation without replaying it",
-    async (state) => {
+  async function drainForOwnerCheck(bypassBackoff = false) {
+    await drainPendingDeliveriesCore({
+      cfg: baseCfg,
+      stateDir: tmpDir(),
+      deliver: asDeliverFn(deliver),
+      log: createRecoveryLog(),
+      drainKey: "owner-check",
+      logLabel: "reconnect",
+      selectEntry: () => ({ match: true, bypassBackoff }),
+    });
+  }
+  it("keeps the original retry deadline when owner lookup fails during startup and reconnect", async () => {
+    const id = "operation-owner-backoff";
+    const scope = await conversation(id);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await reserveDeliveryAttempt(id, MAX_RETRIES, tmpDir());
+      await deliveryQueueStorage.failDeliveryBeforePlatformSend(id, "offline", tmpDir());
+    }
+    const saved = readQueuedEntry(tmpDir(), id);
+    expect(saved).toMatchObject({ attemptCount: 2, retryCount: 2 });
+    assert(typeof saved.lastAttemptAt === "number");
+    const start = saved.lastAttemptAt;
+    using clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const { auditEvents } = captureAuditEvents();
+    const error = new Error("owner store unavailable");
+    using lookup = vi
+      .spyOn(deliveryCompletion, "markDurableDeliveryQueued")
+      .mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(error);
+    const startup = await recover({ deliver });
+    clock.mockReturnValue(start + 5_000);
+    await drainForOwnerCheck();
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(startup.result).toEqual({ ...RECOVERY_SUMMARY.empty, deferredBackoff: 1 });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(auditEvents).toHaveLength(0);
+    await closeStateDatabaseForTest();
+    expect(readQueuedEntry(tmpDir(), id)).toEqual(saved);
+    clock.mockReturnValue(start + computeBackoffMs(2));
+    const sent = { channel: "reef" as const, messageId: "confirmed" };
+    deliver = vi.fn(async (params: SendParams) => {
+      await params.onDeliveryResult?.(sent);
+      return [sent];
+    });
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.recovered);
+    expect(await getConversationDeliveryOperation(scope, id)).toMatchObject({
+      status: "sent",
+      platformMessageId: "confirmed",
+    });
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+    expect(deliver).toHaveBeenCalledOnce();
+    expectPayloadAudits(auditEvents, id, [{ outcome: "sent", resultCount: 1 }]);
+  });
+  it.each([
+    { state: "exhausted", retryCount: MAX_RETRIES },
+    { state: "unreconciled", retryCount: 0, recoveryState: "unknown_after_send" },
+  ] as const)("preserves the $state row while its delivery owner is unavailable", async (row) => {
+    const id = "operation-owner-unresolved";
+    await conversation(id);
+    setQueuedEntryState(tmpDir(), id, {
+      retryCount: row.retryCount,
+      ...("recoveryState" in row ? { recoveryState: row.recoveryState } : {}),
+    });
+    const saved = readQueuedEntry(tmpDir(), id);
+    using lookup = vi
+      .spyOn(deliveryCompletion, "markDurableDeliveryQueued")
+      .mockRejectedValueOnce(new Error("owner store unavailable"));
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(readQueuedEntry(tmpDir(), id)).toEqual(saved);
+    expect(deliver).not.toHaveBeenCalled();
+  });
+  it.each([false, true])(
+    "charges an unavailable owner only on an eligible replay (bypass %s)",
+    async (bypass) => {
+      const id = "operation-owner-due";
+      await conversation(id);
+      using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      setQueuedEntryState(tmpDir(), id, {
+        retryCount: 2,
+        lastAttemptAt: Date.now() - (bypass ? 0 : computeBackoffMs(2)),
+      });
+      using lookup = vi
+        .spyOn(deliveryCompletion, "markDurableDeliveryQueued")
+        .mockRejectedValueOnce(new Error("owner store unavailable"));
+      await drainForOwnerCheck(bypass);
+      expect(lookup).toHaveBeenCalledOnce();
+      await expectPending({
+        retryCount: 3,
+        lastError: expect.stringContaining("owner store unavailable"),
+      });
+      expect(deliver).not.toHaveBeenCalled();
+    },
+  );
+  it.each([
+    ...(["suppressed", "rejected", "sent"] as const).flatMap((state) =>
+      [false, true].map((blocked) => ({ state, blocked, retryCount: 0 })),
+    ),
+    { state: "sent", blocked: false, retryCount: 3 },
+    { state: "suppressed", blocked: false, retryCount: MAX_RETRIES },
+  ])(
+    "acks a persisted $state conversation operation without replaying it (blocked $blocked, retries $retryCount)",
+    async ({ state, blocked, retryCount }) => {
       const rejected = state === "rejected";
       const operationId = `operation-${state}`;
       const scope = await conversation(operationId);
@@ -523,12 +629,27 @@ describe("delivery-queue recovery", () => {
       } else {
         await markConversationDeliverySent(scope, operationId, "reef-platform");
       }
+      if (blocked) {
+        resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+          durableFinal: {
+            admitDeferredDelivery: () => ({
+              status: "permanent_rejection",
+              reason: "route no longer available",
+            }),
+          },
+        });
+      }
       deliver = vi.fn();
       await closeConversationAgentDatabases();
+      using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      if (retryCount) {
+        setQueuedEntryState(tmpDir(), operationId, { retryCount, lastAttemptAt: Date.now() });
+      }
       await closeStateDatabaseForTest();
       const { auditEvents } = captureAuditEvents();
       const { result } = await recover({ deliver });
       expect(result).toMatchObject(rejected ? { failed: 1 } : { recovered: 1 });
+      expect(result).toMatchObject({ skippedMaxRetries: 0, deferredBackoff: 0 });
       expect(deliver).not.toHaveBeenCalled();
       expect(await getConversationDeliveryOperation(scope, operationId)).toMatchObject(
         rejected
@@ -538,7 +659,7 @@ describe("delivery-queue recovery", () => {
       expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
       expectPayloadAudits(auditEvents, operationId, [
         rejected
-          ? { outcome: "failed", resultCount: 0 }
+          ? { outcome: "failed", failureStage: "platform_send", resultCount: 0 }
           : state === "sent"
             ? { outcome: "sent", resultCount: 1 }
             : { outcome: "suppressed", reasonCode: "no_visible_payload", resultCount: 0 },
@@ -602,6 +723,29 @@ describe("delivery-queue recovery", () => {
       expect(readOutboundQueueStatus(tmpDir(), id)).toBeUndefined();
     },
   );
+  it("does not acknowledge a missing owner as a completed blocked delivery", async () => {
+    const id = await enqueue({
+      deliveryCompletion: {
+        kind: "conversation",
+        agentId: "main",
+        operationId: "missing-operation",
+        storePath: path.join(tmpDir(), "missing-owner-sessions.json"),
+      },
+    });
+    resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+      durableFinal: {
+        admitDeferredDelivery: () => ({
+          status: "permanent_rejection",
+          reason: "route no longer available",
+        }),
+      },
+    });
+    const { auditEvents } = captureAuditEvents();
+    deliver = vi.fn();
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+    expectPayloadAudits(auditEvents, id, [{ outcome: "failed", failureStage: "queue" }]);
+    expect(deliver).not.toHaveBeenCalled();
+  });
   it("dead-letters max-retry entries even when conversation owner state is missing", async () => {
     const storePath = path.join(tmpDir(), "missing-owner-sessions.json");
     const id = await enqueue({

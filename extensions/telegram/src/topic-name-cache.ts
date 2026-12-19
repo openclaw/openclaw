@@ -431,8 +431,9 @@ export async function updateTopicMetadata(
     }
     // Reads refresh the eviction timestamp. A pending private delete must survive
     // those touches, but never clear a later observation at the same address.
+    const privateWrite = botUserId && (observation || writesDetails);
     if (direct) {
-      if (botUserId && (observation || writesDetails)) {
+      if (privateWrite) {
         if (existing?.name && !existing.botUserId && !applyTitle) {
           // A new message identifies the observing bot, not the author of a
           // pre-upgrade name. Scope its activity without granting delete ownership.
@@ -457,7 +458,9 @@ export async function updateTopicMetadata(
       state.store.set(target, merged);
       return evictOldest(state.store);
     };
-    if (direct && existing && priorKey === key && target !== key && merged.observedByBotId) {
+    // The first scoped write can be an explicit edit. Retire the old key on
+    // this endpoint even when the new title already has a verified owner.
+    if (privateWrite && priorKey === key && existing && unattributed(existing)) {
       const store = state.persistentStore;
       if (!store.createOperation || !merged.topicEndpoint) {
         throw new Error("Updating a legacy Telegram topic requires worker state operations.");

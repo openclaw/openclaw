@@ -426,6 +426,39 @@ describe("messageCommand", () => {
     },
   );
 
+  it("leaves a remote operator deletion account for the executing Gateway to validate", async () => {
+    const plugin = createAccountPlugin("telegram", ["main"]);
+    plugin.actions = {
+      listActions: () => ["thread-delete"],
+      handleAction: vi.fn(),
+      resolveExecutionMode: () => "gateway",
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
+    testConfig = {
+      gateway: { mode: "remote", remote: { url: "wss://gateway.example.org" } },
+      channels: { telegram: { enabled: true } },
+    };
+    const deletion = {
+      action: "thread-delete",
+      accountId: "remote-only",
+      target: "-1001:topic:77",
+    };
+    await expect(runMessageCommand({ ...deletion, dryRun: true })).rejects.toThrow(
+      "Unknown account",
+    );
+    await expect(runMessageCommand({ ...deletion, accountId: "remote only" })).rejects.toThrow(
+      "Unknown account",
+    );
+    expect(resolveCommandConfigWithSecrets).not.toHaveBeenCalled();
+    await runMessageCommand(deletion);
+    expect(readOnlyMessageActionCall()).toMatchObject({
+      action: "thread-delete",
+      conversationReadOrigin: "direct-operator",
+      params: { accountId: "remote-only" },
+    });
+    expect(plugin.actions.handleAction).not.toHaveBeenCalled();
+  });
+
   it("validates the enabled channel's local account before a delegated send", async () => {
     const plugin = createAccountPlugin("telegram", ["main"]);
     plugin.outbound = { deliveryMode: "gateway", sendText: vi.fn() };

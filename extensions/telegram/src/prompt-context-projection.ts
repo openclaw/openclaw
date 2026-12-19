@@ -237,6 +237,9 @@ export const telegramDurableFinalPolicy = {
       queued &&
       !queued.deliveryBindingsApplied &&
       !queued.hasRequester &&
+      // The released recap producer always declared a group. A scheduled
+      // session event on the same fork key can run the same hooks without one.
+      queued.conversationType === "group" &&
       /^agent:[^:]+:fork:[^:]+$/u.test(queued.sessionKey ?? "") &&
       queued.entries.some(({ payload, replyHookChanged, messageHookChanged }) =>
         isUnattributedForkRecap(payload, replyHookChanged, messageHookChanged),
