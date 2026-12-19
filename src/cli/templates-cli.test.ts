@@ -407,7 +407,6 @@ describe("templates cli", () => {
     await add(["--acknowledge-clawhub-risk", "--json"], root);
     expect(mocks.applyTemplateAddPlanStateless).toHaveBeenCalledOnce();
     const consent = mocks.applyTemplateAddPlanStateless.mock.calls[0]?.[1]?.skillConsent;
-    expect(consent).toBeDefined();
     const reviewed = { ref: "@acme/demo-skill", version: "1.0.0", integrity, riskWarning: warning };
     expect(() => consent.assertApproved(reviewed)).not.toThrow();
     expect(() => consent.assertApproved({ ...reviewed, riskWarning: "changed" })).toThrow(
