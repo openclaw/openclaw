@@ -364,7 +364,13 @@ An enabled [published-session card plugin](/plugins/sdk-overview/events-and-hook
 
 Public session previews show the agent’s name as text on a dark background.
 They never use the agent’s private avatar. To customize the background for one
-agent, set `agents.entries.<agentId>.publicCard`:
+agent, set `agents.entries.<agentId>.publicCard`.
+
+Requires OpenClaw 2026.12.18-beta.1 or above. Run `openclaw --version` to check.
+Earlier versions reject `publicCard` as an unrecognized key; leave it out there.
+After adding it, run `openclaw config validate` to confirm your version accepts it.
+
+The card settings:
 
 - `backgroundColor` replaces the dark gradient with a solid `#RRGGBB` color.
   The text switches between black and white for contrast.
