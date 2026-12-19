@@ -103,10 +103,33 @@ export function GroupedMessage(props: {
     prepareGroupedMessage(props.preparation, props.messageKey, props.options, props.onOpenSidebar),
   );
   const messageElements = useContext(TranscriptMessageElementsContext);
-  const initialMessageKey = untrack(() => props.messageKey);
+  let currentKey = untrack(() => props.messageKey);
+  let entryRef = messageElements?.forKey(currentKey);
+  let mounted: Element | undefined;
+  const createEntryRef = () =>
+    elementRef((element: Element) => {
+      mounted = element;
+      entryRef?.(element);
+      return () => {
+        if (mounted === element) {
+          mounted = undefined;
+          entryRef?.(undefined);
+        }
+      };
+    });
   createEffect(
     () => [props.options.mediaOwner, props.messageKey, state().nextPairingQrExpiresAt] as const,
     ([owner, key, expiresAt]) => {
+      if (key !== currentKey) {
+        if (mounted) {
+          entryRef?.(undefined);
+        }
+        currentKey = key;
+        entryRef = messageElements?.forKey(key);
+        if (mounted) {
+          entryRef?.(mounted);
+        }
+      }
       if (expiresAt === undefined) {
         return undefined;
       }
@@ -126,11 +149,7 @@ export function GroupedMessage(props: {
         fallback={
           <Show when={!state().empty}>
             {(_visible) => {
-              const entryRef = messageElements?.forKey(initialMessageKey);
-              const bindEntry = elementRef((element) => {
-                entryRef?.(element);
-                return () => entryRef?.(undefined);
-              });
+              const bindEntry = createEntryRef();
               return (
                 <>
                   <div
@@ -235,11 +254,7 @@ export function GroupedMessage(props: {
         }
       >
         {(conflict) => {
-          const entryRef = messageElements?.forKey(initialMessageKey);
-          const bindEntry = elementRef((element) => {
-            entryRef?.(element);
-            return () => entryRef?.(undefined);
-          });
+          const bindEntry = createEntryRef();
           return (
             <WorkspaceConflictTranscriptMessage
               conflict={conflict()}

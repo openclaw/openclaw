@@ -34,6 +34,7 @@ type StreamingMarkdownState = {
     html: string;
     hasHtml: boolean;
     mathExpressions: number;
+    tail?: { input: string; html: string };
   };
 };
 const streamingCache = new Map<string, StreamingMarkdownState>();
