@@ -298,6 +298,7 @@ export function createChannelActionContext(params: {
   action: ChannelMessageActionContext["action"];
   mediaAccess?: OutboundMediaAccess;
   reply?: OutboundReplyFacts;
+  transcriptRoute?: ChannelMessageActionContext["transcriptRoute"];
 }): ChannelMessageActionContext {
   const mediaAccess = params.mediaAccess ?? params.ctx.mediaAccess;
   return {
@@ -306,6 +307,9 @@ export function createChannelActionContext(params: {
     cfg: params.ctx.cfg,
     params: params.ctx.params,
     ...(params.reply ? { reply: params.reply } : {}),
+    ...(params.transcriptRoute?.threadOwnerId !== undefined
+      ? { transcriptRoute: params.transcriptRoute }
+      : {}),
     ...(params.ctx.abortSignal ? { abortSignal: params.ctx.abortSignal } : {}),
     ...(mediaAccess ? { mediaAccess } : {}),
     mediaLocalRoots: mediaAccess?.localRoots,

@@ -62,7 +62,15 @@ export type TelegramSendOpts = {
 
 export type TelegramApiCallOpts = Pick<
   TelegramSendOpts,
-  "cfg" | "token" | "accountId" | "verbose" | "api" | "retry" | "gatewayClientScopes"
+  | "cfg"
+  | "token"
+  | "accountId"
+  | "verbose"
+  | "api"
+  | "retry"
+  | "gatewayClientScopes"
+  | "expectedBotUserId"
+  | "expectedApiEndpointId"
 >;
 
 export type TelegramThreadedSendOpts = TelegramApiCallOpts &

@@ -12,6 +12,7 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
+import { telegramTopicDeliveryOwner } from "./api-root.js";
 import { resolveTelegramInlineButtons, type TelegramInlineButtons } from "./button-types.js";
 import { TELEGRAM_MAX_CAPTION_LENGTH, telegramCaptionDeliveryMetadata } from "./caption.js";
 import {
@@ -231,7 +232,6 @@ export async function sendTelegramPayloadMessages(params: {
     ? { promptContextProjectionPlan: { cursor: projectionCursor, finalPart: true } }
     : {};
   const payloadOpts = {
-    ...params.baseOpts,
     ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
     ...(telegramData?.expectedApiEndpointId !== undefined
       ? { expectedApiEndpointId: telegramData.expectedApiEndpointId }
@@ -239,6 +239,8 @@ export async function sendTelegramPayloadMessages(params: {
     ...(telegramData?.expectedBotUserId !== undefined
       ? { expectedBotUserId: telegramData.expectedBotUserId }
       : {}),
+    // The route comes from the prepared batch. A hook cannot replace it with payload metadata.
+    ...params.baseOpts,
     ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),
@@ -284,6 +286,8 @@ export async function sendTelegramPayloadMessages(params: {
       accountId: params.baseOpts.accountId,
       gatewayClientScopes: params.baseOpts.gatewayClientScopes,
       signal: params.baseOpts.signal,
+      expectedApiEndpointId: params.baseOpts.expectedApiEndpointId,
+      expectedBotUserId: params.baseOpts.expectedBotUserId,
       assertPlatformSendAuthorized: params.baseOpts.assertPlatformSendAuthorized,
       verbose: false,
     });
@@ -307,6 +311,15 @@ export async function sendTelegramPayloadMessages(params: {
   });
 }
 
+function deliveryOwner(target: { to: string; threadOwnerId?: string | null }) {
+  return target.threadOwnerId === undefined
+    ? {}
+    : telegramTopicDeliveryOwner(
+        target.threadOwnerId,
+        parseTelegramTarget(target.to).chatType === "direct",
+      );
+}
+
 export function createTelegramOutboundAdapter(
   options: CreateTelegramOutboundAdapterOptions = {},
 ): ChannelOutboundAdapter {
@@ -325,6 +338,7 @@ export function createTelegramOutboundAdapter(
         verbose: false,
         cfg: params.cfg,
         messageThreadId: parseTelegramThreadId(params.threadId),
+        ...deliveryOwner(params),
         replyToMessageId: parseTelegramReplyToMessageId(params.replyToId),
         ...(params.replyToIdSource !== undefined
           ? { replyToIdSource: params.replyToIdSource }
@@ -434,6 +448,7 @@ export function createTelegramOutboundAdapter(
         (deliveredPart?.kind !== "text" &&
           result.meta !== undefined &&
           telegramCaptionDeliveryMetadata.has(result.meta));
+      const owner = deliveryOwner(target);
       registerTelegramQuestionDelivery({
         accountId,
         chatId,
@@ -444,6 +459,7 @@ export function createTelegramOutboundAdapter(
         clearButtons: async () => {
           const { editMessageReplyMarkupTelegram } = await loadSendModule();
           await editMessageReplyMarkupTelegram(chatId, messageId, [], {
+            ...owner,
             cfg,
             accountId,
             verbose: false,
@@ -452,6 +468,7 @@ export function createTelegramOutboundAdapter(
         annotate: async (finalText) => {
           const { editMessageTelegram } = await loadSendModule();
           await editMessageTelegram(chatId, messageId, finalText, {
+            ...owner,
             cfg,
             accountId,
             verbose: false,
@@ -472,6 +489,7 @@ export function createTelegramOutboundAdapter(
       const outboundTo = normalizeTelegramOutboundTarget(target.to);
       const pinTarget = parseTelegramTarget(outboundTo);
       await pinMessageTelegram(pinTarget.chatId, messageId, {
+        ...deliveryOwner(target),
         cfg,
         accountId: target.accountId ?? undefined,
         notify: pin.notify,

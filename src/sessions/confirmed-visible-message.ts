@@ -4,7 +4,10 @@ import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
-import { resolveCurrentConversationByDelivery } from "../config/sessions/conversation-registry.js";
+import {
+  resolveCurrentConversationByDelivery,
+  resolveCurrentSessionPrimaryConversation,
+} from "../config/sessions/conversation-registry.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
@@ -35,6 +38,7 @@ export type ConfirmedVisibleMessageParams = {
   accountId?: string;
   threadId?: string | number | null;
   route?: OutboundSessionRoute | null;
+  expectedThreadOwnerId?: string | null;
   producer?: OutboundSessionContext;
   payload: ReplyPayload;
   deliveryId: string;
@@ -47,7 +51,7 @@ export type ConfirmedVisibleMessageParams = {
   stateDir?: string;
 };
 
-type ConfirmedDestination = { sessionKey: string; peer?: RoutePeer };
+type ConfirmedDestination = { sessionKey: string; peer?: RoutePeer; threadOwnerId?: string | null };
 
 const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   ok: true,
@@ -90,6 +94,16 @@ export async function commitConfirmedVisibleMessage(
     return skipped(resolved.skip);
   }
   const { destination, route, bindOnlyIfMissing } = resolved;
+  // A recovered receipt can outlive its account. Matching the same session
+  // key and topic number alone cannot authorize appending to its replacement.
+  if (
+    params.expectedThreadOwnerId !== undefined &&
+    destination.threadOwnerId !== params.expectedThreadOwnerId
+  ) {
+    return skipped(
+      "Conversation context skipped: the thread owner changed or could not be confirmed.",
+    );
+  }
   const destinationKey = toStoreKey(destination.sessionKey);
   if (producerKey === destinationKey) {
     return { ok: true };
@@ -202,7 +216,9 @@ async function resolveConfirmedDestination(input: {
       if (
         route?.recipientSessionExact === true &&
         route.sessionKey === primary.sessionKey &&
-        route.chatType === primary.kind
+        route.chatType === primary.kind &&
+        (params.expectedThreadOwnerId === undefined ||
+          (primary.threadOwnerId ?? null) === params.expectedThreadOwnerId)
       ) {
         return { destination: route, route, bindOnlyIfMissing: "session" };
       }
@@ -214,7 +230,11 @@ async function resolveConfirmedDestination(input: {
   const unobservedParticipant = local && isUnobservedDirectParticipant(local);
   if (local?.sessionKey && !unobservedParticipant) {
     return {
-      destination: { sessionKey: local.sessionKey, peer: { kind: local.kind, id: local.peerId } },
+      destination: {
+        sessionKey: local.sessionKey,
+        peer: { kind: local.kind, id: local.peerId },
+        threadOwnerId: local.threadOwnerId ?? null,
+      },
       route: params.route,
     };
   }
@@ -272,7 +292,19 @@ async function resolvePinnedDestination(
     accountId: params.accountId,
     threadId: params.threadId ?? undefined,
   });
-  return pinned && pinned === sent ? { sessionKey } : undefined;
+  if (!pinned || pinned !== sent) {
+    return undefined;
+  }
+  if (params.expectedThreadOwnerId === undefined || !entry?.sessionId) {
+    return { sessionKey };
+  }
+  const owner = await resolveCurrentSessionPrimaryConversation({
+    agentId,
+    storePath,
+    sessionId: entry.sessionId,
+    sessionKey,
+  });
+  return owner ? { sessionKey, threadOwnerId: owner.threadOwnerId ?? null } : { sessionKey };
 }
 
 function deliveryAddressKey(

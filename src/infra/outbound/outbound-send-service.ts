@@ -133,6 +133,7 @@ async function tryHandleWithPluginAction(params: {
       action: params.action,
       mediaAccess,
       reply: params.reply,
+      transcriptRoute: params.ctx.transcriptRoute,
     }),
   );
   if (!handled) {

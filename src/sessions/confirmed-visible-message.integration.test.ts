@@ -386,6 +386,7 @@ describe("confirmed visible message ownership", () => {
     cfg: OpenClawConfig,
     target: { channel: string; to: string; threadId?: number },
     id: string,
+    threadOwnerId?: string | null,
   ) {
     const payloads = [{ text: id }];
     const warnings: string[] = [];
@@ -402,6 +403,7 @@ describe("confirmed visible message ownership", () => {
           preparedBatch: {
             ...createUnmodifiedPreparedOutboundBatch(payloads),
             channelNormalized: true,
+            threadOwnerId,
           },
           renderedBatchPlan: createRenderedMessageBatchPlan(payloads),
         },
@@ -431,6 +433,44 @@ describe("confirmed visible message ownership", () => {
       ),
     );
   }
+
+  it.each(["endpoint", null] as const)(
+    "checks the queued thread owner %s before writing recovered history",
+    async (threadOwnerId) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const { params, storePath } = setup();
+        const active = { ...route, threadOwnerId };
+        const other = threadOwnerId === null ? "endpoint" : null;
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: active,
+            expectedThreadOwnerId: other,
+          }),
+        ).toMatchObject({ skipped: true });
+        expect(
+          loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath }),
+        ).toBeUndefined();
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            route: active,
+            expectedThreadOwnerId: threadOwnerId,
+          }),
+        ).toMatchObject({ ok: true });
+        const target = { channel: params.channel, to: route.to, threadId: 42 };
+        expect(await recoverText(params.config, target, "other", other)).toEqual([
+          expect.stringContaining("thread owner"),
+        ]);
+        expect(await recoverText(params.config, target, "same", threadOwnerId)).toEqual([]);
+        await expectHistory(
+          { sessionKey: route.sessionKey, storePath },
+          params.payload.text,
+          "same",
+        );
+      });
+    },
+  );
 
   it("records confirmed recovery for an IRC nick only when all DMs share Home", async () => {
     const { ircPlugin } = await loadBundledPluginFacade<{ ircPlugin: ChannelPlugin }>({

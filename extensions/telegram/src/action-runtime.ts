@@ -123,6 +123,7 @@ export async function handleTelegramAction(
     inboundEventKind?: string;
     gatewayClientScopes?: readonly string[];
     deliveryRetryOwner?: ChannelMessageActionContext["deliveryRetryOwner"];
+    transcriptRoute?: ChannelMessageActionContext["transcriptRoute"];
     onPlatformSendDispatch?: ChannelMessageActionContext["onPlatformSendDispatch"];
     assertDirectAdapterHandoff?: ChannelMessageActionContext["assertDirectAdapterHandoff"];
     skipQueue?: boolean;
@@ -471,6 +472,7 @@ export async function handleTelegramAction(
       durability: "required",
       gatewayClientScopes: options?.gatewayClientScopes,
       deliveryRetryOwner: options?.deliveryRetryOwner,
+      transcriptRoute: options?.transcriptRoute,
       onPlatformSendDispatch: options?.onPlatformSendDispatch,
       assertDirectAdapterHandoff: options?.assertDirectAdapterHandoff,
       skipQueue: options?.skipQueue,

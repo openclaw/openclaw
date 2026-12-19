@@ -1,4 +1,5 @@
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { TelegramThreadSpec } from "./thread-spec.js";
 
 const DEFAULT_TELEGRAM_API_ROOT = "https://api.telegram.org";
@@ -52,6 +53,25 @@ export function telegramTopicOwnerId(
     return undefined;
   }
   return endpoint === "telegram" ? String(botUserId) : `${botUserId}.${endpoint}`;
+}
+
+/** Reverse only namespaces produced by telegramTopicOwnerId. A forum belongs to its server. */
+export function telegramTopicDeliveryOwner(owner: string | null | undefined, direct: boolean) {
+  if (!direct && (owner === null || (owner !== "telegram" && isTelegramApiEndpointId(owner)))) {
+    return { expectedApiEndpointId: owner ?? "telegram", expectedBotUserId: undefined };
+  }
+  if (direct && owner) {
+    const [bot, endpoint = "telegram"] = owner.split(".");
+    const id = parseStrictPositiveInteger(bot);
+    if (
+      id &&
+      isTelegramApiEndpointId(endpoint) &&
+      telegramTopicOwnerId("dm", endpoint, id) === owner
+    ) {
+      return { expectedApiEndpointId: endpoint, expectedBotUserId: id };
+    }
+  }
+  throw new Error("Invalid Telegram topic owner. Select the topic again before sending.");
 }
 
 export function isTelegramCloudApiRoot(apiRoot?: string): boolean {

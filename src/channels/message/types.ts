@@ -167,6 +167,8 @@ export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   replyToIdSource?: "explicit" | "implicit";
   replyToMode?: ReplyToMode;
   threadId?: string | number | null;
+  /** Opaque thread namespace selected by the route, including null for the default server. */
+  threadOwnerId?: string | null;
   silent?: boolean;
   signal?: AbortSignal;
   gatewayClientScopes?: readonly string[];

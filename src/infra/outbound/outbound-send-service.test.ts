@@ -357,6 +357,17 @@ it("records plain plugin sends with fallback media under their delivery identity
   });
 });
 
+it.each(["owner", null])(
+  "passes the selected thread owner %s to plugin delivery and history",
+  async (threadOwnerId) => {
+    const route = { ...transcriptRoute, threadId: "42", threadOwnerId };
+    const params = { ...destination, transcriptRoute: { ...route, threadOwnerId: "untrusted" } };
+    await send({ params, transcriptRoute: route }, { threadId: "42" });
+    expectCall(mocks.dispatch, { transcriptRoute: route });
+    expectCall(mocks.commit, { route });
+  },
+);
+
 it("keeps a confirmed plugin send when its history write fails", async () => {
   mocks.commit.mockRejectedValueOnce(new Error("transcript unavailable"));
   await expect(send()).resolves.toMatchObject({ handledBy: "plugin" });

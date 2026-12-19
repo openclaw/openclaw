@@ -206,6 +206,7 @@ export async function deliverOutboundPayloadsCore(
   const createHandler = (mediaSources: readonly string[]) =>
     createChannelHandler({
       ...resolveChannelHandlerParams(params, reply, mediaSources),
+      threadOwnerId: preparedBatch.threadOwnerId,
       cfg,
       channel,
       to,
@@ -653,6 +654,7 @@ async function recordConfirmedTranscript(input: {
       accountId: params.accountId ?? undefined,
       threadId: input.threadId ?? undefined,
       route: threadChanged ? undefined : params.transcriptRoute,
+      expectedThreadOwnerId: params.preparedBatch?.threadOwnerId,
       producer: params.session,
       payload: input.payload,
       deliveryId: input.deliveryId,

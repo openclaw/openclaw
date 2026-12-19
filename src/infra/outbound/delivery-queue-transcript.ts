@@ -44,6 +44,7 @@ export async function commitRecoveredVisibleMessages(
       to: entry.to,
       accountId: entry.accountId,
       threadId: entry.threadId,
+      expectedThreadOwnerId: entry.preparedBatch.threadOwnerId,
       producer: entry.session,
       provenance: entry.transcriptProvenance,
       expectedGeneration: entry.sessionGeneration

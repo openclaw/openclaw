@@ -135,6 +135,9 @@ export async function prepareStructuredOutboundPayloadBatch(
   structuredPlan: readonly OutboundPayloadPlan[] | undefined,
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
+  // Keep routing separate from hook output. Channel data can turn ordinary text
+  // into a structured send and change the queue's retry policy.
+  const threadOwnerId = params.transcriptRoute?.threadOwnerId;
   const reply = normalizeOutboundReplyFacts(params);
   const handler = await createChannelHandler(resolveChannelHandlerParams(params, reply, []));
   const createPlan = options?.admittedReasoning
@@ -275,6 +278,7 @@ export async function prepareStructuredOutboundPayloadBatch(
     schemaVersion: PREPARED_OUTBOUND_BATCH_SCHEMA_VERSION,
     sourcePayloadCount: params.payloads.length,
     channelNormalized: true,
+    ...(threadOwnerId !== undefined ? { threadOwnerId } : {}),
     ...(runId ? { runId } : {}),
     ...(params.executionIdentityToken
       ? { executionIdentityToken: params.executionIdentityToken }

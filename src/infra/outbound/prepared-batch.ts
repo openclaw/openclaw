@@ -29,6 +29,8 @@ export type PreparedOutboundBatch = {
   channelNormalized?: true;
   /** Fresh live preparation applied the original payload's binding after hooks. */
   deliveryBindingsApplied?: true;
+  /** Keep the selected namespace across restarts without persisting the session route. */
+  threadOwnerId?: string | null;
   runId?: string;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   entries: PreparedOutboundBatchEntry[];
