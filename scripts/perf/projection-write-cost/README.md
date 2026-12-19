@@ -28,9 +28,10 @@ pnpm exec esbuild src/agents/sandbox/config-contract.ts --bundle --platform=node
 node scripts/perf/projection-write-cost/owner-config.mjs "$TOOL_DIR/config-contract.mjs"
 ```
 
-The preflight prints the owner's store configuration. Pass the resulting module's
-absolute path as `--owner` on the measurement host and record the source commit
-alongside the module hash that the campaign writes to its report.
+The preflight prints `/tmp/openclaw-deps/data/pnpm/store` for both
+`PNPM_CONFIG_STORE_DIR` and `npm_config_store_dir`. Copy `config-contract.mjs` to
+the measurement host and pass its absolute path as `--owner`. Record the source
+commit alongside the module hash that the campaign writes to its report.
 
 Every command takes `--root`, `--node`, and `--pnpm`. Run under
 `TMPDIR=<root>/tmp nice -n 10 ionice -c3`:
