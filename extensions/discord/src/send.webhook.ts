@@ -43,7 +43,7 @@ type DiscordWebhookSendOpts = {
   tableMode?: MarkdownTableMode;
   wait?: boolean;
   signal?: AbortSignal;
-  chunking?: { maxChars?: number; maxLines?: number };
+  chunking?: Parameters<typeof chunkDiscordTextWithMode>[1];
   onPlatformSendDispatch?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
   onDeliveryResult?: (result: DiscordSendResult) => Promise<void> | void;
@@ -130,6 +130,7 @@ export async function sendWebhookMessageDiscord(
   });
   const request = createDiscordRetryRunner({ signal: deadline.signal });
   const chunks = chunkDiscordTextWithMode(textWithMentions, {
+    chunkMode: opts.chunking?.chunkMode,
     maxChars: textLimit,
     maxLines: opts.chunking
       ? (opts.chunking.maxLines ?? account.config.maxLinesPerMessage)

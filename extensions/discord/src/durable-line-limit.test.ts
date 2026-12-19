@@ -184,11 +184,31 @@ it("keeps tables raw when the named default account disables conversion", async 
   expect(chunks).toEqual([text]);
 });
 
+const planTable = "| Day | Plan |\n| --- | --- |\n| Mon | Walk |\n| Tue | Rest |";
+
+it("honors newline grouping for a converted bullet table in a bound thread", async () => {
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: {
+      channels: {
+        discord: {
+          token: "fixture-token",
+          markdown: { tables: "bullets" },
+          streaming: { chunkMode: "newline" },
+        },
+      },
+    },
+    webhook: true,
+    text: planTable,
+    formatting: { textLimit: 30 },
+  });
+  expect(chunks).toEqual(["**Mon**\n• Plan: Walk", "**Tue**\n• Plan: Rest"]);
+});
+
 it("renders structured fallback text in the requested mode before line splits", async () => {
   const { chunks } = await runDurableLineLimitScenario({
     cfg: { channels: { discord: { token: "fixture-token", markdown: { tables: "off" } } } },
     structured: true,
-    text: "| Day | Plan |\n| --- | --- |\n| Mon | Walk |\n| Tue | Rest |",
+    text: planTable,
     formatting: { tableMode: "bullets", maxLinesPerMessage: 2 },
   });
   expect(chunks.every((chunk) => chunk.split("\n").length <= 2)).toBe(true);
