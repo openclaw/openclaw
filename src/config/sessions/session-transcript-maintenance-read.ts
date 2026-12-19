@@ -9,8 +9,12 @@ import {
   jsonPathValue,
   jsonType,
 } from "../../infra/database-engine/json-values.js";
-import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
-import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import {
+  createSqliteQueryCache,
+  iterateSqliteQuerySync,
+  prepareSqliteQueryIterator,
+} from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
@@ -40,6 +44,54 @@ import {
 } from "./session-transcript-report-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
+const getMaintenanceSuffixReader = createSqliteQueryCache((db: EngineConnection) =>
+  prepareSqliteQueryIterator<
+    { sessionId: string; after: number; through: number },
+    { event_json: string | null; message_report?: string | null }
+  >(db, (parameter) =>
+    getSessionKysely(db)
+      .selectFrom("transcript_events")
+      .select((eb) => {
+        const body = transcriptEventJsonSql(db);
+        if (isPostgresSqlConnection(db)) {
+          return [body.as("event_json")];
+        }
+        const compressedMessage = eb.and([
+          eb("event_json", "is", null),
+          eb("navigation_last_type", "=", "message"),
+          eb("navigation_json", "is not", null),
+        ]);
+        return [
+          eb.case().when(compressedMessage).then(null).else(body).end().as("event_json"),
+          eb
+            .case()
+            .when(compressedMessage)
+            .then(jsonExtractText(db, eb.ref("navigation_json"), "report"))
+            .else(null)
+            .end()
+            .as("message_report"),
+        ];
+      })
+      .where(
+        "session_id",
+        "=",
+        parameter((params) => params.sessionId),
+      )
+      .where(
+        "seq",
+        ">",
+        parameter((params) => params.after),
+      )
+      .where(
+        "seq",
+        "<=",
+        parameter((params) => params.through),
+      )
+      .orderBy("seq", "asc")
+      .limit(257),
+  ),
+);
+
 export function readSessionTranscriptMaintenance(
   database: OpenClawAgentReadOnlyDatabase,
   target: SessionTranscriptRuntimeTarget,
@@ -63,26 +115,32 @@ export function readSessionTranscriptMaintenance(
         if (
           checkpoint &&
           checkpoint.generation === version.generation &&
-          checkpoint.rawSeq <= (version.rawSeq ?? -1)
+          version.rawSeq !== null &&
+          checkpoint.rawSeq <= version.rawSeq
         ) {
-          const rows = iterateSqliteQuerySync(
-            database.db,
-            getSessionKysely(database.db)
-              .selectFrom("transcript_events")
-              .select(transcriptEventJsonSql(database.db).as("event_json"))
-              .where("session_id", "=", target.sessionId)
-              .where("seq", ">", checkpoint.rawSeq)
-              .where("seq", "<=", version.rawSeq!)
-              .orderBy("seq", "asc")
-              .limit(257),
-          );
+          const rows =
+            checkpoint.rawSeq === version.rawSeq
+              ? []
+              : getMaintenanceSuffixReader(database.db)({
+                  sessionId: target.sessionId,
+                  after: checkpoint.rawSeq,
+                  through: version.rawSeq,
+                });
           events = selectTranscriptMaintenanceSuffix(
             (function* () {
               for (const row of rows) {
-                yield {
-                  event: JSON.parse(row.event_json) as unknown,
-                  bytes: row.event_json.length * 2,
-                };
+                if (row.event_json === null) {
+                  const report = row.message_report;
+                  yield {
+                    messageReport: report == null ? undefined : (JSON.parse(report) as unknown),
+                    bytes: (report?.length ?? 0) * 2,
+                  };
+                } else {
+                  yield {
+                    event: JSON.parse(row.event_json) as unknown,
+                    bytes: row.event_json.length * 2,
+                  };
+                }
               }
             })(),
             checkpoint,

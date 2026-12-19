@@ -9,7 +9,10 @@ import {
   createCodeModeSessionStoreAccess,
   disposeCodeModeSessionStore,
 } from "../../agents/code-mode-session-store.js";
-import { withSessionState } from "../../agents/sessions/session-manager-fixtures.test-support.js";
+import {
+  sessionScope,
+  withSessionState,
+} from "../../agents/sessions/session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "../../agents/sessions/session-manager-reader.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import type { ToolSearchCatalogRef } from "../../agents/tool-search-types.js";
@@ -17,6 +20,7 @@ import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { createNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { upsertSessionEntryCore } from "./session-accessor.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
@@ -378,8 +382,12 @@ it("reads only append work and rejects later checkpoints across branches and adm
       storeWrite("before admission"),
     );
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
-    const read = (leafEntryId: string | null, previous?: SessionTranscriptMaintenanceCheckpoint) =>
-      readSessionTranscriptMaintenance(database, scope, {
+    const read = (
+      leafEntryId: string | null,
+      previous?: SessionTranscriptMaintenanceCheckpoint,
+      target = scope,
+    ) =>
+      readSessionTranscriptMaintenance(database, target, {
         operation: "code-mode-store",
         leafEntryId,
         checkpoint: previous,
@@ -392,18 +400,43 @@ it("reads only append work and rejects later checkpoints across branches and adm
     const saved = checkpoint(first, oldLeaf);
     const reads = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
-      ["transcript"],
-      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+      ["transcript", "suffix"],
+      (sql) => {
+        if (!/\btranscript_events\b/i.test(sql)) {
+          return null;
+        }
+        return /"seq" > \?/i.test(sql) ? "suffix" : "transcript";
+      },
     );
     try {
       expect(read(oldLeaf, saved).store).toEqual({ writes: new Map(), incremental: true });
+      expect(reads.counts.suffix).toBe(0);
       expect(reads.textBytes.transcript).toBeLessThan(512);
-      const user = await manager.appendMessageAsync(makeUserMessage("Current request", 2));
+      expect(read(oldLeaf, { ...saved, leafEntryId: null }).store).toEqual(first.store);
+      const user = await manager.appendMessageAsync(
+        makeUserMessage("Current request ".repeat(40 * 1024), 2),
+      );
       assert(user);
       reads.textBytes.transcript = 0;
+      reads.textBytes.suffix = 0;
       const afterMessage = read(user, saved);
       expect(afterMessage.store).toEqual({ writes: new Map(), incremental: true });
-      expect(reads.textBytes.transcript).toBeLessThan(2048);
+      expect(reads.textBytes.transcript + reads.textBytes.suffix).toBeLessThan(2048);
+      const other = sessionScope(scope.storePath, "other-checkpoint");
+      await upsertSessionEntryCore(other, { sessionId: other.sessionId, updatedAt: 1 });
+      const second = await SessionManager.openAsync(other);
+      const start = await second.appendCustomEntryAsync(customType, storeWrite("old"));
+      const before = checkpoint(read(start, undefined, other), start);
+      const end = await second.appendCustomEntryAsync(customType, storeWrite("other session"));
+      reads.counts.suffix = 0;
+      expect(read(user, saved).store).toEqual(afterMessage.store);
+      expect(read(end, before, other).store).toEqual({
+        writes: new Map([["key", { value: "other session", networkContent: true }]]),
+        incremental: true,
+      });
+      expect(read(user, saved).store).toEqual(afterMessage.store);
+      expect(reads.counts.suffix).toBe(3);
+      expect(read(user, { ...saved, leafEntryId: null }).store).toEqual(first.store);
       const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: user });
       assert(anchor);
       const futureLeaf = await manager.appendCustomEntryAsync(

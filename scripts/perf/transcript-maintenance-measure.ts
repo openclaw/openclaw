@@ -29,7 +29,7 @@ const { values } = parseArgs({
     owner: { type: "string" },
     iterations: { type: "string", default: "2000" },
     sessions: { type: "string", default: "32" },
-    "prompt-bytes": { type: "string", default: "131072" },
+    "prompt-bytes": { type: "string" },
     allocations: { type: "boolean", default: false },
   },
 });
@@ -37,7 +37,10 @@ const integer = (raw: string, label: string) =>
   parseStrictIntegerOption({ raw, label, min: 1, fallback: 1 });
 const iterations = integer(values.iterations, "iterations");
 const sessions = integer(values.sessions, "sessions");
-const promptBytes = integer(values["prompt-bytes"], "prompt-bytes");
+const requestedPromptBytes =
+  values["prompt-bytes"] === undefined
+    ? undefined
+    : integer(values["prompt-bytes"], "prompt-bytes");
 assert(["version", "code-mode-store"].includes(values.workload));
 if (values.workload === "code-mode-store") {
   const { measureCodeModeMaintenance } = await import("./transcript-maintenance-measure.worker.ts");
@@ -69,6 +72,7 @@ if (values.workload === "code-mode-store") {
       values["event-bytes"] ?? (payload === "compressed" ? "4096" : "1050"),
       "event-bytes",
     ),
+    promptBytes: requestedPromptBytes,
     backgroundMiB: parseStrictIntegerOption({
       raw: values["background-mib"],
       label: "background-mib",
@@ -82,6 +86,7 @@ if (values.workload === "code-mode-store") {
     phase: values.phase,
   });
 } else {
+  const promptBytes = requestedPromptBytes ?? 131_072;
   assert(values.history === undefined, "--history requires --workload code-mode-store");
   assert(values.payload === undefined, "--payload requires --workload code-mode-store");
   const ownerUrl = new URL(
