@@ -1117,13 +1117,31 @@ export function selectSwitchView(params: {
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
+  const viewMessages = [
+    ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
+    ...selection.values.flat(),
+    ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
+    ...messages.slice(pendingStart),
+  ];
+  // A cold return that would open an idle view decides against what it replays without one: the
+  // whole history, or the open view and the turns since. The view is rebuilt under the same cap, so
+  // after one view a new one saves only the growth since; unless it cuts the replayed history by at
+  // least 15%, the request replays it, and the next cold return weighs the larger growth again.
+  if (idle && !pendingReplies.length) {
+    const replay = selectSwitchView({ ...params, idleReturn: undefined });
+    const sentHistoryBytes = (sent: readonly AgentMessage[]) =>
+      sent
+        .slice(0, sent.length - (messages.length - pendingStart))
+        .reduce((sum, message) => sum + measure(message), 0);
+    if (
+      sentHistoryBytes(viewMessages) * 100 >
+      sentHistoryBytes(replay?.messages ?? messages) * 85
+    ) {
+      return replay;
+    }
+  }
   return {
-    messages: [
-      ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
-      ...selection.values.flat(),
-      ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
-      ...messages.slice(pendingStart),
-    ],
+    messages: viewMessages,
     omitted: selection.omitted,
     switched,
     ...(idle ? { idle: true as const } : {}),
