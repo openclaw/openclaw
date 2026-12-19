@@ -55,6 +55,7 @@ import { encodeGitHubPublicationRequester } from "../../state/github-publication
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
+import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { restoreCronOperatorSource } from "../cron-operator-source.js";
@@ -2384,10 +2385,40 @@ it("forgets a retired v2 installation on startup and accepts ordinary setup agai
 for (const outcome of ["rejected", "acknowledgement lost"] as const) {
   it(`recovers a retired v2 installation after a clear failure: ${outcome}`, async ({ state }) => {
     state.applyEnv();
+    setRuntimeConfigSnapshot({
+      gateway: {
+        roles: {
+          definitions: {
+            reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "invited" } },
+          },
+        },
+      },
+    });
     const f = liveFixture(state.stateDir);
     let service = f.open();
     try {
-      await enrollFirstOwner(f, service);
+      const { api } = await enrollFirstOwner(f, service);
+      const owner = { kind: "owner" as const };
+      const assertCurrent = () => {};
+      const { revision, digest: stateDigest } = await api.membership.list(owner, assertCurrent);
+      const invite = await api.membership.mutate(
+        owner,
+        {
+          action: "inviteMember",
+          role: "reader",
+          audience: { kind: "email", value: "unclaimed@example.test" },
+          placeholder: true,
+          expiresAtMs: Date.now() + 60_000,
+          revision,
+          digest: stateDigest,
+        },
+        assertCurrent,
+      );
+      if (!("profileId" in invite) || !invite.profileId) {
+        throw new Error("Missing invitation placeholder");
+      }
+      const { profileId } = invite;
+      expect(await prepareUserProfileRoleAuthority(profileId)).toBeDefined();
       await service.stop();
       await closeOpenClawStateDatabaseAsync();
       const acquire = vi.fn(async () => ({ status: "unlinked" }) as const);
@@ -2424,6 +2455,7 @@ for (const outcome of ["rejected", "acknowledgement lost"] as const) {
         );
         expect((await readStoredClaw())?.claw_id).toBe(f.identity.clawId);
         expect(await restored.setupKey(f.connection)).toBeNull();
+        expect(await prepareUserProfileRoleAuthority(profileId)).toBeDefined();
         blocked = false;
       }
       await vi.waitFor(
@@ -2438,8 +2470,14 @@ for (const outcome of ["rejected", "acknowledgement lost"] as const) {
       if (outcome === "acknowledgement lost") {
         expect(attempts).toHaveBeenCalledOnce();
       }
+      await service.stop();
+      await closeOpenClawStateDatabaseAsync();
+      service = f.open();
+      expect((await service.liveAuthority())?.status()).toBeUndefined();
+      expect(await prepareUserProfileRoleAuthority(profileId)).toBeUndefined();
     } finally {
       await service.stop();
+      clearRuntimeConfigSnapshot();
     }
   });
 }
