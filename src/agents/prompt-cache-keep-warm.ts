@@ -769,11 +769,28 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
-  const shown =
-    view &&
-    new Set(
-      view.messages.flatMap((message) => (message.role === "user" ? [message.timestamp] : [])),
-    );
+  // Inside its own idle view the summary request reads only the view, so the checkpoint quotes
+  // only the requests whose whole turn the view showed: a request whose outcome the view left out
+  // would read as pending. The rest stay in the transcript behind the history pointer.
+  const quoted = view ? new Set<AgentMessage>() : undefined;
+  if (view && quoted) {
+    const at = (message: AgentMessage): unknown => Reflect.get(message, "timestamp");
+    const shownAt = new Set(view.messages.map(at));
+    let turn: AgentMessage[] = [];
+    const close = () => {
+      if (turn[0]?.role === "user" && turn.every((message) => shownAt.has(at(message)))) {
+        quoted.add(turn[0]);
+      }
+    };
+    for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
+      if (message.role === "user") {
+        close();
+        turn = [];
+      }
+      turn.push(message);
+    }
+    close();
+  }
   let usage: NormalizedUsage | undefined;
   let failure: SlotOutcome | undefined;
   let endedAt: number | undefined;
@@ -781,13 +798,8 @@ async function summarizeIdleSession(params: {
   const result = await runCheckpointCompaction({
     preparation,
     source: {
-      // Inside its own idle view the summary request reads only the view, so the checkpoint
-      // quotes only the user messages it shows: a request whose outcome the view left out would
-      // read as pending. The rest stay in the transcript behind the history pointer.
       messages: collectCheckpointMessages(pathEntries, preparation, (message) =>
-        !shown || (message.role === "user" && shown.has(message.timestamp))
-          ? entryByMessage.get(message)
-          : undefined,
+        !quoted || quoted.has(message) ? entryByMessage.get(message) : undefined,
       ),
       previousSummary: preparation.previousSummary,
       historyDropped:
