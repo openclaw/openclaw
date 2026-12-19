@@ -206,6 +206,21 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   }).concurrent;
 
+  reportTest.for(["list", "bench"])(
+    "samples timing from the executed command: %s",
+    async (command, { expect, reports }) => {
+      const output = path.join(reports.root, "command-timings.json");
+      await reports.run("single", {
+        entry: "projects",
+        report: false,
+        nativeArgs: [command],
+        env: { OPENCLAW_TEST_PROJECTS_TIMINGS: "1", OPENCLAW_TEST_PROJECTS_TIMINGS_PATH: output },
+      });
+      const configs = fs.existsSync(output) ? JSON.parse(text(output)).configs : {};
+      expect(Object.keys(configs)).toHaveLength(command === "list" ? 0 : 1);
+    },
+  );
+
   reportTest("lists project files without executing tests", async ({ expect, reports }) => {
     const result = await reports.run("serial", {
       entry: "projects",

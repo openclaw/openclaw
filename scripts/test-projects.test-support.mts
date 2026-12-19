@@ -3064,8 +3064,12 @@ function listChangedPathsFromGit(baseRef: string, cwd: string) {
 }
 
 function extractChangedBaseRef(args: string[]) {
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
+  const { forwardedArgs } = parseTestProjectsArgs(args);
+  for (let index = 0; index < forwardedArgs.length; index += 1) {
+    const arg = forwardedArgs[index];
+    if (arg === "--") {
+      break;
+    }
     if (arg === undefined) {
       continue;
     }
@@ -3076,7 +3080,7 @@ function extractChangedBaseRef(args: string[]) {
     if (match[1]) {
       return match[1];
     }
-    const nextArg = args[index + 1];
+    const nextArg = forwardedArgs[index + 1];
     return nextArg && nextArg !== "--" && !nextArg.startsWith("-") ? nextArg : "HEAD";
   }
   return null;
@@ -3086,6 +3090,10 @@ function stripChangedArgs(args: string[]) {
   const strippedArgs = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (arg === "--") {
+      strippedArgs.push(...args.slice(index));
+      break;
+    }
     if (arg === undefined) {
       continue;
     }

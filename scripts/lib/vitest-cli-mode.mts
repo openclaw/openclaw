@@ -36,6 +36,7 @@ const VITEST_OPTIONS_WITH_VALUE = new Set([
   "--sequence",
   "--sequence.hooks",
   "--sequence.seed",
+  "--sequence.sequencer",
   "--sequence.setupFiles",
   "--shard",
   "--silent",

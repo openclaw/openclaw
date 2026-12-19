@@ -248,7 +248,16 @@ async function runLoggedVitestSpec(
   }
   return {
     ...result,
-    timing: createShardTimingSample(spec, durationMs),
+    // Cache mode follows the request; timing follows the command actually launched.
+    timing: createShardTimingSample(
+      {
+        ...spec,
+        nonRunCommand: hasNonRunVitestSubcommand(
+          spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
+        ),
+      },
+      durationMs,
+    ),
   };
 }
 
