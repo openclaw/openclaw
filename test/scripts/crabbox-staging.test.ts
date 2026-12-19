@@ -1465,7 +1465,7 @@ syncBuiltinESMExports();
       60_000,
     );
 
-    it("preserves staging when retained object content changes during final claim verification", async () =>
+    it("preserves staging when retained object content changes during payload validation", async () =>
       withFixture(async (f) => {
         f.git("-c", "pack.compression=0", "repack", "-ad", "--window=0");
         const stage = await f.prepare();
@@ -1488,19 +1488,18 @@ syncBuiltinESMExports();
         writeFileSync(
           preload,
           `import fs from "node:fs";
-import cp from "node:child_process";
-import {basename} from "node:path";
 import {syncBuiltinESMExports} from "node:module";
-const spawn=cp.spawn;let claims=0;
-cp.spawn=(binary,args,options)=>{
-  if(basename(binary)==="crabbox"&&args[0]==="claims"&&++claims===2){
+const open=fs.openSync;
+fs.openSync=(path,...args)=>{
+  const fd=open(path,...args);
+  if(path===${JSON.stringify(join(stage.source, "source.txt"))}){
     const pack=${JSON.stringify(pack)};
     fs.chmodSync(pack,0o644);
     fs.copyFileSync(${JSON.stringify(corrupted)},pack);
     fs.chmodSync(pack,0o444);
     fs.writeFileSync(${JSON.stringify(marker)},"required object changed");
   }
-  return spawn(binary,args,options);
+  return fd;
 };
 syncBuiltinESMExports();
 `,

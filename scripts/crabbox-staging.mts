@@ -2408,7 +2408,6 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     }
     await checkClaims();
     await checkUsers(receipt, Boolean(releaseMirror));
-    await witness.revalidate();
     options.signal?.throwIfAborted();
     validatePayload(root, receipt, manifest, witness.witness, retainedOutputs);
     if (manifest.artifacts) {
@@ -2420,6 +2419,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       );
     }
     const generations = recoveryMetadata(root, source, manifest.artifacts);
+    await witness.revalidate();
     if (options.dryRun) {
       witness.assertCurrent();
       assertCurrentReceipt();
