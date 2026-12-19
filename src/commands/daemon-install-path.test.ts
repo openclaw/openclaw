@@ -77,7 +77,16 @@ function buildPlan(params: Partial<Parameters<typeof buildGatewayInstallPlan>[0]
 }
 
 describe("Gateway install resident entrypoint", () => {
-  it.each(["release", "pending", "legacy", "orphan", "app", "app-cli", "app-pending"] as const)(
+  it.each([
+    "release",
+    "pending",
+    "legacy",
+    "orphan",
+    "app",
+    "app-cli",
+    "app-pending",
+    "app-repair",
+  ] as const)(
     "selects the resident owner from the captured install environment (%s)",
     async (layout) => {
       const originalArgv = process.argv;
@@ -145,6 +154,7 @@ describe("Gateway install resident entrypoint", () => {
             devMode: false,
             runtimePath: process.execPath,
             config: {},
+            explicitInstall: layout !== "app-repair",
           });
           expect(plan.programArguments.at(-4)).toBe(
             layout === "orphan" || layout === "app"

@@ -475,6 +475,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       existingEnvironment: existingServiceEnv,
       existingEnvironmentValueSources: existingManagedCommand?.environmentValueSources,
       config: cfg,
+      explicitInstall: true,
       ...options,
     });
   if (loaded && !opts.force) {

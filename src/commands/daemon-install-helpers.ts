@@ -593,6 +593,7 @@ export async function buildGatewayInstallPlan(params: {
   pinnedRuntimePath?: string;
   serviceCli?: { executable: string; entrypoint: string | null };
   installDurableCli?: boolean;
+  explicitInstall?: boolean;
   wrapperPath?: string;
   platform?: NodeJS.Platform;
   warn?: DaemonInstallWarnFn;
@@ -660,6 +661,7 @@ export async function buildGatewayInstallPlan(params: {
     runtimePath,
     wrapperPath,
     cliEntrypoint,
+    explicitInstall: params.explicitInstall,
     ...(params.existingCommand ? { existingCommand: params.existingCommand } : {}),
   });
   await emitNodeRuntimeWarning({

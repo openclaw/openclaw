@@ -104,11 +104,12 @@ export async function inspectUpdateReleaseStatus({
             trialGitDir && path.basename(trialGitDir) === ".git"
               ? path.dirname(trialGitDir)
               : trialGitDir;
-          const action = progressUnavailable
-            ? ""
-            : olderCli
-              ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
-              : ` Run: ${formatCliCommand("openclaw update")}`;
+          const action =
+            progressUnavailable || releaseOwner
+              ? ""
+              : olderCli
+                ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
+                : ` Run: ${formatCliCommand("openclaw update")}`;
           const handoffOwner =
             trial && ["pending", "trial", "restoring"].includes(trial.phase) ? null : releaseOwner;
           const notice = handoffOwner
@@ -132,7 +133,7 @@ export async function inspectUpdateReleaseStatus({
             selectedRelease,
             trial,
             ...(trialCheckout ? { trialCheckout } : {}),
-            ...(handoffOwner ? { releaseOwner: handoffOwner } : {}),
+            ...(releaseOwner ? { releaseOwner } : {}),
             gateway,
             gatewayScope: localGateway ? "local" : "remote",
             split,

@@ -217,6 +217,7 @@ async function resolveCliProgramArguments(params: {
   runtime: GatewayDaemonRuntime;
   runtimePath?: string;
   wrapperPath?: string;
+  explicitInstall?: boolean;
 }): Promise<GatewayProgramArgs> {
   const wrapperPath = await resolveOpenClawWrapperPath(params.wrapperPath);
   if (wrapperPath) {
@@ -263,7 +264,8 @@ async function resolveCliProgramArguments(params: {
         ? resolveGitReleaseEntrypointForLauncher(params.cliEntrypoint)
           ? params.cliEntrypoint
           : null
-        : readInstallOwnerSync(servingGitReleaseSlot(prefix)) &&
+        : params.explicitInstall &&
+            readInstallOwnerSync(servingGitReleaseSlot(prefix)) &&
             !readInstallOwnerSync(resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })) &&
             !ACTIVE_TRIAL_PHASES.has((await readTrial(prefix))?.phase ?? "")
           ? null
@@ -300,6 +302,7 @@ export async function resolveGatewayProgramArguments(params: {
   runtimePath?: string;
   wrapperPath?: string;
   existingCommand?: GatewayServiceCommandConfig | null;
+  explicitInstall?: boolean;
 }): Promise<GatewayProgramArgs> {
   const gatewayArgs = ["gateway", "--port", String(params.port)];
   if (params.allowUnconfigured) {

@@ -654,7 +654,7 @@ async function inspectUpdateStatus(
 
   const updateHint =
     automaticUpdateHint ??
-    (activeRun || progressUnavailable || releaseStatus?.notice
+    (activeRun || progressUnavailable || releaseStatus?.notice || releaseStatus?.releaseOwner
       ? null
       : formatUpdateAvailableHint(update));
   if (updateHint) {
