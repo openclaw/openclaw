@@ -177,7 +177,7 @@ describe("sessions.title.prepare", () => {
       });
     const params = {
       agentId: "main",
-      message: "Original draft title request",
+      message: "Original title request",
       model: "title-test/primary",
     };
     const client = connectedClient(ownerId);
@@ -187,14 +187,14 @@ describe("sessions.title.prepare", () => {
     );
     try {
       await entered.promise;
-      params.message = "Replacement draft title request";
+      params.message = "Replacement title request";
       params.model = "title-test/blocked";
       resume.resolve();
       const result = await running;
       expect(result).toHaveProperty("respond");
       expect(mocks.runIsolatedCompletion).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          prompt: expect.stringContaining("Original draft title request"),
+          prompt: expect.stringContaining("Original title request"),
         }),
       );
       expect(releases).toHaveLength(1);
@@ -213,8 +213,6 @@ describe("sessions.title.prepare", () => {
       }),
     ),
     titleCase("blank input", { params: { message: "   " } }),
-    titleCase("three-word opening", { params: { message: "Plan the release" } }),
-    titleCase("link-only opening", { params: { message: "https://example.test/release" } }),
     titleCase("slash command", { params: { message: "/new" } }),
     titleCase("incognito input", { params: { incognito: true } }),
     titleCase("unknown catalog", { params: { catalogId: "missing" } }),
@@ -254,9 +252,10 @@ describe("sessions.title.prepare", () => {
   ];
 
   const withInference = [
+    titleCase("explicit three-word source", { params: { message: "Plan the release" } }),
+    titleCase("explicit link-only source", { params: { message: "https://example.test/release" } }),
+
     titleCase("default utility"),
-    titleCase("four-word opening", { params: { message: "Plan the next release" } }),
-    titleCase("mixed link opening", { params: { message: "Review https://example.test/release" } }),
     titleCase("same-provider auth profile", { model: "title-test/primary@work" }),
     titleCase("connected personal account", { connected: true, personal: true }),
     titleCase("cross-provider utility without primary credentials", {
@@ -319,7 +318,7 @@ describe("sessions.title.prepare", () => {
     const respond = await prepare(
       {
         agentId: "main",
-        message: "Prepare a draft title",
+        message: "Draft",
         ...selection.params,
         ...(selection.model ? { model: selection.model } : {}),
         ...(selection.personal ? { model: `title-test/primary@${personalAccountId}` } : {}),
@@ -392,7 +391,7 @@ describe("sessions.title.prepare", () => {
       const pending = prepare(
         {
           agentId: "main",
-          message: "Prepare my personal draft",
+          message: "Personal draft",
           model: `title-test/primary@${personalAccountId}`,
         },
         config,

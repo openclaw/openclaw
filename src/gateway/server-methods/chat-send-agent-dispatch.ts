@@ -55,7 +55,10 @@ import { broadcastChatDelta } from "./chat-broadcast.js";
 import { projectChatCommandDisplay } from "./chat-command-display.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
-import { readChatSendReplyPayload } from "./chat-send-command-replies.js";
+import {
+  readChatSendReplyPayload,
+  type DeliveredChatSendReply,
+} from "./chat-send-command-replies.js";
 import { createChatSendDashboardReadAdmission } from "./chat-send-dashboard-authority.js";
 import {
   createChatSendDispatchErrorLifecycle,
@@ -133,7 +136,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const { beginCapturedMessageInjection, replyContextFieldsPromise } = injection;
   let messageInjectionAttempt: Awaited<ReturnType<typeof beginCapturedMessageInjection>>;
 
-  const titleTurn = createDeferredCore();
+  const titleTurn = createDeferredCore<readonly DeliveredChatSendReply[]>();
 
   let agentRunStarted = false;
   let replyDispatchRun: ReplyDispatchRun | undefined;
@@ -364,12 +367,14 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           request: { rawMessage, normalizedAttachments },
         },
         titleTurn.promise,
+        anchor,
       );
     });
   } else {
     scheduleChatDashboardSessionTitle(
       { ...titleScope, admittedSessionId, storePath, request },
       titleTurn.promise,
+      userTurnRecorder.getAdmissionReceipt(),
     );
   }
   const dispatch = replyDispatch
@@ -828,7 +833,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     try {
       await dispatch;
     } finally {
-      titleTurn.resolve();
+      titleTurn.resolve(replyDispatch.deliveredReplies);
       await dispatchErrorLifecycle.finalize();
       emitSessionsChanged(
         context,

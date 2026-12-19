@@ -3,7 +3,7 @@ import {
   errorShape,
   validateSessionsTitlePrepareParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { isThinTitleOpening, prepareDashboardSessionTitle } from "../dashboard-session-title.js";
+import { prepareDashboardSessionTitle } from "../dashboard-session-title.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -112,17 +112,15 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
             throw new SessionMutationAuthorizationChangedError(error);
           }
         };
-        const title = isThinTitleOpening(request.message)
-          ? null
-          : await prepareDashboardSessionTitle({
-              cfg,
-              agentId: agent.agentId,
-              entry,
-              userMessage: request.message,
-              abortSignal: signal,
-              assertCurrent,
-              operatorAuthority: capturedOperator?.authority,
-            });
+        const title = await prepareDashboardSessionTitle({
+          cfg,
+          agentId: agent.agentId,
+          entry,
+          userMessage: request.message,
+          abortSignal: signal,
+          assertCurrent,
+          operatorAuthority: capturedOperator?.authority,
+        });
         assertCurrent();
         respond(true, { title });
       } catch (error) {

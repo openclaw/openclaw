@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { markdownToIR } from "@openclaw/markdown-core/ir";
 import { isValidBase64 } from "@openclaw/media-core/base64";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
@@ -10,7 +9,6 @@ import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
-import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -29,16 +27,15 @@ import {
 } from "../sessions/session-title-source.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import { isThinTitleOpening } from "../shared/session-title-opening.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { ChatAttachment } from "./chat-attachments.js";
-import { projectSessionDisplayMessage } from "./session-display-projection.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
   hasExplicitSessionName,
   resolveExplicitSessionName,
   sessionTitleRequests,
 } from "./session-title-state.js";
-import { readRecentSessionMessagesWithStatsAsync } from "./session-transcript-readers.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
 import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
@@ -118,8 +115,9 @@ type SessionTitleParams = {
   commitGuard?: SessionSourceAssertion;
   withSource?: WorktreeSourceStage;
   retryFailedJoin?: boolean;
+  openingReply?: Promise<string | void>;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  retryAfter?: Promise<void>;
+  retryAfter?: Promise<unknown>;
   onFallback?: () => void;
   onTitleStateChanged?: () => void;
 };
@@ -138,25 +136,6 @@ export function isDashboardSessionTitleCandidate(params: {
 }): boolean {
   const sourceText = params.userMessage.trim();
   return Boolean(sourceText && autoTitleSessionKind(params.sessionKey));
-}
-
-export function isThinTitleOpening(message: string): boolean {
-  const source = stripInboundMetadata(message).trim();
-  if (!source || source.startsWith("/")) {
-    return false;
-  }
-  const { text, links } = markdownToIR(source);
-  if (!links.length) {
-    return source.split(/\s+/u).length < 4;
-  }
-  let end = 0;
-  for (const link of links) {
-    if (text.slice(end, link.start).trim()) {
-      return false;
-    }
-    end = link.end;
-  }
-  return !text.slice(end).trim();
 }
 
 const TITLE_LEAD_IN =
@@ -304,7 +283,7 @@ async function generateDashboardSessionTitle(params: {
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  retryAfter?: Promise<void>;
+  retryAfter?: Promise<unknown>;
   onFallback?: () => void;
 }): Promise<string | null> {
   const sourceText = params.sourceText;
@@ -439,7 +418,8 @@ export async function generateWorktreeSessionTitle(
   const { waitBudget, ...titleParams } = params;
   const request =
     autoTitleSessionKind(scope.sessionKey) &&
-    isThinTitleOpening(params.currentUserMessage ?? params.userMessage)
+    params.currentUserMessage !== undefined &&
+    isThinTitleOpening(params.currentUserMessage)
       ? Promise.resolve(false)
       : maybeGenerateSessionTitle(titleParams);
   try {
@@ -585,40 +565,13 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return false;
     }
 
-    const currentPreview = params.retryAfter
-      ? projectSessionDisplayMessage({
-          role: "user",
-          content: params.currentUserMessage ?? params.userMessage,
-        })?.text
-      : undefined;
-    const deferred =
-      Boolean(params.retryAfter) &&
-      (!transcriptText ||
-        resolveSessionTitleSource(currentPreview ?? "", skillCommands) === transcriptText) &&
-      isThinTitleOpening(params.currentUserMessage ?? params.userMessage);
+    const deferred = Boolean(params.openingReply);
     let titleSource = sourceText;
     if (deferred) {
-      await params.retryAfter;
+      const reply = await params.openingReply;
       const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
       if (current?.sessionId !== params.sessionId || hasExplicitSessionName(current)) {
         return false;
-      }
-      const { messages } = await readRecentSessionMessagesWithStatsAsync(transcriptScope, {
-        maxMessages: 40,
-        maxLines: 1_000,
-      });
-      let reply: string | undefined;
-      let openingSeen = false;
-      for (const message of messages) {
-        const projected = projectSessionDisplayMessage(message);
-        if (projected?.role === "user") {
-          if (openingSeen) {
-            break;
-          }
-          openingSeen = projected.text === currentPreview;
-        } else if (openingSeen && projected?.role === "assistant") {
-          reply = projectSessionDisplayMessage(message, { maxChars: 800 })?.text;
-        }
       }
       titleSource = resolveSessionTitleSource(params.userMessage, skillCommands) ?? sourceText;
       if (entry.pendingWorktree?.titleSource) {
