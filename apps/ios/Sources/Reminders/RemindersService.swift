@@ -128,8 +128,10 @@ final class RemindersService: RemindersServicing {
     {
         if let id = listId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
             guard let calendar = store.calendar(withIdentifier: id) else {
-                throw Self.error(5, "REMINDERS_LIST_NOT_FOUND: could not resolve list id \(id). " +
-                    "Use a current ID, or omit listId to choose by name or use the default list.")
+                throw self.error(
+                    5,
+                    "REMINDERS_LIST_NOT_FOUND: could not resolve list id \(id). " +
+                        "Use a current ID, or omit listId to choose by name or use the default list.")
             }
             return calendar
         }
