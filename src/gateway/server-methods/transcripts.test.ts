@@ -79,7 +79,7 @@ function roles(
 }
 async function request(
   method: string,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
   cfg: OpenClawConfig = {},
   caller = client(),
 ) {

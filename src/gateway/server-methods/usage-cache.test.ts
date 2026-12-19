@@ -14,7 +14,7 @@ let now: number;
 const work: Promise<unknown>[] = [];
 const releases: (() => void)[] = [];
 const owners: AsyncWorkScope[] = [];
-function query(cacheKey = "all-sessions", overrides: Partial<Query> = {}): Query {
+function query(cacheKey: string, overrides: Partial<Query> = {}): Query {
   return { cache, cacheKey, configRef, revision: 0, load: loader, ...overrides };
 }
 
