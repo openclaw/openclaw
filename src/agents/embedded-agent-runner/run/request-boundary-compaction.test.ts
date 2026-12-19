@@ -2079,6 +2079,22 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(reopened)).toBeUndefined();
   });
 
+  it("discards a cold idle summary and compacts once under the history guard", async () => {
+    const f = await idleSession();
+    vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValueOnce({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+    expect(heldFor(f.manager)).toBeUndefined();
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+  });
+
   it("commits a held summary on a cold return without a summary request", async () => {
     const f = await idleSession();
     await f.submit("what is the codeword?");
