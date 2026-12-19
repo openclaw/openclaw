@@ -847,3 +847,51 @@ it("retains a known cause after the Gateway has moved on", () => {
   expect(heading("plugin-secret-data")).not.toContain("secret-data");
   expect(heading("__proto__")).toContain("unknown reason");
 });
+
+it("keeps recovery precautions visible when a service restart is unsafe", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "update-failed",
+    verification: {
+      recovery: { serviceRestartSafe: false, reason: "runtime-verification-failed" },
+    },
+    steps: [],
+  });
+  expect(view.report.lines.join(" ")).toMatch(/Keep the recovery snapshots.*wait.*update repair/);
+  expect(view.report.lines.join(" ")).not.toContain("retry");
+});
+
+it("identifies a restored checkout even when the package version didn’t change", () => {
+  const view = project({
+    status: "rolled-back",
+    phase: "finished",
+    before: { version: "1.0.0", sha: "f2e43360" },
+    target: { kind: "git", version: "1.0.0", sha: "240b40c0" },
+    steps: [],
+  });
+  expect(view.report.lines.join(" ")).toContain("1.0.0 (f2e4336)");
+});
+
+it.each([
+  ["manual-gateway-start", "arbitrary message", "gateway start"],
+  [
+    null,
+    "Plugins updated; Gateway restart skipped (--no-restart). Run untrusted output",
+    "gateway restart",
+  ],
+])(
+  "keeps the required Gateway command on successful completion (%s)",
+  (reason, nextAction, command) => {
+    const view = project({
+      status: "succeeded",
+      phase: "finished",
+      reason,
+      origin: { nextAction },
+      steps: [],
+    });
+    expect(view.report.lines.join(" ")).toContain(command);
+    expect(view.report.lines.join(" ")).not.toMatch(/arbitrary|untrusted/);
+    expect(view.details).toContain(nextAction);
+  },
+);

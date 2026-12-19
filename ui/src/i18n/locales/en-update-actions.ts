@@ -56,6 +56,12 @@ const enUpdateActions = {
       inspect: "Open Step details to review the update output.",
       checkService: "Check the Gateway status before retrying.",
       disk: "Free up space, then retry.",
+      keepSnapshots:
+        "Keep the recovery snapshots. Don’t restart the Gateway or roll back manually. Review the recovery details and wait for the updater and its child processes to stop before running openclaw update repair.",
+      startGateway: "Run openclaw gateway start to start the Gateway.",
+      activatePlugins: "Run openclaw gateway restart to activate the updated plugins.",
+      finishRepair:
+        "Keep the recovery backups and run openclaw update repair to finish maintenance.",
       repairBeforeRetry: "Run openclaw update repair before retrying the update.",
       missingTool:
         "Check which command failed in the update details, then make sure the Gateway can run it.",

@@ -29,6 +29,7 @@ import {
   hasFailedUpdateFollowUp,
   pluginRetryMessage,
   updateAdvisories,
+  updateCompletionGuidance,
   updateDiagnostics,
   visibleUpdateSteps,
 } from "./update-run-report.ts";
@@ -138,10 +139,14 @@ export function projectUpdateRun(
       reportLines.push(t("updates.run.inspect"));
     }
   } else {
-    const customGuidance = partial || managedByOcm || run.status === "skipped";
+    const completion = updateCompletionGuidance(run);
+    const customGuidance = completion || partial || managedByOcm || run.status === "skipped";
     reportLines.push(
       ...summaryLines.filter((line) => line && !(customGuidance && line === UPDATE_RUN_DETAILS)),
     );
+    if (completion) {
+      reportLines.push(completion);
+    }
     if (partial) {
       reportLines.push(next ?? t("updates.run.followUp"));
     } else if (managedByOcm) {

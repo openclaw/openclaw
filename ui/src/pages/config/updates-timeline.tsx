@@ -12,6 +12,7 @@ import {
   describeUpdateFailure,
   hasFailedUpdateFollowUp,
   pluginRetryMessage,
+  revision,
   updateDiagnostics,
   updateAdvisories,
   visibleUpdateSteps,
@@ -108,12 +109,6 @@ export function createUpdateHistory(props: {
         : list.map((run) => (live && run.runId === live.runId ? live : run));
     return merged.map(timeUpdateRun);
   });
-}
-
-function revision(version?: string | null, sha?: string | null, other?: string | null) {
-  return version && sha && version === other
-    ? `${version} (${sha.slice(0, 7)})`
-    : (version ?? sha?.slice(0, 7));
 }
 
 export function updateTarget(run: UpdateRunRecord): string | undefined {

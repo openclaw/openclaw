@@ -67,6 +67,24 @@ export function hasFailedUpdateFollowUp(run: UpdateRunRecord) {
   );
 }
 
+export function updateCompletionGuidance(run: UpdateRunRecord) {
+  if (run.status !== "succeeded") {
+    return undefined;
+  }
+  if (run.reason === "manual-gateway-start") {
+    return t("updates.run.startGateway");
+  }
+  if (run.verification.recovery?.service === "healthy") {
+    return t("updates.run.finishRepair");
+  }
+  if (
+    run.origin.nextAction?.startsWith("Plugins updated; Gateway restart skipped (--no-restart).")
+  ) {
+    return t("updates.run.activatePlugins");
+  }
+  return undefined;
+}
+
 export function pluginRetryMessage(run: UpdateRunRecord) {
   return run.steps
     .find((step) => step.step === "plugins" && step.status === "failed")
@@ -91,6 +109,12 @@ function recoveryUnverified(run: UpdateRunRecord) {
   );
 }
 
+export function revision(version?: string | null, sha?: string | null, other?: string | null) {
+  return version && sha && version === other
+    ? `${version} (${sha.slice(0, 7)})`
+    : (version ?? sha?.slice(0, 7));
+}
+
 function recoveryMessage(
   run: UpdateRunRecord,
   historical: boolean,
@@ -110,13 +134,16 @@ function recoveryMessage(
     serviceRunning &&
     run.verification.booted &&
     run.verification.coreReady;
+  const previous = revision(run.before.version, run.before.sha, run.target.version);
   const version = serving ?? (readyAfterRollback ? runningVersion : undefined);
   if (version && !uncertain && serviceRunning !== false && version === run.before.version) {
-    return t(historical ? "updates.run.recordedServing" : "updates.run.serving", { version });
+    return t(historical ? "updates.run.recordedServing" : "updates.run.serving", {
+      version: previous ?? version,
+    });
   }
   const restoredMessage = restored
-    ? run.before.version
-      ? t("updates.history.wentBack", { version: run.before.version })
+    ? previous
+      ? t("updates.history.wentBack", { version: previous })
       : t("updates.run.restored")
     : "";
   const mayHaveChanged =
@@ -136,6 +163,9 @@ function recoveryMessage(
 function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
   if (run.reason === UPDATE_ACTIVATION_TIMEOUT_REASON) {
     return formatUpdateActivationTimeoutGuidance();
+  }
+  if (run.verification.recovery?.serviceRestartSafe === false) {
+    return t("updates.run.keepSnapshots");
   }
   if (run.target.installationMethod === "ocm") {
     return t("updates.run.ocm");
