@@ -31,24 +31,20 @@ import {
 const log = createSubsystemLogger("gateway/conversations");
 
 function matchesThreadOwner(row: ConversationRecord, listing: ChannelThreadListing) {
-  return !row.threadOwnerId || row.threadOwnerId === listing.threadOwnerId;
+  // A legacy session has no evidence of which bot owned its private address.
+  // It cannot lend a label to, or prevent an import for, a namespaced listing.
+  return row.threadOwnerId === listing.threadOwnerId;
 }
+
+type ThreadImportTargets = Map<string, { threadId: string; identity: ConversationIdentity }>;
 
 async function planThreadImport(
   scope: PreparedConversationRegistryScope,
   listing: ChannelThreadListing,
-  addresses: readonly ConversationIdentity[],
+  wanted: ThreadImportTargets,
   channel: string,
   accountId: string,
 ) {
-  const wanted = new Map<string, { threadId: string; identity: ConversationIdentity }>();
-  for (const identity of addresses) {
-    const entry = listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId });
-    if (!entry || wanted.has(entry.target)) {
-      throw new Error("The requested thread changed during import. Preview it again.");
-    }
-    wanted.set(entry.target, { threadId: entry.threadId, identity });
-  }
   // Sessions can carry the thread separately from the parent. Match the channel's
   // resolved address so importing the embedded form preserves the original ref and label.
   const known = new Set<string>();
@@ -60,21 +56,67 @@ async function planThreadImport(
       known.add(entry.target);
     }
   }
-  const saved = (await listConversations(scope, { channel })).filter((row) => {
+  // A channel may encode a thread in the peer, the target, or a separate ID.
+  // Narrow the storage read before loading session details, then verify the parent below.
+  const routed = [...wanted.values()];
+  const candidates = await listConversations(scope, {
+    channel,
+    threadAddresses: {
+      accountId,
+      threadIds: routed.map(({ threadId }) => threadId),
+      targets: [
+        ...new Set([
+          ...wanted.keys(),
+          ...routed.flatMap(({ identity }) => {
+            const { deliveryTarget, peerId, threadId } = identity;
+            if (listing.resolve({ target: deliveryTarget })) {
+              return [deliveryTarget];
+            }
+            // An adapter can carry the only thread address in the peer.
+            // Never expand that lookup to all sessions on the parent.
+            return threadId ? [] : [peerId];
+          }),
+        ]),
+      ],
+    },
+  });
+  const matchTarget = (row: ConversationRecord) => {
     if (
       row.channel !== channel ||
       row.accountId !== accountId ||
       !matchesThreadOwner(row, listing)
     ) {
-      return false;
+      return undefined;
     }
     const entry = listing.resolve(row);
-    if (!entry || wanted.get(entry.target)?.threadId !== entry.threadId) {
-      return false;
+    return entry && wanted.get(entry.target)?.threadId === entry.threadId
+      ? entry.target
+      : undefined;
+  };
+  // Only the channel can match a qualified alias to its parent. Hydrate routes
+  // for those refs and recheck the addresses after the worker read.
+  const matches = new Map<string, string>();
+  for (const row of candidates) {
+    const target = matchTarget(row);
+    if (target) {
+      matches.set(row.conversationRef, target);
     }
-    known.add(entry.target);
-    return true;
-  });
+  }
+  const saved = matches.size
+    ? await listConversations(scope, { channel, conversationRefs: [...matches.keys()] })
+    : [];
+  if (
+    saved.length !== matches.size ||
+    saved.some(
+      (row) =>
+        !matches.has(row.conversationRef) || matches.get(row.conversationRef) !== matchTarget(row),
+    )
+  ) {
+    throw new Error("The directory changed during import. Preview the import again.");
+  }
+  for (const target of matches.values()) {
+    known.add(target);
+  }
   return {
     targets: [...wanted.keys()],
     saved,
@@ -206,14 +248,15 @@ export async function runGatewayConversationList(params: {
   let discoveryChannel: string | undefined;
   let registeredConversations: ConversationRecord[] | undefined;
   const discovery = { refs: new Set<string>(), routesComplete: true };
+  const plugin = params.channel
+    ? resolveOutboundChannelPlugin({ channel: params.channel, cfg: params.config })
+    : undefined;
+  const directory = plugin?.directory;
   if (params.channel) {
-    const plugin = resolveOutboundChannelPlugin({
-      channel: params.channel,
-      cfg: params.config,
-    });
-    discoveryChannel = plugin?.directory ? plugin.id : params.channel.trim().toLowerCase();
-    if (plugin?.directory) {
+    discoveryChannel = directory && plugin ? plugin.id : params.channel.trim().toLowerCase();
+    if (plugin && directory) {
       const identities = new Map<string, ConversationIdentity>();
+      const wanted: ThreadImportTargets | undefined = batch ? new Map() : undefined;
       for (const accountId of new Set(
         plugin.config.listAccountIds(params.config).filter(Boolean),
       )) {
@@ -237,7 +280,6 @@ export async function runGatewayConversationList(params: {
           limit: params.limit,
           runtime: defaultRuntime,
         };
-        const directory = plugin.directory;
         if (threads) {
           const request = {
             cfg: params.config,
@@ -319,6 +361,7 @@ export async function runGatewayConversationList(params: {
           const target = entry.id.trim();
           const expected = target ? listing?.resolve({ target }) : undefined;
           if (!target || (listing && !expected)) {
+            discovery.routesComplete = false;
             continue;
           }
           const threadOwnerId = listing ? listing.threadOwnerId : entry.threadOwnerId;
@@ -376,6 +419,12 @@ export async function runGatewayConversationList(params: {
               discovery.routesComplete = false;
               continue;
             }
+            if (wanted) {
+              if (wanted.has(resolved.target)) {
+                throw new Error("The requested thread changed during import. Preview it again.");
+              }
+              wanted.set(resolved.target, { threadId: resolved.threadId, identity });
+            }
           }
           identities.set(identity.conversationRef, identity);
         }
@@ -388,14 +437,8 @@ export async function runGatewayConversationList(params: {
         assertScopeCurrent();
       }
       const plan =
-        threads && batch && listing
-          ? await planThreadImport(
-              scope,
-              listing,
-              discoveredIdentities,
-              discoveryChannel,
-              threads.accountId,
-            )
+        threads && wanted && listing
+          ? await planThreadImport(scope, listing, wanted, discoveryChannel, threads.accountId)
           : undefined;
       const routeConfig = params.readCurrentConfig?.() ?? params.config;
       const prepared = await prepareConversationRouteEligibilitiesForAgent({
@@ -405,6 +448,9 @@ export async function runGatewayConversationList(params: {
           ...discoveredIdentities.map((identity) => ({
             ...identity,
             target: identity.deliveryTarget,
+            ...(typeof identity.metadata?.threadOwnerId === "string"
+              ? { threadOwnerId: identity.metadata.threadOwnerId }
+              : {}),
           })),
           ...(plan?.saved ?? []),
         ],
@@ -416,10 +462,17 @@ export async function runGatewayConversationList(params: {
         if (batch && listing && plan) {
           const verify = () => {
             assertScopeCurrent();
-            if (prepared.read().some((item) => item !== "eligible")) {
-              throw new Error(
+            const eligibility = prepared.read();
+            if (eligibility.includes("denied")) {
+              throw new ConversationInputError(
                 "An imported thread is unavailable to this agent. Check its account and routing.",
               );
+            }
+            if (
+              eligibility.length !== plan.saved.length + discoveredIdentities.length ||
+              eligibility.includes("unavailable")
+            ) {
+              throw new Error("Conversation route ownership is temporarily unavailable");
             }
           };
           verify();
@@ -546,7 +599,13 @@ export async function runGatewayConversationList(params: {
         reportFailure("Failed to save thread directory progress", error);
       }
     }
-    if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
+    if (
+      threads.notice === "show" &&
+      params.operatorId &&
+      directory?.acknowledgeThreadNotice &&
+      listing.notice &&
+      result.threads
+    ) {
       try {
         const notice = await listing.notice({ operatorId: params.operatorId });
         if (notice) {

@@ -572,6 +572,40 @@ function privateTopicRoutes(): OpenClawConfig {
   };
 }
 
+it.each([false, true])(
+  "does not share prompt history between a reply and a private topic (topic first=%s)",
+  async (first) => {
+    const bot = await configuredBot(
+      { ...openUnstreamed, dmHistoryLimit: 3, autoTopicLabel: false },
+      privateTopicRoutes(),
+      true,
+    );
+    for (const topic of [first, !first]) {
+      await handleMessage(bot, nextTelegramTestMessageId(), {
+        ...messageBase,
+        message_id: nextTelegramTestMessageId(),
+        text: topic ? "invoice topic" : "ordinary reply",
+        message_thread_id: 77,
+        ...(topic
+          ? { is_topic_message: true as const }
+          : { reply_to_message: privateReplyTarget() }),
+      });
+    }
+    expect(harness.replySpy).toHaveBeenCalledTimes(2);
+    for (const [index, topic] of [first, !first].entries()) {
+      const ctx = harness.replySpy.mock.calls[index]![0];
+      expect(ctx.SessionKey).toBe(`agent:${topic ? "ops" : "main"}:main:thread:${chat.id}:77`);
+      expect(ctx.OriginatingTo).toBe(
+        topic ? `telegram:${chat.id}:topic:77` : `telegram:${chat.id}`,
+      );
+      expect(ctx.RawBody).toBe(topic ? "invoice topic" : "ordinary reply");
+      expect(
+        JSON.stringify([ctx.ChannelStructuredContext, ctx.ReplyChain, ctx.ReplyToBody]),
+      ).not.toContain(topic ? "ordinary reply" : "invoice topic");
+    }
+  },
+);
+
 it.each([
   ["hello", false, false],
   ["/status", false, false],
@@ -831,6 +865,31 @@ it.each(["mdl_prov", "cmd:option_a"])(
     }
   },
 );
+
+it("checks the receiving bot before routing a private model callback", async () => {
+  const telegram = { ...openUnstreamed, botToken: "123456:first" };
+  const cfg = { ...privateTopicRoutes(), channels: { telegram } };
+  const bot = await createBot(false, true, cfg, true);
+  const deliver = async (id: string) => {
+    const query = callback(id, "mdl_prov", "dm", nextTelegramTestMessageId());
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      callback_query: {
+        ...query,
+        message: { ...query.message, message_thread_id: 77, is_topic_message: true },
+      },
+    });
+  };
+  telegram.botToken = "654321:replacement";
+  publishTelegramTestConfig(cfg);
+  await deliver("model-replaced");
+  expect(harness.buildModelsProviderData).not.toHaveBeenCalled();
+
+  telegram.botToken = "123456:renewed";
+  publishTelegramTestConfig(cfg);
+  await deliver("model-renewed");
+  expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual(["ops"]);
+});
 
 it("uses the native private topic flag for model callbacks on a capable bot", async () => {
   const bot = await configuredBot(openUnstreamed, privateTopicRoutes(), true);

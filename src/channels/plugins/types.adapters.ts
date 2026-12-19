@@ -310,7 +310,7 @@ type ChannelDirectoryListParams = {
 
 export type ChannelThreadListing = {
   parent: string;
-  /** Stable non-secret owner of a private thread namespace within this account. */
+  /** Stable non-secret owner of a thread namespace within this account. */
   threadOwnerId?: string;
   entries: readonly ChannelDirectoryEntry[];
   resolveImport?: (

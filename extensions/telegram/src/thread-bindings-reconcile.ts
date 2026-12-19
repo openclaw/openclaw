@@ -7,8 +7,8 @@ import {
 import { isAcpSessionKey } from "openclaw/plugin-sdk/routing";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { persistBindingMutation } from "./thread-bindings-persistence.js";
-import { resolveBindingKey } from "./thread-bindings-session.js";
 import { getThreadBindingsState, listBindingsForAccount } from "./thread-bindings-state.js";
+import { resolveStoredBindingKey } from "./thread-bindings-store.js";
 
 type TelegramAcpBindingReconciliationParams = {
   runtime: TelegramRuntime;
@@ -63,7 +63,7 @@ export async function reconcileTelegramAcpBindingsOnStartup(
         (b) => b.targetSessionKey === sessionKey,
       );
       for (const binding of bindingsToRemove) {
-        const key = resolveBindingKey({ accountId, conversationId: binding.conversationId });
+        const key = resolveStoredBindingKey(binding);
         const prepared = preparations.get(sessionKey);
         const assertCurrent = () => {
           prepared?.assertCurrent();

@@ -15,6 +15,7 @@ import { timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { telegramTopicOwnerId } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import type { BuildTelegramInboundContextPayloadParams } from "./bot-message-context.session.types.js";
 import type {
@@ -416,7 +417,9 @@ export async function buildTelegramInboundContextPayload(
   const replaysPersistedSessionTurns =
     previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
   const shouldSuppressPersistedDmChatWindowContext =
-    !isGroup && (dmThreadId == null || dmThreadHasOwnSession) && replaysPersistedSessionTurns;
+    !isGroup &&
+    (dmThreadId == null || dmThreadHasOwnSession || params.dmTopicIsFork) &&
+    replaysPersistedSessionTurns;
   const sessionTranscriptDeliveryOnly =
     shouldSuppressPersistedDmChatWindowContext || (isGroup && replaysPersistedSessionTurns);
   const baseVisiblePromptContext = shouldSuppressPersistedDmChatWindowContext
@@ -588,7 +591,12 @@ export async function buildTelegramInboundContextPayload(
     },
     channelContext: {
       chat: {
-        ...(params.dmTopicId != null ? { topicId: params.dmTopicId } : {}),
+        ...(params.dmTopicId != null
+          ? { topicId: params.dmTopicId, botUserId: params.botUserId }
+          : {}),
+        ...(params.dmTopicId != null || (isForum && threadSpec.id != null)
+          ? { botApiEndpointId: params.botApiEndpointId }
+          : {}),
         commandSource: executableSource,
         commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
           botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
@@ -647,6 +655,11 @@ export async function buildTelegramInboundContextPayload(
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
+      ConversationRouteThreadOwnerId:
+        params.botApiEndpointId !== undefined &&
+        (params.dmTopicId != null || (isForum && threadSpec.id != null))
+          ? telegramTopicOwnerId(threadSpec.scope, params.botApiEndpointId, params.botUserId)
+          : undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
       AmbientTranscriptMessageId: ambientTranscriptWatermarkKey
