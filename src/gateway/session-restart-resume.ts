@@ -64,7 +64,6 @@ import {
   withAgentInputRecovery,
 } from "../state/agent-database-preparation-context.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
-import { ADMIN_SCOPE } from "./operator-scopes.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
@@ -821,6 +820,8 @@ async function resumeRestartStore(
               }
               const { prepareSessionWorkspaceForRun } =
                 await import("./server-methods/session-create-project.js");
+              const { sessionWorktreeSetupRequest } =
+                await import("./session-worktree-preparation.js");
               await prepareSessionWorkspaceForRun({
                 entry,
                 cfg: context.getRuntimeConfig(),
@@ -831,7 +832,13 @@ async function resumeRestartStore(
                 signal,
                 runId: randomUUID(),
                 assertCurrent: assertRecoveryCurrent,
-                runSetupScript: authority?.authority.scopes.includes(ADMIN_SCOPE) === true,
+                setup:
+                  marker.operatorSource?.kind === "gateway" &&
+                  sessionWorktreeSetupRequest({
+                    runId: marker.sourceRunId,
+                    authority: authority?.authority,
+                    getCurrentConfig: context.getRuntimeConfig,
+                  }),
               });
             }
             admissionStage = "shell-recovery";
