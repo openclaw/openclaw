@@ -23,10 +23,6 @@ const viewports = [
   { width: 390, height: 844 },
 ];
 
-const companionResponses = {
-  "sessions.companion.ask": { answer: "Review the rollback steps.", ts: 1 },
-  "sessions.companion.state": { exchanges: [] },
-};
 function controls(page: Page) {
   const editor = commentEditor(page);
   return {
@@ -37,8 +33,6 @@ function controls(page: Page) {
     preview: page.getByRole("region", { name: "Comments", exact: true }),
     pendingChip: page.locator(".chat-attachments-preview .chat-selection-annotations__chip"),
     toolbar: page.getByRole("toolbar", { name: "Selection actions" }),
-    side: page.locator("openclaw-chat-session-rail"),
-    sideComposer: page.locator(".chat-session-rail__input"),
   };
 }
 function withPage(
@@ -66,13 +60,6 @@ async function sentMessage(gateway: Gateway) {
   return (await gateway.waitForRequest("chat.send")).params as {
     message: string;
     idempotencyKey: string;
-    attachments?: unknown[];
-  };
-}
-async function sideQuestion(gateway: Gateway) {
-  return (await gateway.waitForRequest("sessions.companion.ask")).params as {
-    question: string;
-    selectionContext?: string;
     attachments?: unknown[];
   };
 }
@@ -112,117 +99,86 @@ async function selectText(text: Locator) {
 }
 
 suite.define(() => {
-  it.each([
-    { scenario: "oversized selection", viewport: viewports[0] },
-    { scenario: "low media limit", viewport: viewports[0] },
-    { scenario: "oversized edit", viewport: viewports[0] },
-    { scenario: "normal", viewport: viewports[1] },
-  ])(
-    "stages side-chat selection comments without a prefilled question with $scenario at $viewport.width px",
-    async ({ scenario, viewport }) => {
+  it.each(viewports)(
+    "sends the quote and comment once in Side chat at $width px",
+    async (viewport) => {
       await withPage(
-        async ({ page, composer, editor, comment, side, sideComposer, toolbar }) => {
-          const passage = scenario === "oversized selection" ? "x".repeat(16_001) : selectedText;
-          const gateway = await openSelection(
-            page,
-            {
-              ...(scenario === "low media limit" ? { attachmentMaxBytes: 1 } : {}),
-              methodResponses: companionResponses,
-            },
-            passage,
-          );
+        async ({ page, composer, comment, toolbar }) => {
+          const gateway = await openSelection(page, { attachmentMaxBytes: 1 });
           await composer.fill(draft);
-          const text = selectedSource(page, passage);
-          await selectText(text);
-          if (scenario === "normal") {
-            await toolbar.waitFor({ state: "visible" });
-            await page.keyboard.press("Escape");
-            expect(await toolbar.count()).toBe(0);
-            await selectText(text);
-          }
+          await selectText(selectedSource(page));
           await button(toolbar, "Ask in side chat").click();
-          await editor.waitFor({ state: "visible" });
-          if (scenario === "normal") {
-            expect(await sideComposer.count()).toBe(0);
+          const question = "Check the rollback steps. " + "More detail. ".repeat(40).trim();
+          await comment.fill(question);
+          await comment.press("Enter");
+          const create = await gateway.waitForRequest("sessions.create");
+          expect(create.params).toMatchObject({
+            surface: "side-chat",
+            fork: true,
+            parentSessionKey: expect.any(String),
+            message: `${quotedSelection}\n\n${question}`,
+          });
+          const child = page.getByRole("textbox", { name: "Chat composer", exact: true }).last();
+          await expect.poll(() => child.inputValue()).toBe("");
+          if (viewport.width > 1000) {
+            expect(await composer.first().inputValue()).toBe(draft);
           }
-          if (scenario === "oversized edit") {
-            await submitComment(comment, "x".repeat(16_001));
-            expect(await editor.isVisible()).toBe(true);
-          }
-          await submitComment(comment, "Check the rollback steps.");
-          if (scenario === "oversized selection") {
-            await page
-              .getByText("These comments are too long for Side chat.", { exact: false })
-              .waitFor();
-            expect(await editor.isVisible()).toBe(true);
-            expect(await side.locator(".chat-selection-annotations__chip").count()).toBe(0);
-            expect(await gateway.getRequests("sessions.companion.ask")).toHaveLength(0);
-            expect(await composer.inputValue()).toBe(draft);
-            return;
-          }
-          await sideComposer.waitFor({ state: "visible" });
-          expect(await sideComposer.inputValue()).toBe("");
-          await expect
-            .poll(() => sideComposer.evaluate((element) => document.activeElement === element))
-            .toBe(true);
-          if (scenario === "normal") {
-            expect(
-              await page
-                .locator(".agent-chat__composer-shell .chat-selection-annotations__chip")
-                .count(),
-            ).toBe(0);
-            expect(await composer.inputValue()).toBe(draft);
-          }
-          const chip = side.locator(".chat-selection-annotations__chip");
-          await chip.waitFor({ state: "visible" });
-          expect(await chip.count()).toBe(1);
-          await chip.click();
-          await button(side, "Edit comment 1").click();
-          if (scenario === "oversized edit") {
-            await submitComment(comment, "x".repeat(16_001), "Save");
-            expect(await editor.isVisible()).toBe(true);
-            expect(await comment.inputValue()).toHaveLength(16_001);
-            expect(await sideComposer.inputValue()).toBe("");
-            expect(await gateway.getRequests("sessions.companion.ask")).toHaveLength(0);
-          }
-          await submitComment(
-            comment,
-            scenario === "normal"
-              ? "Check the rollback steps and the owner."
-              : "Corrected comment.",
-            "Save",
-          );
-          if (scenario === "normal") {
-            expect(await sideComposer.inputValue()).toBe("");
-          }
-          await editor.waitFor({ state: "detached" });
-          const send = side.locator(".chat-session-rail__composer button[type=submit]");
-          if (scenario === "normal") {
-            expect(await send.isEnabled()).toBe(true);
-          } else {
-            await sideComposer.fill("Explain the selected text.");
-          }
-          await send.click();
-          const params = await sideQuestion(gateway);
-          expect(params.question).toBe(
-            scenario === "normal"
-              ? "Respond to the selected text and comments."
-              : "Explain the selected text.",
-          );
-          expect(params.attachments).toBeUndefined();
-          expect(params.selectionContext).toContain(`Selected text:\n${passage}`);
-          expect(params.selectionContext).toContain(
-            scenario === "normal"
-              ? "User comment:\nCheck the rollback steps and the owner."
-              : "Corrected comment.",
-          );
-          expect(await composer.inputValue()).toBe(draft);
+          expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         },
         { viewport },
       );
     },
   );
+
+  it.each(viewports)(
+    "focuses the Side chat composer below the unsent quote at $width px",
+    async (viewport) => {
+      await withPage(
+        async ({ page, composer, comment, toolbar }) => {
+          const gateway = await openSelection(page);
+          await composer.fill(draft);
+          await selectText(selectedSource(page));
+          await button(toolbar, "Ask in side chat").click();
+          if (viewport.width < 1000) {
+            await comment.fill("   ");
+          }
+          await comment.press("Enter");
+          expect((await gateway.waitForRequest("sessions.create")).params).not.toHaveProperty(
+            "message",
+          );
+          const child = page.getByRole("textbox", { name: "Chat composer", exact: true }).last();
+          await expect.poll(() => child.inputValue()).toBe(`${quotedSelection}\n\n`);
+          await page.keyboard.type("Who owns this?");
+          await expect.poll(() => child.inputValue()).toBe(`${quotedSelection}\n\nWho owns this?`);
+          if (viewport.width > 1000) {
+            expect(await composer.first().inputValue()).toBe(draft);
+          }
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        },
+        { viewport },
+      );
+    },
+  );
+
+  it("keeps the selection editor open when a fork is refused", async () => {
+    await withPage(async ({ page, composer, comment, toolbar }) => {
+      const gateway = await openSelection(page);
+      await composer.fill(draft);
+      await selectText(selectedSource(page));
+      await button(toolbar, "Ask in side chat").click();
+      await gateway.deferNext("sessions.create");
+      const question = "What are our rollback options?";
+      await submitComment(comment, question, "Send message");
+      await gateway.waitForRequest("sessions.create");
+      await gateway.rejectDeferred("sessions.create", { message: "Parent is no longer available" });
+      await page.getByText("Parent is no longer available", { exact: false }).first().waitFor();
+      await expect.poll(() => comment.isEditable()).toBe(true);
+      expect(await comment.inputValue()).toBe(question);
+      expect(await composer.inputValue()).toBe(draft);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
 
   it("reveals draft and sent comments by touch before and after reload", async () => {
     await withPage(

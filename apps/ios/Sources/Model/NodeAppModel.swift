@@ -181,16 +181,7 @@ struct GatewayConnection: Equatable {
 
 @MainActor
 final class OperatorDrafts {
-    private var sideChats: [OpenClawChatSessionTarget: ChatSideChatTranscript] = [:]
     var automations: [AutomationFormDraft.Key: (original: AutomationFormDraft, draft: AutomationFormDraft)] = [:]
-
-    func openSideChat(_ target: OpenClawChatSessionTarget) -> ChatSideChatTranscript {
-        self.sideChats = self.sideChats.filter { _, transcript in transcript.isUnfinished }
-        let transcript = self.sideChats[target] ?? ChatSideChatTranscript()
-        transcript.refreshHistory()
-        self.sideChats[target] = transcript
-        return transcript
-    }
 }
 
 @MainActor
@@ -969,23 +960,24 @@ final class NodeAppModel {
         }
     }
 
-    func makeChatTransport(outboxGatewayID: String? = nil) -> any OpenClawChatTransport {
+    func makeChatTransport(outboxGatewayID: String? = nil, incognito: Bool = false) -> any OpenClawChatTransport {
         if let fixture = self.localChatFixture {
             return LocalFixtureChatTransport(fixture: fixture)
         }
         let connectionProvider = self.chatMediaConnection
+        let imageCacheProvider: IOSGatewayChatTransport.ImageCacheProvider = { [weak self] in
+            guard let self, let cache = await self.prepareClientDatabases()?.mediaCache,
+                  let gatewayID = self.chatTranscriptCacheGatewayID,
+                  let binding = self.sidebarCredentialBinding else { return nil }
+            return (cache, gatewayID, binding)
+        }
         return IOSGatewayChatTransport(
             gateway: self.operatorSession,
             widgetGateway: self.nodeGateway,
             globalAgentId: self.chatDeliveryAgentId,
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
-            imageCacheProvider: { [weak self] in
-                guard let self, let cache = await self.prepareClientDatabases()?.mediaCache,
-                      let gatewayID = self.chatTranscriptCacheGatewayID,
-                      let binding = self.sidebarCredentialBinding else { return nil }
-                return (cache, gatewayID, binding)
-            },
+            imageCacheProvider: incognito ? nil : imageCacheProvider,
             sourceResourceLoader: IOSSourceResourceLoader(
                 gateway: self.operatorSession, connectionProvider: connectionProvider),
             subscriptions: self.chatMessageSubscriptions,

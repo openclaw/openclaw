@@ -378,7 +378,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       channelWritten = true;
     }
   };
-  if (!opts.firstDevSwitch && !opts.gitTag) {
+  if (!opts.firstDevSwitch && !pin) {
     await saveChannel();
   }
   let request =
@@ -408,7 +408,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           await saveChannel();
         });
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
-      channelWritten ||= Boolean(opts.gitTag && channelChanged);
+      channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
         (error: unknown) => {
