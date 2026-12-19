@@ -94,10 +94,13 @@ export function findEchoedReasoningFields(messages: readonly unknown[]): string[
 
 export function reasoningEchoRejected(key: string | undefined, record = false): boolean {
   if (key !== undefined && record) {
-    if (rejectedReasoningEchoes.size >= MAX_REJECTED_REASONING_ECHOES) {
-      rejectedReasoningEchoes.clear();
-    }
     rejectedReasoningEchoes.add(key);
+    if (rejectedReasoningEchoes.size > MAX_REJECTED_REASONING_ECHOES) {
+      const oldest = rejectedReasoningEchoes.values().next().value;
+      if (oldest !== undefined) {
+        rejectedReasoningEchoes.delete(oldest);
+      }
+    }
   }
   return key !== undefined && rejectedReasoningEchoes.has(key);
 }
@@ -114,7 +117,8 @@ export function findRejectedReasoningField(
     return undefined;
   }
   const named = fields.filter((field) => {
-    const at = `(?<![\\w.-])(?:messages(?:\\.\\d+|\\[\\d+\\])\\.)?${field}(?![\\w-]|\\.[\\w[])['"\`]?`;
+    // Providers may spell the separate reasoning_effort option as "reasoning effort".
+    const at = `(?<![\\w.-])(?:messages(?:\\.\\d+|\\[\\d+\\])\\.)?${field}(?![\\w-]|\\.[\\w[]|\\s+efforts?\\b)['"\`]?`;
     return typeof param === "string"
       ? new RegExp(UNSUPPORTED, "i").test(`${message} ${String(code)}`) &&
           new RegExp(`^(?:messages(?:\\.\\d+|\\[\\d+\\])\\.)?${field}$`).test(param)
