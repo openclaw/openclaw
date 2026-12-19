@@ -165,6 +165,7 @@ export type PlayTtsInput = CallControlInput & {
   locale?: string;
   listenAfterPlayback?: boolean;
   turnToken?: string;
+  respondWithTwiml?: (twiml: string) => void;
 };
 
 export type SendDtmfInput = CallControlInput & {
@@ -174,6 +175,7 @@ export type SendDtmfInput = CallControlInput & {
 export type StartListeningInput = CallControlInput & {
   language?: string;
   turnToken?: string;
+  respondWithTwiml?: (twiml: string) => void;
 };
 
 export type StopListeningInput = CallControlInput;

@@ -675,6 +675,47 @@ export class VoiceCallWebhookServer {
           verification.releaseReplay?.();
         }
 
+        if (
+          this.provider.name === "twilio" &&
+          !this.config.streaming.enabled &&
+          !this.config.realtime.enabled &&
+          ctx.query?.type !== "status" &&
+          ctx.query?.type !== "amd" &&
+          ctx.query?.flow !== "listen"
+        ) {
+          const startup = parsed.events.find(
+            (event) =>
+              event.direction === "inbound" &&
+              (event.type === "call.initiated" || event.type === "call.ringing"),
+          );
+          if (startup?.providerCallId) {
+            const call = this.manager.getCallByProviderCallId(startup.providerCallId);
+            if (!call || call.direction !== "inbound") {
+              return buildTwilioResponse('<Reject reason="rejected" />');
+            }
+            let twiml: string | undefined;
+            const respondWithTwiml = (responseBody: string) => {
+              twiml = responseBody;
+            };
+            await this.manager.speakInitialMessage(startup.providerCallId, respondWithTwiml);
+            if (!twiml && !call.metadata?.initialMessage) {
+              await this.provider.startListening({
+                callId: call.callId,
+                providerCallId: startup.providerCallId,
+                respondWithTwiml,
+              });
+            }
+            if (twiml) {
+              return {
+                statusCode: 200,
+                headers: { "Content-Type": "application/xml" },
+                body: twiml,
+                replaySafe: true,
+              };
+            }
+          }
+        }
+
         return {
           statusCode: parsed.statusCode ?? 200,
           headers: parsed.providerResponseHeaders,
@@ -737,7 +778,7 @@ export class VoiceCallWebhookServer {
       throw err;
     });
     const response = ownerResponse.then((payload) =>
-      this.provider.name === "twilio" ? buildTwilioResponse() : payload,
+      this.provider.name === "twilio" && !payload.replaySafe ? buildTwilioResponse() : payload,
     );
     void response.catch(() => {});
     const cachedEntry = { expiresAt: now + WEBHOOK_REPLAY_RESPONSE_TTL_MS, response };
