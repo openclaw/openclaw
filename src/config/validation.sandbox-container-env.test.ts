@@ -7,9 +7,9 @@ const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObjec
 
 describe("sandbox container environment validation", () => {
   it.each([
-    { backend: "Podman", key: "SYNTHETIC-BAD-NAME", value: "synthetic-private-invalid-name-value" },
+    { backend: "docker", key: "SYNTHETIC-BAD-NAME", value: "synthetic-private-invalid-name-value" },
     {
-      backend: "podman",
+      backend: "Podman",
       key: "SYNTHETIC_NUL",
       value: "synthetic-private-before\0synthetic-private-after",
     },

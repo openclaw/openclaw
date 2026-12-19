@@ -38,7 +38,7 @@ describe("Podman network mode policy", () => {
         allowContainerNamespaceJoin: true,
       }),
     ).not.toBeNull();
-    expect(isDangerousNetworkMode(network, "Podman")).toBe(true);
+    expect(isDangerousNetworkMode(network, "podman")).toBe(true);
     expect(
       getBlockedNetworkModeReason({ network, backend: "podman", allowDangerousNetworkMode: true }),
     ).toBeNull();

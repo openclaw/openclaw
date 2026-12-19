@@ -162,7 +162,7 @@ it.each([
     {
       agents: {
         defaults: { sandbox: { docker } },
-        entries: { ops: { sandbox: { backend: "podman" } } },
+        entries: { ops: { sandbox: { backend: "Podman" } } },
       },
     },
   ]) {
