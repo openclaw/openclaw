@@ -627,13 +627,20 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
             { ...input, idempotencyKey: "native-revocation" },
             reconnected,
           );
-          expect(retry.state).not.toBe("completed");
+          expect(retry.state).toBe("partial");
           expect(
             (await research({ action: "status", jobId: retry.jobId }, reconnected)).state,
-          ).not.toBe("running");
+          ).toBe(retry.state);
           expect(
             (await research({ action: "cancel", jobId: retry.jobId }, reconnected)).state,
-          ).toBe("cancelled");
+          ).toBe(retry.state);
+          const retainedPartial = await research(
+            { action: "result", jobId: retry.jobId },
+            reconnected,
+          );
+          expect(retainedPartial.state).toBe(retry.state);
+          expect(retainedPartial.result?.report).toEqual(expect.any(String));
+          expect(retainedPartial.result?.report).toBe(retry.result?.report);
           expect(await requests()).toEqual(afterReconnectRequests);
           expect(
             afterReconnectRequests.filter((request) => request.kind === "search"),
