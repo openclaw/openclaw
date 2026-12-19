@@ -429,11 +429,6 @@ describe("keep-warm eligibility", () => {
         ...(turn === 1 && params.firstAnswer
           ? { __openclaw: { contextHandoff: { previousModel: "anthropic/gpt-5.6", omitted: 1 } } }
           : {}),
-        // A cold return of this route was served an idle view that left out the large turn
-        // before it; the view keeps the first question, the session's goal.
-        ...(turn === 2 && params.idleView
-          ? { __openclaw: { contextHandoff: { omitted: 2, idle: true } } }
-          : {}),
       });
     }
     for (const [index, delegation] of delegations.entries()) {
@@ -652,6 +647,9 @@ describe("keep-warm eligibility", () => {
         usage,
         stopReason: "stop",
         timestamp: params.replyTimestamp,
+        // The last turn was a cold return served an idle view: it kept the goal and the latest
+        // exchange, and left out the large turn between them.
+        ...(params.idleView ? { __openclaw: { contextHandoff: { omitted: 2, idle: true } } } : {}),
       });
     }
     promptCacheKeepWarmState.candidates.set(`main\u0000${params.sessionKey}`, {
