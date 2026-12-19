@@ -596,9 +596,10 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       loaderDomain: config?.loaderDomain ?? null,
       clientId: config?.clientId ?? null,
     };
-    if (service.isV2AuthorityUnavailable()) {
+    const unavailable = await service.unavailableV2Status();
+    if (unavailable) {
       opts.respond(true, {
-        status: service.status(),
+        status: unavailable,
         link: { version: 2, linked: false },
         channel: channel ?? null,
         remoteAccessSetup: null,

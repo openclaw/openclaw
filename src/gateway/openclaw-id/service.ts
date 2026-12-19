@@ -79,6 +79,18 @@ type OpenClawIdLogger = {
 
 const refusal = (code: string, detail: string): AuthorityRefusal => ({ ok: false, code, detail });
 
+function unconfiguredProductionStatus(config: GatewayOpenClawIdConfig | undefined) {
+  const missing = (["issuerUrl", "discoveryUrl", "loaderDomain", "relayUrl"] as const).filter(
+    (key) => !(key === "relayUrl" ? (config?.relayUrls?.[0] ?? config?.relayUrl) : config?.[key]),
+  );
+  return missing.length ? { state: "unconfigured" as const, missing } : undefined;
+}
+
+function authorityFailureStatus(error: unknown) {
+  const reason = error instanceof Error ? error.message : "OpenClaw ID authority unavailable";
+  return { state: "failed" as const, reason };
+}
+
 export function createOpenClawIdService(params: {
   getConfig: () => GatewayOpenClawIdConfig | undefined;
   getStateDir: () => string;
@@ -462,11 +474,9 @@ export function createOpenClawIdService(params: {
       return;
     }
     if (v2 === "production") {
-      const missing = (["issuerUrl", "discoveryUrl", "loaderDomain", "relayUrl"] as const).filter(
-        (key) => !(key === "relayUrl" ? (config.relayUrls?.[0] ?? config.relayUrl) : config[key]),
-      );
-      if (missing.length) {
-        status = { state: "unconfigured", missing };
+      const unconfigured = unconfiguredProductionStatus(config);
+      if (unconfigured) {
+        status = unconfigured;
         return;
       }
     }
@@ -474,9 +484,8 @@ export function createOpenClawIdService(params: {
       if (v2 !== "production") {
         throw error;
       }
-      const reason = error instanceof Error ? error.message : "OpenClaw ID authority unavailable";
-      status = { state: "failed", reason };
-      params.log.warn(`openclaw-id: could not start remote access: ${reason}`);
+      status = authorityFailureStatus(error);
+      params.log.warn(`openclaw-id: could not start remote access: ${status.reason}`);
       return null;
     });
     if (!owner) {
@@ -1043,10 +1052,19 @@ export function createOpenClawIdService(params: {
     },
     observeConfigApplication: memberRolePresets.observeConfigApplication,
     status: () => memberRolePresets.status(status),
-    isV2AuthorityUnavailable: () =>
-      v2 === "production" &&
-      !authority &&
-      (status.state === "unconfigured" || status.state === "failed"),
+    async unavailableV2Status() {
+      if (v2 !== "production" || authority) {
+        return undefined;
+      }
+      try {
+        await createdAuthority();
+        return undefined;
+      } catch (error) {
+        return memberRolePresets.status(
+          unconfiguredProductionStatus(startupConfig) ?? authorityFailureStatus(error),
+        );
+      }
+    },
 
     async linkSummary(channel?: Channel) {
       if (!isOpenClawIdEnabled(params.getConfig())) {
