@@ -1,4 +1,4 @@
-import { racePromiseWithAbortSignal } from "@openclaw/retry";
+import { listen } from "./reactive/listener.ts";
 
 export async function subscribeToSharedRequest<T, Subscriber extends object>(
   pending: {
@@ -11,15 +11,26 @@ export async function subscribeToSharedRequest<T, Subscriber extends object>(
   onRelease?: () => void,
 ): Promise<T> {
   pending.subscribers.add(subscriber);
+  let stopAbort: (() => void) | undefined;
   try {
-    return await racePromiseWithAbortSignal(pending.promise, signal, (aborted) => {
+    if (!signal) {
+      return await pending.promise;
+    }
+    const { promise: aborted, reject: rejectAbort } = Promise.withResolvers<never>();
+    const onAbort = () => {
       pending.subscribers.delete(subscriber);
-      if (!pending.subscribers.size) {
-        pending.controller?.abort(aborted.reason);
+      if (pending.subscribers.size === 0) {
+        pending.controller?.abort(signal.reason);
       }
-      return aborted.reason;
-    });
+      rejectAbort(signal.reason);
+    };
+    stopAbort = listen(signal, "abort", onAbort, { once: true });
+    if (signal.aborted) {
+      onAbort();
+    }
+    return await Promise.race([pending.promise, aborted]);
   } finally {
+    stopAbort?.();
     pending.subscribers.delete(subscriber);
     onRelease?.();
   }
