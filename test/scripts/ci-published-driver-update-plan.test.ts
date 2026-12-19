@@ -69,6 +69,89 @@ function fixture(
   };
 }
 
+it.each(["during", "after capture", "different run", "wrong seed"] as const)(
+  "qualifies a completed read-only Gateway RPC only during the same capture: %s",
+  (timing) => {
+    const f = fixture("during-capture");
+    f.file("package.json", "{}");
+    f.file(
+      "node_modules/pg/index.js",
+      `
+      exports.escapeIdentifier = () => '"fixture_state"';
+      exports.Client = class {
+        async connect() {} async end() {}
+        async query(sql) {
+          if (!sql.startsWith("SELECT run_id") || !sql.includes("recovery:prepare") ||
+              !sql.includes("in_progress")) throw new Error("expected read-only capture observation");
+          const run_id = globalThis.window.run;
+          if (globalThis.window.read) globalThis.window.finish();
+          return { rows: run_id ? [{run_id}] : [] };
+        }
+      };
+    `,
+    );
+    f.file(
+      "observe.mjs",
+      `
+      export const live = "fixture-anchor", prefix = "/release", trialFile = "trial", armFile = "arm", launcher = "launcher", tag = "tag";
+      export const sha = () => "", sqlFile = () => [];
+      export const json = () => ({ runId:"capture-a", phase:"pending", attempts:0, version:"next", buildId:"b" });
+      export const inspect = async () => ({version:1, anchor:{schema:"fixture_state"}, vals:{"voicewake.triggers":[globalThis.window.seed]}});
+    `,
+    );
+    f.file(
+      "probe.mjs",
+      `
+      import { registerHooks } from "node:module";
+      import { pathToFileURL } from "node:url";
+      const impl = pathToFileURL(process.argv[2]).href;
+      const timing = process.argv[3];
+      registerHooks({resolve(name,ctx,next) {
+        if (ctx.parentURL === impl && name === "./observe.mjs") return {url:new URL("./observe.mjs",import.meta.url).href,shortCircuit:true};
+        return next(name,ctx);
+      }});
+      const {qualify}= await import(impl);
+      const state = globalThis.window = { read:false };
+      const rec = {trigger:"cli",phase:"activating",status:"running",before:{version:"old"},after:{version:"next",buildId:"b"},runId:"capture-a",steps:[{step:"recovery:prepare",status:"completed"}]};
+      try {
+        await qualify({
+          packageRoot:process.cwd(), env:{CELL_DEADLINE_EPOCH_SECONDS:String(Date.now()/1000+100)}, bound:{previous:{schema:1,version:"old",buildId:"a"},next:{version:"next",buildId:"b"}},
+          probe:async()=>({server:{buildId:"a"}}), output:()=>rec,
+          updateTo:async()=>{state.run="capture-a"; await new Promise(resolve=>{state.finish=resolve;setTimeout(resolve,800);}); return {exitCode:0};},
+          gateway:async(name,method,params)=>{
+            if(method==="voicewake.set"){state.seed=params.triggers[0];return params;}
+            if(method!=="voicewake.get") throw new Error("unexpected RPC");
+            if(name==="during-capture-read") {
+              if(state.run!=="capture-a") throw new Error("not in capture");
+              state.read=true;
+              if(timing==="after capture") state.run=undefined;
+              if(timing==="different run") state.run="capture-b";
+              if(timing==="wrong seed"){state.finish();return {triggers:["wrong"]};}
+            }
+            return {triggers:[state.seed]};
+          },
+          writeJson:(name,data)=>{if(name==="during-capture-rpc" && data.runId==="capture-a" && data.method==="voicewake.get") throw new Error("verified RPC witness");}
+        });
+      } catch(e) { console.log(JSON.stringify({read:state.read, result:e.message})); }
+    `,
+    );
+    const result = f.run('node probe.mjs "$QUALIFY" "$TIMING"', {
+      QUALIFY: path.resolve("scripts/e2e/lib/upgrade-survivor/postgres-cutover/qualify.mjs"),
+      TIMING: timing,
+    });
+    expect(result.status).toBe(0);
+    const observed = JSON.parse(result.stdout);
+    expect(observed.read).toBe(true);
+    if (timing === "during") {
+      expect(observed.result).toBe("verified RPC witness");
+    } else if (timing === "wrong seed") {
+      expect(observed.result).toContain("deep-equal");
+    } else {
+      expect(observed.result).toContain("did not finish during the same capture");
+    }
+  },
+);
+
 it.each([
   { paths: ["src\\infra\\update-runner.ts"], expected: true },
   { paths: ["src/state/openclaw-state-lease.ts"], expected: false },

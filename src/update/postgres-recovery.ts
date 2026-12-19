@@ -21,6 +21,7 @@ import {
 import { isMissingPathError } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPathStrictlyInside } from "../infra/path-guards.js";
+import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import {
   clonePostgresUpgrade,
   fingerprintPostgresBackup,
@@ -195,14 +196,6 @@ export async function preparePostgresRecovery(params: {
   };
   assertCurrent();
   const sourcePaths = [...new Set(params.sourcePaths.map((source) => path.resolve(source)))];
-  if (sourcePaths.length === 0) {
-    return { prepared: 0, changed: 0 };
-  }
-  for (const sourcePath of sourcePaths) {
-    if (readBackupEngine(sourcePath).engine !== "postgres") {
-      throw new Error("Online update recovery requires PostgreSQL sources");
-    }
-  }
   const root = directory(params.releaseRoot);
   if (fs.lstatSync(root, { throwIfNoEntry: false })) {
     throw new Error("Prepared PostgreSQL recovery directory already exists");
@@ -212,6 +205,15 @@ export async function preparePostgresRecovery(params: {
   using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
   initializeReceipt(db, params.runId);
   requireDirectorySync(syncDirectorySync(root), "PostgreSQL recovery receipt directory");
+  assertCurrent();
+  if (!allPostgres(params.config) || sourcePaths.length === 0) {
+    return { prepared: 0, changed: 0 };
+  }
+  for (const sourcePath of sourcePaths) {
+    if (readBackupEngine(sourcePath).engine !== "postgres") {
+      throw new Error("Online update recovery requires PostgreSQL sources");
+    }
+  }
   const saveClone = db.prepare(`INSERT INTO prepared_postgres_recovery
     (run_id, source_path, anchor_name, database_identity, anchor_sha256)
     VALUES (?, ?, ?, ?, ?)`);
@@ -756,6 +758,17 @@ export async function discardPreparedPostgresRecovery(params: {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
   };
+  const retire = async (...args: Parameters<typeof retirePostgresUpgrade>) => {
+    try {
+      await retirePostgresUpgrade(...args);
+    } catch (error) {
+      assertCurrent();
+      if (error instanceof PostgresRecoveryDatabaseMismatchError) {
+        throw new PreparedPostgresRecoveryRetainedError(error.message);
+      }
+      throw error;
+    }
+  };
   assertCurrent();
   const root = directory(params.releaseRoot);
   const rootEntry = fs.lstatSync(root, { throwIfNoEntry: false });
@@ -799,6 +812,7 @@ export async function discardPreparedPostgresRecovery(params: {
       "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
     );
   }
+  const verifiedManifestAnchors = new Set<string>();
   const dispositions = new Map(
     captures.map((capture) => [capture.source_path, capture.published_anchor_sha256]),
   );
@@ -862,6 +876,7 @@ export async function discardPreparedPostgresRecovery(params: {
         params.signal,
       );
       assertCurrent();
+      verifiedManifestAnchors.add(preimage ? file.preimage! : file.live);
     }
   } catch (error) {
     throw new PreparedPostgresRecoveryUnavailableError(error);
@@ -895,15 +910,9 @@ export async function discardPreparedPostgresRecovery(params: {
   };
   verifyPrivateInventory();
   const sources = new Set([...images, ...publications].map((capture) => capture.source_path));
-  const protectedAnchors =
-    manifest?.files.flatMap((file) =>
-      sources.has(file.live)
-        ? [file.live, ...(file.preimage ? [file.preimage] : [])].filter((anchor) =>
-            fs.existsSync(anchor),
-          )
-        : [],
-    ) ?? [];
-  const preservedAnchors = [...new Set([...(params.activeAnchors ?? []), ...protectedAnchors])];
+  const preservedAnchors = [
+    ...new Set([...(params.activeAnchors ?? []), ...verifiedManifestAnchors]),
+  ];
   const anchorsByDigest = new Map<string, string[]>();
   for (const file of preservedAnchors) {
     assertCurrent();
@@ -940,13 +949,7 @@ export async function discardPreparedPostgresRecovery(params: {
     const preserved = await hasPreservedAnchor(capture.anchor_sha256, capture.database_identity);
     if (!preserved && capture.retired === 0) {
       assertCurrent();
-      await retirePostgresUpgrade(
-        anchor,
-        params.config,
-        active,
-        capture.database_identity,
-        params.signal,
-      );
+      await retire(anchor, params.config, active, capture.database_identity, params.signal);
       using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
       db.exec("PRAGMA synchronous = FULL");
       const updated = db
@@ -975,13 +978,7 @@ export async function discardPreparedPostgresRecovery(params: {
     );
     if (!preserved && replacement.retired === 0) {
       assertCurrent();
-      await retirePostgresUpgrade(
-        anchor,
-        params.config,
-        active,
-        replacement.database_identity,
-        params.signal,
-      );
+      await retire(anchor, params.config, active, replacement.database_identity, params.signal);
       using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
       db.exec("PRAGMA synchronous = FULL");
       const updated = db
@@ -1005,14 +1002,7 @@ export async function discardPreparedPostgresRecovery(params: {
     }
     assertCurrent();
     const anchor = path.join(root, intent.anchor_name);
-    await retirePostgresUpgrade(
-      anchor,
-      params.config,
-      active,
-      intent.database_identity,
-      params.signal,
-      intent,
-    );
+    await retire(anchor, params.config, active, intent.database_identity, params.signal, intent);
     using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
     db.exec("PRAGMA synchronous = FULL");
     const updated = db
@@ -1064,9 +1054,6 @@ export function prepareUpdatePostgresRecovery(params: {
   return withRecoveryConfig(params.env, async (config) => {
     params.signal.throwIfAborted();
     params.assertCurrent?.();
-    if (!allPostgres(config)) {
-      return { prepared: 0, changed: 0 };
-    }
     const stateDir = path.resolve(resolveStateDir(params.env));
     for (const sourcePath of params.sourcePaths) {
       if (

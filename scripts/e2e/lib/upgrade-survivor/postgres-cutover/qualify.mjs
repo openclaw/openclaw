@@ -114,6 +114,43 @@ function launcherHash() {
   return sha(launcher);
 }
 
+async function witnessCaptureRead({ prepare, activeCapture, read, deadline }) {
+  let finished = false;
+  const update = Promise.resolve()
+    .then(prepare)
+    .finally(() => {
+      finished = true;
+    });
+  const witness = async () => {
+    while (Date.now() < deadline) {
+      if (finished) {
+        break;
+      }
+      const runId = await activeCapture();
+      if (runId && !finished) {
+        await read();
+        assert(Date.now() < deadline && !finished, "Gateway read completed after preparation");
+        assert.equal(
+          await activeCapture(),
+          runId,
+          "Gateway read did not finish during the same capture",
+        );
+        return runId;
+      }
+      await sleep(50);
+    }
+    throw new Error("No in-progress online capture observed before the Gateway read deadline");
+  };
+  const [prepared, observed] = await Promise.allSettled([update, witness()]);
+  if (prepared.status === "rejected") {
+    throw prepared.reason;
+  }
+  if (observed.status === "rejected") {
+    throw observed.reason;
+  }
+  return { update: prepared.value, captureReadRunId: observed.value };
+}
+
 export async function qualify({
   bound,
   mode,
@@ -156,7 +193,37 @@ export async function qualify({
   assert.equal(before.vals["proof.cutover.migrated"], undefined);
   writeJson("state-before", before);
 
-  const update = await updateTo("prepare", "/inputs/next.tgz", ["--no-restart"]);
+  const pg = createRequire(path.join(packageRoot, "package.json"))("pg");
+  const observer = new pg.Client({
+    connectionString: env.OPENCLAW_DATABASE_DSN,
+    connectionTimeoutMillis: 5000,
+    query_timeout: 10000,
+  });
+  await observer.connect();
+  const { update, captureReadRunId } = await (async () => {
+    try {
+      const activeCapture = async () => {
+        const { rows } =
+          await observer.query(`SELECT run_id FROM ${pg.escapeIdentifier(before.anchor.schema)}.update_runs
+          WHERE status = 'running' AND EXISTS (SELECT 1 FROM jsonb_array_elements(steps_json::jsonb) step
+            WHERE step->>'step' = 'recovery:prepare' AND step->>'status' = 'in_progress') LIMIT 2`);
+        assert(rows.length <= 1, "Ambiguous active online capture");
+        return rows[0]?.run_id;
+      };
+      assert.equal(await activeCapture(), undefined, "A prior capture is already active");
+      return await witnessCaptureRead({
+        prepare: () => updateTo("prepare", "/inputs/next.tgz", ["--no-restart"]),
+        activeCapture,
+        read: () => get("during-capture-read", seed),
+        deadline:
+          Number(env.CELL_DEADLINE_EPOCH_SECONDS ?? process.env.CELL_DEADLINE_EPOCH_SECONDS) *
+            1000 -
+          90_000,
+      });
+    } finally {
+      await observer.end();
+    }
+  })();
   assert.equal(update.exitCode, 0);
   const rec = output("prepare");
   const trial = json(trialFile);
@@ -170,6 +237,8 @@ export async function qualify({
   assert.equal(trial.phase, "pending");
   assert.equal(trial.attempts, 0);
   assert.equal(runId, rec.runId);
+  assert.equal(captureReadRunId, runId);
+  writeJson("during-capture-rpc", { method: "voicewake.get", runId });
   assert.equal(trial.version, next.version);
   assert.equal(trial.buildId, next.buildId);
   assert(rec.steps.some((s) => s.step === "recovery:prepare" && s.status === "completed"));

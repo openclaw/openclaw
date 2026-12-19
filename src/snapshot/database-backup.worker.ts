@@ -10,6 +10,7 @@ import {
   fingerprintPostgresUpdateDatabase,
   pruneOrphanedPostgresCaptures,
 } from "./database-backup-core.worker.js";
+import { PostgresRecoveryDatabaseMismatchError } from "./database-backup-errors.js";
 import {
   capturePostgresBackupInWorker,
   preparePostgresRestoreInWorker,
@@ -49,9 +50,21 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
     );
   }
   if (task.operation === "retire-upgrade") {
-    return control.runNativeSection(() =>
-      retirePostgresUpgradeInWorker({ ...task.params, assertCurrent: control.throwIfCancelled }),
-    );
+    return control.runNativeSection(async () => {
+      try {
+        await retirePostgresUpgradeInWorker({
+          ...task.params,
+          assertCurrent: control.throwIfCancelled,
+        });
+      } catch (error) {
+        control.throwIfCancelled();
+        if (error instanceof PostgresRecoveryDatabaseMismatchError) {
+          return { retirement: "database-mismatch" as const };
+        }
+        throw error;
+      }
+      return undefined;
+    });
   }
   if (task.operation === "discard") {
     return control.runNativeSection(() =>

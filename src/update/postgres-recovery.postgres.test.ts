@@ -29,6 +29,7 @@ import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
 import {
   discardPreparedPostgresRecovery,
+  PreparedPostgresRecoveryRetainedError,
   discardUpdatePostgresRecovery,
   prepareUpdatePostgresRecovery,
 } from "./postgres-recovery.js";
@@ -409,7 +410,149 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(fs.existsSync(root)).toBe(false);
   }, 90_000);
 
-  it("review-17 settles a pre-create interruption as absent only on the creating database", async () => {
+  it("review-18 retains a creating receipt when a committed clone becomes unreachable", async () => {
+    const f = await fixture();
+    const clone = backupCore.clonePostgresSchema;
+    vi.spyOn(backupCore, "clonePostgresSchema").mockImplementationOnce(async (params) => {
+      await clone(params);
+      throw new Error("lost clone completion");
+    });
+    await expect(
+      backup.clonePostgresUpgrade(
+        f.sourcePath,
+        f.preimage + ".tmp-lost",
+        f.config,
+        undefined,
+        undefined,
+        undefined,
+        { releaseRoot: f.releaseRoot, runId: f.runId, kind: "startup" },
+      ),
+    ).rejects.toThrow("lost clone completion");
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const receipt = path.join(root, "receipts.sqlite");
+    const row = (() => {
+      using db = openNodeSqliteDatabase(receipt, { readOnly: true });
+      return db
+        .prepare("SELECT namespace, anchor_name, stage, retired FROM creating_postgres_recovery")
+        .get()!;
+    })();
+    expect(row.stage).toBe("creating");
+    const anchor = path.join(root, String(row.anchor_name));
+    const digest = sha256FileSync(anchor);
+    const moved = String(row.namespace) + "_moved";
+    await f.client.query(`ALTER SCHEMA ${quote(String(row.namespace))} RENAME TO ${quote(moved)}`);
+    await expect(discardPreparedPostgresRecovery(f)).rejects.toThrow(/absent|unknown|uncertain/iu);
+    expect(sha256FileSync(anchor)).toBe(digest);
+    using db = openNodeSqliteDatabase(receipt, { readOnly: true });
+    expect(db.prepare("SELECT retired FROM creating_postgres_recovery").get()).toEqual({
+      retired: 0,
+    });
+    expect(
+      (
+        await f.client.query(
+          `SELECT value_json FROM ${quote(moved)}.config_machine_state WHERE state_key = 'proof.ack'`,
+        )
+      ).rows[0]?.value_json,
+    ).toBe('"before-capture"');
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it("review-18 makes PostgreSQL retirement durable before acknowledging it", async () => {
+    const f = await fixture();
+    const anchor = path.join(f.root, "durable-retirement.sqlite");
+    const copied = await backup.clonePostgresUpgrade(f.sourcePath, anchor, f.config);
+    const retirementConnection = new URL(f.config.database.postgres.connection);
+    retirementConnection.searchParams.set("options", "-c synchronous_commit=off");
+    const config = {
+      database: {
+        ...f.config.database,
+        postgres: { connection: retirementConnection.toString() },
+      },
+    };
+    const queryDescriptor = Object.getOwnPropertyDescriptor(Client.prototype, "query");
+    if (typeof queryDescriptor?.value !== "function") {
+      throw new Error("PostgreSQL client query implementation is unavailable");
+    }
+    const original = queryDescriptor.value;
+    const statements: string[] = [];
+    let setting: string | undefined;
+    vi.spyOn(Client.prototype, "query").mockImplementation(function (
+      this: Client,
+      ...args: unknown[]
+    ): unknown {
+      const sql = args[0];
+      if (typeof sql === "string") {
+        statements.push(sql);
+      }
+      if (sql === `DROP SCHEMA ${quote(copied.namespace)} CASCADE`) {
+        return Promise.resolve(Reflect.apply(original, this, ["SHOW synchronous_commit"])).then(
+          (result) => {
+            setting = result.rows[0]?.synchronous_commit;
+            return Reflect.apply(original, this, args);
+          },
+        );
+      }
+      return Reflect.apply(original, this, args);
+    });
+    await retirePostgresUpgradeInWorker({
+      anchorPath: anchor,
+      config,
+      activeAnchors: [f.sourcePath],
+      databaseIdentity: copied.databaseIdentity,
+      assertCurrent() {},
+    });
+    expect(setting).toBe("on");
+    const drop = statements.indexOf(`DROP SCHEMA ${quote(copied.namespace)} CASCADE`);
+    expect(drop).toBeGreaterThan(statements.indexOf("BEGIN"));
+    expect(statements.indexOf("BEGIN")).toBeGreaterThanOrEqual(0);
+    expect(statements.indexOf("COMMIT", drop)).toBeGreaterThan(drop);
+    expect(
+      (await f.client.query("SELECT to_regnamespace($1) AS ns", [copied.namespace])).rows[0]?.ns,
+    ).toBeNull();
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it("review-18 retains a capture when the worker verifies a different database identity", async () => {
+    const f = await fixture();
+    await f.prepare();
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const receipt = path.join(root, "receipts.sqlite");
+    const row = (() => {
+      using db = openNodeSqliteDatabase(receipt);
+      db.prepare("UPDATE prepared_postgres_recovery SET database_identity = ?").run("0".repeat(64));
+      return db.prepare("SELECT anchor_name FROM prepared_postgres_recovery").get()!;
+    })();
+    const anchor = path.join(root, String(row.anchor_name));
+    const bytes = sha256FileSync(receipt);
+    await expect(discardPreparedPostgresRecovery(f)).rejects.toBeInstanceOf(
+      PreparedPostgresRecoveryRetainedError,
+    );
+    expect(sha256FileSync(receipt)).toBe(bytes);
+    expect(await f.value(anchor)).toBe('"before-capture"');
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it("review-18 records known no-capture accounting when configured families become mixed", async () => {
+    const f = await fixture();
+    const configPath = path.join(f.root, "openclaw.json");
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    config.database.families = { workboard: { engine: "sqlite" } };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    const clone = vi.spyOn(backup, "clonePostgresUpgrade");
+    expect(await f.prepare()).toEqual({ prepared: 0, changed: 0 });
+    expect(clone).not.toHaveBeenCalled();
+    const receipt = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
+    expect(fs.existsSync(receipt)).toBe(true);
+    using db = openNodeSqliteDatabase(receipt, { readOnly: true });
+    expect(db.prepare("SELECT run_id FROM recovery_run").get()).toEqual({ run_id: f.runId });
+    expect(db.prepare("SELECT * FROM creating_postgres_recovery").all()).toEqual([]);
+    await expect(
+      discardUpdatePostgresRecovery({ ...f, preserveReceipt: true }),
+    ).resolves.toBeUndefined();
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it("review-18 retains an ambiguous absent clone intent even on the recorded database", async () => {
     const f = await fixture();
     const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
     vi.spyOn(backupCore, "clonePostgresSchema").mockRejectedValueOnce(
@@ -424,10 +567,12 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         (await f.client.query("SELECT to_regnamespace($1) AS ns", [row!.namespace])).rows[0]?.ns,
       ).toBeNull();
     }
-    await discardPreparedPostgresRecovery({ ...f, preserveReceipt: true });
+    await expect(discardPreparedPostgresRecovery({ ...f, preserveReceipt: true })).rejects.toThrow(
+      /absent.*confirmed retirement/u,
+    );
     using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"), { readOnly: true });
     expect(db.prepare("SELECT retired FROM creating_postgres_recovery").get()).toEqual({
-      retired: 1,
+      retired: 0,
     });
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
   }, 90_000);
@@ -1531,7 +1676,11 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       expect(copying).toHaveBeenCalledTimes(2);
       expect(readBackupEngine(f.preimage)).toEqual(originalAnchor);
       expect(fs.readFileSync(f.preimage)).toEqual(originalBytes);
-      expect(fs.existsSync(`${f.preimage}.tmp-${process.pid}`)).toBe(false);
+      expect(
+        fs
+          .readdirSync(path.dirname(f.preimage))
+          .filter((name) => name.startsWith(`${path.basename(f.preimage)}.tmp-`)),
+      ).toEqual([]);
       expect(await f.history(f.preimage)).toEqual(await f.history(f.sourcePath));
       expect(retire.mock.calls.map(([anchor]) => anchor)).not.toContain(f.preimage);
       expect(await f.value(f.preimage)).toBe(expected);

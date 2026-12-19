@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -299,7 +300,7 @@ export async function publishStateUpgradeRestore(
         return;
       }
       const preimage = `${live}.pre-${restore.generation}`;
-      const temporary = `${preimage}.tmp-${process.pid}`;
+      const temporary = `${preimage}.tmp-${process.pid}${target.engine === "postgres" ? `-${randomUUID()}` : ""}`;
       const startedAt = performance.now();
       let reused = false;
       let databaseIdentity: string | undefined;

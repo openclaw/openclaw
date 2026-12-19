@@ -10,12 +10,14 @@ import * as physical from "../infra/database-engine/physical-store.js";
 import * as durability from "../infra/directory-durability.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import * as backup from "../snapshot/database-backup.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../state/openclaw-state-maintenance-context.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
 import {
   discardPreparedPostgresRecovery,
+  PreparedPostgresRecoveryRetainedError,
   discardUpdatePostgresRecovery,
   preparePostgresRecovery,
   reusePreparedPostgresRecovery,
@@ -826,7 +828,7 @@ it("excludes ordinary file preimages from prepared database retirement", async (
   expect(backup.retirePostgresUpgrade).toHaveBeenCalledExactlyOnceWith(
     expect.any(String),
     f.config,
-    [f.sourcePath, f.sourcePath, f.targetPath],
+    [f.sourcePath, f.targetPath],
     "a".repeat(64),
     undefined,
   );
@@ -1589,9 +1591,21 @@ it("retains a completed worker clone before reporting cancellation at result del
       }
     },
   });
-  const temporary = `${f.targetPath}.tmp-${process.pid}`;
+  let temporary = "";
   vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async (task) => {
     expect(task).toMatchObject({ operation: "clone-upgrade" });
+    if (
+      typeof task !== "object" ||
+      !task ||
+      !("params" in task) ||
+      typeof task.params !== "object" ||
+      !task.params ||
+      !("anchorPath" in task.params) ||
+      typeof task.params.anchorPath !== "string"
+    ) {
+      throw new Error("Missing clone destination");
+    }
+    temporary = task.params.anchorPath;
     fs.copyFileSync(f.sourcePath, temporary);
     const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
     const databaseIdentity = "b".repeat(64);
@@ -2471,5 +2485,136 @@ it.each(["inner", "configured"] as const)(
         : discardUpdatePostgresRecovery({ ...options, env: {} }),
     ).rejects.toThrow(/receipt.*missing/iu);
     expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);
+
+it("review-18 keeps verified manifest preimages in the retirement protection set", async () => {
+  const f = fixture();
+  await f.prepare();
+  await f.scope.run(f.reuse);
+  recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+  fs.writeFileSync(
+    path.join(path.dirname(f.releaseRoot), ".restore"),
+    JSON.stringify({
+      v: 1,
+      runId: f.runId,
+      files: [{ live: f.sourcePath, preimage: f.targetPath }],
+    }),
+  );
+  writeValue(f.sourcePath, "changed after capture");
+  const expected = fingerprint(f.targetPath);
+  const exists = fs.existsSync;
+  vi.spyOn(fs, "existsSync").mockImplementation((file) =>
+    file === f.targetPath ? false : exists(file),
+  );
+  await discardPreparedPostgresRecovery(f);
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  expect(fingerprint(f.targetPath)).toBe(expected);
+});
+
+it("review-18 records a no-clone outcome before source inspection can fail", async () => {
+  const f = fixture();
+  const failure = Object.assign(new Error("source inspection failed"), { code: "ENOENT" });
+  vi.mocked(physical.readBackupEngine).mockImplementationOnce(() => {
+    throw failure;
+  });
+  await expect(f.prepare()).rejects.toBe(failure);
+  const receipt = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
+  expect(fs.existsSync(receipt)).toBe(true);
+  using db = new DatabaseSync(receipt, { readOnly: true });
+  expect(db.prepare("SELECT run_id FROM recovery_run").get()).toEqual({ run_id: f.runId });
+  expect(db.prepare("SELECT * FROM creating_postgres_recovery").all()).toEqual([]);
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+  await expect(
+    discardPreparedPostgresRecovery({ ...f, preserveReceipt: true }),
+  ).resolves.toBeUndefined();
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+});
+
+it("review-18 does not reuse a PID-only temporary path left by interrupted startup", async () => {
+  const f = fixture();
+  const temporary = `${f.targetPath}.tmp-${process.pid}`;
+  fs.writeFileSync(temporary, "retained interrupted publication");
+  vi.mocked(backup.clonePostgresUpgrade).mockImplementation(async (...args) => {
+    if (fs.existsSync(args[1])) {
+      throw new Error("PostgreSQL clone anchor already exists; refusing to overwrite it");
+    }
+    return copiedFixture(args[0], args[1], args[6]);
+  });
+  await expect(f.publish(false)).resolves.toBeUndefined();
+  expect(backup.clonePostgresUpgrade).toHaveBeenCalledOnce();
+  expect(vi.mocked(backup.clonePostgresUpgrade).mock.calls[0]?.[1]).not.toBe(temporary);
+  expect(fs.readFileSync(temporary, "utf8")).toBe("retained interrupted publication");
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+});
+
+it.each(["mismatch", "lookalike", "io", "custody"] as const)(
+  "review-18 defers only a verified retirement identity mismatch: %s",
+  async (kind) => {
+    const f = fixture();
+    await f.prepare();
+    const file = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
+    const before = fingerprint(file);
+    const error =
+      kind === "mismatch" || kind === "custody"
+        ? new PostgresRecoveryDatabaseMismatchError()
+        : Object.assign(
+            new Error("Prepared PostgreSQL recovery belongs to a different database connection"),
+            kind === "io" ? { code: "EIO" } : {},
+          );
+    const controller = new AbortController();
+    const lost = new Error("custody lost before retirement result");
+    vi.mocked(backup.retirePostgresUpgrade).mockImplementationOnce(async () => {
+      if (kind === "custody") {
+        controller.abort(lost);
+      }
+      throw error;
+    });
+    const result = discardPreparedPostgresRecovery({ ...f, signal: controller.signal });
+    if (kind === "mismatch") {
+      await expect(result).rejects.toBeInstanceOf(PreparedPostgresRecoveryRetainedError);
+    } else {
+      await expect(result).rejects.toBe(kind === "custody" ? lost : error);
+    }
+    expect(fingerprint(file)).toBe(before);
+    using db = new DatabaseSync(file, { readOnly: true });
+    expect(db.prepare("SELECT retired FROM prepared_postgres_recovery").get()).toEqual({
+      retired: 0,
+    });
+  },
+);
+
+it.each([false, true])(
+  "review-18 preserves typed retirement results across the worker boundary: cancelled=%s",
+  async (cancelled) => {
+    const f = fixture();
+    vi.mocked(backup.retirePostgresUpgrade).mockRestore();
+    const config = {
+      database: {
+        ...f.config.database,
+        postgres: { connection: "postgresql://localhost/cutover_test" },
+      },
+    };
+    const controller = new AbortController();
+    const reason = new Error("retirement cancelled");
+    vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async (task) => {
+      expect(task).toMatchObject({ operation: "retire-upgrade" });
+      if (cancelled) {
+        controller.abort(reason);
+      }
+      return { retirement: "database-mismatch" };
+    });
+    const result = backup.retirePostgresUpgrade(
+      f.targetPath,
+      config,
+      [f.sourcePath],
+      "a".repeat(64),
+      controller.signal,
+    );
+    if (cancelled) {
+      await expect(result).rejects.toBe(reason);
+    } else {
+      await expect(result).rejects.toBeInstanceOf(PostgresRecoveryDatabaseMismatchError);
+    }
   },
 );

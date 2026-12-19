@@ -79,6 +79,10 @@ import {
   discardPostgresNamespace,
 } from "./database-backup-core.worker.js";
 import {
+  PostgresRecoveryDatabaseMismatchError,
+  type PostgresRetirementReply,
+} from "./database-backup-errors.js";
+import {
   readSnapshotExportEnvelope,
   verifyPostgresExportEnvelope,
   type PostgresExportEnvelope,
@@ -701,7 +705,7 @@ export async function retirePostgresUpgradeInWorker(params: {
       params.databaseIdentity &&
       (await readPostgresConnectionIdentity(client)) !== params.databaseIdentity
     ) {
-      throw new Error("Prepared PostgreSQL recovery belongs to a different database connection");
+      throw new PostgresRecoveryDatabaseMismatchError();
     }
     const intent = params.creating;
     if (intent) {
@@ -722,7 +726,7 @@ export async function retirePostgresUpgradeInWorker(params: {
       [anchor.namespace],
     );
     if (!present.rows.length) {
-      if (params.databaseIdentity && intent?.stage !== "creating") {
+      if (params.databaseIdentity) {
         throw new Error("Prepared PostgreSQL namespace is absent without confirmed retirement");
       }
       params.assertCurrent();
@@ -745,7 +749,16 @@ export async function retirePostgresUpgradeInWorker(params: {
     await assertDatabasePortNamespaceOwner(client, anchor.namespace);
     await readPostgresStoreMetadata(client, anchor);
     params.assertCurrent();
-    await client.query(`DROP SCHEMA ${quote(anchor.namespace)} CASCADE`);
+    await client.query("BEGIN");
+    try {
+      await client.query("SET LOCAL synchronous_commit = on");
+      params.assertCurrent();
+      await client.query(`DROP SCHEMA ${quote(anchor.namespace)} CASCADE`);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
   });
 }
 
@@ -839,7 +852,7 @@ export type BackupTask =
       };
     };
 export type BackupReply =
-  | void
+  | PostgresRetirementReply
   | boolean
   | {
       generation: string;

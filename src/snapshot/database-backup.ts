@@ -30,6 +30,10 @@ import {
   type CreatingClone,
   type RecoveryReceipt,
 } from "../update/postgres-clone-receipt.js";
+import {
+  PostgresRecoveryDatabaseMismatchError,
+  type PostgresRetirementReply,
+} from "./database-backup-errors.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
@@ -375,7 +379,7 @@ export function clonePostgresUpgrade(
   );
 }
 
-export function retirePostgresUpgrade(
+export async function retirePostgresUpgrade(
   anchorPath: string,
   config: OpenClawConfig,
   activeAnchors: string[],
@@ -384,7 +388,7 @@ export function retirePostgresUpgrade(
   creating?: CreatingClone,
 ) {
   signal?.throwIfAborted();
-  return runBackupTask<void>(
+  const result = await runBackupTask<PostgresRetirementReply>(
     {
       operation: "retire-upgrade",
       params: { anchorPath, config, activeAnchors, databaseIdentity, creating },
@@ -392,6 +396,10 @@ export function retirePostgresUpgrade(
     () => {},
     signal,
   );
+  if (result?.retirement === "database-mismatch") {
+    signal?.throwIfAborted();
+    throw new PostgresRecoveryDatabaseMismatchError();
+  }
 }
 
 export function fingerprintPostgresUpdate(

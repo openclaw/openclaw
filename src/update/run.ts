@@ -20,6 +20,7 @@ import { readGitMetadataDirectories, readGitWorktreeBacklink } from "../infra/gi
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageReleaseLeases } from "../infra/package-release-lease.js";
+import { readDatabaseIdentityBirthtime } from "../infra/sqlite-worker-identity.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import {
@@ -29,7 +30,11 @@ import {
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent, resolveGlobalInstallSpec } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
-import { inspectUpdateRunDriverAbandonment } from "../infra/update-run-activity.js";
+import {
+  inspectUpdateRunDriverAbandonment,
+  recordedUpdateRunDrivers,
+} from "../infra/update-run-activity.js";
+import { inspectUpdateRunDriver } from "../infra/update-run-driver.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
@@ -101,17 +106,23 @@ import {
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 const unpublishedRecoveryStep = "recovery-artifact-cleanup:unpublished-release";
 const releaseIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
-const recoveryBindingPattern = /^([^:]+):(\d+:\d+:-?\d+):(\d+:\d+:-?\d+)(:pending)?$/u;
+const recoveryBindingPattern =
+  /^([^:]+):(\d+:\d+:-?\d+):(\d+:\d+:-?\d+)(:pending|:terminal|:terminal-retired)?$/u;
 
 function recoveryCleanupStep(run: UpdateRunRecord | undefined) {
   return run?.steps.find((step) => step.step === unpublishedRecoveryStep);
 }
 
-async function directoryVersion(file: string) {
+async function directoryVersion(file: string, expected?: string) {
   const stat = await fs.lstat(file, { bigint: true }).catch(ignoreMissingPath);
-  return stat?.isDirectory() && (await fs.realpath(file)) === file
-    ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
-    : undefined;
+  if (!stat?.isDirectory() || (await fs.realpath(file)) !== file) {
+    return undefined;
+  }
+  const key = `${stat.dev}:${stat.ino}`;
+  if (expected === `${key}:${stat.birthtimeNs}`) {
+    return expected;
+  }
+  return `${key}:${readDatabaseIdentityBirthtime(stat)}`;
 }
 
 export function writeUpdateChannel(channel: UpdateChannel | undefined) {
@@ -125,7 +136,7 @@ export function writeUpdateChannel(channel: UpdateChannel | undefined) {
 }
 
 export type UpdateRunOutcome =
-  | { status: "pending"; record?: UpdateRunRecord }
+  | { status: "pending"; record?: UpdateRunRecord; warning?: string }
   | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
@@ -188,7 +199,7 @@ export async function prepareUpdate(params: {
   const discardRecovery = async (
     options: Pick<
       Parameters<typeof discardUpdatePostgresRecovery>[0],
-      "releaseRoot" | "runId" | "requireRestoreManifest"
+      "releaseRoot" | "runId" | "requireRestoreManifest" | "preserveReceipt"
     >,
   ) => {
     using guard = recoveryAuthority(cleanupDeadlineExpired);
@@ -221,6 +232,7 @@ export async function prepareUpdate(params: {
     runId: string,
     releaseRoot: string,
     prior: UpdateRunStep | undefined,
+    disposition: "pending" | "terminal" = "pending",
   ) => {
     const id = path.basename(path.dirname(releaseRoot));
     if (
@@ -230,22 +242,33 @@ export async function prepareUpdate(params: {
       throw new Error("Cannot bind PostgreSQL recovery to its release");
     }
     const container = path.join(await fs.realpath(prefix), "releases", id);
-    const release = await directoryVersion(container);
-    const root = await directoryVersion(path.join(container, "openclaw"));
+    const priorBinding = recoveryBindingPattern.exec(prior?.detail ?? "");
+    const release = await directoryVersion(container, priorBinding?.[2]);
+    const root = await directoryVersion(path.join(container, "openclaw"), priorBinding?.[3]);
     if (!release || !root) {
       throw new Error("Cannot identify the PostgreSQL recovery release directories");
     }
-    const pending = `${id}:${release}:${root}:pending`;
+    const binding = `${id}:${release}:${root}`;
+    const pending = `${binding}:${disposition}`;
     if (prior) {
-      if (prior.status !== "completed" || prior.detail !== pending) {
+      if (
+        prior.status !== "completed" ||
+        (prior.detail !== pending &&
+          !(
+            disposition === "terminal" &&
+            (prior.detail === binding + ":pending" ||
+              prior.detail === binding + ":terminal-retired")
+          ))
+      ) {
         throw new Error("PostgreSQL recovery release binding changed; preserve it for inspection");
       }
-    } else {
+    }
+    if (prior?.detail !== pending && prior?.detail !== binding + ":terminal-retired") {
       await recordRecoveryCleanup(runId, pending);
     }
     if (
-      (await directoryVersion(container)) !== release ||
-      (await directoryVersion(path.join(container, "openclaw"))) !== root
+      (await directoryVersion(container, release)) !== release ||
+      (await directoryVersion(path.join(container, "openclaw"), root)) !== root
     ) {
       throw new Error("PostgreSQL recovery release directories changed");
     }
@@ -269,14 +292,20 @@ export async function prepareUpdate(params: {
   };
   const retryRecoveryRelease = async (runId: string, detail: string) => {
     const [, id, release, root, pending] = recoveryBindingPattern.exec(detail) ?? [];
-    if (!id || !release || !root || !releaseIdPattern.test(id)) {
+    if (
+      !id ||
+      !release ||
+      !root ||
+      (pending && pending !== ":pending") ||
+      !releaseIdPattern.test(id)
+    ) {
       return;
     }
     const physicalPrefix = await fs.realpath(prefix);
     const container = path.join(physicalPrefix, "releases", id);
     const target = path.join(container, "openclaw");
     const recovery = path.join(container, ".postgres-recovery");
-    if ((await directoryVersion(container)) !== release) {
+    if ((await directoryVersion(container, release)) !== release) {
       return;
     }
     const canRemove = async () =>
@@ -287,14 +316,14 @@ export async function prepareUpdate(params: {
       return;
     }
     using guard = recoveryAuthority(cleanupDeadlineExpired);
-    if ((await directoryVersion(target)) !== root) {
+    if ((await directoryVersion(target, root)) !== root) {
       if (
         !pending &&
         !(await fs.lstat(target).catch(ignoreMissingPath)) &&
         (await fs.readdir(container)).length === 0
       ) {
         await verifyServingRelease(serving, env);
-        if ((await directoryVersion(container)) !== release || !(await canRemove())) {
+        if ((await directoryVersion(container, release)) !== release || !(await canRemove())) {
           return;
         }
         guard.assertCurrent();
@@ -303,8 +332,8 @@ export async function prepareUpdate(params: {
       return;
     }
     const stillUnselected = async () =>
-      (await directoryVersion(container)) === release &&
-      (await directoryVersion(target)) === root &&
+      (await directoryVersion(container, release)) === release &&
+      (await directoryVersion(target, root)) === root &&
       (await canRemove());
     const discard = async (preserveReceipt: boolean) => {
       if ((await fs.realpath(recovery).catch(ignoreMissingPath)) !== recovery) {
@@ -374,7 +403,7 @@ export async function prepareUpdate(params: {
       guard.assertCurrent();
       try {
         const removal = await runCommandWithTimeout(
-          gitCommandArgv(metadata.commonDir, ["worktree", "remove", "--force", "--", target]),
+          gitCommandArgv(metadata.commonDir, ["worktree", "remove", "--", target]),
           {
             timeoutMs: Math.min(30_000, remainingMs()),
             signal: guard.signal,
@@ -390,12 +419,24 @@ export async function prepareUpdate(params: {
           guard.assertCurrent();
           return;
         }
+        const status = await runCommandWithTimeout(
+          gitCommandArgv(target, ["status", "--porcelain=v1", "--untracked-files=all", "--"]),
+          {
+            timeoutMs: Math.min(30_000, remainingMs()),
+            signal: guard.signal,
+            killProcessTree: true,
+          },
+        );
+        guard.assertCurrent();
+        if (status.code === 0 && status.stdout.length > 0) {
+          return;
+        }
         throw error;
       }
       guard.assertCurrent();
       if (
         (await fs.lstat(target).catch(ignoreMissingPath)) ||
-        (await directoryVersion(container)) !== release ||
+        (await directoryVersion(container, release)) !== release ||
         !(await canRemove())
       ) {
         return;
@@ -406,7 +447,12 @@ export async function prepareUpdate(params: {
     guard.assertCurrent();
     await fs.rm(container, { recursive: true });
   };
-  const retryUnpublishedRecovery = async () => {
+  const retainedCleanup = (error: unknown, terminal: boolean) =>
+    error instanceof PreparedPostgresRecoveryRetainedError ||
+    (terminal &&
+      error instanceof PreparedPostgresRecoveryUnavailableError &&
+      error.cause instanceof PreparedPostgresRecoveryRetainedError);
+  const retryUnpublishedRecovery = async (selected: Trial | null) => {
     const seen = [params.runId];
     const keep: string[] = [];
     const physicalPrefix = await fs.realpath(prefix);
@@ -423,7 +469,7 @@ export async function prepareUpdate(params: {
           !detail ||
           !id ||
           !releaseIdPattern.test(id) ||
-          (run.status !== "failed" && run.status !== "running")
+          (!detail.includes(":terminal") && run.status !== "failed" && run.status !== "running")
         ) {
           continue;
         }
@@ -433,9 +479,56 @@ export async function prepareUpdate(params: {
         }
         const target = path.join(container, "openclaw");
         keep.push(target);
+        const binding = recoveryBindingPattern.exec(detail);
+        if (binding?.[4] === ":terminal" || binding?.[4] === ":terminal-retired") {
+          if (selected?.runId === run.runId || !(await releaseIsUnselected(target, run.runId))) {
+            continue;
+          }
+          const matches = async () =>
+            (await directoryVersion(container, binding[2])) === binding[2] &&
+            (await directoryVersion(target, binding[3])) === binding[3] &&
+            (await releaseIsUnselected(target, run.runId));
+          if (!(await matches())) {
+            continue;
+          }
+          await verifyServingRelease(serving, env);
+          try {
+            if (binding[4] === ":terminal") {
+              await discardRecovery({
+                releaseRoot: target,
+                runId: run.runId,
+                requireRestoreManifest: true,
+                preserveReceipt: true,
+              });
+              await recordRecoveryCleanup(run.runId, detail + "-retired");
+            }
+            if (!(await matches())) {
+              continue;
+            }
+            await discardRecovery({
+              releaseRoot: target,
+              runId: run.runId,
+              requireRestoreManifest: true,
+            });
+            await recordRecoveryCleanup(run.runId, "terminal-cleaned");
+          } catch (error) {
+            if (!retainedCleanup(error, true)) {
+              throw error;
+            }
+          }
+          continue;
+        }
         if (run.status === "running") {
           const rule = inspectUpdateRunDriverAbandonment(run, {});
+          const drivers = [
+            ...recordedUpdateRunDrivers(run),
+            ...(run.origin.managedHandoff
+              ? [run.origin.managedHandoff.parent, run.origin.managedHandoff.helper]
+              : []),
+          ];
           if (
+            !drivers.length ||
+            !drivers.every((driver) => inspectUpdateRunDriver(driver) === "dead") ||
             (rule !== "inactive-driver-dead" && rule !== "handoff-terminated") ||
             !recoveryBindingPattern.test(detail) ||
             !(await releaseIsUnselected(target, run.runId))
@@ -473,12 +566,18 @@ export async function prepareUpdate(params: {
       if (error === cleanupDeadlineExpired) {
         return false;
       }
-      const terminalRetention =
-        (trial.phase === "committed" || trial.phase === "rolled-back") &&
-        error instanceof PreparedPostgresRecoveryUnavailableError &&
-        error.cause instanceof PreparedPostgresRecoveryRetainedError;
-      if (!(error instanceof PreparedPostgresRecoveryRetainedError) && !terminalRetention) {
+      const terminal = trial.phase === "committed" || trial.phase === "rolled-back";
+      if (!retainedCleanup(error, terminal)) {
         throw error;
+      }
+      if (terminal) {
+        const prior = recoveryCleanupStep(await getUpdateRunAsync(trial.runId, { env }));
+        await bindRecoveryRelease(
+          trial.runId,
+          path.resolve(prefix, trial.target),
+          prior,
+          "terminal",
+        );
       }
       createSubsystemLogger("update").warn(
         "Prior-trial PostgreSQL recovery images were retained for inspection.",
@@ -703,7 +802,7 @@ export async function prepareUpdate(params: {
           return await cleanupTimedOut();
         }
       }
-      const retainedRecovery = await retryUnpublishedRecovery();
+      const retainedRecovery = await retryUnpublishedRecovery(trial);
       if (missingGit) {
         await assertMacosGitForUnownedCheckout(ownership, { missingGit });
       }
@@ -1120,10 +1219,10 @@ export async function prepareUpdate(params: {
           expired = !(await discardPriorRecovery(supersededTrial));
         }
         if (expired) {
-          throw new DOMException(
-            "The update trial is pending; cleanup of the previous trial timed out.",
-            "TimeoutError",
-          );
+          const warning =
+            "The update trial is pending; cleanup of the previous trial timed out and is deferred.";
+          createSubsystemLogger("update").warn(warning);
+          return { status: "pending", record, warning };
         }
       }
       return { status: "pending", record };
