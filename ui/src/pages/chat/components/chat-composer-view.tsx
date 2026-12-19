@@ -51,6 +51,7 @@ import { renderFallbackIndicatorSolid } from "./chat-composer-status.tsx";
 import { ComposerTaskSlot } from "./chat-composer-task-slot.tsx";
 import { renderComposerTextarea, type ComposerTextareaProps } from "./chat-composer-textarea.tsx";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
+import { readComposerHintPrefix } from "./chat-composer-hint-prefix.ts";
 import { ComposerWidthEdge, prepareComposerWidthEdge } from "./chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionPicker } from "./chat-permission-picker.tsx";
@@ -659,7 +660,21 @@ export function renderChatComposerView(
                     <>
                       {context().slashArgsHint ? (
                         <span style={{ visibility: "hidden", "white-space": "pre" }}>
-                          {context().visibleDraft}
+                          <Show keyed when={readComposerHintPrefix(context().visibleDraft)}>
+                            {(prefix) =>
+                              prefix.kind === "chip" ? (
+                                <>
+                                  <span class="chat-composer-skill" data-skill-name={prefix.name}>
+                                    <Icon name={prefix.icon ?? "sparkles"} />
+                                    {prefix.label}
+                                  </span>
+                                  {prefix.rest}
+                                </>
+                              ) : (
+                                prefix.text
+                              )
+                            }
+                          </Show>
                         </span>
                       ) : undefined}
                       {placeholder()}

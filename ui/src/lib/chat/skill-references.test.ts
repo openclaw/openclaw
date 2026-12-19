@@ -34,6 +34,14 @@ const commands: SlashCommandDef[] = [
   },
   { key: "status", name: "status", description: "Show status", source: "native" },
   { key: "loop", name: "loop", description: "Run a loop", source: "native" },
+  {
+    key: "steer",
+    name: "steer",
+    description: "Steer",
+    source: "native",
+    icon: "send",
+    args: "<message>",
+  },
 ];
 
 const spans = (value: string, editingAt?: number) =>
@@ -121,6 +129,16 @@ describe("readComposerSkillReferences", () => {
     ]);
     expect(spans("/new $technical_documentation")).toEqual([["/new", "/new"]]);
     expect(spans("/usr/local/bin $technical_documentation")).toEqual([]);
+  });
+
+  it("carries the slash menu icon on registered command pills and leaves skills default", () => {
+    const icons = (value: string) =>
+      readComposerSkillReferences(value, undefined, commands).map(
+        ({ name, icon }) => [name, icon] as const,
+      );
+    expect(icons("/steer ")).toEqual([["steer", "send"]]);
+    expect(icons("/status")).toEqual([["status", "terminal"]]);
+    expect(icons("/review-pr now")).toEqual([["review-pr", undefined]]);
   });
 
   it("keeps inline $ references outside slash commands", () => {

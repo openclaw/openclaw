@@ -6,6 +6,7 @@ import {
   subscribeSlashCommands,
   type SlashCommandDef,
 } from "./commands.ts";
+import type { IconName } from "../../components/icon-data.ts";
 import {
   LEADING_SKILL_COMMAND_ARGUMENT,
   LEADING_SKILL_COMMAND_TOKEN,
@@ -24,6 +25,8 @@ export type ComposerSkillReference = {
   label: string;
   /** Offset of the leading `/` when the reference is a slash invocation. */
   invocation?: number;
+  /** Icon the slash menu shows for this command; skills keep the default. */
+  icon?: IconName;
 };
 
 function slashLookup(name: string) {
@@ -111,7 +114,14 @@ function readLeadingRegisteredCommand(
   }
   const end = match[0].length;
   const start = end - token.length - 1;
-  return { start, end, name: command.name, label: value.slice(start, end), invocation: start };
+  return {
+    start,
+    end,
+    name: command.name,
+    label: value.slice(start, end),
+    invocation: start,
+    icon: command.icon ?? "terminal",
+  };
 }
 
 function isEditing(reference: ComposerSkillReference, editingAt?: number) {

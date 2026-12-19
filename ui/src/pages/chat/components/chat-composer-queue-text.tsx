@@ -62,7 +62,7 @@ export function QueueMessageText(props: {
             </span>
           ) : (
             <span class="chat-composer-skill">
-              <Icon name="sparkles" />
+              <Icon name={part.icon ?? "sparkles"} />
               {part.label}
             </span>
           )
