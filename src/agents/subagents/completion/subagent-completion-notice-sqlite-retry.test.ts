@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../../test/helpers/sqlite-worker-fault.js";
@@ -67,14 +68,14 @@ it.each(["subagent-completion", "subagent-completion-notice"] as const)(
         await params.completeBatch([params.settledEntry], 1, {
           delivered: false,
           path: "none",
-          disposition: "permanent_failure",
           error: "requester failed",
         });
         return true;
       });
       const rows = async (customType: string) =>
         (await loadTranscriptEvents(scope)).filter(
-          (event) => event.type === "custom_message" && event.customType === customType,
+          (event) =>
+            isRecord(event) && event.type === "custom_message" && event.customType === customType,
         );
       try {
         transcriptFault.enable(failedType === "subagent-completion" ? 0 : 1);
@@ -170,7 +171,7 @@ it.each(["hidden status", "visible notice"] as const)(
           "Subagent requester wake cohort changed before mutation",
         );
         const events = (await loadTranscriptEvents(scope)).filter(
-          (event) => event.type === "custom_message",
+          (event) => isRecord(event) && event.type === "custom_message",
         );
         if (cut === "hidden status") {
           expect(events).toEqual([]);
@@ -271,7 +272,9 @@ it.each([
         const result = await Promise.allSettled([pending]);
         expect(result[0]).not.toEqual({ status: "fulfilled", value: true });
         const original = await loadTranscriptEvents(scope);
-        const custom = original.filter((event) => event.type === "custom_message");
+        const custom = original.filter(
+          (event) => isRecord(event) && event.type === "custom_message",
+        );
         if (change === "gateway revoked after status") {
           expect(custom).toHaveLength(1);
           expect(custom[0]).toMatchObject({ customType: "subagent-completion", display: false });
@@ -283,7 +286,9 @@ it.each([
             ...scope,
             sessionId: "replacement-requester",
           });
-          expect(replacement.filter((event) => event.type === "custom_message")).toEqual([]);
+          expect(
+            replacement.filter((event) => isRecord(event) && event.type === "custom_message"),
+          ).toEqual([]);
         }
       } finally {
         release.resolve();
@@ -346,7 +351,9 @@ it.each(["run replaced", "run retired", "gateway revoked"] as const)(
         const result = await Promise.allSettled([pending]);
         expect(result[0]).not.toEqual({ status: "fulfilled", value: true });
         const events = await loadTranscriptEvents(scope);
-        expect(events.filter((event) => event.type === "custom_message")).toEqual([]);
+        expect(
+          events.filter((event) => isRecord(event) && event.type === "custom_message"),
+        ).toEqual([]);
       } finally {
         release.resolve();
         await Promise.allSettled([pending]);
@@ -425,7 +432,7 @@ it.each(["unchanged", "requester reset", "run replaced", "gateway revoked"] as c
         if (change === "unchanged") {
           expect(result[0]).toEqual({ status: "fulfilled", value: true });
           const events = (await loadTranscriptEvents(scope)).filter(
-            (event) => event.type === "custom_message",
+            (event) => isRecord(event) && event.type === "custom_message",
           );
           expect(events).toHaveLength(2);
           expect(events[0]).toMatchObject({
@@ -442,18 +449,22 @@ it.each(["unchanged", "requester reset", "run replaced", "gateway revoked"] as c
             subagent: subagentRuns.get(input.subagent.runId)!,
           });
           expect(
-            (await loadTranscriptEvents(scope)).filter((event) => event.type === "custom_message"),
+            (await loadTranscriptEvents(scope)).filter(
+              (event) => isRecord(event) && event.type === "custom_message",
+            ),
           ).toHaveLength(2);
         } else {
           expect(result[0]).not.toEqual({ status: "fulfilled", value: true });
           expect(
-            (await loadTranscriptEvents(scope)).filter((event) => event.type === "custom_message"),
+            (await loadTranscriptEvents(scope)).filter(
+              (event) => isRecord(event) && event.type === "custom_message",
+            ),
           ).toEqual([]);
           if (change === "requester reset") {
             expect(
               (
                 await loadTranscriptEvents({ ...scope, sessionId: "legacy-replacement-requester" })
-              ).filter((event) => event.type === "custom_message"),
+              ).filter((event) => isRecord(event) && event.type === "custom_message"),
             ).toEqual([]);
           }
           expect(subagentRuns.get(input.subagent.runId)?.delivery?.status).toBe("suspended");

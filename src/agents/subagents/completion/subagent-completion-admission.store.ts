@@ -15,8 +15,10 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions
 import { withSessionTranscriptWriteAssertion } from "../../../config/sessions/transcript-write-context.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
+import { collectNestedErrorCandidates } from "../../../infra/error-graph-internal.js";
 import type { QueuedSessionDelivery } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionDeliveryWorkerOperations } from "../../../infra/session-delivery-queue.worker.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
@@ -32,6 +34,7 @@ import {
   ensureDeliveryState,
   getDeliveryLastError,
   hasConsumedRequesterInput,
+  isSubagentDeliveryClosed,
 } from "../registry/subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_KILLED,
@@ -198,6 +201,16 @@ function matchesChildStatus(
     (latest.customType === CHILD_STATUS_NOTICE_CUSTOM_TYPE
       ? latest.content.startsWith(content) || /^Child(?:ren)? "/u.test(latest.content)
       : latest.content === content)
+  );
+}
+
+function canSettleChildStatus(expected: SubagentRunRecord): boolean {
+  const current = subagentRuns.get(expected.runId);
+  return Boolean(
+    current &&
+    isSameSubagentRunOwner(current, expected) &&
+    current.delivery?.status !== "not_required" &&
+    (!isSubagentDeliveryClosed(current) || current.delivery?.queueId !== undefined),
   );
 }
 
@@ -649,6 +662,7 @@ export async function settleSubagentCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
 ): Promise<boolean | "requesterBusy"> {
   const context = params.context ?? captureOpenClawStateWorkerContext();
+  const retired = new SubagentCompletionSourceChangedError("Subagent history reply was retired");
   const assertCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(context);
     params.assertCurrent?.();
@@ -662,17 +676,33 @@ export async function settleSubagentCompletionInHistory(
         "Subagent completion delivery generation changed",
       );
     }
+    if (!canSettleChildStatus(params.subagent)) {
+      throw retired;
+    }
   };
-  // The history entry must commit before the row can retire its result.
-  const appended = await appendChildStatusToRequester(
-    [params.subagent],
-    getDeliveryLastError(params.subagent),
-    assertCurrent,
-  );
-  if (appended === "requesterBusy") {
-    return "requesterBusy";
+  if (!canSettleChildStatus(params.subagent)) {
+    return false;
   }
-  return settleSavedChildStatus({ ...params, context, assertCurrent });
+  // The history entry must commit before the row can retire its result.
+  try {
+    const appended = await appendChildStatusToRequester(
+      [params.subagent],
+      getDeliveryLastError(params.subagent),
+      assertCurrent,
+    );
+    if (appended === "requesterBusy") {
+      return "requesterBusy";
+    }
+    return await settleSavedChildStatus({ ...params, context, assertCurrent });
+  } catch (error) {
+    if (
+      !hasSqliteWorkerOutcomeUnknown(error) &&
+      collectNestedErrorCandidates(error).includes(retired)
+    ) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 export async function restoreSavedChildStatuses(
@@ -686,7 +716,8 @@ export async function restoreSavedChildStatuses(
       child.expectsCompletionMessage === true &&
       (child.delivery?.status === "pending" || child.delivery?.status === "in_progress") &&
       !hasConsumedRequesterInput(child) &&
-      !isSubagentPausedByYield(child),
+      !isSubagentPausedByYield(child) &&
+      canSettleChildStatus(child),
   );
   if (!owed.length) {
     return;
@@ -722,10 +753,36 @@ export async function restoreSavedChildStatuses(
   if (!matchesChildStatus(latest, status.runId, status.content)) {
     return;
   }
-  assertCurrent();
-  await appendChildStatusNotice(target, status, getDeliveryLastError(matched[0]!), assertCurrent);
-  for (const subagent of matched) {
-    await settleSavedChildStatus({ subagent, assertCurrent });
+  const retired = new SubagentCompletionSourceChangedError("Saved child status was retired");
+  const assertHistoryCurrent = () => {
+    assertCurrent();
+    if (!matched.every(canSettleChildStatus)) {
+      throw retired;
+    }
+  };
+  if (!matched.every(canSettleChildStatus)) {
+    return;
+  }
+  const visibleStatus =
+    matched.length === saved.length ? status : await prepareChildStatus(matched);
+  try {
+    await appendChildStatusNotice(
+      target,
+      visibleStatus,
+      getDeliveryLastError(matched[0]!),
+      assertHistoryCurrent,
+    );
+    for (const subagent of matched) {
+      await settleSavedChildStatus({ subagent, assertCurrent: assertHistoryCurrent });
+    }
+  } catch (error) {
+    if (
+      !hasSqliteWorkerOutcomeUnknown(error) &&
+      collectNestedErrorCandidates(error).includes(retired)
+    ) {
+      return;
+    }
+    throw error;
   }
 }
 
