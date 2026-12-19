@@ -403,59 +403,56 @@ it.each([false, true])(
   },
 );
 
-it.each([true])(
-  "fits observed screenshot history without changing durable messages (user image: %s)",
-  async (userImage) => {
-    const messages = createWorkerImageHistory(userImage);
-    const originalContents = messages.map((message) => message.content);
-    const current = messages.find(
-      (message) => message.role === "toolResult" && message.toolCallId === "image-0",
+it("fits observed screenshot history without changing durable messages (user image: true)", async () => {
+  const messages = createWorkerImageHistory(true);
+  const originalContents = messages.map((message) => message.content);
+  const current = messages.find(
+    (message) => message.role === "toolResult" && message.toolCallId === "image-0",
+  );
+  const image = current?.content.find((part) => part.type === "image");
+  if (image?.type !== "image") {
+    throw new Error("Missing current computer image");
+  }
+  const computerContextEpoch = {
+    value: 0,
+    frameToolCallId: "image-0",
+    frameImageIdentity: createHash("sha256")
+      .update(JSON.stringify([image.mimeType, image.data]))
+      .digest("hex"),
+  };
+  const fixture = createAdapterFixture(computerContextEpoch);
+  try {
+    await fixture.stream({ modelRef, context: { messages }, options: {} }).result();
+    const request = fixture.start.mock.calls[0]?.[0];
+    expect(request).toBeDefined();
+    const bytes = Buffer.byteLength(
+      JSON.stringify({
+        type: "req",
+        id: "00000000-0000-4000-8000-000000000000",
+        method: "worker.inference.start",
+        params: request,
+      }),
+      "utf8",
     );
-    const image = current?.content.find((part) => part.type === "image");
-    if (image?.type !== "image") {
-      throw new Error("Missing current computer image");
-    }
-    const computerContextEpoch = {
-      value: 0,
-      frameToolCallId: "image-0",
-      frameImageIdentity: createHash("sha256")
-        .update(JSON.stringify([image.mimeType, image.data]))
-        .digest("hex"),
-    };
-    const fixture = createAdapterFixture(computerContextEpoch);
-    try {
-      await fixture.stream({ modelRef, context: { messages }, options: {} }).result();
-      const request = fixture.start.mock.calls[0]?.[0];
-      expect(request).toBeDefined();
-      const bytes = Buffer.byteLength(
-        JSON.stringify({
-          type: "req",
-          id: "00000000-0000-4000-8000-000000000000",
-          method: "worker.inference.start",
-          params: request,
-        }),
-        "utf8",
-      );
-      expect(bytes).toBeLessThanOrEqual(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES);
-      expect(request?.context.messages).toHaveLength(messages.length);
-      expect(request?.context.messages[2]).toEqual(current);
-      expect(request?.context.messages.at(-1)).toEqual(messages.at(-1));
-      for (const [index, message] of messages.entries()) {
-        expect(message.content).toBe(originalContents[index]);
-        if (message.role === "assistant") {
-          expect(request?.context.messages[index]).toEqual(message);
-        } else {
-          for (const part of message.content.filter((block) => block.type === "text")) {
-            expect(request?.context.messages[index]?.content).toContainEqual(part);
-          }
+    expect(bytes).toBeLessThanOrEqual(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES);
+    expect(request?.context.messages).toHaveLength(messages.length);
+    expect(request?.context.messages[2]).toEqual(current);
+    expect(request?.context.messages.at(-1)).toEqual(messages.at(-1));
+    for (const [index, message] of messages.entries()) {
+      expect(message.content).toBe(originalContents[index]);
+      if (message.role === "assistant") {
+        expect(request?.context.messages[index]).toEqual(message);
+      } else {
+        for (const part of message.content.filter((block) => block.type === "text")) {
+          expect(request?.context.messages[index]?.content).toContainEqual(part);
         }
       }
-      expect(computerContextEpoch.value).toBe(0);
-    } finally {
-      fixture.client.dispose();
     }
-  },
-);
+    expect(computerContextEpoch.value).toBe(0);
+  } finally {
+    fixture.client.dispose();
+  }
+});
 
 it("invalidates computer coordinates when the final model context lacks their screenshot", async () => {
   const computerContextEpoch = {
