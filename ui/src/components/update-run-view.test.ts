@@ -947,9 +947,22 @@ it.each([true, false])(
     });
     expect(view.report.advisories.map(({ title }) => title)).toEqual(["Node.js security warning"]);
     expect(view.report.advisories[0]?.message).toContain("26.15.1");
+    expect(view.report.advisories[0]?.repair).toBe("node");
     expect(view.details).toContain(warning);
   },
 );
+
+it("does not derive a repair from truncated or arbitrary warning text", () => {
+  const view = project({
+    phase: "finished",
+    status: "succeeded",
+    steps: [
+      makeStep("warning:startup", "completed", "openclaw: SECURITY WARNING: Node.js 26.12.1 …"),
+      makeStep("warning:doctor:0", "completed", "Run openclaw doctor --fix"),
+    ],
+  });
+  expect(view.report.advisories.map((item) => item.repair)).toEqual([undefined, undefined]);
+});
 
 it("retains a verified serving version after maintenance failed on the new release", () => {
   const view = project({
@@ -1021,6 +1034,7 @@ it("keeps earlier plugin maintenance out of the restart diagnosis", () => {
   expect(view.report.advisories.map((item) => item.message)).toEqual([
     "Plugin maintenance also failed.",
   ]);
+  expect(view.report.advisories[0]?.repair).toBe("plugins");
   expect(view.details).toContain(message);
   expect(view.details).toContain("plugin-maintenance-retry");
 });

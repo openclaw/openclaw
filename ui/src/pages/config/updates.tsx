@@ -36,6 +36,7 @@ import {
   SettingsSegmented,
   SettingsToggleRow,
 } from "../../components/solid/settings-ui.tsx";
+import { UpdateRecoveryButton } from "../../components/update-recovery-button.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -497,6 +498,18 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           const askFirst = () =>
             failure().cause === "plugin-failed" && Boolean(props.update.diagnosableUpdateFailureId);
           const target = () => updateTarget(state.run);
+          const Investigate = () => (
+            <UpdateRecoveryButton
+              kind="investigate"
+              runId={state.run.runId}
+              primary={askFirst()}
+              fallback={
+                <Show when={props.update.diagnosableUpdateFailureId}>
+                  <DiagnoseButton primary={askFirst()} />
+                </Show>
+              }
+            />
+          );
           return (
             <UpdateEvent
               tone="danger"
@@ -515,7 +528,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 <Show when={failure().next}>{(next) => <p>{next()}</p>}</Show>
                 <div class="updates-actions">
                   <Show when={askFirst()}>
-                    <DiagnoseButton primary />
+                    <Investigate />
                   </Show>
                   <button
                     type="button"
@@ -532,8 +545,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   >
                     {t("updates.page.retryUpdate")}
                   </button>
-                  <Show when={!askFirst() && props.update.diagnosableUpdateFailureId}>
-                    <DiagnoseButton />
+                  <Show when={!askFirst()}>
+                    <Investigate />
                   </Show>
                   <Show when={props.update.reportableUpdateFailureId}>
                     <button

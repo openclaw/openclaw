@@ -2,11 +2,13 @@ import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
+import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classification.ts";
 import {
   formatUpdateRunDuration,
   projectUpdateRun,
   updateRunStepOwner,
 } from "../app/update-run-projection.ts";
+import { hasFailedUpdateFollowUp } from "../app/update-run-report.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { useStreamAutoFollow } from "../lib/reactive/stream-auto-follow.ts";
@@ -113,6 +115,7 @@ export function UpdateRunView(props: {
   restartScheduled?: boolean;
   live?: boolean;
   serving?: UpdateRunServingIdentity;
+  recoveryAction?: (kind: "investigate" | "node" | "plugins") => import("@solidjs/web").JSX.Element;
 }) {
   const [clock, setClock] = createSignal(Date.now());
   onSettled(() => {
@@ -274,20 +277,34 @@ export function UpdateRunView(props: {
                 ]}
                 aria-label={t("updates.run.report")}
               >
-                <h4>
-                  <ReportHeadline headline={current().report.headline} />
-                </h4>
+                <div class="update-run-view__report-heading">
+                  <h4>
+                    <ReportHeadline headline={current().report.headline} />
+                  </h4>
+                  <Show
+                    when={
+                      props.run &&
+                      !current().reconciled &&
+                      (isReportableUpdateRun(props.run) || hasFailedUpdateFollowUp(props.run))
+                    }
+                  >
+                    {props.recoveryAction?.("investigate")}
+                  </Show>
+                </div>
                 <div class="update-run-view__report-body" tabindex={0}>
                   <For each={current().report.lines}>{(line) => <p>{line}</p>}</For>
                   <For each={current().report.advisories}>
                     {(advisory) => (
                       <aside class="update-run-view__advisory" aria-label={advisory.title}>
-                        <h4>
-                          <span class="update-run-view__headline-mark" aria-hidden="true">
-                            ⚠️
-                          </span>
-                          {advisory.title}
-                        </h4>
+                        <div class="update-run-view__report-heading">
+                          <h4>
+                            <span class="update-run-view__headline-mark" aria-hidden="true">
+                              ⚠️
+                            </span>
+                            {advisory.title}
+                          </h4>
+                          {advisory.repair && props.recoveryAction?.(advisory.repair)}
+                        </div>
                         <p>{advisory.message}</p>
                       </aside>
                     )}

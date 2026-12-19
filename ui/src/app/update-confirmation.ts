@@ -2,6 +2,7 @@ import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import { UserFacingError } from "../lib/connection-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import type { ApplicationContext } from "./context.ts";
 import {
   isStaleChunkImportError,
   retryControlUiImport,
@@ -60,6 +61,7 @@ export function createUpdateProgressWatcher(context: {
 }
 
 export type ConfirmAndStartUpdateParams = {
+  context?: ApplicationContext;
   updateAvailable: UpdateAvailable | null;
   updateSchedule: UpdateScheduleState | null;
   existingRun?: UpdateRunRecord;

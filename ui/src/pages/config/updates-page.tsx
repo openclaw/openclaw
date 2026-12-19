@@ -76,6 +76,7 @@ export function UpdatesPage(props: {
         const context = props.context;
         const update = overlays().read();
         return confirmAndStartUpdate({
+          context,
           isCurrentTarget: context.overlays.captureUpdateTarget(),
           startGatewayUpdate: () => void context.overlays.runUpdate(),
           watchUpdateProgress: createUpdateProgressWatcher(context),

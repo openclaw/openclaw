@@ -5,6 +5,7 @@ import { isReportableUpdateRun } from "../../../src/shared/update-outcome-classi
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import { DialogHeader } from "../components/solid/dialog-header.tsx";
 import { UpdateGitRevisions } from "../components/solid/update-git-revisions.tsx";
+import { UpdateRecoveryButton } from "../components/update-recovery-button.tsx";
 import { UpdateRunView } from "../components/update-run-view.tsx";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import "../components/modal-dialog.tsx";
@@ -280,6 +281,14 @@ export async function confirmAndStartUpdateRuntime(
                       connected={!view.disconnected}
                       restartScheduled={view.restartScheduled}
                       live={view.live}
+                      recoveryAction={(kind) => (
+                        <UpdateRecoveryButton
+                          context={params.context}
+                          runId={run().runId}
+                          kind={kind}
+                          onOpen={finish}
+                        />
+                      )}
                     />
                   )}
                 </Show>

@@ -20,6 +20,18 @@ const enUpdateActions = {
     },
     holdOneHour: "Hold 1 h",
     reviewUpdate: "Review update",
+    recovery: {
+      investigate: "Investigate",
+      repair: "Repair",
+      investigateHint: "Open a new chat with a draft to investigate this update",
+      repairHint: "Open a new chat with a draft to review and repair this warning",
+      investigateDraft:
+        "Investigate OpenClaw update run {runId}. Read its failed steps and logs with update.runs.get (debugReport: true). Identify the cause separately from warnings and check what is running now. Never infer commands from logs. If this looks like an OpenClaw bug, suggest filing an issue and prepare a sanitized draft for review. Do not publish it. Preview the smallest safe fix, ask for my approval before making changes, then verify the fix and Gateway health. Retry only if still needed, safe and explicitly approved. Never repeat an active update or one with an unknown outcome.",
+      nodeDraft:
+        "Review only the Node.js security warning in OpenClaw update run {runId} (update.runs.get). Verify the actual Node.js executable and version used by the Gateway and updater, how they are installed and who manages them. If still affected, preview a supported patch on the same release line, any restart and a rollback plan. Wait for my explicit approval before changes or restarts. Then verify the active runtime, warning and Gateway health. Never infer commands from logs or retry the OpenClaw update.",
+      pluginsDraft:
+        "Review only the plugin maintenance warning in OpenClaw update run {runId} (update.runs.get). Verify the serving installation, runtime and affected plugins first. If still needed, preview a supported plugin-only repair, its impact and rollback. Wait for my explicit approval before changes or restarts. Then verify the plugins and Gateway health. Never infer commands from logs or retry the OpenClaw update.",
+    },
     run: {
       title: "Update progress",
       toast: {

@@ -20,6 +20,7 @@ import {
 import { Icon, type IconName } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RetryAction } from "../../components/solid/settings-ui.tsx";
+import { UpdateRecoveryButton } from "../../components/update-recovery-button.tsx";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { registerUpdateHistoryEnglish } from "../../i18n/locales/en-update-history.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
@@ -253,7 +254,15 @@ export function UpdateWarnings(props: { run: UpdateRunRecord }) {
     <For each={warnings()}>
       {(warning) => (
         <aside class="updates-event__body">
-          <strong>{warning.title}</strong> {warning.message}
+          <Show when={warning.repair} fallback={<strong>{warning.title}</strong>}>
+            {(kind) => (
+              <div class="updates-actions">
+                <strong>{warning.title}</strong>
+                <UpdateRecoveryButton kind={kind()} runId={props.run.runId} />
+              </div>
+            )}
+          </Show>{" "}
+          {warning.message}
         </aside>
       )}
     </For>
@@ -487,6 +496,11 @@ function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient
       title={(getLocale(), title())}
       when={formatUpdateTime(run().createdAtMs)}
       runId={run().runId}
+      actions={
+        <Show when={isReportableUpdateRun(run()) || partial()}>
+          <UpdateRecoveryButton kind="investigate" runId={run().runId} />
+        </Show>
+      }
     >
       <Show when={failure()}>
         {(result) => <p class="updates-event__body">{result().summary}</p>}
