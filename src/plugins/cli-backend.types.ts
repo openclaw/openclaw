@@ -75,7 +75,6 @@ export type CliBackendPrepareExecutionContext = {
   thinkingLevel?: CliBackendThinkingLevel;
   authProfileId?: string;
   executionMode?: CliBackendExecutionMode;
-  nativeWebSearch?: true;
   toolAvailability?: CliBackendToolAvailability;
   env?: Readonly<Record<string, string>>;
 };
@@ -86,7 +85,6 @@ export type CliBackendPreparedExecution = {
   beforeExecution?: () => Promise<void>;
   cleanup?: () => Promise<void>;
   toolAvailabilityEnforced?: true;
-  nativeWebSearchEnforced?: true;
   /** @deprecated Use executeV2 to receive host-owned native worktree admission. */
   execute?: CliBackendExecute;
   executeV2?: CliBackendExecuteV2;
@@ -254,7 +252,7 @@ export type CliBackendResolveExecutionArgsContext = Omit<
   fastMode?: boolean;
   hostOwnedTools?: readonly string[];
   useResume: boolean;
-  controlOperation?: "compact";
+  controlOperation?: "compact" | "web-search";
   baseArgs: readonly string[];
 };
 

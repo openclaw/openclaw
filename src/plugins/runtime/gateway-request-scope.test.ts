@@ -70,6 +70,31 @@ describe("gateway request scope", () => {
     expect(runtimeScope.getPluginRuntimeGatewayRequestScope()).toBeUndefined();
   });
 
+  it("limits native search to the prepared request lifetime", async () => {
+    const { runPreparedNativeWebSearch } = await import("../../plugin-sdk/provider-web-search.js");
+    const records = [{ type: "result", subtype: "success" }];
+    const execute = vi.fn(async (_prompt: string) => records);
+    let retained: ((prompt: string) => Promise<readonly unknown[]>) | undefined;
+    await expect(runPreparedNativeWebSearch("outside")).rejects.toThrow(
+      "Native search is unavailable",
+    );
+    await withTestGatewayScope(() =>
+      runtimeScope.withPreparedNativeWebSearchExecution(execute, async () => {
+        const scope = runtimeScope.getPluginRuntimeGatewayRequestScope();
+        expect(scope?.context).toBe(TEST_SCOPE.context);
+        retained = scope?.runPreparedNativeWebSearch;
+        expect(await runPreparedNativeWebSearch("query")).toEqual(records);
+      }),
+    );
+    const expired = retained;
+    assert.ok(expired);
+    expect(() => expired("late")).toThrow("This search request has ended");
+    await expect(runPreparedNativeWebSearch("outside")).rejects.toThrow(
+      "Native search is unavailable",
+    );
+    expect(execute).toHaveBeenCalledExactlyOnceWith("query");
+  });
+
   it("keeps Gateway routing bound to the exact owner across wrappers and cleanup", async () => {
     const owner = Object.freeze(prepareGatewayContextBindingOwner({}));
     const resolver = vi.fn(() => TEST_SCOPE.context!);

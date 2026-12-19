@@ -1,7 +1,6 @@
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { isConversationToolAllowed } from "../agents/conversation-tool-policy-pipeline.js";
-import type { ModelRef } from "../agents/model-ref-shared.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import type { SessionCapabilityLookup } from "../agents/subagents/spawn/subagent-session-store.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -38,7 +37,6 @@ export function resolveSessionResourceToolPolicy(params: {
   }) => SessionEntry | undefined;
   toolName: string;
   toolMeta?: { pluginId: string };
-  executionModel?: ModelRef;
   assertNativeRuntimeCurrent?: () => void;
 }) {
   const { config, current } = params;
@@ -70,15 +68,13 @@ export function resolveSessionResourceToolPolicy(params: {
     getById: () => undefined,
   };
   const metadata = getGatewayPluginMetadataSnapshot();
-  const model =
-    params.executionModel ??
-    resolveSessionSelectedModelRef({
-      cfg: config,
-      sessionKey: current.canonicalKey,
-      agentId: current.agentId,
-      source: { entry, readSourceEntry: readEntry },
-      manifestPlugins: metadata ?? [],
-    });
+  const model = resolveSessionSelectedModelRef({
+    cfg: config,
+    sessionKey: current.canonicalKey,
+    agentId: current.agentId,
+    source: { entry, readSourceEntry: readEntry },
+    manifestPlugins: metadata ?? [],
+  });
   const sandbox = resolveSandboxRuntimeStatus({
     cfg: config,
     sessionKey: current.canonicalKey,

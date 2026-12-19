@@ -6,9 +6,9 @@ import {
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
-import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
-import { runBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
+import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
 import { getChannelAgentToolMeta } from "../agents/channel-tool-metadata.js";
 import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
@@ -23,6 +23,7 @@ import {
 } from "../agents/tools/automations-tool-name.js";
 import { ToolInputError, type AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { createWebSearchTool } from "../agents/tools/web-search.js";
 import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
@@ -322,16 +323,15 @@ async function invokeGatewayToolWithSignal(
     openclawIdPrincipal: params.openclawIdPrincipal ?? sourceClient?.internal?.openclawIdPrincipal,
     scopes: [...(params.operatorScopes ?? [])],
   });
-  const sessionEntry = params.preparedSession
-    ? params.preparedSession.entry
-    : (
-        await loadGatewaySessionEntryReadOnlyInWorker({
-          cfg: params.cfg,
-          key: sessionKey,
-          agentId: selectedAgentId,
-          assertActive: assertInvocationCurrent,
-        })
-      ).entry;
+  const loadedSession = params.preparedSession
+    ? undefined
+    : await loadGatewaySessionEntryReadOnlyInWorker({
+        cfg: params.cfg,
+        key: sessionKey,
+        agentId: selectedAgentId,
+        assertActive: assertInvocationCurrent,
+      });
+  const sessionEntry = params.preparedSession?.entry ?? loadedSession?.entry;
   const profiles =
     isGatewayAdmin(client) &&
     !isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
@@ -492,6 +492,41 @@ async function invokeGatewayToolWithSignal(
   );
   const sessionModel = resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId);
   const authProfileId = sessionEntry?.authProfileOverride;
+  const hookContext: HookContext = {
+    agentId: selectedAgentId,
+    config: params.cfg,
+    sessionKey,
+    sessionId: sessionEntry?.sessionId,
+    approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+    workspaceDir: sessionWorkspace,
+    turnSourceChannel: params.messageChannel,
+    turnSourceTo: params.agentTo,
+    turnSourceAccountId: params.accountId,
+    turnSourceThreadId: params.agentThreadId,
+  };
+  const nativeSelection =
+    toolName === "web_search" &&
+    (internalRpc || params.cfg.tools?.web?.search?.provider?.trim().toLowerCase() === "claude-cli")
+      ? (await import("../web-search/native-runtime.js")).resolveNativeWebSearchSelection({
+          config: params.cfg,
+          agentId: selectedAgentId,
+          sessionKey,
+          sessionEntry,
+          model: sessionModel,
+        })
+      : undefined;
+  const nativeSearchTool = nativeSelection
+    ? createWebSearchTool({
+        config: params.cfg,
+        agentDir: resolveAgentDir(params.cfg, selectedAgentId),
+        providerId: "claude-cli",
+        nativeSearch: { selection: nativeSelection, preparedSession: loadedSession },
+        hookContext,
+        enabled: sessionEntry?.toolOverrides?.webSearch !== false,
+        lateBindRuntimeConfig: true,
+        assertInvocationCurrent,
+      })
+    : undefined;
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -521,6 +556,12 @@ async function invokeGatewayToolWithSignal(
         assertInputCommitAllowed,
         disablePluginTools,
         ...overrides,
+        ...(nativeSelection || sessionEntry?.toolOverrides?.webSearch === false
+          ? { webSearchDisabled: true as const }
+          : {}),
+        ...(nativeSearchTool
+          ? { bundledTools: [...(overrides?.bundledTools ?? []), nativeSearchTool] }
+          : {}),
       }),
     mcp: {
       cfg: params.cfg,
@@ -537,6 +578,7 @@ async function invokeGatewayToolWithSignal(
       : error;
   });
   const { agentId, tools, workspaceDir } = resolved;
+  hookContext.workspaceDir = workspaceDir;
   const requestedAgentId = normalizeOptionalString(params.input.agentId);
   if (requestedAgentId && agentId && selectedAgentId !== agentId) {
     return failure(
@@ -583,13 +625,7 @@ async function invokeGatewayToolWithSignal(
       toolName,
       params: toolArgs,
       toolCallId,
-      ctx: {
-        agentId,
-        config: params.cfg,
-        sessionKey,
-        approvalReviewerDeviceId: params.approvalReviewerDeviceId,
-        workspaceDir,
-      },
+      ctx: hookContext,
       signal: params.signal,
       approvalMode: params.approvalMode,
     });

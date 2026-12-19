@@ -47,9 +47,7 @@ export function createResearchTool(
           managed,
         });
       }
-      const workId =
-        input.action === "resume" || input.action === "cancel" ? input.jobId : undefined;
-      return jobs.withCurrent({ ...context, workId }, async (current) => {
+      return jobs.withCurrent(context, async (current) => {
         let job =
           input.action === "start"
             ? await jobs.start(input.request, input.idempotencyKey, current, signal, progress)

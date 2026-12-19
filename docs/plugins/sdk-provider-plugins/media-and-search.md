@@ -393,6 +393,13 @@ merging a nested value such as voice settings.
     `minimal` reasoning to the search-compatible `low`. It does not select
     credentials, change routes, or retry a rejected request.
 
+    `runPreparedNativeWebSearch(prompt)` from
+    `openclaw/plugin-sdk/provider-web-search` runs a bounded native search that
+    the host has prepared for the current provider invocation. It returns native
+    records after execution cleanup and rejects calls outside that request. It
+    accepts no model, account, permission, or harness override. The Claude CLI
+    search provider uses this helper. Ordinary isolated completions stay tool-free.
+
     Search tools limited to ten results can spread
     `WEB_SEARCH_QUERY_COUNT_PROPERTIES` from
     `openclaw/plugin-sdk/provider-web-search-contract` (or its config-only

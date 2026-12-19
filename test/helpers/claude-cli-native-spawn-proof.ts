@@ -148,38 +148,6 @@ const PROCESS_ENV: Record<string, true> = {
 
 const NATIVE_LAUNCHER_COMPILE_TIMEOUT_MS = 120_000;
 
-export async function writeClaudeCliFixturePackage(params: {
-  prefix: string;
-  source: string;
-  kind: ClaudeCliSpawnProofKind;
-  moduleType?: "module";
-}): Promise<string> {
-  const packageDir = path.join(params.prefix, "node_modules", "@anthropic-ai", "claude-code");
-  const entrypoint = path.join(packageDir, "cli.js");
-  await fs.mkdir(packageDir, { recursive: true });
-  await fs.writeFile(entrypoint, params.source);
-  await fs.writeFile(
-    path.join(packageDir, "package.json"),
-    JSON.stringify({
-      name: "@anthropic-ai/claude-code",
-      version: CLAUDE_CLI_FIXTURE_VERSION,
-      bin: { claude: "cli.js" },
-      ...(params.moduleType ? { type: params.moduleType } : {}),
-    }),
-  );
-  if (params.kind !== "native") {
-    await fs.writeFile(path.join(params.prefix, "claude.cmd"), NPM_CMD.replaceAll("\n", "\r\n"));
-  }
-  if (params.kind === "npm-shim") {
-    await fs.writeFile(
-      path.join(params.prefix, "claude"),
-      '#!/bin/sh\nexec node "$(dirname "$0")/node_modules/@anthropic-ai/claude-code/cli.js" "$@"\n',
-      { mode: 0o755 },
-    );
-  }
-  return entrypoint;
-}
-
 export async function compileClaudeCliNativeLauncher(outputDir: string): Promise<string> {
   const windowsRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
   if (!windowsRoot) {
@@ -231,7 +199,10 @@ export async function runClaudeCliNativeSpawnProof(
       throw new Error("CLI proof environment lost its isolated state owner");
     }
     const prefix = instance.state.path("npm-prefix");
-    const entrypoint = await writeClaudeCliFixturePackage({ prefix, source: CLAUDE_CLI, kind });
+    const { entrypoint } = await writeClaudeCliFixturePackage(prefix, CLAUDE_CLI, {
+      windows: kind !== "native",
+      posix: kind === "npm-shim",
+    });
     const logPath = instance.state.path("child-launches.jsonl");
     const pathKey = Object.keys(instance.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
     instance.env[pathKey] = `${prefix}${path.delimiter}${instance.env[pathKey] ?? ""}`;
@@ -291,4 +262,140 @@ export async function runClaudeCliNativeSpawnProof(
   } finally {
     await instance.cleanup();
   }
+}
+
+export async function writeClaudeCliFixturePackage(
+  prefix: string,
+  source: string,
+  shims = { windows: true, posix: true },
+) {
+  const packageDir = path.join(prefix, "node_modules", "@anthropic-ai", "claude-code");
+  const entrypoint = path.join(packageDir, "cli.js");
+  await fs.mkdir(packageDir, { recursive: true });
+  await fs.writeFile(entrypoint, source);
+  await fs.writeFile(
+    path.join(packageDir, "package.json"),
+    JSON.stringify({
+      name: "@anthropic-ai/claude-code",
+      version: CLAUDE_CLI_FIXTURE_VERSION,
+      bin: { claude: "cli.js" },
+    }),
+  );
+  if (shims.windows) {
+    await fs.writeFile(path.join(prefix, "claude.cmd"), NPM_CMD.replaceAll("\n", "\r\n"));
+  }
+  if (shims.posix) {
+    await fs.writeFile(
+      path.join(prefix, "claude"),
+      '#!/bin/sh\nexec node "$(dirname "$0")/node_modules/@anthropic-ai/claude-code/cli.js" "$@"\n',
+      { mode: 0o755 },
+    );
+  }
+  return {
+    entrypoint,
+    command: path.join(prefix, process.platform === "win32" ? "claude.cmd" : "claude"),
+  };
+}
+
+export function claudeResearchCliSource(fixture: {
+  logPath: string;
+  sourceUrl: string;
+  sourceText: string;
+  blockPath: string;
+  pidPath: string;
+  vetoQuery?: string;
+  authProfile?: { id: string; token: string };
+}) {
+  return (
+    "const fixture = " +
+    JSON.stringify(fixture) +
+    "\n" +
+    String.raw`
+const fs = require("node:fs");
+const { createInterface } = require("node:readline");
+const argv = process.argv.slice(2);
+if (argv.includes("--version")) { console.log("2.1.299 (Claude Code)"); process.exit(0); }
+if (argv[0] === "auth") {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" })); process.exit(0);
+}
+const send = value => process.stdout.write(JSON.stringify(value) + "\n");
+const log = value => fs.appendFileSync(fixture.logPath, JSON.stringify(value) + "\n");
+const value = name => argv[argv.indexOf(name) + 1];
+const tools = argv.includes("--tools") ? (value("--tools") || "").split(",").filter(Boolean) : [];
+const model = argv.includes("--model") ? value("--model") : "claude-sonnet-4-6";
+const session = argv.includes("--session-id") ? value("--session-id") : "native-search-fixture";
+const authFd = process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR;
+const auth = authFd
+  ? fixture.authProfile && fs.readFileSync(Number(authFd), "utf8").trim() === fixture.authProfile.token
+    ? fixture.authProfile.id : "profile"
+  : "native";
+const finish = text => {
+  send({ type: "assistant", session_id: session, message: { id: "answer", role: "assistant",
+    model, content: [{ type: "text", text }] } });
+  send({ type: "result", subtype: "success", is_error: false, result: text,
+    session_id: session, duration_ms: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } });
+};
+createInterface({ input: process.stdin }).on("line", line => {
+  const message = JSON.parse(line);
+  if (message.type === "control_request") {
+    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id,
+      response: message.request.subtype === "initialize" ? { commands: [], models: [] } : {} } });
+  } else if (message.type === "user") {
+    const content = message.message.content;
+    const prompt = typeof content === "string" ? content : content.map(part => part.text || "").join("\n");
+    const kind = prompt.includes("Use WebSearch to search") ? "search"
+      : prompt.includes("Plan research for the request below") ? "plan"
+      : prompt.includes("Extract atomic findings") ? "extract"
+      : prompt.includes("verdict") ? "audit" : "surface";
+    log({ kind, tools, model, pid: process.pid, auth });
+    send({ type: "system", subtype: "init", session_id: session, model, tools, cwd: process.cwd() });
+    if (kind === "search") {
+      send({ type: "control_request", request_id: "unrelated", request: {
+        subtype: "can_use_tool", tool_name: "Bash", input: { command: "unrelated" }, tool_use_id: "unrelated-use" } });
+    } else {
+      finish(kind === "plan" ? JSON.stringify({ questions: ["When was the river restoration completed?"] })
+        : kind === "extract" ? JSON.stringify({ findings: [{ statement: fixture.sourceText,
+          evidence: [{ sourceId: "S1", quote: fixture.sourceText }] }], gaps: [], queries: [] })
+        : kind === "audit" ? JSON.stringify({ verdicts: [{ index: 0, verdict: "supported",
+          reason: "The fetched passage supplies the completion date." }], unanswered: [] }) : "READY");
+    }
+  } else if (message.type === "control_response") {
+    const id = message.response.request_id;
+    const behavior = message.response.response?.behavior;
+    const query = message.response.response?.updatedInput?.query;
+    log({ kind: "permission", id, behavior, ...(query ? { query } : {}) });
+    if (id === "unrelated") {
+      send({ type: "control_request", request_id: "search", request: {
+        subtype: "can_use_tool", tool_name: "WebSearch", input: { query: "river restoration" }, tool_use_id: "search-use" } });
+    } else if (id === "search") {
+      if (behavior !== "allow") {
+        send({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Search denied"] }); return;
+      }
+      if (fs.existsSync(fixture.blockPath)) {
+        if (fs.readFileSync(fixture.blockPath, "utf8") === "fail") {
+          send({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Synthetic native search failure"] });
+        } else {
+          fs.writeFileSync(fixture.pidPath, String(process.pid));
+        }
+        return;
+      }
+      send({ type: "assistant", parent_tool_use_id: null, message: { role: "assistant",
+        content: [{ type: "tool_use", id: "search-use", name: "WebSearch", input: { query: "river restoration" } }] } });
+      send({ type: "user", parent_tool_use_id: null, message: { role: "user",
+        content: [{ type: "tool_result", tool_use_id: "search-use", content: "Search snippet: proposed in 2024." }] },
+        tool_use_result: { query: "river restoration", durationSeconds: 0.01,
+          results: [{ tool_use_id: "provider-search", content: [{ title: "River report", url: fixture.sourceUrl }] }] } });
+      if (fixture.vetoQuery) {
+        send({ type: "control_request", request_id: "follow-up", request: {
+          subtype: "can_use_tool", tool_name: "WebSearch", input: { query: fixture.vetoQuery }, tool_use_id: "follow-up-use" } });
+      } else {
+        finish("Search narration is not fetched evidence.");
+      }
+    } else if (id === "follow-up") {
+      finish("Search narration is not fetched evidence.");
+    }
+  }
+});
+`
+  );
 }

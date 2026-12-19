@@ -6,8 +6,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
-import type { NativeWebSearchBinding } from "../../agents/isolated-completion-types.js";
-import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type * as CompletionRuntime from "../../agents/simple-completion-runtime.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
@@ -30,8 +28,6 @@ import {
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
-import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
-import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { roleClient, rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -45,7 +41,6 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "./gateway-request-scope.js";
-import { createRuntimeLlmFacade } from "./runtime-llm-facade.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 import type {
   LlmCompleteParams,
@@ -233,94 +228,6 @@ function pauseExecution(mode: CompletionMode, wait: (signal?: AbortSignal) => Pr
   }
 }
 
-function nativeSearchRequest(): LlmIsolatedAgentRuntimeCompleteParams {
-  return {
-    messages: [{ role: "user", content: "Find synthetic source candidates." }],
-    execution: { mode: "isolated-agent-runtime", nativeWebSearch: true },
-  };
-}
-
-async function withNativeSdkCaller(
-  run: (fixture: {
-    config: OpenClawConfig;
-    operatorSignal: AbortSignal;
-    invoke: <T>(complete: () => Promise<T>) => Promise<T>;
-  }) => Promise<void>,
-  sandboxRequired = false,
-) {
-  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-    const config: OpenClawConfig = {
-      ...rolePolicyConfig(),
-      agents: { ...cfg.agents, entries: { main: {}, worker: {} } },
-    };
-    if (sandboxRequired) {
-      const role = config.gateway?.roles?.definitions?.write;
-      if (!role) {
-        throw new Error("Expected the write-role fixture.");
-      }
-      role.sandbox = "required";
-    }
-    setRuntimeConfigSnapshot(config);
-    const profile = ensureProfileForEmail("native-sdk-reader@example.test");
-    setUserProfileRole(profile.id, "write");
-    const client = createOperatorClient({ profileId: profile.id, scopes: ["operator.write"] });
-    const sessionKey = "agent:main:native-sdk";
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId: "native-sdk",
-        updatedAt: 1,
-        visibility: "shared",
-        createdActor: { type: "human", source: "profile", id: profile.id },
-      },
-    );
-    const projection = await createSessionRowProjection({ cfg: config, modelCatalog: [] });
-    const context = bindSessionRowProjection(
-      createContext([], () => config),
-      () => projection,
-    );
-    const source = new AbortController();
-    const authority = createTestOperatorAuthority({
-      ...operatorSource,
-      profileId: profile.id,
-      readCurrentRoleFacts: () => ({ assignedRole: "write" }),
-      modelPolicy: preparePolicy(),
-      signal: source.signal,
-    });
-    const nativeWebSearch: NativeWebSearchBinding = {
-      backendId: "test-native-runtime",
-      provider: "test-provider",
-      model: "allowed",
-      tools: ["WebSearch"],
-    };
-    const caller = {
-      agentId: "main",
-      sessionKey,
-      operatorAuthority: authority,
-      operationalRunInstance: createOperationalRunInstanceRef("native-sdk"),
-      nativeWebSearch,
-      gatewayContextResolver: () => context,
-      assertToolAllowed: () => {
-        throw new Error("Native discovery must not invoke managed search.");
-      },
-    };
-    try {
-      await projection.ensureMaterialized();
-      await run({
-        config,
-        operatorSignal: source.signal,
-        invoke: (complete) =>
-          withPluginRuntimeGatewayRequestScope(
-            { client, context, pluginId: "test-plugin", isWebchatConnect: () => false },
-            () => withGatewayToolCallerIdentity(caller, complete),
-          ),
-      });
-    } finally {
-      projection.dispose();
-    }
-  });
-}
-
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.select.mockReturnValue(selection);
@@ -475,163 +382,6 @@ describe("operator model policy on plugin completions", () => {
       }
     },
   );
-
-  it("rejects native search agent overrides despite host override permission", async () => {
-    await withNativeSdkCaller(async ({ config, invoke }) => {
-      const llm = createRuntimeLlm({
-        getConfig: () => config,
-        authority: {
-          caller: { kind: "plugin", id: "test-plugin" },
-          allowComplete: true,
-          allowAgentIdOverride: true,
-        },
-      });
-      await expectDenied(
-        withWork(() => invoke(() => llm.complete({ ...nativeSearchRequest(), agentId: "worker" }))),
-        "Plugin LLM completion cannot override the active session agent.",
-      );
-      expect(mocks.isolated).not.toHaveBeenCalled();
-      expect(mocks.acquire).not.toHaveBeenCalled();
-      expect(mocks.complete).not.toHaveBeenCalled();
-    });
-  });
-
-  it("keeps recovered native search within the admitting plugin", async () => {
-    const authorizeNativeWebSearch = vi.fn(async () => {});
-    const borrowed: PluginSessionWorkAuthority = {
-      target: { agentId: "main", sessionKey: "agent:main:accepted-native", sessionId: "accepted" },
-      signal: new AbortController().signal,
-      assertCurrent: () => {},
-      assertToolAllowed: () => {},
-      pluginId: "test-plugin",
-      context: createContext(),
-      nativeWebSearchBinding: {
-        backendId: "test-native-runtime",
-        provider: "test-provider",
-        model: "allowed",
-        authProfileId: "synthetic-owner-profile",
-        tools: ["WebSearch"],
-      },
-      authorizeNativeWebSearch,
-    };
-    const llm = createRuntimeLlmFacade(() => cfg);
-    const authority = operator();
-    const invoke = (
-      pluginId: string,
-      params: LlmIsolatedAgentRuntimeCompleteParams,
-      complete = llm.complete,
-    ) =>
-      withWork(() =>
-        runWithPluginSessionWorkAuthority(borrowed, () =>
-          asOperator(
-            authority,
-            () => {
-              const scope = getPluginRuntimeGatewayRequestScope();
-              if (!scope) {
-                throw new Error("Expected the admitted request scope.");
-              }
-              return withPluginRuntimeGatewayRequestScope(
-                { ...scope, context: borrowed.context, pluginId },
-                () => complete(params),
-              );
-            },
-            "request",
-          ),
-        ),
-      );
-    mocks.isolated.mockImplementationOnce(async (params) => {
-      expect(authorizeNativeWebSearch).toHaveBeenCalled();
-      params.assertCurrent?.();
-      return isolatedAnswer();
-    });
-    await expect(invoke("test-plugin", nativeSearchRequest())).resolves.toMatchObject({
-      text: "Allowed answer.",
-    });
-    expect(mocks.isolated).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        nativeWebSearch: borrowed.nativeWebSearchBinding,
-        authProfileId: "synthetic-owner-profile",
-      }),
-    );
-    authorizeNativeWebSearch.mockClear();
-    mocks.isolated.mockClear();
-    await expectDenied(invoke("other-plugin", nativeSearchRequest()));
-    const bound = createRuntimeLlm({
-      getConfig: () => cfg,
-      authority: { caller: { kind: "plugin", id: "test-plugin" }, allowComplete: true },
-    });
-    await expectDenied(invoke("other-plugin", nativeSearchRequest(), bound.complete));
-    expect(authorizeNativeWebSearch).not.toHaveBeenCalled();
-    expect(mocks.isolated).not.toHaveBeenCalled();
-    await expect(
-      invoke("other-plugin", {
-        ...nativeSearchRequest(),
-        execution: { mode: "isolated-agent-runtime" },
-      }),
-    ).resolves.toMatchObject({ text: "Allowed answer." });
-    expect(mocks.isolated).toHaveBeenLastCalledWith(
-      expect.objectContaining({ nativeWebSearch: undefined }),
-    );
-  });
-
-  it("retains native search authority through cleanup and refuses required sandboxing", async () => {
-    await withNativeSdkCaller(async ({ config, invoke, operatorSignal }) => {
-      const entered = createDeferredCore();
-      const finish = createDeferredCore();
-      const cleanup = createDeferredCore();
-      const requestSource = new AbortController();
-      let nativeSignal!: AbortSignal;
-      mocks.isolated.mockImplementation(async (params) => {
-        if (!params.abortSignal) {
-          throw new Error("Native completion has no cancellation signal.");
-        }
-        nativeSignal = params.abortSignal;
-        params.assertCurrent?.();
-        entered.resolve();
-        await finish.promise;
-        params.assertCurrent?.();
-        void trackAsyncWork(() => cleanup.promise);
-        return {
-          ...isolatedAnswer(),
-          usage: { input: 3, output: 2 },
-          diagnosticUsage: { input: 30, output: 20 },
-        };
-      });
-      const work = new AsyncWorkScope();
-      const pending = work.track(() =>
-        invoke(() =>
-          completion(config).complete({ ...nativeSearchRequest(), signal: requestSource.signal }),
-        ),
-      );
-      try {
-        await waitForWork(entered.promise, pending);
-        expect(nativeSignal.aborted).toBe(false);
-        finish.resolve();
-        const result = await pending;
-        expect(result.usage).toMatchObject({ inputTokens: 30, outputTokens: 20, totalTokens: 50 });
-        expect(nativeSignal.aborted).toBe(false);
-        expect(mocks.acquire).not.toHaveBeenCalled();
-        expect(mocks.complete).not.toHaveBeenCalled();
-      } finally {
-        finish.resolve();
-        cleanup.resolve();
-        await Promise.allSettled([pending]);
-        await work.drain();
-      }
-      expect(nativeSignal.aborted).toBe(true);
-      expect(nativeSignal.reason).toMatchObject({ message: "Session access borrow released" });
-      expect(operatorSignal.aborted).toBe(false);
-      expect(requestSource.signal.aborted).toBe(false);
-    });
-    mocks.isolated.mockClear();
-    await withNativeSdkCaller(async ({ config, invoke }) => {
-      await expectDenied(
-        withWork(() => invoke(() => completion(config).complete(nativeSearchRequest()))),
-        expect.stringContaining("sandbox"),
-      );
-      expect(mocks.isolated).not.toHaveBeenCalled();
-    }, true);
-  });
 
   it("keeps original model restrictions on an authorized foreground agent override", async () => {
     mocks.select.mockReturnValue({ ...selection, modelId: "blocked" });

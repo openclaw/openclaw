@@ -66,7 +66,8 @@ export function createCliEventHandlers(params: {
 }) {
   const context = params.context;
   const runParams = context.params;
-  const emitLiveEvents = runParams.executionMode !== "side-question";
+  const emitLiveEvents =
+    runParams.executionMode !== "side-question" && runParams.controlOperation !== "web-search";
   const assistantSource: AgentAssistantSourceReceipt = {
     itemId: cliAssistantItemId(runParams.runId),
   };
@@ -269,7 +270,10 @@ export function createCliEventHandlers(params: {
     const startedCall = toolArgsByCallId.get(event.toolCallId);
     toolArgsByCallId.delete(event.toolCallId);
     const nativeSkill =
-      event.name === "Skill" && firstTerminal && !event.isError
+      runParams.controlOperation !== "web-search" &&
+      event.name === "Skill" &&
+      firstTerminal &&
+      !event.isError
         ? readNativeSkillCommand(startedCall?.args)
         : undefined;
     if (nativeSkill) {
@@ -281,6 +285,7 @@ export function createCliEventHandlers(params: {
       });
     }
     if (
+      runParams.controlOperation !== "web-search" &&
       normalizeCliToolName(event.name) === "read" &&
       event.name === stripOpenClawMcpToolPrefix(event.name) &&
       firstTerminal &&
@@ -303,6 +308,7 @@ export function createCliEventHandlers(params: {
       event.name.trim() &&
       firstTerminal &&
       !runParams.isolatedCompletion &&
+      runParams.controlOperation !== "web-search" &&
       !loopbackOutcome &&
       stripOpenClawMcpToolPrefix(event.name) === event.name
     ) {

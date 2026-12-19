@@ -117,7 +117,6 @@ export class ResearchJobs {
       const outcome = await this.sessionWork.run(id, async (current) => {
         const execution: ResearchExecution = {
           ...current.target,
-          nativeWebSearch: current.nativeWebSearch,
           assertInvocationCurrent: current.assertCurrent,
         };
         const job = await this.get(id, execution);
@@ -220,16 +219,11 @@ export class ResearchJobs {
     }
     context.assertInvocationCurrent();
     const webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
-    const nativeWebSearch =
-      request.engine !== "google" &&
-      webEnabled &&
-      !request.requiredAuthMode &&
-      context.nativeWebSearch;
     const delegatedTools =
       request.engine === "google"
         ? []
         : [
-            ...(webEnabled && !nativeWebSearch ? ["web_search"] : []),
+            ...(webEnabled ? ["web_search"] : []),
             ...(webEnabled || request.sources?.urls?.length ? ["web_fetch"] : []),
           ];
     const admission = this.sessionWork
@@ -239,7 +233,6 @@ export class ResearchJobs {
             agentId: context.agentId,
             sessionKey: context.sessionKey,
             toolName: "deep_research",
-            ...(nativeWebSearch ? { nativeWebSearch } : {}),
             ...(delegatedTools.length ? { delegatedTools } : {}),
           })
           .catch((error: unknown) => {
@@ -272,7 +265,6 @@ export class ResearchJobs {
       deadlineAt: 0,
       state: "queued",
       progress: "Accepted",
-      ...(nativeWebSearch ? { nativeDiscovery: true as const } : {}),
       ...(admission
         ? {
             recovery: admission.recoverable ? ("ready" as const) : ("unavailable" as const),
@@ -343,7 +335,6 @@ export class ResearchJobs {
     const cancel = new AbortController();
     const invocationSignal = AbortSignal.any([
       this.scheduler.signal,
-      ...(context.signal ? [context.signal] : []),
       ...(parentSignal ? [parentSignal] : []),
     ]);
     const signal = AbortSignal.any([invocationSignal, cancel.signal]);
@@ -596,7 +587,7 @@ export class ResearchJobs {
       const { executePortableResearch } = await import("./portable-tool.js");
       const result = await executePortableResearch(
         this.api,
-        { ...context, nativeWebSearch: job.nativeDiscovery || context.nativeWebSearch },
+        context,
         {
           ...job.request,
           budget: {

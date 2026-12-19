@@ -194,6 +194,119 @@ it.each([
 });
 
 describe("resolveClaudeCliExecutionArgs", () => {
+  it("isolates native search while preserving configured denials", () => {
+    const args = executionArgs({
+      controlOperation: "web-search",
+      executionMode: "agent",
+      toolAvailability: { native: ["WebSearch"], openClaw: [] },
+      baseArgs: [
+        ...argv(
+          "-p --permission-mode bypassPermissions --session-id old-session --resume=old-session",
+          "--continue --fork-session --mcp-config /tmp/untrusted-mcp.json",
+          "--plugin-dir /tmp/untrusted-plugin --chrome --tools Bash,Read",
+          "--allowedTools WebSearch --disallowedTools WebSearch,ScheduleWakeup",
+          "--disallowed-tools=WebFetch",
+        ),
+        '--settings={"disableAllHooks":false}',
+      ],
+    });
+    expect(args[args.indexOf("--tools") + 1]).toBe("WebSearch");
+    expect(args[args.indexOf("--disallowedTools") + 1]?.split(",")).toEqual(
+      expect.arrayContaining(["WebSearch", "WebFetch", "ScheduleWakeup", "mcp__*"]),
+    );
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
+    expect(JSON.parse(args[args.indexOf("--settings") + 1]!)).toEqual({
+      disableAllHooks: true,
+      enabledPlugins: {},
+      autoMemoryEnabled: false,
+      claudeMdExcludes: ["**/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**"],
+    });
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "--disable-slash-commands",
+        "--no-chrome",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+      ]),
+    );
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(args[args.indexOf("--max-turns") + 1]).toBe("8");
+    for (const removed of [
+      "bypassPermissions",
+      "old-session",
+      "--resume=old-session",
+      "--continue",
+      "--fork-session",
+      "/tmp/untrusted-mcp.json",
+      "/tmp/untrusted-plugin",
+      "--chrome",
+      "Bash,Read",
+      "--allowedTools",
+    ]) {
+      expect(args).not.toContain(removed);
+    }
+  });
+
+  it("removes fallback models only from native-search execution", () => {
+    const fallbackArgs = ["--fallback-model", "fallback-model", "--fallback-model=other-model"];
+    const baseArgs = ["-p", ...fallbackArgs];
+    const searchArgs = executionArgs({
+      controlOperation: "web-search",
+      executionMode: "agent",
+      toolAvailability: { native: ["WebSearch"], openClaw: [] },
+      baseArgs,
+    });
+    for (const arg of fallbackArgs) {
+      expect(searchArgs).not.toContain(arg);
+    }
+    for (const executionMode of ["agent", "side-question"] as const) {
+      expect(executionArgs({ executionMode, baseArgs })).toEqual(
+        expect.arrayContaining(fallbackArgs),
+      );
+    }
+  });
+
+  it.each([
+    [["--max-turns=12"], "8"],
+    [["--max-turns", "3", "--max-turns=7"], "3"],
+    [["--max-turns=1"], "1"],
+  ] as const)(
+    "bounds native search without loosening configured caps %j",
+    (configured, expected) => {
+      const args = executionArgs({
+        controlOperation: "web-search",
+        executionMode: "agent",
+        toolAvailability: { native: ["WebSearch"], openClaw: [] },
+        baseArgs: ["-p", ...configured],
+      });
+      expect(args.filter((arg) => arg === "--max-turns")).toHaveLength(1);
+      expect(args[args.indexOf("--max-turns") + 1]).toBe(expected);
+      expect(args.some((arg) => arg.startsWith("--max-turns="))).toBe(false);
+    },
+  );
+
+  it("refuses invalid search caps and missing or broader tool availability", () => {
+    expect(() =>
+      executionArgs({
+        controlOperation: "web-search",
+        executionMode: "agent",
+        toolAvailability: { native: ["WebSearch"], openClaw: [] },
+        baseArgs: ["-p", "--max-turns=0"],
+      }),
+    ).toThrow("positive integer --max-turns");
+    for (const toolAvailability of [
+      undefined,
+      { native: [], openClaw: [] },
+      { native: ["WebSearch", "Read"], openClaw: [] },
+      { native: ["WebSearch"], openClaw: ["read"] },
+      { native: ["WebSearch"], openClaw: [], discovery: ["ToolSearch"] },
+    ]) {
+      expect(() =>
+        executionArgs({ controlOperation: "web-search", executionMode: "agent", toolAvailability }),
+      ).toThrow("only WebSearch");
+    }
+  });
+
   it("keeps slash commands enabled for compact while retaining tool restriction", () => {
     const availability = { native: ["Read"], openClaw: [] as string[] };
     const compact = executionArgs({ toolAvailability: availability, controlOperation: "compact" });
@@ -373,7 +486,7 @@ describe("resolveClaudeCliExecutionArgs", () => {
     );
   });
 
-  it("enforces isolated tool boundaries for side-question execution", () => {
+  it("forces isolated no-tool one-shot args for side-question execution", () => {
     expect(
       executionArgs({
         modelId: "claude-opus-4-7",
@@ -397,21 +510,6 @@ describe("resolveClaudeCliExecutionArgs", () => {
         "--max-turns 1 --permission-mode default",
       ),
     ]);
-    for (const denied of [
-      ["--disallowedTools", "WebSearch", "Bash"],
-      ["--disallowed-tools=WebSearch,Bash"],
-    ]) {
-      const native = executionArgs({
-        executionMode: "side-question",
-        nativeWebSearch: true,
-        baseArgs: ["-p", ...denied],
-        toolAvailability: { native: ["WebSearch"], openClaw: [] },
-      });
-      expect(native[native.indexOf("--tools") + 1]).toBe("WebSearch");
-      expect(native[native.indexOf("--disallowedTools") + 1]?.split(",")).toEqual(
-        expect.arrayContaining(["WebSearch", "Bash", "mcp__*"]),
-      );
-    }
   });
 });
 

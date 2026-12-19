@@ -3,6 +3,7 @@ import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
+import { CliBackendWorktreeRefusalError } from "../../plugins/cli-backend-errors.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecuteV2,
@@ -54,6 +55,7 @@ function denyTool(message: string): CliBackendToolPermissionResult {
 function createPluginToolPermissionHandler(params: {
   context: PreparedCliRunContext;
   abortSignal: AbortSignal;
+  assertCurrent?: () => void;
 }): (request: CliBackendToolPermissionRequest) => Promise<CliBackendToolPermissionResult> {
   const run = params.context.params;
 
@@ -63,6 +65,7 @@ function createPluginToolPermissionHandler(params: {
       : params.abortSignal;
     try {
       signal.throwIfAborted();
+      params.assertCurrent?.();
     } catch {
       return denyTool("OpenClaw denied native tool use: the admitted run is no longer active.");
     }
@@ -77,6 +80,9 @@ function createPluginToolPermissionHandler(params: {
     }
 
     const canonicalToolName = normalizeCliToolName(toolName);
+    if (run.controlOperation === "web-search" && canonicalToolName !== "web_search") {
+      return denyTool("Only native web search is available to this run.");
+    }
     if (params.context.hostOwnedTools?.includes(canonicalToolName)) {
       return denyTool(`Use OpenClaw ${canonicalToolName}; its native equivalent is unavailable.`);
     }
@@ -119,7 +125,7 @@ function createPluginToolPermissionHandler(params: {
         params: policyInput,
         ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
         signal,
-        ctx: {
+        ctx: run.nativeSearch?.hookContext ?? {
           ...(run.agentId ? { agentId: run.agentId } : {}),
           ...(run.config ? { config: run.config } : {}),
           cwd: params.context.cwd ?? params.context.workspaceDir,
@@ -139,10 +145,19 @@ function createPluginToolPermissionHandler(params: {
           turnSourceThreadId: run.currentThreadTs,
         },
       },
-      run.admittedRunContext?.operationalRunInstance,
+      run.controlOperation === "web-search"
+        ? run.nativeSearch.nativeRun
+        : run.admittedRunContext?.operationalRunInstance,
     );
+    if (run.controlOperation === "web-search") {
+      signal.throwIfAborted();
+      params.assertCurrent?.();
+    }
     if (hookResult.blocked) {
       return denyTool(hookResult.reason);
+    }
+    if (run.controlOperation === "web-search") {
+      hookResult.assertAdmissionCurrent?.();
     }
     if (!isRecord(hookResult.params)) {
       return denyTool("OpenClaw denied native tool use: before_tool_call returned invalid input.");
@@ -179,7 +194,7 @@ function createPluginToolPermissionHandler(params: {
       }
     }
 
-    if (!discoveryOnly) {
+    if (!discoveryOnly && run.controlOperation !== "web-search") {
       recordAdjustedParamsForToolCall(request.toolCallId, toolInput, run.runId);
     }
     return { behavior: "allow", updatedInput: toolInput };
@@ -197,6 +212,9 @@ function createPluginUserInputHandler(params: {
 }): (request: CliBackendUserInputRequest) => Promise<CliBackendUserInputResult> {
   const run = params.context.params;
   return async (request) => {
+    if (run.controlOperation === "web-search") {
+      return cancelUserInput("Native web search cannot request operator input.");
+    }
     const signal = request.abortSignal
       ? AbortSignal.any([params.abortSignal, request.abortSignal])
       : params.abortSignal;
@@ -330,6 +348,19 @@ export async function executePluginOwnedProcess(params: {
   const signal = run.abortSignal
     ? AbortSignal.any([controller.signal, run.abortSignal])
     : controller.signal;
+  const assertNativeSearchCurrent =
+    run.controlOperation === "web-search"
+      ? () => {
+          try {
+            signal.throwIfAborted();
+            run.assertCurrent?.();
+            signal.throwIfAborted();
+          } catch (error) {
+            controller.abort(error);
+            throw error;
+          }
+        }
+      : undefined;
   const termination: { reason: TerminationReason } = { reason: "exit" };
   const assertCaptureCurrent = () => {
     run.abortSignal?.throwIfAborted();
@@ -391,10 +422,12 @@ export async function executePluginOwnedProcess(params: {
   let worktreeOwner: ReturnType<typeof prepareCliWorktreeCapability> | undefined;
   let liveSession: ReturnType<typeof createCliLiveSessionCapability> | undefined;
   let terminalResult: "none" | "success" | "error" = "none";
+  let executionFailure: { error: unknown } | undefined;
   try {
     const requestToolPermission = createPluginToolPermissionHandler({
       context: params.context,
       abortSignal: signal,
+      assertCurrent: assertNativeSearchCurrent,
     });
     watchdog = createCliPluginWatchdog({
       provider: run.provider,
@@ -452,14 +485,19 @@ export async function executePluginOwnedProcess(params: {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
-    worktreeOwner = prepareCliWorktreeCapability({
-      context: params.context,
-      signal,
-    });
+    worktreeOwner =
+      run.controlOperation === "web-search"
+        ? undefined
+        : prepareCliWorktreeCapability({ context: params.context, signal });
     const prepare = scheduledNoticePrompt(run.runId);
     if (prepare) {
       await prepare("transport");
     }
+    assertNativeSearchCurrent?.();
+    const denyWorktree = AsyncLocalStorage.bind(async () => {
+      assertNativeSearchCurrent?.();
+      throw new CliBackendWorktreeRefusalError("permission-denied");
+    });
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
@@ -480,8 +518,17 @@ export async function executePluginOwnedProcess(params: {
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
       useResume: params.useResume,
       abortSignal: signal,
+      ...(assertNativeSearchCurrent
+        ? { assertCurrent: AsyncLocalStorage.bind(assertNativeSearchCurrent) }
+        : {}),
       ...(prepareCredentialUse
-        ? { prepareCredentialUse: AsyncLocalStorage.bind(prepareCredentialUse) }
+        ? {
+            prepareCredentialUse: AsyncLocalStorage.bind(async () => {
+              assertNativeSearchCurrent?.();
+              await prepareCredentialUse();
+              assertNativeSearchCurrent?.();
+            }),
+          }
         : {}),
       timeoutMs: run.timeoutMs,
       ...(run.executionMode ? { executionMode: run.executionMode } : {}),
@@ -515,8 +562,21 @@ export async function executePluginOwnedProcess(params: {
             ),
           }
         : {}),
-      worktrees: worktreeOwner.capability,
-      requestToolPermission: AsyncLocalStorage.bind(requestToolPermission),
+      worktrees: worktreeOwner?.capability ?? {
+        create: denyWorktree,
+        remove: denyWorktree,
+        bindMcpToolCall: denyWorktree,
+      },
+      requestToolPermission: AsyncLocalStorage.bind(async (request) => {
+        try {
+          return await requestToolPermission(request);
+        } catch (error) {
+          if (run.controlOperation === "web-search") {
+            controller.abort(error);
+          }
+          throw error;
+        }
+      }),
       requestUserInput: AsyncLocalStorage.bind(
         createPluginUserInputHandler({
           context: params.context,
@@ -530,6 +590,7 @@ export async function executePluginOwnedProcess(params: {
     let next = await waitForIteratorValue(executionIterator, signal);
 
     for (;;) {
+      assertNativeSearchCurrent?.();
       if (next.done) {
         break;
       }
@@ -537,6 +598,8 @@ export async function executePluginOwnedProcess(params: {
         outstanding.replayUnsafe = true;
         throw new Error("CLI plugin runtime emitted an invalid structured stream event.");
       }
+      const serialized = JSON.stringify(next.value);
+      run.nativeSearch?.observeRecord(next.value, serialized.length + 1);
       if (
         next.value.type === "system" &&
         next.value.subtype === "background_tasks_changed" &&
@@ -546,7 +609,7 @@ export async function executePluginOwnedProcess(params: {
         reportOutstandingWork();
       }
       const before = params.parsedTerminalCount?.();
-      params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      params.consumeStdout(`${serialized}\n`);
       const accepted = before === undefined || params.parsedTerminalCount?.() !== before;
       if (next.value.type === "result" && next.value.openclaw_interim_result !== true && accepted) {
         terminalResult =
@@ -570,8 +633,17 @@ export async function executePluginOwnedProcess(params: {
     if (terminalResult === "none") {
       throw new Error("CLI plugin runtime completed without a terminal result.");
     }
+    if (run.controlOperation === "web-search" && terminalResult !== "success") {
+      throw new Error("Native web search returned a failed terminal result.");
+    }
     await params.mcpCapture?.waitForTurnInterrupt?.();
   } catch (error) {
+    if (run.controlOperation === "web-search") {
+      executionFailure = { error };
+      if (termination.reason === "exit" && !run.abortSignal?.aborted) {
+        throw error;
+      }
+    }
     if (run.abortSignal?.aborted || termination.reason === "manual-cancel") {
       const reason = isSignalTimeoutReason(run.abortSignal?.reason) ? "timeout" : "aborted";
       if (!params.onInterrupted?.(reason)) {
@@ -609,7 +681,19 @@ export async function executePluginOwnedProcess(params: {
     controller.abort(new Error("CLI plugin runtime turn is no longer active."));
     detachReplyBackend?.();
     try {
-      await closePluginIterator(iterator);
+      await closePluginIterator(
+        iterator,
+        run.controlOperation === "web-search" ? "required" : undefined,
+      );
+    } catch (error) {
+      if (executionFailure) {
+        throw new AggregateError(
+          [executionFailure.error, error],
+          "Native web search execution and iterator cleanup failed.",
+          { cause: executionFailure.error },
+        );
+      }
+      throw error;
     } finally {
       await worktreeOwner?.settle();
     }

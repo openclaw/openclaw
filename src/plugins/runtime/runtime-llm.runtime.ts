@@ -3,7 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { normalizeModelRef } from "../../agents/model-selection-normalize.js";
-import { makeZeroUsageSnapshot, normalizeUsage, toDiagnosticUsage } from "../../agents/usage.js";
+import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Message } from "../../llm/types.js";
 import { getChildLogger } from "../../logging.js";
@@ -161,19 +161,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
 } {
   const llm = {
     complete: bindLlmOperatorAuthority(options.authority?.caller, async (params, source) => {
-      const invocationAuthority = resolveInvocationAuthority(
-        options.authority,
-        source.agentBinding,
-      );
-      const authority =
-        params.execution?.nativeWebSearch && source.agentBinding
-          ? {
-              ...invocationAuthority,
-              agentId: source.agentBinding.agentId,
-              requiresBoundAgent: true,
-              allowAgentIdOverride: false,
-            }
-          : invocationAuthority;
+      const authority = resolveInvocationAuthority(options.authority, source.agentBinding);
       const caller = resolveTrustedCaller(authority);
       if (authority?.allowComplete === false) {
         const reason = authority.denyReason ?? "capability denied";
@@ -233,8 +221,6 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         ? normalizeOptionalString(splitTrailingAuthProfile(requestedModel).profile)
         : undefined;
       const isolatedRequest = isIsolatedAgentRuntimeRequest(params);
-      const nativeWebSearch =
-        isolatedRequest && params.execution.nativeWebSearch ? source.nativeWebSearch : undefined;
       const assertCompletionModelAllowed = (selection: { provider: string; modelId: string }) => {
         const normalizedSelection = normalizeModelRef(selection.provider, selection.modelId);
         assertCurrent();
@@ -256,19 +242,12 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         }
       };
       const resolveAuthorizedSelection = () => {
-        const selection =
-          nativeWebSearch && !requestedModel && !useUtilityModel
-            ? {
-                provider: nativeWebSearch.provider,
-                modelId: nativeWebSearch.model,
-                profileId: nativeWebSearch.authProfileId,
-              }
-            : resolveSimpleCompletionSelectionForAgent({
-                cfg,
-                agentId,
-                modelRef: requestedModel,
-                useUtilityModel,
-              });
+        const selection = resolveSimpleCompletionSelectionForAgent({
+          cfg,
+          agentId,
+          modelRef: requestedModel,
+          useUtilityModel,
+        });
         if (!selection) {
           throw completionError(
             "LLM_COMPLETION_FAILED",
@@ -280,15 +259,6 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
       };
       if (isolatedRequest) {
         const selection = resolveAuthorizedSelection();
-        if (
-          params.execution.nativeWebSearch &&
-          (!nativeWebSearch || useUtilityModel || selection.modelId !== nativeWebSearch.model)
-        ) {
-          throw completionError(
-            "LLM_COMPLETION_NOT_AUTHORIZED",
-            "Native web search requires the invoking runtime's admitted search selection.",
-          );
-        }
         const executionProfile = normalizeOptionalString(params.execution.authProfileId);
         if (
           executionProfile &&
@@ -312,40 +282,20 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           provider: selection.provider,
           model: selection.modelId,
           assertFallbackAllowed:
-            requestedModel || useUtilityModel || nativeWebSearch
-              ? undefined
-              : assertCompletionModelAllowed,
-          nativeWebSearch,
+            requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
           authProfileId:
             executionProfile ??
             requestedModelProfile ??
-            (nativeWebSearch
-              ? nativeWebSearch.authProfileId
-              : (preferredProfile ?? normalizeOptionalString(selection.profileId))),
+            preferredProfile ??
+            normalizeOptionalString(selection.profileId),
           operatorAuthority,
           assertCurrent,
         });
-        const selectedUsage = nativeWebSearch
-          ? (result.diagnosticUsage ?? result.usage)
-          : result.usage;
-        const aggregateUsage = nativeWebSearch ? normalizeUsage(result.diagnosticUsage) : undefined;
-        const rawUsage =
-          aggregateUsage &&
-          aggregateUsage.usageReport?.state !== "unavailable" &&
-          aggregateUsage.total === undefined &&
-          [
-            aggregateUsage.input,
-            aggregateUsage.output,
-            aggregateUsage.cacheRead,
-            aggregateUsage.cacheWrite,
-          ].some((value) => value !== undefined)
-            ? { ...selectedUsage, total: toDiagnosticUsage(aggregateUsage).total }
-            : selectedUsage;
         return finalizePluginLlmCompletion({
           cfg,
           assertCurrent,
           hostPluginId: pluginPolicyId,
-          rawUsage,
+          rawUsage: result.usage,
           result: {
             text: result.text,
             provider: result.provider,

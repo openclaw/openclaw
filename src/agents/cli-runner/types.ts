@@ -18,7 +18,8 @@ import type {
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import type { PluginInstanceConsumer } from "../../plugins/plugin-instance.types.js";
 import type { SpawnSecretInput } from "../../process/supervisor/types.js";
-import type { AdmittedRunContext } from "../admitted-run-context.js";
+import type { AdmittedRunContext, OperationalRunInstanceRef } from "../admitted-run-context.js";
+import type { HookContext } from "../agent-tools.before-tool-call.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import type { CliForkImageSource } from "../cli-fork-requester.js";
@@ -94,10 +95,8 @@ export type RunCliAgentParams = Pick<
   executionMode?: CliBackendExecutionMode;
   promptOrigin?: "host";
   isolatedCompletion?: true;
-  nativeWebSearch?: true;
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
-  controlOperation?: "compact" | "fork";
   onToolResultTaint?: () => void;
   persistAssistantTranscript?: boolean;
   storePath?: string;
@@ -143,7 +142,18 @@ export type RunCliAgentParams = Pick<
   }) => void;
   emitCommentaryText?: boolean;
   cleanupCliLiveSessionOnRunEnd?: boolean;
-} & AgentRunExecutionContext;
+} & AgentRunExecutionContext &
+  (
+    | { controlOperation?: "compact" | "fork"; nativeSearch?: never }
+    | {
+        controlOperation: "web-search";
+        nativeSearch: {
+          observeRecord: (record: Record<string, unknown>, serializedChars: number) => void;
+          hookContext: HookContext;
+          nativeRun?: OperationalRunInstanceRef;
+        };
+      }
+  );
 
 export type CliSecretInput = SpawnSecretInput & {
   fingerprint: string;

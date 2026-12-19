@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { withGatewayNativeWebSearchSelection } from "../agents/tools/gateway-caller-context-state.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { captureAmbientGatewayOperatorAuthority } from "../gateway/operator-invocation-authority.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
@@ -11,17 +10,13 @@ import {
   type RestoredGatewayOperatorAuthority,
 } from "../gateway/operator-run-recovery.js";
 import { runWithOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
-import {
-  runWithPluginSessionWorkAuthority,
-  type PluginSessionWorkAuthority,
-} from "../gateway/plugin-session-work-authority.js";
+import { runWithPluginSessionWorkAuthority } from "../gateway/plugin-session-work-authority.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { resolveInProcessGatewayDispatch } from "../gateway/server-plugin-in-process-authority.js";
 import { createSyntheticPluginRuntimeClient } from "../gateway/server-plugin-runtime-client.js";
 import {
   prepareGatewaySessionAccessAuthority,
   SessionAccessPreparationPendingError,
-  type GatewaySessionAccessAuthority,
 } from "../gateway/session-access-authority.js";
 import { SessionMutationAuthorizationChangedError } from "../gateway/session-mutation-authorization-error.js";
 import { requireSessionRowProjection } from "../gateway/session-row-projection-access.js";
@@ -31,10 +26,7 @@ import { createCorePluginStateKeyedStoreV2 } from "../plugin-state/plugin-state-
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import type { PluginRuntimeCapabilityLease } from "./capability-lease.js";
 import type { PluginRegistry } from "./registry-types.js";
-import {
-  getPluginRuntimeGatewayRequestScope,
-  withPluginRuntimeGatewayRequestScope,
-} from "./runtime/gateway-request-scope.js";
+import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import type {
   PluginServiceSessionWorkContextV1,
   PluginServiceSessionWorkV1,
@@ -44,52 +36,11 @@ type AcceptedWork = {
   target: PluginServiceSessionWorkContextV1["target"];
   toolName: string;
   tools: string[];
-  nativeWebSearch?: import("../agents/isolated-completion-types.js").NativeWebSearchBinding;
   snapshot?: OperatorRunRecoverySnapshot;
 };
 class SessionWorkAuthorizationError extends Error {}
 
 const retentionMs = 7 * 24 * 60 * 60_000;
-
-function nativeSearchAdmission(input: {
-  binding?: AcceptedWork["nativeWebSearch"];
-  assertCurrent: () => void;
-  abort: (reason: unknown) => void;
-  prepare: () => ReturnType<typeof prepareGatewaySessionAccessAuthority>;
-}) {
-  let retained: ReturnType<GatewaySessionAccessAuthority["retain"]> | undefined;
-  let authorization: Promise<void> | undefined;
-  const stop = () => input.abort(retained?.signal.reason);
-  return {
-    assertCurrent: () => retained?.assertCurrent(),
-    authorize: () => {
-      input.assertCurrent();
-      return (authorization ??= (async () => {
-        if (!input.binding?.tools.length) {
-          throw new Error(
-            "Accepted native search selection is unavailable; no new search was sent.",
-          );
-        }
-        const prepared = await input.prepare();
-        try {
-          input.assertCurrent();
-          retained = prepared.authority.retain();
-          retained.signal.addEventListener("abort", stop, { once: true });
-          if (retained.signal.aborted) {
-            stop();
-          }
-          input.assertCurrent();
-        } finally {
-          prepared.authority.release();
-        }
-      })());
-    },
-    release() {
-      retained?.signal.removeEventListener("abort", stop);
-      retained?.release();
-    },
-  };
-}
 
 export function createPluginServiceSessionWork(params: {
   pluginId: string;
@@ -134,14 +85,10 @@ export function createPluginServiceSessionWork(params: {
     }
   };
   async function withInvocation<T>(
-    input: Omit<Parameters<PluginServiceSessionWorkV1["admit"]>[0], "id"> & { workId?: string },
+    input: Omit<Parameters<PluginServiceSessionWorkV1["admit"]>[0], "id">,
     work: (current: PluginServiceSessionWorkContextV1, record: AcceptedWork) => Promise<T>,
   ): Promise<T> {
     const owner = context();
-    const { workId } = input;
-    if (workId !== undefined) {
-      validateId(workId);
-    }
     const scope = getPluginRuntimeGatewayRequestScope();
     if (
       scope?.pluginId !== params.pluginId ||
@@ -169,9 +116,7 @@ export function createPluginServiceSessionWork(params: {
       ...(captured.authority?.signal ? [captured.authority.signal] : []),
     ]);
     let releaseSession: (() => void) | undefined;
-    let releaseStop: (() => void) | undefined;
     let assertSession: (() => void) | undefined;
-    let nativeSearch: ReturnType<typeof nativeSearchAdmission> | undefined;
     try {
       const assertCurrent = () => {
         signal.throwIfAborted();
@@ -181,23 +126,12 @@ export function createPluginServiceSessionWork(params: {
         }
         captured.assertInvocationCurrent?.();
         assertSession?.();
-        nativeSearch?.assertCurrent();
       };
       assertCurrent();
       const resolved = resolveInProcessGatewayDispatch("tools.invoke", input, {
         pluginRuntimeOwnerId: params.pluginId,
         resolveGatewayContext: params.resolveGatewayContext,
       });
-      const nativeWebSearch =
-        input.nativeWebSearch && caller?.nativeWebSearch
-          ? Object.freeze({
-              ...caller.nativeWebSearch,
-              tools: Object.freeze([...caller.nativeWebSearch.tools]),
-            })
-          : undefined;
-      if (input.nativeWebSearch && !nativeWebSearch?.tools.length) {
-        throw new Error("The invoking runtime did not admit native web search.");
-      }
       const tools = [...new Set([input.toolName, ...(input.delegatedTools ?? [])])];
       if (tools.length > 32 || tools.some((name) => !name || name.length > 256)) {
         throw new Error("Session work tool request exceeds its bound");
@@ -226,15 +160,6 @@ export function createPluginServiceSessionWork(params: {
             const retained = prepared.authority.retain();
             releaseSession = retained.release;
             assertSession = retained.assertCurrent;
-            const stopSignal = retained.signal;
-            if (stopSignal) {
-              const stop = () => active.abort(stopSignal.reason);
-              stopSignal.addEventListener("abort", stop, { once: true });
-              releaseStop = () => stopSignal.removeEventListener("abort", stop);
-              if (stopSignal.aborted) {
-                stop();
-              }
-            }
           }
         } finally {
           prepared.authority.release();
@@ -245,7 +170,6 @@ export function createPluginServiceSessionWork(params: {
       }
       assertCurrent();
       const record: AcceptedWork = {
-        ...(nativeWebSearch ? { nativeWebSearch } : {}),
         target: Object.freeze({ ...target }),
         toolName: input.toolName,
         tools,
@@ -253,57 +177,14 @@ export function createPluginServiceSessionWork(params: {
           ? { snapshot: captured.authority.recoverySnapshot }
           : {}),
       };
-      let currentBinding = caller?.nativeWebSearch;
-      if (workId !== undefined) {
-        const accepted = await store(assertCurrent).lookup(workId);
-        assertCurrent();
-        currentBinding =
-          accepted?.toolName === input.toolName && isDeepStrictEqual(accepted.target, target)
-            ? accepted.nativeWebSearch
-            : undefined;
-      }
-      nativeSearch = nativeSearchAdmission({
-        binding: currentBinding,
-        assertCurrent,
-        abort: (reason) => active.abort(reason),
-        prepare: () =>
-          prepareGatewaySessionAccessAuthority({
-            policy: { mode: "write", requiredTool: "web_search" },
-            nativeWebSearch: currentBinding,
-            methodOwner: { kind: "plugin", pluginId: params.pluginId },
-            pluginRegistry: params.registry,
-            requestParams: record.target,
-            client: resolved.operatorSourceClient,
-            context: owner,
-            ownSessionOnly: false,
-            assertInvocationCurrent: assertCurrent,
-          }),
-      });
-      const current: PluginServiceSessionWorkContextV1 = Object.freeze({
-        target: record.target,
-        signal,
-        assertCurrent,
-        ...(currentBinding ? { nativeWebSearch: true as const } : {}),
-      });
-      const value = await withPluginRuntimeGatewayRequestScope(
-        { ...scope, context: owner, resolveGatewayContext: params.resolveGatewayContext },
-        () =>
-          withGatewayNativeWebSearchSelection(
-            {
-              ...current,
-              pluginId: params.pluginId,
-              binding: currentBinding,
-              authorize: nativeSearch!.authorize,
-            },
-            () => work(current, record),
-          ),
+      const value = await work(
+        Object.freeze({ target: record.target, signal, assertCurrent }),
+        record,
       );
       assertCurrent();
       return value;
     } finally {
       active.abort(new Error("Current session work borrow closed"));
-      nativeSearch?.release();
-      releaseStop?.();
       releaseSession?.();
       captured.release?.();
     }
@@ -323,11 +204,11 @@ export function createPluginServiceSessionWork(params: {
             !isDeepStrictEqual(existing.target, record.target) ||
             existing.toolName !== record.toolName ||
             !isDeepStrictEqual(existing.tools, record.tools) ||
-            !isDeepStrictEqual(existing.nativeWebSearch, record.nativeWebSearch) ||
             !isDeepStrictEqual(existing.snapshot, record.snapshot)
           ) {
             throw new Error("Session work ID belongs to a different accepted operation");
           }
+          return { target: record.target, recoverable: existing.snapshot !== undefined };
         }
         return { target: record.target, recoverable: record.snapshot !== undefined };
       });
@@ -377,7 +258,6 @@ export function createPluginServiceSessionWork(params: {
       let restored: RestoredGatewayOperatorAuthority | undefined;
       let session: Awaited<ReturnType<typeof prepareGatewaySessionAccessAuthority>> | undefined;
       const active = new AbortController();
-      let nativeSearch: ReturnType<typeof nativeSearchAdmission> | undefined;
       let started = false;
       let assertBorrow = () => {
         assertTarget();
@@ -419,13 +299,11 @@ export function createPluginServiceSessionWork(params: {
         };
         const current: PluginServiceSessionWorkContextV1 = Object.freeze({
           target: Object.freeze({ ...accepted.target }),
-          ...(accepted.nativeWebSearch ? { nativeWebSearch: true as const } : {}),
           signal,
           assertCurrent,
         });
-        const execution: PluginSessionWorkAuthority = {
+        const execution = {
           ...current,
-          nativeWebSearchBinding: accepted.nativeWebSearch,
           pluginId: params.pluginId,
           context: owner,
           assertToolAllowed: (name: string) => {
@@ -443,32 +321,6 @@ export function createPluginServiceSessionWork(params: {
           signal,
           assertCurrent,
         };
-        if (accepted.nativeWebSearch) {
-          nativeSearch = nativeSearchAdmission({
-            binding: accepted.nativeWebSearch,
-            assertCurrent,
-            abort: (reason) => active.abort(reason),
-            prepare: () =>
-              runWithPluginSessionWorkAuthority(execution, () =>
-                prepareGatewaySessionAccessAuthority({
-                  policy: { mode: "write", requiredTool: "web_search" },
-                  nativeWebSearch: accepted.nativeWebSearch,
-                  methodOwner: { kind: "plugin", pluginId: params.pluginId },
-                  pluginRegistry: params.registry,
-                  requestParams: accepted.target,
-                  client: createSyntheticPluginRuntimeClient({
-                    ...source,
-                    scopes: [...source.scopes],
-                    pluginRuntimeOwnerId: params.pluginId,
-                  }),
-                  context: owner,
-                  ownSessionOnly: false,
-                  assertInvocationCurrent: assertTarget,
-                }),
-              ),
-          });
-          execution.authorizeNativeWebSearch = nativeSearch.authorize;
-        }
         session = await runWithPluginSessionWorkAuthority(execution, () =>
           prepareGatewaySessionAccessAuthority({
             policy: { mode: "write", requiredTool: accepted.toolName },
@@ -492,13 +344,7 @@ export function createPluginServiceSessionWork(params: {
           assertTarget();
           active.signal.throwIfAborted();
           retained.assertCurrent();
-          nativeSearch?.assertCurrent();
         };
-        const stop = () => active.abort(retained.signal?.reason);
-        retained.signal?.addEventListener("abort", stop, { once: true });
-        if (retained.signal?.aborted) {
-          stop();
-        }
         try {
           assertCurrent();
           started = true;
@@ -508,7 +354,6 @@ export function createPluginServiceSessionWork(params: {
           assertCurrent();
           return { status: "completed", value };
         } finally {
-          retained.signal?.removeEventListener("abort", stop);
           retained.release();
         }
       } catch (error) {
@@ -542,7 +387,6 @@ export function createPluginServiceSessionWork(params: {
         };
       } finally {
         active.abort(new Error("Session work borrow closed"));
-        nativeSearch?.release();
         session?.authority.release();
         restored?.release();
       }

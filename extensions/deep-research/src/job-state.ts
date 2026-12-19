@@ -31,7 +31,6 @@ export type ResearchJob = {
   progress: string;
   lifecycleRevision?: string;
   recovery?: "ready" | "unavailable" | "deferred";
-  nativeDiscovery?: true;
   nextWakeAt?: number;
   publicationId?: string;
   publishedAt?: number;

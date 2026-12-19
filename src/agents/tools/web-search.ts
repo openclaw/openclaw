@@ -7,8 +7,10 @@ import {
   truncateSanitizedExternalContent,
   wrapWebContent,
 } from "../../security/external-content.js";
+import type { NativeWebSearchPreparation } from "../../web-search/native-runtime.js";
 import { WebSearchProviderError } from "../../web-search/runtime-error.js";
 import { runWebSearch } from "../../web-search/runtime.js";
+import type { HookContext } from "../agent-tools.before-tool-call.js";
 import type { AnyAgentTool } from "./common.js";
 import { asToolParamsRecord, jsonResult, textResult } from "./common.js";
 import { normalizeWebSearchOutput, WebSearchOutputSchema } from "./web-search-output.js";
@@ -81,6 +83,9 @@ export function createWebSearchTool(options?: {
   config?: OpenClawConfig;
   enabled?: boolean;
   agentDir?: string;
+  providerId?: string;
+  nativeSearch?: NativeWebSearchPreparation;
+  hookContext?: HookContext;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
   lateBindRuntimeConfig?: boolean;
   modelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
@@ -112,22 +117,40 @@ export function createWebSearchTool(options?: {
       if (isWebSearchDisabled(config)) {
         throw new Error("web_search is disabled.");
       }
-      if (providerSelectionId) {
+      const selectedProviderId = options?.providerId ?? providerSelectionId;
+      if (selectedProviderId) {
         assertSecretOwnerAvailable(
           "capability",
-          runtimeWebSecretOwnerId("search", providerSelectionId),
+          runtimeWebSecretOwnerId("search", selectedProviderId),
         );
       }
       const toolArgs = asToolParamsRecord(args);
-      const result = await runWebSearch({
-        config,
-        agentDir: options?.agentDir,
-        runtimeWebSearch,
-        args: toolArgs,
-        modelSelection: options?.modelSelection,
-        assertCurrent: options?.assertInvocationCurrent,
-        signal,
-      }).catch((error: unknown) => {
+      const execute = () =>
+        runWebSearch({
+          config: options?.nativeSearch?.selection.config ?? config,
+          preferInputConfig: selectedProviderId === "claude-cli",
+          agentDir: options?.agentDir,
+          providerId: options?.providerId,
+          runtimeWebSearch,
+          args: toolArgs,
+          modelSelection: options?.modelSelection,
+          assertCurrent: options?.assertInvocationCurrent,
+          signal,
+        });
+      const result = await (
+        selectedProviderId === "claude-cli"
+          ? (await import("../../web-search/native-runtime.js")).withNativeWebSearchExecution(
+              {
+                config: config ?? {},
+                signal,
+                assertCurrent: options?.assertInvocationCurrent,
+                prepared: options?.nativeSearch,
+                hookContext: options?.hookContext,
+              },
+              execute,
+            )
+          : execute()
+      ).catch((error: unknown) => {
         signal?.throwIfAborted();
         if (!(error instanceof WebSearchProviderError)) {
           throw error;

@@ -211,18 +211,6 @@ higher supported effort, or the highest available one.
     `result.execution.owner` reports the runtime used; token usage is absent when
     a CLI cannot report it.
 
-    `execution.nativeWebSearch: true` explicitly requests search-only discovery
-    for the same agent and caller's admitted runtime/model/credential selection,
-    without fallback. Unsupported selections fail before inference. Defaults remain
-    tool-free; hidden managed tools stay unavailable. Claude enforces a fresh,
-    non-persistent context, no MCP/user settings, and at most eight turns, not
-    eight searches. Output is discovery text with usage, not fetched evidence.
-    Managed profiles stay pinned; native login uses the CLI's current account.
-    Backends receive `CliBackendPrepareExecutionContext.nativeWebSearch` (also in
-    `resolveExecutionArgs`) and attest
-    `CliBackendPreparedExecution.nativeWebSearchEnforced: true`. Ordinary zero-tool
-    calls retain their separate attestation.
-
     On a rate limit, an isolated completion can use the agent's
     [configured fallbacks](/concepts/model-failover) within the original
     timeout. Each fallback must pass the same completion policy and support the

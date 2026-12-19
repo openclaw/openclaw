@@ -147,6 +147,25 @@ export function withPluginRuntimeGatewayRequestScope<T>(
   return runWithPluginGatewayScope(scope, run);
 }
 
+export async function withPreparedNativeWebSearchExecution<T>(
+  execute: (prompt: string) => Promise<readonly unknown[]>,
+  run: () => Promise<T>,
+): Promise<T> {
+  const scoped = copyGatewayScope(getPluginRuntimeGatewayRequestScope());
+  let active = true;
+  scoped.runPreparedNativeWebSearch = (prompt) => {
+    if (!active) {
+      throw new Error("This search request has ended.");
+    }
+    return execute(prompt);
+  };
+  try {
+    return await runWithPluginGatewayScope(scoped, run);
+  } finally {
+    active = false;
+  }
+}
+
 export function withPluginRuntimeGatewayContextResolver<T>(
   resolveGatewayContext: GatewayContextResolver | undefined,
   run: () => T,

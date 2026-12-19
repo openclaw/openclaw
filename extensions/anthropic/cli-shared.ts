@@ -333,32 +333,22 @@ function stripClaudeArgs(
   return normalized;
 }
 
-function resolveClaudeCliSideQuestionExecutionArgs(
-  baseArgs: readonly string[],
-  nativeWebSearch?: true,
-): string[] {
+function resolveClaudeCliSideQuestionExecutionArgs(baseArgs: readonly string[]): string[] {
   return [
     ...stripClaudeArgs(stripClaudeEffortArgs(baseArgs), {
       bare: CLAUDE_SIDE_QUESTION_BARE_ARGS,
       variadicValue: CLAUDE_SIDE_QUESTION_VARIADIC_VALUE_ARGS,
-      value: nativeWebSearch
-        ? new Set([...CLAUDE_SIDE_QUESTION_VALUE_ARGS, "--fallback-model"])
-        : CLAUDE_SIDE_QUESTION_VALUE_ARGS,
+      value: CLAUDE_SIDE_QUESTION_VALUE_ARGS,
     }),
     CLAUDE_SAFE_MODE_ARG,
     CLAUDE_TOOLS_ARG,
     "",
     CLAUDE_DISALLOWED_TOOLS_ARG,
-    nativeWebSearch
-      ? normalizeSortedUniqueTrimmedStringList([
-          CLAUDE_DENY_MCP_TOOLS_VALUE,
-          ...readClaudeToolDenials(baseArgs),
-        ]).join(",")
-      : CLAUDE_DENY_MCP_TOOLS_VALUE,
+    CLAUDE_DENY_MCP_TOOLS_VALUE,
     CLAUDE_STRICT_MCP_CONFIG_ARG,
     CLAUDE_NO_SESSION_PERSISTENCE_ARG,
     CLAUDE_MAX_TURNS_ARG,
-    nativeWebSearch ? "8" : "1",
+    "1",
     CLAUDE_PERMISSION_MODE_ARG,
     "default",
   ];
@@ -421,20 +411,59 @@ function resolveClaudeCliRestrictedExecutionArgs(
   return normalized;
 }
 
+function resolveClaudeCliWebSearchExecutionArgs(
+  baseArgs: readonly string[],
+  context: CliBackendResolveExecutionArgsContext,
+): string[] {
+  const availability = context.toolAvailability;
+  if (
+    context.executionMode !== "agent" ||
+    !availability ||
+    availability.native.length !== 1 ||
+    availability.native[0] !== "WebSearch" ||
+    availability.openClaw.length > 0 ||
+    (availability.discovery?.length ?? 0) > 0
+  ) {
+    throw new Error("Claude CLI native web search requires agent execution with only WebSearch.");
+  }
+  let maxTurns = 8;
+  for (let i = 0; i < baseArgs.length; i += 1) {
+    const arg = baseArgs[i] ?? "";
+    if (arg !== CLAUDE_MAX_TURNS_ARG && !arg.startsWith(`${CLAUDE_MAX_TURNS_ARG}=`)) {
+      continue;
+    }
+    const value =
+      arg === CLAUDE_MAX_TURNS_ARG ? baseArgs[++i] : arg.slice(CLAUDE_MAX_TURNS_ARG.length + 1);
+    const configuredMaxTurns = Number(value);
+    if (
+      typeof value !== "string" ||
+      !/^\d+$/.test(value.trim()) ||
+      !Number.isSafeInteger(configuredMaxTurns) ||
+      configuredMaxTurns < 1
+    ) {
+      throw new Error("Claude CLI native web search requires a positive integer --max-turns.");
+    }
+    maxTurns = Math.min(maxTurns, configuredMaxTurns);
+  }
+  return [
+    ...stripClaudeArgs(baseArgs, {
+      bare: CLAUDE_SIDE_QUESTION_BARE_ARGS,
+      variadicValue: new Set(["--mcp-config"]),
+      value: new Set([...CLAUDE_SIDE_QUESTION_VALUE_ARGS, "--fallback-model"]),
+    }),
+    CLAUDE_STRICT_MCP_CONFIG_ARG,
+    CLAUDE_NO_SESSION_PERSISTENCE_ARG,
+    CLAUDE_MAX_TURNS_ARG,
+    String(maxTurns),
+    CLAUDE_PERMISSION_MODE_ARG,
+    "default",
+  ];
+}
+
 export function resolveClaudeCliExecutionArgs(
   context: CliBackendResolveExecutionArgsContext,
   options: { excludeDynamicSystemPromptSections?: boolean } = {},
 ): string[] {
-  if (
-    context.nativeWebSearch &&
-    (context.executionMode !== "side-question" ||
-      context.toolAvailability?.native.length !== 1 ||
-      context.toolAvailability.native[0] !== "WebSearch" ||
-      context.toolAvailability.openClaw.length !== 0 ||
-      context.toolAvailability.discovery?.length)
-  ) {
-    throw new Error("Native web search requires isolated WebSearch-only availability.");
-  }
   const normalizedArgs = normalizeClaudeBackendArgs(context);
   const baseArgs = context.hostOwnedTools?.includes("exec")
     ? [
@@ -447,7 +476,7 @@ export function resolveClaudeCliExecutionArgs(
     : normalizedArgs;
   const executionArgs =
     context.executionMode === "side-question"
-      ? resolveClaudeCliSideQuestionExecutionArgs(baseArgs, context.nativeWebSearch)
+      ? resolveClaudeCliSideQuestionExecutionArgs(baseArgs)
       : applyClaudeCliFastModeArgs(
           applyClaudeCliEffortArgs(baseArgs, context.thinkingLevel),
           context,
@@ -457,9 +486,13 @@ export function resolveClaudeCliExecutionArgs(
         preserveSlashCommands: context.controlOperation === "compact",
       })
     : executionArgs;
+  const boundedArgs =
+    context.controlOperation === "web-search"
+      ? resolveClaudeCliWebSearchExecutionArgs(resolvedArgs, context)
+      : resolvedArgs;
   return options.excludeDynamicSystemPromptSections && context.executionMode !== "side-question"
-    ? [...resolvedArgs, CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS_ARG]
-    : resolvedArgs;
+    ? [...boundedArgs, CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS_ARG]
+    : boundedArgs;
 }
 
 export function normalizeClaudeBackendConfig(config: CliBackendConfig): CliBackendConfig {

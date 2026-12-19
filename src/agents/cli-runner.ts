@@ -91,6 +91,7 @@ import { isAgentRunDirectAbortReason } from "./run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
+  getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 import { USAGE_COST_COMPONENTS } from "./usage.js";
@@ -238,6 +239,20 @@ async function runPreparedCliAgentWithCaller(
   context: PreparedCliRunContext,
   diagnosticLifecycle?: ClaudeCliRunDiagnosticLifecycle,
 ): Promise<EmbeddedAgentRunResult> {
+  if (context.params.controlOperation === "web-search") {
+    const { nativeSearch, agentId, sessionKey } = context.params;
+    return settlePreparedCliRunWithTrajectory(context, diagnosticLifecycle, (complete) => {
+      const caller = getGatewayToolCallerIdentity();
+      if (
+        caller?.agentId !== agentId ||
+        caller?.sessionKey !== sessionKey ||
+        caller?.operationalRunInstance !== nativeSearch.nativeRun
+      ) {
+        throw new Error("Native web search lost its original tool caller.");
+      }
+      return runPreparedCliAgentOwned(context, complete, diagnosticLifecycle);
+    });
+  }
   const caller = createAdmittedGatewayToolCallerIdentity({
     admittedRunContext: context.params.admittedRunContext,
     agentId: context.params.agentId,
@@ -596,10 +611,15 @@ async function runPreparedCliAgentOwned(
       historyMessages = await loadCliSessionHistoryMessages(params);
     }
     if (turnSideEffectsDisabled) {
-      const reusableCliSessionId = isolatedCompletion
-        ? undefined
-        : resolveCliSessionId(context.reusableCliSession);
-      if (!isolatedCompletion && !reusableCliSessionId) {
+      const reusableCliSessionId =
+        isolatedCompletion || params.controlOperation === "web-search"
+          ? undefined
+          : resolveCliSessionId(context.reusableCliSession);
+      if (
+        !isolatedCompletion &&
+        params.controlOperation !== "web-search" &&
+        !reusableCliSessionId
+      ) {
         throw new Error(
           `CLI backend ${context.backendResolved.id} cannot ${params.controlOperation} without a reusable native session.`,
         );

@@ -823,28 +823,19 @@ against current policy on every wake.
 
 For access from an already-live tool invocation, use
 `sessionWork.withCurrent({ agentId, sessionKey, toolName }, async (current) => { ... })`.
-`current.nativeWebSearch` reports availability.
-`admit({ ..., nativeWebSearch: true })` saves selection, not permission.
-[`llm.complete`](/plugins/sdk-runtime/models) admits native search once per borrow;
-planning may precede it. Hidden managed tools stay denied.
 This reuses admission's source, owner and current-session checks without writing
 an accepted-work record or restoring a saved source. Compare all fields of the
 host-issued `current.target`, including `lifecycleRevision`, when accessing retained
 feature state. Recheck `current.assertCurrent()` after awaits; the borrow closes
 when the callback settles. Selectors and saved revisions cannot supply authority.
 
-For foreground resume, `withCurrent({ ..., workId })` associates the saved native
-selection under current caller authority. Plugin, tool and session incarnation
-must match. Missing bindings cannot fall back; receipt-only access needs no search
-admission. The ID grants no permission.
-
 A scheduled callback can call `sessionWork.run(id, async (current) => { ... })`.
 An unavailable result carries `retryAfterMs` only for temporary preparation failure;
 the feature must bound retries. A borrow interrupted by refresh remains closed,
 even after projection facts become ready. A retry acquires a new borrow.
 The host rereads its accepted claim and revalidates current source policy before
-issuing an immutable execution context and target. Native availability may be
-reported, but selection details remain host-private.
+issuing only `current.target`, `current.signal`, and `current.assertCurrent`. The
+callback context and its target are immutable; host-private state is not exposed.
 Normal Gateway/session/tool and model dispatch remains authoritative; the callback does
 not receive a reconstructed agent caller or arbitrary RPC privilege. The shared
 in-process dispatcher applies the same admitted-tool boundary to sibling runtime

@@ -118,8 +118,7 @@ vi.mock("../plugin-state/plugin-state-store.js", () => ({
   }),
 }));
 // mock-isolation: keep durable storage and original operator fixtures local to this host-boundary test.
-vi.mock("./runtime/gateway-request-scope.js", async (original) => ({
-  ...(await original<typeof import("./runtime/gateway-request-scope.js")>()),
+vi.mock("./runtime/gateway-request-scope.js", () => ({
   getPluginRuntimeGatewayRequestScope: () => ({ pluginId: "research" }),
 }));
 const projection = {

@@ -76,6 +76,16 @@ export { enablePluginInConfig } from "../plugins/enable.js";
 export { formatCliCommand } from "../cli/command-format.js";
 export { wrapWebContent } from "../security/external-content.js";
 
+export async function runPreparedNativeWebSearch(prompt: string): Promise<readonly unknown[]> {
+  const { getPluginRuntimeGatewayRequestScope } =
+    await import("../plugins/runtime/gateway-request-scope.js");
+  const execute = getPluginRuntimeGatewayRequestScope()?.runPreparedNativeWebSearch;
+  if (!execute) {
+    throw new Error("Native search is unavailable for this request.");
+  }
+  return await execute(prompt);
+}
+
 export { nativeWebSearchCodecs } from "./provider-web-search-codecs.js";
 export {
   buildResponsesSearchPayload,

@@ -382,7 +382,8 @@
   ],
   "contracts": {
     "mediaUnderstandingProviders": ["anthropic"],
-    "usageProviders": ["anthropic"]
+    "usageProviders": ["anthropic"],
+    "webSearchProviders": ["claude-cli"]
   },
   "mediaUnderstandingProviderMetadata": {
     "anthropic": {

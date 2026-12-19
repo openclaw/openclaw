@@ -269,39 +269,6 @@ async function runIsolatedCompletionOwned(
           "The check requires the selected host credential and model.",
         );
       }
-      if (request.nativeWebSearch) {
-        const binding = request.nativeWebSearch;
-        const bindingProvider = resolveIsolatedCompletionProvider({
-          provider: binding.provider,
-          config,
-          agentHarnessRuntimeOverride: binding.backendId,
-        }).provider;
-        const backend = cliOwner
-          ? resolveCliBackendConfig(cliOwner, config, { agentId })
-          : undefined;
-        const managed = backend?.resolveManagedNativeTools?.({ config, agentId }) ?? [];
-        if (
-          !backend ||
-          cliOwner !== binding.backendId ||
-          provider !== bindingProvider ||
-          request.model !== binding.model ||
-          request.authProfileId !== binding.authProfileId ||
-          config.tools?.web?.search?.enabled === false ||
-          config.tools?.web?.search?.provider?.trim() ||
-          !binding.tools.length ||
-          !binding.tools.every(
-            (name) =>
-              managed.includes(name) &&
-              backend.projectNativeToolAuthority?.([name]).length === 1 &&
-              backend.projectNativeToolAuthority([name])[0] === "web_search",
-          )
-        ) {
-          throw new IsolatedCompletionError(
-            "unsupported",
-            "The admitted native web search route is unavailable.",
-          );
-        }
-      }
       if (cliOwner) {
         return await withTempWorkspace(
           { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-isolated-completion-" },
@@ -311,21 +278,19 @@ async function runIsolatedCompletionOwned(
             const { cliBackendAcceptsAuthProfileForwarding, resolveCliExecutionAuthProfileId } =
               await import("./cli-execution-auth.js");
             request.assertCurrent?.();
-            const authProfileId =
-              (!request.nativeWebSearch || request.authProfileId !== undefined) &&
-              cliBackendAcceptsAuthProfileForwarding({
-                provider: cliOwner,
-                config: request.config,
-                agentId: request.agentId,
-              })
-                ? await resolveCliExecutionAuthProfileId({
-                    cliExecutionProvider: cliOwner,
-                    authProfileProvider: provider,
-                    config: request.config,
-                    agentDir: request.agentDir,
-                    selected: { authProfileId: request.authProfileId },
-                  })
-                : request.authProfileId;
+            const authProfileId = cliBackendAcceptsAuthProfileForwarding({
+              provider: cliOwner,
+              config: request.config,
+              agentId: request.agentId,
+            })
+              ? await resolveCliExecutionAuthProfileId({
+                  cliExecutionProvider: cliOwner,
+                  authProfileProvider: provider,
+                  config: request.config,
+                  agentDir: request.agentDir,
+                  selected: { authProfileId: request.authProfileId },
+                })
+              : request.authProfileId;
             request.assertCurrent?.();
             const sessionId = `isolated-completion-${randomUUID()}`;
             const preparedRunAdmission = prepareSystemAgentRunAdmission(
@@ -356,7 +321,6 @@ async function runIsolatedCompletionOwned(
                   modelProvider: provider,
                   requesterModel: { provider, model: request.model },
                   model: request.model,
-                  contextWindow: request.nativeWebSearch?.contextWindow,
                   authProfileId,
                   thinkLevel: request.thinkLevel,
                   streamParams: resolveIsolatedStreamParams(request),
@@ -364,12 +328,8 @@ async function runIsolatedCompletionOwned(
                   assertCurrent: request.assertCurrent,
                   mapOperatorAuthorizationError: request.mapOperatorAuthorizationError,
                   executionMode: "side-question",
-                  nativeWebSearch: request.nativeWebSearch ? true : undefined,
-                  cliToolAvailability: {
-                    native: request.nativeWebSearch ? [...request.nativeWebSearch.tools] : [],
-                    openClaw: [],
-                  },
-                  disableTools: !request.nativeWebSearch,
+                  cliToolAvailability: { native: [], openClaw: [] },
+                  disableTools: true,
                   disableCliLiveSession: true,
                   cleanupCliLiveSessionOnRunEnd: true,
                   cleanupBundleMcpOnRunEnd: true,
@@ -428,13 +388,11 @@ async function runIsolatedCompletionOwned(
                   "Isolated CLI completion returned non-text output; result rejected.",
                 );
               }
-              const text = request.nativeWebSearch
-                ? (result.meta?.finalAssistantVisibleText ?? "").trim()
-                : payloads
-                    .filter((payload) => !payload.isReasoning && payload.text !== undefined)
-                    .map((payload) => payload.text ?? "")
-                    .join("\n")
-                    .trim();
+              const text = payloads
+                .filter((payload) => !payload.isReasoning && payload.text !== undefined)
+                .map((payload) => payload.text ?? "")
+                .join("\n")
+                .trim();
               const backend = resolveCliBackendConfig(cliOwner, request.config, {
                 agentId: request.agentId,
               });

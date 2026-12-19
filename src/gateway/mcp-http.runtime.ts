@@ -72,6 +72,7 @@ export type McpLoopbackScopedTools = {
   workspaceDir: string | undefined;
   tools: McpLoopbackTool[];
   toolSchema: McpToolSchemaEntry[];
+  nativeToolAuthorities?: readonly string[];
   sessionFacts: ReturnType<typeof captureMcpCatalogSessionFacts>;
   reusable: boolean;
 };
@@ -433,6 +434,9 @@ async function constructMcpLoopbackTools(
     workspaceDir: scoped.workspaceDir,
     tools: tools.filter((tool) => presentedNames.has(tool.name)),
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
+    ...(scoped.nativeToolAuthorities
+      ? { nativeToolAuthorities: scoped.nativeToolAuthorities }
+      : {}),
     sessionFacts,
     reusable:
       !sessionFacts && !params.nodeExecAvailability && !params.pairedComputerUseAvailability,

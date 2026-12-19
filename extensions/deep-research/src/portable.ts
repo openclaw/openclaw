@@ -20,7 +20,6 @@ export type ResearchIO = {
     prompt: string,
     signal: AbortSignal,
   ) => Promise<{ text: string; tokens?: number; model?: string; route?: ResearchResult["route"] }>;
-  discover?: ResearchIO["complete"];
   search: (query: string, signal: AbortSignal) => Promise<Array<{ url: string; title: string }>>;
   fetch: (
     url: string,
@@ -30,9 +29,6 @@ export type ResearchIO = {
   assertCurrent: () => void;
   progress: (message: string, observation?: ResearchObservation) => void | Promise<void>;
 };
-const discoverySchema = Type.Object({
-  results: Type.Array(Type.Object({ url: Type.String(), title: Type.Optional(Type.String()) })),
-});
 const planSchema = Type.Object(
   {
     questions: Type.Array(Type.String({ minLength: 1, maxLength: 500 }), {
@@ -225,23 +221,17 @@ export async function runPortableResearch(
     usage[kind]++;
   };
   let retainedBytes = 0;
-  const model = async (prompt: string, discover?: ResearchIO["complete"]) => {
+  const model = async (prompt: string) => {
     admit("modelCalls");
     let result: Awaited<ReturnType<ResearchIO["complete"]>>;
     try {
-      result = await (discover ?? io.complete)(prompt, signal);
+      result = await io.complete(prompt, signal);
     } catch {
-      usage.tokensComplete = false;
       current();
       throw new ModelUnavailable("The model did not produce a complete response.");
     }
-    if (result.tokens === undefined) {
-      usage.tokensComplete = false;
-    } else {
-      usage.reportedTokens += result.tokens;
-    }
     current();
-    if (!discover && result.route) {
+    if (result.route) {
       if (
         route.runtime !== "unobserved" &&
         (route.runtime !== result.route.runtime ||
@@ -253,8 +243,13 @@ export async function runPortableResearch(
         );
       }
       route = result.route;
-    } else if (!discover && result.model) {
+    } else if (result.model) {
       route = { model: result.model, runtime: "unobserved" };
+    }
+    if (result.tokens === undefined) {
+      usage.tokensComplete = false;
+    } else {
+      usage.reportedTokens += result.tokens;
     }
     try {
       return parseJson(result.text);
@@ -343,18 +338,10 @@ export async function runPortableResearch(
       if (seenQueries.has(query)) {
         continue;
       }
-      if (io.discover && budget.modelCalls - usage.modelCalls < 3) {
-        gaps.push(
-          "Further search was omitted to reserve the remaining model calls for assessing retained evidence.",
-        );
-        break;
-      }
       seenQueries.add(query);
       admit("searches");
       try {
-        const hits = io.discover
-          ? parseValue(discoverySchema, await model(query, io.discover)).results
-          : await io.search(query, signal);
+        const hits = await io.search(query, signal);
         current();
         urls.push(...hits.map((hit) => hit.url));
       } catch {
@@ -550,7 +537,7 @@ export async function runPortableResearch(
     gaps,
     limitations: [
       "Exact quotes and a fallible model support audit reduce unsupported claims; they do not establish truth or completeness.",
-      "Research requests and deadline are bounded; a native discovery request may make multiple model or search calls. Token totals are observed, not a hard spending cap.",
+      "Call counts and deadline are bounded; token totals are observed, not a hard spending cap.",
       "Source policy filters selected evidence; it is not a network firewall.",
     ],
     usage,

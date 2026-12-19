@@ -83,7 +83,6 @@ function primeCompletionMocks() {
       cacheWrite: 0,
       totalTokens: 5,
     },
-    diagnosticUsage: { input: 30, output: 20 },
   });
 }
 

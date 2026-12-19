@@ -359,6 +359,15 @@ function* createOpenClawToolsSteps(
   let webSearchTool = createWebSearchTool({
     ...options,
     ...searchContext,
+    hookContext: {
+      ...options?.beforeToolCallHookContext,
+      config: resolvedConfig,
+      agentId: sessionAgentId,
+      sessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+      sessionId: options?.sessionId,
+      runId: options?.runId,
+      workspaceDir,
+    },
     enabled: options?.webSearchEnabled,
     runtimeWebSearch: runtimeWebTools?.search,
     lateBindRuntimeConfig: true,
