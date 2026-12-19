@@ -299,11 +299,11 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     var attachmentFailureReason: String? {
         switch self.attachmentErrorCode {
         case nil: nil
-        case "file-not-found": String(localized: "Not sent. File not found. Check the path and try again.")
-        case "file-too-large": String(localized: "Not sent. This file is too large to attach.")
-        case "unsupported-format": String(localized: "Not sent. This file format isn’t supported.")
-        case "invalid-reference": String(localized: "Not sent. Check the file path or URL and try again.")
-        default: String(localized: "Not sent. Ask the agent to send the file again.")
+        case "file-not-found": String(localized: "File not found")
+        case "file-too-large": String(localized: "File too large")
+        case "unsupported-format": String(localized: "Unsupported format")
+        case "invalid-reference": String(localized: "Invalid path or URL")
+        default: String(localized: "Not sent")
         }
     }
 
