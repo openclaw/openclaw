@@ -20,7 +20,20 @@ export function createMockRoute(route?: Partial<MockRoute>): MockRoute {
 
 export function fileChooserPage() {
   const events = new EventEmitter();
+  const frame = {
+    url: vi.fn(() => "https://app.example.com/form"),
+    parentFrame: vi.fn((): object | null => null),
+  };
+  const clicked = {
+    ownerFrame: vi.fn(async (): Promise<object | null> => frame),
+    dispose: vi.fn(async () => {}),
+  };
+  const chooserInput = {
+    ownerFrame: vi.fn(async (): Promise<object | null> => frame),
+    evaluate: vi.fn(async (..._args: unknown[]) => true),
+  };
   const fileChooser = {
+    element: vi.fn(() => chooserInput),
     setFiles: vi.fn(
       async (_paths: string[], _options: { timeout: number; signal: AbortSignal }) => {},
     ),
@@ -35,6 +48,10 @@ export function fileChooserPage() {
   return {
     currentPage: { waitForEvent, keyboard: { press } },
     fileChooser,
+    frame,
+    chooserInput,
+    clicked,
+    refLocator: { elementHandle: vi.fn(async () => clicked) },
     waitForEvent,
     press,
     emitChooser: () => {

@@ -5,6 +5,7 @@ import {
   getPwToolsCoreSessionMocks,
   installPwToolsCoreTestHooks,
   setPwToolsCoreCurrentPage,
+  setPwToolsCoreCurrentRefLocator,
 } from "./pw-tools-core.test-harness.js";
 
 const pathMocks = vi.hoisted(() => ({
@@ -64,6 +65,7 @@ describe("armFileUploadViaPlaywright upload path validation", () => {
     vi.clearAllMocks();
     page = fileChooserPage();
     setPwToolsCoreCurrentPage(page.currentPage);
+    setPwToolsCoreCurrentRefLocator(page.refLocator);
     interactionMocks.clickViaPlaywright.mockReset().mockResolvedValue(undefined);
     pathMocks.resolveStrictExistingUploadPaths.mockResolvedValue({
       ok: true,
@@ -158,6 +160,77 @@ describe("armFileUploadViaPlaywright upload path validation", () => {
     expect(page.press).not.toHaveBeenCalled();
     expect(page.fileChooser.setFiles).not.toHaveBeenCalled();
     expect(page.listenerCount()).toBe(0);
+  });
+
+  it.each(["frame", "document"] as const)(
+    "refuses a chooser from another %s than the clicked element",
+    async (mismatch) => {
+      if (mismatch === "frame") {
+        page.chooserInput.ownerFrame.mockResolvedValue({
+          url: () => "https://ads.example.net/frame",
+          parentFrame: () => page.frame,
+        });
+      } else {
+        page.chooserInput.evaluate.mockResolvedValue(false);
+      }
+      interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());
+
+      await expect(startUpload("e12")).rejects.toThrow(
+        "File chooser did not open from the clicked element's page",
+      );
+      expect(page.fileChooser.setFiles).not.toHaveBeenCalled();
+      expect(page.press).toHaveBeenCalledExactlyOnceWith("Escape");
+      expect(page.clicked.dispose).toHaveBeenCalledOnce();
+      expect(page.listenerCount()).toBe(0);
+    },
+  );
+
+  it.each([
+    ["a same-origin child frame", "https://app.example.com/picker"],
+    ["an about:blank child frame", "about:blank"],
+  ])("fills a chooser that the clicked control opened in %s", async (_label, url) => {
+    page.chooserInput.ownerFrame.mockResolvedValue({
+      url: () => url,
+      parentFrame: () => page.frame,
+    });
+    interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());
+
+    await startUpload("e12");
+    expect(page.fileChooser.setFiles).toHaveBeenCalledOnce();
+    expect(page.clicked.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("settles a cancelled upload whose chooser check stalls, and the next upload completes", async () => {
+    const stalled = createDeferred<object | null>();
+    page.chooserInput.ownerFrame.mockImplementationOnce(() => stalled.promise);
+    page.clicked.dispose.mockImplementationOnce(() => new Promise<void>(() => {}));
+    interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());
+    const cancel = new AbortController();
+
+    const first = startUpload("e12", { signal: cancel.signal });
+    const settled = Promise.allSettled([first]);
+    await vi.waitFor(() => expect(page.chooserInput.ownerFrame).toHaveBeenCalledOnce());
+    cancel.abort(new Error("upload cancelled"));
+    expect(await settled).toMatchObject([
+      { status: "rejected", reason: { message: "upload cancelled" } },
+    ]);
+    expect(page.fileChooser.setFiles).not.toHaveBeenCalled();
+
+    await startUpload("e12");
+    expect(page.fileChooser.setFiles).toHaveBeenCalledOnce();
+    stalled.resolve(page.frame);
+    await Promise.resolve();
+    expect(page.fileChooser.setFiles).toHaveBeenCalledOnce();
+    expect(page.listenerCount()).toBe(0);
+  });
+
+  it("fills a chooser opened by the clicked element", async () => {
+    interactionMocks.clickViaPlaywright.mockImplementation(async () => page.emitChooser());
+
+    await startUpload("e12");
+    expect(page.fileChooser.setFiles).toHaveBeenCalledOnce();
+    expect(page.chooserInput.evaluate).toHaveBeenCalledWith(expect.any(Function), page.clicked);
+    expect(page.clicked.dispose).toHaveBeenCalledOnce();
   });
 
   it("bounds file assignment by the same request deadline", async () => {
