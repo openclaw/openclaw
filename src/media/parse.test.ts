@@ -61,7 +61,7 @@ describe("splitMediaFromOutput", () => {
   it.each(["**", "*", "__", "_", "`", "``"])(
     "attaches a whole MEDIA line wrapped in %s, preserving its caption and footer",
     (marker) => {
-      const clipPath = "deliveries/dear_openclaw/clip.mp4";
+      const clipPath = "deliveries/dear_openclaw/my__clip.mp4";
       const input = `Video\r\n  ${marker}MEDIA:${clipPath}${marker}  \r\nLearned`;
       expectParsedMediaOutputCase(input, { text: "Video\r\nLearned", mediaUrls: [clipPath] });
     },
@@ -71,6 +71,7 @@ describe("splitMediaFromOutput", () => {
     for (const line of [
       "Use **MEDIA:deliveries/clip.mp4** here.",
       "**MEDIA:deliveries/clip.mp4** with **details**",
+      "_MEDIA:deliveries/my__clip.mp4_ with _details_",
       "`MEDIA:deliveries/clip.mp4` and `an example`",
       "**MEDIA:deliveries/clip.mp4*",
       "*MEDIA:deliveries/clip.mp4**",

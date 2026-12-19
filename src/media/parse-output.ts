@@ -33,10 +33,10 @@ function mediaDirectiveLine(line: string): string | undefined {
   if (/\s$/.test(inner) || inner.endsWith(marker.charAt(0))) {
     return undefined;
   }
-  if (marker === "_" ? /_(?![\p{L}\p{N}])/u.test(inner) : inner.includes(marker)) {
-    return undefined;
-  }
-  return inner;
+  const closesEarly = marker.startsWith("_")
+    ? /_(?![_\p{L}\p{N}])/u.test(inner)
+    : inner.includes(marker);
+  return closesEarly ? undefined : inner;
 }
 
 const RENDERABLE_ASSISTANT_MEDIA_PREFIX_RE =
