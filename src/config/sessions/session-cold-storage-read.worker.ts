@@ -1,6 +1,11 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { DatabaseSync } from "node:sqlite";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   createVisibleAssistantResultEventMatcher,
@@ -10,12 +15,19 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contra
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
+import { tableExists, tableHasColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import type {
   TranscriptEvent,
   LatestTranscriptAssistantText,
 } from "./session-accessor.sqlite-contract.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
+import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptStorageRow,
+} from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import {
   hasSessionTranscriptMessageInDatabase,
@@ -24,7 +36,7 @@ import {
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
 import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
-import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
+import { decodeSessionColdRecords, SessionColdArchiveError } from "./session-cold-storage-codec.js";
 import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
 import {
   readSessionColdMetadataInDatabase,
@@ -56,6 +68,7 @@ import type {
   SessionTranscriptReportReadResult,
 } from "./session-transcript-worker.types.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
+import { transcriptEventJsonSql } from "./transcript-payload-read.js";
 
 export function readSessionColdStorageInventoryInWorker(
   options: OpenClawAgentDatabaseOptions,
@@ -412,4 +425,170 @@ export function findSessionTranscriptEventInWorker(
       );
     },
   );
+}
+
+export function readLegacyWorkerPromptRepairSnapshot<Plan>(
+  database: DatabaseSync,
+  sessionId: string,
+  sourceStorePath: string,
+  isCandidate: (event: unknown) => boolean,
+  planner: (rows: Iterable<Pick<SqliteTranscriptStorageRow, "eventJson" | "seq">>) => Plan,
+):
+  | {
+      ok: true;
+      snapshot: SqliteTranscriptSnapshotDigest;
+      plan: Plan;
+      cold: boolean;
+    }
+  | { ok: false; error: unknown } {
+  let iterator:
+    | IterableIterator<{ event_json: string | null; navigation_json?: string | null; seq: number }>
+    | undefined;
+  let planningRows:
+    | Generator<Pick<SqliteTranscriptStorageRow, "eventJson" | "seq">, void>
+    | undefined;
+  const unreadable = new Error("Transcript contains unreadable or malformed rows");
+  const parse = (text: string): unknown => {
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) {
+        throw error;
+      }
+      throw unreadable;
+    }
+  };
+  try {
+    const compressed = tableHasColumn(database, "transcript_events", "event_zstd");
+    const events = getNodeSqliteKysely<DB>(database)
+      .selectFrom("transcript_events")
+      .where("session_id", "=", sessionId)
+      .orderBy("seq", "asc");
+    const payloadRows = compressed
+      ? events.select([transcriptEventJsonSql(database).as("event_json"), "seq"])
+      : events.select(["event_json", "seq"]);
+    const candidates = compressed
+      ? events.select(["event_json", "navigation_json", "seq"])
+      : payloadRows;
+    const archive = tableExists(database, "session_transcript_cold_archives")
+      ? readSessionColdTranscript(database, sessionId)
+      : undefined;
+    const coldRows = function* () {
+      if (archive) {
+        for (const chunk of readVerifiedSessionColdChunks(database, sourceStorePath, archive)) {
+          const records = decodeSessionColdRecords(chunk.bytes, chunk.archive);
+          try {
+            while (true) {
+              let next: ReturnType<typeof records.next>;
+              try {
+                next = records.next();
+              } catch {
+                throw unreadable;
+              }
+              if (next.done) {
+                break;
+              }
+              const record = next.value;
+              if (record.kind === "event") {
+                yield { eventJson: record.row.event_json, seq: record.row.seq };
+              }
+            }
+          } finally {
+            records.return(undefined);
+          }
+        }
+      }
+    };
+    let candidateFound = false;
+    if (archive) {
+      for (const row of coldRows()) {
+        if (isCandidate(parse(row.eventJson))) {
+          candidateFound = true;
+          break;
+        }
+      }
+    } else {
+      iterator = iterateSqliteQuerySync(database, candidates);
+      for (const row of iterator) {
+        if (typeof row.seq !== "number") {
+          throw unreadable;
+        }
+        let eventJson = row.event_json;
+        if (typeof eventJson !== "string") {
+          if (typeof row.navigation_json === "string") {
+            const metadata = parse(row.navigation_json);
+            if (metadata === null) {
+              throw unreadable;
+            }
+            const navigation = isRecord(metadata) ? metadata.navigation : undefined;
+            if (
+              isRecord(navigation) &&
+              (navigation.type !== "message" ||
+                (isRecord(navigation.message) && navigation.message.role !== "user"))
+            ) {
+              continue;
+            }
+          }
+          eventJson =
+            executeSqliteQueryTakeFirstSync(database, payloadRows.where("seq", "=", row.seq))
+              ?.event_json ?? null;
+        }
+        if (typeof eventJson !== "string") {
+          throw unreadable;
+        }
+        if (isCandidate(parse(eventJson))) {
+          candidateFound = true;
+          break;
+        }
+      }
+    }
+    let snapshot = createEmptySqliteTranscriptSnapshotDigest();
+    if (!candidateFound) {
+      return { ok: true, snapshot, plan: planner([]), cold: Boolean(archive) };
+    }
+    if (!archive) {
+      iterator = iterateSqliteQuerySync(database, payloadRows);
+    }
+    const hotRows = function* () {
+      if (iterator) {
+        for (const row of iterator) {
+          if (typeof row.event_json !== "string" || typeof row.seq !== "number") {
+            throw unreadable;
+          }
+          yield { eventJson: row.event_json, seq: row.seq };
+        }
+      }
+    };
+    let complete = false;
+    const verifiedRows = function* () {
+      for (const row of archive ? coldRows() : hotRows()) {
+        parse(row.eventJson);
+        snapshot = appendSqliteTranscriptSnapshotDigestRow(snapshot, row);
+        yield row;
+      }
+      complete = true;
+    };
+    planningRows = verifiedRows();
+    const plan = planner(planningRows);
+    if (!complete) {
+      throw new Error("Transcript planner did not consume the complete history");
+    }
+    return { ok: true, snapshot, plan, cold: Boolean(archive) };
+  } catch (error) {
+    if (
+      error !== unreadable &&
+      !(error instanceof SessionColdArchiveError) &&
+      !(error instanceof SessionTranscriptColdError) &&
+      !(error instanceof Error && "code" in error && error.code === "TRANSCRIPT_CORRUPT")
+    ) {
+      throw error;
+    }
+    return { ok: false, error: unreadable };
+  } finally {
+    try {
+      planningRows?.return();
+    } finally {
+      iterator?.return?.();
+    }
+  }
 }

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { LegacyWorkerPromptRepairSnapshot } from "../config/sessions/session-accessor.sqlite-archive-types.js";
 import {
   appendSqliteTranscriptSnapshotDigestRow,
   createEmptySqliteTranscriptSnapshotDigest,
@@ -12,7 +13,9 @@ import {
   readTranscriptPayload,
   transcriptEventJsonSql,
 } from "../config/sessions/transcript-payload.js";
-import { iterateSqliteQuerySync } from "../infra/kysely-sync.js";
+import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import type { SqliteReadOnlyDatabaseSource } from "../infra/sqlite-snapshot-source.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 
 type TranscriptSnapshotDigest = SqliteTranscriptSnapshotDigest;
@@ -43,7 +46,11 @@ export class ReadOnlySqliteTranscriptReader {
   private readonly labelRowsSql: string;
   private readonly labelDetectionSql: string;
 
-  constructor(private readonly database: DatabaseSync) {
+  constructor(
+    private readonly database: DatabaseSync,
+    private readonly sourceStorePath?: string,
+    private readonly source?: SqliteReadOnlyDatabaseSource,
+  ) {
     this.compressed = tableHasColumn(database, "transcript_events", "event_zstd");
     this.eventJsonSql = this.compressed
       ? transcriptEventJsonSql(database).compile(getSessionKysely(database)).sql
@@ -54,18 +61,20 @@ export class ReadOnlySqliteTranscriptReader {
       : this.labelRowsSql;
   }
 
-  sessionIds(): string[] {
+  sessionIds(includeCold = false): string[] {
     if (!tableExists(this.database, "transcript_events")) {
       return [];
     }
-    const hotOnly = tableExists(this.database, "session_transcript_cold_archives")
-      ? " WHERE session_id NOT IN (SELECT session_id FROM session_transcript_cold_archives)"
-      : "";
-    const rows = this.database
-      .prepare(
-        `SELECT DISTINCT session_id FROM transcript_events${hotOnly} ORDER BY session_id ASC`,
-      )
-      .all();
+    const db = getSessionKysely(this.database);
+    let query = db.selectFrom("transcript_events").select("session_id").distinct();
+    if (tableExists(this.database, "session_transcript_cold_archives")) {
+      query = includeCold
+        ? query.union(db.selectFrom("session_transcript_cold_archives").select("session_id"))
+        : query.where("session_id", "not in", (eb) =>
+            eb.selectFrom("session_transcript_cold_archives").select("session_id"),
+          );
+    }
+    const rows = executeSqliteQuerySync(this.database, query.orderBy("session_id", "asc")).rows;
     return rows.flatMap((row) => (typeof row.session_id === "string" ? [row.session_id] : []));
   }
 
@@ -213,6 +222,28 @@ export class ReadOnlySqliteTranscriptReader {
       resetReadIterator(iterator);
       return { ok: false, error };
     }
+  }
+
+  async userPromptRepairSnapshots(
+    sessionIds: readonly string[],
+  ): Promise<Map<string, LegacyWorkerPromptRepairSnapshot>> {
+    const signal = resolveSqliteInspectionSignal();
+    signal?.throwIfAborted();
+    if (sessionIds.length === 0) {
+      return new Map();
+    }
+    const source = this.source;
+    if (!source) {
+      throw new Error("Transcript inspection requires an admitted source");
+    }
+    const { readLegacyWorkerPromptRepairSnapshots } =
+      await import("../config/sessions/session-accessor.sqlite-archive.js");
+    return readLegacyWorkerPromptRepairSnapshots({
+      source,
+      sourceStorePath: this.sourceStorePath ?? source.admission.canonicalPath,
+      sessionIds,
+      signal,
+    });
   }
 
   headerlessSnapshot(

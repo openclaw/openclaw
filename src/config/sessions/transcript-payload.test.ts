@@ -1,9 +1,10 @@
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { sql } from "kysely";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createLegacyWorkerPromptFixture } from "../../commands/doctor-session-legacy-worker-prompts.test-support.js";
 import { jsonValid } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
@@ -24,6 +25,7 @@ import {
   projectModelContextNavigationSql,
   projectResetBoundaryNavigationSql,
 } from "./session-model-context-projection.js";
+import { readTranscriptPayloadNavigation } from "./transcript-payload-navigation.js";
 import {
   createTranscriptEventInserter,
   createTranscriptPayloadUpdater,
@@ -122,6 +124,43 @@ function compressedRecord(bytes: Uint8Array, rawBytes = bytes.byteLength): Paylo
   };
 }
 
+function largeNavigationEvents() {
+  const data = "x".repeat(128 * 1024);
+  const turn = createLegacyWorkerPromptFixture({
+    text: "Keep the attachment.",
+    imageData: data,
+    rule: "Rule A.",
+  });
+  const user = JSON.stringify({
+    ...turn.user,
+    id: "candidate-0",
+    parentId: "base-checkpoint",
+    message: {
+      ...turn.user.message,
+      content: [
+        ...turn.user.message.content,
+        { type: "image", data: "second-image", mimeType: "image/png" },
+      ],
+      __openclaw: turn.metadata,
+    },
+  });
+  const checkpoint = JSON.stringify({
+    type: "custom",
+    id: "checkpoint-0",
+    parentId: "answer-0",
+    customType: "openclaw.system-prompt",
+    unrelated: { keep: 0 },
+    data: {
+      ...turn.checkpoint,
+      renderedPrefix: turn.checkpoint.prefix,
+      restart: false,
+      tools: [{ name: "large-tool", inputSchema: { type: "object", description: data } }],
+    },
+  });
+  const duplicate = `{"type":"message","type":"custom","id":"first","id":"last","message":{"role":"user","content":[{"type":"image","data":"${data}"}]},"data":{"tools":[{"description":"${data}"}]}}`;
+  return { user, checkpoint, duplicate };
+}
+
 describe("transcript payload storage boundary", () => {
   it("prepares UTF-8 frames without decoding a duplicate event string", () => {
     using database = openNodeSqliteDatabase(":memory:");
@@ -158,6 +197,88 @@ describe("transcript payload storage boundary", () => {
       const identity = prepareTranscriptPayload(database, malformed);
       expect(identity.event_json).toBe(malformed);
       expect(identity.event_zstd).toBeNull();
+    }
+  });
+
+  it.skipIf(!nodeSqlite.supportsNodeSqliteJsonb())(
+    "converts each large navigation input to native JSONB once",
+    () => {
+      const { user, checkpoint, duplicate } = largeNavigationEvents();
+      using native = openNodeSqliteDatabase(":memory:");
+      using database = openNodeSqliteDatabase(":memory:");
+      admitSqliteSchema(native);
+      admitSqliteSchema(database);
+      const convert = native.prepare("SELECT jsonb(?) AS value");
+      let conversions = 0;
+      database.function("jsonb", { deterministic: true }, (value) => {
+        conversions++;
+        return convert.get(value)?.value ?? null;
+      });
+      for (const input of [user, checkpoint, duplicate]) {
+        const expected = prepareTranscriptPayload(native, input);
+        conversions = 0;
+        const actual = prepareTranscriptPayload(database, input);
+        if (input === duplicate) {
+          expect(conversions).toBeLessThanOrEqual(1);
+        } else {
+          expect(conversions).toBe(1);
+        }
+        expect(actual).toEqual(expected);
+        expect(readTranscriptPayload(actual)).toBe(input);
+        expect(Buffer.byteLength(actual.navigation_json ?? "")).toBeLessThanOrEqual(16 * 1024);
+      }
+      conversions = 0;
+      expect(readTranscriptPayloadNavigation(database, user, "{")).toBeNull();
+      expect(readTranscriptPayloadNavigation(database, "{", '{"kind":"ignored"}')).toBeNull();
+      expect(conversions).toBe(0);
+    },
+  );
+
+  it.skipIf(
+    typeof nodeSqlite.requireNodeSqlite().DatabaseSync.prototype.setAuthorizer !== "function",
+  )("reads large navigation inputs without implicit statement recompilation", () => {
+    const { user, checkpoint } = largeNavigationEvents();
+    using database = openNodeSqliteDatabase(":memory:");
+    admitSqliteSchema(database);
+    const capture = (event: string) => {
+      const captured: { sql: string; bindings: SQLInputValue[] }[] = [];
+      const observation = observeSqliteReadSql(
+        nodeSqlite.requireNodeSqlite().StatementSync.prototype,
+        (query, bindings) => {
+          if (captured.length === 0 && query.includes("navigation_json")) {
+            captured.push({ sql: query, bindings: [...bindings] as SQLInputValue[] });
+          }
+        },
+      );
+      try {
+        readTranscriptPayloadNavigation(database, event, '{"kind":"ignored"}');
+      } finally {
+        observation.restore();
+      }
+      expect(captured).toHaveLength(1);
+      return captured[0]!;
+    };
+    const first = capture(user);
+    const second = capture(checkpoint);
+    expect(second.sql).toBe(first.sql);
+    const held = database.prepare(first.sql);
+    let callbacks = 0;
+    database.setAuthorizer(() => {
+      callbacks++;
+      return nodeSqlite.requireNodeSqlite().constants.SQLITE_OK;
+    });
+    try {
+      held.get(...first.bindings);
+      callbacks = 0;
+      for (const { bindings } of [second, first, first, second]) {
+        held.get(...bindings);
+      }
+      expect(callbacks).toBe(0);
+      database.exec("CREATE TABLE statement_schema_change (id INTEGER)");
+      held.get(...first.bindings);
+      expect(callbacks).toBeGreaterThan(0);
+    } finally {
+      database.setAuthorizer(null);
     }
   });
 

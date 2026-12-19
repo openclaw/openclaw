@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as fileDescriptor from "./file-descriptor.js";
 import { corruptSqliteIndexKey } from "./sqlite-index-corruption.test-support.js";
 import {
+  backupDoctorSqliteRepair,
   repairDoctorSqliteIndexCorruption as repairDoctor,
   repairDoctorSqliteIndexCorruptionAsync as repairDoctorAsync,
 } from "./sqlite-index-recovery.js";
@@ -224,3 +225,43 @@ it("removes incomplete recovery output when its copy is cancelled", async () => 
     expect(fs.existsSync(root)).toBe(false);
   }
 });
+
+it.each([false, true])(
+  "prepares the private recovery snapshot before publication (failure: %s)",
+  async (fail) => {
+    const directory = tempDirs.make("prepared-recovery-");
+    const pathname = path.join(directory, "state.sqlite");
+    using source = new DatabaseSync(pathname);
+    source.exec("CREATE TABLE saved(value TEXT); INSERT INTO saved VALUES ('original')");
+    let prepared = false;
+    const backup = withSqliteReadOnlyWorkerScope(() =>
+      backupDoctorSqliteRepair(pathname, "transcript-directives", {
+        async prepareSnapshot(database) {
+          expect(database.location()).not.toBe(pathname);
+          await Promise.resolve();
+          database.exec("PRAGMA journal_mode = WAL; UPDATE saved SET value = 'prepared'");
+          prepared = true;
+          if (fail) {
+            throw new Error("snapshot preparation failed");
+          }
+        },
+      }),
+    );
+    if (fail) {
+      await expect(backup).rejects.toThrow("snapshot preparation failed");
+      expect(
+        fs
+          .readdirSync(directory)
+          .filter((name) => name.startsWith("openclaw-transcript-directives-recovery-")),
+      ).toEqual([]);
+    } else {
+      const backupPath = await backup;
+      using copy = new DatabaseSync(backupPath, { readOnly: true });
+      expect(copy.prepare("SELECT value FROM saved").get()).toEqual({ value: "prepared" });
+      expect(copy.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+      expect(fs.existsSync(`${backupPath}-wal`)).toBe(false);
+    }
+    expect(prepared).toBe(true);
+    expect(source.prepare("SELECT value FROM saved").get()).toEqual({ value: "original" });
+  },
+);
