@@ -10,6 +10,7 @@ import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
+import { parseDeliveryQueueCompletionRetention } from "../delivery-queue-sqlite.types.js";
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
 import { runWithQuestionChannelDeliveries } from "../question-channel-runtime.js";
@@ -307,6 +308,19 @@ async function runOutboundDeliveryWithQueue(
     emitPreQueueFailure();
     throw new Error(
       `Required durable message send is unsupported for ${channel}: unknown-send reconciliation requires exactly one payload`,
+    );
+  }
+  if (
+    params.deliveryQueueId === undefined &&
+    params.completionRetention !== undefined &&
+    !parseDeliveryQueueCompletionRetention(
+      params.completionRetention,
+      params.deliveryIntentId ?? "",
+    )
+  ) {
+    emitPreQueueFailure();
+    throw new Error(
+      `Invalid bounded delivery completion retention: ${params.deliveryIntentId ?? "(no delivery intent)"}`,
     );
   }
   if (params.deferredDeliveryAdmissionPassed !== true) {

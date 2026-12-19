@@ -413,6 +413,27 @@ describe("durable outbound queue delivery", () => {
     expect(sendMatrix).toHaveBeenCalledOnce();
   });
 
+  it("refuses a bounded receipt its delivery intent cannot own before sending", async () => {
+    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "unowned-receipt-message" });
+    const deliveryIntentId = "restart-resume:unowned-receipt";
+
+    await expect(
+      deliverMatrix({
+        payloads: [{ text: "never sent" }],
+        deps: { matrix: sendMatrix },
+        bestEffort: true,
+        queuePolicy: "best_effort",
+        deliveryIntentId,
+        completionRetention: boundedCronCompletionRetention,
+        reusePendingDeliveryIntent: true,
+      }),
+    ).rejects.toThrow(`Invalid bounded delivery completion retention: ${deliveryIntentId}`);
+    expect(sendMatrix).not.toHaveBeenCalled();
+    expect(
+      getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir),
+    ).toBeUndefined();
+  });
+
   it.each(["returned", "thrown"] as const)(
     "does not resend a final after a %s retryable reconciliation failure",
     async (failure) => {
