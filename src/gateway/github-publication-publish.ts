@@ -20,6 +20,7 @@ import {
   captureGitHubPublicationWorkspaceSnapshot,
   githubPublicationApiArgs,
   hasGitHubPublicationMessageFooter,
+  probeGitHubPublicationCommit,
   readGitHubPublicationBaseSha,
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
@@ -308,13 +309,17 @@ export async function publishGitHubWorktree(params: {
     target.githubHost,
     identity.env,
   );
-  const baseIsLocal =
-    (
-      await run(["git", "cat-file", "-e", `${baseCommit}^{commit}`], "unavailable", {
-        allowFailure: true,
-      })
-    ).code === 0;
-  if (!baseIsLocal) {
+  const { present, tips } = await probeGitHubPublicationCommit(
+    runPublicationCommand,
+    baseCommit,
+    [
+      snapshot.sourceHeadCommit,
+      `refs/remotes/origin/${target.baseBranch}`,
+      `refs/heads/${target.baseBranch}`,
+    ],
+    { cwd, env: params.materialize ? transportEnv : undefined, timeoutMs: NETWORK_TIMEOUT_MS },
+  );
+  if (!present) {
     await run(
       [
         "git",
@@ -323,6 +328,7 @@ export async function publishGitHubWorktree(params: {
         "--no-tags",
         "--no-write-fetch-head",
         "--recurse-submodules=no",
+        ...tips.map((tip) => `--negotiation-tip=${tip}`),
         ...(params.materialize ? ["--filter=blob:none"] : []),
         "--",
         baseRemote,
