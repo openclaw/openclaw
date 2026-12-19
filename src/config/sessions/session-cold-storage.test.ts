@@ -504,7 +504,7 @@ describe("cold transcript storage workers", () => {
     return fixture;
   }
 
-  it("defers idle pages under pressure and resumes after a slow reclamation unit", async () => {
+  it("defers idle pages under pressure or a long writer wait and resumes after a slow unit", async () => {
     const fixture = await createIdleFixture();
     const database = fixture.database();
     database
@@ -521,7 +521,8 @@ describe("cold transcript storage workers", () => {
     const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
     const workers = vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation");
     let clock = 0;
-    let unitMs = 1_000;
+    let waitMs = 1_000;
+    let unitMs = 0;
     let units = 0;
     vi.spyOn(performance, "now").mockImplementation(() => clock);
     const write = writeAdmission.runOpenClawAgentWorkerWrite;
@@ -529,7 +530,10 @@ describe("cold transcript storage workers", () => {
       <T>(...args: Parameters<typeof write<T>>) => {
         if (args[2]?.operationLabel === "session.history.free-pages") {
           units++;
-          clock += unitMs;
+          clock += waitMs;
+          return write(...args).finally(() => {
+            clock += unitMs;
+          });
         }
         return write(...args);
       },
@@ -548,11 +552,18 @@ describe("cold transcript storage workers", () => {
 
     await expectCounts(maintain(fixture), 0);
     expect(prepare).toHaveBeenCalled();
-    const remaining = freePages();
     expect(units).toBe(1);
+    expect(freePages()).toBe(before);
+
+    waitMs = 999;
+    unitMs = 1;
+    await expectCounts(maintain(fixture), 0);
+    const remaining = freePages();
+    expect(units).toBe(2);
     expect(remaining).toBeGreaterThan(0);
     expect(remaining).toBeLessThan(before);
 
+    waitMs = 0;
     unitMs = 0;
     await expectCounts(maintain(fixture), 0);
     expect(freePages()).toBeLessThan(remaining);
