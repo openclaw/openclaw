@@ -321,7 +321,8 @@ const enCron = {
       deleteAfterRunHelp:
         "Removes the automation after one successful run. Good for one-time reminders.",
       sessionKey: "Session key",
-      sessionKeyHelp: "Changing this key on a saved automation keeps its original reporting link.",
+      sessionKeyHelp:
+        "Links a new automation to a conversation. Changing this key on a saved automation keeps its original reporting link.",
       sessionKeyPlaceholder: "Default",
       exactTiming: "Run at the exact time",
       exactTimingHelp:
