@@ -37,7 +37,7 @@ export async function runAgentHarnessAfterToolCallHook(params: {
         params: structuredClone(resolvedArgs),
         ...(params.runId ? { runId: params.runId } : {}),
         toolCallId: params.toolCallId,
-        ...(params.result ? { result: params.result } : {}),
+        ...(params.result != null ? { result: params.result } : {}),
         ...(params.error ? { error: params.error } : {}),
         ...(params.startedAt != null ? { durationMs: Date.now() - params.startedAt } : {}),
       },
