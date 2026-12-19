@@ -123,10 +123,11 @@ const log = createSubsystemLogger("infra/sqlite-wal");
 const maintenanceScheduler = new GatewayScheduler();
 let nextMaintenanceId = 0;
 
-// Both values belong to the database admission and expire with it.
+// Checkpoint state belongs to the database admission and expires with it.
 const COMPLETED_REVISION = 0;
 const NEXT_PASSIVE_TICK_MS = 1;
-const CHECKPOINT_STATE_BYTES = 2 * BigInt64Array.BYTES_PER_ELEMENT;
+const CHECKPOINT_COUNT = 2;
+const CHECKPOINT_STATE_BYTES = 3 * BigInt64Array.BYTES_PER_ELEMENT;
 const checkpointStateKey: SqliteDatabaseAdmissionKey<SharedArrayBuffer> = {
   name: "sqlite-wal-checkpoint-state",
   read: (value) =>
@@ -368,7 +369,20 @@ function configureSqliteWalMaintenanceInternal(
     options,
     DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES,
   );
-  const runCheckpoint = checkpointOwner.checkpoint;
+  const currentState = () => {
+    const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { retainedOnly: true });
+    return shared ? new BigInt64Array(shared) : undefined;
+  };
+  const runCheckpoint: typeof checkpointOwner.checkpoint = (mode, checkpointOptions) => {
+    const completed = checkpointOwner.checkpoint(mode, checkpointOptions);
+    // Never wait for another worker after SQLite has finished. A peer completion
+    // can end a yield without marking a write revision clean for idle ticks.
+    const state = completed ? currentState() : undefined;
+    if (state) {
+      Atomics.add(state, CHECKPOINT_COUNT, 1n);
+    }
+    return completed;
+  };
 
   const runMaintenance = (operation: () => boolean): boolean => {
     if (invalidated || inspectingSidecars) {
@@ -422,6 +436,7 @@ function configureSqliteWalMaintenanceInternal(
   let nextPageBudget = 0;
   let completedTickRevision: number | undefined;
   let localTickDeadline = 0;
+  let yielded: { revision: number; checkpoints: bigint } | undefined;
   const deadline = (state: BigInt64Array | undefined) =>
     Math.max(localTickDeadline, state ? Number(Atomics.load(state, NEXT_PASSIVE_TICK_MS)) : 0);
   const maintainPeriodic = (
@@ -459,11 +474,27 @@ function configureSqliteWalMaintenanceInternal(
     // Recheck inside worker admission. The timer may have queued this tick
     // before a sibling finished checkpointing the same database.
     const scheduledState = scheduled ? sharedState : undefined;
-    if (scheduled && checkpointOnly && deadline(scheduledState) > performance.now()) {
-      return { reclaimedPages: 0 };
+    if (scheduled && checkpointOnly) {
+      if (deadline(scheduledState) > performance.now()) {
+        return { reclaimedPages: 0 };
+      }
+      // A passive checkpoint can still block this worker on I/O during a sibling commit.
+      // Retry at the next tick unless a checkpoint completed and new work arrived.
+      if (
+        scheduledState &&
+        writeRevision !== undefined &&
+        yielded?.revision !== writeRevision &&
+        readSqliteDatabaseWriteRevision(db, { requireSettled: true }) === undefined
+      ) {
+        const checkpoints = Atomics.load(scheduledState, CHECKPOINT_COUNT);
+        if (yielded?.checkpoints !== checkpoints) {
+          yielded = { revision: writeRevision, checkpoints };
+          return { reclaimedPages: 0 };
+        }
+      }
+      yielded = undefined;
     }
-    const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
-      checkpointOwner.checkpoint(mode, { quiet });
+    const runTickCheckpoint = (mode: SqliteWalCheckpointMode) => runCheckpoint(mode, { quiet });
     const completed = runMaintenance(() => {
       let checkpointed: boolean;
       let startedAt: number | undefined;
@@ -610,10 +641,6 @@ function configureSqliteWalMaintenanceInternal(
   if (checkpointTickMs > 0 && !isSqliteWalWorkerMaintained(db)) {
     let stopped = false;
     let tick: GatewayScheduledJob | undefined;
-    const currentState = () => {
-      const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { retainedOnly: true });
-      return shared ? new BigInt64Array(shared) : undefined;
-    };
     let delayedUntil = 0;
     const cancelTick = () => {
       tick?.cancel();

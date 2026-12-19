@@ -239,6 +239,30 @@ function appendTestCommandArguments(
   }
 }
 
+const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
+const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
+
+function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
+  // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
+  if (node.type === "string") {
+    return false;
+  }
+  if (node.childCount === 0 || node.type === "heredoc_body") {
+    return false;
+  }
+  const separator = node.type === "command" ? COMMAND_TOKEN_SEPARATOR : TOKEN_SEPARATOR;
+  let gapStart = node.type === "program" ? 0 : node.startIndex;
+  for (const child of node.children) {
+    if (!separator.test(source.slice(gapStart, child.startIndex))) {
+      return true;
+    }
+    gapStart = child.endIndex;
+  }
+  return !separator.test(
+    source.slice(gapStart, node.type === "program" ? source.length : node.endIndex),
+  );
+}
+
 function isCommandLikeNode(node: TreeSitterNode): boolean {
   return (
     node.type === "command" || node.type === "declaration_command" || node.type === "test_command"
@@ -480,6 +504,7 @@ function recordCommandRisks(
 }
 
 function visitNode(
+  source: string,
   node: TreeSitterNode,
   output: MutableExplanation,
   context: CommandContext,
@@ -493,6 +518,9 @@ function visitNode(
     output.risks.push({ kind: "line-continuation", span });
   } else if (node.type === "word" && /(?:\r\n|[\r\n])\\/.test(node.text)) {
     output.risks.push({ kind: "line-continuation", span });
+  }
+  if (hasAmbiguousTokenSeparator(node, source)) {
+    output.risks.push({ kind: "ambiguous-token-separator", span });
   }
 
   if (node.type === "function_definition") {
@@ -632,7 +660,7 @@ function walk(
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context, state } = frame;
-    const childContext = visitNode(node, output, context, state);
+    const childContext = visitNode(source, node, output, context, state);
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
