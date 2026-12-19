@@ -18,7 +18,7 @@ function createTlonSendReceipt(params: {
   messageId: string;
   conversationId: string;
   kind: MessageReceiptPartKind;
-  replyToId?: string;
+  threadId?: string;
 }) {
   return createMessageReceiptFromOutboundResults({
     results: [
@@ -28,7 +28,7 @@ function createTlonSendReceipt(params: {
         conversationId: params.conversationId,
       },
     ],
-    ...(params.replyToId ? { replyToId: params.replyToId } : {}),
+    ...(params.threadId ? { threadId: params.threadId } : {}),
     kind: params.kind,
   });
 }
@@ -155,7 +155,7 @@ export async function sendGroupMessageWithStory({
     receipt: createTlonSendReceipt({
       messageId,
       conversationId: `chat/${hostShip}/${channelName}`,
-      ...(replyToId ? { replyToId } : {}),
+      ...(replyToId ? { threadId: replyToId } : {}),
       kind,
     }),
   };

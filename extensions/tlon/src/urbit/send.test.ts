@@ -77,7 +77,7 @@ describe("sendDm", () => {
     expect(result.receipt.parts[0]?.raw).toMatchObject({ conversationId: "chat/~nec/general" });
   });
 
-  it("reports a group reply target as replyToId, not as a conversation thread", async () => {
+  it("reports a group reply's parent post as the receipt thread", async () => {
     const result = await sendGroupMessage({
       ...sender,
       hostShip: "~nec",
@@ -86,8 +86,8 @@ describe("sendDm", () => {
       replyToId: "1700000000000",
     });
 
-    expect(result.receipt).not.toHaveProperty("threadId");
-    expect(result.receipt.replyToId).toBe("1700000000000");
+    expect(result.receipt.threadId).toBe("1700000000000");
+    expect(result.receipt).not.toHaveProperty("replyToId");
   });
 
   it("leaves a top-level group post without receipt placement", async () => {
