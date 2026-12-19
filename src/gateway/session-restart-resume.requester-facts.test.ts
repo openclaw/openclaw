@@ -16,6 +16,9 @@ import {
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -27,6 +30,7 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   persistRunningSessionsForRestart,
@@ -83,8 +87,18 @@ type Row = {
   channel: keyof typeof requesters;
   channels?: OpenClawConfig["channels"];
   toolsBySender?: Record<string, { deny?: string[] }>;
+  // The interrupted turn left an exec call unresolved, and a later message in the shared direct
+  // session moved its route to another chat, so the turn resumes on the call's saved route.
+  movedRoute?: true;
   outcome: "ran" | "gated";
 };
+
+const externalDelivery = (route: { channel: string; to: string; accountId: string }) => ({
+  kind: "external" as const,
+  route: { channel: route.channel, accountId: route.accountId, target: { to: route.to } },
+  context: route,
+  origin: { provider: route.channel, chatType: "direct" as const, accountId: route.accountId },
+});
 
 // Runs the requester's direct message once as an ordinary turn, or interrupts it with a real
 // shutdown capture and resumes it through startup, then reports whether its exec call ran.
@@ -97,7 +111,7 @@ async function runRequesterTurn(
   const { plugin, sender, chatId } = requesters[channel];
   const target = {
     agentId: "main",
-    sessionKey: `agent:main:${channel}:direct:${chatId}`,
+    sessionKey: row.movedRoute ? "agent:main:main" : `agent:main:${channel}:direct:${chatId}`,
     sessionId: `requester-facts-${arm}`,
   };
   const route = { channel, to: `${channel}:${chatId}`, accountId: ACCOUNT };
@@ -122,12 +136,7 @@ async function runRequesterTurn(
       updatedAt: Date.now(),
       permissionMode: "full",
       chatType: "direct",
-      delivery: {
-        kind: "external",
-        route: { channel, accountId: ACCOUNT, target: { to: route.to } },
-        context: route,
-        origin: { provider: channel, chatType: "direct", accountId: ACCOUNT },
-      },
+      delivery: externalDelivery(route),
     });
     const owner = expectDefined(
       decideChannelOwnerPrincipal(config, {
@@ -159,9 +168,10 @@ async function runRequesterTurn(
       isCurrent: () => true,
     });
     const marker = path.join(state.workspaceDir, `${arm}-exec.txt`);
-    const seen: { offered?: boolean; outcome?: string } = {};
+    const seen: { to?: string; offered?: boolean; outcome?: string } = {};
     const ran = createDeferred();
     runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+      seen.to = params.messageTo;
       const { tools, close } = await openEventToolHost(params, `${arm} turn`, {
         includeShellTools: true,
       });
@@ -202,6 +212,36 @@ async function runRequesterTurn(
         });
         await persistRunningSessionsForRestart({ cfg: config });
       });
+      if (row.movedRoute) {
+        // A live turn's marker also names its run, which its shell calls are saved under.
+        const runId = "interrupted-run";
+        const saved = expectDefined(
+          (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
+          "restart marker",
+        );
+        await applySessionEntryOperation(target, {
+          kind: "fields",
+          patch: {
+            activeWriterRunId: runId,
+            resumeAfterRestart: { ...saved, sourceRunId: runId },
+            delivery: externalDelivery({ ...route, to: `${channel}:3333` }),
+          },
+        });
+        // What the exec tool saves for a call it started: the chat, and who the turn ran for.
+        await applySessionEntryOperation(target, {
+          kind: "shell-call",
+          runId,
+          call: {
+            callId: "interrupted-exec",
+            key: shellCallReceipt(runId, "interrupted-exec").key,
+          },
+          notice: {
+            ...route,
+            replyToId: "101",
+            operatorSource: captureQueuedOperatorRecoverySource(operatorAuthority),
+          },
+        });
+      }
       await resumeMarkedSessions({
         context: createContext([], () => config),
         signal: new AbortController().signal,
@@ -268,6 +308,21 @@ it.for<Row>([
     channels: telegramDmDeny,
     outcome: "gated",
   },
+  {
+    label: "Telegram sender exception only, resumed on a moved route",
+    channel: "telegram",
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    movedRoute: true,
+    outcome: "ran",
+  },
+  {
+    label: "Telegram sender exception and DM deny, resumed on a moved route",
+    channel: "telegram",
+    channels: telegramDmDeny,
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    movedRoute: true,
+    outcome: "gated",
+  },
 ])(
   "applies the same tool policy to a turn resumed after a restart: $label",
   async (row, context) => {
@@ -275,7 +330,14 @@ it.for<Row>([
       ordinary: await runRequesterTurn(row, "ordinary", context),
       resumed: await runRequesterTurn(row, "resumed", context),
     };
-    const expected = { offered: true, outcome: row.outcome, ran: row.outcome === "ran", warn: 0 };
+    const expected = {
+      // Both arms reply to the requester's chat, not where the shared session moved to.
+      to: `${row.channel}:${requesters[row.channel].chatId}`,
+      offered: true,
+      outcome: row.outcome,
+      ran: row.outcome === "ran",
+      warn: 0,
+    };
     expect(results).toEqual({ ordinary: expected, resumed: expected });
   },
 );

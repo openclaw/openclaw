@@ -417,6 +417,9 @@ export function buildSessionEventContext(params: {
     }
     if (facts?.conversationId) {
       ctx.ChatId = facts.conversationId;
+      // Saved only for a direct chat. A turn resumed on its shell call's route, not the
+      // session's, gets no chat type from the session, and direct-chat policy needs one.
+      ctx.ChatType ??= "direct";
     }
   }
   setChannelSourceTurnId(ctx, options.sourceTurnId);
