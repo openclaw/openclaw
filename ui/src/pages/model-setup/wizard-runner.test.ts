@@ -174,7 +174,8 @@ describe("ModelSetupWizardRunner", () => {
         step,
       });
       request.mockResolvedValueOnce({ status: "running" });
-      request.mockResolvedValueOnce({ done: true, status: "done" });
+      const modelActivation = { modelRef: "meta/fixture-model" };
+      request.mockResolvedValueOnce({ done: true, status: "done", modelActivation });
       const publish = vi.fn(async () => {});
       const runner = createRunner({ getClient: () => client, onBackgroundCompletion: publish });
 
@@ -189,8 +190,8 @@ describe("ModelSetupWizardRunner", () => {
         "wizard.next",
       ]);
       expect(runner.state.phase).toBe("done");
-      expect(publish).toHaveBeenCalledWith(
-        expect.objectContaining({ startMethod: "models.authLogin" }),
+      expect(publish).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ startMethod: "models.authLogin", modelActivation }),
       );
     },
   );
