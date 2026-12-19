@@ -10,6 +10,7 @@ import {
   modelCostsEqual,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
+  resolveClaudeSonnet55ModelIdentity,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   resolveImplicitMantleProvider,
@@ -26,11 +27,14 @@ function normalizeMantleResolvedModel(params: {
   model: ProviderRuntimeModel;
 }): ProviderRuntimeModel | undefined {
   const ref = { id: params.modelId, params: params.model.params };
-  const cost = resolveClaudeOpus5ModelIdentity(ref)
-    ? MANTLE_OPUS_5_COST
-    : resolveClaudeSonnet5ModelIdentity(ref)
-      ? resolveMantleSonnet5Cost()
-      : undefined;
+  const opus = resolveClaudeOpus5ModelIdentity(ref);
+  // The family resolver also returns canonical 5.5 IDs for aliases and deployments.
+  const cost =
+    opus && !/^claude-opus-5-5(?=$|[^a-z0-9])/.test(opus)
+      ? MANTLE_OPUS_5_COST
+      : resolveClaudeSonnet5ModelIdentity(ref) && !resolveClaudeSonnet55ModelIdentity(ref)
+        ? resolveMantleSonnet5Cost()
+        : undefined;
   if (!cost) {
     return undefined;
   }
