@@ -94,6 +94,7 @@ import {
   readStateSchemaMinReader,
 } from "./openclaw-state-db-schema-version.js";
 import { resolveOpenClawRegisteredAgentDatabasePath } from "./openclaw-state-db.paths.js";
+import { parseRecoveryImage } from "./state-upgrade-restore.js";
 
 export type DatabaseTarget = {
   kind: "state" | "agent";
@@ -557,7 +558,8 @@ export function isUpgradeRestorePath(stateDir: string, file: string): boolean {
         .some((line) => decodeMountInfoPath(line.split(" ")[4] ?? "") === canonical)) &&
     !parts.some(
       (part, index) =>
-        /\.pre-[^/]+$|\.pre-startup-migration-|\.scoped\.bak$|\.sqlite[^/]*\.bak$|^openclaw-media-persistence-recovery-|-(wal|shm|journal)$|\.seal$/u.test(
+        parseRecoveryImage(part) ||
+        /\.pre-startup-migration-|\.scoped\.bak$|\.sqlite[^/]*\.bak$|^openclaw-media-persistence-recovery-|-(wal|shm|journal)$|\.seal$/u.test(
           part,
         ) ||
         (index < parts.length - 1 &&
