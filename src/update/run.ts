@@ -174,7 +174,7 @@ export async function prepareUpdate(params: {
     const cause = /^.{0,20}?\w{0,40}Error\b(?:.|\n(?!\s+at )){0,300}/mu.exec(text)?.[0] ?? "";
     const kept = sliceUtf16Safe(text, -UPDATE_RUN_TEXT_LIMIT);
     const lead = kept.includes(cause) ? "" : `${cause}\n…\n`;
-    const detail = lead + sliceUtf16Safe(kept, lead.length);
+    const detail = lead + sliceUtf16Safe(kept, lead.length).replace(lead ? /^[^\n]*\n/u : /^/u, "");
     const skipped = reason === "cancelled" || reason === "downgrade-confirmation-required";
     const record = await finishRun({
       status: skipped ? "skipped" : "failed",

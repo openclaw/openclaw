@@ -304,7 +304,7 @@ process.exit(result.status ?? 1);
       expect(detail?.length).toBeLessThanOrEqual(1024);
       expect(error).toHaveBeenCalledWith(
         expect.stringContaining(
-          "\nUpdate failed while preparing the update. Build failed with 1 error: [PARSE_ERROR] Unexpected token in src/broken.ts:1:30 [PARSE_ERROR] fixture build failed\nNext: The new version could not be built. No new version was activated.",
+          "\nUpdate failed while preparing the update. Build failed with 1 error: [PARSE_ERROR] Unexpected token in src/broken.ts:1:30 [PARSE_ERROR] fixture build failed [ELIFECYCLE] Command failed with exit code 42.\nNext: The new version could not be built. No new version was activated.",
         ),
       );
       expect(process.exitCode).toBe(1);
