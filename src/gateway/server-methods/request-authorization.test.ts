@@ -113,6 +113,14 @@ it("asks callers to retry an unregistered method until startup methods unlock, t
     retryable: true,
     details: { reason: "startup-sidecars", method: "github.detail" },
   });
+  expectRpcError(
+    await sendAuthorizationRequest(
+      "github.detail",
+      {},
+      { scopes: [], connect: { role: "node" }, context: { unavailableGatewayMethods } },
+    ),
+    { code: "INVALID_REQUEST", message: "unauthorized role: node" },
+  );
 
   unavailableGatewayMethods.clear();
   expectRpcError(await request(), {
