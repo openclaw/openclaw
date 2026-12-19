@@ -231,6 +231,38 @@ it("keeps an uncanonicalized alias-name cap fail-closed for exec", async () => {
   expect(result.kind === "error" ? result.error : "").toContain("exec is not defined");
 });
 
+it("classifies an empty-grant ReferenceError as invalid_input and names the grant (#227448)", async () => {
+  const evaluate = execEvaluator("gateway");
+
+  const result = await evaluate({
+    ...INPUT,
+    script: 'await exec({ command: "printf must-not-run" }); return { fire: false };',
+    toolsAllow: [],
+    scheduledToolPolicy: { version: 1, mode: "trusted" },
+  });
+
+  expect(result).toMatchObject({ kind: "error", code: "invalid_input" });
+  expect(result.kind === "error" ? result.error : "").toBe(
+    'Trigger cannot use "exec": payload.toolsAllow is empty, so no tools are available to the script. Add the tool name to toolsAllow or remove the call.',
+  );
+});
+
+it("keeps unknown-identifier failures internal_error under an empty grant", async () => {
+  const evaluate = execEvaluator("gateway");
+
+  const result = await evaluate({
+    ...INPUT,
+    script: "await definitely_not_a_tool({}); return { fire: false };",
+    toolsAllow: [],
+    scheduledToolPolicy: { version: 1, mode: "trusted" },
+  });
+
+  expect(result).toMatchObject({ kind: "error", code: "internal_error" });
+  expect(result.kind === "error" ? result.error : "").toContain(
+    "definitely_not_a_tool is not defined",
+  );
+});
+
 it("projects typed exec details into trigger scripts without content wrappers", async () => {
   const evaluate = execEvaluator("gateway");
 
