@@ -26,7 +26,10 @@ import {
   hasPendingSessionEntryValidity,
 } from "../state/openclaw-agent-db-session-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
-import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
+import {
+  hasOpenClawDatabaseQuarantineRecord,
+  readOpenClawDatabaseQuarantineFailure,
+} from "../state/openclaw-quarantine-store.js";
 import { agentReaderFloor } from "../state/openclaw-schema-versions.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { resolveSchemaMigrationIntegrityCheck } from "../state/schema-migration-backup-scope.js";
@@ -197,8 +200,10 @@ async function planAgentDatabaseMaintenance(
   conditions.quarantine = readCondition(
     () =>
       agentDatabaseLifecycle.terminal.peek(target.path) !== undefined ||
-      readOpenClawDatabaseQuarantineFailure("agent", target.path, { env, fresh: true }) !==
-        undefined,
+      (context.integrityCheck
+        ? hasOpenClawDatabaseQuarantineRecord(target.path, env)
+        : readOpenClawDatabaseQuarantineFailure("agent", target.path, { env, fresh: true }) !==
+          undefined),
   );
   conditions.permissions = readCondition(() =>
     agentDatabasePermissionsNeedRepair(target.path, { agentId: target.agentId, env }),

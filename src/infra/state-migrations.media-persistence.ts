@@ -42,7 +42,10 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
 import { repairSessionWindowOrphans } from "../state/openclaw-agent-session-window-repair.js";
-import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
+import {
+  hasOpenClawDatabaseQuarantineRecord,
+  readOpenClawDatabaseQuarantineFailure,
+} from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db.js";
 import type { OpenClawStateLeaseContext } from "../state/openclaw-state-lease.js";
@@ -154,10 +157,12 @@ async function migrateAgentDatabase(params: {
       userVersion === OPENCLAW_AGENT_SCHEMA_VERSION &&
       !hasPendingCurrentVersionAgentDatabaseMigration(database) &&
       !agentDatabaseLifecycle.terminal.peek(params.pathname) &&
-      !readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
-        env: params.env,
-        fresh: true,
-      }) &&
+      !(check
+        ? hasOpenClawDatabaseQuarantineRecord(pathname, params.env)
+        : readOpenClawDatabaseQuarantineFailure("agent", pathname, {
+            env: params.env,
+            fresh: true,
+          })) &&
       !assertOpenClawAgentDatabaseForMaintenance(database, {
         agentId: params.agentId,
         pathname: params.pathname,
@@ -261,10 +266,7 @@ async function migrateAgentDatabase(params: {
       integrityChanges.length > 0 ||
       (check &&
         (agentDatabaseLifecycle.terminal.peek(params.pathname) ||
-          readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
-            env: params.env,
-            fresh: true,
-          })))
+          hasOpenClawDatabaseQuarantineRecord(pathname, params.env)))
     ) {
       runSqliteImmediateTransactionSync(
         database,
