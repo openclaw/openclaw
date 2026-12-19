@@ -14,9 +14,9 @@ import { linePlugin } from "./channel.js";
 import { createRuntime, lineResult } from "./channel.sendPayload.test-support.js";
 import { lineOutboundAdapter } from "./outbound.js";
 import {
-  createPendingLineResponse,
+  expectStalledQuotaRejection,
   LINE_QUOTA_ACCOUNT,
-  stubLineApiFetch,
+  stubLineQuota,
 } from "./probe.test-support.js";
 import { setLineRuntime } from "./runtime.js";
 import type { LineChannelData, LineConfig } from "./types.js";
@@ -94,13 +94,6 @@ const templateMessage = {
   cancelLabel: "No",
   cancelData: "no",
 } as const;
-function quotaResponses(limit?: number, used?: number) {
-  return stubLineApiFetch(
-    Response.json(limit === undefined ? { type: "none" } : { type: "limited", value: limit }),
-    ...(used === undefined ? [] : [Response.json({ totalUsage: used })]),
-  );
-}
-
 function refusal(status: number, monthlyLimit = false) {
   const statusText = monthlyLimit ? "Too Many Requests" : "provider rejection";
   return new HTTPFetchError(`${status} - ${statusText}`, {
@@ -353,7 +346,7 @@ it.each<[string, number | undefined, number | undefined, boolean, number]>([
 ])("classifies a refusal with %s quota", async (_label, limit, used, retryable, requests) => {
   const rejection = refusal(429, true);
   mocks.pushMessageLine.mockRejectedValueOnce(rejection);
-  const fetchMock = quotaResponses(limit, used);
+  const fetchMock = stubLineQuota(limit, used);
   await expect(send({ text: "hello" }, LINE_QUOTA_ACCOUNT)).rejects.toMatchObject({
     name: "PlatformMessageNotDispatchedError",
     cause: rejection,
@@ -373,34 +366,25 @@ it.each<[string, number | undefined, number | undefined, boolean, number]>([
 });
 
 it("does not stall retryable refusals on an allowance lookup", async () => {
-  vi.useFakeTimers();
-  const pending = createPendingLineResponse({ type: "none" });
-  const fetchMock = stubLineApiFetch(pending.response);
-  let delivered: Promise<unknown> | undefined;
-  try {
-    mocks.pushMessageLine.mockRejectedValueOnce(refusal(429, true));
-    delivered = send({ text: "hello" }, LINE_QUOTA_ACCOUNT);
-    const settled = expect(delivered).rejects.toMatchObject({
-      name: "PlatformMessageNotDispatchedError",
-      retryable: true,
-      message: "429 - Too Many Requests",
-    });
-    await vi.advanceTimersByTimeAsync(2_500);
-    await settled;
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(pending.cancel).toHaveBeenCalledOnce();
-  } finally {
-    pending.finish();
-    await vi.runAllTimersAsync();
-    await delivered?.catch(() => {});
-  }
+  await expectStalledQuotaRejection(
+    () => {
+      mocks.pushMessageLine.mockRejectedValueOnce(refusal(429, true));
+      return send({ text: "hello" }, LINE_QUOTA_ACCOUNT);
+    },
+    (attempt) =>
+      expect(attempt).rejects.toMatchObject({
+        name: "PlatformMessageNotDispatchedError",
+        retryable: true,
+        message: "429 - Too Many Requests",
+      }),
+  );
 });
 
 it.each([false, true])("keeps media receipts (observer=%s)", async (observed) => {
   const rejection = refusal(429);
   const onDeliveryResult = observed ? vi.fn() : undefined;
   mocks.pushTextMessageWithQuickReplies.mockRejectedValueOnce(rejection);
-  const fetchMock = quotaResponses(200, 200);
+  const fetchMock = stubLineQuota(200, 200);
   await expect(
     send(
       { text: "Caption", mediaUrl: imageUrl, line: { quickReplies: ["Continue"] } },

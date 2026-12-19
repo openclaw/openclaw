@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 
 export const LINE_QUOTA_ACCOUNT = {
   cfg: {
@@ -38,4 +38,33 @@ export function createPendingLineResponse(value: unknown = {}) {
     { headers: { "Content-Type": "application/json" } },
   );
   return { response, cancel, finish: () => finish() };
+}
+
+export function stubLineQuota(limit?: number, used?: number) {
+  return stubLineApiFetch(
+    Response.json(limit === undefined ? { type: "none" } : { type: "limited", value: limit }),
+    ...(used === undefined ? [] : [Response.json({ totalUsage: used })]),
+  );
+}
+
+export async function expectStalledQuotaRejection(
+  deliver: () => Promise<unknown>,
+  assertRejection: (delivery: Promise<unknown>) => Promise<unknown>,
+) {
+  vi.useFakeTimers();
+  const pending = createPendingLineResponse({ type: "none" });
+  const fetchMock = stubLineApiFetch(pending.response);
+  let delivered: Promise<unknown> | undefined;
+  try {
+    delivered = deliver();
+    const settled = assertRejection(delivered);
+    await vi.advanceTimersByTimeAsync(2_500);
+    await settled;
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(pending.cancel).toHaveBeenCalledOnce();
+  } finally {
+    pending.finish();
+    await vi.runAllTimersAsync();
+    await delivered?.catch(() => {});
+  }
 }
