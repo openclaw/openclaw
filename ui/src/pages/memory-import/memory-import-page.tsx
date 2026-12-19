@@ -4,12 +4,11 @@ import type {
   MigrationsMemoryApplyResult,
   MigrationsMemoryPlanResult,
 } from "../../../../packages/gateway-protocol/src/schema/migrations.js";
-import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { titleForRoute } from "../../app-navigation.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { SettingsPageHeader, LearnMoreLink } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
@@ -30,8 +29,6 @@ import type {
   SessionBackfillRollbackResult,
 } from "./view-types.ts";
 import { MemoryImport } from "./view.tsx";
-
-registerRouteSubtitlesEnglish();
 
 const SESSION_BACKFILL_BATCH_DAYS = 14;
 const MEMORY_IMPORT_DOCS_URL = "https://docs.openclaw.ai/install/migrating";
@@ -706,11 +703,7 @@ export function MemoryImportPage() {
     <openclaw-memory-import-page>
       <SettingsPageHeader
         title={titleForRoute("memory-import")}
-        subtitle={
-          <>
-            {subtitleForRoute("memory-import")} <LearnMoreLink url={MEMORY_IMPORT_DOCS_URL} />
-          </>
-        }
+        subtitle={<LearnMoreLink url={MEMORY_IMPORT_DOCS_URL} />}
       />
       <SettingsWorkspace>
         <MemoryImport

@@ -119,7 +119,7 @@ it.each([
     expect(page.querySelector("openclaw-pending-session-create")).not.toBeNull();
     expect(page.textContent).toContain(displayName);
     expect(page.querySelector(".chat-thread-inner .chat-working-indicator")?.textContent).toContain(
-      agentCreation ? "Creating new agent" : "Starting",
+      agentCreation ? "Creating new agent" : "Working",
     );
     if (!agentCreation) {
       expect(page.textContent).not.toContain("Creating new agent");
@@ -221,7 +221,6 @@ it("previews a background start's prompt and retries its failure in place", asyn
     ),
   );
   const indicator = page.querySelector(".chat-thread-inner .chat-working-indicator");
-  expect(indicator?.textContent).toContain("Starting");
   expect(indicator?.textContent).toMatch(/2\ds/u);
   expect(page.querySelector(".chat-pane__session-title")?.textContent).toBe("New session");
   expect(visiblePane(page)).not.toContain("Transcript:");

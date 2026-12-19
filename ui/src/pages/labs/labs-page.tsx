@@ -301,7 +301,7 @@ export function LabsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage>
-          <SettingsSection description={t("labsPage.sectionDescription")}>
+          <SettingsSection>
             <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
             <Loading on={receipt()}>
               <Errored

@@ -126,10 +126,10 @@ suite.define(() => {
     );
   });
   it.each([
-    ["approvals", "Recent exec, plugin, and system-agent approvals."],
+    ["approvals", "Learn more"],
     [
       "labs",
-      "Labs contains experimental capabilities that may change, break, or disappear between releases.",
+      "Labs contains experimental capabilities that may change, break, or disappear between releases. Learn more",
     ],
   ])("renders the %s subtitle before the lazy sidebar", async (id, subtitle) => {
     await suite.withPage(
@@ -146,9 +146,7 @@ suite.define(() => {
           const header = page.locator(`openclaw-${id}-page .content-header`);
           await header.locator(".page-title").waitFor();
           await header.locator(".page-subtitle").waitFor();
-          expect(await header.locator(".page-subtitle").textContent()).toBe(
-            `${subtitle} Learn more`,
-          );
+          expect(await header.locator(".page-subtitle").textContent()).toBe(subtitle);
           expect(sidebar.requests()).toBe(1);
         } finally {
           sidebar.release();

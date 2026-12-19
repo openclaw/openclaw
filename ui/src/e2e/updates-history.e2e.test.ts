@@ -489,7 +489,7 @@ suite.define(() => {
     });
     for (const [run, title, current, note] of [
       [running, "Updating to 2026.12.3", "prepare:current", "You can leave this page."],
-      [restarting, "Gateway is restarting", "restart:current", "reconnects on its own"],
+      [restarting, "Gateway is restarting", "restart:current", null],
     ] as const) {
       await suite.withPage(pageOptions(1280), async ({ page }) => {
         await openUpdates(page, [run, ...seededRuns(now)], run);
@@ -498,7 +498,9 @@ suite.define(() => {
         await expect
           .poll(async () => (await steps(event)).find((step) => step.includes(":current")))
           .toMatch(new RegExp(`^${current}:`, "u"));
-        expect(await event.textContent()).toContain(note);
+        if (note) {
+          expect(await event.textContent()).toContain(note);
+        }
         expect(await event.getByRole("button").count()).toBe(0);
         await shot(page, `updates-${run.phase}-1280`);
       });

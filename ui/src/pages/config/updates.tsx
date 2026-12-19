@@ -441,15 +441,15 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                   live={props.update.updateRunLive}
                   restartScheduled={restartScheduled()}
                 />
-                <p class="updates-card__note">
-                  {state.kind === "restarting"
-                    ? t("updates.dialog.restarting")
-                    : isReleaseUpdateRun(state.run) && state.run.before.version
+                <Show when={state.kind === "running"}>
+                  <p class="updates-card__note">
+                    {isReleaseUpdateRun(state.run) && state.run.before.version
                       ? t("updates.history.now.leavePageRollback", {
                           version: state.run.before.version,
                         })
                       : t("updates.history.now.leavePage")}
-                </p>
+                  </p>
+                </Show>
                 <Show
                   when={
                     schedule()?.campaign && schedule()!.campaign!.id !== state.run.origin.campaignId
@@ -921,7 +921,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             <SettingsRow
               setting="update.channel"
               title={t("updates.page.channel")}
-              description={t("updates.page.channelDescription")}
               stacked
               control={
                 <SettingsSegmented
@@ -936,7 +935,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             <SettingsToggleRow
               setting="update.checkOnStart"
               title={t("updates.page.checkForUpdates")}
-              description={t("updates.page.checkForUpdatesDescription")}
               checked={!settings().checksDisabled}
               disabled={props.configBusy}
               onChange={props.onUpdateChecksChange}

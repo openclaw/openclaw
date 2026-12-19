@@ -51,7 +51,7 @@ export function CronView(props: CronProps) {
                   ? t("tabs.cron")
                   : t("cron.list.emptyTitle")
               }
-              description={props.listError ?? t("cron.list.emptyHint")}
+              description={props.listError ?? undefined}
               action={
                 props.listError ? (
                   <button type="button" class="btn btn--sm" onClick={() => void props.onRefresh()}>

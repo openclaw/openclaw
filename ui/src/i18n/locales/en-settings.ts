@@ -61,7 +61,6 @@ const enSettings = {
     createdBy: registerSettingsSidebarEnglish.catalog.agents.createdBy,
     defaults: {
       title: "Agent defaults",
-      description: "Defaults every agent inherits unless overridden.",
     },
     copyId: "Copy ID",
     setDefault: "Set default",
@@ -89,8 +88,6 @@ const enSettings = {
       identityAvatar: "Identity avatar",
       skillsFilter: "Skills filter",
       default: "Default",
-      configurationSubtitle: "Workspace, identity, and model configuration.",
-      schedulingSubtitle: "Workspace and scheduling targets.",
     },
     identity: {
       title: "Identity",
@@ -124,7 +121,6 @@ const enSettings = {
     },
     overview: {
       modelSelection: "Model selection",
-      modelSelectionHelp: "Choose overrides for this agent, or inherit the defaults from Models.",
       inheritBehaviorHelp:
         "Inherit default: use the shared setting, or the model’s own policy when no shared preference is set.",
       editFallbackChain: "Edit fallback chain",
@@ -191,7 +187,6 @@ const enSettings = {
     },
     skillsPanel: {
       title: "Skills",
-      subtitle: "Per-agent skill allowlist and workspace skills.",
       loadConfig: "Load the gateway config to set per-agent skills.",
       customAllowlist: "This agent uses a custom skill allowlist.",
       inheritedAllowlist: "This agent inherits the default skill allowlist.",
@@ -208,7 +203,6 @@ const enSettings = {
     },
     channels: {
       title: "Channels",
-      subtitle: "Channel status across OpenClaw.",
       loadHint: "Load channels to see live status.",
       empty: "No channels yet.",
       connectedCount: "{connected}/{total} connected",
@@ -220,11 +214,9 @@ const enSettings = {
     },
     cronPanel: {
       schedulerTitle: "Scheduler",
-      schedulerSubtitle: "Automation status.",
       jobs: "Automations",
       nextWake: "Next wake",
       agentJobsTitle: "Agent automations",
-      agentJobsSubtitle: "Automations assigned to this agent.",
       noJobs: "No automations yet.",
       runNow: "Run now",
       edit: "Edit",
@@ -253,7 +245,6 @@ const enSettings = {
       scriptFailed: "Couldn’t open this script. Select “Review script” to try again.",
       scriptEnableFailed: "Couldn’t turn on this script. Review it again.",
       coreFilesTitle: "Core files",
-      coreFilesSubtitle: "Instructions for this agent’s behavior, identity, and tools.",
       workspace: "Workspace",
       loadHint: "Load the agent workspace files to edit core instructions.",
       empty: "No files yet.",
@@ -282,7 +273,6 @@ const enSettings = {
     hub: {
       connectedTitle: "Your channels",
       addTitle: "Add a channel",
-      addSubtitle: "Choose a messaging app to set up.",
       updatedAgo: "Updated {ago}",
       noneConnected: "No channels yet.",
       partialSnapshot: "Couldn’t check some channels. Refresh to try again.",
@@ -292,11 +282,9 @@ const enSettings = {
       stateNotConfigured: "Not configured",
       details: "Details",
       setUp: registerModelProviderAuthEnglish.catalog.channels.hub.setUp,
-      guidedSetup: "Guided step-by-step setup",
       openDetails: "Open details",
       lastMessageAgo: "Last message {ago}",
       browseAllTitle: "More channels…",
-      browseAllSubtitle: "Browse all channels, including plugins you can install.",
       runSetup: "Run setup",
       adminRequired: "You can view channels, but only admins can change them.",
       adminRequiredTooltip: "Admin access required to change channels.",
@@ -304,7 +292,6 @@ const enSettings = {
     },
     pairing: {
       title: "DM access requests",
-      subtitle: "Review people waiting to send direct messages to pairing-protected channels.",
       channelFilter: "Channel",
       accountFilter: "Account",
       allChannels: "All channels",
@@ -791,8 +778,7 @@ const enSettings = {
     notListed: "Not listed",
     otherAgent: "Other agent",
     title: "Tool access",
-    subtitle:
-      "Choose this agent’s tools. “Full” includes all tools, but doesn’t grant command permissions.",
+    subtitle: "“Full” includes all tools, but doesn’t grant command permissions.",
     enabledSummary: "{enabled}/{total} enabled",
     enableAll: "Enable all",
     disableAll: "Disable all",
@@ -802,7 +788,7 @@ const enSettings = {
     catalogFallback: "Couldn’t load the tool catalog. Showing built-in tools instead.",
     previewTitle: "Tool preview",
     previewSubtitle:
-      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included.",
+      "Save changes to include them in the preview. Saved changes may take time to appear.",
     previewSession: "Session:",
     previewSessionKey: "Session key:",
     noSession: "No session",
@@ -971,7 +957,6 @@ const enSettings = {
       trustedProxy: "Authenticated via trusted proxy.",
       trustedProxyStatus: "Trusted proxy",
       sessionKey: "Default session",
-      sessionKeyHint: "Save the session to open in this browser without reconnecting.",
       saved: "Saved",
       unsavedHint: "Connection changes haven’t been applied.",
       applyReconnect: "Apply and reconnect",
@@ -1261,8 +1246,7 @@ const enSettings = {
     searchConnected: "Filter providers…",
     catalog: {
       firstTitle: "Connect a provider",
-      firstDescription:
-        "Sign in with your account or add an API key. Your agents use its models right away.",
+      firstDescription: "Sign in with your account or add an API key.",
       title: "Add a provider",
       description: "Sign in or add an API key for {agent}.",
       browserSignIn: "Sign in with browser",
@@ -1608,12 +1592,9 @@ const enSettings = {
     },
     page: {
       channel: "Release channel",
-      channelDescription: "Choose which OpenClaw release track this Gateway follows.",
       checkForUpdates: "Check for updates",
-      checkForUpdatesDescription: "Periodically check for new versions and show update notices.",
       automaticUpdates: "Automatic updates",
-      automaticUpdatesDescription:
-        "Schedule available updates automatically. Dev auto-updates apply to git checkouts.",
+      automaticUpdatesDescription: "Automatic Dev updates require a Git checkout.",
       schedule: "Update schedule",
       scheduleDescription:
         "Times use the Gateway host's timezone, not this browser's. This controls when an update starts; rollout delays, idle checks, and the countdown still apply.",
@@ -2161,7 +2142,7 @@ const enSettings = {
         invalidToken: "OpenClaw can’t use the theme’s {token} value.",
         missingToken: "The theme is missing a required value: {token}.",
       },
-      intro: "Choose how OpenClaw looks in this browser. Preferences stay here unless noted.",
+      intro: "Preferences stay in this browser unless noted.",
       languageAndText: "Language and text",
       theme: "Theme",
       chooseTheme: "Choosing a different theme resets its fonts and accent colors.",
@@ -2173,7 +2154,6 @@ const enSettings = {
         source: "Artwork",
         presentation: "Style",
         faded: "Faded",
-        fadedHint: "Fades into a quiet reading area.",
         "full-bleed": "Full bleed",
         "full-bleedHint": "Edge-to-edge artwork with text contrast protected.",
         placementOffHint: "Both pages are off. Adjust the preview above, then enable a page here.",
@@ -2191,7 +2171,7 @@ const enSettings = {
         newSession: "New session page",
         sessions: "Sessions",
         visibility: "Image visibility",
-        visibilityHint: "Adjust to preview. Esc to dismiss.",
+        visibilityHint: "Press Esc to close the preview.",
 
         browserOnly: "Saved in this browser. Connect with a personal profile to upload an image.",
         profileRequired:

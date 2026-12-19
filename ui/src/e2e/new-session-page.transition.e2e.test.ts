@@ -197,9 +197,7 @@ async function assertCreateRecovery(page: Page, { width, content }: CreateRecove
   const attachmentCard = submittedPrompt.locator(".chat-assistant-attachment-card--compact");
   await attachmentCard.getByText("notes.txt", { exact: true }).waitFor();
   await expectDecodedThumbnail(submittedPrompt.locator("img.chat-message-image"));
-  await pollLocatorText(startup.locator('.chat-working-indicator[role="status"]')).toContain(
-    "Starting",
-  );
+  await pollLocatorText(startup.locator('.chat-working-indicator[role="status"]')).toMatch(/\d+s/u);
   await pollLocatorText(announcement).toContain("Starting");
   expect(new URL(page.url()).pathname).toBe("/new");
   expect(await message.isVisible()).toBe(false);
@@ -617,8 +615,8 @@ suite.define(() => {
       const submittedPrompt = startup.locator(".chat-group.user");
       await expect.poll(() => submittedPrompt.isVisible()).toBe(true);
       await pollLocatorText(submittedPrompt).toContain("keep progress moving");
-      await pollLocatorText(startup.locator('.chat-working-indicator[role="status"]')).toContain(
-        "Starting",
+      await pollLocatorText(startup.locator('.chat-working-indicator[role="status"]')).toMatch(
+        /\d+s/u,
       );
       await gateway.resolveDeferred("sessions.create", {
         key: SESSION_KEY,

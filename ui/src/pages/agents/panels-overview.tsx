@@ -386,11 +386,10 @@ export function AgentOverview(
 
 export function renderAgentContextSection(
   context: AgentContext,
-  subtitle: string,
   onSelectPanel: (panel: AgentsPanel) => void,
 ) {
   return (
-    <SettingsSection title={t("agents.context.title")} description={subtitle}>
+    <SettingsSection title={t("agents.context.title")}>
       {renderAgentPanelFacts([
         [
           "agents.context.workspace",

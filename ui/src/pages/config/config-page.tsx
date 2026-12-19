@@ -2,7 +2,7 @@ import "../../styles/config.css";
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, lazy, Loading, Show } from "solid-js";
 import { findControlUiSetting } from "../../../../src/shared/control-ui-settings/index.ts";
-import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { titleForRoute } from "../../app-navigation.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { hasNativeBrowserBridge } from "../../app/native-browser-host.ts";
@@ -14,7 +14,6 @@ import {
   SettingsToggleRow,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { configSettingSection } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -30,7 +29,6 @@ import { ConfigReadError, ConfigReadLoading } from "./view-readiness.tsx";
 import type { ConfigProps } from "./view-types.ts";
 import { Config } from "./view.tsx";
 
-registerRouteSubtitlesEnglish();
 export type { ConfigPageId } from "./config-sections.ts";
 
 const Mcp = lazy(() => import("./mcp.tsx"), { export: "Mcp" });
@@ -85,22 +83,13 @@ function renderConfigPageSubtitle(pageId: ConfigPageId) {
         </>
       );
     case "mcp":
-      return (
-        <>
-          {t("subtitles.mcp")} <LearnMoreLink url="https://docs.openclaw.ai/tools/mcp" />
-        </>
-      );
+      return <LearnMoreLink url="https://docs.openclaw.ai/tools/mcp" />;
     case "security":
-      return (
-        <>
-          {t("subtitles.security")}{" "}
-          <LearnMoreLink url="https://docs.openclaw.ai/gateway/security" />
-        </>
-      );
+      return <LearnMoreLink url="https://docs.openclaw.ai/gateway/security" />;
     case "talk":
       return <LearnMoreLink url="https://docs.openclaw.ai/nodes/talk" />;
     default:
-      return subtitleForRoute(pageId);
+      return undefined;
   }
 }
 

@@ -119,9 +119,9 @@ const enApprovals = {
   standingGrants: {
     title: "Standing grants",
     description:
-      "Always allow on an automation approval creates a standing grant for that exact command. Revoking it makes the next occurrence ask again.",
+      "Choose Always allow to approve that exact command for future automation runs. Revoke it to require approval again.",
     historyTitle: "Approval history",
-    empty: "No standing grants yet. Choose Always allow on an automation approval to create one.",
+    empty: "No standing grants yet.",
     stateUntilRevoked: "Until revoked",
     stateExpiresIn: "Expires in {count}d",
     stateExpired: "Expired",

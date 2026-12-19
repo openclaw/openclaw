@@ -22,7 +22,6 @@ export const mcpRuntimeCopy = {
     noServers: "No MCP servers yet.",
     setUpFirstServer: "MCP server setup guide",
     operatorCommands: "Command line",
-    operatorCommandsHint: "Status, diagnostics, and runtime reload.",
     serversHelp: "About MCP servers",
     runtimeHint: "With automatic reload enabled, connections rebuild on next use.",
     toolFilter: "Tool filter",

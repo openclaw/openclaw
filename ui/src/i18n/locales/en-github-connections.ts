@@ -5,11 +5,11 @@ const enGitHubConnections = {
   githubConnections: {
     title: en.githubConnections.title,
     description:
-      "Which GitHub account acts for you, and which one each agent uses. Separate from your GitHub sign-in and co-author credit.",
+      "Changing these accounts leaves your GitHub sign-in and co-author credit unchanged.",
     descriptionMore: "Check the accounts used for agent commands, dashboard data, and publishing.",
     agentsTitle: "Agent GitHub accounts",
     agentsDescription:
-      "Each agent uses its own account if it has one, otherwise the shared agent account, for its commands, its dashboard GitHub data, and Publish PR unless you choose My GitHub. Changes apply to new replies; active replies keep their current account.",
+      "Agents without an account use the shared account for commands, dashboards and publishing. Choose My GitHub to publish as yourself. Account changes apply to new replies.",
     mine: en.githubConnections.mine,
     system: en.githubConnections.system,
     personalUse: "Only when you publish a PR with it. Agents never use it.",
@@ -50,7 +50,7 @@ const enGitHubConnections = {
     details: "Account details",
     agentTitle: "GitHub account",
     agentDescription:
-      "Used for this agent’s commands and dashboard data. Verified confirms the account; repository access is checked when data is requested.",
+      "Verified confirms the account. Check that it can access the repositories this agent needs.",
     agentsHelp:
       "An agent with its own account uses it instead of the shared agent account, including for its dashboard data and Publish PR. Giving one agent its own account leaves the shared account and every other agent unchanged.",
     usesShared: "Uses the shared agent account",

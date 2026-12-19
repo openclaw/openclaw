@@ -36,9 +36,6 @@ suite.define(() => {
         await page.goto(await open("settings/model-providers"));
         await waitForControlUiGatewayReady(page);
         await page.locator("[data-models-catalog]").waitFor();
-        expect(await page.locator(".page-subtitle").first().textContent()).toContain(
-          "Connect providers and choose the models your agents use.",
-        );
 
         let clicks = 0;
         const started = Date.now();

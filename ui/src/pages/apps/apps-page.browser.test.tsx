@@ -117,7 +117,7 @@ it.each([
     expect(mounted.queryByRole("heading", { name: "Plugin apps" })).toBeNull();
     expect(mounted.queryByRole("button", { name: "Configure MCP servers" })).toBeNull();
     expect(mounted.getByRole("heading", { name: "iPhone" })).toBeVisible();
-    const intro = mounted.getByText(/Companion apps for phone/);
+    const intro = mounted.getByRole("heading", { level: 1, name: "Apps" });
     const section = mounted.getByRole("heading", { name: "On your phone" });
     expect(section.getBoundingClientRect().left).toBeCloseTo(intro.getBoundingClientRect().left, 0);
     expect(describe).not.toHaveBeenCalled();

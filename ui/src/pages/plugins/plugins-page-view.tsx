@@ -447,7 +447,6 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
         <SettingsPageHeader
           registerHeading={page().registerRemovalHeading}
           title={t("tabs.plugins")}
-          subtitle={t("pluginsPage.settingsDescription")}
         />
       )}
       <SettingsWorkspace>

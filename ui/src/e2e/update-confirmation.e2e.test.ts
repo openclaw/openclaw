@@ -507,9 +507,7 @@ suite.define(() => {
       await updateButton.click();
       await confirmationDialog(page).waitFor();
       const dialogText = await confirmationCopy(page).textContent();
-      expect(dialogText).toContain(
-        "Installs the available update on the connected Gateway and restarts it.",
-      );
+      expect(dialogText).toContain("Running sessions are interrupted");
       expect(dialogText).toContain("this page disconnects until the Gateway is back");
       expect(dialogText).toContain("Installed v1.0.0 · Available v2.0.0");
       expect(await gateway.getRequests("update.run")).toHaveLength(0);

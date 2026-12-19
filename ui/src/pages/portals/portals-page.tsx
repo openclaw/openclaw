@@ -92,9 +92,11 @@ function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
                   when={!state().loaded && !state().connected}
                   fallback={
                     <>
-                      <div class="portals-empty__title">
-                        {t(requested() ? "portalsPage.unavailable" : "portalsPage.emptyHint")}
-                      </div>
+                      <Show when={requested() || state().portalListSupported}>
+                        <div class="portals-empty__title">
+                          {t(requested() ? "portalsPage.unavailable" : "portalsPage.emptyHint")}
+                        </div>
+                      </Show>
                       <Show when={props.model.presentation().routePortalId}>
                         <button
                           type="button"
@@ -105,7 +107,7 @@ function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
                           {t("portalsPage.restore")}
                         </button>
                       </Show>
-                      <Show when={!requested()}>
+                      <Show when={!requested() && state().portalListSupported}>
                         <div class="portals-empty__prompts">
                           <span>{t("portalsPage.promptShow")}</span>
                           <span>{t("portalsPage.promptStart")}</span>

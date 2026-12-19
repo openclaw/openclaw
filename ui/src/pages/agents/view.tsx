@@ -10,7 +10,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { titleForRoute } from "../../app-navigation.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ConfigError } from "../../components/config-error.tsx";
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
@@ -201,7 +201,6 @@ export function Agents(props: AgentsProps) {
         <SettingsNavRow
           setting="agentsPage.defaults"
           title={t("agents.defaults.title")}
-          description={t("agents.defaults.description")}
           onClick={props.onOpenAgentDefaults}
         />
       </div>
@@ -211,11 +210,7 @@ export function Agents(props: AgentsProps) {
     <>
       <SettingsPageHeader
         title={titleForRoute("agents")}
-        subtitle={
-          <>
-            {subtitleForRoute("agents")} <LearnMoreLink url={AGENTS_DOCS_URL} />
-          </>
-        }
+        subtitle={<LearnMoreLink url={AGENTS_DOCS_URL} />}
         actions={pageActions()}
       />
       <SettingsWorkspace>

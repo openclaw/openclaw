@@ -14,7 +14,6 @@ import {
   SettingsSection,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatTimeMs } from "../../lib/format.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
@@ -41,7 +40,6 @@ import { hasVerifiedProvider, isProviderUsable, renderMutationMessage } from "./
 import type { ModelProvidersViewProps } from "./view-types.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
-registerRouteSubtitlesEnglish();
 
 function AddProvider(props: ModelProvidersViewProps) {
   const displayLabel = useProviderDisplayLabel();
@@ -424,12 +422,7 @@ export function renderModelProvidersPageShell(props: {
     <ShellLayoutBoundary traits={{ settingsPage: true }}>
       <SettingsPageHeader
         title={t("routeTitles.modelProviders")}
-        subtitle={
-          <>
-            {t("subtitles.modelProviders")}{" "}
-            <LearnMoreLink url={"https://docs.openclaw.ai/concepts/model-providers"} />
-          </>
-        }
+        subtitle={<LearnMoreLink url={"https://docs.openclaw.ai/concepts/model-providers"} />}
       />
       <SettingsWorkspace>
         <>

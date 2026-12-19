@@ -5,8 +5,6 @@ const enChatCamera = {
   chat: {
     camera: {
       title: "Take photo",
-      previewHint: "Preview your camera before taking a photo.",
-      reviewHint: "Use this photo or retake it. Your camera is off.",
       photoAlt: "Captured photo",
       requesting: "Waiting for your camera. Allow access if prompted.",
       capturing: "Preparing your photo…",

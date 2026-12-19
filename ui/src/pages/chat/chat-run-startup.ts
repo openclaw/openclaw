@@ -3,11 +3,8 @@ import type { WorkerEnvironmentStartStatus } from "../../../../packages/gateway-
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
-import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 
 registerChatComposerEnglish();
-
-registerNewSessionRuntimeEnglish();
 
 export type { ChatRunStartupPhase } from "../../../../packages/gateway-protocol/src/index.js";
 
@@ -107,17 +104,17 @@ export function reconcileChatRunStartup(
 
 const STARTUP_LABEL_KEYS = {
   waiting_for_state: "chat.startupStatus.waitingForState",
-  preparing_workspace: "chat.startupStatus.preparingWorkspace",
+  preparing_workspace: null,
   naming_worktree: "chat.startupStatus.namingWorktree",
   preparing_worktree_base: "chat.startupStatus.updatingRepository",
   creating_worktree: "chat.startupStatus.creatingWorktree",
   running_setup: "chat.startupStatus.runningSetup",
-  provisioning_environment: "chat.startupStatus.provisioningEnvironment",
+  provisioning_environment: null,
   preparing_context: "chat.startupStatus.preparingContext",
   memory_flushing: "chat.startupStatus.memoryFlushing",
   starting_model: "chat.startupStatus.startingModel",
   waiting_for_model: "chat.startupStatus.waitingForLocalModel",
-} as const satisfies Record<ChatRunStartupPhase, Parameters<typeof t>[0]>;
+} as const satisfies Record<ChatRunStartupPhase, Parameters<typeof t>[0] | null>;
 
 export function isChatRunStartupPhase(value: unknown): value is ChatRunStartupPhase {
   return typeof value === "string" && Object.hasOwn(STARTUP_LABEL_KEYS, value);
@@ -127,7 +124,7 @@ export function chatStartupStatusLabel(
   run: ChatRunStartupStatus | null | undefined,
   placement: ApplicationPlacementStartupStatus | null | undefined,
   environmentStartStatus: WorkerEnvironmentStartStatus | undefined = placement?.startStatus,
-): string | undefined {
+): string | null | undefined {
   const startStatus = environmentStartStatus;
   if (
     startStatus &&
@@ -136,6 +133,9 @@ export function chatStartupStatusLabel(
   ) {
     if (startStatus.phase === "saving") {
       return t("chat.startupStatus.savingSnapshot");
+    }
+    if (startStatus.startupPhase === "starting") {
+      return null;
     }
     if (startStatus.startupPhase) {
       return t(`chat.startupStatus.${startStatus.startupPhase}`);
@@ -160,7 +160,8 @@ export function chatStartupStatusLabel(
     if (run.phase === "fallback") {
       return t("chat.recovery.tryingFallback");
     }
-    return t(STARTUP_LABEL_KEYS[run.phase]);
+    const key = STARTUP_LABEL_KEYS[run.phase];
+    return key && t(key);
   }
   switch (placement?.phase) {
     case "reconnecting":
@@ -168,11 +169,9 @@ export function chatStartupStatusLabel(
     case "pending":
     case "requested":
     case "provisioning":
-      return t("chat.startupStatus.provisioningEnvironment");
     case "syncing":
-      return t("chat.startupStatus.preparingWorkspace");
     case "starting":
-      return t("newSession.starting");
+      return null;
     default:
       return undefined;
   }

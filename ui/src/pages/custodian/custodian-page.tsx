@@ -265,7 +265,6 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
             </div>
             <div>
               <h1>{t("custodian.title")}</h1>
-              <p>{t("custodian.subtitleCaretaker")}</p>
             </div>
           </div>
         </Show>

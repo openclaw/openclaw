@@ -198,7 +198,6 @@ export function AboutView(props: AboutProps) {
         )}
         <div class="about-identity__text">
           <h2 class="about-identity__name">{branding.read().brandName}</h2>
-          <p class="about-identity__tagline">{t("aboutPage.tagline")}</p>
         </div>
       </section>
       <SettingsGroup>

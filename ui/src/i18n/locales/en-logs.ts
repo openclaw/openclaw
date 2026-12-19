@@ -4,7 +4,6 @@ import { en } from "./en.ts";
 const enLogs = {
   gatewayLogs: {
     title: "Logs",
-    subtitle: "Gateway file logs (JSONL).",
     exportButton: "Export {label}",
     exportLabels: {
       filtered: "filtered",

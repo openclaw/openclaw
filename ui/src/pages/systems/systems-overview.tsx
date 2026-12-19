@@ -204,7 +204,6 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
           <div class="systems-card systems-card--add">
             <Icon name="plus" style={{ width: "18px", height: "18px" }} />
             <strong>{t("systems.addMachine")}</strong>
-            <p>{t("systems.addMachineHint")}</p>
             <code>openclaw node run --pair …</code>
           </div>
         </Show>

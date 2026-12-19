@@ -43,7 +43,7 @@ export type StreamGroupOptions = MessageRenderOptions & {
   onOpenSidebar?: (content: SidebarContent) => void;
   assistant?: ChatAvatarProps["assistant"];
   showAssistantAvatar?: boolean;
-  startupLabel?: string;
+  startupLabel?: string | null;
   retryAt?: number;
   waitingApproval?: boolean;
   waitingSubagents?: ChatSubagentWait;

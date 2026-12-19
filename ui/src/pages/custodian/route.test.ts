@@ -68,9 +68,7 @@ describe("custodian route", () => {
     );
     await normalPage?.updateComplete;
     expect(normalPage?.querySelector(".custodian__header .btn")).toBeNull();
-    expect(normalPage?.querySelector(".custodian__header p")?.textContent?.trim()).toBe(
-      "System setup and care.",
-    );
+    expect(normalPage?.querySelector(".custodian__identity h1")?.textContent).toBe("OpenClaw");
 
     setData({ onboarding: true, intent: null });
     flush();
@@ -80,7 +78,6 @@ describe("custodian route", () => {
     await onboardingPage?.updateComplete;
     expect(onboardingPage?.querySelector(".custodian__header .btn")).not.toBeNull();
     expect(onboardingPage?.querySelector(".custodian__header--minimal")).not.toBeNull();
-    expect(onboardingPage?.querySelector(".custodian__header p")).toBeNull();
     expect(onboardingPage?.querySelector(".custodian__identity")).toBeNull();
   });
 });

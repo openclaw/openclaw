@@ -417,7 +417,7 @@ suite.define(() => {
       await expectAttribute(page.locator(".new-session-page__scroll"), "aria-busy", "true");
       const pending = page.locator(".new-session-page__starting");
       await pollLocatorText(pending.locator(".chat-group.user")).toContain("native prompt");
-      await pollLocatorText(pending.locator(".chat-working-indicator")).toContain("Starting");
+      await pollLocatorText(pending.locator(".chat-working-indicator")).toMatch(/\d+s/u);
       expect(await pending.isVisible()).toBe(true);
       expect(await message.count()).toBe(0);
       expect(await page.locator(".new-session-page__scroll").getAttribute("inert")).toBeNull();

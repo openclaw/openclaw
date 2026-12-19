@@ -1,5 +1,6 @@
 import { createEffect, createMemo, Loading, Show } from "solid-js";
 import type { CronJob } from "../../api/types.ts";
+import { subtitleForRoute } from "../../app-navigation.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
@@ -7,14 +8,17 @@ import { AutomationsFilter } from "../../components/app-sidebar-automations-filt
 import { createCronInventory } from "../../components/app-sidebar-automations.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
-import { i18nRevision } from "../../lib/reactive/i18n.ts";
+import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { rememberSectionLocation, sectionLocation } from "../../lib/section-navigation.ts";
 import { createCronPage } from "./cron-page-state.ts";
 import { resolveCronRouteData } from "./route-model.ts";
 import { buildCronViewProps } from "./view-props.ts";
 import { CronView } from "./view.tsx";
+
+registerRouteSubtitlesEnglish();
 
 export function CronPageContent(props: { page: ReturnType<typeof createCronPage> }) {
   const revision = () => i18nRevision() + props.page.revision();
@@ -80,6 +84,7 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
       <Show when={listsJobs}>
         <HubPageHeader
           active="cron"
+          subtitle={subtitleForRoute("cron", t)}
           docsUrl="https://docs.openclaw.ai/automation/cron-jobs"
           actions={
             <>

@@ -18,7 +18,7 @@ export function NewSessionSubmission(props: {
   message: NonNullable<NewSessionBodyProps["pendingMessage"]>;
   avatarPlacement: "footer" | "gutter";
   onOpenImage: NewSessionBodyProps["onOpenImage"];
-  statusLabel?: string;
+  statusLabel?: NewSessionBodyProps["statusLabel"];
   completion?: NewSessionBodyProps["completion"];
 }) {
   const key = "new-session-submission";
@@ -104,7 +104,7 @@ export function NewSessionSubmission(props: {
             fallback={
               <ChatWorkingIndicator
                 part={{ kind: "reading-indicator", key, startedAt: props.message.timestamp }}
-                options={{ startupLabel: props.statusLabel ?? t("newSession.starting") }}
+                options={{ startupLabel: props.statusLabel ?? null }}
               />
             }
           >

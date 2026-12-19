@@ -54,7 +54,7 @@ const enSessionPlacement = {
     stoppingSession: "Stopping session…",
     finishingSessionMove: "Finishing session move…",
     syncingCloudFiles: "Device · syncing files",
-    syncingCloudFilesComposer: "Send now; your message starts automatically after workspace sync.",
+    syncingCloudFilesComposer: "You can send now. Your message will start after your files sync.",
     syncingCloudFilesDetail: "Saving workspace changes",
     failedSessionTitle: "Couldn’t continue this session",
     failedSessionRestartPrompt: "Restart this session to continue.",

@@ -41,7 +41,7 @@ export function RolesPage() {
   return (
     <SettingsPage>
       <Show when={!selected()}>
-        <SettingsPageHeader title={t("rolesPage.title")} subtitle={t("rolesPage.editHint")} />
+        <SettingsPageHeader title={t("rolesPage.title")} />
       </Show>
       <SettingsWorkspace>
         <Switch>

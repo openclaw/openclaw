@@ -37,7 +37,7 @@ suite.define(() => {
       await page.locator(".agent-chat__composer-combobox textarea").waitFor();
       await pollLocatorText(
         page.locator('.chat-thread .chat-working-indicator[role="status"]'),
-      ).toContain("Provisioning environment");
+      ).toMatch(/\d+s/u);
       expect(await page.locator(".agent-chat__composer-status-band").count()).toBe(0);
     });
   });

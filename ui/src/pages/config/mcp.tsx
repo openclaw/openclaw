@@ -42,7 +42,6 @@ export function Mcp(props: McpViewProps) {
           setting="mcpPage.operatorCommands"
           class="mcp-page__commands"
           title={t("mcpPage.operatorCommands")}
-          description={t("mcpPage.operatorCommandsHint")}
         >
           <For each={OPERATOR_COMMANDS}>
             {(command) => (

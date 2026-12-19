@@ -9,7 +9,6 @@ import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { SettingsPage, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
-import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectLobsterdex } from "../../lib/reactive/events-browser.ts";
@@ -17,8 +16,6 @@ import { registerEnglishCatalog, t, getLocale } from "../../lib/reactive/i18n.ts
 import "../../styles/lobsterdex.css";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-
-registerRouteSubtitlesEnglish();
 
 registerEnglishCatalog(registerPreferencesEnglish);
 
@@ -152,7 +149,6 @@ export function LobsterdexPage() {
     <openclaw-lobsterdex-page ref={(element) => (host = element)}>
       <SettingsPageHeader
         title={t("tabs.lobsterdex")}
-        subtitle={branding().read().lobsterdex ? t("subtitles.lobsterdex") : undefined}
         actions={
           <Show when={branding().read().lobsterdex}>
             <span

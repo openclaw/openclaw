@@ -1078,7 +1078,6 @@ const startupEnglish = {
     needsAttention: "Needs attention",
   },
   labsPage: {
-    sectionDescription: "Changes save without restarting the Gateway.",
     restartRequired: "Gateway restart required.",
     saveErrorTitle: "Couldn’t save this setting. Try again.",
     saveFailed: "The feature setting could not be saved.",
@@ -1249,19 +1248,15 @@ const startupEnglish = {
       reloadAction: "Reload",
       connecting: {
         title: "Connecting to OpenClaw",
-        description: "Your workspace opens as soon as the Gateway answers.",
       },
       starting: {
         title: "OpenClaw is starting",
-        description: "Hang on while the Gateway gets ready.",
       },
       restarting: {
         title: "OpenClaw is restarting",
-        description: "Back in a moment. Your drafts are safe.",
       },
       reconnecting: {
         title: "Still connecting",
-        description: "The Gateway hasn’t answered yet. Retrying automatically.",
       },
       pausing: {
         title: "OpenClaw is pausing",
@@ -1485,18 +1480,15 @@ const startupEnglish = {
     subagentsRunning: "{count} subagents running",
     subagentsRunningOne: "1 subagent running",
     startupStatus: {
-      preparingWorkspace: "Preparing workspace",
       namingWorktree: "Naming worktree",
       updatingRepository: "Updating repository",
       creatingWorktree: "Creating worktree",
       runningSetup: "Running setup",
-      provisioningEnvironment: "Provisioning environment",
       startingFromSnapshot: "Starting from snapshot",
       allocating: "Allocating cloud device",
       booting: "Booting cloud device",
       "preparing-repository": "Preparing repository",
       enrolling: "Enrolling cloud device",
-      starting: "Starting",
       saving: "Saving snapshot",
       preparingCloudEnvironment: "Preparing cloud environment",
       savingSnapshot: "Saving snapshot",

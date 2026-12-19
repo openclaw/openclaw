@@ -198,15 +198,13 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
   const description = () =>
     ssh()
       ? t("devices.ssh.description")
-      : t(
-          props.lifecycle.phase === "success"
-            ? "devices.pairing.pairedTitle"
-            : props.lifecycle.phase === "delivery-uncertain"
-              ? "devices.pairing.deliveryUncertainTitle"
-              : props.lifecycle.phase === "expired"
-                ? "devices.pairing.expiredTitle"
-                : "devices.pairing.subtitle",
-        );
+      : props.lifecycle.phase === "success"
+        ? t("devices.pairing.pairedTitle")
+        : props.lifecycle.phase === "delivery-uncertain"
+          ? t("devices.pairing.deliveryUncertainTitle")
+          : props.lifecycle.phase === "expired"
+            ? t("devices.pairing.expiredTitle")
+            : "";
   const isNodeSetup = () => props.lifecycle.access === "node";
   const needsSecureAccess = () => {
     const current = error();
@@ -290,7 +288,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                 }}
               />
             </Show>
-            <Show when={!outcome()}>
+            <Show when={ssh()}>
               <div class="oc-dialog__description">
                 <p>{description()}</p>
               </div>
@@ -434,8 +432,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
                     <Show when={props.pendingCount === 0}>
                       <p class="device-pair-setup__waiting">
                         <Show when={!isNodeSetup()} fallback={t("devices.pairing.nodeWaiting")}>
-                          {}
-                          {t("devices.pairing.waiting")}{" "}
+                          <Show when={current().qrDataUrl}>{t("devices.pairing.waiting")} </Show>
                           <button
                             class="device-pair-setup__link"
                             type="button"

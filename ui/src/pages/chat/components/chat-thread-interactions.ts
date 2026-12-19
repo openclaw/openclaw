@@ -187,7 +187,7 @@ export type ChatThreadProps = Omit<
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
-    startupLabel?: string;
+    startupLabel?: string | null;
     fallbackModel?: string;
     fallbackWaiting?: boolean;
     retryAt?: number;

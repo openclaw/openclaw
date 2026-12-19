@@ -24,7 +24,6 @@ export function ComposerAddServerDialog(props: {
       <openclaw-modal-dialog
         prop:initialFocus={() => nameInput}
         label={t("chat.composer.menu.addMcpServerTitle")}
-        description={t("chat.composer.menu.addMcpServerDescription")}
         onModal-cancel={(event) => {
           if (props.busy) {
             event.preventDefault();
@@ -35,10 +34,7 @@ export function ComposerAddServerDialog(props: {
       >
         <div class="exec-approval-card mcp-server-dialog">
           <div class="exec-approval-header">
-            <div>
-              <div class="exec-approval-title">{t("chat.composer.menu.addMcpServerTitle")}</div>
-              <div class="exec-approval-sub">{t("chat.composer.menu.addMcpServerDescription")}</div>
-            </div>
+            <div class="exec-approval-title">{t("chat.composer.menu.addMcpServerTitle")}</div>
           </div>
           <div class="mcp-server-dialog__scope">
             <span>{t("chat.composer.menu.scopeLabel")}</span>
@@ -52,13 +48,11 @@ export function ComposerAddServerDialog(props: {
               disabled={props.busy || props.scopeBlockedReason !== null}
               onChange={props.onScopeChange}
             />
-            <span class="mcp-server-dialog__scope-hint">
-              {t(
-                props.scope === "session"
-                  ? "chat.composer.menu.scopeSessionHint"
-                  : "chat.composer.menu.scopeEverywhereHint",
-              )}
-            </span>
+            <Show when={props.scope === "session"}>
+              <span class="mcp-server-dialog__scope-hint">
+                {t("chat.composer.menu.scopeSessionHint")}
+              </span>
+            </Show>
           </div>
           <McpServersForm
             onNameRef={(element) => {

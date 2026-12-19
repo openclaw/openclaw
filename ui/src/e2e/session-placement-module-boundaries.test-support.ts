@@ -376,11 +376,9 @@ export function defineSessionPlacementModuleBoundaryTests(
       await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
       await expect.poll(() => page.url()).toContain(controlUiSessionPath(sessionKey));
       await pollDisabled(page.locator(".agent-chat__composer-combobox textarea")).toBe(false);
-      await pollLocatorText(startupStatus).toContain("Provisioning environment");
       const publishPlacement = async (
         state: "provisioning" | "syncing" | "starting",
         generation: number,
-        label: string,
       ) => {
         const placement =
           state === "provisioning"
@@ -418,17 +416,31 @@ export function defineSessionPlacementModuleBoundaryTests(
           placement,
           placementMove: null,
         });
-        await pollLocatorText(startupStatus).toContain(label);
+        await expect
+          .poll(() =>
+            evaluateControlUiContext(
+              page,
+              (application, key) =>
+                application.sessions.state.result?.sessions.find((row) => row.key === key)
+                  ?.placement?.state,
+              sessionKey,
+            ),
+          )
+          .toBe(state);
+        await pollLocatorText(startupStatus.locator(".chat-working-indicator__elapsed")).toMatch(
+          /\d/u,
+        );
+        await pollLocatorText(startupStatus.locator(".sr-only")).toBe("Working");
       };
 
       const transitions = [
-        ["provisioning", 2, "Provisioning environment"],
-        ["syncing", 3, "Preparing workspace"],
-        ["starting", 4, "Starting"],
+        ["provisioning", 2],
+        ["syncing", 3],
+        ["starting", 4],
       ] as const;
       const send = await gateway.waitForRequest("chat.send");
-      for (const [state, generation, label] of transitions) {
-        await publishPlacement(state, generation, label);
+      for (const [state, generation] of transitions) {
+        await publishPlacement(state, generation);
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       }
       await gateway.resolveDeferred("sessions.describe", undefined, {
@@ -448,7 +460,7 @@ export function defineSessionPlacementModuleBoundaryTests(
         controlUiSessionPath(sessionKey),
       );
       await expect.poll(() => page.url()).toContain(controlUiSessionPath(sessionKey));
-      await pollLocatorText(startupStatus).toContain("Starting");
+      await pollLocatorText(startupStatus).toContain("Working");
       expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
       expect(await gateway.getRequests("environments.destroy")).toHaveLength(0);
       expect(await gateway.getRequests("sessions.delete")).toHaveLength(0);

@@ -22,7 +22,7 @@ it("labels certified contention as a calm system notice", () => {
 
 it.each([
   [{ mode: "snapshot", phase: "saving" }, "Saving snapshot"],
-  [{ mode: "cold", reason: "warm-images-off", phase: "provisioning" }, "Provisioning environment"],
+  [{ mode: "cold", reason: "warm-images-off", phase: "provisioning" }, null],
 ] as const)("prioritizes run and placement phases over cloud mode (%j)", (startStatus, label) => {
   const provisioning = {
     sessionKey: "agent:main:cloud-status",

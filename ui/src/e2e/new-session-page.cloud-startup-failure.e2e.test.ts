@@ -106,9 +106,7 @@ suite.define(() => {
       const retained = page.locator("openclaw-pending-session-create");
       await pollLocatorText(retained).toContain(message);
       const working = retained.locator(".chat-working-indicator");
-      await pollLocatorText(working).toContain(
-        outcome === "pending" ? "Starting" : "Provisioning environment",
-      );
+      await pollLocatorText(working).toMatch(/\d+s/u);
       expect(await retained.textContent()).not.toContain("temporary session was cleaned up");
       expect(page.url()).toBe(route);
       expect(await retained.locator("textarea").isDisabled()).toBe(true);
@@ -141,7 +139,7 @@ suite.define(() => {
           await expect
             .poll(async () => (await gateway.getRequests("sessions.dispatch")).length)
             .toBe(2);
-          await pollLocatorText(working).toContain("Provisioning environment");
+          await pollLocatorText(working).toMatch(/\d+s/u);
           await gateway.rejectDeferred("sessions.dispatch", {
             code: "INVALID_REQUEST",
             message: diagnostic,
@@ -218,7 +216,7 @@ suite.define(() => {
         );
       }
       const working = page.locator('.chat-thread .chat-working-indicator[role="status"]');
-      await pollLocatorText(working).toContain("Provisioning environment");
+      await pollLocatorText(working).toMatch(/\d+s/u);
       expect(await working.locator(".chat-reading-indicator").count()).toBe(1);
       expect(
         await page

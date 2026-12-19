@@ -429,7 +429,7 @@ suite.define(() => {
 
       await gateway.resolveDeferred("chat.startup");
       const working = page.locator('.chat-working-indicator[role="status"]');
-      await pollLocatorText(working).toContain("Preparing workspace");
+      await pollLocatorText(working).toMatch(/\d+s/u);
       await pollCount(page.locator(".chat-group.user")).toBe(1);
       await pollLocatorText(page.locator(".chat-group.user")).toContain(message);
       expect(await page.locator(".chat-notice").count()).toBe(0);

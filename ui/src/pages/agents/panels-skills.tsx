@@ -209,14 +209,11 @@ function AgentSkillsContent(
       <SettingsSection
         title={t("agents.skillsPanel.title")}
         description={
-          <>
-            {t("agents.skillsPanel.subtitle")}{" "}
-            {params.configForm && rawSkills().length > 0 ? (
-              <span class="mono">
-                {enabledCount()}/{rawSkills().length}
-              </span>
-            ) : undefined}
-          </>
+          params.configForm && rawSkills().length > 0 ? (
+            <span class="mono">
+              {enabledCount()}/{rawSkills().length}
+            </span>
+          ) : undefined
         }
         actions={
           <>

@@ -47,12 +47,10 @@ const catalog = {
         manageSkills: "Manage skills",
         addMcpServer: "Add MCP server",
         addMcpServerTitle: "Add MCP server",
-        addMcpServerDescription: "Configure the server and choose where it’s enabled.",
         scopeLabel: "Availability",
         scopeSession: "This session",
         scopeEverywhere: "Everywhere",
         scopeSessionHint: "Saved for all sessions, but on only in this one.",
-        scopeEverywhereHint: "Saved and on in every session.",
         toolAccess: {
           loading: "Loading tools…",
           loadFailed: registerChatComposerEnglish.catalog.chat.composer.menu.toolAccess.loadFailed,

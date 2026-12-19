@@ -362,7 +362,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat`);
       await gateway.waitForRequest("sessions.messages.subscribe");
       const working = page.locator('.chat-working-indicator[role="status"]');
-      await expect.poll(() => working.textContent()).toContain("Provisioning environment");
+      await expect.poll(() => working.textContent()).toContain("Working");
       const screenshot = async (fileName: string) => {
         if (artifactDir) {
           await writeFile(
@@ -390,7 +390,7 @@ suite.define(() => {
           "Enrolling cloud device",
           "enrolling.png",
         ],
-        [{ mode: "snapshot", startupPhase: "starting" }, "Starting", "starting.png"],
+        [{ mode: "snapshot", startupPhase: "starting" }, "Working", "starting.png"],
         [{ mode: "snapshot", startupPhase: "saving" }, "Saving snapshot", "saving.png"],
         [
           { mode: "cold", reason: "no-snapshot-yet", phase: "preparing" },

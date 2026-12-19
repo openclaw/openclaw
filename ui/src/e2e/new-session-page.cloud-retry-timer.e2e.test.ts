@@ -67,7 +67,7 @@ suite.define(() => {
       await expect
         .poll(async () => (await gateway.getRequests("sessions.dispatch")).length)
         .toBe(2);
-      await pollLocatorText(working).toContain("Provisioning environment");
+      await working.waitFor();
       await page.clock.setFixedTime(firstStart + 6_000);
 
       if (captureUiProofEnabled) {

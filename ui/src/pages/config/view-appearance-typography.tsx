@@ -53,7 +53,6 @@ export function TextSection(
           <SettingsRow
             setting="local.textScale"
             title={t("configView.appearance.textSize")}
-            description={t("quickSettings.personal.browserOnly")}
             stackedOnNarrow={true}
             control={
               <SettingsSegmented

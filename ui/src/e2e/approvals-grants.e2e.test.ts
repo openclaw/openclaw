@@ -71,12 +71,7 @@ suite.define(() => {
         const initialTop = await top();
         const initialLogTop = await log.evaluate((list) => list.getBoundingClientRect().top);
         await gateway.resolveDeferred("exec.approval.grants.list");
-        await grants
-          .getByText(
-            "No standing grants yet. Choose Always allow on an automation approval to create one.",
-            { exact: true },
-          )
-          .waitFor();
+        await grants.getByText("No standing grants yet.", { exact: true }).waitFor();
         expect(await top()).toBe(initialTop);
         expect(await log.evaluate((list) => list.getBoundingClientRect().top)).toBe(initialLogTop);
       },

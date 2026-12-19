@@ -145,17 +145,14 @@ async function expectHeaderCopy(page: Page, active: "plugins" | "skills" | "skil
   const expected = {
     plugins: {
       title: "Plugins",
-      subtitle: "Add capabilities with plugins.",
       docs: "https://docs.openclaw.ai/plugins/manage-plugins",
     },
     skills: {
       title: "Skills",
-      subtitle: "Manage your agent skills",
       docs: "https://docs.openclaw.ai/tools/skills",
     },
     "skill-workshop": {
       title: "Skill workshop",
-      subtitle: "Drafts, recent changes, and skills your agent learned.",
       docs: "https://docs.openclaw.ai/tools/skill-workshop",
     },
   }[active];
@@ -175,7 +172,6 @@ async function expectHeaderCopy(page: Page, active: "plugins" | "skills" | "skil
           "(max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)",
         ).matches,
     ));
-  expect(await header.locator(".page-subtitle").textContent()).toContain(expected.subtitle);
   if (compactWorkshop) {
     expect(
       await header

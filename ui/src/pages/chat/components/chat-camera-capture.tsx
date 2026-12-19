@@ -305,10 +305,7 @@ function CameraCaptureContent(_props: CameraProps, host: OpenClawChatCameraCaptu
       >
         <section class="camera">
           <header>
-            <div>
-              <h2>{t("chat.camera.title")}</h2>
-              <p>{reviewing() ? t("chat.camera.reviewHint") : t("chat.camera.previewHint")}</p>
-            </div>
+            <h2>{t("chat.camera.title")}</h2>
             <button
               type="button"
               class="icon-button"

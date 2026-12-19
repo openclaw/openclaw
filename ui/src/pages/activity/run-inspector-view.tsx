@@ -438,7 +438,6 @@ export function renderRunInspector(props: RunInspectorProps) {
       <div class="settings-section__header">
         <div>
           <h2 class="settings-section__heading">{t("activity.runInspector.mode")}</h2>
-          <p class="run-inspector__intro">{t("activity.runInspector.intro")}</p>
         </div>
       </div>
       <div class="run-inspector__warning" role="note">

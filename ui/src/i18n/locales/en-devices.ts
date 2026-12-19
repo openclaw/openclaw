@@ -228,7 +228,6 @@ const enDevices = {
       },
     },
     pairing: {
-      subtitle: "Connect a mobile app or another device.",
       getApps: "Get the apps",
       generating: "Creating a secure setup code…",
       accessTitle: "Setup type",
