@@ -18,7 +18,7 @@ import {
   sameGeneration,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import type { StoredClaw } from "./claw-store.js";
+import type { InviteReport, StoredClaw } from "./claw-store.js";
 import {
   advance,
   deviceLimitReached,
@@ -497,9 +497,12 @@ export function createLiveMembership(owner: {
             } else {
               subjects = [...subjects, member];
             }
-            const profile = invite.profileId
-              ? (await owner.profiles.inviteProfiles()).find((p) => p.id === invite.profileId)
-              : undefined;
+            let profile: InviteReport["existingProfile"];
+            if (invite.profileId) {
+              profile = invite.placeholder
+                ? { id: invite.profileId, displayName: invite.label, placeholder: true }
+                : (await owner.profiles.inviteProfiles()).find((p) => p.id === invite.profileId);
+            }
             profileReport = {
               ...profileReport,
               [invite.inviteId]: {
