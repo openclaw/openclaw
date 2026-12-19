@@ -792,6 +792,24 @@ async function resolveStateCleanupPreservedPaths(
       }
     }
   }
+  const installationPaths: string[] = [];
+  if (process.platform === "darwin") {
+    const selectedEnv = { ...(env ?? process.env), OPENCLAW_STATE_DIR: stateDir };
+    const { hasReleaseUpdateOwner, resolvePrefix } = await import("../update/store.js");
+    if (await hasReleaseUpdateOwner(selectedEnv)) {
+      installationPaths.push(resolvePrefix(selectedEnv));
+    }
+    const { readInstallOwner } = await import("../infra/install-owner.js");
+    const { macosAppCliScripts } = await import("../daemon/macos-app-cli-scripts.js");
+    const { packageRoot, serviceBun } = macosAppCliScripts(stateDir, "default");
+    if ((await readInstallOwner(packageRoot))?.owner === "macos-app") {
+      installationPaths.push(path.dirname(path.dirname(serviceBun)), path.join(stateDir, "bin"));
+    }
+    const { readPackageName } = await import("../infra/package-json.js");
+    if ((await readPackageName(path.join(stateDir, "lib/node_modules/openclaw"))) === "openclaw") {
+      installationPaths.push(...["bin", "lib", "node"].map((name) => path.join(stateDir, name)));
+    }
+  }
   const servicePaths =
     process.platform === "darwin"
       ? await (
@@ -801,7 +819,7 @@ async function resolveStateCleanupPreservedPaths(
           OPENCLAW_STATE_DIR: stateDir,
         })
       : [];
-  const paths = [...workspaceTargets.keys(), ...servicePaths];
+  const paths = [...workspaceTargets.keys(), ...installationPaths, ...servicePaths];
   const present = dryRun ? paths : await existingPaths(paths);
   const dependencies = await collectCleanupPathDependencies(present);
   const inputSubtrees = (input: (typeof dependencies.inputs)[number]) => {

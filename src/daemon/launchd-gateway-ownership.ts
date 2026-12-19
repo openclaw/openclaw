@@ -44,7 +44,8 @@ import type { GatewayServiceEnv } from "./service-types.js";
 
 export async function readLaunchAgentGatewayForRemoval(
   env: GatewayServiceEnv,
-): Promise<LoadedLaunchAgentState> {
+): Promise<LoadedLaunchAgentState & { environmentPaths: string[] }> {
+  const environmentPaths = new Set<string>();
   const label = resolveLaunchAgentLabel(env);
   const plistPath = resolveLaunchAgentPlistPath(env);
   const failure =
@@ -265,6 +266,10 @@ export async function readLaunchAgentGatewayForRemoval(
     if ((await resolveGatewayServiceInstallationIdentity(selected)) !== expected) {
       throw new Error(failure);
     }
+    if (layout) {
+      environmentPaths.add(effectiveArgs[layout.commandStartIndex - 2]!);
+      environmentPaths.add(layout.envFilePath);
+    }
   };
   try {
     const saved = await readExistingLaunchAgentPlist(plistPath);
@@ -292,7 +297,7 @@ export async function readLaunchAgentGatewayForRemoval(
         loaded.command?.environment,
       );
     }
-    return loaded;
+    return { ...loaded, environmentPaths: [...environmentPaths] };
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
       throw error;

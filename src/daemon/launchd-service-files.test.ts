@@ -136,43 +136,57 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
   await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(false);
 });
 
-it("removes a LaunchAgent after state-only cleanup without losing its ownership evidence", async () => {
-  mockProcessPlatform("darwin");
-  mockPlutil();
-  vi.spyOn(currentService, "isCurrentProcessInsideLaunchdService").mockResolvedValue(false);
-  const home = dirs.make("launchd-state-uninstall-");
-  const stateDir = path.join(home, ".openclaw");
-  const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
-  const runtime = createNonExitingRuntime();
-  vi.spyOn(runtime, "log").mockImplementation(() => {});
-  const { plistPath } = await stageLaunchAgent({
-    env,
-    stdout: new PassThrough(),
-    programArguments: [process.execPath, path.resolve("openclaw.mjs"), "gateway"],
-    environment: env,
-  });
-  const configPath = path.join(stateDir, "openclaw.json");
-  await fs.writeFile(configPath, "{}\n");
-  const cleanup = {
-    stateDir,
-    configPath,
-    oauthDir: path.join(stateDir, "credentials"),
-    configInsideState: true,
-    oauthInsideState: true,
-    env,
-  };
-  await expect(removeStateAndLinkedPaths(cleanup, runtime)).resolves.toBe(true);
-  await expect(fs.access(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(fs.access(plistPath)).resolves.toBeUndefined();
-  await expect(uninstallLaunchAgent({ env, stdout: new PassThrough() })).resolves.toBeUndefined();
-  for (const file of [
-    plistPath,
-    serviceFiles.resolveLaunchAgentEnvWrapperPath(env, "ai.openclaw.gateway"),
-    serviceFiles.resolveLaunchAgentEnvFilePath(env, "ai.openclaw.gateway"),
-  ]) {
-    await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
-  }
-});
+it.each(["external", "resident"] as const)(
+  "removes a %s LaunchAgent after state-only cleanup without losing its ownership evidence",
+  async (installation) => {
+    mockProcessPlatform("darwin");
+    mockPlutil();
+    vi.spyOn(currentService, "isCurrentProcessInsideLaunchdService").mockResolvedValue(false);
+    const home = dirs.make("launchd-state-uninstall-");
+    const stateDir = path.join(home, ".openclaw");
+    const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
+    const runtime = createNonExitingRuntime();
+    vi.spyOn(runtime, "log").mockImplementation(() => {});
+    let entrypoint = path.resolve("openclaw.mjs");
+    if (installation === "resident") {
+      const prefix = path.join(stateDir, "git-install");
+      const release = path.join(prefix, "releases/current/openclaw");
+      await fs.mkdir(release, { recursive: true });
+      await fs.writeFile(path.join(release, "package.json"), JSON.stringify({ name: "openclaw" }));
+      await fs.writeFile(path.join(release, "openclaw.mjs"), "");
+      await fs.symlink(release, path.join(prefix, "openclaw"), "junction");
+      entrypoint = await writeLauncher(prefix);
+    }
+    const { plistPath } = await stageLaunchAgent({
+      env,
+      stdout: new PassThrough(),
+      programArguments: [process.execPath, entrypoint, "gateway"],
+      environment: env,
+    });
+    const configPath = path.join(stateDir, "openclaw.json");
+    await fs.writeFile(configPath, "{}\n");
+    const cleanup = {
+      stateDir,
+      configPath,
+      oauthDir: path.join(stateDir, "credentials"),
+      configInsideState: true,
+      oauthInsideState: true,
+      env,
+    };
+    await expect(removeStateAndLinkedPaths(cleanup, runtime)).resolves.toBe(true);
+    await expect(fs.access(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.access(plistPath)).resolves.toBeUndefined();
+    await expect(uninstallLaunchAgent({ env, stdout: new PassThrough() })).resolves.toBeUndefined();
+    for (const file of [
+      plistPath,
+      serviceFiles.resolveLaunchAgentEnvWrapperPath(env, "ai.openclaw.gateway"),
+      serviceFiles.resolveLaunchAgentEnvFilePath(env, "ai.openclaw.gateway"),
+    ]) {
+      await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    await expect(fs.access(entrypoint)).resolves.toBeUndefined();
+  },
+);
 
 describe("LaunchAgent plist", () => {
   beforeEach(mockPlutil);

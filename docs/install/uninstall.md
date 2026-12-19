@@ -7,7 +7,7 @@ read_when:
 title: "Uninstall"
 ---
 
-Remove the service and selected local data first, then [any remaining CLI install](#remove-the-cli). State deletion can also remove installation files nested inside that directory. Choose:
+Remove the service and selected local data first, then [any remaining CLI install](#remove-the-cli). On macOS, state cleanup keeps managed CLI and runtime installation files for that separate removal step. Other installation files nested inside the state directory can be removed with state. Choose:
 
 - **Easy path** if `openclaw` is still installed.
 - **Manual service removal** if the CLI is gone but the service is still running.

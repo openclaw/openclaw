@@ -26,6 +26,8 @@ import {
   readExistingLaunchAgentPlist,
   removeBootedOutLaunchAgentPlist,
   removeLaunchAgentEnvironmentFiles,
+  resolveLaunchAgentEnvFilePath,
+  resolveLaunchAgentEnvWrapperPath,
   resolveLaunchAgentPlistPath,
   writeLaunchAgentPlist,
 } from "./launchd-service-files.js";
@@ -43,7 +45,7 @@ import {
 async function removeLaunchAgent(
   { env, stdout }: GatewayServiceManageArgs,
   kind: "gateway" | "node",
-): Promise<void> {
+): Promise<string[]> {
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
@@ -51,7 +53,14 @@ async function removeLaunchAgent(
   const loaded =
     kind === "gateway"
       ? await readLaunchAgentGatewayForRemoval(env)
-      : await readLoadedLaunchAgentState(env);
+      : {
+          ...(await readLoadedLaunchAgentState(env)),
+          environmentPaths: [
+            resolveLaunchAgentEnvWrapperPath(env, label),
+            resolveLaunchAgentEnvFilePath(env, label),
+          ],
+        };
+  const { environmentPaths } = loaded;
   if (loaded.loadState.status === "loaded") {
     await bootoutLaunchAgent(`${domain}/${label}`);
     await waitForLaunchAgentUnloaded(
@@ -67,7 +76,7 @@ async function removeLaunchAgent(
       throw createLaunchAgentRemovalError(error);
     }
     stdout.write(`LaunchAgent not found at ${plistPath}\n`);
-    return;
+    return environmentPaths;
   }
 
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
@@ -85,21 +94,22 @@ async function removeLaunchAgent(
       } catch (accessError) {
         if ((accessError as NodeJS.ErrnoException).code === "ENOENT") {
           stdout.write(`LaunchAgent not found at ${plistPath}\n`);
-          return;
+          return environmentPaths;
         }
         throw createLaunchAgentRemovalError(accessError);
       }
     }
     throw createLaunchAgentRemovalError(error);
   }
+  return environmentPaths;
 }
 
 export async function uninstallLaunchAgent(
   args: GatewayServiceManageArgs,
   kind: "gateway" | "node" = "gateway",
 ): Promise<void> {
-  await removeLaunchAgent(args, kind);
-  await removeLaunchAgentEnvironmentFiles(args.env);
+  const environmentPaths = await removeLaunchAgent(args, kind);
+  await removeLaunchAgentEnvironmentFiles(environmentPaths);
   await clearLaunchAgentOperatorDisable(args.env);
 }
 

@@ -36,7 +36,8 @@ openclaw reset --scope full --yes --non-interactive
 
 `config+creds+sessions` and `full` stop a running managed gateway service before deleting state.
 On macOS, a full reset keeps the launch files and saved environment of services
-that remain installed. Use [`openclaw uninstall --service`](/cli/uninstall) to
+that remain installed, along with managed CLI and runtime installation files.
+Use [`openclaw uninstall --service`](/cli/uninstall) to
 remove the Gateway service and its generated launch files.
 
 The sessions scope removes current and archived sessions, retained transcript generations,

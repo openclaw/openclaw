@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { hasErrnoCode, ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { normalizeEnvVarKey } from "../infra/host-env-security.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { isGatewayServiceEnv, resolveGatewayServiceDescription } from "./constants.js";
 import {
   LAUNCH_AGENT_ENV_FILE_HEADER,
@@ -115,59 +116,68 @@ export async function resolveRetainedLaunchAgentEnvironmentPaths(
   const { readLoadedLaunchAgentState } = await import("./launchd-runtime.js");
   const retained: string[] = [];
   for (const label of labels) {
-    const saved = await readExistingLaunchAgentPlist(
-      resolveLaunchAgentPlistPathForLabel(env, label),
-    );
-    const loaded = await readLoadedLaunchAgentState({ ...env, OPENCLAW_LAUNCHD_LABEL: label });
-    const definitions = [
-      saved ? await decodeLaunchdPlistMetadata(saved.contents) : undefined,
-      loaded.launchAgent && {
-        Program: loaded.launchAgent.program,
-        ProgramArguments: loaded.launchAgent.programArguments,
-      },
-    ];
-    for (const definition of definitions) {
-      if (!definition) {
-        continue;
-      }
-      const { args } = readLaunchAgentCommandFields(definition);
-      const program = typeof definition.Program === "string" ? definition.Program : args[0];
-      const effectiveArgs = [program ?? "", ...args.slice(1)];
-      const layout = resolveGeneratedEnvWrapperLayout(
-        effectiveArgs,
-        resolveLaunchAgentEnvironmentReadOptions(env, label),
+    try {
+      const saved = await readExistingLaunchAgentPlist(
+        resolveLaunchAgentPlistPathForLabel(env, label),
       );
-      if (layout) {
-        retained.push(effectiveArgs[layout.commandStartIndex - 2]!, layout.envFilePath);
+      const loaded = await readLoadedLaunchAgentState({ ...env, OPENCLAW_LAUNCHD_LABEL: label });
+      const definitions = [
+        saved ? await decodeLaunchdPlistMetadata(saved.contents) : undefined,
+        loaded.launchAgent && {
+          Program: loaded.launchAgent.program,
+          ProgramArguments: loaded.launchAgent.programArguments,
+        },
+      ];
+      for (const definition of definitions) {
+        if (!definition) {
+          continue;
+        }
+        const { args } = readLaunchAgentCommandFields(definition);
+        const program = typeof definition.Program === "string" ? definition.Program : args[0];
+        const effectiveArgs = [program ?? "", ...args.slice(1)];
+        const layout = resolveGeneratedEnvWrapperLayout(
+          effectiveArgs,
+          resolveLaunchAgentEnvironmentReadOptions(env, label),
+        );
+        if (layout) {
+          retained.push(effectiveArgs[layout.commandStartIndex - 2]!, layout.envFilePath);
+        }
       }
+    } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      retained.push(
+        resolveLaunchAgentEnvWrapperPath(env, label),
+        resolveLaunchAgentEnvFilePath(env, label),
+      );
     }
   }
   return retained;
 }
 
-export async function removeLaunchAgentEnvironmentFiles(env: GatewayServiceEnv): Promise<void> {
-  const label = resolveLaunchAgentLabel(env);
-  for (const [file, generated] of [
-    [resolveLaunchAgentEnvWrapperPath(env, label), isGeneratedLaunchAgentEnvironmentWrapper],
-    [
-      resolveLaunchAgentEnvFilePath(env, label),
-      (contents: string) => contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`),
-    ],
-  ] as const) {
+export async function removeLaunchAgentEnvironmentFiles(files: readonly string[]): Promise<void> {
+  for (const file of new Set(files)) {
     const contents = await fs.readFile(file, "utf8").catch(ignoreMissingPath);
-    if (contents !== undefined && generated(contents)) {
+    if (
+      contents !== undefined &&
+      (isGeneratedLaunchAgentEnvironmentWrapper(contents) ||
+        contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`))
+    ) {
       await fs.unlink(file).catch(ignoreMissingPath);
     }
   }
-  await fs.rmdir(resolveLaunchAgentEnvDir(env)).catch((error: unknown) => {
-    if (
-      !isMissingPathError(error) &&
-      !hasErrnoCode(error, "ENOTEMPTY") &&
-      !hasErrnoCode(error, "EEXIST")
-    ) {
-      throw error;
-    }
-  });
+  for (const directory of new Set(files.map((file) => path.dirname(file)))) {
+    await fs.rmdir(directory).catch((error: unknown) => {
+      if (
+        !isMissingPathError(error) &&
+        !hasErrnoCode(error, "ENOTEMPTY") &&
+        !hasErrnoCode(error, "EEXIST")
+      ) {
+        throw error;
+      }
+    });
+  }
 }
 
 export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv) {
