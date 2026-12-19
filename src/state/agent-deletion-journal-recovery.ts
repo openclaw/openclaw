@@ -1,8 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { requireNativeDatabaseFile } from "../infra/database-engine/physical-facts.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
-import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { recordLegacyMigrationReceipt } from "../infra/state-migrations.receipts.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import {
+  readLegacyMigrationReceiptFromDatabase,
+  recordLegacyMigrationReceipt,
+} from "../infra/state-migrations.receipts.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
@@ -25,11 +32,19 @@ import {
   reconstructAgentDeletionJournalSchema,
 } from "./openclaw-state-db-schema-additive.js";
 import type { DB } from "./openclaw-state-db.generated.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { resolveOpenClawAgentDatabaseStoredPath } from "./openclaw-state-db.paths.js";
 
 type RecoveryTables = Pick<DB, "migration_sources">;
+type BackfillTables = Pick<
+  DB,
+  "agent_databases" | "agent_provenance" | "migration_sources" | "schema_meta"
+>;
 
 const JOURNAL_TABLE = "agent_deletion_journal";
+const NODE_STARTUP_BACKFILL_SOURCE_KEY = "agent-deletion-journal-node-startup-backfill";
+const NODE_STARTUP_BACKFILL_DESCRIPTION =
+  "Node startup created the missing agent deletion journal for node-local state with no registered agent databases and no prior journal receipt. Created empty; no agent databases were held.";
 export function assertAgentDeletionRecoveryAllowsMutation(
   database: RecoveryDatabase,
   pathname: string,
@@ -174,4 +189,85 @@ export function resolveAgentDeletionRecoveryHolds(
     sessionChanges.emit({ all: true, scope: "stores" }, database.db);
   }
   return removed;
+}
+
+export function needsAgentDeletionJournalBackfillForNodeStartup(db: EngineConnection): boolean {
+  if (
+    isPostgresSqlConnection(db) ||
+    tableExists(db, JOURNAL_TABLE) ||
+    !tableExists(db, "migration_sources") ||
+    !tableExists(db, "schema_meta") ||
+    !tableExists(db, "agent_databases")
+  ) {
+    return false;
+  }
+  const tables = getNodeSqliteKysely<BackfillTables>(db);
+  const metadata = executeSqliteQueryTakeFirstSync(
+    db,
+    tables.selectFrom("schema_meta").selectAll().where("meta_key", "=", "primary"),
+  );
+  if (metadata?.role !== "global" || metadata.agent_id !== null) {
+    return false;
+  }
+  const registered = executeSqliteQueryTakeFirstSync(
+    db,
+    tables.selectFrom("agent_databases").select("agent_id").limit(1),
+  );
+  const provenance = tableExists(db, "agent_provenance")
+    ? executeSqliteQueryTakeFirstSync(
+        db,
+        tables.selectFrom("agent_provenance").select("agent_id").limit(1),
+      )
+    : undefined;
+  const journalReceipt = executeSqliteQueryTakeFirstSync(
+    db,
+    tables
+      .selectFrom("migration_sources")
+      .select("source_key")
+      .where("target_table", "=", JOURNAL_TABLE)
+      .limit(1),
+  );
+  return (
+    !registered &&
+    !provenance &&
+    !journalReceipt &&
+    readLegacyMigrationReceiptFromDatabase(db, SOURCE_KEY) === null &&
+    readLegacyMigrationReceiptFromDatabase(db, NODE_STARTUP_BACKFILL_SOURCE_KEY) === null
+  );
+}
+
+export function backfillMissingAgentDeletionJournalForNodeStartup(
+  database: RecoveryDatabase,
+  now = Date.now(),
+): boolean {
+  if (isPostgresSqlConnection(database.db)) {
+    return false;
+  }
+  if (!database.db.isTransaction) {
+    throw new Error("Agent deletion journal backfill requires a shared-state transaction.");
+  }
+  if (
+    !needsAgentDeletionJournalBackfillForNodeStartup(database.db) ||
+    !reconstructAgentDeletionJournalSchema(database.db, database.path)
+  ) {
+    return false;
+  }
+  recordLegacyMigrationReceipt(database.db, {
+    sourceKey: NODE_STARTUP_BACKFILL_SOURCE_KEY,
+    migrationKind: NODE_STARTUP_BACKFILL_SOURCE_KEY,
+    sourcePath: database.path,
+    targetTable: JOURNAL_TABLE,
+    sourceSha256: null,
+    sourceSizeBytes: null,
+    sourceRecordCount: null,
+    runId: `${NODE_STARTUP_BACKFILL_SOURCE_KEY}:${randomUUID()}`,
+    now,
+    reportJson: JSON.stringify({
+      description: NODE_STARTUP_BACKFILL_DESCRIPTION,
+      held: [],
+    }),
+    upsert: true,
+  });
+  invalidateAgentDeletionDiscovery(database.db);
+  return true;
 }
