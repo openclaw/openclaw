@@ -175,6 +175,7 @@ it(
       expect(spawnResult, result.stderr).toContain("accepted");
       expect(childRequests, result.stderr).toBe(1);
       expect(continuationSawChildResult, result.stderr).toBe(true);
+      expect(result.stderr).not.toContain("context-engine onSubagentEnded failed");
     } finally {
       await server.close();
       await mcp.close();

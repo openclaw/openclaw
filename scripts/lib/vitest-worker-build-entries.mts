@@ -424,6 +424,7 @@ export const vitestWorkerBuildEntries = {
   "infra/package-update-release-switch.process.test-support":
     "src/infra/package-update-release-switch.process.test-support.ts",
   "plugins/provider-hook-runtime": "src/plugins/provider-hook-runtime.ts",
+  "subagent-registry.runtime": "src/agents/subagents/registry/subagent-registry.runtime.ts",
   "extensions/anthropic/index": "extensions/anthropic/index.ts",
   "extensions/msteams/index": "extensions/msteams/index.ts",
   "extensions/msteams/config-doctor-api": "extensions/msteams/config-doctor-api.ts",
