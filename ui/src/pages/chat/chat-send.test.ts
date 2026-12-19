@@ -3950,9 +3950,11 @@ describe("handleSendChat", () => {
     },
   );
 
-  it.each([true, false])(
-    "settles a new picker change during post-repair history before Retry (accepted: %s)",
-    async (accepted) => {
+  it.each(["accepted", "rejected", "rejected before history", "other chat rejected"])(
+    "settles a new picker change during post-repair history before Retry (%s)",
+    async (outcome) => {
+      const unrelated = outcome === "other chat rejected";
+      const accepted = outcome === "accepted";
       const opened = retryHistory("original", "Previous turn");
       const session = {
         ...opened.sessionInfo,
@@ -4002,14 +4004,24 @@ describe("handleSendChat", () => {
       repair.resolve({ ok: true, path: "", key: session.key, entry: repaired });
       await waitForFast(() => expect(getPendingChatPickerPatch(host, session.key)).toBeUndefined());
       expect(await raceWithMacrotask(retry)).toBe("pending");
-      const selection = patchChatSessionSettings(host, session.key, { model: "next" });
+      const target = unrelated ? "agent:main:other" : session.key;
+      const selection = patchChatSessionSettings(host, target, { model: "next" });
       try {
         await waitForFast(() => expect(patch).toHaveBeenCalledTimes(2));
+        if (outcome === "rejected before history" || unrelated) {
+          picker.resolve(null);
+          await selection;
+          expect(getPendingChatPickerPatch(host, session.key)).toBeUndefined();
+        }
         history.resolve(retryHistory("original", "Next turn"));
         await refresh;
         const afterHistory = await raceWithMacrotask(retry);
-        expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-        expect(afterHistory).toBe("pending");
+        if (!unrelated) {
+          expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+        }
+        if (outcome !== "rejected before history" && !unrelated) {
+          expect(afterHistory).toBe("pending");
+        }
       } finally {
         picker.resolve(
           accepted
@@ -4018,8 +4030,8 @@ describe("handleSendChat", () => {
         );
         await Promise.all([selection, retry]);
       }
-      expect(requestCalls(host.request, "chat.send")).toHaveLength(accepted ? 1 : 0);
-      if (accepted) {
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(accepted || unrelated ? 1 : 0);
+      if (accepted || unrelated) {
         expect(
           findRequestPayload(host.request, "chat.send", "late picker retry").expectedLeafEntryId,
         ).toBe("new-leaf");

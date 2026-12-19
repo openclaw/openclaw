@@ -27,10 +27,7 @@ import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provi
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
-import {
-  getPendingChatPickerPatch,
-  getPendingStoredChatPickerPatch,
-} from "./chat-settings-patches.ts";
+import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
 export async function requestChatSend(
@@ -57,7 +54,7 @@ export async function requestChatSend(
     expectedLeafEntryId?: string | null;
     widgetPrompt?: true;
   },
-  readPending = getPendingChatPickerPatch,
+  pickerScope: "live" | "stored" = "live",
 ): Promise<ChatSendAck> {
   if (params.attachments?.length) {
     assertUploadsEnabled(state.uploadConfig);
@@ -113,21 +110,26 @@ export async function requestChatSend(
         request.signal.throwIfAborted();
         if (params.retryLifecycleRevision !== undefined) {
           let history = getChatHistoryLoadState(state);
-          for (;;) {
-            const pending = readPending(state, sessionKey, selectedAgentId);
-            if (pending) {
-              const ready = await pending;
+          const picker = observeChatPickerPatches(state, sessionKey, selectedAgentId, pickerScope);
+          try {
+            for (;;) {
+              const pending = picker.pending();
+              let ready = true;
+              if (pending) {
+                ready = await pending;
+              } else if (history.phase === "in-flight") {
+                await history.promise;
+              } else {
+                break;
+              }
               request.signal.throwIfAborted();
-              if (!ready) {
+              if (!ready || picker.rejected()) {
                 throw new Error(INTERRUPTED_SETTINGS_WAIT_ERROR);
               }
-            } else if (history.phase === "in-flight") {
-              await history.promise;
-              request.signal.throwIfAborted();
-            } else {
-              break;
+              history = getChatHistoryLoadState(state);
             }
-            history = getChatHistoryLoadState(state);
+          } finally {
+            picker.dispose();
           }
           if (history.phase === "failed" && history.retryable) {
             throw new GatewayRequestError({
@@ -202,7 +204,7 @@ export async function requestStoredChatSend(
   if (storedChatProviderReviewRow(state, key, params.agentId)?.providerReview) {
     throw new Error(t("chat.providerReview.pausedBody"));
   }
-  return requestChatSend(state, params, getPendingStoredChatPickerPatch);
+  return requestChatSend(state, params, "stored");
 }
 
 export function resolveDisplayedLeafEntryId(state: ChatState): string | null | undefined {
