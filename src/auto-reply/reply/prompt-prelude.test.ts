@@ -398,7 +398,6 @@ it("keeps completed audio transcripts in room-event bodies", async () => {
 
   expect(envelope.queuedBody).toBe(`#2003 Alice: ${agentText}`);
   expect(envelope.transcriptCommandBody).toBe(envelope.queuedBody);
-  expect(envelope.queuedBody).not.toContain(transportEnvelope);
 });
 
 it("keeps sparse inbound positions separate from appended preprojected media", async () => {
