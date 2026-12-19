@@ -246,7 +246,7 @@ it.each([false, true])(
   },
 );
 
-it("reports a failed draft read without consuming the warning for a later failed save", async () => {
+it("preserves the unread durable draft when a later edit follows a failed restore", async () => {
   draftRead().mockResolvedValue({ status: "storage-failed" });
   vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
   const state = createState();
@@ -259,7 +259,8 @@ it("reports a failed draft read without consuming the warning for a later failed
   state.chatMessage = "Keep my edit";
   persistence.persistNow();
   await settleStorage();
-  expect(state.chatError).toContain("Couldn’t save the previous draft.");
+  expect(state.chatError).toContain("Couldn’t access your saved messages.");
+  expect(write).not.toHaveBeenCalled();
   expect(state.chatMessage).toBe("Keep my edit");
 });
 
@@ -602,7 +603,7 @@ it("preserves live goal-edit files after a legacy attachment-version conflict", 
   expect(saved[2].expectedRevision).toBe(2);
 });
 
-it("retries an intentional clear against the durable revision found after a conflict", async () => {
+it("waits for recovery before retrying an intentional clear against a durable conflict", async () => {
   const state = createState();
   const { pending, read, persistence } = pendingRestore(state);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
@@ -614,12 +615,13 @@ it("retries an intentional clear against the durable revision found after a conf
   persistence.schedule();
   state.chatMessage = "";
   persistence.schedule();
+  expect(write).not.toHaveBeenCalled();
   pending.resolve(saved);
   await settleStorage();
   persistence.persistNow();
   await settleStorage();
 
-  expectWrite(ownerScope, { text: "" }, expect.objectContaining({ expectedRevision: 0 }));
+  expect(vi.mocked(write).mock.calls.every((call) => call[2].expectedRevision === 1)).toBe(true);
   expectWrite(
     ownerScope,
     { text: "", revision: persistence.draftRevision },
@@ -714,13 +716,14 @@ it.each([false, true])(
         mentions,
         attachments: [{ draftId: "peer-file", mimeType: "text/plain", blob: new Blob(["peer"]) }],
       });
+      if (pendingEdit) {
+        expect(state.chatInputRecall?.draft.chatMessage).toBe("Second local draft");
+      }
       pendingWrite.resolve({ status: "conflict" });
       await settleStorage();
       expect(state).toMatchObject({ chatMessage: winner, chatMentions: mentions });
       expect(load(state, state.sessionKey).snapshot).toMatchObject({ draft: winner, mentions });
-      if (pendingEdit) {
-        expectWrite(ownerScope, { text: "Second local draft" });
-      }
+      expect(write).toHaveBeenCalledOnce();
       const settledWrites = vi.mocked(write).mock.calls.length;
       vi.runAllTimers();
       await settleStorage();

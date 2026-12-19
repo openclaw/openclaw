@@ -685,6 +685,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       goalDraftMode: state.chatGoalDraftMode ?? null,
       currentSessionId: state.currentSessionId,
       onGoalDraftModeChange: this.chatState.setGoalDraftMode,
+      onPrepareGoalDraft: (action) => persistence.prepareGoalDraft(action),
       onGoalSubmit: nativeConversation
         ? (draft, submissionAction) => submitChatGoalDraft(state, draft, submissionAction)
         : undefined,

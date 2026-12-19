@@ -207,6 +207,7 @@ export class DurableChatComposerPersistence {
   private restoreGeneration = 0;
   private restoredScopeKey = "";
   restorePending = false;
+  restoreStatus: "ready" | "pending" | "failed" = "ready";
   restoring: Promise<void> = Promise.resolve();
 
   constructor(
@@ -230,10 +231,17 @@ export class DurableChatComposerPersistence {
   resetRestoreScope() {
     this.restoreGeneration += 1;
     this.restoredScopeKey = "";
+    this.restoreStatus = "ready";
     this.setRestorePending(false);
   }
 
   async persist(snapshot: DurableChatComposerSnapshot) {
+    if (
+      this.restoredScopeKey === durableComposerScopeIdentity(snapshot.scope) &&
+      this.restoreStatus !== "ready"
+    ) {
+      return false;
+    }
     const { result, payloadUnavailable } = await writeDurableComposerSnapshot(snapshot);
     if (payloadUnavailable) {
       this.reportSaveError(snapshot.scope);
@@ -275,17 +283,31 @@ export class DurableChatComposerPersistence {
     const baseline = { scope, ...prepared };
     this.restoredScopeKey = scopeIdentity;
     const generation = ++this.restoreGeneration;
+    let storedRevision: number | undefined;
+    this.restoreStatus = "pending";
     this.setRestorePending(baseline.goalMode?.action === "edit");
-    const isCurrent = () => {
+    const ownsRestore = () => {
       const active = current();
       return (
         generation === this.restoreGeneration &&
         active.scope?.gatewayOwner === baseline.scope.gatewayOwner &&
         active.scope.recoveryScope === baseline.scope.recoveryScope &&
-        active.scope.scopeKey === baseline.scope.scopeKey &&
+        active.scope.scopeKey === baseline.scope.scopeKey
+      );
+    };
+    const isCurrent = () => {
+      const active = current();
+      return (
+        ownsRestore() &&
         active.signature === baseline.signature &&
         active.revision === baseline.latestRevision
       );
+    };
+    const failed = () => {
+      if (ownsRestore()) {
+        this.restoreStatus = "failed";
+        this.onStorageError("restore");
+      }
     };
     this.restoring = (async () => {
       const { readDurableComposerDraft, prepareDurableComposerRecovery } =
@@ -293,17 +315,17 @@ export class DurableChatComposerPersistence {
       if (baseline.scope.scopeKey.startsWith("chat:v3:")) {
         const recovery = await prepareDurableComposerRecovery(baseline.scope);
         if (recovery.status === "storage-failed") {
+          failed();
           return;
         }
       }
       const result = await readDurableComposerDraft(baseline.scope);
       if (result.status === "storage-failed") {
-        if (isCurrent()) {
-          this.onStorageError("restore");
-        }
+        failed();
         return;
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
+      storedRevision = revision;
       const draft = result.status === "found" ? result.draft : undefined;
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
       const sameAttachments =
@@ -327,6 +349,7 @@ export class DurableChatComposerPersistence {
         (newerTab && !activeSelection && !originalSelection && !sameAttachments)
       ) {
         if (isCurrent()) {
+          this.restoreStatus = "ready";
           onCurrentWins(revision ?? 0);
         }
         return;
@@ -393,15 +416,14 @@ export class DurableChatComposerPersistence {
             };
           }
         } catch {
-          if (isCurrent()) {
-            this.onStorageError("restore");
-          }
+          failed();
           return;
         }
       }
       if (!isCurrent()) {
         return;
       }
+      this.restoreStatus = "ready";
       apply({
         revision,
         writeId: result.status === "found" ? result.draft.writeId : result.writeId,
@@ -415,10 +437,24 @@ export class DurableChatComposerPersistence {
         ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
       });
-    })().finally(() => {
-      if (generation === this.restoreGeneration) {
-        this.setRestorePending(false);
-      }
-    });
+    })()
+      .catch(failed)
+      .finally(() => {
+        if (generation === this.restoreGeneration) {
+          this.setRestorePending(false);
+          if (this.restoreStatus === "pending" && ownsRestore()) {
+            const revision = current().revision;
+            if (
+              revision > baseline.latestRevision &&
+              (storedRevision === undefined || revision >= storedRevision)
+            ) {
+              this.resetRestoreScope();
+              this.onConflict();
+            } else {
+              this.restoreStatus = "ready";
+            }
+          }
+        }
+      });
   }
 }

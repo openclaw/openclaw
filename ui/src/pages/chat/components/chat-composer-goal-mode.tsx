@@ -36,6 +36,9 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     if (!current || pendingNow(current)) {
       return;
     }
+    if (readProps().onPrepareGoalDraft?.(cancel) === false) {
+      return;
+    }
     readProps().onGoalDraftModeChange?.(null);
     focus();
   };
@@ -48,6 +51,9 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       current?.action === "edit" ||
       pendingNow(current)
     ) {
+      return false;
+    }
+    if (goal && props.onPrepareGoalDraft?.(() => begin(goal, commandObjective)) === false) {
       return false;
     }
     const previousDraft = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
@@ -129,7 +135,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       ? begin(undefined, "")
       : false;
   };
-  return {
+  const api = {
     get active() {
       return liveMode(readProps()) !== null;
     },
@@ -155,7 +161,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     },
     cancel,
     restoreCommand,
-    async submit(submissionAction?: Event) {
+    async submit(submissionAction?: Event): Promise<void> {
       const props = readProps();
       const current = liveMode(props);
       const key = composerDraftKey(props);
@@ -167,6 +173,9 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
         !objective.trim() &&
         (current.action === "edit" || !currentAttachments(props).some(isPastedTextAttachment))
       ) {
+        return;
+      }
+      if (props.onPrepareGoalDraft?.(() => void api.submit(submissionAction)) === false) {
         return;
       }
       let admitted = false;
@@ -204,6 +213,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       }
     },
   };
+  return api;
 }
 
 export type GoalComposer = ReturnType<typeof createGoalComposer>;

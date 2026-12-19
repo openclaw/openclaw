@@ -18,10 +18,13 @@ import {
   persistCapturedChatComposerStateResult,
 } from "./composer-draft-storage.ts";
 import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
-import { reportChatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
+import {
+  clearChatComposerRestoreError,
+  reportChatComposerDraftStorageError,
+} from "./composer-persistence-feedback.ts";
 import { captureChatComposerDraftSnapshot } from "./composer-persistence-snapshot.ts";
 import {
-  type captureChatComposerOwner,
+  captureChatComposerOwner,
   resolveChatComposerDurableScope,
   isChatComposerOwnerCurrent,
   isIncognitoComposerScope,
@@ -121,7 +124,10 @@ export class ChatComposerPersistence {
       }
       reportChatComposerDraftStorageError(state, operation);
     },
-    () => this.persistChangedState(),
+    () => {
+      this.#synchronizeDurablePersistence();
+      this.persistNow();
+    },
     () => this.#changes.publish(),
   );
 
@@ -159,6 +165,39 @@ export class ChatComposerPersistence {
 
   get draftRevision(): number {
     return this.#latestDraftRevision;
+  }
+
+  prepareGoalDraft(action: () => void): boolean {
+    if (this.#durablePersistence.restoreStatus === "ready") {
+      return true;
+    }
+    const state = this.#getState();
+    const scope = this.durableScope;
+    if (!state || !scope) {
+      return false;
+    }
+    const owner = captureChatComposerOwner(state);
+    if (this.#durablePersistence.restoreStatus === "failed") {
+      this.#durablePersistence.resetRestoreScope();
+      this.#synchronizeDurablePersistence();
+    }
+    void (async () => {
+      let restoring: Promise<void>;
+      do {
+        restoring = this.restoring;
+        await restoring;
+      } while (restoring !== this.restoring);
+      if (
+        this.#ready &&
+        this.#getState() === state &&
+        isChatComposerOwnerCurrent(state, owner) &&
+        this.durableScope?.scopeKey === scope.scopeKey &&
+        this.#durablePersistence.restoreStatus === "ready"
+      ) {
+        action();
+      }
+    })();
+    return false;
   }
 
   dictationRecovery(
@@ -660,6 +699,7 @@ export class ChatComposerPersistence {
           snapshot: baseline.durable,
           signature: this.#currentContentSignature(state),
           onCurrentWins: (storedRevision) => {
+            clearChatComposerRestoreError(state);
             this.#forceDurableOwnerRestore = false;
             const last = this.#lastPersisted;
             const retryLocalEdit =
@@ -689,6 +729,7 @@ export class ChatComposerPersistence {
         revision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
       }),
       (draft) => {
+        clearChatComposerRestoreError(state);
         const forceOwnerRestore = this.#forceDurableOwnerRestore;
         this.#forceDurableOwnerRestore = false;
         const displaced = state.chatAttachments ?? [];
