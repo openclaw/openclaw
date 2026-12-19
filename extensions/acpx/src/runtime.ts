@@ -37,6 +37,7 @@ import {
   isCodexAcpCommand,
   isOpenClawBridgeCommand,
   matchesExecutableName,
+  renderAgentCommand,
   resolveAgentCommand,
   splitCommandParts,
   withNpmPackagePrefix,
@@ -80,7 +81,6 @@ import {
   recordBelongsToBackendSession,
   acpxGenerationKey,
   type GenerationHandle,
-  type PiLauncherMigration,
   acpxOperationScope,
   readRecordAgentCommand,
   extractGeneratedWrapperPath,
@@ -800,7 +800,6 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     | {
         reusableCommand?: AcpxAgentCommand;
         resumeSessionId?: string;
-        piLauncherMigration?: PiLauncherMigration;
       }
     | undefined
   > {
@@ -890,14 +889,12 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             splitCommandParts(registeredDefault),
           )
         ) {
-          return {
-            resumeSessionId: record.acpSessionId,
-            piLauncherMigration: {
-              backendSessionId: record.acpSessionId,
-              lastRequestId: record.lastRequestId,
-              sessionOrigin: record.acpx?.session_origin,
-            },
-          };
+          await this.sessionStore.save({
+            ...record,
+            agentCommand: renderAgentCommand(command),
+            agentArgv: Array.isArray(command) ? command : undefined,
+          });
+          return { resumeSessionId: record.acpSessionId };
         }
       }
       return undefined;
@@ -1233,42 +1230,32 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const restoredInput = restoration?.resumeSessionId
       ? { ...ensureInput, resumeSessionId: restoration.resumeSessionId }
       : ensureInput;
-    const scope = acpxOperationScope.getStore();
-    if (scope && restoration?.piLauncherMigration) {
-      scope.piLauncherMigration = restoration.piLauncherMigration;
-    }
-    try {
-      const handle = await this.runWithLaunchLease({
-        agent: restoredInput.agent,
-        sessionKey: ensureInput.sessionKey,
-        command: stableLaunchCommand,
-        reusableCommand: restoration?.reusableCommand,
-        run: () =>
-          this.withCodexWrapperDiagnostics({
-            command: stableLaunchCommand,
-            fallbackCode: "ACP_SESSION_INIT_FAILED",
-            run: () => {
-              this.generationRegistry.assertCurrentGeneration(generation);
-              return codexModelOverride
-                ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
-                : ensureSessionWithModelRef((request) => {
-                    this.generationRegistry.assertCurrentGeneration(generation);
-                    return delegate.ensureSession(request);
-                  }, restoredInput);
-            },
-          }),
-      });
-      return {
-        ...handle,
-        ...logicalTarget,
-        ...(appliedModel ? { appliedModel } : {}),
-        ...(dropInheritedCodexMax ? { appliedThinking: { kind: "dropped" as const } } : {}),
-      };
-    } finally {
-      if (scope) {
-        delete scope.piLauncherMigration;
-      }
-    }
+    const handle = await this.runWithLaunchLease({
+      agent: restoredInput.agent,
+      sessionKey: ensureInput.sessionKey,
+      command: stableLaunchCommand,
+      reusableCommand: restoration?.reusableCommand,
+      run: () =>
+        this.withCodexWrapperDiagnostics({
+          command: stableLaunchCommand,
+          fallbackCode: "ACP_SESSION_INIT_FAILED",
+          run: () => {
+            this.generationRegistry.assertCurrentGeneration(generation);
+            return codexModelOverride
+              ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
+              : ensureSessionWithModelRef((request) => {
+                  this.generationRegistry.assertCurrentGeneration(generation);
+                  return delegate.ensureSession(request);
+                }, restoredInput);
+          },
+        }),
+    });
+    return {
+      ...handle,
+      ...logicalTarget,
+      ...(appliedModel ? { appliedModel } : {}),
+      ...(dropInheritedCodexMax ? { appliedThinking: { kind: "dropped" as const } } : {}),
+    };
   }
 
   async *runTurn(input: Parameters<AcpRuntime["runTurn"]>[0]): AsyncIterable<AcpRuntimeEvent> {

@@ -313,7 +313,12 @@ it.each([
   expect(count("CURRENT")).toBe(1);
 });
 
-it.each([true, false])("replays Pi history after migration (prompted: %s)", async (prompted) => {
+it.each([
+  { prompted: true, saveFailure: "none" },
+  { prompted: false, saveFailure: "none" },
+  { prompted: true, saveFailure: "before" },
+  { prompted: true, saveFailure: "after" },
+])("replays Pi migration ($prompted, save: $saveFailure)", async ({ prompted, saveFailure }) => {
   await fs.writeFile(path.join(state.workspaceDir, "AGENTS.md"), "BOOTSTRAP-RULES\n");
   const previousCommand = "C:\\adapters\\PI-ACP.BAT";
   const { consumeAcpTurnStream } = await vi.importActual<
@@ -391,7 +396,20 @@ it.each([true, false])("replays Pi history after migration (prompted: %s)", asyn
           agentArgv: [previousCommand],
         });
         const save = options.sessionStore.save.bind(options.sessionStore);
+        const failure = new Error("migration checkpoint failed");
+        let failedSave = false;
         vi.spyOn(options.sessionStore, "save").mockImplementation(async (next) => {
+          const reject =
+            saveFailure !== "none" &&
+            !failedSave &&
+            !next.closed &&
+            next.agentCommand === renderAgentCommand(command);
+          if (reject) {
+            failedSave = true;
+            if (saveFailure === "before") {
+              throw failure;
+            }
+          }
           await save(next);
           if (!migration.firstSave && next.agentCommand === renderAgentCommand(command)) {
             migration.firstSave = {
@@ -406,8 +424,29 @@ it.each([true, false])("replays Pi history after migration (prompted: %s)", asyn
               },
             };
           }
+          if (reject) {
+            throw failure;
+          }
         });
         let runtime = create();
+        nativeHistoryPath = path.join(directory, `${handle.backendSessionId}.json`);
+        if (saveFailure !== "none") {
+          const originalHistory = await fs.readFile(nativeHistoryPath);
+          await expect(runtime.ensureSession(target)).rejects.toThrow(failure);
+          await runtime.shutdown();
+          expect(failedSave).toBe(true);
+          const retained = await options.sessionStore.load(handle.acpxRecordId!);
+          expect(retained?.acpx?.reset_on_next_ensure).not.toBe(true);
+          expect(retained).toMatchObject({
+            acpSessionId: record.acpSessionId,
+            lastRequestId: record.lastRequestId,
+            acpx: { session_origin: record.acpx?.session_origin },
+          });
+          expect(await fs.readFile(nativeHistoryPath)).toEqual(originalHistory);
+          runtime = create();
+          const retried = await runtime.ensureSession(target);
+          expect(retried.backendSessionId).toBe(handle.backendSessionId);
+        }
         if (!prompted) {
           const migrated = await runtime.ensureSession(target);
           await runtime.setModel({ handle: migrated, model: "selected" });
@@ -423,7 +462,6 @@ it.each([true, false])("replays Pi history after migration (prompted: %s)", asyn
             status: await runtime.getStatus({ handle: reloaded }),
           });
         }
-        nativeHistoryPath = path.join(directory, `${handle.backendSessionId}.json`);
         return { runtime, agent: "pi", command, modelId: "selected" };
       },
     );
