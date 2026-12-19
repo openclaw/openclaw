@@ -11,7 +11,11 @@ vi.mock("@grafana/faro-web-sdk", async (importOriginal) => {
   return {
     ...actual,
     initializeFaro: vi.fn(),
-    faro: { api: { getOTEL: vi.fn() }, pause: vi.fn() },
+    faro: {
+      api: { getOTEL: vi.fn() },
+      pause: vi.fn(),
+      instrumentations: { instrumentations: [], remove: vi.fn() },
+    },
   };
 });
 

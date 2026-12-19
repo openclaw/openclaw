@@ -337,5 +337,6 @@ export function startBrowserTelemetry(params: {
     interactions?.stop();
     interactions = undefined;
     faro.pause();
+    faro.instrumentations.remove(...faro.instrumentations.instrumentations);
   };
 }
