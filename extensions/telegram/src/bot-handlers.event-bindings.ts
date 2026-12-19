@@ -19,12 +19,13 @@ import {
 } from "./bot-handlers.message-context.js";
 import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import { resolveTelegramBotHasTopicsEnabled } from "./bot-info.js";
 import {
   createTelegramSpooledReplayDeferredParticipant,
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
 } from "./bot-processing-outcome.js";
-import { resolveTelegramBotHasTopicsEnabled, resolveTelegramThreadSpec } from "./bot/helpers.js";
+import { resolveTelegramThreadSpec } from "./bot/helpers.js";
 import {
   applyTelegramTargetSession,
   resolveTelegramConversationRoute,
@@ -34,6 +35,7 @@ import { migrateTelegramGroupConfig } from "./group-migration.js";
 import { getPreparedTelegramPollAnswer } from "./poll-answer-context.js";
 import { findTelegramPollRegistryEntry, retireTelegramPollRegistryEntry } from "./poll-registry.js";
 import { wasSentByBot } from "./sent-message-cache.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 
 const TELEGRAM_REACTION_THREAD_UNRESOLVED_REASON = "thread-context-unavailable";
 
@@ -292,7 +294,23 @@ export function createTelegramEventBindings({
           return;
         }
 
+        if (
+          recoveredThreadSpec?.scope === "dm" &&
+          cached?.isTopicMessage &&
+          !isTelegramTopicBotCurrent(
+            eventAuthContext.cfg,
+            accountId,
+            ctx.me?.id ?? opts.botInfo?.id,
+            params.explicitBotUserId,
+            params.botApiEndpointId,
+          )
+        ) {
+          return;
+        }
+        const botHasTopicsEnabled =
+          cached?.isTopicMessage === true || resolveTelegramBotHasTopicsEnabled(ctx.me);
         const conversationRoute = await resolveTelegramConversationRoute({
+          isDmTopic: cached?.isTopicMessage,
           cfg: eventAuthContext.cfg,
           accountId,
           chatId,
@@ -311,8 +329,7 @@ export function createTelegramEventBindings({
             isGroup,
             senderId,
             dmThreadId: recoveredThreadSpec.id,
-            botHasTopicsEnabled:
-              cached?.isTopicMessage === true || resolveTelegramBotHasTopicsEnabled(ctx.me),
+            botHasTopicsEnabled,
           });
         }
 
