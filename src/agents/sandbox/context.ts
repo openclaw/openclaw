@@ -60,6 +60,7 @@ const sandboxLog = createSubsystemLogger("agent/sandbox");
 export type ResolveSandboxContextParams = {
   config?: OpenClawConfig;
   agentId?: string;
+  disableTools?: boolean;
   execOverrides?: ExecPolicyOverrides;
   requireCurrentConfig?: boolean;
   assertCurrent?: () => void;
@@ -354,13 +355,14 @@ async function resolveSandboxContextWithAuthority(
           ownedParams.assertCurrent?.();
 
           phases.mark("attempt.setup.sandbox.browser");
-          const resolvedBrowserConfig = resolvedCfg.browser.enabled
+          const browserEnabled = resolvedCfg.browser.enabled && ownedParams.disableTools !== true;
+          const resolvedBrowserConfig = browserEnabled
             ? resolveBrowserConfig(ownedParams.config?.browser, ownedParams.config)
             : undefined;
           const evaluateEnabled =
             resolvedBrowserConfig?.evaluateEnabled ?? DEFAULT_BROWSER_EVALUATE_ENABLED;
 
-          const bridgeAuth = cfg.browser.enabled
+          const bridgeAuth = browserEnabled
             ? await (async () => {
                 const cfgForAuth =
                   ownedParams.config ?? (await import("../../config/config.js")).getRuntimeConfig();
@@ -378,13 +380,13 @@ async function resolveSandboxContextWithAuthority(
                 return browserAuth;
               })()
             : undefined;
-          if (resolvedCfg.browser.enabled && backend.capabilities?.browser !== true) {
+          if (browserEnabled && backend.capabilities?.browser !== true) {
             throw new Error(
               `Sandbox backend "${backend.id}" does not support browser sandboxes yet.`,
             );
           }
           const browser =
-            resolvedCfg.browser.enabled && backend.capabilities?.browser === true
+            browserEnabled && backend.capabilities?.browser === true
               ? await ensureSandboxBrowser({
                   scopeKey,
                   workspaceDir,
