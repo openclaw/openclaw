@@ -89,6 +89,9 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
       const { parseCLI } = await import("vitest/node");
       const destinations = lists.flatMap(({ args }) => {
         const { options } = parseCLI(["vitest", ...args], { allowUnknownOptions: true });
+        if ("help" in options && options.help) {
+          return [];
+        }
         return "json" in options && typeof options.json === "string" && options.json
           ? [path.resolve(cwd, options.json)]
           : [];

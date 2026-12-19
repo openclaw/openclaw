@@ -141,6 +141,15 @@ it.for(["related", "bench", "list"])(
         await expect(createVitestReportOwner([invocation("a.config.ts")], cwd)).resolves.toBeNull();
         await expect(
           createVitestReportOwner(
+            [invocation("a.config.ts"), invocation("b.config.ts")].map((entry) => ({
+              ...entry,
+              args: [...entry.args, "--help"],
+            })),
+            cwd,
+          ),
+        ).resolves.toBeNull();
+        await expect(
+          createVitestReportOwner(
             ["a.config.ts", "b.config.ts"].map((config) => ({
               config,
               args: ["--config", config, "list", "--json"],
