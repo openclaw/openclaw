@@ -25,6 +25,24 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   };
   mount({ ...viewProps, probeResults: { openai: partial } }, container);
   expect(status()).toBe("Access verified with warnings");
+  mount(
+    {
+      ...viewProps,
+      probeResults: {
+        openai: { ...partial, results: [{ label: "Audio key", status: "skipped" }] },
+      },
+    },
+    container,
+  );
+  expect(status()).toBe("Ready");
+  mount(
+    {
+      ...viewProps,
+      probeResults: { openai: { ...probe, results: [{ label: "Audio key", status: "skipped" }] } },
+    },
+    container,
+  );
+  expect(status()).toBe("Billing problem");
   for (const [catalogStatus, label] of [
     ["auth-rejected", "Can’t access the provider’s model list"],
     ["unavailable", "Models unavailable"],

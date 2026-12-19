@@ -249,6 +249,57 @@ describe("buildProbeTargets", () => {
     });
   });
 
+  it("skips an audio-only profile before discovery or secret resolution", async () => {
+    mockStore.order = {};
+    const cfg: OpenClawConfig = {
+      auth: { profiles: { "anthropic:default": { provider: "anthropic", mode: "token" } } },
+      tools: {
+        media: {
+          models: [
+            { provider: "anthropic", profile: "anthropic:default", capabilities: ["audio"] },
+          ],
+        },
+      },
+    };
+    const result = await withClearedAnthropicEnv(() =>
+      plan({ cfg, modelCandidates: [], options: { includeDirectKeys: true } }),
+    );
+    expect(result.targets).toEqual([]);
+    expect(result.results).toEqual([
+      {
+        provider: "anthropic",
+        profileId: "anthropic:default",
+        label: "anthropic:default",
+        source: "profile",
+        mode: "token",
+        status: "skipped",
+      },
+    ]);
+    expect(loadModelCatalogMock).not.toHaveBeenCalled();
+    expect(resolveSecretRefStringMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps sharing scoped to the effective order and current agent", async () => {
+    mockStore = {
+      version: 1,
+      profiles: { audio: createApiKeyCredential("anthropic", "synthetic-audio") },
+      order: { anthropic: [] },
+    };
+    const cfg: OpenClawConfig = {
+      auth: { order: { anthropic: ["audio"] } },
+      agents: { entries: { writer: {}, other: { model: "anthropic/chat@audio" } } },
+      tools: {
+        media: { models: [{ provider: "anthropic", profile: "audio", capabilities: ["audio"] }] },
+      },
+    };
+    expect((await plan({ cfg, agentId: "writer" })).results[0]?.status).toBe("skipped");
+    mockStore.order = { anthropic: ["audio"] };
+    expect((await plan({ cfg, agentId: "writer" })).targets[0]?.profileId).toBe("audio");
+    mockStore.order = {};
+    cfg.auth = {};
+    expect((await plan({ cfg, agentId: "other" })).targets[0]?.profileId).toBe("audio");
+  });
+
   it("uses runtime auth and the first eligible catalog model for automatic local probes", async () => {
     emptyStore();
     loadModelCatalogMock.mockResolvedValueOnce([
@@ -259,7 +310,9 @@ describe("buildProbeTargets", () => {
     ]);
     const result = await ollamaPlan();
     expect(result.results).toEqual([]);
-    expect(loadModelCatalogMock).toHaveBeenCalledWith(expect.objectContaining({ readOnly: true }));
+    expect(loadModelCatalogMock).toHaveBeenCalledWith(
+      expect.objectContaining({ readOnly: true, scopedLiveProviderDiscovery: true }),
+    );
     expect(result.targets).toEqual([
       target("ollama", "first-live", "models.json", { useRuntimeAuth: true }),
     ]);

@@ -85,6 +85,39 @@ function catalogRegistry(run: ProviderPluginCatalog["run"]) {
   return registry;
 }
 
+it("excludes audio profile availability and observations without hiding chat failures", () => {
+  const cfg: OpenClawConfig = {
+    tools: {
+      media: { models: [{ provider: "example", profile: "audio", capabilities: ["audio"] }] },
+    },
+  };
+  const entry = model("example", "chat");
+  const store = authStore({ audio: apiKey("example") });
+  const snapshot = catalogSnapshot([entry], {
+    providerOutcomes: [
+      { provider: "example", profileId: "audio", status: "auth-rejected" },
+      { provider: "example", profileId: "chat", status: "unavailable" },
+    ],
+  });
+  const scoped = decisions({
+    cfg,
+    snapshot,
+    preparedAuthStore: store,
+    preparedRuntimeAuthModes: { example: "api_key" },
+  });
+  expect(scoped.evaluateEntry(entry).availability).not.toBe(true);
+  expect(scoped.snapshot.providerOutcomes).toEqual([snapshot.providerOutcomes![1]]);
+  const pinned = decisions({
+    cfg,
+    snapshot,
+    preparedAuthStore: store,
+    pinnedProfileId: "audio",
+    profileProvider: "example",
+  });
+  expect(pinned.snapshot.providerOutcomes).toEqual(snapshot.providerOutcomes);
+  expect(store.profiles.audio).toBeDefined();
+});
+
 const runtimeAvailable = { availability: true, evidence: "runtime" };
 
 function nativeOwner(complete: boolean, loggedIn: boolean, cfg = config) {

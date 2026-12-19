@@ -44,7 +44,7 @@ const FAILURE_PRIORITY: readonly AuthProbeStatus[] = [
   "unknown",
 ];
 
-const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok">, string> = {
+const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok" | "skipped">, string> = {
   auth: "Authentication failed.",
   rate_limit: "The provider rate limit was reached.",
   billing: "The provider reported a billing problem.",
@@ -55,7 +55,7 @@ const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok">, string> = {
 };
 
 function safeProbeError(status: AuthProbeStatus): string | undefined {
-  return status === "ok" ? undefined : PROBE_ERROR_MESSAGES[status];
+  return status === "ok" || status === "skipped" ? undefined : PROBE_ERROR_MESSAGES[status];
 }
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
@@ -124,7 +124,9 @@ function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
   }
   return (
     FAILURE_PRIORITY.find((status) => results.some((result) => result.status === status)) ??
-    "unknown"
+    (results.length > 0 && results.every((result) => result.status === "skipped")
+      ? "skipped"
+      : "unknown")
   );
 }
 

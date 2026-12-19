@@ -1,0 +1,150 @@
+import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
+import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
+import {
+  resolveAgentModelFallbackValues,
+  resolveAgentModelPrimaryValue,
+  resolveSelectedModelFallbacksOverride,
+} from "../config/model-input.js";
+import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
+import { resolveAgentEntry, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
+import { resolveExplicitAuthOrderSelection } from "./auth-profiles/explicit-order.js";
+import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
+import { readUtilityModelSetting } from "./utility-model-setting.js";
+
+export function scopeModelCatalogAuth(params: {
+  config?: OpenClawConfig;
+  store: AuthProfileStore;
+  agentId?: string;
+  agentDir?: string;
+  env?: NodeJS.ProcessEnv;
+  selectedProfileIds?: readonly string[];
+}): AuthProfileStore {
+  const { config = {}, store } = params;
+  const bindings = config.tools?.media?.models ?? [];
+  if (!bindings.length) {
+    return store;
+  }
+  const providerForAuth = (provider: string) =>
+    resolveProviderIdForAuth(provider, { config, env: params.env });
+  const agentId =
+    params.agentId ??
+    (params.agentDir ? resolveRegisteredAgentIdForDir(params.agentDir, params.env) : undefined);
+  const agent = agentId ? resolveAgentEntry(config, agentId) : undefined;
+  const defaults = config.agents?.defaults;
+  const model = resolveAgentModelConfigForRuntime(agent);
+  const utility = readUtilityModelSetting(config, agentId);
+  const refs = collectConfiguredModelRefs({
+    agents: {
+      defaults: {
+        ...defaults,
+        ...agent,
+        utilityModel:
+          utility.kind === "disabled"
+            ? ""
+            : {
+                primary: utility.kind === "explicit" ? utility.modelRef : undefined,
+                fallbacks: utility.fallbacks,
+              },
+        heartbeat: { ...defaults?.heartbeat, ...agent?.heartbeat },
+        subagents: { ...defaults?.subagents, ...agent?.subagents },
+        model: {
+          primary:
+            resolveAgentModelPrimaryValue(model) ?? resolveAgentModelPrimaryValue(defaults?.model),
+          fallbacks:
+            resolveSelectedModelFallbacksOverride(model) ??
+            resolveAgentModelFallbackValues(defaults?.model),
+        },
+      },
+    },
+  });
+  const profiles = Object.fromEntries(
+    Object.entries(store.profiles).filter(([id, credential]) => {
+      const provider = providerForAuth(credential.provider);
+      const uses = bindings.filter(
+        (entry) =>
+          entry?.type !== "cli" &&
+          (entry?.profile?.trim() || entry?.preferredProfile?.trim()) === id &&
+          entry?.provider &&
+          providerForAuth(entry.provider) === provider,
+      );
+      if (
+        !uses.length ||
+        uses.some((entry) => entry?.capabilities?.length !== 1 || entry.capabilities[0] !== "audio")
+      ) {
+        return true;
+      }
+      const { order } = resolveExplicitAuthOrderSelection({
+        storeOrder: store.order,
+        configuredOrder: config.auth?.order,
+        providerKey: credential.provider,
+        providerAuthKey: provider,
+      });
+      if (order?.includes(id) || params.selectedProfileIds?.includes(id)) {
+        return true;
+      }
+      if (
+        Object.keys(config.models?.providers ?? {}).some((providerId) => {
+          const binding = resolveProviderEntryApiKeyProfileReference({
+            cfg: config,
+            provider: providerId,
+            store,
+          });
+          return binding.kind === "profile" && binding.profileId === id;
+        })
+      ) {
+        return true;
+      }
+      return refs.some(({ value, capability }) => {
+        if (capability) {
+          return false;
+        }
+        const ref = splitTrailingAuthProfile(value);
+        const separator = ref.model.indexOf("/");
+        return (
+          ref.profile === id &&
+          separator > 0 &&
+          providerForAuth(ref.model.slice(0, separator)) === provider
+        );
+      });
+    }),
+  );
+  return Object.keys(profiles).length === Object.keys(store.profiles).length
+    ? store
+    : { ...store, profiles };
+}
+
+export function scopeModelCatalogConfig(
+  params: Parameters<typeof scopeModelCatalogAuth>[0] & { config: OpenClawConfig },
+): OpenClawConfig {
+  const scoped = scopeModelCatalogAuth(params);
+  if (scoped === params.store) {
+    return params.config;
+  }
+  const providers = new Set(
+    Object.entries(params.store.profiles)
+      .filter(([id]) => !scoped.profiles[id])
+      .map(([, profile]) =>
+        resolveProviderIdForAuth(profile.provider, { config: params.config, env: params.env }),
+      ),
+  );
+  const order = { ...params.config.auth?.order };
+  for (const provider of providers) {
+    order[findNormalizedProviderKey(order, provider) ?? provider] = resolveAuthProfileOrder({
+      cfg: params.config,
+      store: scoped,
+      provider,
+      readinessMode: "read-only",
+      cooldownScope: "all-models",
+      includePendingOAuthRefresh: true,
+    });
+  }
+  const config = { ...params.config, auth: { ...params.config.auth, order } };
+  copyConfigResolutionFacts(params.config, config);
+  return config;
+}

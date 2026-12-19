@@ -22,6 +22,7 @@ import {
   resolveTokenExpiryState,
 } from "./credential-state.js";
 import { formatAuthDoctorHint } from "./doctor.js";
+import { resolveExplicitAuthOrderSelection } from "./explicit-order.js";
 import { createOAuthManager } from "./oauth-manager.js";
 import { refreshOAuthCredential } from "./oauth-provider-operations.js";
 import {
@@ -477,7 +478,17 @@ async function resolveApiKeyForProfileOwned(
             provider: cred.provider,
             legacyProfileId: profileId,
           });
-    if (fallbackProfileId && fallbackProfileId !== profileId) {
+    const { order } = resolveExplicitAuthOrderSelection({
+      storeOrder: refreshedStore.order,
+      configuredOrder: cfg?.auth?.order,
+      providerKey: cred.provider,
+      providerAuthKey: resolveProviderIdForAuth(cred.provider, { config: cfg }),
+    });
+    if (
+      fallbackProfileId &&
+      fallbackProfileId !== profileId &&
+      (order === undefined || order.includes(fallbackProfileId))
+    ) {
       try {
         const fallbackResolved = await tryResolveOAuthProfile({
           cfg,

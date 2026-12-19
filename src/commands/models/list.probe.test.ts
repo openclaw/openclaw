@@ -102,6 +102,45 @@ it("reports failover reasons through probe results", async () => {
   }
 });
 
+it("keeps a chat failure when the provider also has an audio-only key", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      "openai:profile": { type: "api_key", provider: "openai", key: "synthetic-chat" },
+      "openai:audio": { type: "api_key", provider: "openai", key: "synthetic-audio" },
+    },
+  });
+  mocks.runner.mockRejectedValueOnce({
+    name: "FailoverError",
+    reason: "overloaded",
+    status: 503,
+    message: "503 Service unavailable",
+  });
+  const report = await probe.runAuthProbes(
+    probeInput(
+      {
+        tools: {
+          media: {
+            models: [{ provider: "openai", profile: "openai:audio", capabilities: ["audio"] }],
+          },
+        },
+      },
+      {},
+    ),
+  );
+  expect(report.results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ profileId: "openai:audio", status: "skipped" }),
+      expect.objectContaining({
+        profileId: "openai:profile",
+        status: "rate_limit",
+        error: "503 Service unavailable",
+      }),
+    ]),
+  );
+  expect(mocks.runner).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])("reports request-only timing (provider config: %s)", async (configured) => {
   const input = probeInput(
     configured ? config(providerConfig({ agentRuntime: { id: "codex" } })) : {},

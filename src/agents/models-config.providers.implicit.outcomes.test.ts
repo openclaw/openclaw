@@ -34,6 +34,40 @@ const plugin = (
 ): ProviderPlugin => ({ id, label: id, auth: [], ...fields, catalog: { order, run } });
 const discovery = () => ({ config: {}, authStore: { version: 1 as const, profiles: {} } });
 
+it("does not offer audio-only credentials to chat catalog hooks", async () => {
+  await withOpenClawTestState({ label: "audio-catalog-scope" }, async (state) => {
+    const config = {
+      tools: {
+        media: {
+          models: [{ provider: "canonical", profile: "audio", capabilities: ["audio" as const] }],
+        },
+      },
+    };
+    const authStore = {
+      version: 1 as const,
+      profiles: {
+        audio: { type: "api_key" as const, provider: "canonical", key: "synthetic-audio" },
+        chat: { type: "api_key" as const, provider: "canonical", key: "synthetic-chat" },
+      },
+    };
+    const run = vi.fn<Catalog["run"]>(async (ctx) => {
+      expect(ctx.resolveProviderApiKey("canonical")).toMatchObject({ profileId: "chat" });
+      expect(ctx.resolveProviderAuth("canonical")).toMatchObject({ profileId: "chat" });
+      expect(ctx.config?.auth?.order?.canonical).toEqual(["chat"]);
+      return { provider: catalog("Chat") };
+    });
+    fixture.providers = [plugin("canonical", "simple", run)];
+    await resolveImplicitProviders({
+      config,
+      authStore,
+      agentDir: state.agentDir(),
+      env: state.env,
+    });
+    expect(run).toHaveBeenCalledOnce();
+    expect(authStore.profiles.audio.key).toBe("synthetic-audio");
+  });
+});
+
 it("refreshes the canonical hook for a manifest-only alias offline", async () => {
   await withOpenClawTestState({ label: "offline-catalog-alias" }, async (state) => {
     const pluginId = "catalog-owner";

@@ -1434,6 +1434,7 @@ const enSettings = {
       failed: "Could not verify access to {provider}.",
       latency: "Request round-trip: {ms} ms",
       status: {
+        skipped: "Not checked",
         ok: "Access verified",
         auth: "Authentication not verified",
         rate_limit: "Rate or capacity limit",

@@ -131,7 +131,10 @@ export function mergeProbeResults(cardId: string, results: ModelsProbeResult[]):
     ? "ok"
     : (PROBE_FAILURE_PRIORITY.find((candidate) =>
         results.some((result) => result.status === candidate),
-      ) ?? "unknown");
+      ) ??
+      (results.length > 0 && results.every((result) => result.status === "skipped")
+        ? "skipped"
+        : "unknown"));
   const error = results.find((result) => result.status === status)?.error;
   return {
     provider: cardId,

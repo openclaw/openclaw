@@ -533,6 +533,35 @@ describe("ModelProvidersPage agent scope", () => {
     }
   });
 
+  it("keeps a saved transcription key successful without claiming it was checked", async () => {
+    const { context, request } = createHarness("main");
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.authStatus") {
+        return createApiKeyProviderData().authStatus;
+      }
+      if (method === "models.authSetApiKey") {
+        return { provider: "openai", profileId: "openai:key" };
+      }
+      if (method === "models.probe") {
+        return {
+          provider: "openai",
+          status: "skipped",
+          results: [{ label: "Audio key", status: "skipped" }],
+        };
+      }
+      return originalRequest(method);
+    });
+    await saveKey(page, "synthetic-replacement");
+    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("success"));
+    const row = await expandProvider(page, "openai");
+    expect(row.textContent).toContain("API key saved.");
+    expect(row.textContent).toContain("Not checked");
+    expect(row.textContent).not.toContain("API key saved and verified.");
+  });
+
   it.each([
     ["format", "Model, request, or response issue"],
     ["unknown", "Access check failed"],

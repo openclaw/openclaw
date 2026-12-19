@@ -51,47 +51,58 @@ function reset() {
 beforeEach(reset);
 afterEach(reset);
 
-it.each([false, true])("validates fallback credentials (reject=%s)", (reject) =>
-  withOpenClawTestState({ layout: "state-only", agentEnv: "main" }, async (state) => {
-    const mainAgentDir = state.agentDir();
-    const primaryId = "openai:default";
-    const fallbackId = "openai:alternate";
-    const fallback = accountCredential("fallback", Date.now() + 600_000);
-    const primary = accountCredential("expired", Date.now() - 60_000);
-    const store = { version: 1, profiles: { [primaryId]: primary, [fallbackId]: fallback } };
-    saveAuthProfileStore(store, mainAgentDir, { filterExternalAuthProfiles: false });
-    refreshCredential.mockRejectedValueOnce(new Error("primary refresh failed"));
-    const validateOAuthCredential = vi.fn((credential: OAuthCredential) => {
-      if (reject && credential.accountId === fallback.accountId) {
-        throw new Error(`rejected ${credential.accountId}`);
-      }
-    });
-    const { resolveApiKeyForProfile } = await import("./oauth.js");
-    const profile = { provider: "openai", mode: "oauth" } as const;
-    const profiles = { [primaryId]: profile, [fallbackId]: profile };
-
-    const resolution = resolveApiKeyForProfile({
-      cfg: { auth: { profiles } },
-      store: loadStore(mainAgentDir),
-      profileId: primaryId,
-      agentDir: mainAgentDir,
-      validateOAuthCredential,
-    });
-
-    if (reject) {
-      await expect(resolution).rejects.toThrow(
-        "OAuth token refresh failed for openai: primary refresh failed",
-      );
-    } else {
-      expect(await resolution).toMatchObject({
-        apiKey: "fallback-access",
-        provider: "openai",
-        profileId: fallbackId,
+it.each([false, true, "ordered-out"] as const)(
+  "validates fallback credentials (reject=%s)",
+  (reject) =>
+    withOpenClawTestState({ layout: "state-only", agentEnv: "main" }, async (state) => {
+      const mainAgentDir = state.agentDir();
+      const primaryId = "openai:default";
+      const fallbackId = "openai:alternate";
+      const fallback = accountCredential("fallback", Date.now() + 600_000);
+      const primary = accountCredential("expired", Date.now() - 60_000);
+      const store = { version: 1, profiles: { [primaryId]: primary, [fallbackId]: fallback } };
+      saveAuthProfileStore(store, mainAgentDir, { filterExternalAuthProfiles: false });
+      refreshCredential.mockRejectedValueOnce(new Error("primary refresh failed"));
+      const validateOAuthCredential = vi.fn((credential: OAuthCredential) => {
+        if (reject === true && credential.accountId === fallback.accountId) {
+          throw new Error(`rejected ${credential.accountId}`);
+        }
       });
-    }
-    expect(validateOAuthCredential).toHaveBeenNthCalledWith(1, primary);
-    expect(validateOAuthCredential).toHaveBeenLastCalledWith(fallback);
-    expect(refreshCredential).toHaveBeenCalledOnce();
-    expect(loadStore(mainAgentDir).profiles[fallbackId]).toEqual(fallback);
-  }),
+      const { resolveApiKeyForProfile } = await import("./oauth.js");
+      const profile = { provider: "openai", mode: "oauth" } as const;
+      const profiles = { [primaryId]: profile, [fallbackId]: profile };
+
+      const resolution = resolveApiKeyForProfile({
+        cfg: {
+          auth: {
+            profiles,
+            ...(reject === "ordered-out" ? { order: { openai: [primaryId] } } : {}),
+          },
+        },
+        store: loadStore(mainAgentDir),
+        profileId: primaryId,
+        agentDir: mainAgentDir,
+        validateOAuthCredential,
+      });
+
+      if (reject) {
+        await expect(resolution).rejects.toThrow(
+          "OAuth token refresh failed for openai: primary refresh failed",
+        );
+      } else {
+        expect(await resolution).toMatchObject({
+          apiKey: "fallback-access",
+          provider: "openai",
+          profileId: fallbackId,
+        });
+      }
+      expect(validateOAuthCredential).toHaveBeenNthCalledWith(1, primary);
+      if (reject === "ordered-out") {
+        expect(validateOAuthCredential).toHaveBeenCalledOnce();
+      } else {
+        expect(validateOAuthCredential).toHaveBeenLastCalledWith(fallback);
+      }
+      expect(refreshCredential).toHaveBeenCalledOnce();
+      expect(loadStore(mainAgentDir).profiles[fallbackId]).toEqual(fallback);
+    }),
 );
