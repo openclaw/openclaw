@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { formatErrorMessage } from "./lib/error-format.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
 import { resolveVitestHomeSelection } from "./lib/vitest-home-selection.mts";
+import { withVitestNativeWorkers } from "./lib/vitest-process-env.mts";
 import { spawnOwnedVitestProcess } from "./lib/vitest-process.mts";
 import { installVitestProcessGroupCleanup } from "./vitest-process-group.mts";
 
@@ -78,8 +79,7 @@ export function buildVitestProfileCommandWithArgs({
   };
 }
 
-async function main() {
-  const parsed = parseArgs(process.argv.slice(2));
+async function main(parsed: ReturnType<typeof parseArgs>) {
   const outputDir = resolveVitestProfileDir(parsed);
   fs.mkdirSync(outputDir, { recursive: true });
 
@@ -121,7 +121,8 @@ const isMain =
 
 if (isMain) {
   try {
-    await main();
+    const parsed = parseArgs(process.argv.slice(2));
+    await withVitestNativeWorkers(parsed.vitestArgs, "profile", () => main(parsed));
   } catch (error) {
     console.error(formatErrorMessage(error));
     process.exitCode = 1;

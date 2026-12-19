@@ -128,6 +128,7 @@ describe("scripts/run-vitest-profile", () => {
         files.write(
           "custom.config.ts",
           `import fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(path.join(root, "native.json"))}, JSON.stringify([process.env.RAYON_NUM_THREADS, process.env.TOKIO_WORKER_THREADS]));
 fs.appendFileSync(${JSON.stringify(configLoads)}, "loaded\\n");
 export default { test: {
   include: ["*.test.ts"], exclude: ["config-excluded.test.ts"], reporters: ["default", "json"], outputFile: "report.json",
@@ -216,6 +217,7 @@ it("retains the selected execution context", async () => {
           : "";
         const shouldFail = failRun || failProfile || (unhandled && errorPolicy === "default");
         expect(result.code, `${result.output}\n${reportText}`).toBe(shouldFail ? 1 : 0);
+        expect(files.json("native.json")).toEqual(["1", "1"]);
         expect(fs.readFileSync(configLoads, "utf8")).toBe("loaded\n");
         if (shouldFail) {
           expect(result.output.trimEnd()).toMatch(/\[run-vitest-profile\] FAILED \(exit 1\)$/u);
