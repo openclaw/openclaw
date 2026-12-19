@@ -803,11 +803,40 @@ async function resolveStateCleanupPreservedPaths(
     const { macosAppCliScripts } = await import("../daemon/macos-app-cli-scripts.js");
     const { packageRoot, serviceBun } = macosAppCliScripts(stateDir, "default");
     if ((await readInstallOwner(packageRoot))?.owner === "macos-app") {
-      installationPaths.push(path.dirname(path.dirname(serviceBun)), path.join(stateDir, "bin"));
+      installationPaths.push(path.dirname(path.dirname(serviceBun)));
+      const { resolveMacosAppCliBinDir } = await import("../daemon/macos-app-cli.js");
+      const bin = await resolveMacosAppCliBinDir({ root: packageRoot, env: selectedEnv });
+      if (bin) {
+        installationPaths.push(path.join(bin, "openclaw"));
+      }
     }
-    const { readPackageName } = await import("../infra/package-json.js");
-    if ((await readPackageName(path.join(stateDir, "lib/node_modules/openclaw"))) === "openclaw") {
-      installationPaths.push(...["bin", "lib", "node"].map((name) => path.join(stateDir, name)));
+    const frontend = path.join(stateDir, "bin/openclaw");
+    const shell = await fs.readFile(frontend, "utf8").catch((error: unknown) => {
+      if (isMissingPathError(error)) {
+        return undefined;
+      }
+      throw error;
+    });
+    if (shell?.startsWith("#!/usr/bin/env bash\nset -euo pipefail\nexec ")) {
+      const { readShellLauncherWords } = await import("../infra/update-launcher-shell.js");
+      const words = readShellLauncherWords(shell.split("\n")[2]!).map(({ value }) => value);
+      const [, executable, entrypoint] = words;
+      const { readPackageName } = await import("../infra/package-json.js");
+      if (
+        executable &&
+        entrypoint &&
+        resolveIdentityPathViaExistingAncestorSync(executable) ===
+          resolveIdentityPathViaExistingAncestorSync(path.join(stateDir, "tools/node/bin/node")) &&
+        path.basename(entrypoint) === "entry.js" &&
+        path.basename(path.dirname(entrypoint)) === "dist" &&
+        (await readPackageName(path.dirname(path.dirname(entrypoint)))) === "openclaw"
+      ) {
+        installationPaths.push(
+          frontend,
+          path.dirname(path.dirname(executable)),
+          path.dirname(path.dirname(entrypoint)),
+        );
+      }
     }
   }
   const servicePaths =

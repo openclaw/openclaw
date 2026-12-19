@@ -136,7 +136,7 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
   await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(false);
 });
 
-it.each(["external", "resident"] as const)(
+it.each(["external", "resident", "install-cli"] as const)(
   "removes a %s LaunchAgent after state-only cleanup without losing its ownership evidence",
   async (installation) => {
     mockProcessPlatform("darwin");
@@ -148,6 +148,8 @@ it.each(["external", "resident"] as const)(
     const runtime = createNonExitingRuntime();
     vi.spyOn(runtime, "log").mockImplementation(() => {});
     let entrypoint = path.resolve("openclaw.mjs");
+    let executable = process.execPath;
+    const retainedCliFiles: string[] = [];
     if (installation === "resident") {
       const prefix = path.join(stateDir, "git-install");
       const release = path.join(prefix, "releases/current/openclaw");
@@ -156,11 +158,32 @@ it.each(["external", "resident"] as const)(
       await fs.writeFile(path.join(release, "openclaw.mjs"), "");
       await fs.symlink(release, path.join(prefix, "openclaw"), "junction");
       entrypoint = await writeLauncher(prefix);
+    } else if (installation === "install-cli") {
+      const nodeRoot = path.join(stateDir, "tools/node-v24.24.0");
+      const packageRoot = path.join(nodeRoot, "lib/node_modules/openclaw");
+      await fs.mkdir(path.join(nodeRoot, "bin"), { recursive: true });
+      await fs.mkdir(path.join(packageRoot, "dist"), { recursive: true });
+      await fs.writeFile(
+        path.join(packageRoot, "package.json"),
+        JSON.stringify({ name: "openclaw" }),
+      );
+      entrypoint = path.join(packageRoot, "dist/entry.js");
+      await fs.writeFile(entrypoint, "");
+      await fs.symlink(process.execPath, path.join(nodeRoot, "bin/node"), "file");
+      await fs.symlink(nodeRoot, path.join(stateDir, "tools/node"), "junction");
+      executable = path.join(stateDir, "tools/node/bin/node");
+      const frontend = path.join(stateDir, "bin/openclaw");
+      await fs.mkdir(path.dirname(frontend));
+      await fs.writeFile(
+        frontend,
+        `#!/usr/bin/env bash\nset -euo pipefail\nexec ${JSON.stringify(executable)} ${JSON.stringify(entrypoint)} "$@"\n`,
+      );
+      retainedCliFiles.push(frontend, executable);
     }
     const { plistPath } = await stageLaunchAgent({
       env,
       stdout: new PassThrough(),
-      programArguments: [process.execPath, entrypoint, "gateway"],
+      programArguments: [executable, entrypoint, "gateway"],
       environment: env,
     });
     const configPath = path.join(stateDir, "openclaw.json");
@@ -184,7 +207,9 @@ it.each(["external", "resident"] as const)(
     ]) {
       await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
     }
-    await expect(fs.access(entrypoint)).resolves.toBeUndefined();
+    for (const file of [entrypoint, ...retainedCliFiles]) {
+      await expect(fs.access(file)).resolves.toBeUndefined();
+    }
   },
 );
 
