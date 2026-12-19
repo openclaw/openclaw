@@ -121,7 +121,7 @@ OAuth is for HTTP MCP servers that advertise the MCP OAuth flow. Static `Authori
 
 Native MCP OAuth sessions live in the owner-only shared SQLite database at `<state-dir>/state/openclaw.sqlite` (`mcp_oauth_stores`). The row can contain access and refresh tokens, dynamic client registration secrets, discovery metadata, and the temporary PKCE verifier. Refresh, login, and logout use the same SQLite lease, so parallel OpenClaw processes cannot consume one refresh token or resurrect a logged-out session.
 
-When a server has no client registration for OpenClaw yet, OpenClaw registers itself with the server's authorization server as `OpenClaw MCP` and sends the OpenClaw homepage and logo, which the server can show on its consent screen. A saved sign-in keeps the registration it was created with. A consent screen picks up changed registration details only after OpenClaw registers again, for example after `openclaw mcp logout <name>` and a new sign-in.
+When OpenClaw uses dynamic client registration for the first time, it registers with the server's authorization server as `OpenClaw MCP` and sends the OpenClaw homepage and logo, which the server can show on its consent screen. A saved sign-in keeps the registration it was created with. A consent screen picks up changed registration details only after OpenClaw registers again, for example after `openclaw mcp logout <name>` and a new sign-in.
 
 Upgrades from the retired `<state-dir>/mcp-oauth/*.json` store are handled only by `openclaw doctor --fix`. Runtime code never reads, writes, or falls back to those files.
 
@@ -247,6 +247,29 @@ The shared operator flow uses the following commands:
 </Steps>
 
 If the provider rotates tokens or the authorization state gets stuck, run `openclaw mcp logout <name>`, then repeat `login`. `logout` can clear credentials for a saved HTTP server even after `auth: "oauth"` has been removed from config, as long as the server name and URL still identify the credential store entry.
+
+### Control UI callback relay
+
+For shared MCP sign-in in the Control UI, the provider normally sends your
+browser directly to your Gateway at `/oauth/provider/callback`. A remote Gateway
+can use a relay when the provider uses the configured `oauth.clientMetadataUrl`
+as the client ID. This lets one public client document serve Gateways at
+different HTTPS addresses without listing every address.
+
+The Gateway checks the document's `redirect_uris`. It prefers its own callback
+if listed, including a matching HTTP loopback callback registered without a
+port. Otherwise it looks for the exact relay URI on the document's HTTPS
+origin. For example, a document at `https://client.example.com/openclaw.json`
+must list `https://client.example.com/oauth/relay/callback`. If the Gateway
+cannot read the document or neither callback is listed, it keeps its own
+callback; a provider requiring a listed URI may reject it.
+
+On first use, the relay page asks you to confirm your Gateway address before
+you sign in with the provider. Check the address, and use a client document
+from an origin you trust: its relay page receives the authorization code and
+forwards your browser to your Gateway. The Gateway, not the relay, exchanges
+the code for tokens. Dynamically registered clients, `openclaw mcp login`, and
+per-requester sign-in do not use this relay.
 
 ## Streamable HTTP transport
 
