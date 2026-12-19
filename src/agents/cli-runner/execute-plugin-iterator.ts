@@ -20,19 +20,13 @@ export function waitForIteratorValue<T>(
 
 export async function closePluginIterator(
   iterator: AsyncIterator<Record<string, unknown>> | undefined,
-  settlement?: "required",
 ): Promise<void> {
   if (!iterator?.return) {
     return;
   }
   try {
-    const closing = iterator.return();
-    if (settlement === "required") {
-      await closing;
-      return;
-    }
     await raceWithTimeout(
-      closing,
+      iterator.return(),
       PLUGIN_ITERATOR_CLOSE_TIMEOUT_MS,
       () => {
         throw new Error("CLI plugin runtime did not close after its run ended.");

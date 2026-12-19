@@ -122,8 +122,8 @@ import {
 } from "../workspace.js";
 import {
   CliAuthProfilePreparationError,
-  createCliProfileResolutionError,
   createCliCredentialUseCheck,
+  createCliProfileResolutionError,
 } from "./auth-profile-preparation-error.js";
 import { canTransportSystemPrompt, resolveCliBootstrapPromptHash } from "./bootstrap-transport.js";
 import {
@@ -260,12 +260,9 @@ async function prepareCliRunContextWithinReadFence(
   const executionMode = params.executionMode ?? "agent";
   const isSideQuestion = executionMode === "side-question";
   const isControlOperation = params.controlOperation !== undefined;
-  const isNativeSearch = params.controlOperation === "web-search";
   const skipsTurnPreparation = isSideQuestion || isControlOperation;
   const skipsTurnPrefix =
-    isSideQuestion ||
-    isNativeSearch ||
-    (isControlOperation && params.sessionEntry?.execHost === "node");
+    isSideQuestion || (isControlOperation && params.sessionEntry?.execHost === "node");
   const runtimeChatType = params.chatType ?? params.sessionEntry?.chatType;
   const workspaceResolution = resolveRunWorkspaceDir({
     workspaceDir: params.workspaceDir,
@@ -399,14 +396,12 @@ async function prepareCliRunContextWithinReadFence(
   }
   const requestedAuthProfileId = params.authProfileId?.trim() || undefined;
   let effectiveAuthProfileId =
-    requestedAuthProfileId ??
-    (isNativeSearch ? undefined : backendResolved.defaultAuthProfileId?.trim()) ??
-    undefined;
+    requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined;
   let authStore: AuthProfileStore | undefined;
   let resolvedProfileAuth: ResolvedProviderAuth | undefined;
-  const loadScopedAuthStore = async (profileId?: string) => {
+  const loadScopedAuthStore = (profileId?: string) => {
     params.assertCurrent?.();
-    const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
+    return loadAuthProfileStoreForRuntimeAsync(agentDir, {
       readOnly: true,
       profileId,
       externalCli: externalCliDiscoveryForProviderAuth({
@@ -415,13 +410,10 @@ async function prepareCliRunContextWithinReadFence(
         profileId,
       }),
     });
-    params.assertCurrent?.();
-    return store;
   };
   if (effectiveAuthProfileId) {
     authStore = await loadScopedAuthStore(effectiveAuthProfileId);
   } else if (
-    !isNativeSearch &&
     backendResolved.autoSelectAuthProfile !== false &&
     (backendResolved.authEpochMode === "profile-only" || backendResolved.prepareExecution)
   ) {
@@ -513,17 +505,16 @@ async function prepareCliRunContextWithinReadFence(
   }
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
   const extraPrompt = splitExtraSystemPrompt(params);
-  const persistentExtraSystemPrompt = isNativeSearch
-    ? ""
-    : ((
-        await withSubagentStandingInstructions({
-          sessionKey: params.sessionKey,
-          agentId: sessionAgentId,
-          config: runConfig,
-          spawnDepth: params.sessionEntry?.spawnDepth,
-          persistent: extraPrompt.persistent,
-        })
-      )?.trim() ?? "");
+  const persistentExtraSystemPrompt =
+    (
+      await withSubagentStandingInstructions({
+        sessionKey: params.sessionKey,
+        agentId: sessionAgentId,
+        config: runConfig,
+        spawnDepth: params.sessionEntry?.spawnDepth,
+        persistent: extraPrompt.persistent,
+      })
+    )?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
   const baseExtraSystemPromptHash = hashCliSessionText(
     bindingFacts?.extraSystemPromptStatic ??
@@ -699,12 +690,10 @@ async function prepareCliRunContextWithinReadFence(
   const canonicalWorkspace = resolveUserPath(
     resolveAgentWorkspaceDir(runConfig, workspaceResolution.agentId),
   );
-  const bootstrapWorkspaceDir = isNativeSearch
-    ? workspaceDir
-    : await resolveRunBootstrapWorkspaceDir(
-        { ...params, ...workspaceResolution, sessionRoot: params.sessionEntry?.sessionRoot },
-        params.bootstrapWorkspaceDir ?? canonicalWorkspace,
-      );
+  const bootstrapWorkspaceDir = await resolveRunBootstrapWorkspaceDir(
+    { ...params, ...workspaceResolution, sessionRoot: params.sessionEntry?.sessionRoot },
+    params.bootstrapWorkspaceDir ?? canonicalWorkspace,
+  );
   const { bootstrapFiles, contextFiles: resolvedContextFiles } = skipsTurnPrefix
     ? { bootstrapFiles: [], contextFiles: [] }
     : await resolveBootstrapContextForRunImpl({
@@ -897,9 +886,7 @@ async function prepareCliRunContextWithinReadFence(
   const projectedWorktreeWrite = hasFileWriteAuthority(projectedToolAuthorities);
   let capturedNativeWorktreeWrite = false;
   const hasNativeWorktreeCreationAuthority = () =>
-    !isNativeSearch &&
-    params.disableTools !== true &&
-    (projectedWorktreeWrite || capturedNativeWorktreeWrite);
+    params.disableTools !== true && (projectedWorktreeWrite || capturedNativeWorktreeWrite);
   const hasBootstrapFileAccess = resolveCliBootstrapFileAccess({
     backend: backendResolved,
     params,
@@ -1185,40 +1172,37 @@ async function prepareCliRunContextWithinReadFence(
       ? applyClaudeManagedMcpTimeout(rawLoopbackServerConfig)
       : rawLoopbackServerConfig;
     const exclusiveMcp = exclusiveTools || bridgeConfiguredMcp;
-    const preparedBackend: Awaited<ReturnType<typeof prepareCliBundleMcpConfig>> = isNativeSearch
-      ? { backend: backendResolved.config }
-      : await prepareCliBundleMcpConfig({
-          enabled: bundleMcpEnabled || systemAgentMcpConfig !== undefined,
-          mode: backendResolved.bundleMcpMode,
-          backend: backendResolved.config,
-          workspaceDir,
-          config: params.config,
-          toolOverrides:
-            exclusiveMcp && !systemAgentMcpConfig
-              ? { ...params.toolOverrides, mcpServers: undefined, mcpToolsDeny: undefined }
-              : params.toolOverrides,
-          agentDir,
-          exclusiveConfig:
-            systemAgentMcpConfig ?? (exclusiveMcp ? loopbackServerConfig : undefined),
-          additionalConfig: exclusiveMcp ? undefined : loopbackServerConfig,
-          env: mcpClientGrantCapture
-            ? {
-                OPENCLAW_MCP_TOKEN: mcpClientGrantCapture.transportToken,
-                OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
-              }
-            : undefined,
-          warn: (message) => cliBackendLog.warn(message),
-          nativeMcpPolicy:
-            !systemAgentMcpConfig && !exclusiveMcp
-              ? {
-                  storeAdmission,
-                  sessionId: params.sessionId,
-                  sessionKey: params.sessionKey,
-                  capabilityProfile: await resolveNativeMcpCapabilityProfile(),
-                  runtimeToolsAllow: runtimeToolsAllowPolicy,
-                }
-              : undefined,
-        });
+    const preparedBackend = await prepareCliBundleMcpConfig({
+      enabled: bundleMcpEnabled || systemAgentMcpConfig !== undefined,
+      mode: backendResolved.bundleMcpMode,
+      backend: backendResolved.config,
+      workspaceDir,
+      config: params.config,
+      toolOverrides:
+        exclusiveMcp && !systemAgentMcpConfig
+          ? { ...params.toolOverrides, mcpServers: undefined, mcpToolsDeny: undefined }
+          : params.toolOverrides,
+      agentDir,
+      exclusiveConfig: systemAgentMcpConfig ?? (exclusiveMcp ? loopbackServerConfig : undefined),
+      additionalConfig: exclusiveMcp ? undefined : loopbackServerConfig,
+      env: mcpClientGrantCapture
+        ? {
+            OPENCLAW_MCP_TOKEN: mcpClientGrantCapture.transportToken,
+            OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
+          }
+        : undefined,
+      warn: (message) => cliBackendLog.warn(message),
+      nativeMcpPolicy:
+        !systemAgentMcpConfig && !exclusiveMcp
+          ? {
+              storeAdmission,
+              sessionId: params.sessionId,
+              sessionKey: params.sessionKey,
+              capabilityProfile: await resolveNativeMcpCapabilityProfile(),
+              runtimeToolsAllow: runtimeToolsAllowPolicy,
+            }
+          : undefined,
+    });
     transportCleanup = sequenceCliCleanups(preparedBackend.cleanup, grant?.cleanup);
     const prepareExecutionContext = {
       config: params.config,
@@ -1345,12 +1329,11 @@ async function prepareCliRunContextWithinReadFence(
       savedAuthProfileIds.has(effectiveAuthProfileId)
         ? { prepareCredentialUse: createCliCredentialUseCheck(effectiveAuthProfileId, agentDir) }
         : {}),
-      backend:
-        isSideQuestion || isNativeSearch
-          ? { ...processPerTurnBackend, sessionMode: "none" as const }
-          : params.disableCliLiveSession
-            ? processPerTurnBackend
-            : preparedBackend.backend,
+      backend: isSideQuestion
+        ? { ...processPerTurnBackend, sessionMode: "none" as const }
+        : params.disableCliLiveSession
+          ? processPerTurnBackend
+          : preparedBackend.backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
       backendPreparedEnv: preparedExecution?.env,
       claimLiveSessionResources: nativeSkills.claim,
@@ -1372,14 +1355,6 @@ async function prepareCliRunContextWithinReadFence(
       backendId: backendResolved.id,
       execute,
     });
-    if (
-      isNativeSearch &&
-      (executionTarget.kind !== "plugin" ||
-        !preparedExecution?.executeV2 ||
-        preparedBackendFinal.backend.output !== "jsonl")
-    ) {
-      throw new Error(`CLI backend ${backendResolved.id} cannot run controlled native web search.`);
-    }
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(
           JSON.stringify(
@@ -1570,10 +1545,9 @@ async function prepareCliRunContextWithinReadFence(
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
     const forkSource =
       isClaudeCli && params.sessionManager ? params.cliForkHistorySource : undefined;
-    const cliHistoryAdmission =
-      !isSideQuestion && !isNativeSearch
-        ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
-        : undefined;
+    const cliHistoryAdmission = !isSideQuestion
+      ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
+      : undefined;
     if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
       throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }

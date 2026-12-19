@@ -208,32 +208,26 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCli
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
-  const imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> =
-    nodePlacement || params.controlOperation === "web-search"
-      ? { prompt, imagePaths: [] }
-      : await prepareCliPromptImagePayload({
-          backend,
-          prompt,
-          imagePrompt: params.imagePrompt,
-          workspaceDir: context.workspaceDir,
-          agentId: params.agentId,
-          config: params.config,
-          images: params.images,
-          imageOrder: params.imageOrder,
-          mediaImageLayout: params.mediaImageLayout,
-          media: params.media,
-          preparedImages: options?.promptImages,
-          structuredImages: Boolean(backendResolved.encodeInput),
-          ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
-        });
+  const imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = nodePlacement
+    ? { prompt, imagePaths: [] }
+    : await prepareCliPromptImagePayload({
+        backend,
+        prompt,
+        imagePrompt: params.imagePrompt,
+        workspaceDir: context.workspaceDir,
+        agentId: params.agentId,
+        config: params.config,
+        images: params.images,
+        imageOrder: params.imageOrder,
+        mediaImageLayout: params.mediaImageLayout,
+        media: params.media,
+        preparedImages: options?.promptImages,
+        structuredImages: Boolean(backendResolved.encodeInput),
+        ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
+      });
   prompt = imagePayload.prompt;
   let sentImages: LiveCliForkRequester["sentImages"] =
-    preparedFresh &&
-    usePluginOwnedExecution &&
-    isClaudeCli &&
-    params.controlOperation !== "web-search"
-      ? []
-      : undefined;
+    preparedFresh && usePluginOwnedExecution && isClaudeCli ? [] : undefined;
   const forkImages = params.controlOperation === "fork" ? historyImages : options?.forkImages;
   if (sentForkHandoff && forkImages) {
     const current = imagePayload.images ?? options?.promptImages ?? [];
@@ -400,11 +394,7 @@ export async function executePreparedCliRun(
         context.preparedBackend,
         { ...mcpCaptureAttempt.env, ...localProcessEnv },
         !nodePlacement
-          ? await prepareAgentExecScratch(
-              params.controlOperation === "web-search"
-                ? cwd
-                : (params.sessionEntry?.sessionRoot ?? cwd),
-            )
+          ? await prepareAgentExecScratch(params.sessionEntry?.sessionRoot ?? cwd)
           : undefined,
       );
       let nodeEnv: Record<string, string> | undefined;
@@ -587,9 +577,7 @@ export async function executePreparedCliRun(
               : params.cliToolAvailability,
           hostOwnedTools: context.hostOwnedTools,
           useResume,
-          ...(params.controlOperation === "compact" || params.controlOperation === "web-search"
-            ? { controlOperation: params.controlOperation }
-            : {}),
+          ...(params.controlOperation === "compact" ? { controlOperation: "compact" } : {}),
           baseArgs: baseArgsWithSkills,
         });
         if (

@@ -609,11 +609,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               if (callerIdentity) {
                 callerIdentity.assertToolAllowed = (toolName: string) => {
-                  const name = normalizeConcreteToolName(toolName);
-                  const nativeAllowed =
-                    scopedTools.nativeToolAuthorities?.includes(name) &&
-                    (!executionAllow || isToolExecutionAllowed(executionAllow, name));
-                  if (!servedToolNames.has(name) && !nativeAllowed) {
+                  if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
                     throw new Error(
                       `${toolName} is not allowed by this conversation's tool policy`,
                     );

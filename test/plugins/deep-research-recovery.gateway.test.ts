@@ -1,7 +1,5 @@
-import "../../src/test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../src/agents/admitted-run-context.js";
@@ -16,7 +14,6 @@ import { createWebFetchTool, createWebSearchTool } from "../../src/agents/tools/
 import { setRuntimeConfigSnapshot } from "../../src/config/config.js";
 import {
   upsertSessionEntryCore,
-  patchSessionEntryCore,
   resetSessionEntryLifecycle,
   deleteSessionEntryLifecycle,
 } from "../../src/config/sessions/session-accessor.js";
@@ -64,7 +61,6 @@ import {
   createTestGatewayScheduler,
 } from "../../src/test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
-import { prepareClaudeResearchCliFixture } from "../helpers/claude-cli-native-spawn-proof.js";
 import {
   interruptPendingResearchCapture,
   prepareResearchRecoveryConfig,
@@ -107,17 +103,12 @@ it.each([
   "portable-agent-owner",
   "portable-foreground-agent-owner",
   "portable-web",
-  "portable-native-wake",
-  "portable-native-foreground",
-  "portable-native-foreground-denied",
   "portable-expired",
 ] as const)(
   "recovers through the actual service/scheduler/provider boundary: %s",
   async (scenario) => {
     const portable = scenario.startsWith("portable-");
-    const native = scenario.startsWith("portable-native-");
-    const nativeDenied = scenario === "portable-native-foreground-denied";
-    const web = scenario === "portable-web" || native;
+    const web = scenario === "portable-web";
     const expired = scenario === "portable-expired";
     const multiAgent = scenario.endsWith("agent-owner");
     const agentId = multiAgent ? "research" : "main";
@@ -131,16 +122,12 @@ it.each([
       const sourceLoader = vi
         .spyOn(pluginLoader, "loadOpenClawPluginsAsync")
         .mockImplementation((options) =>
-          loadSource({
-            ...options,
-            preferBuiltPluginArtifacts: false,
-            pluginSdkResolution: native ? "dist" : "src",
-          }),
+          loadSource({ ...options, preferBuiltPluginArtifacts: false, pluginSdkResolution: "src" }),
         );
       const sessionKey = `agent:${agentId}:dashboard:research-recovery`;
       const sessionId = "accepted-research-generation";
       const storePath = state.path("sessions.json");
-      let cfg = await prepareResearchRecoveryConfig(state, {
+      const cfg = await prepareResearchRecoveryConfig(state, {
         storePath,
         agentId,
         portable,
@@ -148,44 +135,6 @@ it.each([
         expired,
         documentsOnly: scenario === "portable-documents",
       });
-      const logPath = state.path("native-recovery-requests.jsonl");
-      const sourceUrl = native
-        ? "https://example.test/research-recovery-river"
-        : "https://example.org/research-recovery-river";
-      const sourceText = "The river restoration was completed in 2025.";
-      if (native) {
-        await prepareClaudeResearchCliFixture(state, {
-          logPath,
-          sourceUrl,
-          sourceText,
-          blockPath: state.path("unused-block"),
-          pidPath: state.path("unused-pid"),
-          authProfile: { id: "anthropic:resumed", token: "synthetic-resume-token" },
-        });
-        cfg = {
-          ...cfg,
-          tools: {
-            ...cfg.tools,
-            web: { ...cfg.tools?.web, search: { enabled: true, cacheTtlMinutes: 0 } },
-          },
-          plugins: {
-            ...cfg.plugins,
-            allow: ["deep-research", "google", "anthropic"],
-            entries: { ...cfg.plugins?.entries, anthropic: { enabled: true } },
-          },
-        };
-        await state.writeConfig(cfg);
-        await state.writeAuthProfiles({
-          version: 1,
-          profiles: {
-            "anthropic:resumed": {
-              type: "token",
-              provider: "anthropic",
-              token: "synthetic-resume-token",
-            },
-          },
-        });
-      }
       setRuntimeConfigSnapshot(cfg);
       const client = createOperatorClient({
         profileName: "research-recovery-owner",
@@ -236,7 +185,6 @@ it.each([
         sessionKey,
       });
       assert.ok(caller);
-      let resumedAuthority: { close: () => void } | undefined;
       let secondary:
         | { client: typeof client; caller: typeof caller; close: () => void }
         | undefined;
@@ -322,10 +270,12 @@ it.each([
       let cancels = 0;
       let publications = 0;
       let completions = 0;
-      const modelRequests: Array<{ model: string; authOwner: string; kind?: string }> = [];
+      const modelRequests: Array<{ model: string; authOwner: string }> = [];
       let searches = 0;
       let fetches = 0;
       let citationHeads = 0;
+      const sourceUrl = "https://example.org/research-recovery-river";
+      const sourceText = "The river restoration was completed in 2025.";
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const write = stateWriter.registerPluginStateInWorker;
@@ -385,10 +335,8 @@ it.each([
           return registered;
         });
       const dns = mockPinnedHostnameResolution();
-      const external: string[] = [];
       const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
         const path = requestUrl(url);
-        external.push(path);
         if (portable) {
           if (path.includes(":streamGenerateContent")) {
             completions += 1;
@@ -405,17 +353,6 @@ it.each([
             const key = headers.get("x-goog-api-key");
             modelRequests.push({
               model,
-              ...(native
-                ? {
-                    kind: body.includes("Plan research for the request below")
-                      ? "plan"
-                      : body.includes("Extract atomic findings")
-                        ? "extract"
-                        : body.includes("Independently audit each finding")
-                          ? "audit"
-                          : "unexpected",
-                  }
-                : {}),
               authOwner:
                 key === "synthetic-recovery-key"
                   ? "research"
@@ -530,9 +467,7 @@ it.each([
           cfg,
           autoEnabledReasons: {},
           baseMethods: [],
-          pluginIds: native
-            ? ["deep-research", "google", "anthropic"]
-            : ["deep-research", "google"],
+          pluginIds: ["deep-research", "google"],
           workspaceDir: state.workspaceDir,
           loadIntent: "startup",
           resolveGatewayContext: context.resolveGatewayContext,
@@ -685,10 +620,7 @@ it.each([
           id: string,
           args: unknown,
           onUpdate?: Parameters<typeof tool.execute>[3],
-          source: { client: typeof client; caller: typeof caller; tool?: typeof tool } = {
-            client,
-            caller,
-          },
+          source = { client, caller },
         ) =>
           withPluginRuntimeGatewayRequestScope(
             {
@@ -699,7 +631,7 @@ it.each([
             },
             () =>
               withGatewayToolCallerIdentity(source.caller, () =>
-                (source.tool ?? tool).execute(id, args, undefined, onUpdate),
+                tool.execute(id, args, undefined, onUpdate),
               ),
           );
         let portableStop: ReturnType<PluginServicesHandle["stop"]> | undefined;
@@ -822,73 +754,8 @@ it.each([
             scenario === "source-role-revoked" ? "denied" : "research-reassigned",
           );
         }
-        if (native) {
-          const updated = await patchSessionEntryCore({ agentId, sessionKey, storePath }, () => ({
-            providerOverride: "anthropic",
-            modelOverride: "claude-opus-4-6",
-            agentRuntimeOverride: "claude-cli",
-            agentRuntimeOverrideSource: "user",
-            modelOverrideSource: "user",
-            authProfileOverride: "anthropic:resumed",
-            authProfileOverrideSource: "user",
-          }));
-          expect(updated).toMatchObject({ sessionId, lifecycleRevision: entry.lifecycleRevision });
-          await projection.ensureMaterialized();
-        }
         await startServices();
-        let waking: Promise<unknown>;
-        if (scenario.startsWith("portable-native-foreground")) {
-          const currentCaptured = await prepareGatewayOperatorRunAuthority({
-            client,
-            context,
-            sourceAuthority: null,
-          });
-          assert.ok(currentCaptured);
-          const currentPrepared = prepareSystemAgentRunAdmission(
-            cfg,
-            "research-resume-run",
-            agentId,
-            "research-recovery-test",
-            undefined,
-            currentCaptured.authority,
-          );
-          resumedAuthority = {
-            close: () => {
-              currentPrepared.close();
-              currentCaptured.release();
-            },
-          };
-          const currentAdmitted = await currentPrepared.admit("embedded");
-          bindGatewayContextResolver(currentAdmitted, context.resolveGatewayContext);
-          const currentCaller = createAdmittedGatewayToolCallerIdentity({
-            admittedRunContext: currentAdmitted,
-            agentId,
-            sessionKey,
-          });
-          assert.ok(currentCaller);
-          const deniedWrap = createCodingToolsGatewayCaller({
-            options: { config: cfg, agentId, sessionKey },
-            agentId,
-            sessionKey,
-            capabilityProfile: await prepareConversationCapabilityProfile({
-              config: cfg,
-              agentId,
-              sessionKey,
-              sessionId,
-              runtimeToolAllowlist: ["deep_research", "web_fetch"],
-            }),
-            tools: executableTools.filter((item) => item.name !== "web_search"),
-          });
-          const jobId = (await lookup.entries())[0]?.value.id;
-          assert.ok(jobId);
-          waking = invoke("resume", { action: "resume", jobId }, undefined, {
-            client,
-            caller: currentCaller,
-            ...(nativeDenied ? { tool: deniedWrap(bound) } : {}),
-          });
-        } else {
-          waking = clock.advanceBy(6000);
-        }
+        let waking = clock.advanceBy(6000);
         if (scenario === "stop-before-wake-admission") {
           const signal = await Promise.race([
             wakeAdmission.promise,
@@ -981,48 +848,6 @@ it.each([
           await overlap;
         }
         await waking;
-        let nativeRequests: Array<{
-          kind: string;
-          model?: string;
-          auth?: string;
-          tools?: string[];
-        }> = [];
-        if (nativeDenied) {
-          await expect(fs.stat(logPath)).rejects.toMatchObject({ code: "ENOENT" });
-          expect(external).toHaveLength(1);
-          expect(external[0]).toContain(":streamGenerateContent");
-          expect(modelRequests).toEqual([
-            { model: "gemini-2.5-flash", authOwner: "research", kind: "plan" },
-          ]);
-        } else if (native) {
-          nativeRequests = (await fs.readFile(logPath, "utf8"))
-            .trim()
-            .split("\n")
-            .map((line) => JSON.parse(line));
-          searches = nativeRequests.filter((request) => request.kind === "search").length;
-          expect(nativeRequests.filter((request) => request.kind !== "permission")).toMatchObject([
-            {
-              kind: "search",
-              model: "claude-opus-4-6",
-              auth: "anthropic:resumed",
-              tools: ["WebSearch"],
-            },
-          ]);
-          expect(modelRequests).toEqual(
-            ["plan", "extract", "audit"].map((kind) => ({
-              model: "gemini-2.5-flash",
-              authOwner: "research",
-              kind,
-            })),
-          );
-          expect(external.filter((url) => url.includes(":generateContent"))).toEqual([]);
-          expect(external).toHaveLength(4);
-          expect(
-            nativeRequests
-              .filter((request) => request.kind !== "permission")
-              .map((request) => request.kind),
-          ).toEqual(["search"]);
-        }
         await expect.poll(async () => (await lookup.entries())[0]?.value.state).not.toBe("running");
         const final = (await lookup.entries())[0]?.value;
         assert.ok(final);
@@ -1068,67 +893,27 @@ it.each([
               fetches,
               gaps: final.result?.gaps,
             }),
-          ).toBe(expired || nativeDenied ? "partial" : "completed");
+          ).toBe(expired ? "partial" : "completed");
           expect(final.result).toMatchObject({
             engine: "portable",
-            status: expired || nativeDenied ? "partial" : "completed",
+            status: expired ? "partial" : "completed",
           });
-          if (native) {
-            expect(final.result).toMatchObject({
-              usage: {
-                modelCalls: nativeDenied ? 1 : 3,
-                searches: 1,
-                fetches: nativeDenied ? 0 : 1,
-              },
-            });
-          }
-          expect(completions).toBe(expired || nativeDenied ? 1 : 3);
-          expect(searches).toBe(web && !nativeDenied ? 1 : 0);
-          expect(citationHeads).toBe(web && !native ? 1 : 0);
-          expect(fetches).toBe((web && !nativeDenied) || expired ? 1 : 0);
+          expect(completions).toBe(expired ? 1 : 3);
+          expect(searches).toBe(web ? 1 : 0);
+          expect(citationHeads).toBe(web ? 1 : 0);
+          expect(fetches).toBe(web || expired ? 1 : 0);
           expect(publications).toBe(1);
-          if (!expired && !nativeDenied) {
+          if (!expired) {
             expect(final.result?.report).toContain(sourceText);
-          }
-          if (native && !nativeDenied) {
-            expect(final.result).toMatchObject({
-              gaps: [],
-              route: { model: "google/gemini-2.5-flash", runtime: "isolated-agent-runtime" },
-              findings: [
-                {
-                  statement: sourceText,
-                  support: "model-supported",
-                  evidence: [{ sourceId: "S1", quote: sourceText }],
-                },
-              ],
-              sources: [{ id: "S1", url: sourceUrl }],
-            });
-          }
-          if (nativeDenied) {
-            expect(final.result?.gaps).toEqual(
-              expect.arrayContaining([expect.stringContaining("Search unavailable")]),
-            );
           }
           await services?.stop({ strict: true });
           await startServices();
           await clock.advanceBy(60_000);
           expect((await lookup.entries())[0]?.value).toEqual(final);
-          if (nativeDenied) {
-            await expect(fs.stat(logPath)).rejects.toMatchObject({ code: "ENOENT" });
-            expect(external).toHaveLength(1);
-          } else if (native) {
-            expect(
-              (await fs.readFile(logPath, "utf8"))
-                .trim()
-                .split("\n")
-                .map((line) => JSON.parse(line)),
-            ).toEqual(nativeRequests);
-            expect(external).toHaveLength(4);
-          }
-          expect(completions).toBe(expired || nativeDenied ? 1 : 3);
-          expect(searches).toBe(web && !nativeDenied ? 1 : 0);
-          expect(citationHeads).toBe(web && !native ? 1 : 0);
-          expect(fetches).toBe((web && !nativeDenied) || expired ? 1 : 0);
+          expect(completions).toBe(expired ? 1 : 3);
+          expect(searches).toBe(web ? 1 : 0);
+          expect(citationHeads).toBe(web ? 1 : 0);
+          expect(fetches).toBe(web || expired ? 1 : 0);
           expect(publications).toBe(1);
         } else if (scenario === "ambiguous") {
           expect(final.state).toBe("indeterminate");
@@ -1162,7 +947,6 @@ it.each([
         captureSpy?.mockRestore();
         loaded?.retireGatewayRuntimeBindings();
         secondary?.close();
-        resumedAuthority?.close();
         prepared.close();
         captured.release();
         projection.dispose();

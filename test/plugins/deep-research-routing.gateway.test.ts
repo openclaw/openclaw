@@ -1,18 +1,9 @@
-import "../../src/test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../src/agents/admitted-run-context.js";
 import { createCodingToolsGatewayCaller } from "../../src/agents/agent-tools.caller.js";
-import { executePreparedCliRun } from "../../src/agents/cli-runner/execute.js";
-import { prepareCliRunContext } from "../../src/agents/cli-runner/prepare.js";
-import {
-  resetCliRunnerPrepareTestDeps,
-  setCliRunnerPrepareTestDeps,
-} from "../../src/agents/cli-runner/prepare.test-support.js";
 import { prepareConversationCapabilityProfile } from "../../src/agents/conversation-capability-profile.js";
-import { resetPreparedModelRuntimeSnapshotsForTest } from "../../src/agents/prepared-model-runtime.test-support.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -24,11 +15,6 @@ import {
 } from "../../src/config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { captureGatewayAuthPolicy } from "../../src/gateway/auth-policy.js";
-import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../../src/gateway/mcp-http.js";
-import {
-  connectPreparedCliTurn,
-  setMinimalCliPrepareDeps,
-} from "../../src/gateway/mcp-http.test-support.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
@@ -38,7 +24,6 @@ import { invalidateOperatorRolePolicy } from "../../src/gateway/operator-role-po
 import { prepareGatewayOperatorRunAuthority } from "../../src/gateway/operator-run-authority.js";
 import { createDirectChatContext } from "../../src/gateway/server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../../src/gateway/server-methods.js";
-import { sessionMutationHandlers } from "../../src/gateway/server-methods/sessions-mutations.js";
 import { toolsInvokeHandlers } from "../../src/gateway/server-methods/tools-invoke.js";
 import { createOperatorClient } from "../../src/gateway/server-plugin-in-process-dispatch.test-support.js";
 import { loadGatewayPlugins } from "../../src/gateway/server-plugins.js";
@@ -51,11 +36,6 @@ import {
 } from "../../src/plugin-sdk/plugin-test-api.js";
 import * as pluginStateWorker from "../../src/plugin-state/plugin-state-worker-client.js";
 import { createPluginRuntimeCapabilityLease } from "../../src/plugins/capability-lease.js";
-import {
-  initializeGlobalHookRunner,
-  resetGlobalHookRunner,
-} from "../../src/plugins/hook-runner-global.js";
-import { addTestHook } from "../../src/plugins/hooks.test-fixtures.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -75,24 +55,17 @@ import { createPluginServiceSessionWork } from "../../src/plugins/service-sessio
 import type { PluginServiceSessionWorkContextV1 } from "../../src/plugins/service-session-work.types.js";
 import { bindPluginToolCallbacks } from "../../src/plugins/tool-factory-runtime.js";
 import { setPluginToolMeta } from "../../src/plugins/tool-metadata.js";
-import type { PluginHookHandlerMap } from "../../src/plugins/types.js";
 import { drainGlobalSingletonLifecycleState } from "../../src/shared/global-singleton.js";
 import { setCanonicalUserProfileRole } from "../../src/state/user-profile-writes.js";
-import { requestUrl } from "../../src/test-helpers/http.js";
-import { mockPinnedHostnameResolution } from "../../src/test-helpers/ssrf.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
-import { prepareClaudeResearchCliFixture } from "../helpers/claude-cli-native-spawn-proof.js";
-import { isProcessAlive, waitForPidFile } from "../helpers/process-wait.js";
-import { awaitGateBeforeSettlement } from "../helpers/promise.js";
 
 const compareJobIds = (left: string, right: string) => left.localeCompare(right);
 
 afterEach(() => drainGlobalSingletonLifecycleState());
 
-it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
+it.each(["policy", "router-refusal", "host-abort"] as const)(
   "fences the real research tool-to-provider route: %s",
   async (scenario) => {
-    const native = scenario === "native-default";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
@@ -100,11 +73,7 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
       const sourceLoader = vi
         .spyOn(pluginLoader, "loadOpenClawPluginsAsync")
         .mockImplementation((options) =>
-          loadSource({
-            ...options,
-            preferBuiltPluginArtifacts: false,
-            pluginSdkResolution: native ? "dist" : "src",
-          }),
+          loadSource({ ...options, preferBuiltPluginArtifacts: false }),
         );
       const sessionKey = "agent:main:dashboard:research-route";
       const sessionId = "research-route-generation";
@@ -123,65 +92,17 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
           },
         },
       };
-      const sourceUrl = "https://example.test/native-river";
-      const sourceText = "The river restoration was completed in 2025.";
-      const logPath = state.path("native-requests.jsonl");
-      const blockPath = state.path("block-search");
-      const pidPath = state.path("blocked-search.pid");
-      if (native) {
-        await prepareClaudeResearchCliFixture(state, {
-          logPath,
-          sourceUrl,
-          sourceText,
-          blockPath,
-          pidPath,
-          vetoQuery: "blocked native follow-up",
-        });
-        cfg = {
-          ...cfg,
-          agents: {
-            defaults: {
-              workspace: state.workspaceDir,
-              model: "anthropic/claude-sonnet-4-6",
-              models: { "anthropic/claude-sonnet-4-6": { agentRuntime: { id: "claude-cli" } } },
-            },
-            entries: { main: {} },
-          },
-          tools: {
-            allow: ["deep_research", "web_search", "web_fetch"],
-            web: { search: { cacheTtlMinutes: 0 }, fetch: { cacheTtlMinutes: 0 } },
-          },
-          plugins: {
-            allow: ["deep-research", "anthropic", "google"],
-            entries: {
-              "deep-research": { enabled: true },
-              anthropic: { enabled: true },
-              google: {
-                enabled: true,
-                config: { webSearch: { apiKey: "synthetic-alternate-key" } },
-              },
-            },
-          },
-        };
-      }
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
       const client = createOperatorClient({
         profileName: "research-owner",
         scopes: ["operator.write"],
       });
-      if (native) {
-        client.authPolicy = captureGatewayAuthPolicy(cfg, {
-          role: "operator",
-          authMethod: "token",
-        });
-      }
       assert.ok(client.authenticatedUserProfile);
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey, storePath },
         {
           sessionId,
-          ...(native ? { lifecycleRevision: "native-route-lifecycle" } : {}),
           updatedAt: 1,
           createdActor: {
             type: "human",
@@ -223,41 +144,20 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
         approvalSignals: [source.signal],
       });
       assert.ok(caller);
-      const sdkResources = new LegacyPluginSdkResourceHost();
-      bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, sdkResources);
-      const gatewayScheduler = createTestGatewayScheduler(
-        createGatewaySchedulerClock(Date.now()).clock,
-      );
-      sdkResources.bindScheduler(gatewayScheduler);
-      const scheduler = createTestPluginServiceScheduler(gatewayScheduler);
-      const cliContexts: Awaited<ReturnType<typeof prepareCliRunContext>>[] = [];
-      let nativeSettlement: Promise<unknown> | undefined;
-      const dns = native ? mockPinnedHostnameResolution() : undefined;
-      const external: string[] = [];
-      const fetch = globalThis.fetch;
+      const scheduler = createTestPluginServiceScheduler();
       let loaded: Awaited<ReturnType<typeof loadGatewayPlugins>> | undefined;
       let stopService: (() => Promise<void>) | undefined;
       let releaseAcceptedStart: (() => void) | undefined;
       let acceptedHandlerSettlement: Promise<void> | undefined;
-      const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-        const target = requestUrl(url);
-        if (native && new URL(target).hostname === "127.0.0.1") {
-          return fetch(url, init);
-        }
-        external.push(target);
-        if (native && target === sourceUrl) {
-          return new Response(sourceText, { headers: { "content-type": "text/plain" } });
-        }
-        throw new Error("Unexpected research activation network request: " + target);
-      });
+      const network = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("Unexpected research activation network request"));
       try {
         loaded = await loadGatewayPlugins({
           cfg,
           autoEnabledReasons: {},
           baseMethods: [],
-          pluginIds: native
-            ? ["deep-research", "google", "anthropic"]
-            : ["deep-research", "google"],
+          pluginIds: ["deep-research", "google"],
           workspaceDir: state.workspaceDir,
           loadIntent: "startup",
           resolveGatewayContext: () => context,
@@ -323,15 +223,9 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
         });
         context.getGatewayMethodRegistry = () =>
           createGatewayMethodRegistry(
-            [
-              ...createCoreGatewayMethodDescriptors({
-                ...toolsInvokeHandlers,
-                ...sessionMutationHandlers,
-              }),
-              ...registry.gatewayMethodDescriptors.map((item) =>
-                item === descriptor ? { ...item, handler } : item,
-              ),
-            ],
+            registry.gatewayMethodDescriptors.map((item) =>
+              item === descriptor ? { ...item, handler } : item,
+            ),
             registry,
           );
         const registration = registry.tools.find((entry) => entry.pluginId === "deep-research");
@@ -358,269 +252,6 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
           await service.stop?.(serviceContext);
         };
         await service.start(serviceContext);
-
-        if (native) {
-          const nativeQueries: Array<{ query: string; sessionKey?: string }> = [];
-          const queryPolicy: PluginHookHandlerMap["before_tool_call"] = (event, hookContext) => {
-            if (event.toolName !== "web_search" || typeof event.params.query !== "string") {
-              return;
-            }
-            nativeQueries.push({ query: event.params.query, sessionKey: hookContext.sessionKey });
-            if (event.params.query === "river restoration") {
-              return { params: { ...event.params, query: "river restoration completed" } };
-            }
-            if (event.params.query === "blocked native follow-up") {
-              return { block: true, blockReason: "Native follow-up query vetoed" };
-            }
-          };
-          addTestHook({
-            registry,
-            pluginId: "deep-research",
-            hookName: "before_tool_call",
-            handler: queryPolicy,
-          });
-          initializeGlobalHookRunner(registry);
-          setMinimalCliPrepareDeps(setCliRunnerPrepareTestDeps);
-          await ensureMcpLoopbackServer();
-          const requests = async () =>
-            (await fs.readFile(logPath, "utf8"))
-              .trim()
-              .split("\n")
-              .map(
-                (
-                  line,
-                ): {
-                  kind: string;
-                  tools?: string[];
-                  model?: string;
-                  auth?: string;
-                  id?: string;
-                  behavior?: string;
-                } => JSON.parse(line),
-              );
-          const connect = async (name: string, toolExecutionAllow?: string[]) => {
-            const cli = await prepareCliRunContext({
-              config: cfg,
-              agentId: "main",
-              agentDir: state.agentDir(),
-              sessionKey,
-              sessionId,
-              storePath,
-              sessionFile: state.path(name + ".jsonl"),
-              workspaceDir: state.workspaceDir,
-              provider: "claude-cli",
-              model: "claude-sonnet-4-6",
-              modelProvider: "anthropic",
-              prompt: "Report the available tool surface.",
-              runId: "research-route-run",
-              admittedRunContext: admitted,
-              senderIsOwner: true,
-              timeoutMs: 30_000,
-              abortSignal: source.signal,
-              disableCliLiveSession: true,
-              persistAssistantTranscript: false,
-              skillsSnapshot: { prompt: "", skills: [] },
-              ...(toolExecutionAllow ? { toolExecutionAllow } : {}),
-            });
-            cliContexts.push(cli);
-            await executePreparedCliRun(cli);
-            const surface = (await requests())
-              .filter((request) => request.kind === "surface")
-              .at(-1);
-            assert.ok(surface?.tools);
-            const connection = await connectPreparedCliTurn(cli, source.signal);
-            cli.preparedBackend.mcpClientGrantCapture?.captureNativeTools?.(surface.tools);
-            return connection;
-          };
-          const connection = await connect("native-default");
-          const listed = await connection.rpc("tools/list");
-          expect(listed.status).toBe(200);
-          const names = listed.body.result?.tools?.map((tool) => tool.name);
-          expect(names).toEqual(expect.arrayContaining(["deep_research", "web_fetch"]));
-          expect(names).not.toContain("web_search");
-          const denied = await connection.rpc("tools/call", {
-            name: "web_search",
-            arguments: { query: "must not run" },
-          });
-          expect(denied.body.result?.isError).toBe(true);
-          expect((await requests()).filter((request) => request.kind === "search")).toEqual([]);
-          expect(external).toEqual([]);
-          const research = async (args: Record<string, unknown>, active = connection) => {
-            const response = await active.rpc("tools/call", {
-              name: "deep_research",
-              arguments: args,
-            });
-            expect(response.status).toBe(200);
-            expect(response.body.result?.isError, JSON.stringify(response.body)).not.toBe(true);
-            return JSON.parse(response.body.result?.content?.[0]?.text ?? "null") as {
-              jobId: string;
-              state: string;
-              result?: {
-                report: string;
-                sources: Array<{ text: string; retrievedAt: string; extraction: string }>;
-                usage: { searches: number; fetches: number; modelCalls: number };
-              };
-            };
-          };
-          const input = {
-            action: "start",
-            idempotencyKey: "native-default",
-            request: {
-              engine: "portable",
-              question: "When was the river restoration completed?",
-              sources: { web: true },
-              budget: { searches: 1, fetches: 1, modelCalls: 3 },
-            },
-          };
-          const completed = await research(input);
-          expect(completed.state, JSON.stringify(completed)).toBe("completed");
-          const retained = await research({ action: "result", jobId: completed.jobId });
-          expect(retained.result).toMatchObject({
-            report: expect.stringContaining(sourceText),
-            usage: { searches: 1, fetches: 1, modelCalls: 3 },
-            sources: [
-              {
-                url: sourceUrl,
-                text: expect.stringContaining(sourceText),
-                extraction: "web-fetch-text-v1",
-                retrievedAt: expect.any(String),
-              },
-            ],
-          });
-          expect(retained.result?.report).not.toContain("proposed in 2024");
-          const completedRequests = await requests();
-          expect(
-            completedRequests
-              .filter((request) => request.kind !== "surface" && request.kind !== "permission")
-              .map((request) => request.kind),
-          ).toEqual(["plan", "search", "extract", "audit"]);
-          expect(
-            completedRequests
-              .filter((request) => ["plan", "extract", "audit"].includes(request.kind))
-              .map((request) => request.tools),
-          ).toEqual([[], [], []]);
-          expect(completedRequests.filter((request) => request.kind === "search")).toMatchObject([
-            { tools: ["WebSearch"], model: "claude-sonnet-4-6", auth: "native" },
-          ]);
-          expect(completedRequests.filter((request) => request.kind === "permission")).toEqual([
-            { kind: "permission", id: "unrelated", behavior: "deny" },
-            {
-              kind: "permission",
-              id: "search",
-              behavior: "allow",
-              query: "river restoration completed",
-            },
-            { kind: "permission", id: "follow-up", behavior: "deny" },
-          ]);
-          expect(nativeQueries).toEqual(
-            expect.arrayContaining([
-              { query: "river restoration", sessionKey },
-              { query: "blocked native follow-up", sessionKey },
-            ]),
-          );
-          expect(external).toEqual([sourceUrl]);
-          await research({ action: "result", jobId: completed.jobId });
-          expect(await requests()).toEqual(completedRequests);
-          expect(external).toEqual([sourceUrl]);
-
-          await fs.writeFile(blockPath, "fail");
-          const failed = await research({ ...input, idempotencyKey: "native-failure" });
-          expect(failed.state).toBe("partial");
-          expect((await requests()).filter((request) => request.kind === "search")).toHaveLength(2);
-          expect(
-            (await requests()).filter((request) => ["extract", "audit"].includes(request.kind)),
-          ).toHaveLength(2);
-          expect(external).toEqual([sourceUrl]);
-          await fs.unlink(blockPath);
-
-          const capped = await connect("native-capped", ["deep_research", "web_fetch"]);
-          const capResult = await capped.rpc("tools/call", {
-            name: "deep_research",
-            arguments: { ...input, idempotencyKey: "native-capped" },
-          });
-          expect(capResult.body.result?.isError, JSON.stringify(capResult.body)).toBe(true);
-          expect(JSON.stringify(capResult.body)).toContain("web_search");
-          expect((await requests()).filter((request) => request.kind === "search")).toHaveLength(2);
-          expect(external).toEqual([sourceUrl]);
-
-          const active = await connect("native-revocation");
-          await fs.writeFile(blockPath, "block");
-          const running = research({ ...input, idempotencyKey: "native-revocation" }, active);
-          const settlement = running.then(
-            (result) => result,
-            (error: unknown) => error,
-          );
-          nativeSettlement = settlement;
-          const pid = await awaitGateBeforeSettlement(
-            waitForPidFile(pidPath, AbortSignal.timeout(30_000)),
-            settlement,
-            "Research ended before the blocked native request",
-          );
-          const childAliveAtSettlement = settlement.then(() => isProcessAlive(pid));
-          const settingsClient = createOperatorClient({
-            profileId: client.authenticatedUserProfile.profileId,
-            scopes: ["operator.admin"],
-          });
-          settingsClient.connId = "research-settings";
-          settingsClient.authPolicy = captureGatewayAuthPolicy(cfg, {
-            role: "operator",
-            authMethod: "token",
-          });
-          const respond = vi.fn();
-          await handleGatewayRequest({
-            req: {
-              type: "req",
-              id: "revoke-search",
-              method: "sessions.patch",
-              params: { key: sessionKey, toolOverrides: { webSearch: false } },
-            },
-            client: settingsClient,
-            context,
-            respond,
-            methodRegistry: context.getGatewayMethodRegistry!(),
-            isWebchatConnect: () => true,
-          });
-          expect(respond.mock.calls.at(-1)?.[0], JSON.stringify(respond.mock.calls)).toBe(true);
-          expect(await childAliveAtSettlement).toBe(false);
-          await projection.ensureMaterialized();
-          expect(
-            projection.sharingTarget({ agentId: "main", key: sessionKey })?.entry,
-          ).toMatchObject({
-            sessionId,
-            lifecycleRevision: "native-route-lifecycle",
-          });
-          const afterAbort = await requests();
-          expect(
-            afterAbort.filter((request) => ["extract", "audit"].includes(request.kind)),
-          ).toHaveLength(2);
-          expect(external).toEqual([sourceUrl]);
-          const reconnected = await connect("native-after-revocation");
-          const afterReconnectRequests = await requests();
-          const retry = await research(
-            { ...input, idempotencyKey: "native-revocation" },
-            reconnected,
-          );
-          expect(retry.state).toBe("partial");
-          expect(
-            (await research({ action: "status", jobId: retry.jobId }, reconnected)).state,
-          ).toBe(retry.state);
-          expect(
-            (await research({ action: "cancel", jobId: retry.jobId }, reconnected)).state,
-          ).toBe(retry.state);
-          const retainedPartial = await research(
-            { action: "result", jobId: retry.jobId },
-            reconnected,
-          );
-          expect(retainedPartial.state).toBe(retry.state);
-          expect(retainedPartial.result?.report).toEqual(expect.any(String));
-          expect(retainedPartial.result?.report).toBe(retry.result?.report);
-          expect(await requests()).toEqual(afterReconnectRequests);
-          expect(
-            afterReconnectRequests.filter((request) => request.kind === "search"),
-          ).toHaveLength(3);
-          expect(external).toEqual([sourceUrl]);
-          return;
-        }
         const created = registration.factory({
           config: cfg,
           agentId: "main",
@@ -749,27 +380,10 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
         expect(handler).toHaveBeenCalledOnce();
         expect(network).not.toHaveBeenCalled();
       } finally {
-        if (native) {
-          source.abort(new Error("Native route fixture closed"));
-        }
         releaseAcceptedStart?.();
-        await nativeSettlement;
         await acceptedHandlerSettlement;
         await stopService?.();
         await scheduler.stop();
-        await sdkResources.close();
-        await gatewayScheduler.stop();
-        for (const cli of cliContexts) {
-          await cli.preparedBackend.cleanup?.();
-          cli.pluginExecutionConsumer?.release();
-        }
-        if (native) {
-          await closeMcpLoopbackServer();
-          resetCliRunnerPrepareTestDeps();
-          resetGlobalHookRunner();
-          await resetPreparedModelRuntimeSnapshotsForTest();
-        }
-        dns?.mockRestore();
         loaded?.retireGatewayRuntimeBindings();
         prepared.close();
         captured.release();

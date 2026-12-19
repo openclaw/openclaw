@@ -31,12 +31,6 @@ You can use it in two modes:
   Interactions service (`deep-research-preview-04-2026`) when you explicitly
   enable it with a pinned Google API-key profile.
 
-In Claude CLI chats, portable research can use the default native web search with
-your selected model and sign-in. It still fetches source pages separately and
-checks the retrieved passages. Search summaries alone are not evidence. Search
-after a resume uses the conversation's current authorized selection. Planning
-and evidence checks remain separate, tool-free model calls.
-
 ## How to use it
 
 Because Deep Research is enabled by default, just ask your agent in chat when

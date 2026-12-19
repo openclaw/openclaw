@@ -20,10 +20,7 @@ import {
 } from "../agents/conversation-capability-profile.js";
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
-import {
-  applyGatewayToolPolicy,
-  isGatewayToolAllowedWithoutAction,
-} from "../agents/gateway-tool-policy.js";
+import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import {
@@ -354,7 +351,6 @@ export async function resolveGatewayScopedTools(
     modelProvider: params.modelProvider,
     modelId: params.modelId,
     webSearchModelSelection: params.webSearchModelSelection,
-    webSearchEnabled: params.webSearchDisabled ? false : undefined,
     modelHasVision: params.modelHasVision,
     requesterModel: params.requesterModel,
     pairedNodeComputerUse: params.pairedNodeComputerUse,
@@ -825,14 +821,8 @@ export async function resolveGatewayScopedTools(
   );
 
   const permissionTools = applyToolAvailabilityDescriptions(tools);
-  const nativeToolAuthorities = filterToolsByPolicy(nativeCreatorTools, {
-    deny: explicitDenylist,
-  })
-    .filter((tool) => isGatewayToolAllowedWithoutAction(tool.name, params.cfg))
-    .map((tool) => normalizeToolPolicyName(tool.name));
   return {
     agentId: sessionAgentId,
-    ...(nativeToolAuthorities.length ? { nativeToolAuthorities } : {}),
     tools: permissionTools.filter((tool) => messageToolAvailable || tool.name !== "message"),
     ...(messageToolAvailable ? {} : { permissionTools }),
     workspaceDir,

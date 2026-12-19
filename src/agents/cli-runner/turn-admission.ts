@@ -75,7 +75,6 @@ export async function runWithCliTurn(
           : undefined),
       detached: Boolean(
         params.isolatedCompletion ||
-        params.controlOperation === "web-search" ||
         (params.sessionManager && !params.sessionManager.getSessionTarget()),
       ),
     },

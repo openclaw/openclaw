@@ -13,7 +13,6 @@ import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { copyToolGrant } from "../tool-policy-shared.js";
 import { expandToolGroups } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
-import { getGatewayToolCallerIdentity } from "../tools/gateway-caller-context.js";
 import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import { isClaudeServerSideTool } from "./prepare-claude.js";
 import { resolveCliRuntimeToolsAllow } from "./tool-policy.js";
@@ -38,8 +37,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
   nativeExecutionTools: readonly string[] | undefined;
 }> {
   let { params } = input;
-  const isNativeSearch = params.controlOperation === "web-search";
-  const suppliedAvailability = params.cliToolAvailability;
   let runtimeToolsAllowPolicy: ToolGrant | undefined;
   let managedNativeTools: string[] = [];
   if (params.toolsAllow !== undefined) {
@@ -83,26 +80,27 @@ export async function resolveCliRuntimeToolPolicy(input: {
     };
   }
   const requesterSessionKey = params.sessionKey ?? input.policySessionKey;
-  const requesterProfile =
+  const requesterPolicy =
     params.disableTools === true || params.trustedInternalHandoff
       ? undefined
-      : await prepareConversationCapabilityProfile({
-          ...params,
-          agentId: input.policyAgentId,
-          sessionKey: input.policySessionKey,
-          sandboxSessionKey: requesterSessionKey,
-          preparedSessionEntry:
-            params.sessionEntry && requesterSessionKey
-              ? { sessionKey: requesterSessionKey, entry: params.sessionEntry }
-              : undefined,
-          modelProvider: params.modelProvider ?? params.provider,
-          modelId: params.model,
-        });
-  const requesterPolicy = requesterProfile?.policy;
+      : (
+          await prepareConversationCapabilityProfile({
+            ...params,
+            agentId: input.policyAgentId,
+            sessionKey: input.policySessionKey,
+            sandboxSessionKey: requesterSessionKey,
+            preparedSessionEntry:
+              params.sessionEntry && requesterSessionKey
+                ? { sessionKey: requesterSessionKey, entry: params.sessionEntry }
+                : undefined,
+            modelProvider: params.modelProvider ?? params.provider,
+            modelId: params.model,
+          })
+        ).policy;
   const senderRestricted = requesterPolicy?.inheritedToolPolicySource === "sender";
   const delegatedExecution = Boolean(requesterPolicy?.delegatedToolPolicy);
   const workspaceOnly =
-    (isNativeSearch || params.controlOperation === undefined || !input.skipsTurnPreparation) &&
+    (params.controlOperation === undefined || !input.skipsTurnPreparation) &&
     !(input.isSideQuestion && input.sideQuestionToolMode === "disabled") &&
     resolveEffectiveToolFsWorkspaceOnly({ cfg: params.config, agentId: input.policyAgentId });
   const exec = resolveExecConfigState({
@@ -117,20 +115,19 @@ export async function resolveCliRuntimeToolPolicy(input: {
     input.canEnforceExactToolAvailability &&
     !input.skipsTurnPreparation &&
     params.sessionEntry?.execHost !== "node";
-  const sandbox =
-    canMediateExecution || isNativeSearch
-      ? await resolveSandboxRuntimeStatusAsync({
-          cfg: params.config,
-          sessionKey: params.sessionKey,
-          agentId: params.agentId,
-          classificationSessionKey: input.policySessionKey,
-          classificationAgentId: input.policyAgentId,
-          preparedSessionEntry:
-            input.policySessionKey === params.sessionKey && input.policyAgentId === params.agentId
-              ? params.sessionEntry
-              : undefined,
-        })
-      : undefined;
+  const sandbox = canMediateExecution
+    ? await resolveSandboxRuntimeStatusAsync({
+        cfg: params.config,
+        sessionKey: params.sessionKey,
+        agentId: params.agentId,
+        classificationSessionKey: input.policySessionKey,
+        classificationAgentId: input.policyAgentId,
+        preparedSessionEntry:
+          input.policySessionKey === params.sessionKey && input.policyAgentId === params.agentId
+            ? params.sessionEntry
+            : undefined,
+      })
+    : undefined;
   const mediatedExecution =
     canMediateExecution &&
     (sandbox?.sandboxed ||
@@ -155,57 +152,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
     exec.host !== "node" &&
     (params.sessionEntry?.permissionMode === undefined ||
       params.sessionEntry.permissionMode === "full");
-  if (isNativeSearch) {
-    const caller = getGatewayToolCallerIdentity();
-    const enabled = resolveCliNativeWebSearchEnabled(params, { bundleMcp: input.bundleMcp });
-    if (
-      !input.canEnforceExactToolAvailability ||
-      !enabled ||
-      params.sessionEntry?.toolOverrides?.webSearch === false ||
-      caller?.sessionEventSettings?.toolOverrides?.webSearch === false ||
-      !requesterProfile ||
-      !isConversationToolAllowed(requesterProfile, "web_search")
-    ) {
-      throw new Error("Native web search is not enabled by this conversation's tool policy.");
-    }
-    if (
-      params.disableTools ||
-      params.trustedInternalHandoff ||
-      params.toolExecutionAllow ||
-      suppliedAvailability !== undefined ||
-      runtimeToolsAllowPolicy !== undefined ||
-      senderRestricted ||
-      delegatedExecution ||
-      caller?.readOnly ||
-      resolveCliRuntimeToolsAllow(copyToolGrant(caller?.sessionEventToolsAllow)) !== undefined ||
-      (caller?.sessionEventSettings?.permissionMode !== undefined &&
-        caller.sessionEventSettings.permissionMode !== "full") ||
-      (params.sessionEntry?.permissionMode !== undefined &&
-        params.sessionEntry.permissionMode !== "full") ||
-      exec.host === "node" ||
-      caller?.workerTurnClaim
-    ) {
-      throw new Error("Native web search cannot use this run's mediated permissions or placement.");
-    }
-    const native = (
-      input.resolveManagedNativeTools?.({
-        config: params.config,
-        agentId: input.policyAgentId,
-      }) ?? []
-    ).filter((name) => {
-      const authority = input.projectNativeToolAuthority?.([name]);
-      return authority?.length === 1 && authority[0] === "web_search";
-    });
-    if (native.length !== 1) {
-      throw new Error(`CLI backend ${input.backendId} has no unambiguous native web search.`);
-    }
-    return {
-      params: { ...params, cliToolAvailability: { native, openClaw: [], discovery: [] } },
-      runtimeToolsAllowPolicy: undefined,
-      managedNativeTools: [],
-      nativeExecutionTools: workspaceOnly || canKeepSandboxServerTools ? [] : native,
-    };
-  }
   if (
     (params.trustedInternalHandoff ||
       senderRestricted ||

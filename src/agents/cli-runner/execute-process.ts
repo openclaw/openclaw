@@ -213,34 +213,32 @@ export async function executeCliProcess(params: {
   }
   const runContext = getAgentRunContext(runParams.runId);
   let publishedModel: string | undefined;
-  const observeBackendModel =
-    runContext && runParams.controlOperation !== "web-search"
-      ? (model: unknown) => {
-          const observed = normalizeClaudeObservedModel(model);
-          if (!observed || observed === publishedModel) {
-            return;
-          }
-          publishedModel = observed;
-          emitAgentEventForRunContext(
-            {
-              runId: runParams.runId,
-              ...(runParams.sessionKey ? { sessionKey: runParams.sessionKey } : {}),
-              ...(runParams.sessionId ? { sessionId: runParams.sessionId } : {}),
-              ...(runParams.agentId ? { agentId: runParams.agentId } : {}),
-              stream: "lifecycle",
-              data: { phase: "model", provider: context.backendResolved.id, model: observed },
-            },
-            runContext,
-          );
+  const observeBackendModel = runContext
+    ? (model: unknown) => {
+        const observed = normalizeClaudeObservedModel(model);
+        if (!observed || observed === publishedModel) {
+          return;
         }
-      : undefined;
+        publishedModel = observed;
+        emitAgentEventForRunContext(
+          {
+            runId: runParams.runId,
+            ...(runParams.sessionKey ? { sessionKey: runParams.sessionKey } : {}),
+            ...(runParams.sessionId ? { sessionId: runParams.sessionId } : {}),
+            ...(runParams.agentId ? { agentId: runParams.agentId } : {}),
+            stream: "lifecycle",
+            data: { phase: "model", provider: context.backendResolved.id, model: observed },
+          },
+          runContext,
+        );
+      }
+    : undefined;
 
   await using contextPublisher =
     hasJsonlOutput &&
     runParams.publishContext &&
     !runParams.sessionManager &&
     !runParams.isolatedCompletion &&
-    runParams.controlOperation !== "web-search" &&
     runParams.executionMode !== "side-question"
       ? createCliContextPublisher(runParams.publishContext)
       : undefined;
@@ -484,9 +482,6 @@ export async function executeCliProcess(params: {
           pluginTimeout.error = error;
         },
         onInterrupted: (reason) => {
-          if (runParams.controlOperation === "web-search") {
-            return false;
-          }
           const partialOutput = interruptedOutput();
           if (
             !partialOutput?.text.trim() ||
@@ -818,18 +813,6 @@ export async function executeCliProcess(params: {
       diagnostics: { process: processDiagnostics },
       finalPromptText: params.prompt,
     };
-  }
-  if (
-    runParams.controlOperation === "web-search" &&
-    (!streamingParser?.hasTerminalResult() ||
-      parsedStructuredOutput?.terminalInterruption ||
-      result.timedOut)
-  ) {
-    throw createCliFailoverError(
-      "Native web search did not complete successfully.",
-      "format",
-      failoverContext,
-    );
   }
   const parsed = parsedStructuredOutput ?? parseOutput();
   const parsedError = createOutputFailoverError(parsed);

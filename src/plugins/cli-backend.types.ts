@@ -252,7 +252,7 @@ export type CliBackendResolveExecutionArgsContext = Omit<
   fastMode?: boolean;
   hostOwnedTools?: readonly string[];
   useResume: boolean;
-  controlOperation?: "compact" | "web-search";
+  controlOperation?: "compact";
   baseArgs: readonly string[];
 };
 
@@ -433,9 +433,6 @@ type CliBackendPluginBase = {
     config?: OpenClawConfig;
     agentId: string;
   }) => readonly string[];
-  parseNativeWebSearchResults?: (
-    records: readonly unknown[],
-  ) => readonly { url: string; title?: string }[];
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   classifyErrorCode?: (message: string) => string | undefined;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
