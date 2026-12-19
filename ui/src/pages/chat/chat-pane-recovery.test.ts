@@ -596,6 +596,129 @@ it.each([
   expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
 });
 
+it.each([
+  ["publication", "Hello!"],
+  ["event", "Hello!"],
+  ["withdrawn", "Hello!", ""],
+  ["corrected", "Hello!", "Hi"],
+  ["tool withdrawal", "Before tool\nDraft", ""],
+  ["tool correction", "Before tool\nDraft", "Before tool\nCorrected"],
+  ["append", "Draft", "Draft expanded"],
+  ["group", "Hello!"],
+  ["placement", "Hello!"],
+  ["saved", "Hello!"],
+  ["absent", null],
+  ["empty", ""],
+  ["spaces", "   "],
+  ["hidden", "HEARTBEAT_OK"],
+] as const)(
+  "keeps the visible reply until history replaces it after a terminal row %s",
+  async (delivery, stream, text) => {
+    const runId = "run-missed-terminal";
+    const active: GatewaySessionRow = {
+      key: delivery === "group" ? "agent:main:discord:group:123" : "agent:main:first-reply",
+      sessionId: "first-session",
+      kind: delivery === "group" ? "group" : "direct",
+      updatedAt: 10,
+      activeRunIds: [runId],
+      hasActiveRun: true,
+      status: "running",
+    };
+    const idle: GatewaySessionRow = {
+      ...active,
+      updatedAt: 20,
+      activeRunIds: [],
+      hasActiveRun: false,
+      lastRunId: runId,
+      status: "done",
+    };
+    const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
+    const tool = delivery.startsWith("tool ");
+    const reply = untimedMessage("assistant", text ?? "Hello!", { id: "reply", seq: 2, runId });
+    const saved = text === "" ? [prompt] : [prompt, reply];
+    const host = makeChatHost({
+      sessionKey: active.key,
+      currentSessionId: active.sessionId,
+      chatRunId: runId,
+      chatStream: stream,
+      chatMessages: delivery === "saved" ? [prompt, reply] : [prompt],
+      sessionsResult: sessionsResult(active),
+      requestHandlers: {
+        "chat.history": { messages: saved, sessionId: idle.sessionId, sessionInfo: idle },
+        "sessions.list": sessionsResult(active),
+      },
+    });
+    const { pane } = createTestChatPane({ client: host.client!, sessions: host.sessions });
+    pane.state = host as unknown as ChatPageHost;
+    pane.applySessionsState(host.sessions.state);
+    const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
+    cleanups.push(unsubscribe);
+
+    if (tool) {
+      pane.state.chatStreamSegments = [{ text: "Before tool", ts: 1, runId, toolCallId: "call" }];
+    }
+    if (delivery === "publication") {
+      host.sessions.reconcile(idle);
+    } else {
+      const row =
+        delivery === "placement" ? { ...idle, lastRunId: undefined, status: undefined } : idle;
+      host.sessionsResult = sessionsResult(row);
+      handlePageGatewayEvent(
+        pane.state,
+        gatewayEventFrame("sessions.changed", {
+          ...row,
+          reason: delivery === "placement" ? "placement" : "agent.run.ended",
+        }),
+        () => true,
+        { applied: true, row },
+      );
+    }
+
+    if (delivery === "placement") {
+      expect(host.chatRunId).toBe(runId);
+    } else {
+      expect(host).toMatchObject({ chatRunId: null, chatStream: null });
+    }
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+    expect(renderedTranscript(pane.state)).toEqual([
+      { role: "user", text: "Say hello" },
+      ...(tool
+        ? ["Before tool", "Draft"]
+        : stream === "Hello!" || stream === "Draft"
+          ? [stream]
+          : []
+      ).map((part) => ({ role: "assistant", text: part })),
+    ]);
+    if (text !== undefined) {
+      const run = { sessionKey: active.key, runId };
+      emitGatewayEvent(pane.state, "chat", {
+        ...run,
+        state: "delta",
+        replace: delivery !== "append",
+        deltaText: text,
+        message: { role: "assistant", content: [{ type: "text", text }] },
+      });
+      const expected = [
+        { role: "user", text: "Say hello" },
+        ...(text ? [{ role: "assistant", text }] : []),
+      ];
+      expect(renderedTranscript(pane.state)).toEqual(expected);
+      emitGatewayEvent(pane.state, "chat", { ...run, state: "final" });
+      expect(renderedTranscript(pane.state)).toEqual(expected);
+    }
+    const history = getChatHistoryLoadState(host);
+    if (history.phase === "in-flight") {
+      await history.promise;
+    }
+    expect(host.chatMessages).toEqual(saved);
+    expect(host).toMatchObject({ chatRunId: null, chatStream: null });
+    pane.applySessionsState(host.sessions.state);
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
+      text !== undefined ? 2 : 1,
+    );
+  },
+);
+
 it("releases a restored queued send when the canonical session state records idle", async () => {
   const { pane, host, listRefresh, idle, calls } = queuedSendFixture();
   pane.active = true;
