@@ -334,15 +334,15 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   );
 
   reportTest.for([
-    { mode: "changed-selection", filter: undefined, project: false },
-    { mode: "changed-selection", filter: "unmatched-filter", project: false },
-    { mode: "changed-selection", filter: "models.set", project: false },
-    { mode: "changed-package", filter: undefined, project: false },
-    { mode: "changed-package", filter: "app-sdk", project: false },
-    { mode: "changed-package", filter: "app-sdk", project: true },
+    { mode: "changed-selection", filter: undefined, projectFilter: false },
+    { mode: "changed-selection", filter: "unmatched-filter", projectFilter: false },
+    { mode: "changed-selection", filter: "models.set", projectFilter: false },
+    { mode: "changed-package", filter: undefined, projectFilter: false },
+    { mode: "changed-package", filter: "app-sdk", projectFilter: false },
+    { mode: "changed-package", filter: "app-sdk", projectFilter: true },
   ] as const)(
     "intersects a changed listing with its native filter: %j",
-    async ({ mode, filter, project }, { expect, reports }) => {
+    async ({ mode, filter, projectFilter }, { expect, reports }) => {
       const result = await reports.run(mode, {
         entry: "projects",
         report: false,
@@ -350,7 +350,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
         nativeArgs: [
           "list",
           ...(filter ? [filter] : []),
-          ...(project ? ["--project", "package-contract"] : []),
+          ...(projectFilter ? ["--project", "package-contract"] : []),
           "--filesOnly",
           "--json",
         ],

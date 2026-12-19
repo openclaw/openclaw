@@ -223,7 +223,11 @@ function intersectTestExtensions(pattern: string, constraint: string): string[] 
     /\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(constraint) &&
     !/\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(selectedPattern)
   ) {
-    const narrowed = selectedPattern.replace(/(^|\/)\*\.test\./u, "$1*.e2e.test.");
+    const narrowed = selectedPattern.replace(
+      /(^|\/)([A-Za-z0-9_.-]*)\*\.test\./u,
+      (match, separator: string, prefix: string) =>
+        /\.(?:e(?:2(?:e)?)?)?$/u.test(prefix) ? match : `${separator}${prefix}*.e2e.test.`,
+    );
     if (narrowed === selectedPattern) {
       return null;
     }
@@ -250,6 +254,7 @@ export function intersectIncludePatterns(
   includePatterns: string[],
   candidatePatterns: string[] | null,
   matchesGlob: GlobMatcher,
+  rootDir = process.cwd(),
 ): string[] | null {
   if (!candidatePatterns) {
     return null;
@@ -258,7 +263,12 @@ export function intersectIncludePatterns(
   const literalIncludes = new Set(includePatterns.filter(isPlainRepoRelativePath));
   const globIncludes = includePatterns.filter((pattern) => !isPlainRepoRelativePath(pattern));
   const result: string[] = [];
-  for (const candidate of candidatePatterns) {
+  for (const requested of candidatePatterns) {
+    const relative = path.isAbsolute(requested) ? path.relative(rootDir, requested) : requested;
+    const candidate =
+      !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative)
+        ? relative.replaceAll("\\", "/")
+        : requested;
     if (!isPlainRepoRelativePath(candidate)) {
       result.push(...[...literalIncludes].filter((include) => matchesGlob(include, candidate)));
       if (globIncludes.length === 0) {

@@ -8,7 +8,7 @@ import {
   matchesVitestGlob,
   vitestE2eTestGlob,
 } from "./vitest.pattern-file.ts";
-import { resolveRepoRootPath, sharedVitestConfig } from "./vitest.shared.config.ts";
+import { repoRoot, resolveRepoRootPath, sharedVitestConfig } from "./vitest.shared.config.ts";
 import { tuiPtyTestFiles } from "./vitest.test-shards.mjs";
 import { controlUiE2eTestGlobs, getUiE2eRealGatewayTestFiles } from "./vitest.ui-paths.mjs";
 
@@ -72,6 +72,7 @@ export function createE2EVitestConfig(
           include,
           loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", env),
           matchesVitestGlob,
+          repoRoot,
         ) ?? include,
       exclude,
     },

@@ -116,6 +116,23 @@ describe("specialized Vitest discovery", () => {
     },
   );
 
+  it("preserves basename prefixes in inherited E2E globs", () => {
+    const root = tempDirs.make("openclaw-e2e-prefix-selection-");
+    const selected = [
+      "src/commands/models.list.e2e.test.ts",
+      "src/commands/models.set.e2e.test.ts",
+    ];
+    writeTestFiles(root, [
+      ...selected,
+      "src/commands/models.ordinary.test.ts",
+      "src/commands/unrelated.e2e.test.ts",
+    ]);
+    const includeFile = path.join(root, "include.json");
+    fs.writeFileSync(includeFile, JSON.stringify(["src/commands/models*.test.ts"]));
+    const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+    expect(discover(config.test, root)).toEqual(selected);
+  });
+
   it("keeps an E2E match when another inherited scope is disjoint", () => {
     const root = tempDirs.make("openclaw-e2e-disjoint-selection-");
     const selected = "src/commands/models.set.e2e.test.ts";

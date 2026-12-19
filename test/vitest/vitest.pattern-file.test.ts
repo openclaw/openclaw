@@ -22,6 +22,19 @@ const matches = (file: string, include: string[], ...args: string[]) =>
 it("excludes literal non-E2E owners from an E2E CLI filter", () => {
   expect(narrow(["src/infra/boundary-path.test.ts"], "src/**/*.e2e.test.ts")).toEqual([]);
 });
+
+it("normalizes absolute include entries inside their project root", () => {
+  const root = tempDirs.make("absolute-project-scope-");
+  const file = "src/commands/models.set.e2e.test.ts";
+  expect(
+    cliPatterns.intersectIncludePatterns(
+      ["src/**/*.e2e.test.ts"],
+      [path.join(root, file)],
+      cli.matchesVitestGlob,
+      root,
+    ),
+  ).toEqual([file]);
+});
 function fixturePath(root: string, file: string) {
   const target = path.join(root, file);
   mkdirSync(path.dirname(target), { recursive: true });
