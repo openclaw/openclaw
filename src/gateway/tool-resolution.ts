@@ -130,7 +130,10 @@ export async function resolveGatewayScopedTools(
     nativeCronCreatorToolAllowlist?: readonly string[];
     disablePluginTools?: boolean;
     includeNodeExecTool?: boolean;
-    nodeExecAvailable?: (node?: string) => boolean;
+    nodeExecAvailable?: (
+      node?: string,
+      scope?: { config?: OpenClawConfig; agentId: string },
+    ) => boolean;
     pairedNodeComputerUse?: import("../agents/computer-use-node-capabilities.js").PreparedPairedComputerUse;
     skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
     skillsSnapshot?: SkillSnapshot;
@@ -491,7 +494,10 @@ export async function resolveGatewayScopedTools(
   const nodeExecDefaults =
     nodeExecSurface &&
     execDefaults?.canRequestNode === true &&
-    params.nodeExecAvailable?.(execDefaults.node) === true
+    params.nodeExecAvailable?.(execDefaults.node, {
+      config: params.cfg,
+      agentId: policyAgentId,
+    }) === true
       ? {
           ...execDefaults,
           ...projectAgentToolsExecPolicy({
