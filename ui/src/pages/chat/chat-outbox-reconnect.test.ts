@@ -15,6 +15,7 @@ import {
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
@@ -2268,11 +2269,7 @@ describe("stored readiness owner and commit boundaries", () => {
           originalWrite(target, value);
         });
         restoreWrite = () => writer.mockRestore();
-        const frame = {
-          type: "event" as const,
-          event: "sessions.changed",
-          payload: { key: second },
-        };
+        const frame = gatewayEventFrame("sessions.changed", { key: second });
         joining = resumeStoredWithDependencies(peer, dependencies, frame);
         if (write === "rejection") {
           history.reject(
@@ -2397,11 +2394,11 @@ describe("stored delivery commit boundaries", () => {
       let joining: Promise<void> | undefined;
       try {
         await awaitGateBeforeSettlement(started.promise, draining, "first delivery did not start");
-        joining = resumeStoredWithDependencies(peer, dependencies, {
-          type: "event",
-          event: "sessions.changed",
-          payload: { key: second },
-        });
+        joining = resumeStoredWithDependencies(
+          peer,
+          dependencies,
+          gatewayEventFrame("sessions.changed", { key: second }),
+        );
         armed = phase === "attempt" || phase === "settings";
         settings.resolve(true);
         ready.resolve();
