@@ -364,6 +364,8 @@ describe("Slack interaction lifecycle", () => {
   );
 
   it.each([
+    { missing: "system", handled: false },
+    { missing: "system", handled: true },
     { missing: "host capture", handled: false },
     { missing: "host capture", handled: true },
     { missing: "binding inspection", handled: false },
@@ -373,7 +375,9 @@ describe("Slack interaction lifecycle", () => {
     async ({ missing, handled }) => {
       await verifyInteractionSender();
       const { getHandler, runtimeLog, resolveSessionKey, app } = setupInteractions({}, () => {
-        if (missing === "host capture") {
+        if (missing === "system") {
+          Reflect.deleteProperty(getSlackRuntime(), "system");
+        } else if (missing === "host capture") {
           Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
         }
       });
@@ -391,7 +395,7 @@ describe("Slack interaction lifecycle", () => {
         duplicate: false,
       });
       await getHandler()({ ...interaction(), respond });
-      if (missing === "host capture") {
+      if (missing !== "binding inspection") {
         expect(runtimeLog).toHaveBeenCalledWith(
           expect.stringContaining("registered Slack channel"),
         );

@@ -203,7 +203,7 @@ function interactionInstallation(account: ResolvedSlackAccount) {
 export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
   const runtime = getSlackRuntime();
   const system: PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> = runtime.system;
-  const capture = system.captureChannelInteractionTargetV1;
+  const capture = system?.captureChannelInteractionTargetV1;
   return captureSlackInteractionEventRoute.bind(
     undefined,
     capture ? { runtime, capture } : undefined,
