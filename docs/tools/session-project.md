@@ -41,7 +41,11 @@ project…** operator action or undo a move that already happened.
   repository setup. Host setup requires the moving operator's administrator
   scope and follows the same worker and sandbox rules as session creation.
 - Files from before the move stay in the original workspace. Links in earlier
-  messages still open them there.
+  messages still open them there. Managed attachments staged for the message
+  that triggered the move are re-staged into the new workspace, and the move
+  result returns their continuation paths. If an attachment expired or cannot
+  be transferred, the move still completes with `attachmentError` asking to
+  attach it again.
 - Without `checkout`, the new branch starts from the project's default branch.
 - With `checkout`, a folder in the conversation's workspace that holds a clone
   of the project, the new branch starts at that folder's current commit, and its

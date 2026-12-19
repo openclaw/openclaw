@@ -2,6 +2,7 @@ import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { MediaFact } from "../media/media-facts.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
@@ -72,6 +73,7 @@ export type OpenClawSharedToolsOptions = {
   fixedToolListing?: boolean;
   githubPublicationAvailable?: boolean;
   sessionProjectMoveEligible?: boolean;
+  projectMoveMedia?: readonly MediaFact[];
   cronCreatorAuthorityUnavailableReason?: CronToolOptions["creatorAuthorityUnavailableReason"];
   computerContextEpoch?: { value: number };
   computerExecutionId?: string;

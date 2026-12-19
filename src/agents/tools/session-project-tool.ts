@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
+import type { MediaFact } from "../../media/media-facts.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope.js";
@@ -49,6 +50,7 @@ async function currentProjectRequester(cfg: OpenClawConfig) {
 export function createSessionProjectTool(
   options: {
     sandbox?: SandboxContext | null;
+    projectMoveMedia?: readonly MediaFact[];
     sessionId?: string;
     runId?: string;
     onYield?: SessionsYieldCallback;
@@ -116,6 +118,9 @@ export function createSessionProjectTool(
           throw new ToolInputError(reason);
         }
       }
+      const inputs = options.projectMoveMedia?.filter(
+        (fact) => fact.staged === true && Boolean(fact.path),
+      );
       const carrySandbox =
         input.checkout && initialSandbox?.enabled
           ? {
@@ -150,6 +155,9 @@ export function createSessionProjectTool(
           return await moveSessionIntoProject({
             context,
             session,
+            inputs,
+            channel: caller.turnSourceChannel,
+            accountId: caller.turnSourceAccountId,
             carrySource: carrySandbox
               ? async ({ assertCurrent: assertCarryCurrent, skillsSnapshot }) => {
                   const { resolveSandboxContext } = await import("../sandbox/context.js");
@@ -196,7 +204,11 @@ export function createSessionProjectTool(
         formatResult: JSON.stringify,
         formatUndeliveredNotice: (result, workError) => {
           if (result?.status === "moved") {
-            return "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
+            const continuation =
+              "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
+            return typeof result.attachmentError === "string"
+              ? `The conversation moved to the project, but one or more attachments from your message couldn’t be transferred into the new workspace. Attach any missing files again if they are still needed. ${continuation}`
+              : continuation;
           }
           if (workError instanceof ProjectMoveDeclinedError) {
             if (workError.reason === "project-unavailable") {
