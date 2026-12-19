@@ -323,7 +323,7 @@ it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s",
 
 it
   .skipIf(process.platform === "win32")
-  .each(["clone", "unsupported", "cancelled", "earlier removal"] as const)(
+  .each(["clone", "unsupported", "denied", "symlink", "cancelled", "earlier removal"] as const)(
   "keeps a guarded run intact while rolling the next run (%s)",
   async (scenario) => {
     await withTrajectoryState("guarded-roll", async ({ target }) => {
@@ -345,11 +345,19 @@ it
       const active = await logs.encodeLogRecord(event("active", 3, "session.ended"), 3, 1);
       await logs.appendLogBatch(file, [active], () => {});
       const before = fs.readFileSync(file);
+      const linked = scenario === "symlink";
+      const original = file + ".original";
+      if (linked) {
+        fs.renameSync(file, original);
+        fs.symlinkSync(original, file);
+      }
       const copy = fs.promises.copyFile;
       // Exercise the real truncate, append and rename even on hosts without reflinks.
       using clone = vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (from, to) => {
-        if (scenario === "unsupported") {
-          throw Object.assign(new Error("Reflinks unavailable"), { code: "ENOTSUP" });
+        if (scenario === "unsupported" || scenario === "denied") {
+          throw Object.assign(new Error("Reflinks unavailable"), {
+            code: scenario === "denied" ? "EPERM" : "ENOTSUP",
+          });
         }
         await copy(from, to, fs.constants.COPYFILE_EXCL);
       });
@@ -382,7 +390,11 @@ it
         }
       }
       expect(fs.existsSync(file + ".tmp")).toBe(false);
-      if (displaced) {
+      if (linked) {
+        expect(fs.lstatSync(file).isFile()).toBe(true);
+        expect(fs.readFileSync(original)).toEqual(before);
+      }
+      if (displaced || linked) {
         expect(clone).not.toHaveBeenCalled();
       } else {
         expect(clone).toHaveBeenCalledExactlyOnceWith(

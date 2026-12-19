@@ -141,9 +141,6 @@ type FileLogPrefix = {
 
 async function cloneFileLogPrefix(file: string, temp: string, prefix: FileLogPrefix) {
   const info = await lstat(file, { bigint: true });
-  if (fileLogRevision(info) !== prefix.revision) {
-    throw new Error("File log changed before its replacement");
-  }
   if (
     !info.isFile() ||
     info.nlink !== 1n ||
@@ -152,6 +149,9 @@ async function cloneFileLogPrefix(file: string, temp: string, prefix: FileLogPre
     prefix.bytes >= info.size
   ) {
     return false;
+  }
+  if (fileLogRevision(info) !== prefix.revision) {
+    throw new Error("File log changed before its replacement");
   }
   try {
     // Never substitute a full copy before the ordinary rewrite on unsupported filesystems.
@@ -162,9 +162,17 @@ async function cloneFileLogPrefix(file: string, temp: string, prefix: FileLogPre
     );
   } catch (error) {
     if (
-      ["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EINVAL", "ENOTTY", "EXDEV", "EEXIST"].includes(
-        extractErrorCode(error) ?? "",
-      )
+      [
+        "ENOTSUP",
+        "EOPNOTSUPP",
+        "ENOSYS",
+        "EINVAL",
+        "ENOTTY",
+        "EXDEV",
+        "EEXIST",
+        "EPERM",
+        "EACCES",
+      ].includes(extractErrorCode(error) ?? "")
     ) {
       return false;
     }
