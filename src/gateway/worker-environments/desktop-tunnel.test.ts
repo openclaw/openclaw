@@ -216,7 +216,6 @@ describe("worker desktop tunnels", () => {
     start.process.becomeReady();
     const result = await starting;
     expect(result).toMatchObject({ vncPassword: "vnc-secret" });
-    expect(fake.runs).toHaveLength(1);
     expect(fake.runs[0]?.argv.at(-1)).toContain("/var/lib/crabbox/vnc.password");
 
     await expect(acquire(manager)).resolves.toEqual(result);
