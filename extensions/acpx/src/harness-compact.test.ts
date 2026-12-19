@@ -109,7 +109,7 @@ function makeRuntime(
   return {
     ensureSession: vi.fn(async () => ({ sessionKey: "native" })),
     advertisesHttpMcp: vi.fn(async () => false),
-    advertisesAntigravity: vi.fn(async () => false),
+    getAgentCapabilities: vi.fn(async () => ({})),
     advertisesSystemPromptAppend: vi.fn(async () => false),
     getCapabilities: vi.fn(async () => ({ controls: [], steer: false })),
     findSession: vi.fn(async () => ({ sessionKey: "native" })),

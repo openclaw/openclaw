@@ -20,7 +20,10 @@ import {
   readPersistedMediaFacts,
   type MediaFact,
 } from "../../../media/media-facts.js";
-import { resolveMediaReferenceLocalPath } from "../../../media/media-reference.js";
+import {
+  resolveInboundMediaReference,
+  resolveMediaReferenceLocalPath,
+} from "../../../media/media-reference.js";
 import type { PromptImageOrderEntry } from "../../../media/prompt-image-order.js";
 import { finalizeRuntimePromptImages } from "../../../media/runtime-prompt-image-provenance.js";
 import {
@@ -297,37 +300,19 @@ async function loadMediaFromRef(
 
 type PromptImageFailureReason = ImageOmissionReason | "no image available from source";
 
-export async function detectAndLoadPromptImages(
-  params: Omit<PromptMediaOptions, "provider" | "signal" | "onCurrentTurnImageFailure"> & {
-    prompt: string;
-    userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
-    media?: readonly MediaFact[];
-    existingImages?: ImageContent[];
-    existingImageFactIndexes?: readonly ImageFactIndex[];
-    imageOrder?: PromptImageOrderEntry[];
-    mediaImageLayout?: MediaImageLayout;
-  },
-  signal?: AbortSignal,
-): Promise<{
-  images: ImageContent[];
-  imageFactIndexes: ImageFactIndex[];
-  detectedRefs: MediaFileRef[];
-  failedMediaCount: number;
-  failedMediaReasons?: PromptImageFailureReason[];
-  loadedCount: number;
-  skippedCount: number;
-}> {
-  signal?.throwIfAborted();
-  const counts = { failedMediaCount: 0, loadedCount: 0, skippedCount: 0 };
-  if (!params.model.input?.includes("image")) {
-    return {
-      images: [],
-      imageFactIndexes: [],
-      detectedRefs: [],
-      ...counts,
-    };
-  }
+type PromptImageSources = Pick<PromptMediaOptions, "sandbox"> & {
+  delivery?: "steer";
+  userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
+  media?: readonly MediaFact[];
+  existingImages?: ImageContent[];
+  existingImageFactIndexes?: readonly ImageFactIndex[];
+  imageOrder?: PromptImageOrderEntry[];
+  mediaImageLayout?: MediaImageLayout;
+};
+
+async function resolvePromptImageSources(params: PromptImageSources, signal?: AbortSignal) {
   const message = await params.userTurnTranscriptRecorder?.resolveMessage();
+  signal?.throwIfAborted();
   const recordedMedia = message ? readPersistedMediaFacts(message) : undefined;
   const media = applySandboxStagedImagePaths(
     normalizeMediaFacts(
@@ -337,6 +322,14 @@ export async function detectAndLoadPromptImages(
   );
   const mediaImageLayout =
     (message ? readPersistedMediaImageLayout(message) : undefined) ?? params.mediaImageLayout;
+  if (
+    params.delivery === "steer" &&
+    params.imageOrder?.length &&
+    mediaImageLayout?.slots.length &&
+    mediaImageLayout.slots.length !== params.imageOrder.length
+  ) {
+    throw new Error("Incomplete image layout for steered input");
+  }
   const suppressed = new Set([
     ...(mediaImageLayout?.suppressedFactIndexes ?? []),
     ...media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
@@ -344,8 +337,6 @@ export async function detectAndLoadPromptImages(
   const imageFactIndexes = media.flatMap((fact, factIndex) =>
     isImageMediaFact(fact) && !suppressed.has(factIndex) ? [factIndex] : [],
   );
-  const refs = media.map(mediaFactToImageRef).filter((ref): ref is MediaImageRef => Boolean(ref));
-  const refsByFact = new Map(refs.map((ref) => [ref.factIndex, ref]));
   const inferredSlots = (() => {
     if (params.imageOrder?.length === imageFactIndexes.length) {
       return params.imageOrder.map((kind, index) => ({
@@ -406,6 +397,54 @@ export async function detectAndLoadPromptImages(
           : -1;
     return index >= 0 ? unusedExisting.splice(index, 1)[0] : undefined;
   };
+  return { media, slots, takeExisting, unusedExisting };
+}
+
+export async function resolveInboundPromptImageFiles(
+  params: PromptImageSources,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const { media, slots, takeExisting, unusedExisting } = await resolvePromptImageSources(
+    params,
+    signal,
+  );
+  const files = [];
+  for (const { factIndex, kind } of slots) {
+    signal?.throwIfAborted();
+    const fact = factIndex === undefined ? undefined : media[factIndex];
+    const index = takeExisting(factIndex, kind === "inline")?.factIndex;
+    if (index === null || !fact || !isImageMediaFact(fact)) {
+      return undefined;
+    }
+    let file = await resolveInboundMediaReference(fact.path ?? "");
+    signal?.throwIfAborted();
+    file ??= await resolveInboundMediaReference(fact.url ?? "");
+    signal?.throwIfAborted();
+    if (!file) {
+      return undefined;
+    }
+    files.push({ reference: `media://inbound/${file.id}`, physicalPath: file.physicalPath });
+  }
+  return unusedExisting.length ? undefined : files;
+}
+
+export async function detectAndLoadPromptImages(
+  params: Omit<PromptMediaOptions, "provider" | "signal" | "onCurrentTurnImageFailure"> &
+    PromptImageSources & { prompt: string },
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const counts = { failedMediaCount: 0, loadedCount: 0, skippedCount: 0 };
+  if (!params.model.input?.includes("image")) {
+    return { images: [], imageFactIndexes: [], detectedRefs: [], ...counts };
+  }
+  const { media, slots, takeExisting, unusedExisting } = await resolvePromptImageSources(
+    params,
+    signal,
+  );
+  const refs = media.map(mediaFactToImageRef).filter((ref): ref is MediaImageRef => Boolean(ref));
+  const refsByFact = new Map(refs.map((ref) => [ref.factIndex, ref]));
   const attachmentRefs = slots.flatMap((slot) =>
     slot.kind === "offloaded" && slot.factIndex !== undefined
       ? (refsByFact.get(slot.factIndex) ?? [])
@@ -476,12 +515,16 @@ export async function detectAndLoadPromptImages(
       continue;
     }
     const image = ref?.hydrate ? await loadRef(ref, true) : null;
-    if ((ref?.hydrate || slot.kind === "inline") && !image) {
+    if (!image && (params.delivery === "steer" || ref?.hydrate || slot.kind === "inline")) {
       counts.failedMediaCount++;
       failedMediaReasons.add("no image available from source");
     }
     if (image) {
-      promptImages.push({ image, factIndex: ref?.factIndex ?? null, managedId });
+      promptImages.push({
+        image,
+        factIndex: ref?.factIndex ?? null,
+        managedId: params.delivery === "steer" ? undefined : managedId,
+      });
     }
   }
   promptImages.push(...unusedExisting);
@@ -530,7 +573,7 @@ export async function detectAndLoadPromptImages(
       }
     }
     dropped += result.dropped;
-    if (result.dropped > 0 && entry.factIndex !== null) {
+    if (result.dropped > 0 && (params.delivery === "steer" || entry.factIndex !== null)) {
       counts.failedMediaCount++;
     }
   }
