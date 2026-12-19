@@ -6,19 +6,26 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { decodeTestObservations, observationFileId } from "../lib/ci-test-observations.mjs";
+import { observationFileId } from "../lib/ci-test-observations.mjs";
 
 const { values } = parseArgs({
   options: {
     input: { type: "string" },
     small: { type: "boolean", default: false },
     selector: { type: "string" },
+    decoder: { type: "string" },
     changed: { type: "string", multiple: true },
   },
 });
 assert(values.input === undefined || values.input.length > 0, "Input path must not be empty");
 assert(values.small !== Boolean(values.input), "Choose --input <observations.json> or --small");
 assert(values.selector !== "", "Selector path must not be empty");
+assert(values.decoder !== "", "Decoder path must not be empty");
+const { decodeTestObservations } = await import(
+  values.decoder
+    ? pathToFileURL(path.resolve(values.decoder)).href
+    : new URL("../lib/ci-test-observations.mjs", import.meta.url).href
+);
 const { planAdaptiveSelection } = await import(
   values.selector
     ? pathToFileURL(path.resolve(values.selector)).href
@@ -112,6 +119,7 @@ console.log(
   JSON.stringify({
     workload: values.small ? "two-files-four-edges" : "captured-observations",
     node: process.version,
+    bun: process.versions.bun ?? null,
     loadBefore,
     loadAfter: loadavg(),
     maxRssKiB: process.resourceUsage().maxRSS,

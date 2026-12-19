@@ -12,6 +12,7 @@ import { resolveAgentModelPrimaryValue } from "../../../config/model-input.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../../config/types.models.js";
 import * as fetchGuard from "../../../infra/net/fetch-guard.js";
 import { ExitError } from "../../../runtime.js";
+import { unstubEnvsAndRestoreMocks } from "../../../test-utils/mock-cleanup.js";
 import { withTempDir } from "../../../test-utils/temp-dir.js";
 import { commitNonInteractiveOnboardConfig } from "../config-write.js";
 import { registerCustomCatalogImportTests } from "./auth-choice.catalog.test-support.js";
@@ -75,10 +76,7 @@ beforeEach(() => {
   resolveDeprecatedProviderInstallCatalogEntry.mockReset().mockReturnValue(undefined);
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 const azureBaseUrl = "https://fixture.openai.azure.com/openai/v1";
 

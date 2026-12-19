@@ -12,6 +12,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as backoff from "../../infra/backoff.js";
+import * as gitExec from "../../infra/git-exec.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import * as execOutput from "../../process/exec-output.js";
@@ -759,6 +760,127 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect((await fs.stat(building.path)).isDirectory()).toBe(true);
     } finally {
       await builder!.release();
+    }
+  });
+
+  it.each([{ automatic: true }, {}, { retryDeferred: true }])(
+    "keeps cleanup and eligible Git maintenance running with a writable source %j",
+    async (params) => {
+      const writable = await initializeRepository(path.join(root, "writable"));
+      await materializeDownstreamFixture("active", { repoRoot: writable });
+      const idle = await materializeRunOwnedFixture("idle", "workboard");
+      await ageForCollection(idle.id);
+      setRuntimeConfigSnapshot({
+        agents: {
+          entries: {
+            main: { workspace: writable, sandbox: { mode: "all", workspaceAccess: "rw" } },
+          },
+        },
+      });
+      const stageMissingBlob = async (source: string) => {
+        const remote = path.join(path.dirname(source), "remote.git");
+        await git(remote, "config", "uploadpack.allowAnySHA1InWant", "true");
+        const oid = await requireGit(remote, ["hash-object", "-w", "--stdin"], {
+          input: "staged\n",
+        });
+        await git(source, "update-index", "--add", "--cacheinfo", `100644,${oid},staged.txt`);
+        await git(source, "config", "remote.origin.promisor", "true");
+        return async () =>
+          (
+            await worktreeGit.runGit(source, ["cat-file", "-e", oid], {
+              env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+            })
+          ).code !== 0;
+      };
+      const writableMissing = await stageMissingBlob(writable);
+      const eligibleMissing = await stageMissingBlob(repo);
+      using commands = vi.spyOn(gitExec, "executeGitCommand");
+      const result = await service.gc(params);
+      expect(result.removed).toEqual([idle.id]);
+      expect(result.gitMaintenance).toMatchObject({ repoRoot: repo, stage: "completed" });
+      expect(result.issues).toContainEqual({
+        id: writable,
+        stage: "git-maintenance",
+        outcome: "deferred",
+        reason: expect.stringContaining("sandbox"),
+      });
+      const maintenanceRoots = commands.mock.calls
+        .filter((call) => call[2]?.operation === "worktree.maintenance")
+        .map(([cwd]) => cwd);
+      expect(maintenanceRoots).toContain(repo);
+      expect(maintenanceRoots).not.toContain(writable);
+      expect(await writableMissing()).toBe(true);
+      expect(await eligibleMissing()).toBe(!("retryDeferred" in params));
+    },
+  );
+
+  async function reserveOnDisk(id: string, cacheKey: string, createdAt: number) {
+    const record = {
+      cacheKey,
+      id,
+      repoRoot: repo,
+      commonDir: path.join(repo, ".git"),
+      worktreeRoot: path.join(root, "templates"),
+      path: path.join(root, "templates", ".templates", id),
+      backend: "native",
+      sourceCommit: id,
+      contentKey: id,
+      status: "preparing" as const,
+      createdAt,
+      lastUsedAt: createdAt,
+    };
+    await fs.mkdir(record.path, { recursive: true });
+    await reserveTemplateAsync(env, record, () => {});
+    return record;
+  }
+
+  function treatAsBtrfsSubvolume(directory: string) {
+    const lstat = fs.lstat.bind(fs);
+    const statfs = fs.statfs.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+      const stat = await lstat(target, options);
+      return target === directory ? Object.assign(stat, { ino: 256 }) : stat;
+    });
+    vi.spyOn(fs, "statfs").mockImplementation(async (target, options) => {
+      const stat = await statfs(target, options);
+      return target === directory ? Object.assign(stat, { type: 0x9123683e }) : stat;
+    });
+    return vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockImplementation(async (target) => await fs.rm(target, { recursive: true }));
+  }
+
+  it("reclaims an abandoned Btrfs template while host pressure holds other removals", async () => {
+    const createdAt = Math.floor(Date.now() - process.uptime() * 1000) - 60_000;
+    const record = await reserveOnDisk("abandoned", "preparing:abandoned", createdAt);
+    const deleteSubvolume = treatAsBtrfsSubvolume(record.path);
+    try {
+      const result = await service.gc({
+        beforeTemplateRemoval: async (subvolume) => {
+          if (!subvolume) {
+            throw new Error("waiting for host IO pressure");
+          }
+        },
+      });
+
+      expect(result.failedCount).toBe(0);
+      expect(deleteSubvolume).toHaveBeenCalledWith(record.path, expect.anything());
+      expect(await templateIds()).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("drains retired Btrfs templates queued behind one waiting for host pressure", async () => {
+    const recursive = await reserveOnDisk("recursive", "retired:recursive", 1);
+    const subvolume = await reserveOnDisk("subvolume", "retired:subvolume", 2);
+    treatAsBtrfsSubvolume(subvolume.path);
+    try {
+      await service.collectArtifacts({ admitOrphanRemoval: (alreadyRetired) => alreadyRetired });
+
+      expect(await templateIds()).toEqual([recursive.id]);
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 

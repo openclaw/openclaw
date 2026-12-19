@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, type TestFunction } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -59,6 +62,7 @@ type MockModelServer = {
 type MockModelBehavior = {
   replyText: string;
   holdFirstResponse?: boolean;
+  invalidEdit?: boolean;
   followupReplyText?: string;
 };
 
@@ -90,7 +94,10 @@ function gatewayScenario(id: string, overrides: Partial<GatewayScenario> = {}): 
 }
 const followup = { holdFirstResponse: true, followupReplyText: "FOLLOWUP_RUN_COMPLETE" };
 const GATEWAY_SCENARIOS = {
-  history: gatewayScenario("history", { replyText: "T02_HISTORY_ASSISTANT" }),
+  history: gatewayScenario("history", {
+    replyText: "T02_HISTORY_ASSISTANT",
+    followupReplyText: "T03_RESUMED_REPLY",
+  }),
   followup: gatewayScenario("followup", followup),
   reconnect: gatewayScenario("reconnect", { replyText: "RECONNECTED_RUN_COMPLETE" }),
 };
@@ -191,6 +198,33 @@ async function startRoutedMockModelServer(
           const requestIndex = modelRequests.length;
           requests.push(request);
           modelRequests.push(request);
+          if (behavior.invalidEdit && requestIndex < 2) {
+            // Hold the retry open until the PTY aborts the failed edit.
+            if (requestIndex === 1) {
+              return;
+            }
+            const item = {
+              type: "function_call",
+              id: "fc_edit",
+              call_id: "call_edit",
+              name: "edit",
+              arguments: "{}",
+              status: "completed",
+            };
+            writeOpenAiResponsesSse(res, [
+              {
+                type: "response.output_item.added",
+                output_index: 0,
+                item: { ...item, status: "in_progress" },
+              },
+              { type: "response.output_item.done", output_index: 0, item },
+              {
+                type: "response.completed",
+                response: { id: "resp_edit", status: "completed", output: [item] },
+              },
+            ]);
+            return;
+          }
           await writeResponsesSse(
             res,
             requestIndex === 0
@@ -311,6 +345,7 @@ async function startLocalModeTui(
   registerCleanup: CleanupRegistrar,
   opts: {
     cliArgs?: string[];
+    invalidEdit?: boolean;
     followupReplyText?: string;
     replyText?: string;
     prepareConfig?: (params: {
@@ -351,7 +386,11 @@ async function startLocalModeTui(
     NO_COLOR: undefined,
   };
   const mockModel = await startRoutedMockModelServer({
-    "gpt-5.5": { replyText, followupReplyText: opts.followupReplyText },
+    "gpt-5.5": {
+      replyText,
+      followupReplyText: opts.followupReplyText,
+      invalidEdit: opts.invalidEdit,
+    },
   });
   let config: OpenClawConfig = buildLocalModeConfig({
     workspaceDir,
@@ -637,6 +676,7 @@ async function startGatewayModeTui(
     },
     agentId: scenario.agentId,
     sessionKey,
+    trackSession: (key: string) => sessionKeys.add(key),
     outputOffset,
     waitForOutput: async (needle: string, timeoutMs = LOCAL_OUTPUT_TIMEOUT_MS) =>
       await waitForOutputAfter(run, needle, outputOffset, timeoutMs),
@@ -654,14 +694,12 @@ async function startIsolatedGatewayPty(params: {
 }) {
   const { gateway, registerCleanup, sessionKey, token = gateway.gatewayToken } = params;
   const tempDir = await mkdtemp(path.join(tmpdir(), "openclaw-tui-pty-gateway-client-"));
-  let run: PtyRun;
-  try {
-    await writeFile(path.join(tempDir, "openclaw.json"), "{}\n", "utf8");
-    const cliArgs = ["tui", "--url", gateway.url, "--token", token];
-    if (sessionKey) {
-      cliArgs.push("--session", sessionKey);
+  const launch = async (key?: string) => {
+    const args = ["tui", "--url", gateway.url, "--token", token];
+    if (key) {
+      args.push("--session", key);
     }
-    run = await startRuntimePty(process.execPath, await buildTuiProcessArgs(cliArgs), {
+    return await startRuntimePty(process.execPath, await buildTuiProcessArgs(args), {
       cwd: process.cwd(),
       env: {
         ...gateway.env,
@@ -678,6 +716,13 @@ async function startIsolatedGatewayPty(params: {
       exitTimeoutMs: LOCAL_EXIT_TIMEOUT_MS,
       outputTimeoutMs: LOCAL_OUTPUT_TIMEOUT_MS,
     });
+  };
+  let run: PtyRun;
+  try {
+    await writeJsonFixture(path.join(tempDir, "openclaw.json"), {
+      agents: { entries: { [SHARED_GATEWAY_AGENT_ID]: {} } },
+    });
+    run = await launch(sessionKey);
   } catch (error) {
     await rm(tempDir, { recursive: true, force: true });
     throw error;
@@ -690,7 +735,17 @@ async function startIsolatedGatewayPty(params: {
     }
   });
   registerCleanup(cleanup);
-  return { run, cleanup };
+  return {
+    run,
+    cleanup,
+    async relaunch() {
+      await run.write("/exit\r", { delay: false });
+      expect((await run.waitForExit()).exitCode).toBe(0);
+      await run.dispose();
+      run = await launch();
+      return run;
+    },
+  };
 }
 
 type GatewayHistory = { messages: unknown[]; sessionInfo?: Record<string, unknown> };
@@ -968,6 +1023,15 @@ describe("TUI PTY real backends", () => {
         await fixture.run.waitForOutput("[local] T06_ENV=tui-local");
         await fixture.run.waitForOutput("[local] exit 7");
 
+        // After approval, a leading space must still keep bang input out of the shell.
+        await fixture.run.write(" !echo T06_CHAT_ONLY\r");
+        await waitForModelRequests(fixture, 1);
+        expect(JSON.stringify(fixture.mockModel.requests()[0]?.body)).toContain(
+          "!echo T06_CHAT_ONLY",
+        );
+        await fixture.run.waitForOutput("LOCAL_PTY_RESPONSE", LOCAL_OUTPUT_TIMEOUT_MS);
+        expect(fixture.run.visibleOutput()).not.toContain("[local] T06_CHAT_ONLY");
+
         const descendantCommandOffset = fixture.run.visibleOutput().length;
         await fixture.run.write(`!node ${JSON.stringify(rootPath)}\r`);
         await waitForOutputAfter(fixture.run, "[local] exit 0", descendantCommandOffset);
@@ -1057,6 +1121,29 @@ describe("TUI PTY real backends", () => {
         trackedPids.forEach(killPidIfAlive);
         await fixture.cleanup();
       }
+    },
+    LOCAL_TEST_TIMEOUT_MS,
+  );
+
+  itWithBuiltCli(
+    "recovers local chat after aborting an invalid edit",
+    async ({ onTestFinished }) => {
+      const fixture = await startLocalModeTui(onTestFinished, {
+        prepareConfig: ({ config }) => ({ ...config, tools: { profile: "coding" } }),
+        invalidEdit: true,
+      });
+      const { run } = fixture;
+      await run.waitForOutput("local ready", LOCAL_STARTUP_TIMEOUT_MS);
+      await run.write("try an invalid edit\r");
+      await waitForModelRequests(fixture, 2);
+      await run.write("\u001b", { delay: false });
+      await run.waitForOutput("run aborted: edit tool validation failed:", LOCAL_OUTPUT_TIMEOUT_MS);
+      expect(run.visibleOutput()).not.toContain("Received arguments");
+      await run.write("chat after abort\r");
+      await run.waitForOutput("LOCAL_PTY_RESPONSE", LOCAL_OUTPUT_TIMEOUT_MS);
+      expect(JSON.stringify(fixture.mockModel.requests().at(-1)?.body)).toContain(
+        "chat after abort",
+      );
     },
     LOCAL_TEST_TIMEOUT_MS,
   );
@@ -1235,6 +1322,24 @@ describe("TUI PTY real backends", () => {
         expect(output.split(userMarker)).toHaveLength(2);
         expect(output.split(assistantMarker)).toHaveLength(2);
         expect(output.indexOf(userMarker)).toBeLessThan(output.indexOf(assistantMarker));
+
+        const resumed = await attached.relaunch();
+        await waitForSynchronizedFrameRows(
+          resumed,
+          (rows) =>
+            ["session tui-pty-history", userMarker, assistantMarker].every((marker) =>
+              rows.some((row) => row.includes(marker)),
+            ),
+          LOCAL_STARTUP_TIMEOUT_MS,
+        );
+        const resumePrompt = "T03_RESUME_PROMPT";
+        const reply = GATEWAY_SCENARIOS.history.followupReplyText;
+        await resumed.write(`${resumePrompt}\r`);
+        await resumed.waitForOutput(reply, LOCAL_OUTPUT_TIMEOUT_MS);
+        await waitForHistoryMessages(historyClient, sessionKey, ({ messages }) => {
+          const first = findOrderedTurn(messages, userMarker, assistantMarker);
+          return first >= 0 && findOrderedTurn(messages, resumePrompt, reply, first) > first;
+        });
       } finally {
         try {
           await attached?.cleanup();
@@ -1242,6 +1347,68 @@ describe("TUI PTY real backends", () => {
           await cleanup();
         }
       }
+    },
+    LOCAL_TEST_TIMEOUT_MS,
+  );
+
+  registerGatewayTest(
+    "executes Gateway status model new and reset RPCs through a real TUI PTY",
+    async ({ onTestFinished }) => {
+      const { run, controlClient, sessionKey, trackSession, waitForOutput, visibleOutput } =
+        await startGatewayModeTui("history", onTestFinished);
+      await run.write("/gateway-status\r", { delay: false });
+      await waitForOutput("Default model: tui-pty-history (128k ctx)");
+      await run.write("/new\r", { delay: false });
+      await waitForOutput("new session: agent:");
+      const key = visibleOutput().match(/new session: (agent:\S+)/)?.[1];
+      if (!key || key === sessionKey) {
+        throw new Error("Gateway did not adopt a new session");
+      }
+      trackSession(key);
+      const { sessionInfo: created } = await waitForHistoryMessages(
+        controlClient,
+        key,
+        ({ sessionInfo }) => Boolean(sessionInfo?.sessionId),
+      );
+      const { modelId, replyText } = GATEWAY_SCENARIOS.reconnect;
+      const model = `tui-pty-mock/${modelId}`;
+      await run.write(`/model ${model}\r`, { delay: false });
+      await waitForOutput(`model set to ${model}`);
+      const marker = "T02_RESET_HISTORY";
+      await run.write(`${marker}\r`);
+      await waitForOutput(replyText);
+      const { sessionInfo: seeded } = await waitForHistoryMessages(
+        controlClient,
+        key,
+        ({ sessionInfo, messages }) =>
+          Boolean(sessionInfo?.activeLeafEntryId) &&
+          findOrderedTurn(messages, marker, replyText) >= 0,
+      );
+      expect(seeded).toMatchObject({
+        sessionId: created?.sessionId,
+        modelProvider: "tui-pty-mock",
+        model: modelId,
+      });
+      await run.write("/reset\r", { delay: false });
+      await waitForOutput(`session ${key} reset`);
+      const reset = await waitForHistoryMessages(
+        controlClient,
+        key,
+        ({ sessionInfo }) =>
+          Boolean(sessionInfo?.activeLeafEntryId) &&
+          sessionInfo?.activeLeafEntryId !== seeded?.activeLeafEntryId,
+      );
+      expect(reset.sessionInfo).toMatchObject({
+        sessionId: created?.sessionId,
+        modelProvider: "tui-pty-mock",
+        model: modelId,
+      });
+      expect(reset.messages.map((message) => extractTextFromMessage(message).trim())).not.toContain(
+        marker,
+      );
+      expect(reset.messages.map((message) => extractTextFromMessage(message).trim())).not.toContain(
+        replyText,
+      );
     },
     LOCAL_TEST_TIMEOUT_MS,
   );

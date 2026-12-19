@@ -41,6 +41,10 @@ if [ ! -x "$git" ]; then
     exit 127
   fi
 fi
+is_full_object_id() {
+  case $1 in *[!0-9a-fA-F]*) return 1 ;; esac
+  case \${#1} in 40|64) return 0 ;; *) return 1 ;; esac
+}
 is_probe() {
   command=
   prepare_history=
@@ -49,6 +53,7 @@ is_probe() {
   filter_fetch=
   projection_fetch=
   fetch_stdin=
+  fetch_history=
   ref_walk=
   multiple_fetch=
   explicit_filter=
@@ -77,10 +82,21 @@ is_probe() {
         while [ "$#" -gt 0 ]; do
           arg=$1; shift
           if [ "$skip_value" = 1 ]; then skip_value=; continue; fi
-          if [ -n "$fetch_separator" ]; then
-            [ -n "$fetch_remote" ] || fetch_remote=$arg
-            break
-          fi
+          case $fetch_separator:$arg in
+            :-?*) ;;
+            *)
+              if [ -z "$fetch_remote" ]; then
+                fetch_remote=$arg
+              else
+                case $arg in
+                  tag|*:?*) fetch_history=1 ;;
+                  *)
+                    source_oid=\${arg#+}
+                    if is_full_object_id "\${source_oid%:}"; then fetch_history=1; fi ;;
+                esac
+              fi
+              continue ;;
+          esac
           case $arg in
             --|--end-of-options)
               if [ "$command" = fetch ]; then fetch_separator=$((argument_count - $#)); fi
@@ -115,7 +131,6 @@ is_probe() {
               case $command:\${arg#"$flags"} in
                 fetch:[jo]|pull:[osX]) skip_value=1 ;;
               esac ;;
-            *) [ -n "$fetch_remote" ] || fetch_remote=$arg ;;
           esac
         done
         [ "$all_fetch" = 1 ] && multiple_fetch=1
@@ -211,6 +226,11 @@ sorts_all_refs_by_date() {
     esac
   done
   [ "$date_sort" = 1 ] && [ -z "$ref_stdin$ref_excluded" ]
+}
+read_fetch_url() {
+  # Keep trailing path newlines. Remove just Git's line ending and our sentinel.
+  url=$("$git" "$@" && printf .) || return 1
+  url=\${url%??}
 }
 resolve_fetch_path() {
   local_path=
@@ -324,21 +344,23 @@ EOF
           ! "$git" "$@" config --get-all "remotes.$fetch_remote" >/dev/null 2>&1; then
         single_remote=1
       fi
-      if [ "$command" = fetch ] && [ "$single_remote" = 1 ]; then
-        remotes=$fetch_remote
-      else
-        remotes=$("$git" "$@" remote) || return 1
-        if [ "$single_remote" = 1 ]; then
-          case "
+      # A source path may contain newlines. Keep it out of the remote name list.
+      direct_remote=
+      case $single_remote:$command:$fetch_remote in
+        1:fetch:*|1:pull:/*) direct_remote=$fetch_remote; remotes= ;;
+        *)
+          remotes=$("$git" "$@" remote) || return 1
+          if [ "$single_remote" = 1 ]; then
+            case "
 $remotes
 " in *"
 $fetch_remote
 "*) ;;
-            *) remotes="$remotes
+              *) remotes="$remotes
 $fetch_remote" ;;
-          esac
-        fi
-      fi
+            esac
+          fi ;;
+      esac
       if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ]; then
         if [ "$all_fetch" = 1 ]; then
           [ -z "$fetch_remote" ] || return 0
@@ -361,7 +383,7 @@ $remotes
 EOF
           remotes=$bundle_remote
         elif [ -z "$fetch_remote" ]; then
-          url=$("$git" "$@" ls-remote --get-url) || return 1
+          read_fetch_url "$@" ls-remote --get-url || return 1
           resolve_fetch_path "$@" || return 1
           if is_fetch_bundle "$@"; then
             bundle_fetch=1
@@ -371,9 +393,13 @@ EOF
           bundle_remote=$fetch_remote
         fi
       fi
-      while IFS= read -r remote; do
+      while [ -n "$direct_remote" ] || IFS= read -r remote; do
+        if [ -n "$direct_remote" ]; then
+          remote=$direct_remote
+          direct_remote=
+        fi
         [ -n "$remote" ] || continue
-        url=$("$git" "$@" ls-remote --get-url -- "$remote") || return 1
+        read_fetch_url "$@" ls-remote --get-url -- "$remote" || return 1
         resolve_fetch_path "$@" || return 1
         if is_fetch_bundle "$@"; then
           [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
@@ -382,18 +408,33 @@ EOF
           fi
           continue
         fi
-        case $remote in -*)
-          echo 'OpenClaw: prefix a repository path that starts with a dash with ./ so Git can fetch missing objects from it.' >&2
-          return 1 ;;
+        case $remote in
+          /*)
+            # Git rejects promisor names starting with /, leaving filtered blobs unreachable.
+            [ "$single_remote" = 1 ] && [ "$remote" = "$fetch_remote" ] || continue
+            if [ "$explicit_filter" = 1 ]; then
+              echo 'OpenClaw: Git cannot use an absolute path as a promisor. Use a named remote with --filter.' >&2
+              return 1
+            fi
+            if [ "$command" = fetch ] && [ -z "$fetch_stdin" ] && [ -d "$local_path" ]; then
+              ref_walk=1
+            fi
+            continue ;;
+          -*)
+            echo 'OpenClaw: prefix a repository path that starts with a dash with ./ so Git can fetch missing objects from it.' >&2
+            return 1 ;;
         esac
         if [ -n "$local_path" ] && [ "$local_path" != "$url" ]; then
           raw_url=$url
           case $remote_settings in *"
 remote.$remote.url "*)
-            raw_url=\${remote_settings#*"
-remote.$remote.url "}
-            raw_url=\${raw_url%%"
-"*} ;;
+            # Git uses the first URL, before any insteadOf substitution. Swap NUL
+            # and LF so head selects a complete value even across embedded lines.
+            raw_url=$("$git" "$@" config --null --get-all "remote.$remote.url" |
+              LC_ALL=C command -p tr '\\n\\000' '\\000\\n' |
+              command -p head -n 1 | LC_ALL=C command -p tr '\\000' '\\n' && printf .) || return 1
+            [ "$raw_url" != . ] || return 1
+            raw_url=\${raw_url%??} ;;
           esac
           "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$local_path" "$raw_url" || return 1
         fi
@@ -1092,10 +1133,9 @@ zero_context_show() {
     case $arg in
       -U0|--unified=0) show_zero=1 ;;
       --format=*|--pretty=*|--no-color|-p|--patch) ;;
-      *[!0-9a-fA-F]*) return 1 ;;
       *)
-        [ -z "$show_oid" ] || return 1
-        case \${#arg} in 40|64) show_oid=1 ;; *) return 1 ;; esac ;;
+        [ -z "$show_oid" ] && is_full_object_id "$arg" || return 1
+        show_oid=1 ;;
     esac
   done
   [ "$show_zero$show_oid" = 11 ]
@@ -1104,8 +1144,8 @@ detached_target() {
   shift "$global_count"
   [ "$#" = 3 ] || return 1
   case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) return 1 ;; esac
-  case $3 in *[!0-9a-fA-F]*) return 1 ;; esac
-  case \${#3} in 40|64) checkout_target=$3 ;; *) return 1 ;; esac
+  is_full_object_id "$3" || return 1
+  checkout_target=$3
 }
 branch_start() {
   shift "$global_count"
@@ -1141,8 +1181,9 @@ fetch_defaults() {
       return 1
     fi
     query_repository register_remotes "$@" || return 1
-    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ "$explicit_filter" = 1 ] &&
-        [ -z "$fetch_stdin$bundle_fetch" ]; then
+    # Git can walk all refs for an object ID or a ref update even with an inherited filter.
+    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -n "$explicit_filter$fetch_history" ] &&
+        [ -z "$fetch_stdin$ref_walk" ]; then
       ref_walk=1
     fi
   elif [ "$command" = pull ]; then

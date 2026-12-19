@@ -617,7 +617,7 @@ async function drainQueuedEntry(
         const errMsg = `failed to ack reconciled sent delivery: ${formatErrorMessage(ackErr)}`;
         opts.log.warn(`Delivery entry ${entry.id} ${errMsg}`);
         opts.onFailed?.(entry, errMsg);
-        return await recordRecoveryFailure(owner, errMsg);
+        return await recordRecoveryFailure(owner, errMsg, failDeliveryAfterPlatformSend);
       }
     }
     if (decision.status === "defer" || decision.status === "terminal") {

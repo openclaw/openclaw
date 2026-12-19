@@ -16,6 +16,7 @@ import {
 import { signDevicePayload as signDevicePayloadWithKey } from "../infra/device-identity.js";
 import { stopMockedProxylineHandles } from "../infra/net/proxy/proxyline.test-support.js";
 import { captureEnv } from "../test-utils/env.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import type { GatewayClientOptions } from "./client.js";
 import {
   createAuthFailureMessage,
@@ -261,10 +262,7 @@ beforeEach(() => {
   logErrorMock.mockClear();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("GatewayClient security checks", () => {
   const envSnapshot = captureEnv([

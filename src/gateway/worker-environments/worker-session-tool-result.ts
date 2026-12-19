@@ -81,31 +81,8 @@ function fitsWorkerToolResponse(result: WorkerGatewayToolInvokeResult): boolean 
   );
 }
 
-export function boundWorkerMcpRefusal(
-  result: unknown,
-  reason: string,
-): WorkerGatewayToolInvokeResult {
-  const mcpBlockedReason = truncateUtf16Safe(reason, MAX_WORKER_TOOL_ERROR_LENGTH);
+function boundWorkerToolResult(result: unknown): WorkerGatewayToolInvokeResult {
   if (Value.Check(WorkerGatewayToolResultSchema, result)) {
-    const denied = { ...result, mcpBlockedReason };
-    if (fitsWorkerToolResponse(denied)) {
-      return denied;
-    }
-  }
-  return { ...workerSessionToolErrorResult(new Error(mcpBlockedReason)), mcpBlockedReason };
-}
-
-export function boundWorkerToolResult(
-  result: unknown,
-  mcpGuestResult?: unknown,
-): WorkerGatewayToolInvokeResult {
-  if (Value.Check(WorkerGatewayToolResultSchema, result)) {
-    if (mcpGuestResult !== undefined) {
-      const payload = { ...result, mcpGuestResult };
-      if (fitsWorkerToolResponse(payload)) {
-        return payload;
-      }
-    }
     if (fitsWorkerToolResponse(result)) {
       return result;
     }

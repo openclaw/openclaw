@@ -30,10 +30,10 @@
   at most one Blacksmith security registration when optional hosted admission is
   closed, none when admitted. Normal Blacksmith runs retain their existing
   control registrations within the reserved non-Node inventory.
-- Repository checks and Node rows start independently after preflight. Keep
+- Baseline ratchets and Node rows start independently after preflight. Keep
   the standalone job and exact merge-parent/base checks. The final gate
   requires the selected checks to pass. Same-repository hybrid first attempts
-  use `blacksmith-2vcpu-ubuntu-2404` for repository checks. Preserve the hosted
+  use `blacksmith-2vcpu-ubuntu-2404` for baseline ratchets. Preserve the hosted
   fallbacks and deadline.
 - The existing `check-plan` prerequisite uses the 16-class for shared compiler
   snapshot memory on canonical automatic first attempts with an unset,
@@ -46,7 +46,7 @@
   restore-only PR caches, and same-repository cache trust. The GitHub override,
   retries, ordinary manual and frozen targets, RunsOn planners, and noncanonical
   contexts retain hosted planning. Admitted qualification dispatches keep their
-  existing routes. Fork repository checks stay hosted. See
+  existing routes. Fork standalone ratchets stay hosted. See
   `contributing/ci/runners.md` for the current routing and `contributing/ci/routing-costs.md`
   for measured latency and cost; older 4-class planner estimates no longer apply.
 - Optional compiler/check offloads reject observed hosted assignment waits at

@@ -5,6 +5,7 @@ import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { registerModelsCli } from "./models-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -90,10 +91,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function runAuth(args: string | string[]) {
   const program = new Command().enablePositionalOptions();

@@ -1472,6 +1472,10 @@ suite.define(() => {
         await send.click();
         await assertContinuation();
         if (finish === "continue") {
+          await gateway.resolveDeferred("chat.send", {
+            runId: "retry:" + runId,
+            status: "started",
+          });
           await page.clock.fastForward(30 * 60_000 + 1_000);
           expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         } else if (!knownReset) {

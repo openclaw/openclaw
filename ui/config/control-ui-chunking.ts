@@ -306,10 +306,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/chat-command-dispatch.runtime.ts":
     case "ui/src/i18n/locales/en-chat-command-results.ts":
       return "chat-command-dispatch";
-    case "ui/src/pages/chat/chat-send-delivery.runtime.ts":
-    case "ui/src/pages/chat/chat-send-queue-runtime.ts":
-    case "ui/src/pages/chat/chat-model-recovery.runtime.ts":
-      return "chat-interaction-runtime";
     case "ui/src/pages/chat/components/chat-context-breakdown.tsx":
     case "src/shared/context-budget-categories.ts":
     case "ui/src/pages/chat/components/chat-context-report.tsx":
@@ -591,6 +587,11 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
         : [
             ...(["shared", "new", "chat"] as const).map((route, index) => {
               const modules = new Set(controlUiBootModules[route]);
+              if (route === "chat") {
+                modules.add("ui/src/pages/chat/chat-send-delivery.runtime.ts");
+                modules.add("ui/src/pages/chat/chat-send-queue-runtime.ts");
+                modules.add("ui/src/pages/chat/chat-model-recovery.runtime.ts");
+              }
               if (route === "shared") {
                 modules.add("ui/src/plugins/control-ui-actions.ts");
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");

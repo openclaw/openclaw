@@ -875,3 +875,48 @@ function readColumn(db: DatabaseSync, table: string, name: string) {
     )
     .get(table, name);
 }
+
+it.for(["compatible", "raised"] as const)(
+  "words Doctor's refusal of a newer agent store by its reader floor (%s)",
+  async (floor) => {
+    const fixture = databaseFixture(tempDirs.make(`doctor-reader-floor-${floor}-`));
+    const agentPath = fixture.agent("worker").path;
+    closeDatabases();
+    const config = { agents: { entries: { worker: {} } } };
+    const newerVersion = supportedVersions.agent + 1;
+    {
+      using writer = openRawDatabase(agentPath);
+      stampAgentSchemaForTest(
+        writer,
+        "worker",
+        newerVersion,
+        floor === "compatible" ? supportedVersions.agent : newerVersion,
+      );
+      writer
+        .prepare("UPDATE schema_meta SET app_version = '2099.1.1' WHERE meta_key = 'primary'")
+        .run();
+    }
+    const refusal = await fixture
+      .doctor([{ agentId: "worker", path: agentPath }], config)
+      .catch((cause: unknown) => cause);
+    expect(refusal).toMatchObject({
+      name: "OpenClawDatabaseSchemaPreflightError",
+      incompatibleDatabases: [
+        {
+          ...versionRow("agent", agentPath, newerVersion),
+          ...(floor === "compatible" ? { readerFloor: supportedVersions.agent } : {}),
+        },
+      ],
+    });
+    const message = (refusal as Error).message;
+    if (floor === "compatible") {
+      expect(message).toContain(`reader floor is schema ${supportedVersions.agent}`);
+      expect(message).toContain("which this build can read");
+      expect(message).not.toContain("restore your pre-upgrade backup");
+      await expect(fixture.ready(config, "gateway-startup")).resolves.toBeUndefined();
+    } else {
+      expect(message).not.toContain("reader floor");
+      expect(message).toContain("restore your pre-upgrade backup");
+    }
+  },
+);

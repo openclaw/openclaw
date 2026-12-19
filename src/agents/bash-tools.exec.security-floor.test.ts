@@ -224,6 +224,43 @@ it.each([undefined, "deny"] as const)(
   },
 );
 
+it.each([
+  { policy: ["full", "off"] as const, mode: undefined, outcome: "runs" },
+  { policy: ["full", "always"] as const, mode: undefined, outcome: "command review" },
+  { policy: ["full", "off"] as const, mode: "ask" as const, outcome: "command review" },
+  { policy: ["deny", "off"] as const, mode: undefined, outcome: "security=deny" },
+])(
+  "applies Gateway command policy to a cloud-device placement before launch ($outcome)",
+  async ({ policy, mode, outcome }) => {
+    writePolicy(policy[0], policy[1]);
+    const calls = mockApprovalGateway("allow-once");
+    const buildExecSpec = vi.fn(async () => ({
+      argv: ["/bin/sh", "-lc", "printf placed-ok"],
+      env: process.env,
+      stdinMode: "pipe-closed" as const,
+    }));
+    const execution = createExecTool({
+      host: "gateway",
+      mode,
+      sandbox: {
+        containerName: "placement-policy-test",
+        workspaceDir: tempRoot,
+        containerWorkdir: "/workspace",
+        placement: true,
+        buildExecSpec,
+      },
+    }).execute("placement-policy", { command: "echo placed-ok" });
+    if (outcome === "runs") {
+      expectOutput(await execution, "placed-ok");
+      expect(buildExecSpec).toHaveBeenCalledOnce();
+    } else {
+      await expect(execution).rejects.toThrow(outcome);
+      expect(buildExecSpec).not.toHaveBeenCalled();
+    }
+    expect(calls).toEqual([]);
+  },
+);
+
 it("intersects normalized gateway auto mode with host approval deny defaults", async () => {
   writePolicy("deny");
   const autoReviewer = makeReviewer({

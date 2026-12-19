@@ -1,4 +1,3 @@
-import { isNonTerminalAgentRunStatus } from "../../../../src/shared/agent-run-status.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
@@ -16,7 +15,7 @@ import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
 import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { setChatError } from "./chat-history-state.ts";
+import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
@@ -180,7 +179,7 @@ export async function sendPreparedChatQueueItem(
           routingSessionKey,
           presentationSessionKey,
         });
-      const setState = deliveryStateWriter(host, storageMode, id);
+      const setState = deliveryStateWriter(host, storageMode, id, queued);
       const storageFailed = (error = chatOfflineQueueStorageError()) =>
         reportChatQueueStorageFailure(host, sessionKey, prepared.agentId, error, {
           routingSessionKey,
@@ -225,7 +224,11 @@ export async function sendPreparedChatQueueItem(
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
+        ...(options?.offlineAdmission?.mode === "guarded"
+          ? { offlineTarget: "guarded" as const }
+          : {}),
         sendError: undefined,
+        retryAbortedAttempt: options?.retryAbortedAttempt,
         sendRunId: runId,
         sendState: "sending",
         sendRequestStartedAtMs: requestStartedAtMs,
@@ -276,11 +279,12 @@ export async function sendPreparedChatQueueItem(
           reportFailure(INTERRUPTED_SETTINGS_WAIT_ERROR);
           return "failed";
         }
-        const deliveryLeafEntryId = prepared.intent
-          ? prepared.expectedLeafEntryId
-          : expectedLeafEntryId === undefined && sendingItem.sessionId
-            ? null
-            : expectedLeafEntryId;
+        const deliveryLeafEntryId =
+          prepared.intent || prepared.offlineTarget
+            ? prepared.expectedLeafEntryId
+            : expectedLeafEntryId === undefined && sendingItem.sessionId
+              ? null
+              : expectedLeafEntryId;
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const steersSessionRun = steering && !host.chatRunId;
         if (steering && isVisible()) {
@@ -320,6 +324,10 @@ export async function sendPreparedChatQueueItem(
           runId,
           sessionKey: route,
           agentId: prepared.agentId,
+          ...(sendingItem.offlineTarget === "guarded"
+            ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
+            : {}),
+          ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
           ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
@@ -333,7 +341,17 @@ export async function sendPreparedChatQueueItem(
           return "pending";
         }
         if (isTerminalFailureChatSendAck(ack)) {
-          if (ack.stopReason === "restart" && storageMode === "durable") {
+          if (sendingItem.offlineTarget === "guarded") {
+            const current = readQueuedMessageById(host, id);
+            if (!current || !sameQueuedDeliveryVersion(current, sendingItem)) {
+              return "pending";
+            }
+          }
+          if (
+            ack.stopReason === "restart" &&
+            storageMode === "durable" &&
+            !options?.retryAbortedAttempt
+          ) {
             return setState("waiting-reconnect") ? "pending" : storageFailed();
           }
           const error = formatTerminalChatSendAckError(ack, "chat");
@@ -342,7 +360,18 @@ export async function sendPreparedChatQueueItem(
           }
           finishSending();
           const restoreCommand = options?.restoreOnTerminalFailure === true && restoreComposer();
-          const failureSaved = restoreCommand || Boolean(setState("failed", error));
+          const attempted =
+            queued.sendAttempts && !options?.retryAbortedAttempt ? queued : sendingItem;
+          const failureSaved =
+            restoreCommand ||
+            Boolean(
+              deliveryStateWriter(
+                host,
+                storageMode,
+                id,
+                attempted,
+              )("failed", error, ack.retryAbortedAttempt),
+            );
           if (isVisible()) {
             const projectionScope = readChatSessionProjectionScope(host, {
               sessionKey: route,
@@ -363,7 +392,14 @@ export async function sendPreparedChatQueueItem(
               clearLocalRun: ownsLocalRun,
               clearToolStream: ownsLocalRun,
               publishRunStatus: false,
-              armLocalTerminalReconcile: (!host.chatRunId || ownsLocalRun) && ack.runId === runId,
+              armLocalTerminalReconcile:
+                !(
+                  sendingItem.offlineTarget === "guarded" &&
+                  ack.status === "timeout" &&
+                  ack.messageSeq === undefined
+                ) &&
+                (!host.chatRunId || ownsLocalRun) &&
+                ack.runId === runId,
             });
           }
           if (!failureSaved) {
@@ -374,14 +410,28 @@ export async function sendPreparedChatQueueItem(
           });
           return "failed";
         }
-        if (
-          isNonTerminalAgentRunStatus(ack.status) &&
-          isVisible() &&
-          ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt")
-        ) {
-          adoptStartedChatRun(host, ack.runId, startedAt);
+        const completed = ack.status === "ok";
+        if (!completed && isVisible()) {
+          if ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt") {
+            adoptStartedChatRun(host, ack.runId, startedAt);
+          }
+          const acknowledgedAt = performance.now();
+          if (
+            acknowledgedAt - requestStartedAtMs >= 5_000 &&
+            ack.runId === runId &&
+            host.chatRunId === runId &&
+            sendingItem.sessionId &&
+            sendingItem.sessionId === host.currentSessionId
+          ) {
+            chatHistoryRequests(host).delayedAck = {
+              runId,
+              sessionId: sendingItem.sessionId,
+              connectionEpoch: host.connectionEpoch,
+              readAfter: acknowledgedAt + 5_000,
+            };
+          }
         }
-        const inputConsumed = ack.status === "ok" && ack.messageSeq !== undefined;
+        const inputConsumed = completed && ack.messageSeq !== undefined;
         const projectedMessage =
           storageMode === "memory" && !inputConsumed ? buildSubmittedUserMessage() : null;
         let retirement: Awaited<ReturnType<typeof retireDeliveredQueuedUserTurn>> = "retired";
@@ -419,7 +469,7 @@ export async function sendPreparedChatQueueItem(
               { scope: projectionScope },
             );
           }
-          if (ack.status === "ok") {
+          if (completed) {
             const ownsLocalRun = host.chatRunId === ack.runId;
             reconcileChatRunLifecycle(host, {
               outcome: "done",
@@ -438,7 +488,7 @@ export async function sendPreparedChatQueueItem(
                 flushStoredChatOutbox(host, chatOutboxDrainDependencies),
               );
             }
-          } else if (isNonTerminalAgentRunStatus(ack.status)) {
+          } else {
             const setupHeld =
               prepared.sessionId &&
               host.sessionsResult?.sessions.some(
@@ -455,9 +505,9 @@ export async function sendPreparedChatQueueItem(
         }
         if (prepared.refreshSessions) {
           const target = { sessionKey: route, agentId: prepared.agentId };
-          if (ack.status === "ok") {
+          if (completed) {
             void refreshChatSessionListForTarget(host, target);
-          } else if (isNonTerminalAgentRunStatus(ack.status)) {
+          } else {
             host.refreshSessionsAfterChat.set(ack.runId, target);
           }
         }
@@ -469,6 +519,23 @@ export async function sendPreparedChatQueueItem(
       } catch (err) {
         if (!requestConnectionIsCurrent()) {
           return "pending";
+        }
+        if (options?.retryAbortedAttempt) {
+          const current = readQueuedMessageById(host, id);
+          if (current && sameQueuedDeliveryVersion(current, sendingItem)) {
+            const error = formatConnectError(err);
+            const held = deliveryStateWriter(
+              host,
+              storageMode,
+              id,
+              sendingItem,
+            )("failed", error, options.retryAbortedAttempt);
+            if (!held) {
+              return storageFailed();
+            }
+            reportFailure(error, { inline: true });
+          }
+          return "failed";
         }
         if (steerSubmission) {
           steerSubmission.pending = false;
@@ -489,7 +556,7 @@ export async function sendPreparedChatQueueItem(
           err instanceof GatewayRequestError && isAgentRuntimeRestrictionErrorDetails(err.details)
             ? err.details
             : undefined;
-        if (restriction) {
+        if (restriction && queued.offlineTarget !== "guarded") {
           const error = formatConnectError(err);
           finishSending();
           const failed = setState("failed", error);
@@ -536,7 +603,13 @@ export async function sendPreparedChatQueueItem(
           options,
           scope,
           (retryDelayMs) =>
-            scheduleStoredChatOutboxRetry(host, scope, retryDelayMs, chatOutboxDrainDependencies),
+            scheduleStoredChatOutboxRetry(
+              host,
+              scope,
+              retryDelayMs,
+              chatOutboxDrainDependencies,
+              options?.offlineAdmission,
+            ),
           { finishSending, isVisible, presentationSessionKey },
         );
       } finally {

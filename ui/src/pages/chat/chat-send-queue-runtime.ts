@@ -61,7 +61,7 @@ export function settleQueuedChatSendFailure(
   const routingSessionKey = prepared.routingSessionKey;
   const restoreComposer = () => isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
-  const setState = deliveryStateWriter(host, storageMode, id);
+  const setState = deliveryStateWriter(host, storageMode, id, queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
@@ -123,6 +123,7 @@ export function settleQueuedChatSendFailure(
     }
     const rollbackAttempt = safelyRejected
       ? {
+          offlineTarget: queued.offlineTarget,
           sendAttempts: queued.sendAttempts,
           sendRequestStartedAtMs: queued.sendRequestStartedAtMs,
         }
