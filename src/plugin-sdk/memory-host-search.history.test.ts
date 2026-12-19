@@ -33,6 +33,7 @@ import {
 } from "./memory-core-host-engine-sessions.js";
 import { openMemoryHistoryReader, type MemoryHistoryOpenParams } from "./memory-host-search.js";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "./plugin-entry.js";
+import { createPluginStateRuntimeStoresForTests } from "./plugin-state-test-runtime.js";
 
 const { memoryFixture, useTestTempDirs } = await import(
   resolveRelativeBundledPluginPublicModuleId({
@@ -261,6 +262,9 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
   const f = await memoryFixture(tempDirs);
   const api: OpenClawPluginApi = f.api;
   const tool: OpenClawPluginToolContext = f.tool.tool;
+  api.runtime.state.openKeyedStoreV2 = createPluginStateRuntimeStoresForTests("knowledge", () =>
+    tool.assertInvocationCurrent?.(),
+  ).openKeyedStoreV2;
   const current = api.runtime.config.current({ clone: true });
   api.runtime.config.current = () => ({ ...current, ...cfg });
   tool.sessionKey = AUDIENCE_CHILD_KEY;
