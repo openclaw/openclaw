@@ -7,7 +7,6 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { assertNotUpdateCapturePath } from "../infra/update-capture-paths.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
-import { normalizeAgentId } from "../routing/session-key.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import type { GitBackupIdentity } from "../snapshot/git-backup-codec.js";
 import {
@@ -21,6 +20,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { shortenHomePath } from "../utils.js";
 import {
   recordBackupOutcomeBestEffort,
+  resolveBackupAgentId,
   resolveBackupAgentRoot,
   resolveRequiredBackupPath,
 } from "./backup-shared.js";
@@ -52,7 +52,7 @@ async function resolveCreateDatabases(options: BackupGitCreateOptions) {
         if (!trimmed) {
           throwExpectedCliError("--agent must not be blank");
         }
-        return normalizeAgentId(trimmed);
+        return resolveBackupAgentId(trimmed);
       }),
     ),
   ];
@@ -114,7 +114,7 @@ function resolveOneIdentity(options: BackupGitScopeOptions): GitBackupIdentity {
   }
   return options.global === true
     ? { role: "global" }
-    : { role: "agent", agentId: normalizeAgentId(agent) };
+    : { role: "agent", agentId: resolveBackupAgentId(agent) };
 }
 
 export async function backupGitInitCommand(
