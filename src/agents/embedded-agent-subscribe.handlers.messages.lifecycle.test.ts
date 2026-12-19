@@ -101,6 +101,46 @@ describe("handleMessageEnd", () => {
     });
   });
 
+  it.each([
+    ["registered", ["exec"], true],
+    ["unregistered", ["read"], false],
+  ] as const)(
+    "diagnoses an XML call whose <tool_call> opener the server consumed: %s",
+    async (_label, toolNames, expected) => {
+      const warn = vi.fn();
+      const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(toolNames) });
+      const text = [
+        "Let me save that note.",
+        "",
+        "<function=exec>",
+        "<parameter=command>",
+        "echo 'Seen: <function=NO_REPLY> then </parameter> and </function>' >> notes.md",
+        "</parameter>",
+        "</function>",
+        "</tool_call>",
+      ].join("\n");
+      await endText(ctx, text, { provider: "vllm", model: "qwen-local", stopReason: "stop" });
+      expect(warn.mock.calls).toEqual(
+        expected
+          ? [
+              [
+                expect.any(String),
+                {
+                  runId: "run-1",
+                  sessionId: "session-1",
+                  provider: "vllm",
+                  model: "qwen-local",
+                  pattern: "xml_tool_call",
+                  toolName: "exec",
+                  registeredTool: true,
+                },
+              ],
+            ]
+          : [],
+      );
+    },
+  );
+
   it("diagnoses spoiler-wrapped transcript turns without logging their text", async () => {
     const warn = vi.fn();
     const ctx = createMessageEndContext({ warn });
