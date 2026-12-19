@@ -17,6 +17,7 @@ import {
   resolveConfiguredMediaEntryCapabilities,
   resolveEffectiveMediaEntryCapabilities,
 } from "../media-understanding/entry-capabilities.js";
+import { supportsImageRequestEndpoint } from "../media-understanding/image-request-endpoint.js";
 import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import {
   createProviderModelRoutesResolver,
@@ -216,10 +217,12 @@ export async function createMediaEndpointProfileResolver(params: {
       ).buildMediaUnderstandingCapabilityRegistry(cfg)
     : new Map();
   const authScope = { config: cfg, workspaceDir, env };
-  const resolveEndpoints = (target: ProfileEndpoint): string[] => {
+  const resolveRoutes = (
+    target: ProfileEndpoint,
+  ): Array<{ api?: ModelApi | null; baseUrl: string }> => {
     const resolvedBaseUrl = normalizeOptionalString(target.resolvedBaseUrl);
     if (resolvedBaseUrl) {
-      return [resolvedBaseUrl];
+      return [{ api: target.api, baseUrl: resolvedBaseUrl }];
     }
     const provider = normalizeProviderId(target.provider);
     const owners = metadata.owners.modelCatalogProviders.get(provider) ?? [];
@@ -241,7 +244,10 @@ export async function createMediaEndpointProfileResolver(params: {
       surface: resolveProviderModelPolicySurface(provider, metadata) ?? null,
     })({ modelId: target.model, observedRoutes: [observed] });
     if (routes?.kind === "routes") {
-      return routes.routes.flatMap((route) => normalizeOptionalString(route.baseUrl) ?? []);
+      return routes.routes.flatMap((route) => {
+        const baseUrl = normalizeOptionalString(route.baseUrl);
+        return baseUrl ? [{ api: route.api, baseUrl }] : [];
+      });
     }
     if (routes?.kind === "incompatible") {
       return [];
@@ -253,12 +259,12 @@ export async function createMediaEndpointProfileResolver(params: {
     const baseUrl = normalizeOptionalString(
       model?.baseUrl ?? configured?.baseUrl ?? observed.baseUrl,
     );
-    return baseUrl ? [baseUrl] : [];
+    return baseUrl ? [{ api: model?.api ?? configured?.api ?? observed.api, baseUrl }] : [];
   };
   const sameEndpoint = (left: string, right: string) =>
     modelTransportRoutesPhysicallyMatch({ baseUrl: left }, { baseUrl: right });
   return (target) => {
-    const endpoints = resolveEndpoints(target);
+    const endpoints = resolveRoutes(target).map((route) => route.baseUrl);
     const authProvider = resolveProviderIdForAuth(target.provider, authScope);
     const binding = resolveProviderEntryApiKeyProfileReference({
       cfg,
@@ -269,14 +275,14 @@ export async function createMediaEndpointProfileResolver(params: {
     for (const pin of pins) {
       if (
         resolveProviderIdForAuth(pin.provider, authScope) === authProvider &&
-        resolveEndpoints({
+        resolveRoutes({
           ...pin,
           ...(normalizeProviderId(pin.provider) === normalizeProviderId(target.provider) &&
           target.resolvedBaseUrl
             ? { baseUrl: target.resolvedBaseUrl }
             : {}),
         }).some((endpoint) =>
-          endpoints.some((targetEndpoint) => sameEndpoint(endpoint, targetEndpoint)),
+          endpoints.some((targetEndpoint) => sameEndpoint(endpoint.baseUrl, targetEndpoint)),
         )
       ) {
         here.add(pin.profileId);
@@ -298,13 +304,28 @@ export async function createMediaEndpointProfileResolver(params: {
         continue;
       }
       for (const capability of capabilities) {
-        const mediaUrl =
+        const override =
           normalizeOptionalString(entry.baseUrl) ??
-          normalizeOptionalString(cfg.tools?.media?.[capability]?.baseUrl) ??
-          normalizeOptionalString(
-            resolveMergedModelProviderEntry(cfg, entryProvider)?.providerConfig?.baseUrl,
+          normalizeOptionalString(cfg.tools?.media?.[capability]?.baseUrl);
+        let mediaEndpoints: string[];
+        if (capability === "image") {
+          mediaEndpoints = resolveRoutes({ provider: entryProvider, model: entry.model }).map(
+            (route) =>
+              supportsImageRequestEndpoint(route.api) ? (override ?? route.baseUrl) : route.baseUrl,
           );
-        const shared = !mediaUrl || endpoints.some((endpoint) => sameEndpoint(endpoint, mediaUrl));
+        } else {
+          const mediaUrl =
+            override ??
+            normalizeOptionalString(
+              resolveMergedModelProviderEntry(cfg, entryProvider)?.providerConfig?.baseUrl,
+            );
+          mediaEndpoints = mediaUrl ? [mediaUrl] : [];
+        }
+        const shared =
+          !mediaEndpoints.length ||
+          mediaEndpoints.some((mediaUrl) =>
+            endpoints.some((endpoint) => sameEndpoint(endpoint, mediaUrl)),
+          );
         if (shared && cfg.tools?.media?.[capability]?.enabled === false) {
           continue;
         }

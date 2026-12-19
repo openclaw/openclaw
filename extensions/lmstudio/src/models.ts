@@ -1,7 +1,6 @@
 import {
   resolveDefaultModelMaxTokens,
   type ModelDefinitionConfig,
-  type ModelProviderConfig,
   type ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {

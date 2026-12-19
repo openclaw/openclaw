@@ -4,7 +4,7 @@ import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
-import type { ModelProviderConfig } from "../../config/types.models.js";
+import type { ModelApi, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { clearLiveCatalogCacheForTests } from "../../plugins/provider-live-catalog-cache.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -129,7 +129,9 @@ it.each(["provider", "named", "mixed", "section routes", "disabled image"])(
     if (scope === "section routes" || scope === "disabled image") {
       const media = cfg.tools!.media!;
       delete media.models![0]!.baseUrl;
-      delete media.models![0]!.capabilities;
+      if (scope === "disabled image") {
+        delete media.models![0]!.capabilities;
+      }
       media.audio = { baseUrl: "https://speech.example.test/v1" };
       media.image =
         scope === "disabled image"
@@ -159,6 +161,107 @@ it.each(["provider", "named", "mixed", "section routes", "disabled image"])(
     }
   },
 );
+
+it.each<{
+  name: string;
+  provider: string;
+  api: ModelApi;
+  modelBaseUrl?: string;
+  mediaBaseUrl?: string;
+  imageBaseUrl?: string;
+  skipped: boolean;
+}>([
+  {
+    name: "a private image model route",
+    provider: "openai",
+    api: "openai-completions",
+    modelBaseUrl: "https://vision.example.test/v1",
+    skipped: true,
+  },
+  {
+    name: "an ignored image entry override",
+    provider: "openai",
+    api: "openai-completions",
+    mediaBaseUrl: "https://vision.example.test/v1",
+    skipped: false,
+  },
+  {
+    name: "a native Ollama image override",
+    provider: "ollama",
+    api: "ollama",
+    mediaBaseUrl: "https://vision.example.test/v1",
+    skipped: true,
+  },
+  {
+    name: "an ignored Ollama completions image section override",
+    provider: "ollama",
+    api: "openai-completions",
+    imageBaseUrl: "https://vision.example.test/v1",
+    skipped: false,
+  },
+])("respects $name when checking profiles", async (scenario) => {
+  const { provider, api, modelBaseUrl, mediaBaseUrl, imageBaseUrl, skipped } = scenario;
+  const profileId = provider + ":profile";
+  const chatProfileId = provider + ":chat";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      [profileId]: { type: "api_key", provider, key: "synthetic-image-key" },
+      [chatProfileId]: { type: "api_key", provider, key: "synthetic-chat-key" },
+    },
+  });
+  const cfg: OpenClawConfig = {
+    auth: { order: { [provider]: [profileId, chatProfileId] } },
+    models: {
+      providers: {
+        [provider]: providerConfig({
+          baseUrl: "https://chat.example.test/v1",
+          api,
+          models: [
+            { id: "chat-model", name: "Chat", input: ["text"] },
+            {
+              id: "vision-model",
+              name: "Vision",
+              input: ["text", "image"],
+              ...(modelBaseUrl ? { baseUrl: modelBaseUrl } : {}),
+            },
+          ],
+        }),
+      },
+    },
+    tools: {
+      media: {
+        ...(imageBaseUrl ? { image: { baseUrl: imageBaseUrl } } : {}),
+        models: [
+          {
+            provider,
+            model: "vision-model",
+            profile: profileId,
+            capabilities: ["image"],
+            ...(mediaBaseUrl ? { baseUrl: mediaBaseUrl } : {}),
+          },
+        ],
+      },
+    },
+  };
+  const input = probeInput(cfg, { provider });
+  input.providers = [provider];
+  input.modelCandidates = [provider + "/chat-model"];
+  const result = await probe.runAuthProbes(input);
+  expect(result.results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ profileId, status: skipped ? "skipped" : "ok" }),
+      expect.objectContaining({ profileId: chatProfileId, status: "ok" }),
+    ]),
+  );
+  const checkedProfiles = mocks.runner.mock.calls.map(([params]) => params.authProfileId);
+  expect(checkedProfiles).toContain(chatProfileId);
+  if (skipped) {
+    expect(checkedProfiles).not.toContain(profileId);
+  } else {
+    expect(checkedProfiles).toContain(profileId);
+  }
+});
 
 it.each([
   { provider: "openai" },

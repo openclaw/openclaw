@@ -65,57 +65,71 @@ afterEach(async () => {
 it.each([
   { providerId: "openai", withChatKey: true },
   { providerId: "openai", withChatKey: false },
-  { providerId: "lmstudio", withChatKey: true },
   {
-    providerId: "lmstudio",
+    providerId: "openai",
     withChatKey: true,
-    baseUrl: "http://localhost:1234/v1",
-    mediaBaseUrl: "http://localhost:1234/v1",
-    configuredBaseUrl: "http://localhost:1234",
+    mediaCapability: "image" as const,
+    configuredBaseUrl: "https://chat.example.test/v1",
+    modelBaseUrl: "https://vision.example.test/v1",
+    mediaBaseUrl: null,
+  },
+  {
+    providerId: "openai",
+    withChatKey: true,
+    mediaCapability: "image" as const,
+    configuredBaseUrl: "https://chat.example.test/v1",
+    mediaBaseUrl: "https://ignored-entry.example.test/v1",
+    capabilityBaseUrl: "https://ignored-section.example.test/v1",
     retainMediaKey: true,
   },
   {
     providerId: "lmstudio",
     withChatKey: true,
+    mediaCapability: "image" as const,
     baseUrl: "http://localhost:1234/v1",
-    mediaBaseUrl: null,
     configuredBaseUrl: "http://localhost:1234",
+    modelBaseUrl: "https://vision.example.test/v1",
+    mediaBaseUrl: null,
+  },
+  {
+    providerId: "lmstudio",
+    withChatKey: true,
+    mediaCapability: "image" as const,
+    baseUrl: "http://localhost:1234/v1",
+    configuredBaseUrl: "http://localhost:1234",
+    mediaBaseUrl: null,
     retainMediaKey: true,
   },
   {
     providerId: "lmstudio",
     withChatKey: true,
+    mediaCapability: "image" as const,
     baseUrl: "http://localhost:1234/v1",
-    mediaBaseUrl: "http://localhost:1234",
     configuredBaseUrl: "http://localhost:1234",
+    mediaBaseUrl: "https://ignored-entry.example.test/v1",
+    capabilityBaseUrl: "https://ignored-section.example.test/v1",
+    retainMediaKey: true,
   },
   {
     providerId: "lmstudio",
     withChatKey: true,
+    mediaCapability: "image" as const,
     baseUrl: "http://localhost:1234/v1",
+    configuredBaseUrl: "http://localhost:1234",
+    modelBaseUrl: "https://vision.example.test/v1",
     mediaBaseUrl: null,
-    capabilityBaseUrl: "http://localhost:1234",
-    configuredBaseUrl: "http://localhost:1234",
-  },
-  {
-    providerId: "lmstudio",
-    withChatKey: true,
-    baseUrl: "http://localhost:1234/v1",
-  },
-  {
-    providerId: "lmstudio",
-    withChatKey: true,
-    baseUrl: "http://localhost:1234/v1",
     chatPin: true,
     retainMediaKey: true,
   },
 ])(
-  "scopes media keys in $providerId catalogs to $baseUrl (media: $mediaBaseUrl, capability: $capabilityBaseUrl, chat key: $withChatKey)",
+  "scopes media keys in $providerId catalogs to $baseUrl (model: $modelBaseUrl, media: $mediaBaseUrl, capability: $capabilityBaseUrl, chat key: $withChatKey)",
   async ({
     providerId,
     withChatKey,
     baseUrl,
     mediaBaseUrl,
+    mediaCapability,
+    modelBaseUrl,
     capabilityBaseUrl,
     configuredBaseUrl,
     chatPin,
@@ -131,13 +145,26 @@ it.each([
     });
     const sourceConfig: OpenClawConfig = {
       auth: { order: { [providerId]: [profileId, chatProfileId] } },
-      ...(providerId === "openai"
-        ? {
-            models: { providers: { openai: { baseUrl: "https://api.openai.com/v1", models: [] } } },
-          }
-        : configuredBaseUrl
-          ? { models: { providers: { [providerId]: { baseUrl: configuredBaseUrl, models: [] } } } }
-          : {}),
+      models: {
+        providers: {
+          [providerId]: {
+            baseUrl: configuredBaseUrl ?? "https://api.openai.com/v1",
+            api: "openai-completions",
+            models:
+              mediaCapability === "image"
+                ? [
+                    { id: "chat-model", name: "Chat", input: ["text"] },
+                    {
+                      id: "media-model",
+                      name: "Vision",
+                      input: ["text", "image"],
+                      ...(modelBaseUrl ? { baseUrl: modelBaseUrl } : {}),
+                    },
+                  ]
+                : [],
+          },
+        },
+      },
       ...(chatPin
         ? { agents: { defaults: { model: `${providerId}/chat-model@${profileId}` } } }
         : {}),
@@ -152,7 +179,7 @@ it.each([
               ...(mediaBaseUrl === null
                 ? {}
                 : { baseUrl: mediaBaseUrl ?? "https://media.example.test/v1" }),
-              capabilities: providerId === "openai" ? ["audio"] : ["image"],
+              capabilities: [mediaCapability ?? "audio"],
             },
           ],
         },
