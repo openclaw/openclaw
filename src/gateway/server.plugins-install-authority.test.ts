@@ -254,6 +254,49 @@ describe("gateway plugin install authority", () => {
     await expect(cli.client.request(`${pluginId}.probe`)).resolves.toEqual({ active: true });
   });
 
+  it("replaces a linked plugin using the replacement manifest's config defaults", async () => {
+    const pluginId = "linked-downgrade";
+    const source = await writeProbePlugin(pluginId);
+    const writeVersion = async (version: string, configSchema: Record<string, unknown>) => {
+      await state.writeJson(`sources/${pluginId}/openclaw.plugin.json`, {
+        id: pluginId,
+        activation: { onStartup: true },
+        configSchema,
+      });
+      await state.writeText(
+        `sources/${pluginId}/index.cjs`,
+        `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
+        api.registerGatewayMethod(${JSON.stringify(`${pluginId}.probe`)}, ({respond}) => respond(true, {version: ${JSON.stringify(version)}, config: api.pluginConfig ?? null}));
+      }};`,
+      );
+    };
+    await writeVersion("newer", {
+      type: "object",
+      additionalProperties: false,
+      properties: { mode: { type: "string", enum: ["dialog", "auto"], default: "dialog" } },
+    });
+    const admin = await connect({ token: OLD_TOKEN });
+    const request = { source: "local", path: source, link: true } as const;
+    await expect(admin.client.request("plugins.install", request)).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(admin.client.request(`${pluginId}.probe`)).resolves.toEqual({
+      version: "newer",
+      config: { mode: "dialog" },
+    });
+
+    await writeVersion("older", { type: "object", additionalProperties: false, properties: {} });
+    await expect(admin.client.request("plugins.install", request)).resolves.toMatchObject({
+      ok: true,
+      runtime: { generation: expect.any(Number) },
+    });
+    await expect(admin.client.request(`${pluginId}.probe`)).resolves.toMatchObject({
+      version: "older",
+    });
+    const persisted = JSON.parse(await fs.readFile(state.configPath, "utf8")) as OpenClawConfig;
+    expect(persisted.plugins?.entries?.[pluginId]?.config).toBeUndefined();
+  });
+
   it("does not revive a disconnected request when shared auth rotates away and back", async () => {
     const requester = await connect({ token: OLD_TOKEN });
     const reached = createDeferredCore();

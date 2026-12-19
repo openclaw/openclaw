@@ -1038,6 +1038,10 @@ export function startGatewayConfigReloader(
           queued.filter((entry) => entry !== exact),
         );
         candidate = exact ?? observed;
+        if (exact) {
+          // The write resolved defaults from the running manifests; use the replacement's defaults.
+          exact.config = snapshot.config;
+        }
         if (exact && observed) {
           exact.carriedApplications = [
             ...(exact.carriedApplications ?? []),
