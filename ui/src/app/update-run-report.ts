@@ -74,7 +74,8 @@ export function updateCompletionGuidance(run: UpdateRunRecord) {
   if (run.reason === "manual-gateway-start") {
     return t("updates.run.startGateway");
   }
-  if (run.verification.recovery?.service === "healthy") {
+  const { recovery } = run.verification;
+  if (recovery?.serviceRestartSafe && recovery.service === "healthy") {
     return t("updates.run.finishRepair");
   }
   if (
