@@ -49,12 +49,6 @@ export function dashboardAuthor(
 
 type DashboardGroup = { key: string; label?: JSX.Element; rows: DashboardRow[] };
 
-function startOfDay(time: number) {
-  const date = new Date(time);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
-
 export function dashboardGroups(
   data: DashboardsRouteData,
   rows: DashboardRow[],
@@ -62,8 +56,11 @@ export function dashboardGroups(
   selfId: string | undefined,
 ): DashboardGroup[] {
   if (group === "updated") {
-    const today = startOfDay(Date.now());
-    const week = today - 6 * 24 * 60 * 60 * 1000;
+    const now = new Date(Date.now());
+    const startOfDay = (daysAgo: number) =>
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo).getTime();
+    const today = startOfDay(0);
+    const week = startOfDay(6);
     const buckets = Object.groupBy(rows, (row) => {
       const updatedAt = row.updatedAt ?? 0;
       return updatedAt >= today ? "today" : updatedAt >= week ? "week" : "earlier";
