@@ -477,7 +477,6 @@ it.each([false, true])(
       phase: "retained",
       retainedName: `openclaw-recovery-${id.slice(0, 40)}`,
       retainedAtMs: 1,
-      mountSources: [workspaceDir],
     });
     const config: OpenClawConfig = {
       agents: {
@@ -583,7 +582,6 @@ it("starts retention only for the root prepared in the current bounded pass", as
       phase: "retained",
       retainedName: `openclaw-recovery-${id.slice(0, 40)}`,
       retainedAtMs: 1,
-      mountSources: [rootDir],
     });
   }
   const actual = await vi.importActual<typeof import("./shared-workspace-retirement.js")>(
@@ -684,7 +682,6 @@ it.each([
           phase: "retained",
           retainedName: `openclaw-recovery-${id.slice(0, 40)}`,
           retainedAtMs: 1,
-          mountSources: [rootDir],
         });
         retired = true;
       }

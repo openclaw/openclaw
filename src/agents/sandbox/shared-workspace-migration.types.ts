@@ -13,18 +13,17 @@ export type SharedWorkspaceMigration = {
   createdAtMs: number;
   id: string;
   engineId: "docker" | "podman";
-  engineTarget?: SandboxContainerEngineTarget;
+  engineTarget: SandboxContainerEngineTarget;
   engineStore?: string;
   retainedName?: string;
   retainedAtMs?: number;
   replacementReadyAtMs?: number;
-  mountSources?: string[];
-  runtime?: SharedWorkspaceRuntime;
+  runtime: SharedWorkspaceRuntime;
 };
 
 export type SharedWorkspaceFilesMigration = {
   key: string;
-  phase?: "pending" | "completed";
+  phase: "pending" | "completed";
   rootDir: string;
   workspaceDir: string;
   protectedPaths?: string[];

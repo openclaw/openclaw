@@ -52,7 +52,7 @@ export async function markRetainedSharedWorkspaceReplaced(
   const readyRoots = new Map<string, boolean>();
   let replacementReady = true;
   for (const migration of await readSharedWorkspaceMigrations(undefined, true)) {
-    if (migration.replacementReadyAtMs !== undefined || !migration.runtime) {
+    if (migration.replacementReadyAtMs !== undefined) {
       continue;
     }
     const replacementRoot = resolveSandboxHostPathViaExistingAncestor(migration.rootDir);
@@ -121,7 +121,7 @@ export async function runRetainedSharedWorkspacePrune(
     }
     const ready = migration.replacementReadyAtMs;
     const runtime = migration.runtime;
-    if (ready === undefined || !runtime || !migration.engineTarget || !migration.retainedName) {
+    if (ready === undefined || !migration.retainedName) {
       continue;
     }
     const prune = resolveSandboxConfigForAgent(
@@ -141,7 +141,7 @@ export async function runRetainedSharedWorkspacePrune(
     try {
       await withSandboxContainerLifecycle(migration.retainedName, undefined, async () => {
         const signal = createSharedWorkspaceProbeSignal(deadline);
-        const target = migration.engineTarget!;
+        const target = migration.engineTarget;
         const engine =
           migration.engineId === "docker"
             ? bindSharedWorkspaceDockerTarget(target)

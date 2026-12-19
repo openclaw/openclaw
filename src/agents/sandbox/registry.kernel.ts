@@ -540,7 +540,7 @@ export function writeSharedWorkspaceFilesMigrationInDatabase(
   };
   const now = Date.now();
   const reportJson = JSON.stringify(recorded);
-  const status = recorded.phase ?? "completed";
+  const status = recorded.phase;
   recordLegacyMigrationRun(db, {
     runId: migration.key,
     startedAt: now,
@@ -581,7 +581,7 @@ function readSharedWorkspaceFilesMigrationInDatabase(
     typeof value.workspaceDir !== "string" ||
     !Array.isArray(value.skipped) ||
     !value.skipped.every((item: unknown) => typeof item === "string") ||
-    (value.phase !== undefined && value.phase !== "pending" && value.phase !== "completed") ||
+    (value.phase !== "pending" && value.phase !== "completed") ||
     (value.protectedPaths !== undefined &&
       (!Array.isArray(value.protectedPaths) ||
         !value.protectedPaths.every((item: unknown) => typeof item === "string")))
@@ -593,7 +593,7 @@ function readSharedWorkspaceFilesMigrationInDatabase(
     rootDir: value.rootDir,
     workspaceDir: value.workspaceDir,
     skipped: value.skipped,
-    ...(value.phase === "pending" || value.phase === "completed" ? { phase: value.phase } : {}),
+    phase: value.phase,
     ...(Array.isArray(value.protectedPaths) ? { protectedPaths: value.protectedPaths } : {}),
   };
 }
@@ -615,29 +615,25 @@ function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMig
     typeof value.id !== "string" ||
     !/^[a-f0-9]{64}$/u.test(value.id) ||
     (value.engineId !== "docker" && value.engineId !== "podman") ||
-    (value.engineTarget !== undefined &&
-      (!isRecord(value.engineTarget) ||
-        typeof value.engineTarget.key !== "string" ||
-        !Array.isArray(value.engineTarget.globalArgs) ||
-        !value.engineTarget.globalArgs.every((arg: unknown) => typeof arg === "string"))) ||
+    !isRecord(value.engineTarget) ||
+    typeof value.engineTarget.key !== "string" ||
+    !Array.isArray(value.engineTarget.globalArgs) ||
+    !value.engineTarget.globalArgs.every((arg: unknown) => typeof arg === "string") ||
     (value.engineStore !== undefined && typeof value.engineStore !== "string") ||
     (value.retainedName !== undefined && typeof value.retainedName !== "string") ||
     (value.retainedAtMs !== undefined && typeof value.retainedAtMs !== "number") ||
     (value.replacementReadyAtMs !== undefined && typeof value.replacementReadyAtMs !== "number") ||
-    (value.mountSources !== undefined &&
-      (!Array.isArray(value.mountSources) ||
-        !value.mountSources.every((source: unknown) => typeof source === "string"))) ||
-    (value.phase === "retained" &&
+    !isRecord(value.runtime) ||
+    value.runtime.kind !== value.kind ||
+    !isRecord(value.runtime.entry) ||
+    typeof value.runtime.entry.sessionKey !== "string" ||
+    typeof value.runtime.entry.lastUsedAtMs !== "number" ||
+    typeof value.runtime.entry.image !== "string" ||
+    value.runtime.entry.containerName !== value.containerName ||
+    value.runtime.entry.createdAtMs !== value.createdAtMs ||
+    ((value.phase === "retained" || value.phase === "recovered") &&
       (value.retainedName !== `openclaw-recovery-${value.id.slice(0, 40)}` ||
-        typeof value.retainedAtMs !== "number" ||
-        !isRecord(value.runtime) ||
-        value.runtime.kind !== value.kind ||
-        !isRecord(value.runtime.entry) ||
-        typeof value.runtime.entry.sessionKey !== "string" ||
-        typeof value.runtime.entry.lastUsedAtMs !== "number" ||
-        typeof value.runtime.entry.image !== "string" ||
-        value.runtime.entry.containerName !== value.containerName ||
-        value.runtime.entry.createdAtMs !== value.createdAtMs))
+        typeof value.retainedAtMs !== "number"))
   ) {
     return false;
   }
@@ -683,8 +679,6 @@ export function writeSharedWorkspaceMigrationInDatabase(
       migration.engineId !== prior.engineId ||
       migration.engineStore !== prior.engineStore ||
       !isDeepStrictEqual(migration.engineTarget, prior.engineTarget) ||
-      (prior.mountSources !== undefined &&
-        !isDeepStrictEqual(migration.mountSources, prior.mountSources)) ||
       !isDeepStrictEqual(runtime, prior.runtime) ||
       !isDeepStrictEqual(migration.runtime, prior.runtime))
   ) {

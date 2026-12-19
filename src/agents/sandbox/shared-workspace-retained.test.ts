@@ -29,6 +29,7 @@ const migration = (): SharedWorkspaceMigration => ({
   createdAtMs: 1,
   id,
   engineId: "docker",
+  engineTarget: { key: "docker:retention-test", globalArgs: [] },
   runtime: {
     kind: "container",
     entry: {
@@ -126,7 +127,6 @@ it.each([DOCKER_SANDBOX_ENGINE, PODMAN_SANDBOX_ENGINE])(
         phase: "recovered",
         retainedName: name,
         retainedAtMs: expect.any(Number),
-        mountSources: ["/workspaces", "/custom"],
       }),
     );
     expect(vi.mocked(execContainer).mock.calls.map(([, args]) => args[0])).not.toContain("export");
@@ -209,7 +209,7 @@ it.each(["", "no"])("accepts Podman's disabled restart policy %j", async (policy
   expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "update")).toBe(false);
 });
 
-it("does not admit a retained generation that was restarted", async () => {
+it("refuses cleanup of a retained generation that was restarted", async () => {
   const hooks = callbacks();
   await retainSharedWorkspaceRuntime({
     ...hooks,

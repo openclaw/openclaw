@@ -209,7 +209,7 @@ async function prepareSharedWorkspaceRepairs(
   const recorded = [
     ...entries.map((entry) => ({ entry, rootDir: undefined })),
     ...retainedMigrations.flatMap((migration) =>
-      migration.replacementReadyAtMs === undefined && migration.runtime
+      migration.replacementReadyAtMs === undefined
         ? [{ entry: migration.runtime.entry, rootDir: migration.rootDir }]
         : [],
     ),

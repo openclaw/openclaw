@@ -113,7 +113,6 @@ async function retainLegacyRuntime({
     phase: "recovered",
     retainedName: `openclaw-recovery-${migration.id.slice(0, 40)}`,
     retainedAtMs: Date.now(),
-    mountSources: mounts.filter((mount) => mount.Type === "bind").map((mount) => mount.Source),
   });
 }
 

@@ -134,7 +134,6 @@ async function retain(params: {
   rootDir: string;
   recordedWorkspaceDir?: string;
   mountSources: string[];
-  olderReceipt?: boolean;
   running?: boolean;
   unavailable?: boolean;
   target?: typeof target;
@@ -172,7 +171,6 @@ async function retain(params: {
     phase: "retained",
     retainedName: name,
     retainedAtMs: 1,
-    ...(params.olderReceipt ? {} : { mountSources: params.mountSources }),
   });
   runtimes.set(id, { ...params, name, endpoint: selectedTarget.globalArgs[1]! });
   return id;
@@ -257,7 +255,6 @@ it.each(["retained", "renamed", "replacement", "unrelated"])(
             phase: "retained",
             retainedName,
             retainedAtMs: 1,
-            mountSources: [rootDir],
           });
         }
         if (phase === "replacement") {
@@ -363,168 +360,65 @@ function inspections(id?: string) {
     );
 }
 
-it("does not inspect unrelated retained generations", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  for (let index = 1; index <= 24; index++) {
-    const rootDir = path.join(state.root, `unrelated-${index}`);
-    await retain({ index, rootDir, mountSources: [rootDir], unavailable: true });
-  }
-  await expect(
-    admit(path.join(state.root, "requested"), owner.assertCurrent),
-  ).resolves.toBeUndefined();
-  expect(inspections()).toEqual([]);
-  expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
-    1,
-  );
-});
-
-it("checks a custom bind that exposes the requested workspace through Gateway mount translation", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const rootDir = path.join(state.root, "requested");
-  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-    { type: "bind", source: "/daemon/workspaces", destination: rootDir, writable: true },
-  ]);
-  const id = await retain({
-    index: 1,
-    rootDir: path.join(state.root, "recorded-elsewhere"),
-    mountSources: ["/daemon/workspaces", "/unrelated/custom-bind"],
-    running: true,
-  });
-  await expect(admit(rootDir, owner.assertCurrent)).rejects.toThrow("not safely stopped");
-  expect(inspections(id)).toHaveLength(2);
-});
-
-it("ignores an unavailable recorded engine only when saved mounts prove separation", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const unavailableTarget = {
-    key: "docker:unavailable-retained-daemon",
-    globalArgs: ["--host", "unix:///tmp/unavailable-retained.sock"],
-  };
-  for (let index = 1; index <= 8; index++) {
-    const rootDir = path.join(state.root, `unrelated-${index}`);
-    await retain({ index, rootDir, mountSources: [rootDir], target: unavailableTarget });
-  }
-  const requestedRoot = path.join(state.root, "requested");
-  await expect(admit(requestedRoot, owner.assertCurrent)).resolves.toBeUndefined();
-  expect(inspections()).toEqual([]);
-  expect(
-    vi
-      .mocked(execContainer)
-      .mock.calls.filter(
-        ([engine, args]) =>
-          args[0] === "info" && engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!),
-      ),
-  ).toHaveLength(0);
-  const id = await retain({
-    index: 9,
-    rootDir: path.join(state.root, "recorded-elsewhere"),
-    mountSources: [requestedRoot],
-    target: unavailableTarget,
-  });
-  const failure = await admit(requestedRoot, owner.assertCurrent).catch((error: unknown) => error);
-  if (!(failure instanceof Error)) {
-    throw new Error("Expected retained engine admission to fail");
-  }
-  expect(failure.message).toContain(`retained sandbox ${id}`);
-  expect(failure.message).toContain(unavailableTarget.key);
-  expect(failure.message).toContain("original engine's cp or export command");
-  expect(failure.message).not.toContain("sandbox recreate --runtime old-9");
-});
-
-it("checks a stopped retained generation when nested Gateway mounts prevent translation", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const rootDir = path.join(state.root, "requested");
-  vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-    { type: "bind", source: "/daemon/workspaces", destination: rootDir, writable: true },
-    {
-      type: "volume",
-      source: "/daemon/volumes/cache",
-      destination: path.join(rootDir, "shared-a4d26868", "cache"),
-      writable: true,
-    },
-  ]);
-  const id = await retain({
-    index: 1,
-    rootDir: path.join(state.root, "recorded-elsewhere"),
-    mountSources: ["/daemon/other"],
-  });
-  await expect(admit(rootDir, owner.assertCurrent)).resolves.toBeUndefined();
-  expect(inspections(id)).toHaveLength(3);
-  runtimes.get(id)!.running = true;
-  await expect(admit(rootDir, owner.assertCurrent)).rejects.toThrow("not safely stopped");
-  expect(inspections(id)).toHaveLength(5);
-});
-
-it("reuses a failed recorded-engine probe across a housekeeping inventory", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const unavailableTarget = {
-    key: "docker:unavailable-retained-daemon",
-    globalArgs: ["--host", "unix:///tmp/unavailable-retained.sock"],
-  };
-  vi.mocked(resolveDockerSourceNamespace).mockImplementation(async (engine) => {
-    if (engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!)) {
-      throw new Error("original Gateway namespace unavailable");
+it.each(["configured", "unavailable"])(
+  "uses completed retirement receipts without inspecting the %s engine again",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "requested");
+    const selectedTarget =
+      backend === "configured"
+        ? target
+        : {
+            key: "docker:unavailable-retained-daemon",
+            globalArgs: ["--host", "unix:///tmp/unavailable-retained.sock"],
+          };
+    for (let index = 1; index <= 16; index++) {
+      await retain({
+        index,
+        rootDir,
+        mountSources: [rootDir],
+        target: selectedTarget,
+        unavailable: true,
+      });
     }
-    return undefined;
-  });
-  await retain({
-    index: 1,
-    rootDir: path.join(state.root, "recorded-elsewhere"),
-    mountSources: [state.root],
-    target: unavailableTarget,
-  });
-  const inventory = createSharedWorkspaceMigrationInventory();
-  for (const root of ["a", "b"]) {
-    await expect(
-      admit(path.join(state.root, root), owner.assertCurrent, inventory),
-    ).rejects.toThrow("original daemon unavailable");
-  }
-  expect(
-    vi
-      .mocked(execContainer)
-      .mock.calls.filter(
-        ([engine, args]) =>
-          args[0] === "info" && engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!),
-      ),
-  ).toHaveLength(1);
-  expect(
-    vi
-      .mocked(resolveDockerSourceNamespace)
-      .mock.calls.filter(([engine]) =>
-        engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!),
-      ),
-  ).toHaveLength(1);
-});
+    const inventory = createSharedWorkspaceMigrationInventory();
+    await admit(rootDir, owner.assertCurrent, inventory);
+    expect(inspections()).toEqual([]);
+    expect((await readRegistry()).entries).toEqual([]);
+    expect(await readSharedWorkspaceMigrations(undefined, true)).toHaveLength(16);
+    expect(inventory.retainedRoots()).toEqual([rootDir]);
+    expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
+      1,
+    );
+    if (backend === "unavailable") {
+      expect(
+        vi
+          .mocked(execContainer)
+          .mock.calls.some(([engine]) =>
+            engine.globalArgs?.includes(selectedTarget.globalArgs[1]!),
+          ),
+      ).toBe(false);
+    }
+  },
+);
 
-it("reuses a relevant retained generation check across a housekeeping inventory", async () => {
+it("does not apply another daemon's retirement receipt to a configured runtime", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "requested");
   const id = await retain({
     index: 1,
-    rootDir: state.root,
-    mountSources: [state.root],
+    rootDir,
+    mountSources: [rootDir],
+    target: {
+      key: "docker:other-retained-daemon",
+      globalArgs: ["--host", "unix:///tmp/other-retained.sock"],
+    },
   });
-  const inventory = createSharedWorkspaceMigrationInventory();
-  await admit(path.join(state.root, "a"), owner.assertCurrent, inventory);
-  await admit(path.join(state.root, "b"), owner.assertCurrent, inventory);
-  expect(inspections(id)).toHaveLength(3);
-  expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
-    1,
+  runtimes.get(id)!.endpoint = target.globalArgs[1]!;
+  await expect(admit(rootDir, owner.assertCurrent)).rejects.toThrow(
+    "belongs to another or unfinished state owner",
   );
-  expect(inventory.retainedRoots()).toEqual([]);
-});
-
-it("inspects an older receipt's bind sources once per housekeeping inventory", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const id = await retain({
-    index: 1,
-    rootDir: path.join(state.root, "recorded-elsewhere"),
-    mountSources: [state.root],
-    olderReceipt: true,
-  });
-  const inventory = createSharedWorkspaceMigrationInventory();
-  await admit(path.join(state.root, "a"), owner.assertCurrent, inventory);
-  await admit(path.join(state.root, "b"), owner.assertCurrent, inventory);
-  expect(inspections(id)).toHaveLength(4);
+  expect(inspections(id)).toHaveLength(1);
 });
 
 it("schedules settlement when the recorded shared parent is prepared after private-first retirement", async () => {

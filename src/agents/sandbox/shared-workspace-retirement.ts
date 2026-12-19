@@ -25,10 +25,7 @@ import type {
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
-import {
-  assertRetainedSharedWorkspaceRuntimeStopped,
-  retainSharedWorkspaceRuntime,
-} from "./shared-workspace-retained.js";
+import { retainSharedWorkspaceRuntime } from "./shared-workspace-retained.js";
 
 export {
   markRetainedSharedWorkspaceReplaced,
@@ -240,16 +237,11 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
         if (migration.phase === "retained") {
           if (
             migration.engineId !== engine.id ||
-            migration.engineTarget?.key !== target.key ||
+            migration.engineTarget.key !== target.key ||
             migration.engineStore !== engineStore
           ) {
             throw new Error("Original sandbox container store changed; recovery retained");
           }
-          await assertRetainedSharedWorkspaceRuntimeStopped({
-            engine,
-            migration,
-            signal: params.signal,
-          });
           assertCurrent();
           return;
         }
@@ -262,7 +254,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
           engine.id === "docker" &&
           JSON.stringify(migration.engineTarget) !== JSON.stringify(target)
         ) {
-          if (migration.engineTarget?.key !== target.key) {
+          if (migration.engineTarget.key !== target.key) {
             throw new Error("Original Docker daemon changed; recovery retained");
           }
           migration = await writeSharedWorkspaceMigration(
@@ -309,7 +301,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
             retain: async () => {
               await retainSharedWorkspaceRuntime({
                 engine,
-                migration: { ...migration, runtime: migration.runtime ?? selected },
+                migration,
                 assertCurrent,
                 signal: params.signal,
                 recovered: record,

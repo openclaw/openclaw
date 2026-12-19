@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { containerHasTerminated, containerState } from "./container-inspect.js";
-import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import type { SharedWorkspaceMigration } from "./shared-workspace-migration.types.js";
 
 function retainedName(id: string): string {
@@ -83,7 +82,7 @@ export async function retainSharedWorkspaceRuntime(params: {
   recovered: (migration: SharedWorkspaceMigration) => Promise<void>;
 }): Promise<void> {
   const { engine, migration, assertCurrent, signal } = params;
-  if (!/^[a-f0-9]{64}$/u.test(migration.id) || !migration.runtime) {
+  if (!/^[a-f0-9]{64}$/u.test(migration.id)) {
     throw new Error("Invalid retained sandbox identity");
   }
   assertCurrent();
@@ -136,9 +135,6 @@ export async function retainSharedWorkspaceRuntime(params: {
     phase: "recovered" as const,
     retainedName: name,
     retainedAtMs: migration.retainedAtMs ?? Date.now(),
-    mountSources: state.mounts
-      .filter((mount) => mount.type === "bind")
-      .map((mount) => getSandboxHostPathPolicyKey(mount.source)),
   };
   await assertRetainedSharedWorkspaceRuntimeStopped({ engine, migration: recovered, signal });
   assertCurrent();

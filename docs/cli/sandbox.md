@@ -117,8 +117,11 @@ through its original engine. Temporary files in `tmpfs` mounts and running proce
 state are lost when it stops. Bind mounts and volumes stay with their external
 owner.
 
-Retained runtimes are excluded from normal use. Once the replacement workspace is
-ready, the configured sandbox pruning policy governs their eventual removal.
+Retained runtimes are excluded from normal use. After retirement completes,
+normal workspace access does not contact their old engines again. Keep retained
+containers stopped while recovering files. Once the replacement workspace is
+ready, the configured sandbox pruning policy governs their eventual removal;
+cleanup verifies the original engine and stopped container before deleting it.
 Ordinary private and intentionally shared runtimes resume that pruning policy after workspace preparation
 establishes separation; an unfinished recovery keeps its original generation protected.
 Recover any container-only files you need before that cleanup; external Docker or

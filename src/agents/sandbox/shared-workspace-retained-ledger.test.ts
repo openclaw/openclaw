@@ -70,7 +70,6 @@ it.each(["parent", "descendant", "configured-checkout"])(
       ...pendingReceipt,
       retainedName,
       retainedAtMs: Date.now(),
-      mountSources: [rootDir],
     };
     await writeSharedWorkspaceMigration(runtime, { ...receipt, phase: "retained" });
     const savedReceipt = (await readSharedWorkspaceMigrations(undefined, true))[0];
@@ -80,20 +79,6 @@ it.each(["parent", "descendant", "configured-checkout"])(
     await expect(writeSharedWorkspaceMigration(runtime, pendingReceipt)).rejects.toThrow(
       "Retained sandbox identity changed",
     );
-    await expect(
-      writeSharedWorkspaceMigration(runtime, {
-        ...receipt,
-        phase: "retained",
-        mountSources: undefined,
-      }),
-    ).rejects.toThrow("Retained sandbox identity changed");
-    await expect(
-      writeSharedWorkspaceMigration(runtime, {
-        ...receipt,
-        phase: "retained",
-        mountSources: [path.join(rootDir, "other")],
-      }),
-    ).rejects.toThrow("Retained sandbox identity changed");
     expect(await readSharedWorkspaceMigrations()).toEqual([]);
     expect((await readRegistry()).entries).toEqual([]);
     const replacement = {

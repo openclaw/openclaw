@@ -44,7 +44,6 @@ import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
-import { assertRetainedSharedWorkspaceRuntimeStopped } from "./shared-workspace-retained.js";
 import {
   createSharedWorkspaceMigration,
   forgetAbsentLegacySharedWorkspaceRuntime,
@@ -84,24 +83,19 @@ export function createSharedWorkspaceMigrationInventory() {
   >();
   const retired = new Set<string>();
   const retainedRoots = new Set<string>();
-  const retainedSources = new Map<string, Promise<readonly string[]>>();
-  const retainedChecks = new Map<string, Promise<void>>();
   const engineProbes = new Map<string, Promise<string | undefined>>();
   const sourceNamespaces = new Map<string, Promise<readonly InspectedSandboxMount[] | undefined>>();
-  const retainedKey = (engine: SandboxContainerEngine, migration: SharedWorkspaceMigration) =>
-    JSON.stringify([
-      engineKey(engine),
-      migration.engineStore,
-      migration.id,
-      migration.retainedName,
-    ]);
+  const retainRoot = (rootDir: string | undefined) => {
+    if (rootDir) {
+      retainedRoots.add(rootDir);
+    }
+  };
   return {
     retire(engine: SandboxContainerEngine, id: string, rootDir?: string) {
       retired.add(JSON.stringify([engineKey(engine), id]));
-      if (rootDir) {
-        retainedRoots.add(rootDir);
-      }
+      retainRoot(rootDir);
     },
+    retainRoot,
     isRetired: (engine: SandboxContainerEngine, id: string) =>
       retired.has(JSON.stringify([engineKey(engine), id])),
     retainedRoots: () => [...retainedRoots],
@@ -134,54 +128,6 @@ export function createSharedWorkspaceMigrationInventory() {
         sourceNamespaces.set(key, pending);
       }
       return racePromiseWithAbortSignal(pending, signal);
-    },
-    async retainedMountSources(params: {
-      engine: SandboxContainerEngine;
-      migration: SharedWorkspaceMigration;
-      signal: AbortSignal;
-    }): Promise<readonly string[]> {
-      if (params.migration.mountSources) {
-        return params.migration.mountSources;
-      }
-      const key = retainedKey(params.engine, params.migration);
-      let pending = retainedSources.get(key);
-      if (!pending) {
-        pending = (async () => {
-          const state = await containerState(params.engine, params.migration.id, {
-            strict: true,
-            signal: params.signal,
-          });
-          const mountSources = state.exists
-            ? state.mounts
-                .filter((mount) => mount.type === "bind")
-                .map((mount) => getSandboxHostPathPolicyKey(mount.source))
-            : [];
-          return mountSources;
-        })().catch((error: unknown) => {
-          retainedSources.delete(key);
-          throw error;
-        });
-        retainedSources.set(key, pending);
-      }
-      return racePromiseWithAbortSignal(pending, params.signal);
-    },
-    async assertRetainedStopped(
-      engine: SandboxContainerEngine,
-      migration: SharedWorkspaceMigration,
-      signal: AbortSignal,
-    ): Promise<void> {
-      const key = retainedKey(engine, migration);
-      let pending = retainedChecks.get(key);
-      if (!pending) {
-        pending = assertRetainedSharedWorkspaceRuntimeStopped({ engine, migration, signal }).catch(
-          (error: unknown) => {
-            retainedChecks.delete(key);
-            throw error;
-          },
-        );
-        retainedChecks.set(key, pending);
-      }
-      await racePromiseWithAbortSignal(pending, signal);
     },
     async list(engine: SandboxContainerEngine, signal: AbortSignal) {
       signal.throwIfAborted();
@@ -279,7 +225,7 @@ export async function assertLegacySharedWorkspaceRetired(
     isPathInside(left, right) || isPathInside(right, left);
   const replacementRoot = (migration: SharedWorkspaceMigration) =>
     resolveSandboxHostPathViaExistingAncestor(migration.rootDir) === canonicalRoot ||
-    (migration.runtime?.entry.sessionKey === "shared" &&
+    (migration.runtime.entry.sessionKey === "shared" &&
       migration.runtime.entry.workspaceDir &&
       resolveSandboxHostPathViaExistingAncestor(migration.runtime.entry.workspaceDir) ===
         canonicalRoot)
@@ -306,13 +252,6 @@ export async function assertLegacySharedWorkspaceRetired(
       { cause },
     );
   };
-  const retainedRecoveryError = (migration: SharedWorkspaceMigration, cause: unknown) =>
-    new Error(
-      `Cannot establish the workspace mounts of retained sandbox ${migration.id} (${migration.retainedName}) before preparing ${params.rootDir}. ` +
-        `Restore its original ${migration.engineId} engine target ${migration.engineTarget?.key} and container store ${migration.engineStore ?? "recorded in the recovery receipt"}. ` +
-        `Keep that immutable generation stopped with automatic restart disabled, recover needed files with the original engine's cp or export command, and retry. ${cause instanceof Error ? cause.message : String(cause)}`,
-      { cause },
-    );
   const bindEngine = (backend: "docker" | "podman", target: SandboxContainerEngineTarget) =>
     backend === "podman"
       ? bindPodmanSandboxEngine(target)
@@ -397,21 +336,6 @@ export async function assertLegacySharedWorkspaceRetired(
     }
     return comparison;
   };
-  const mountsCouldExpose = async (
-    engine: SandboxContainerEngine,
-    mountSources: readonly string[],
-  ) => {
-    if (mountSources.length === 0) {
-      return false;
-    }
-    try {
-      const { sources } = await loadComparison(engine);
-      return mountSources.some((mount) => sources.some((source) => overlaps(mount, source)));
-    } catch {
-      params.signal?.throwIfAborted();
-      return true;
-    }
-  };
   const addEngine = async (
     backend: "docker" | "podman",
     target: SandboxContainerEngineTarget,
@@ -474,55 +398,15 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
   }
-  const separatedRetained = new Set<string>();
   const retireRetained = (engine: SandboxContainerEngine, migration: SharedWorkspaceMigration) =>
     inventory.retire(
       engine,
       migration.id,
       migration.replacementReadyAtMs === undefined ? replacementRoot(migration) : undefined,
     );
-  const checkRetained = async (
-    engine: SandboxContainerEngine,
-    migration: SharedWorkspaceMigration,
-  ) => {
-    try {
-      const mountSources = await inventory.retainedMountSources({
-        engine,
-        migration,
-        signal: probeSignal(),
-      });
-      params.assertCurrent();
-      if (await mountsCouldExpose(engine, mountSources)) {
-        await inventory.assertRetainedStopped(engine, migration, probeSignal());
-        params.assertCurrent();
-      }
-    } catch (cause) {
-      params.signal?.throwIfAborted();
-      throw retainedRecoveryError(migration, cause);
-    }
-    retireRetained(engine, migration);
-  };
   for (const migration of retained) {
-    if (!migration.engineTarget || !migration.runtime) {
-      continue;
-    }
-    try {
-      const engine = bindEngine(migration.engineId, migration.engineTarget);
-      if (
-        migration.mountSources !== undefined &&
-        !(await mountsCouldExpose(engine, migration.mountSources))
-      ) {
-        separatedRetained.add(migration.key);
-        retireRetained(engine, migration);
-        continue;
-      }
-      const selected = await addEngine(migration.engineId, migration.engineTarget);
-      if (selected.store !== migration.engineStore) {
-        throw new Error("The original retained container store changed.");
-      }
-    } catch (cause) {
-      params.signal?.throwIfAborted();
-      throw retainedRecoveryError(migration, cause);
+    if (migration.replacementReadyAtMs === undefined) {
+      inventory.retainRoot(replacementRoot(migration));
     }
   }
   params.assertCurrent();
@@ -535,13 +419,9 @@ export async function assertLegacySharedWorkspaceRetired(
         runtime.entry.createdAtMs !== migration.createdAtMs ||
         engine.id !== migration.engineId ||
         (engine.id === "docker"
-          ? migration.engineTarget?.key !== target.key
+          ? migration.engineTarget.key !== target.key
           : JSON.stringify(engine.globalArgs ?? []) !==
-            JSON.stringify(
-              migration.engineTarget
-                ? bindPodmanSandboxEngine(migration.engineTarget).globalArgs
-                : [],
-            ))
+            JSON.stringify(bindPodmanSandboxEngine(migration.engineTarget).globalArgs))
       ) {
         continue;
       }
@@ -575,21 +455,15 @@ export async function assertLegacySharedWorkspaceRetired(
     let comparison: Awaited<ReturnType<typeof loadComparison>> | undefined;
     for (const migration of retained) {
       if (
-        !migration.runtime ||
         migration.engineId !== engine.id ||
         migration.engineStore !== store ||
         (engine.id === "docker"
-          ? migration.engineTarget?.key !== target.key
-          : JSON.stringify(migration.engineTarget?.globalArgs ?? []) !==
-            JSON.stringify(target.globalArgs))
+          ? migration.engineTarget.key !== target.key
+          : JSON.stringify(migration.engineTarget.globalArgs) !== JSON.stringify(target.globalArgs))
       ) {
         continue;
       }
-      if (separatedRetained.has(migration.key)) {
-        retireRetained(engine, migration);
-        continue;
-      }
-      await checkRetained(engine, migration);
+      retireRetained(engine, migration);
     }
     const reconciledOwners = new Map<
       string,
@@ -632,10 +506,9 @@ export async function assertLegacySharedWorkspaceRetired(
         const byRuntime = new Map<string, SharedWorkspaceMigration>();
         for (const entry of [...currentPending, ...currentRetained]) {
           if (
-            entry.runtime &&
             entry.engineId === engine.id &&
             entry.engineStore === store &&
-            entry.engineTarget?.key === target.key &&
+            entry.engineTarget.key === target.key &&
             (engine.id === "docker" ||
               JSON.stringify(entry.engineTarget.globalArgs) === JSON.stringify(target.globalArgs))
           ) {
@@ -650,11 +523,11 @@ export async function assertLegacySharedWorkspaceRetired(
         "id" in selected
           ? indexed.byId.get(selected.id)
           : indexed.byRuntime.get(runtimeKey(selected.runtime.kind, selected.runtime.entry));
-      if (!migration?.runtime) {
+      if (!migration) {
         return false;
       }
       if (migration.phase === "retained") {
-        await checkRetained(engine, migration);
+        retireRetained(engine, migration);
         return true;
       }
       let runtime = migration.runtime;
