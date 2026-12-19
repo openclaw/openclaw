@@ -5,6 +5,7 @@ import {
   resolvePluginConversationBindingApproval,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
+import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
@@ -289,6 +290,54 @@ export async function handleFeishuCardAction(params: {
           return;
         }
         await dispatchSyntheticCommand(agentControlText(command) ?? command, envelope.c?.t);
+        return;
+      }
+
+      if (
+        envelope.a === "feishu.question.option" ||
+        envelope.a === "feishu.question.custom"
+      ) {
+        const questionId = typeof envelope.m?.qid === "string" ? envelope.m.qid : "";
+        if (!questionId) {
+          await sendInvalidInteractionNotice("malformed");
+          return;
+        }
+        const caller = {
+          channelId: "feishu",
+          accountId: account.accountId,
+          senderId: event.operator.open_id ?? null,
+        };
+        const resolved =
+          envelope.a === "feishu.question.custom"
+            ? await questionGatewayRuntime.resolveOption({
+                cfg,
+                questionId,
+                customInput: true,
+                version: 2,
+                caller,
+              })
+            : await questionGatewayRuntime.resolveOption({
+                cfg,
+                questionId,
+                optionValue: envelope.q ?? "",
+                version: 2,
+                caller,
+              });
+        if (resolved.status === "answered") {
+          return;
+        }
+        if (resolved.status === "custom-input") {
+          await sendNotice("Reply in this chat with your answer.");
+          return;
+        }
+        if (resolved.status === "already-terminal") {
+          await sendNotice("This question has already ended.");
+          return;
+        }
+        if (resolved.status === "denied") {
+          await sendNotice("You are not allowed to answer this question.");
+          return;
+        }
         return;
       }
 

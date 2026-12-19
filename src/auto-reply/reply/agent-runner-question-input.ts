@@ -39,9 +39,12 @@ export async function runReplyQuestionInput(
   const external =
     followupRun.run.inputProvenance === undefined ||
     followupRun.run.inputProvenance.kind === "external_user";
+  const rawBody =
+    typeof params.sessionCtx?.RawBody === "string" ? params.sessionCtx.RawBody.trim() : "";
   const text = (
-    params.transcriptCommandBody ??
-    followupRun.transcriptPrompt ??
+    rawBody ||
+    params.transcriptCommandBody ||
+    followupRun.transcriptPrompt ||
     params.commandBody
   ).trim();
   if (

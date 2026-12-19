@@ -737,6 +737,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
         reply: true,
       },
       agentPrompt: {
+        questionInputMode: "buttons",
         customInlineButtonHint: true,
         messageToolHints: ({ cfg, accountId }) =>
           buildFeishuMessageToolHints(describeFeishuMessageTool({ cfg, accountId }).actions),
