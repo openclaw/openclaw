@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { claudeMessageStart, claudeTextDelta } from "../cli-output.test-helpers.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
@@ -94,13 +95,10 @@ it.each([
     });
   }
   if (scenario === "ordinary-budget-stop") {
-    records.push({
-      type: "assistant",
-      message: {
-        id: "ordinary-answer",
-        content: [{ type: "text", text: "The requested answer is ready." }],
-      },
-    });
+    records.push(
+      claudeMessageStart("ordinary-answer"),
+      claudeTextDelta("The requested answer is ready."),
+    );
   }
   if (scenario === "repeated-terminal") {
     records.push({ type: "result", subtype: "error_during_execution", is_error: true });
