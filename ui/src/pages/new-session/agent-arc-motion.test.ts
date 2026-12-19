@@ -10,6 +10,7 @@ function withArc<T>(
   count: number,
   reducedMotion: boolean,
   run: (faces: HTMLButtonElement[], hover: (x: number) => void) => T,
+  touch = false,
 ) {
   const root = document.body.appendChild(document.createElement("div"));
   const faces = Array.from({ length: count }, () => {
@@ -22,7 +23,7 @@ function withArc<T>(
     tip: document.createElement("span"),
     picker: () => undefined,
     nameElement: () => undefined,
-    touch: false,
+    touch,
     reducedMotion,
     disabled: () => false,
     name: String,
@@ -100,3 +101,46 @@ it.each([
     });
   },
 );
+
+it("keeps hidden touch avatars out of the animation frames", () => {
+  vi.useFakeTimers();
+  const frame = vi.spyOn(window, "requestAnimationFrame");
+  const transform = vi.spyOn(CSSStyleProperties.prototype, "transform", "set");
+  function measure(count: number) {
+    return withArc(
+      count,
+      false,
+      (faces) => {
+        frame.mockClear();
+        transform.mockClear();
+        const target = faces[3]!;
+        target.click();
+        vi.runAllTimers();
+        expect(target.dataset.off).toBe("0");
+        expect(target.style.visibility).not.toBe("hidden");
+        const hidden = faces.filter((face) => Math.abs(Number(face.dataset.off)) > 1);
+        expect(hidden).toHaveLength(count - 3);
+        expect(hidden.every((face) => face.style.visibility === "hidden")).toBe(true);
+        // Only the three old and three new neighbours may carry animation state; the
+        // faces that stayed hidden across the turn must never be animated.
+        const stayedHidden = hidden.filter(
+          (face) =>
+            face !== faces[0] &&
+            face !== faces[1] &&
+            face !== faces[count - 1] &&
+            face !== faces[2] &&
+            face !== faces[3] &&
+            face !== faces[4],
+        );
+        expect(stayedHidden).toHaveLength(count - 6);
+        for (const face of stayedHidden) {
+          expect(face.style.transform).toBe("");
+        }
+        return { frames: frame.mock.calls.length, writes: transform.mock.calls.length };
+      },
+      true,
+    );
+  }
+  const small = measure(8);
+  expect(measure(100)).toEqual(small);
+});
