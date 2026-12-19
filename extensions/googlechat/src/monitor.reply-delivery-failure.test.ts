@@ -9,7 +9,10 @@ import type {
   GoogleChatRuntimeEnv,
   WebhookTarget,
 } from "./monitor-types.js";
-import { createGoogleChatReplyDeliveryHarness } from "./monitor.reply-delivery.test-support.js";
+import {
+  createGoogleChatReplyDeliveryHarness,
+  stubGoogleHostsFetch,
+} from "./monitor.reply-delivery.test-support.js";
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
@@ -105,29 +108,6 @@ function createStubHandler(params: { failCreateIndexes: Set<number>; patchStatus
     });
   };
   return { handler, createAttempts, patchAttempts };
-}
-
-function stubGoogleHostsFetch() {
-  const realFetch = globalThis.fetch;
-  let stubBaseUrl: string | undefined;
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const rawUrl = input instanceof Request ? input.url : String(input);
-    const url = new URL(rawUrl);
-    if (url.hostname === "chat.googleapis.com" || url.hostname === "oauth2.googleapis.com") {
-      if (!stubBaseUrl) {
-        throw new Error("stub server base URL not installed");
-      }
-      return await realFetch(`${stubBaseUrl}${url.pathname}${url.search}`, init);
-    }
-    return await realFetch(input, init);
-  });
-  vi.stubGlobal("fetch", fetchMock);
-  return {
-    fetchMock,
-    pointAtStub: (baseUrl: string) => {
-      stubBaseUrl = baseUrl;
-    },
-  };
 }
 
 async function runDelivery(
