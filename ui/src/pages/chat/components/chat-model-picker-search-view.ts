@@ -277,7 +277,8 @@ function handleModelSearchKeydown(event: KeyboardEvent): void {
   if (
     event.isComposing ||
     event.keyCode === 229 ||
-    !["Enter", "ArrowDown", "ArrowUp"].includes(event.key)
+    !["Enter", "ArrowDown", "ArrowUp"].includes(event.key) ||
+    (event.key !== "Enter" && (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey))
   ) {
     return;
   }
