@@ -240,6 +240,22 @@ export function resolveVitestSpawnParams(
   };
 }
 
+export function assertVitestWatchHost(config: string, watch: boolean, env: NodeJS.ProcessEnv) {
+  if (
+    watch &&
+    matchesVitestConfigPath(
+      normalizeVitestConfigPath(config),
+      "test/vitest/vitest.ui-e2e.config.ts",
+    ) &&
+    process.platform === "linux" &&
+    isSecretEgressProxyEnv(env, "HTTP_PROXY")
+  ) {
+    throw new Error(
+      "Control UI watch mode cannot observe host edits in an isolated snapshot. Run once without --watch, or watch on a keyless host.",
+    );
+  }
+}
+
 export function shouldSuppressVitestStderrLine(line: string): boolean {
   const normalizedLine = stripVitestAnsi(line);
   return SUPPRESSED_VITEST_STDERR_PATTERNS.some((pattern) => normalizedLine.includes(pattern));
@@ -482,20 +498,15 @@ export function resolveTestProjectsDelegationArgs(
   cwd = process.cwd(),
   explicitTestsOnly = false,
 ): string[] | null {
-  const targets = collectExplicitProjectRouterTargetArgs(argv, cwd);
-  const hasConfigTarget = targets.some((arg) =>
-    /(?:^|[/\\])vitest(?:\.[^/\\]+)?\.config\.ts$/u.test(arg),
-  );
   if (
     hasExplicitVitestConfigArg(argv) ||
     hasAlternateVitestRootArg(argv) ||
     hasExplicitVitestProjectArg(argv) ||
-    (resolveExplicitVitestMode(argv) === "watch" && !hasConfigTarget) ||
     hasNonRunVitestSubcommand(argv) ||
     hasExplicitDisabledRunFlag(argv) ||
     (explicitTestsOnly &&
       collectVitestFileFilters(argv).some((arg) => !isExplicitTestFileArg(arg))) ||
-    targets.length === 0
+    collectExplicitProjectRouterTargetArgs(argv, cwd).length === 0
   ) {
     return null;
   }
@@ -1052,13 +1063,9 @@ export async function runVitest(
     : config === null && !sourceMode && process.cwd() === repoRoot
       ? "vitest.config.ts"
       : "";
+  assertVitestWatchHost(relativeConfig, watch, env);
   if (relativeConfig === "test/vitest/vitest.ui-e2e.config.ts" && (execution || watch)) {
     if (process.platform === "linux" && isSecretEgressProxyEnv(env, "HTTP_PROXY")) {
-      if (watch) {
-        throw new Error(
-          "Control UI watch mode cannot observe host edits in an isolated snapshot. Run once without --watch, or watch on a keyless host.",
-        );
-      }
       const hostInput = Object.keys(env).find(
         (key) =>
           env[key] &&

@@ -218,6 +218,29 @@ describe("isolated Vitest admission", () => {
       }
     },
   );
+  it.skipIf(process.platform !== "linux")(
+    "refuses delegated protected UI watch before preparing the host",
+    async () => {
+      using prepare = vi.spyOn(chromiumSetup, "ensurePlaywrightChromium").mockReturnValue(7);
+      using hostRun = vi.spyOn(runtimeSetup, "prepareVitestRuntime").mockResolvedValue(1);
+      using _ = vi.spyOn(egressEnv, "isSecretEgressProxyEnv").mockReturnValue(true);
+      const previousExit = process.exitCode;
+      const uiConfig = "test/vitest/vitest.ui-e2e.config.ts";
+      try {
+        for (const args of [
+          [uiConfig, "--watch"],
+          ["watch", uiConfig],
+          ["ui/src/e2e/chat-history-reading-stability.e2e.test.ts", "--watch"],
+        ]) {
+          await expect(runVitest(vi.fn(), args, {})).rejects.toThrow(/watch.*snapshot/iu);
+        }
+        expect(prepare).not.toHaveBeenCalled();
+        expect(hostRun).not.toHaveBeenCalled();
+      } finally {
+        process.exitCode = previousExit;
+      }
+    },
+  );
   const testName = "literal shell ; $()";
   const uiConfig = "test/vitest/vitest.ui-e2e.config.ts";
   it.each([

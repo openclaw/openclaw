@@ -26,15 +26,17 @@ Forward native Vitest listing after the selected project and `--`. For example,
 lists that project's files without running its tests. The wrapper consumes the
 separator after the selected targets; a further `--` is preserved as Vitest's
 end-of-options marker.
-Listings do not update the execution durations used for shard scheduling.
+These positional `list` commands do not update the execution durations used for shard scheduling.
 
 Plain-text `list --filesOnly` supports multiple projects. For JSON output, run
 one command per project with distinct filenames: the wrapper forwards the same
 `--json` option to every selected config and rejects shared destinations before
 execution. Ordinary test-run JSON aggregation is unchanged. Relative destinations
 use the CLI `--root` or current directory for this check; use absolute paths when
-configs set different roots. JSON stdout, including JSON tag listings, requires
-one project invocation so the output remains one JSON value.
+configs set different roots. JSON stdout, including `list --listTags=json`,
+requires one project invocation so the output remains one JSON value. These
+listing guarantees apply to the positional `list` command, not standalone
+`--listTags` discovery.
 
 After updating Vitest, run `pnpm test:cli-options:gen`; use
 `pnpm test:cli-options:check` to verify the metadata without writing files. The

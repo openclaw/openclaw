@@ -595,10 +595,23 @@ registerHooks({resolve(specifier, context, nextResolve) {
 
   it("preserves explicit watch after a file without promoting literal watch filters", () => {
     expect(resolveExplicitVitestMode([file, "--watch"])).toBe("watch");
-    expect(resolveTestProjectsDelegationArgs([file, "--watch"])).toBeNull();
+    expect(resolveTestProjectsDelegationArgs([file, "--watch"])).toEqual([file, "--watch"]);
     expect(nativeCLI(resolveImplicitVitestArgs([file, "--watch"])).options.watch).toBe(true);
     expect(resolveExplicitVitestMode([file, "watch"])).toBeNull();
     expect(resolveExplicitVitestMode([file, "--", "--watch"])).toBeNull();
+  });
+
+  it("keeps file-first watch in the owning E2E project", () => {
+    const target = "src/commands/models.set.e2e.test.ts";
+    const args = [target, "--watch"];
+    expect(resolveTestProjectsDelegationArgs(args)).toEqual(args);
+    const [spec] = createVitestRunSpecs(args);
+    expect(spec?.config).toBe(e2eConfig);
+    const parsed = nativeCLI(
+      spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
+    );
+    expect(parsed.options.watch).toBe(true);
+    expect(parsed.filter).toContain(target);
   });
 
   it.each(["--watch", "watch", "dev"])("preserves positional config selection with %s", (mode) => {
