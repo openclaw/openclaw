@@ -346,14 +346,14 @@ Ordinary removal releases the checkout name first and deletes the files in the b
 
 ### Cleanup rules
 
-- **Scratch:** `.openclaw/tmp/` entries in worktrees, project checkouts, agent workspaces, and sandbox workspaces are deleted after **24 hours** unchanged, along with `node-coverage-*` runtime temp directories. Not configurable. Only live or queued runs protect them. Expired items show `file expired (scratch cleaned after 24 h)`. Symlinks are not followed. High Btrfs metadata reservations on the state volume defer scratch cleanup only; host I/O pressure also defers worktree removal. Other paths, such as `.openclaw/<name>`, are not scratch.
+- **Scratch:** After **24 hours** unchanged, cleanup deletes `.openclaw/tmp/` entries in worktrees, project checkouts, agent and sandbox workspaces, plus `node-coverage-*` temp directories. Not configurable. Only live or queued runs protect them. Expired items show `file expired (scratch cleaned after 24 h)`. Symlinks are not followed. High state-volume Btrfs metadata reservations defer scratch and automatic manifest cleanup. Host I/O pressure delays scratch, automatic manifest sweeps and paced removals at least five minutes. Other `.openclaw/<name>` paths aren't scratch.
 - **Run end:** removes the worktree without force only when `git status --porcelain` is empty and `git log HEAD --not --remotes --oneline` is empty. Otherwise it records why it kept it.
 - **Idle:** Workboard and session worktrees idle for 7 days (plus up to an hour) are snapshotted and removed, even if dirty. Archived or missing owners are eligible at once. Live or queued work protects them.
 - **Count:** enforces `worktreeMaxCount` ([eviction policy](#capacity-and-eviction)).
 - **Retention:** snapshots stay restorable for 30 days.
 - **Locks:** foreign Git worktree locks and nested user repositories are kept.
 
-Cleanup runs after startup, then hourly and when a session is archived. Idle cleanup starts at most one removal attempt every four seconds and pauses under Linux I/O pressure. It skips checkouts a process is still using. A [Gateway suspension](/gateway/external-apps#cooperative-host-suspension) stops the pass after any removal already under way; the next pass resumes. Changing the worktree root, capacity, agent workspaces, session storage, or sandbox mode cancels the current job; start a new one.
+Cleanup runs after startup, hourly and when a session is archived. Idle cleanup starts at most one removal attempt every four seconds and pauses under Linux I/O pressure. It skips checkouts a process is still using. A [Gateway suspension](/gateway/external-apps#cooperative-host-suspension) stops the pass after any removal already under way; the next pass resumes. Changing the worktree root, capacity, agent workspaces, session storage, or sandbox mode cancels the current job; start a new one.
 
 JSON progress reports `idleSkips` for live checkouts still inside their idle window (`notIdle`) and owners exempt from idle collection (`ownerKind`, including manual worktrees); these are not issues or deferrals. `removalPressure` counts five-minute I/O backoffs (`waits`, `waitedMs`, `waitingSince`). After an hour of uninterrupted pressure, each waiting removal logs one error.
 
