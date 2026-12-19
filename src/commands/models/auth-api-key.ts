@@ -1,8 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import {
-  findNormalizedProviderKey,
-  normalizeProviderId,
-} from "@openclaw/model-catalog-core/provider-id";
+import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
 import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   isProfileInCooldown,
@@ -14,6 +11,7 @@ import {
   prepareCandidateAuthProfileCredentialRead,
 } from "../../agents/auth-profiles/candidate-stores.js";
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
@@ -21,6 +19,7 @@ import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
+import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   captureBillingRoutesBeforeAuthStoreWrite,
   reportCommittedBillingRouteChanges,
@@ -70,6 +69,7 @@ export async function saveModelProviderApiKey(params: {
     throw new Error(validationError);
   }
   const config = params.config ?? (await loadValidConfigSnapshotOrThrow()).runtimeConfig;
+  const authProvider = resolveProviderIdForAuth(provider, { config });
   const validateCurrentCredential = (existing: AuthProfileCredential | undefined) => {
     if (existing?.type === "api_key" && existing.keyRef) {
       throw new Error(
@@ -78,7 +78,12 @@ export async function saveModelProviderApiKey(params: {
     }
     if (
       existing &&
-      (existing.type !== "api_key" || normalizeProviderId(existing.provider) !== provider)
+      (existing.type !== "api_key" ||
+        !isStoredCredentialCompatibleWithAuthProvider({
+          cfg: config,
+          provider,
+          credential: existing,
+        }))
     ) {
       throw new Error(
         "The API-key profile belongs to another sign-in. Manage that saved sign-in first.",
@@ -182,7 +187,7 @@ export async function saveModelProviderApiKey(params: {
     validateReplacement(store.profiles[profileId]);
     await upsertAuthProfileWithLockOrThrow({
       profileId,
-      credential: { type: "api_key", provider, key },
+      credential: { type: "api_key", provider: authProvider, key },
       agentDir,
       preserveApiKeyMetadata: true,
       resetFailureState: true,
@@ -225,7 +230,7 @@ export async function saveModelProviderApiKey(params: {
         let next = applyAuthProfileConfig(current, {
           ...current.auth?.profiles?.[profileId],
           profileId,
-          provider,
+          provider: authProvider,
           mode: "api_key",
         });
         if (id && next.models?.providers?.[id]) {
