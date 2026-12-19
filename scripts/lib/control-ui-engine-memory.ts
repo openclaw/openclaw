@@ -303,7 +303,9 @@ export async function createEngineMemoryCollector(page: Page, engine: ControlUiE
           ],
         };
       },
-      dispose() {},
+      dispose() {
+        return Promise.resolve();
+      },
     };
   }
   if (engine === "webkit") {
