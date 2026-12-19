@@ -127,6 +127,57 @@ it("retains pre-start messages and permits synchronous delivery from the started
   });
 });
 
+it("yields while applying a burst of ten transcript-sized replies", async () => {
+  const { worker, port, peer, context } = fixture();
+  const payload = "x".repeat(256 * 1024);
+  const delivered: number[] = [];
+  let firstTurnMs = 0;
+  const completed = Promise.withResolvers<void>();
+  worker.on("message", (message) => {
+    if (
+      !message ||
+      typeof message !== "object" ||
+      !("taskId" in message) ||
+      typeof message.taskId !== "number"
+    ) {
+      throw new Error("Expected a task reply");
+    }
+    const startedAt = performance.now();
+    while (performance.now() - startedAt < 12) {}
+    delivered.push(message.taskId);
+    if (delivered.length === 10) {
+      completed.resolve();
+    }
+  });
+  worker.on("started", () => {
+    const startedAt = performance.now();
+    context.run("servicing", () => worker.serviceTaskPort());
+    firstTurnMs = performance.now() - startedAt;
+  });
+  const buffered = once(port, "message");
+  for (let index = 0; index < 10; index++) {
+    peer.postMessage(
+      {
+        status: "ok",
+        taskId: index + 1,
+        value: { ok: true, value: { kind: "history-page", messages: [payload] } },
+      },
+      [],
+    );
+  }
+  await buffered;
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
+  context.run("starting", () => worker.receive({ type: "created", id: 1, threadId: 102 }));
+
+  expect(firstTurnMs).toBeLessThan(100);
+  expect(delivered.length).toBeLessThan(10);
+  await completed.promise;
+  expect(delivered).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+});
+
 it("discards buffered data when its native owner fails before startup without inventing exit", async () => {
   const { worker, port, peer, handles } = fixture();
   const events: unknown[] = [];
