@@ -27,6 +27,11 @@ const mocks = await vi.hoisted(async () => ({
   ),
   emitReachableGatewayAuthDiagnostic: vi.fn(async (_params: unknown) => false),
   formatHealthChannelLines: vi.fn(() => []),
+  formatMissingChildRuntimeWarning: vi.fn((viability: { execPath: string; available: boolean }) =>
+    viability.available
+      ? undefined
+      : `The Node.js runtime this Gateway started with (${viability.execPath}) can no longer start worker processes, likely because it was upgraded or removed. Restart the Gateway.`,
+  ),
   gatewayStatusCommand: vi.fn(async (_opts: unknown, _runtime: unknown) => {}),
   gatewayAuthTokenCommand: vi.fn(async (_runtime: unknown) => {}),
   consumeGatewayRestartHandoffSync: vi.fn(),
@@ -67,6 +72,11 @@ vi.mock("../../commands/health.js", () => ({
   emitReachableGatewayAuthDiagnostic: mocks.emitReachableGatewayAuthDiagnostic,
   formatHealthChannelLines: mocks.formatHealthChannelLines,
   readNonObservingHealthConfig: async () => ({}),
+}));
+
+// mock-isolation: Use the recorded runtime warning shape without probing this process.
+vi.mock("../../infra/child-runtime-viability.js", () => ({
+  formatMissingChildRuntimeWarning: mocks.formatMissingChildRuntimeWarning,
 }));
 
 vi.mock("../../config/read-best-effort-config.runtime.js", () => ({
@@ -242,6 +252,24 @@ describe("gateway register option collisions", () => {
       localPortOverride: 19081,
       json: true,
     });
+  });
+
+  it("shows degraded instead of OK when the child runtime cannot launch", async () => {
+    callGatewayCli.mockResolvedValueOnce({
+      ok: true,
+      durationMs: 3,
+      channels: {},
+      childRuntime: { execPath: "/opt/homebrew/Cellar/node/26.13.1_2/bin/node", available: false },
+    });
+
+    await parse("health");
+
+    const lines = defaultRuntime.log.mock.calls.map(([line]) => stripAnsi(String(line)));
+    expect(lines).toContain("DEGRADED (3ms)");
+    expect(lines).not.toContain("OK (3ms)");
+    expect(lines).toContain(
+      "Gateway runtime: The Node.js runtime this Gateway started with (/opt/homebrew/Cellar/node/26.13.1_2/bin/node) can no longer start worker processes, likely because it was upgraded or removed. Restart the Gateway.",
+    );
   });
 
   it("loads health presentation only for text output", async () => {

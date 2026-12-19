@@ -410,18 +410,41 @@ export function registerGatewayCli(program: Command) {
             defaultRuntime.writeJson(result);
             return;
           }
-          const [{ formatHealthChannelLines }, { styleHealthChannelLine }] = await Promise.all([
+          const [
+            { formatHealthChannelLines },
+            { styleHealthChannelLine },
+            { formatMissingChildRuntimeWarning },
+          ] = await Promise.all([
             import("../../commands/health.js"),
             import("../../../packages/terminal-core/src/health-style.js"),
+            import("../../infra/child-runtime-viability.js"),
           ]);
           const rich = isRich();
           const obj: Record<string, unknown> =
             result && typeof result === "object" ? (result as Record<string, unknown>) : {};
           const durationMs = typeof obj.durationMs === "number" ? obj.durationMs : null;
+          const childRuntime =
+            obj.childRuntime && typeof obj.childRuntime === "object"
+              ? (obj.childRuntime as Record<string, unknown>)
+              : null;
+          const childRuntimeWarning =
+            childRuntime &&
+            typeof childRuntime.execPath === "string" &&
+            typeof childRuntime.available === "boolean"
+              ? formatMissingChildRuntimeWarning({
+                  execPath: childRuntime.execPath,
+                  available: childRuntime.available,
+                })
+              : undefined;
           defaultRuntime.log(colorize(rich, theme.heading, "Gateway Health"));
           defaultRuntime.log(
-            `${colorize(rich, theme.success, "OK")}${durationMs != null ? ` (${durationMs}ms)` : ""}`,
+            `${colorize(rich, childRuntimeWarning ? theme.warn : theme.success, childRuntimeWarning ? "DEGRADED" : "OK")}${durationMs != null ? ` (${durationMs}ms)` : ""}`,
           );
+          if (childRuntimeWarning) {
+            defaultRuntime.log(
+              colorize(rich, theme.warn, `Gateway runtime: ${childRuntimeWarning}`),
+            );
+          }
           if (obj.channels && typeof obj.channels === "object") {
             for (const line of formatHealthChannelLines(obj as HealthSummary)) {
               defaultRuntime.log(styleHealthChannelLine(line, rich));
