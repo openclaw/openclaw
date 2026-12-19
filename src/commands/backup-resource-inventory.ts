@@ -329,14 +329,12 @@ function createBackupPathPolicy({
   const volatilePlan = { stateDirs: [stateDir] };
   const isVolatile = (sourcePath: string): boolean => {
     const candidate = path.resolve(sourcePath);
-    const ownedPath = protectedPaths.some((protectedPath) =>
-      isPathInside(protectedPath, candidate),
-    );
     return (
       (candidate !== stateDir &&
-        !protectedPaths.some((protectedPath) => isPathInside(candidate, protectedPath)) &&
-        isTransientBackupPath(candidate)) ||
-      (!ownedPath && isVolatileBackupPath(candidate, volatilePlan))
+        isTransientBackupPath(candidate) &&
+        !protectedPaths.some((protectedPath) => isPathInside(candidate, protectedPath))) ||
+      (isVolatileBackupPath(candidate, volatilePlan) &&
+        !protectedPaths.some((protectedPath) => isPathInside(protectedPath, candidate)))
     );
   };
 
