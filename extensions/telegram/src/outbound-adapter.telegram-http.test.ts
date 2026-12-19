@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
+import type { MessageReceiptPart } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import type { MessagePresentationButton } from "openclaw/plugin-sdk/interactive-runtime";
@@ -272,6 +273,59 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       expect(fields.reply_markup).toEqual(
         replyMarkup({ text: "Continue", callback_data: "tgcmd:/continue" }),
       );
+    },
+  );
+
+  it.each([
+    { source: "implicit", mode: "first", topic: undefined, lastReply: undefined },
+    { source: "implicit", mode: "first", topic: "77", lastReply: undefined },
+    { source: "explicit", mode: "first", topic: undefined, lastReply: "7" },
+    { source: "implicit", mode: "all", topic: "77", lastReply: "7" },
+  ] as const)(
+    "reports accepted media replies during and after $source $mode delivery to topic $topic",
+    async ({ source, mode, topic, lastReply }) => {
+      const mediaUrls = await Promise.all(
+        Array.from({ length: 11 }, async (_, index) => {
+          const file = path.join(mediaDir, `album-${index}.png`);
+          await fs.copyFile(photoPath, file);
+          return file;
+        }),
+      );
+      const placement = (part: MessageReceiptPart) => [
+        part.platformMessageId,
+        part.threadId,
+        part.replyToId,
+        part.nativeReplyAbsent,
+      ];
+      const progress: ReturnType<typeof placement>[] = [];
+      const { receipt } = await sendPayload(
+        { text: "Album", mediaUrls },
+        {
+          to: "-100123",
+          mediaLocalRoots: [mediaDir],
+          replyToId: "7",
+          replyToIdSource: source,
+          replyToMode: mode,
+          threadId: topic,
+          onDeliveryResult: (delivery) => {
+            progress.push(...delivery.receipt.parts.map(placement));
+          },
+        },
+      );
+      expectMethods("sendMediaGroup", "sendPhoto");
+      expect(
+        requests.map(({ fields }) => [fields.reply_to_message_id, fields.reply_parameters]),
+      ).toEqual([
+        ["7", undefined],
+        [lastReply, undefined],
+      ]);
+      const expected = [
+        ...Array.from({ length: 10 }, (_, i) => [String(1001 + i), topic, "7", undefined]),
+        ["2", topic, lastReply, lastReply ? undefined : true],
+      ];
+      expect(progress).toEqual(expected);
+      expect(receipt.parts.map(placement)).toEqual(expected);
+      expect(receipt.replyToId).toBe("7");
     },
   );
 

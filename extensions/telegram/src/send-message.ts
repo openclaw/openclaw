@@ -96,12 +96,7 @@ export async function sendMessageTelegram(
         requestedThreadId,
         successfulSendThread: threadSpec,
         onPrepared: (delivery) => {
-          deliveryResults.push({
-            ...delivery,
-            receipt:
-              delivery.receipt ??
-              createMessageReceiptFromOutboundResults({ results: [delivery], kind: params.kind }),
-          });
+          deliveryResults.push(delivery);
           params.onPrepared?.(delivery);
         },
         onDeliveryResult: opts.onDeliveryResult,
@@ -178,33 +173,28 @@ export async function sendMessageTelegram(
     const messageEffectParams = resolveTelegramMessageEffectParams(chatId, opts.messageEffectId);
     const pendingMessageEffectParams = () =>
       sender.parts.length === 0 ? messageEffectParams : undefined;
+    const mediaDeliveryParams = (part: (typeof sender.parts)[number]) =>
+      ({
+        messageId: part.messageId,
+        message: part.result,
+        fallbackChatId: chatId,
+        acceptedReplyToMessageId:
+          resolveAcceptedReplyToMessageId(toAcceptedThreadScopedParams(part.acceptedParams)) ??
+          null,
+        kind: opts.asVoice && threadSpec?.id === undefined ? "voice" : "media",
+      }) as const;
     const buildMediaReceipt = () => {
       const deliveries = new Map(deliveryResults.map((delivery) => [delivery.messageId, delivery]));
-      const results = sender.parts.map((part) => {
-        const messageId = String(part.messageId);
-        const delivery =
-          deliveries.get(messageId) ??
+      const results = sender.parts.map(
+        (part) =>
+          deliveries.get(String(part.messageId)) ??
           buildTelegramProviderDeliveryResult({
-            message: part.result,
-            messageId,
-            fallbackChatId: chatId,
+            ...mediaDeliveryParams(part),
             requestedTo,
             requestedThreadId,
             successfulSendThread: threadSpec,
-            kind: "media",
-          });
-        const replyToId = resolveAcceptedReplyToMessageId(
-          toAcceptedThreadScopedParams(part.acceptedParams),
-        )?.toString();
-        return {
-          ...delivery,
-          receipt: createMessageReceiptFromOutboundResults({
-            results: [delivery],
-            kind: "media",
-            ...(replyToId ? { replyToId } : {}),
           }),
-        };
-      });
+      );
       const receipt = createMessageReceiptFromOutboundResults({ results, kind: "media" });
       receipt.parts.forEach((part, index) => {
         part.index = index;
@@ -407,7 +397,6 @@ export async function sendMessageTelegram(
         mediaParts,
         async (part) => {
           const deliveredCaption = part.plainText || undefined;
-          const resolvedChatId = String(part.result.chat?.id ?? chatId);
           const meta = {
             ...(deliveredCaption ? { telegramDeliveredText: deliveredCaption } : {}),
             telegramHasInlineKeyboard: part.hasInlineKeyboard,
@@ -418,11 +407,8 @@ export async function sendMessageTelegram(
             agentId: ownerAgentId,
           });
           await reportDelivery({
-            messageId: part.messageId,
-            fallbackChatId: resolvedChatId,
-            message: part.result,
+            ...mediaDeliveryParams(part),
             meta,
-            kind: "media",
             onPrepared: (delivery) => {
               mediaDeliveryResult = delivery;
             },
@@ -440,7 +426,6 @@ export async function sendMessageTelegram(
       );
       const mediaMessageId = resolveTelegramMessageIdOrThrow(lastMedia.result, "media send");
       const resolvedChatId = String(lastMedia.result.chat?.id ?? chatId);
-      const acceptedMediaParams = toAcceptedThreadScopedParams(lastMedia.acceptedParams);
       recordActivity();
 
       if (followUpText) {
@@ -486,30 +471,7 @@ export async function sendMessageTelegram(
           await recordMediaPromptContext(false);
           return sender.fail(error);
         }
-        const mediaReplyToId = resolveAcceptedReplyToMessageId(acceptedMediaParams)?.toString();
-        const receipt = createMessageReceiptFromOutboundResults({
-          results: [
-            mediaDeliveryResult ?? { messageId: String(mediaMessageId), chatId: resolvedChatId },
-            textResult,
-          ],
-          kind: "text",
-        });
-        if (mediaReplyToId) {
-          receipt.replyToId = mediaReplyToId;
-        }
-        receipt.parts = receipt.parts.map((part, index) => ({
-          ...part,
-          index,
-          ...(index === 0 ? { kind: "media" } : {}),
-          ...(mediaReplyToId && (index === 0 || (!textResult.receipt && !singleUseReplyTo))
-            ? { replyToId: mediaReplyToId }
-            : {}),
-        }));
-        return {
-          ...textResult,
-          chatId: resolvedChatId,
-          receipt,
-        };
+        return { ...textResult, chatId: resolvedChatId, receipt: buildMediaReceipt() };
       }
 
       return mediaDeliveryResult?.meta?.telegramHasInlineKeyboard
