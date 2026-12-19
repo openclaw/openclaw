@@ -1,3 +1,4 @@
+import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
 import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import type { AuthProfileCredential, AuthProfileStore } from "../../agents/auth-profiles/types.js";
@@ -189,18 +190,24 @@ export async function isAudioOnlyProbeProfile(params: {
             return policy.compatible && policy.authRequirement !== null;
           })
         : [];
-  return (
-    routes.length > 0 &&
-    routes.every((route) => route.baseUrl && URL.parse(route.baseUrl)) &&
-    bindings.every((entry) => {
-      const baseUrl = entry.baseUrl ?? cfg.tools?.media?.audio?.baseUrl;
-      return Boolean(
-        baseUrl?.trim() &&
-        URL.parse(baseUrl) &&
-        routes.every((route) => !modelTransportRoutesPhysicallyMatch(route, { baseUrl })),
-      );
-    })
-  );
+  if (!routes.length || routes.some((route) => !route.baseUrl || !URL.parse(route.baseUrl))) {
+    return false;
+  }
+  const { resolveProviderRequestEndpoint } =
+    await import("../../media-understanding/provider-execution.js");
+  return bindings.every((entry) => {
+    const { baseUrl } = resolveProviderRequestEndpoint({
+      cfg,
+      entry,
+      config: cfg.tools?.media?.audio,
+      providerId: normalizeMediaProviderId(entry.provider ?? ""),
+    });
+    return Boolean(
+      baseUrl?.trim() &&
+      URL.parse(baseUrl) &&
+      routes.every((route) => !modelTransportRoutesPhysicallyMatch(route, { baseUrl })),
+    );
+  });
 }
 
 export async function loadProbeModelCatalog(

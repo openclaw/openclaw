@@ -527,43 +527,55 @@ it.each([
   }
 });
 
-it.each([false, true])("checks the catalog-selected endpoint (shared=%s)", async (shared) => {
-  await state.writeAuthProfiles({
-    version: 1,
-    profiles: {
-      [audioProfileId]: { type: "api_key", provider: "openai", key: "test-audio-only-key" },
-    },
-  });
-  const cfg = privateAudioConfig();
-  cfg.models = {
-    mode: "replace",
-    providers: {
-      openai: providerConfig({
-        baseUrl: shared ? "https://api.openai.com/v1" : audioBaseUrl,
-        models: [
-          configuredChatModel("declared-chat", shared ? audioBaseUrl : "https://api.openai.com/v1"),
-        ],
-      }),
-    },
-  };
-  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected discovery"));
-  const input = probeInput(cfg, { profileIds: [audioProfileId] });
-  input.modelCandidates = [];
-  expect((await probe.runAuthProbes(input)).results).toMatchObject([
-    {
-      profileId: audioProfileId,
-      ...(shared ? { status: "ok" } : { status: "skipped", reasonCode: "media_endpoint" }),
-    },
-  ]);
-  expect(fetch).not.toHaveBeenCalled();
-  if (shared) {
-    expect(mocks.runner).toHaveBeenCalledWith(
-      expect.objectContaining({ authProfileId: audioProfileId, model: "declared-chat" }),
-    );
-  } else {
-    expect(mocks.runner).not.toHaveBeenCalled();
-  }
-});
+it.each(["private", "shared", "inherited"] as const)(
+  "checks the catalog-selected endpoint (%s)",
+  async (scenario) => {
+    const shared = scenario === "shared";
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        [audioProfileId]: { type: "api_key", provider: "openai", key: "test-audio-only-key" },
+      },
+    });
+    const cfg = privateAudioConfig();
+    if (scenario === "inherited") {
+      delete cfg.tools!.media!.models![0]!.baseUrl;
+    }
+    cfg.models = {
+      mode: "replace",
+      providers: {
+        openai: providerConfig({
+          baseUrl: shared ? "https://api.openai.com/v1" : audioBaseUrl,
+          models: [
+            configuredChatModel(
+              "declared-chat",
+              shared ? audioBaseUrl : "https://api.openai.com/v1",
+            ),
+          ],
+        }),
+      },
+    };
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected discovery"));
+    const input = probeInput(cfg, { profileIds: [audioProfileId] });
+    input.modelCandidates = [];
+    expect((await probe.runAuthProbes(input)).results).toMatchObject([
+      {
+        profileId: audioProfileId,
+        ...(shared ? { status: "ok" } : { status: "skipped", reasonCode: "media_endpoint" }),
+      },
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+    if (shared) {
+      expect(mocks.runner).toHaveBeenCalledWith(
+        expect.objectContaining({ authProfileId: audioProfileId, model: "declared-chat" }),
+      );
+    } else {
+      expect(mocks.runner).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it("skips private audio SecretRefs before resolving them", async () => {
   await state.writeAuthProfiles({

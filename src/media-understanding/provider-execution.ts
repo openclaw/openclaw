@@ -74,17 +74,24 @@ export function resolveMediaRequestHeaders(
   );
 }
 
-export function resolveProviderRequestContext(params: {
+type ProviderRequestContextParams = {
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
   config?: MediaUnderstandingConfig;
   providerId: string;
-}) {
+};
+
+export function resolveProviderRequestEndpoint(params: ProviderRequestContextParams) {
   const providerConfig = findNormalizedProviderValue(
     params.cfg.models?.providers,
     params.providerId,
   );
   const baseUrl = params.entry.baseUrl ?? params.config?.baseUrl ?? providerConfig?.baseUrl;
+  return { providerConfig, baseUrl };
+}
+
+export function resolveProviderRequestContext(params: ProviderRequestContextParams) {
+  const { providerConfig, baseUrl } = resolveProviderRequestEndpoint(params);
   const mergedHeaders: Record<string, string> = {};
   for (const headers of [providerConfig?.headers, params.config?.headers, params.entry.headers]) {
     for (const [key, value] of Object.entries(headers ?? {})) {
