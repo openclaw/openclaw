@@ -14,9 +14,11 @@ import * as configModule from "../../config/config.js";
 import { createSnapshot } from "../../config/mutate.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  claimAgentRunApprovalAuthority,
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
   resetAgentRunRegistryForTest,
+  retainedAgentRunApprovalAuthorityCancellationCountForTest,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
@@ -284,6 +286,25 @@ describe("Full Access delegated chat", () => {
       }
       await pending;
     }
+  });
+
+  it("releases retained cancellation signals after a delegated config review refusal", async () => {
+    const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "typed");
+    const controller = new AbortController();
+    const approvalAuthority = claimAgentRunApprovalAuthority(fixture.authority, [
+      controller.signal,
+    ]);
+    const call = await fixture.callChat("config set mcp.servers.docs.args[1] synthetic-value", {
+      approvalAuthority,
+      approvalSignals: [controller.signal],
+    });
+    expect(call).toMatchObject({
+      ok: true,
+      payload: { reply: expect.stringContaining("No change was made. Retry with config set") },
+    });
+    expect(fixture.runConfigSet).not.toHaveBeenCalled();
+    expect(fixture.broadcast).not.toHaveBeenCalled();
+    expect(retainedAgentRunApprovalAuthorityCancellationCountForTest()).toBe(0);
   });
 
   it.each([

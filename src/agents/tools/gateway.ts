@@ -9,6 +9,7 @@ import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/serv
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { getRuntimeConfig, resolveGatewayPort } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createAgentRuntimeAutomaticChangePolicyHandoff } from "../../gateway/agent-runtime-automatic-change-policy.js";
 import {
   createAgentRuntimeExecutionLineageHandoff,
   readAgentRuntimeExecutionLineage,
@@ -119,6 +120,7 @@ const APPROVAL_RUNTIME_METHODS = new Set<string>([
 const AGENT_RUNTIME_IDENTITY_METHODS = new Set<string>([
   "exec.approval.request",
   "plugin.approval.request",
+  "openclaw.chat",
   "wake",
   "cron.list",
   "cron.get",
@@ -286,6 +288,9 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     throw new Error("trusted operational run instance required for this gateway call");
   }
   let lineageHandoff: ReturnType<typeof createAgentRuntimeExecutionLineageHandoff>;
+  let automaticChangePolicyHandoff: ReturnType<
+    typeof createAgentRuntimeAutomaticChangePolicyHandoff
+  >;
   try {
     const sessionSpawnContext = getGatewaySessionSpawnContext();
     const parentExecutionIdentityToken = getGatewaySessionSpawnParentExecutionIdentityToken();
@@ -313,19 +318,54 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
       throw new Error("execution lineage handoff could not bind the parent admission");
     }
     const approvalSignals =
-      params.method === "exec.approval.request" || params.method === "plugin.approval.request"
+      params.method === "exec.approval.request" ||
+      params.method === "plugin.approval.request" ||
+      params.method === "openclaw.chat"
         ? [...(identity.approvalSignals ?? []), ...(params.signal ? [params.signal] : [])]
         : undefined;
     const approvalAuthority =
       activeAuthority && approvalSignals?.length
         ? claimAgentRunApprovalAuthority(activeAuthority, approvalSignals)
         : activeAuthority;
+    // Hand the current-policy closure to the target Gateway for a signed wire Full Access
+    // grant. The token carries only this opaque id; the closure itself never leaves the
+    // process as data, and a missing closure still routes the change to a human.
+    automaticChangePolicyHandoff =
+      params.method === "openclaw.chat" &&
+      identity.fullPermission === true &&
+      identity.assertAutoApproveChangesCurrent &&
+      approvalAuthority
+        ? createAgentRuntimeAutomaticChangePolicyHandoff({
+            agentId: identity.agentId,
+            sessionKey: identity.sessionKey,
+            operationalRunInstance: identity.operationalRunInstance,
+            delegatedAuthority: approvalAuthority,
+            assertion: identity.assertAutoApproveChangesCurrent,
+          })
+        : undefined;
+    // The caller context carries a tri-state consent (boolean), while the token
+    // contract accepts only an explicit `true`. Take the fact out of the spread so a
+    // false or absent value can never reach the token input, and re-add it below only
+    // for the chat handoff that actually carries human advance consent.
+    const { sessionFullAccessConsent: callerSessionFullAccessConsent, ...carriedIdentity } =
+      identity;
+    const chatSessionFullAccessConsent =
+      params.method === "openclaw.chat" && callerSessionFullAccessConsent === true
+        ? ({ sessionFullAccessConsent: true } as const)
+        : {};
     const prepared: AgentRuntimeIdentityTokenParams = {
-      ...identity,
+      ...carriedIdentity,
       operationalRunInstance: identity.operationalRunInstance,
       ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
       approvalAuthority,
+      fullPermission: params.method === "openclaw.chat" && identity.fullPermission === true,
+      // Only the chat handoff needs explicit consent; a general Full Access grant is
+      // not advance consent for session-wide operations.
+      ...chatSessionFullAccessConsent,
       ...(lineageHandoff ? { executionIdentityToken: undefined } : {}),
+      ...(automaticChangePolicyHandoff
+        ? { automaticChangePolicyHandoffId: automaticChangePolicyHandoff.id }
+        : {}),
       ...(lineageHandoff
         ? { executionLineageHandoffId: lineageHandoff.id }
         : sessionSpawnContext
@@ -342,6 +382,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     return runtimeIdentity;
   } catch (error) {
     lineageHandoff?.revoke();
+    automaticChangePolicyHandoff?.revoke();
     if (optionalLocalIdentity && !params.required) {
       return undefined;
     }

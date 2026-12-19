@@ -113,6 +113,8 @@ export type AgentRunRegistryState = {
   delegatedAuthorityClosedHandlers?: Set<
     (authority: AgentRunDelegatedAuthority, approvalReason?: AgentRunApprovalClosureReason) => void
   >;
+  /** Exact tool signals bound to each approval claim, retained until the admitted write settles. */
+  approvalClaimCancellationSignals?: Map<string, readonly AbortSignal[]>;
   version: number;
 };
 

@@ -495,6 +495,57 @@ export function claimAgentRunApprovalAuthority(
   return leases.claim(context.delegatedAuthority, parent, inputSignals);
 }
 
+/**
+ * Snapshots a live claim's tool signals before its lease can retire, so a delegated
+ * approval write that outlives the source run still observes an exact tool Stop.
+ * Callers must release the claim once the write settles.
+ */
+export function retainAgentRunApprovalAuthorityCancellation(
+  authority: AgentRunDelegatedAuthority,
+): boolean {
+  const state = getAgentRunRegistryState();
+  const signals = state.contexts
+    .get(authority.operationalRunInstance.runId)
+    ?.approvalLeases?.getSignals(authority.claimId);
+  if (!signals || signals.length === 0) {
+    return false;
+  }
+  const retained = (state.approvalClaimCancellationSignals ??= new Map());
+  if (retained.has(authority.claimId)) {
+    return false;
+  }
+  retained.set(authority.claimId, [...signals]);
+  return true;
+}
+
+export function releaseAgentRunApprovalAuthorityCancellation(
+  authority: AgentRunDelegatedAuthority,
+): void {
+  getAgentRunRegistryState().approvalClaimCancellationSignals?.delete(authority.claimId);
+}
+
+export function retainedAgentRunApprovalAuthorityCancellationCountForTest(): number {
+  return getAgentRunRegistryState().approvalClaimCancellationSignals?.size ?? 0;
+}
+
+export function isAgentRunApprovalAuthorityToolCancelled(
+  authority: AgentRunDelegatedAuthority,
+): boolean {
+  const state = getAgentRunRegistryState();
+  if (
+    state.approvalClaimCancellationSignals
+      ?.get(authority.claimId)
+      ?.some((signal) => signal.aborted) === true
+  ) {
+    return true;
+  }
+  return (
+    state.contexts
+      .get(authority.operationalRunInstance.runId)
+      ?.approvalLeases?.isSignalAborted(authority.claimId) === true
+  );
+}
+
 export function releaseAgentRunDelegatedAuthority(authority: AgentRunDelegatedAuthority): boolean {
   const { runId, instanceId } = authority.operationalRunInstance;
   const context = getAgentRunContext(runId);
@@ -761,6 +812,7 @@ export function resetAgentRunRegistryForTest(): void {
   resetAgentRunUsageForTest();
   state.contexts.clear();
   state.owners.clear();
+  state.approvalClaimCancellationSignals?.clear();
   state.queuedRunContextLeases = undefined;
   if (hadRunContexts) {
     bumpAgentRunIndexVersion();
