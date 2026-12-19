@@ -106,15 +106,15 @@ export function projectSessionList(
     }
     roots.push(row);
   }
-  const rootKeys = new Set(roots.map((row) => row.key));
+  const rootsByKey = new Map(roots.map((row) => [row.key, row]));
   const visibleRoot = (key: string) => {
     let root: string | undefined = key;
     const seen = new Set<string>();
-    while (root && !rootKeys.has(root) && !seen.has(root)) {
+    while (root && !rootsByKey.has(root) && !seen.has(root)) {
       seen.add(root);
       root = continued.get(root) ?? resolveUiSessionNavigationParentKey(subagentsByKey.get(root));
     }
-    return root && rootKeys.has(root) ? root : undefined;
+    return root && rootsByKey.has(root) ? root : undefined;
   };
   const runningBackground = new Set<string>();
   for (const row of copies.values()) {
@@ -136,8 +136,17 @@ export function projectSessionList(
       subagents.set(root, [row]);
     }
   }
-  const pinned = roots.filter((row) => row.pinned === true);
-  const rest = roots.filter((row) => row.pinned !== true);
+  const pinned = new Map<string, GatewaySessionRow>();
+  for (const row of rows) {
+    if (row.pinned && !subagentsByKey.has(row.key)) {
+      const key = visibleRoot(row.key);
+      const current = key && rootsByKey.get(key);
+      if (current) {
+        pinned.set(current.key, current);
+      }
+    }
+  }
+  const rest = pinned.size ? roots.filter((row) => !pinned.has(row.key)) : roots;
   const mode = props.groupBy;
   const grouped: SessionListGroup[] =
     mode === "none"
@@ -151,10 +160,13 @@ export function projectSessionList(
         });
   const labeled = mode === "agent" ? labelAgentGroups(grouped, props) : grouped;
   return {
-    groups: [...(pinned.length ? [{ id: PINNED_GROUP_ID, rows: pinned }] : []), ...labeled],
+    groups: [
+      ...(pinned.size ? [{ id: PINNED_GROUP_ID, rows: [...pinned.values()] }] : []),
+      ...labeled,
+    ],
     subagents,
     runningBackground,
-    rootKeys: [...rootKeys],
+    rootKeys: [...rootsByKey.keys()],
   };
 }
 

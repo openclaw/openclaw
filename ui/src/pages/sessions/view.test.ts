@@ -523,7 +523,10 @@ describe("sessions view", () => {
       forkSource: { sessionKey: copy.key, sessionId: "middle" },
       backgroundStatus: "done",
     });
-    await renderSettled([source, { ...copy, movedRunId: "inventory" }, latest, other, helper]);
+    await renderSettled([source, { ...copy, movedRunId: "inventory" }, latest, other, helper], {
+      personalSidebarEntries: [`session:${source.key}`],
+    });
+    expect(text(".session-list__heading")).toBe("Pinned");
     expect(keys()).toEqual([latest.key, other.key]);
     expect(text(".session-subagents-toggle")).toBe("1 subagent");
     expect(query(".session-row__spinner", query(".session-row")!)).not.toBeNull();

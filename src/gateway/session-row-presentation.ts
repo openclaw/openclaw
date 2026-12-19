@@ -768,24 +768,42 @@ export function prepareProjectedSessionPresentation(
             )
         : undefined;
     const route = parent?.entry.$backgroundTurn;
-    const attached = record.entry.$backgroundTurn;
-    const backgroundRunId =
-      attached &&
-      isSameSessionOccurrence(
-        { sessionId: attached.sourceId },
-        { sessionId: record.entry.sessionId },
-      ) &&
-      (attached.endedAt === undefined ||
-        projection
-          .selectEntries({ key: attached.key })
-          .some(
-            (target) =>
-              target.agentId === record.agentId &&
-              target.storeTarget.storePath === record.storeTarget.storePath &&
-              isSameSessionOccurrence(attached, target.entry),
-          ))
-        ? attached.runId
-        : undefined;
+    let backgroundRunId: string | undefined;
+    let backgroundChatKey: string | undefined;
+    if (record.entry.$backgroundTurn && !record.privateSource) {
+      const visited = new Set([record.key]);
+      let source: records.EntryRow = record;
+      while (source.entry.$backgroundTurn) {
+        const link = source.entry.$backgroundTurn;
+        if (
+          link.sourceId !== source.entry.sessionId ||
+          visited.has(link.key) ||
+          isIncognitoSessionKey(link.key)
+        ) {
+          break;
+        }
+        const copy = projection
+          .selectEntries({ key: link.key })
+          .find(
+            (candidate) =>
+              candidate.agentId === record.agentId &&
+              candidate.storeTarget.storePath === record.storeTarget.storePath &&
+              isSameSessionOccurrence(link, candidate.entry),
+          );
+        if (source === record && (copy || link.endedAt === undefined)) {
+          backgroundRunId = link.runId;
+        }
+        if (
+          !copy ||
+          !canReadLinkedEntry(copy.key, copy.entry, copy.agentId, copy.storeTarget.storePath)
+        ) {
+          break;
+        }
+        backgroundChatKey = copy.key;
+        visited.add(copy.key);
+        source = copy;
+      }
+    }
     const destination =
       parent &&
       route &&
@@ -826,7 +844,8 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[17] = continuation?.afterEntryId;
     recipientFacts[18] = continuation?.request;
     recipientFacts[19] = continuation?.status;
-    recipientFacts.length = 20;
+    recipientFacts[20] = backgroundChatKey;
+    recipientFacts.length = 21;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -852,6 +871,7 @@ export function prepareProjectedSessionPresentation(
     });
     if (backgroundRunId) {
       row.backgroundRunId = backgroundRunId;
+      row.backgroundChatKey = backgroundChatKey;
     }
     if (continuation) {
       row.workflowContinuation = true;

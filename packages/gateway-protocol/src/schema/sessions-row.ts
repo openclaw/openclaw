@@ -300,6 +300,7 @@ export const SessionRowSchema = Type.Object(
       }),
     ),
     backgroundRunId: Type.Optional(NonEmptyString),
+    backgroundChatKey: Type.Optional(NonEmptyString),
     movedRunId: Type.Optional(NonEmptyString),
     backgroundRequest: Type.Optional(NonEmptyString),
     backgroundStatus: Type.Optional(SessionRunStatusSchema),

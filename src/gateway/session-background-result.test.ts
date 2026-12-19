@@ -99,9 +99,19 @@ it("keeps the incoming and outgoing requests distinct in a nested copy", async (
         $backgroundTurn: { runId: "outgoing", sourceId: "b", key: next, sessionId: "c" },
       },
     );
+    await upsertSessionEntryCore(
+      { ...scope, sessionKey: next },
+      {
+        sessionId: "c",
+        updatedAt: 3,
+        parentSessionKey: middle,
+        forkSource: { sessionKey: middle, sessionId: "b" },
+      },
+    );
     using projection = await createTestProjection({ cfg, modelCatalog: [] });
     await projection.ensureMaterialized();
     const view = prepareProjectedSessionPresentation(projection);
+    expect(view.snapshot({ key: first, agentId: "main" }).row?.backgroundChatKey).toBe(next);
     expect(view.snapshot({ key: middle, agentId: "main" }).row).toMatchObject({
       parentSessionKey: first,
       sidebarRoot: true,

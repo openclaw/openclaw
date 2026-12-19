@@ -70,6 +70,9 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
   }
 
   protected foregroundChatKey(selectedSession: GatewaySessionRow | undefined) {
+    if (selectedSession?.backgroundChatKey) {
+      return selectedSession.backgroundChatKey;
+    }
     let returnToChat: string | undefined;
     if (selectedSession?.childSessions?.length || selectedSession?.backgroundRunId) {
       const copies = workflowContinuations(this.state?.sessionsResult?.sessions ?? []);

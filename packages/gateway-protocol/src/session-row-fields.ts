@@ -116,6 +116,7 @@ export const SESSION_SIDEBAR_ROW_FIELDS: ReadonlySet<string> = new Set([
   "placementMove",
   "forkSource",
   "backgroundRunId",
+  "backgroundChatKey",
   "movedRunId",
   "backgroundRequest",
   "backgroundStatus",

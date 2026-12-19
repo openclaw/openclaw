@@ -236,6 +236,10 @@ describe("chat pane header state", () => {
       workflowContinuation: true,
       forkSource: { sessionKey: row.key, sessionId: "source" },
     });
+    state.sessionsResult = sessionsResult([
+      { ...row, backgroundRunId: "replacement", backgroundChatKey: copy.key },
+    ]);
+    expect(getPaneTestRuntime(pane).render().sessionChat?.returnToChat).toBe(copy.key);
     state.sessionsResult = sessionsResult([{ ...row, childSessions: [copy.key] }, copy]);
     expect(move()).toBeUndefined();
     expect(getPaneTestRuntime(pane).render().sessionChat?.returnToChat).toBe(copy.key);
