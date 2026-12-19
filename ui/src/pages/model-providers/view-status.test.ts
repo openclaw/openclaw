@@ -143,6 +143,8 @@ it("uses the scoped quota once for a single login, retaining the collapsed summa
   });
   const container = mount(view);
   const summary = container.querySelector<HTMLButtonElement>(".provider-row__summary")!;
+  summary.click();
+  flush();
   expect(text(summary)).toContain("Pro");
   expect(text(summary)).toContain("Week 0% left");
   expect(text(container.querySelector(".provider-row__status"))).toBe("Week 0% left");

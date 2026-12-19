@@ -201,7 +201,7 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
   if (attention) {
     return <SettingsStatus kind={attention.kind} label={attention.label} />;
   }
-  if (checked?.kind === "muted") {
+  if (checked && checked.kind === "muted") {
     return <SettingsStatus {...checked} />;
   }
   if (!hasVerifiedProvider(card)) {
