@@ -70,6 +70,7 @@ import { formatForLog, logWs } from "../../ws-log.js";
 import { shouldScheduleBackgroundHealthRefresh } from "../health-refresh-admission.js";
 import { buildGatewaySnapshot, getHealthCache, getHealthVersion } from "../health-state.js";
 import { emitGatewayAuthSecurityEvent } from "./connect-auth-security.js";
+import { projectHelloFeatures } from "./hello-feature-catalog.js";
 import type {
   DeviceAuthorizedGatewayConnect,
   GatewayConnectPhaseContext,
@@ -216,7 +217,7 @@ export async function sendGatewayHello(
       controlUiBuildSource,
       connId,
     },
-    features: {
+    features: projectHelloFeatures(context.helloFeatureCatalogRevision, {
       methods: gatewayMethods.filter(
         (method) =>
           isOpenClawIdEnabled(context.configSnapshot.gateway?.openclawId) ||
@@ -283,6 +284,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.SKILL_PLUGIN_CATALOG_NAMES,
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
+        GATEWAY_SERVER_CAPS.SESSION_SIDE_CHAT,
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS)
           ? [GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS]
           : []),
@@ -309,7 +311,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.TALK_SESSION_CLOSE_DISPOSITION,
         GATEWAY_SERVER_CAPS.UPDATE_RUN_CONSENT_IDENTITY,
       ],
-    },
+    }),
     snapshot,
     ...(controlUiLocation
       ? { controlUiUrl: `${controlUiLocation.origin}${controlUiLocation.basePath}` }

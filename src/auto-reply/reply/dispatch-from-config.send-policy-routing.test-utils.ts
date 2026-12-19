@@ -27,6 +27,7 @@ import {
   requireBlockReplyHandler,
   createMessageToolOnlyDispatchArgs,
 } from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
 
@@ -169,16 +170,16 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       return [];
     });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx(ctx),
-      cfg: emptyConfig,
+    const result = await dispatchTestReply(
+      buildTestCtx(ctx),
+      emptyConfig,
       dispatcher,
       replyResolver,
-      replyOptions: {
+      {
         sourceReplyDeliveryMode: "message_tool_only",
         onBlockReplyQueued,
       },
-    });
+    );
 
     expect(result.queuedFinal).toBe(false);
     expect(result.sourceReplyDeliveryMode).toBe("message_tool_only");
@@ -297,16 +298,16 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       return [];
     });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ ChatType: "direct", SessionKey: "test:cancelled-block" }),
-      cfg: emptyConfig,
+    const result = await dispatchTestReply(
+      buildTestCtx({ ChatType: "direct", SessionKey: "test:cancelled-block" }),
+      emptyConfig,
       dispatcher,
       replyResolver,
-      replyOptions: {
+      {
         sourceReplyDeliveryMode: "message_tool_only",
         onBlockReplyQueued,
       },
-    });
+    );
     dispatcher.markComplete();
     await dispatcher.waitForIdle();
 
@@ -448,21 +449,21 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       dispatcher: firstDispatcher,
       replyOptions: { sourceReplyDeliveryMode: "message_tool_only" },
       replyResolver: async () => {
-        followupDispatch = dispatchReplyFromConfig({
-          ctx: buildTestCtx({
+        followupDispatch = dispatchTestReply(
+          buildTestCtx({
             Body: "follow up",
             MessageSid: "followup-message",
             Provider: "webchat",
             Surface: "webchat",
             SessionKey: "agent:main:main",
           }),
-          cfg: emptyConfig,
-          dispatcher: createDispatcher(),
-          replyResolver: async () => {
+          emptyConfig,
+          createDispatcher(),
+          async () => {
             order.push("followup");
             return { text: "second reply" };
           },
-        });
+        );
         await Promise.resolve();
         return firstReply;
       },
@@ -643,12 +644,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       return { text } satisfies ReplyPayload;
     });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx(ctx),
-      cfg,
-      dispatcher,
-      replyResolver,
-    });
+    const result = await dispatchTestReply(buildTestCtx(ctx), cfg, dispatcher, replyResolver);
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(result.queuedFinal).toBe(queuedFinal);
@@ -863,12 +859,12 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       return { text: "Rejected fallback final" } satisfies ReplyPayload;
     });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ ChatType: "direct" }),
-      cfg: emptyConfig,
+    const result = await dispatchTestReply(
+      buildTestCtx({ ChatType: "direct" }),
+      emptyConfig,
       dispatcher,
       replyResolver,
-    });
+    );
 
     expect(result).toMatchObject({ queuedFinal: true });
     expect(deliver).toHaveBeenCalledWith(
@@ -917,8 +913,8 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       return { text: "visible parent-model reply" } satisfies ReplyPayload;
     });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    const result = await dispatchTestReply(
+      buildTestCtx({
         ChatType: "direct",
         CommandSource: undefined,
         ModelParentSessionKey: parentSessionKey,
@@ -926,10 +922,10 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
         Surface: "telegram",
         SessionKey: childSessionKey,
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
       replyResolver,
-    });
+    );
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(sessionStoreMocks.loadSessionStoreEntry).toHaveBeenCalledWith({

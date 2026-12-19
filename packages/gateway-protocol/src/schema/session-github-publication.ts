@@ -140,12 +140,6 @@ export const GitHubPublicationEvidenceUploadSchema = closedObject({
 });
 export const SessionGitHubActionParamsSchema = Type.Union([
   closedObject({
-    action: Type.Literal("continue_pr"),
-    pullRequestUrl: GitHubPullRequestInspectSchema.properties.pullRequestUrl,
-    sessionKey: NonEmptyString,
-    agentId: Type.Optional(NonEmptyString),
-  }),
-  closedObject({
     ...GitHubPullRequestPrepareSchema.properties,
     sessionKey: NonEmptyString,
     agentId: Type.Optional(NonEmptyString),
@@ -201,13 +195,6 @@ export const SessionGitHubBaseRefreshResultSchema = closedObject({
   changedPaths: Type.Array(Type.String()),
   conflictPaths: Type.Array(Type.String()),
   review: Type.Optional(closedObject({ mode: Type.Literal("local"), base: NonEmptyString })),
-});
-export const SessionGitHubPullRequestContinueResultSchema = closedObject({
-  status: Type.Literal("bound"),
-  url: NonEmptyString,
-  repository: NonEmptyString,
-  branch: NonEmptyString,
-  headCommit: Type.String({ pattern: "^[a-f0-9]{40}$" }),
 });
 export const SessionGitHubPullRequestPrepareResultSchema = closedObject({
   status: stringLiteralUnion(["prepared", "conflicts"]),
@@ -463,9 +450,6 @@ export const SessionGitHubOptionsResultSchema = closedObject({
 export type SessionGitHubBaseRefreshResult = Static<typeof SessionGitHubBaseRefreshResultSchema>;
 export type SessionGitHubPullRequestInspectResult = Static<
   typeof SessionGitHubPullRequestInspectResultSchema
->;
-export type SessionGitHubPullRequestContinueResult = Static<
-  typeof SessionGitHubPullRequestContinueResultSchema
 >;
 export type SessionGitHubPullRequestPrepareResult = Static<
   typeof SessionGitHubPullRequestPrepareResultSchema

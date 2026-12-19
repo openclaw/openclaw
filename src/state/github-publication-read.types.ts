@@ -1,4 +1,3 @@
-import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
 import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
@@ -57,57 +56,6 @@ export type GitHubSessionReceiptIdentities = Record<
     created_at_ms: number;
   }[]
 >;
-
-export type GitHubContinuationCandidateCursor = {
-  createdAtMs: number;
-  requestId: string;
-};
-
-export type GitHubContinuationCandidatesInput = {
-  agentId: string;
-  repository: string;
-  pullRequestUrl: string;
-  publisher: Pick<PreparedGitHubPublicationIdentity, "source" | "profileId"> & {
-    account: Pick<PreparedGitHubPublicationIdentity["account"], "accountId" | "login">;
-  };
-  verifiedProfileIds: readonly string[];
-  after?: GitHubContinuationCandidateCursor;
-};
-
-type GitHubContinuationReceipt = Pick<
-  GitHubPublicationRow,
-  | "request_id"
-  | "agent_id"
-  | "session_key"
-  | "session_id"
-  | "repository"
-  | "branch"
-  | "pull_request_url"
-  | "identity_source"
-  | "identity_profile_id"
-  | "identity_account_id"
-  | "identity_login"
->;
-
-export type GitHubContinuationCandidate = {
-  lifecycleRevision: string | null;
-} & (
-  | {
-      kind: "worktree";
-      receipt: GitHubContinuationReceipt &
-        Pick<GitHubPublicationRow, "worktree_id" | "repository_fingerprint">;
-    }
-  | {
-      kind: "repository";
-      receipt: GitHubContinuationReceipt &
-        Pick<RepositoryGitHubPublicationRow, "workspace_id" | "push_repository">;
-    }
-);
-
-export type GitHubContinuationCandidatesResult = {
-  candidates: GitHubContinuationCandidate[];
-  next?: GitHubContinuationCandidateCursor;
-};
 
 export type SharedGitHubPublicationReadInput = {
   originSources?: Array<{

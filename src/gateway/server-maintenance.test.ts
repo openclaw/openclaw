@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
+import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
 import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
 import * as subagentArchive from "../config/sessions/session-subagent-archive.js";
@@ -729,6 +731,46 @@ describe("startGatewayMaintenanceTimers", () => {
       expect(deps.logHealth.error).toHaveBeenCalledWith(
         "managed worktree cleanup failed: cleanup error",
       );
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
+  });
+
+  it("samples interrupted creations in health logs and keeps the full receipt", async () => {
+    vi.useFakeTimers();
+    const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
+    const deps = createMaintenanceTimerDeps();
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      const progress = new WorktreeGcProgress();
+      for (let i = 0; i < 70; i++) {
+        const path = `worktrees/task-${i}`;
+        progress.result.retiredCheckoutPaths.push(path);
+        progress.record(
+          "orphans",
+          "failed",
+          `Interrupted creation at ${path}`,
+          `task-${i}`,
+          "retained-creation",
+        );
+      }
+      progress.record("snapshots", "failed", "snapshot unavailable", "latest");
+      const { result } = progress;
+      const original = structuredClone(result);
+      start.mock.calls[0]![0].onComplete(result);
+      const message = deps.logHealth.error.mock.calls[0]![0];
+      expect(message).toContain("preserved 70 checkout paths, first: worktrees/task-0");
+      expect(message).toContain("task-0: Interrupted creation");
+      expect(message).not.toContain("worktrees/task-1");
+      expect(message).toContain("latest: snapshot unavailable");
+      expect(message).toContain("orphans (70 failed)");
+      expect(message).toContain("plus 69 more");
+      expect(result).toEqual(original);
+      const full = formatWorktreeGcResult(result);
+      expect(full).toContain("preserved checkout: worktrees/task-69");
+      expect(full).toContain("task-1: Interrupted creation");
+      expect(full).toContain("plus 7 more");
     } finally {
       await maintenance.stop();
       await deps.scheduler.stop();

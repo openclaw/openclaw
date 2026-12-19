@@ -58,6 +58,7 @@ public struct OpenClawChatView: View {
     @State private var projectedHistory = ChatTranscriptPresentation.History()
     @State private var listHistory = ChatAssistantListCell.History()
     @State private var olderHistory = ChatOlderHistoryReader()
+    @State private var expandedContextKey: String?
     #endif
     @State private var isKeyboardVisible = false
     @State private var hoveredMessageID: UUID?
@@ -527,7 +528,20 @@ extension OpenClawChatView {
             #if os(iOS)
             ScrollViewReader { proxy in
                 List {
-                    ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory)
+                    if !self.hidesSideContext {
+                        ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory)
+                    }
+                    if self.hasSideContext, !self.isSearchPresented {
+                        Button {
+                            self.expandedContextKey = self.hidesSideContext ? self.viewModel.sessionKey : nil
+                        } label: {
+                            Text(self.hidesSideContext ? "Show context" : "Hide context")
+                                .font(OpenClawChatTypography.footnote)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
                     Group {
                         self.messageListRows(transcript: transcript)
                             .environment(\.openClawToolRepeats, transcript.repeats)
@@ -1502,8 +1516,25 @@ extension OpenClawChatView {
         return current
     }
 
+    #if os(iOS)
+    private var hasSideContext: Bool {
+        self.viewModel.activeSessionEntry()?.createdSurface == "side-chat" &&
+            self.readerPresentationMessages.contains(where: \.isInheritedContext)
+    }
+
+    private var hidesSideContext: Bool {
+        !self.isSearchPresented && self.expandedContextKey != self.viewModel.sessionKey && self.hasSideContext
+    }
+    #endif
+
     private var transcriptPresentation: TranscriptPresentation {
+        #if os(iOS)
+        let messages = self.hidesSideContext
+            ? self.readerPresentationMessages.filter { !$0.isInheritedContext }
+            : self.readerPresentationMessages
+        #else
         let messages = self.readerPresentationMessages
+        #endif
         let base: [OpenClawChatMessage]
         if self.style == .onboarding {
             guard let first = messages.first else { return TranscriptPresentation(rows: [], metadata: [:]) }

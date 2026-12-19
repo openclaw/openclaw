@@ -203,27 +203,19 @@ export async function publishGitHubWorktree(params: {
     return { url, headCommit };
   };
 
-  const findOpenPullRequest = async (expectedHead?: string, knownUrl?: string) => {
+  const findOpenPullRequest = async (expectedHead?: string) => {
     const headFilter = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
     let url: string;
     try {
       const found = await api(
-        knownUrl
-          ? `repos/${target.repository}/pulls/${knownUrl.split("/").at(-1)}`
-          : `repos/${target.repository}/pulls?head=${headFilter}&state=open&per_page=1`,
+        `repos/${target.repository}/pulls?head=${headFilter}&state=open&per_page=1`,
       );
-      if (!knownUrl && Array.isArray(found) && found.length === 0) {
+      if (Array.isArray(found) && found.length === 0) {
         return undefined;
       }
-      const first: unknown = knownUrl ? found : Array.isArray(found) ? found[0] : undefined;
+      const first: unknown = Array.isArray(found) ? found[0] : undefined;
       if (!isRecord(first) || typeof first.html_url !== "string" || !first.html_url) {
         throw new Error("GitHub returned an invalid pull request lookup.");
-      }
-      if (knownUrl && (first.html_url !== knownUrl || first.state !== "open")) {
-        throw new GitHubPublicationKnownFailure(
-          "The requested pull request changed during publication recovery. Review it before retrying",
-          { code: "github_rejected" },
-        );
       }
       if (expectedHead) {
         const { head, base } = first;
@@ -231,7 +223,7 @@ export async function publishGitHubWorktree(params: {
           throw new Error("GitHub omitted the pull request branches.");
         }
         if (
-          head.ref !== row.branch ||
+          head.ref !== target.branch ||
           head.sha !== expectedHead ||
           typeof head.repo.full_name !== "string" ||
           head.repo.full_name.toLowerCase() !== target.pushRepository.toLowerCase() ||
@@ -276,20 +268,19 @@ export async function publishGitHubWorktree(params: {
   };
   let existing = target.pullRequestUrl;
   if (params.updateTargetDigest !== undefined) {
+    if (!existing) {
+      existing = await findOpenPullRequest();
+    }
     if (!gitHubPublicationUpdateTargetMatches(params.updateTargetDigest, existing)) {
       throw new GitHubPublicationKnownFailure(
         "The requested PR is not open on this publishing branch. No replacement PR was created.",
-        {
-          code: "github_rejected",
-          nextAction:
-            "Check that the PR is open, then use its publishing workspace or continue_pr where available to associate your earlier publication with this session. No replacement PR was created.",
-        },
+        { code: "github_rejected" },
       );
     }
   }
 
-  if (row.head_commit && (!existing || (await remoteHead(true)) === row.head_commit)) {
-    existing = await findOpenPullRequest(row.head_commit, existing);
+  if (row.head_commit && !existing) {
+    existing = await findOpenPullRequest(row.head_commit);
     if (existing) {
       const recovered = await verifyRecoveredPullRequest(existing, row.head_commit);
       await params.recordPush?.(recovered.headCommit);

@@ -23,10 +23,7 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import { githubAccountAvatarUrl } from "../../shared/github-account-avatar.js";
 import { OpenClawStateLeaseAcquisitionError } from "../../state/openclaw-state-lease-error.js";
 import { errorShapeFromError } from "../error-shape.js";
-import {
-  performSessionGitHubContinuation,
-  performSessionGitHubPreparation,
-} from "../github-pr-workspace-preparation.js";
+import { performSessionGitHubPreparation } from "../github-pr-workspace-preparation.js";
 import { performSessionGitHubAction } from "../github-publication-actions.js";
 import {
   prepareCurrentGitHubPublicationOptionsIdentity,
@@ -228,10 +225,6 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
       const { params } = options;
       if (params.action === "create_issue" || params.action === "create_comment") {
         options.respond(true, await postSessionGitHubProjectItem({ ...options, params }));
-        return;
-      }
-      if (params.action === "continue_pr") {
-        await performSessionGitHubContinuation({ ...options, params });
         return;
       }
       if (params.action === "prepare_pr" || params.action === "refresh_base") {
@@ -464,6 +457,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         respond(true, result);
         return;
       }
+      selectedSession.readCurrent();
+      selectedSession.release();
       const result = await coordinator.requestForSessionV2({
         ...params,
         ...session,
@@ -473,7 +468,6 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
           : {}),
       });
       admitted.requester.assertCurrent();
-      selectedSession.readCurrent();
       respond(true, result);
     },
   ),

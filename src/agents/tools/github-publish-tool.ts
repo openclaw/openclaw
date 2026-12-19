@@ -6,7 +6,6 @@ import {
   GitHubBaseRefreshSchema,
   GitHubPullRequestInspectSchema,
   type SessionGitHubPullRequestInspectResult,
-  type SessionGitHubPullRequestContinueResult,
   type SessionGitHubPullRequestPrepareResult,
   type SessionGitHubBaseRefreshResult,
   GitHubPublicationActionSchema,
@@ -62,7 +61,6 @@ const publicationWorkspaceActions = [
   "create_issue",
   "create_comment",
   "prepare_pr",
-  "continue_pr",
   "refresh_base",
   "edit",
   "ready",
@@ -119,7 +117,6 @@ const githubPublicationObservationParameters = Type.Object(
 function resolveGitHubPublishParameters(params: {
   publicationAvailable: boolean;
   prepareAvailable: boolean;
-  continueAvailable: boolean;
   refreshBaseAvailable: boolean;
   evidenceAvailable: boolean;
   workspacePreparationAvailable: boolean;
@@ -130,7 +127,6 @@ function resolveGitHubPublishParameters(params: {
   const key = [
     publicationAvailable,
     params.prepareAvailable,
-    params.continueAvailable,
     refreshBaseAvailable,
     evidenceAvailable,
     params.workspacePreparationAvailable,
@@ -204,13 +200,10 @@ export function createGitHubPublishTool(
   const prepareAvailable = !options.observationOnly && prepareSupported;
   const adopting = prepareAvailable && options.sandbox?.workspaceSource !== "managed-worktree";
   const refreshBaseAvailable = options.preview || canRefreshGitHubPublicationBase(options.sandbox);
-  const continueAvailable =
-    publicationAvailable && (workspacePreparationAvailable || refreshBaseAvailable);
   const evidenceAvailable = options.preview || canUploadGitHubPublicationEvidence(options.sandbox);
   const workspaceActions = publicationWorkspaceActions.filter(
     (action) =>
       (action !== "prepare_pr" || prepareAvailable) &&
-      (action !== "continue_pr" || continueAvailable) &&
       (action !== "refresh_base" || refreshBaseAvailable) &&
       (action !== "upload_evidence" || evidenceAvailable),
   );
@@ -234,7 +227,6 @@ export function createGitHubPublishTool(
         : describeGitHubPublishTool({
             publicationAvailable,
             prepareAvailable,
-            continueAvailable,
             refreshBaseAvailable,
             evidenceAvailable,
             workspacePreparationAvailable,
@@ -244,7 +236,6 @@ export function createGitHubPublishTool(
       : resolveGitHubPublishParameters({
           publicationAvailable,
           prepareAvailable,
-          continueAvailable,
           refreshBaseAvailable,
           evidenceAvailable,
           workspacePreparationAvailable,
@@ -264,7 +255,6 @@ export function createGitHubPublishTool(
             | "create_comment"
             | "inspect_pr"
             | "prepare_pr"
-            | "continue_pr"
             | "publish"
             | "refresh_base"
             | "edit"
@@ -419,27 +409,6 @@ export function createGitHubPublishTool(
       if (input.draft !== undefined && input.action && input.action !== "publish") {
         throw new Error("draft only selects the state when publishing a new PR.");
       }
-      if (input.action === "continue_pr") {
-        if (
-          !continueAvailable ||
-          !input.pullRequestUrl ||
-          Object.keys(input).some((key) => !["action", "pullRequestUrl"].includes(key))
-        ) {
-          throw new Error("continue_pr accepts only a PR URL for the current writable workspace.");
-        }
-        return guidedResult(
-          githubActionGuidance.continue_pr,
-          await withGatewayToolCallerIdentity(
-            { ...caller, workspaceBaseRefreshSandbox: options.sandbox ?? undefined },
-            () =>
-              callGateway<SessionGitHubPullRequestContinueResult>("sessions.github.action", {
-                sessionKey: caller.sessionKey,
-                action: "continue_pr",
-                pullRequestUrl: input.pullRequestUrl,
-              }),
-          ),
-        );
-      }
       if (input.action === "prepare_pr") {
         if (
           !publicationAvailable ||
@@ -574,7 +543,7 @@ export function createGitHubPublishTool(
         !["publish", "edit", "request_review", ...publicationOperatorActions].includes(action)
       ) {
         throw new Error(
-          `Use inspect_pr${continueAvailable ? ", continue_pr" : ""}${prepareAvailable ? " or prepare_pr" : ""}, publish, edit, request_review, inspect, ready, merge, close or add_assignee for a pullRequestUrl.`,
+          `Use inspect_pr${prepareAvailable ? " or prepare_pr" : ""}, publish, edit, request_review, inspect, ready, merge, close or add_assignee for a pullRequestUrl.`,
         );
       }
       if (input.action === "request_review") {
@@ -756,7 +725,6 @@ export function createGitHubPublishTool(
     [
       publicationSupported,
       prepareSupported,
-      continueAvailable,
       refreshBaseAvailable,
       evidenceAvailable,
       workspacePreparationAvailable,

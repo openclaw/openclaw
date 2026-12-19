@@ -650,67 +650,6 @@ describe("shared GitHub publication requester authority", () => {
     },
   );
 
-  it.each(["routing refresh", "cancellation"] as const)(
-    "keeps started publication on its admitted invocation after %s",
-    async (change) => {
-      const f = await fixture("local");
-      const stop = new AbortController();
-      const admitted = await admitGitHubPublicationRequester(f.guestSource.session, {
-        request: {
-          client: f.guestSource.client,
-          context: f.guestSource.context,
-          signal: stop.signal,
-        },
-      });
-      onTestFinished(admitted.release);
-      const before = loadSessionEntryReadOnly(f.guestSource.session)!;
-      let changed = false;
-      interceptTransport(async (argv, options, transport) => {
-        const result = await transport(argv, options);
-        if (argv.includes("push")) {
-          changed = true;
-          if (change === "routing refresh") {
-            expect(f.config.session?.mainKey).toBeUndefined();
-            setRuntimeConfigSnapshot({
-              ...f.config,
-              session: { ...f.config.session, mainKey: "main" },
-            });
-            expect(admitted.requester.assertCurrent).not.toThrow();
-            expect(admitted.requester.assertInvocationCurrent).not.toThrow();
-            const fresh = await guestRequester(f);
-            expect(fresh.requester.snapshot.actor).toEqual(admitted.requester.snapshot.actor);
-            expect(fresh.requester.snapshot.scopes).toEqual(admitted.requester.snapshot.scopes);
-            expect(fresh.requester.assertCurrent).not.toThrow();
-            expect(loadSessionEntryReadOnly(f.guestSource.session)).toMatchObject({
-              sessionId: before.sessionId,
-              createdActor: before.createdActor,
-              worktree: before.worktree,
-            });
-          } else {
-            stop.abort(new Error("The admitted publication was stopped"));
-            expect(admitted.requester.signal.aborted).toBe(true);
-          }
-        }
-        return result;
-      });
-      const result = await request(f, "admitted-invocation", admitted.requester).catch(
-        (error: unknown) => ({
-          error: String(error),
-        }),
-      );
-      expect(changed).toBe(true);
-      expect(result, JSON.stringify({ result, effects: f.local!.effects })).toMatchObject(
-        change === "routing refresh" ? published : identityChanged,
-      );
-      expect(f.local!.effects).toEqual(
-        change === "routing refresh" ? ["push", "pull_request"] : ["push"],
-      );
-      expect(f.publishedTitles).toEqual(
-        change === "routing refresh" ? ["admitted-invocation"] : [],
-      );
-    },
-  );
-
   it("finishes a started request after revocation and refuses the next request", async () => {
     const f = await fixture("local");
     interceptTransport(async (argv, options, transport) => {

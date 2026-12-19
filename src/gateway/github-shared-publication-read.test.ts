@@ -1,18 +1,3 @@
-// oxfmt-ignore
-import {
-  BRANCH,
-  createSystemGitHubPublicationRequesterFixture,
-  NEW_HEAD,
-  OLD_HEAD,
-  SESSION_KEY,
-  githubPublicationTestMocks,
-  installGitHubPublicationTestHarness,
-  persistPublicationTestSession,
-  publicationRequest,
-  publicationWorktree,
-  registryPublicationWorktree,
-  root,
-} from "./github-publication.test-support.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -32,10 +17,7 @@ import { readSessionActorStorageResult } from "../config/sessions/session-actor-
 import { bumpAgentRunIndexVersion } from "../infra/agent-run-registry-state.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import type {
-  GitHubContinuationCandidatesInput,
-  GitHubPublicationRow,
-} from "../state/github-publication-read.types.js";
+import type { GitHubPublicationRow } from "../state/github-publication-read.types.js";
 import { encodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -48,10 +30,7 @@ import {
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import * as publicationSource from "./github-publication-source.js";
-import {
-  readGitHubContinuationCandidatesAsync,
-  readGitHubPublicationRequestAsync,
-} from "./github-publication-store-async.js";
+import { readGitHubPublicationRequestAsync } from "./github-publication-store-async.js";
 import {
   claimGitHubPublicationExecutionFixture,
   createGitHubPublicationExecutionStoreFixture,
@@ -60,6 +39,20 @@ import {
   readRepositoryGitHubPublicationFixture,
 } from "./github-publication-store.test-support.js";
 import { reportGitHubPublicationTranscript } from "./github-publication-transcript.js";
+import {
+  BRANCH,
+  createSystemGitHubPublicationRequesterFixture,
+  NEW_HEAD,
+  OLD_HEAD,
+  SESSION_KEY,
+  githubPublicationTestMocks,
+  installGitHubPublicationTestHarness,
+  persistPublicationTestSession,
+  publicationRequest,
+  publicationWorktree,
+  registryPublicationWorktree,
+  root,
+} from "./github-publication.test-support.js";
 import {
   insertSharedWorktreeReceipt,
   repositoryReceipt,
@@ -218,324 +211,6 @@ async function createPrivatePublicationSession(sessionKey: string) {
   }
   return { owner, location };
 }
-
-describe("shared continuation candidate discovery", () => {
-  const requester = encodeGitHubPublicationRequester({
-    version: 1,
-    actor: { kind: "operator", profileId: "verified-alias" },
-    scopes: [],
-    grant: {
-      pluginId: "retired-plugin",
-      grantId: "11111111-1111-4111-8111-111111111111",
-      aliasBindingIds: [],
-    },
-  });
-  const foreignRequester = encodeGitHubPublicationRequester({
-    version: 1,
-    actor: { kind: "operator", profileId: "foreign-profile" },
-    scopes: ["operator.admin"],
-    grant: null,
-  });
-  const source = {
-    ...session,
-    sessionId: "historical-source",
-    sessionKey: "agent:main:historical-source",
-    lifecycleRevision: "historical-lifecycle",
-  };
-  const input: GitHubContinuationCandidatesInput = {
-    agentId: "main",
-    repository: "owner/repository",
-    pullRequestUrl: url,
-    publisher: {
-      source: "system-configured",
-      profileId: "fixture-profile",
-      account: { accountId: 42, login: "fixture-bot" },
-    },
-    verifiedProfileIds: ["current-profile", "verified-alias"],
-  };
-
-  function insertCandidate(
-    kind: "worktree" | "repository",
-    requestId: string,
-    requesterJson: string | null = requester,
-    createdAtMs = 1_000,
-  ) {
-    if (kind === "repository") {
-      return insertRepositoryReceipt(
-        { workspaceId: "retired-workspace", branch: BRANCH },
-        {
-          request_id: requestId,
-          idempotency_key: requestId,
-          session_key: source.sessionKey,
-          session_id: source.sessionId,
-          session_lifecycle_revision: source.lifecycleRevision,
-          requester_authority_json: requesterJson,
-          created_at_ms: createdAtMs,
-          status: "published",
-          head_commit: NEW_HEAD,
-          pull_request_url: url,
-        },
-      );
-    }
-    const row = publishWorktree(
-      insertSharedWorktreeReceipt(requestId, { session: source, createdAtMs }),
-    );
-    runOpenClawStateWriteTransaction(({ db }) =>
-      db
-        .prepare(
-          "UPDATE github_publication_session_lifecycles SET requester_authority_json = ? WHERE publication_kind = 'shared' AND request_id = ?",
-        )
-        .run(requesterJson, requestId),
-    );
-    return row;
-  }
-
-  it.each(["worktree", "repository"] as const)(
-    "returns compact %s candidates without requiring source liveness or recovering an old grant",
-    async (kind) => {
-      insertCandidate(kind, "historical");
-      prohibitPublicationWork();
-      using observer = observeEvents();
-      using sql = observeSql();
-      const candidates = await readGitHubContinuationCandidatesAsync({
-        ...input,
-        repository: input.repository.toUpperCase(),
-        pullRequestUrl: input.pullRequestUrl.toUpperCase(),
-        publisher: { ...input.publisher, account: { accountId: 42, login: "FIXTURE-BOT" } },
-      });
-      expect(candidates).toEqual({
-        candidates: [
-          {
-            kind,
-            lifecycleRevision: source.lifecycleRevision,
-            receipt: {
-              request_id: "historical",
-              agent_id: source.agentId,
-              session_key: source.sessionKey,
-              session_id: source.sessionId,
-              repository: input.repository,
-              branch: BRANCH,
-              pull_request_url: url,
-              identity_source: "system-configured",
-              identity_profile_id: "fixture-profile",
-              identity_account_id: 42,
-              identity_login: "fixture-bot",
-              ...(kind === "worktree"
-                ? { worktree_id: "worktree-1", repository_fingerprint: "fingerprint-1" }
-                : { workspace_id: "retired-workspace", push_repository: input.repository }),
-            },
-          },
-        ],
-      });
-      expect(observer).not.toHaveBeenCalled();
-      expectNoPublicationWork();
-      expect(
-        sql.queries.filter((query) =>
-          /\b(?:github_publication_requests|github_repository_publication_requests|github_publication_session_lifecycles)\b/.test(
-            query,
-          ),
-        ),
-      ).toEqual([]);
-    },
-  );
-
-  it.each(["worktree", "repository"] as const)(
-    "does not disclose candidates for a foreign or invalid %s requester",
-    async (kind) => {
-      const invalid = [
-        foreignRequester,
-        null,
-        "{",
-        JSON.stringify({ version: 1, actor: { kind: "operator", profileId: "verified-alias" } }),
-        JSON.stringify({ version: 1, actor: { kind: "system" }, scopes: [], grant: null }),
-        JSON.stringify({
-          version: 1,
-          actor: { kind: "operator", profileId: "verified-alias", untrusted: true },
-          scopes: [],
-          grant: null,
-        }),
-      ];
-      for (const [index, json] of invalid.entries()) {
-        const requestId = "unowned-" + index;
-        insertCandidate(kind, requestId, json);
-        expect(await readGitHubContinuationCandidatesAsync(input)).toEqual({ candidates: [] });
-      }
-    },
-  );
-
-  it.each(["worktree", "repository"] as const)(
-    "isolates %s candidates by admitted agent, exact target, and every publisher field",
-    async (kind) => {
-      insertCandidate(kind, "target");
-      const mismatches: GitHubContinuationCandidatesInput[] = [
-        { ...input, agentId: "other" },
-        { ...input, repository: "other/repository" },
-        { ...input, pullRequestUrl: url + "0" },
-        { ...input, publisher: { ...input.publisher, source: "agent-override" } },
-        { ...input, publisher: { ...input.publisher, profileId: undefined } },
-        {
-          ...input,
-          publisher: { ...input.publisher, account: { accountId: 43, login: "fixture-bot" } },
-        },
-        {
-          ...input,
-          publisher: { ...input.publisher, account: { accountId: 42, login: "other" } },
-        },
-      ];
-      for (const mismatch of mismatches) {
-        expect(await readGitHubContinuationCandidatesAsync(mismatch)).toEqual({ candidates: [] });
-      }
-      expect(
-        await readGitHubContinuationCandidatesAsync({
-          ...input,
-          verifiedProfileIds: ["current-profile"],
-        }),
-      ).toEqual({ candidates: [] });
-    },
-  );
-
-  it("advances across foreign rows and merges both receipt families without skipping candidates", async () => {
-    for (let index = 0; index < 140; index += 1) {
-      insertCandidate(
-        index % 2 === 0 ? "worktree" : "repository",
-        "history-" + index.toString().padStart(3, "0"),
-        index < 64 ? foreignRequester : requester,
-        Math.floor(index / 10),
-      );
-    }
-    const first = await readGitHubContinuationCandidatesAsync(input);
-    expect(first).toEqual({
-      candidates: [],
-      next: { createdAtMs: 6, requestId: "history-063" },
-    });
-    const second = await readGitHubContinuationCandidatesAsync({ ...input, after: first.next });
-    expect(second.next).toEqual({ createdAtMs: 12, requestId: "history-127" });
-    const last = await readGitHubContinuationCandidatesAsync({ ...input, after: second.next });
-    expect(last.next).toBeUndefined();
-    expect(
-      [...second.candidates, ...last.candidates].map(({ receipt }) => receipt.request_id),
-    ).toEqual(
-      Array.from(
-        { length: 76 },
-        (_, index) => "history-" + (index + 64).toString().padStart(3, "0"),
-      ),
-    );
-  });
-
-  it.each(["row", "table"] as const)(
-    "does not invent requester identity or initialize a missing lifecycle %s",
-    async (missing) => {
-      insertCandidate("worktree", "missing-binding");
-      const database = openOpenClawStateDatabase();
-      if (missing === "table") {
-        database.db.exec("DROP TABLE github_publication_session_lifecycles");
-      } else {
-        database.db
-          .prepare("DELETE FROM github_publication_session_lifecycles WHERE request_id = ?")
-          .run("missing-binding");
-      }
-      await closeOpenClawStateDatabaseAsync();
-      const bytes = await fs.readFile(database.path);
-      expect(await readGitHubContinuationCandidatesAsync(input)).toEqual({ candidates: [] });
-      expect(await fs.readFile(database.path)).toEqual(bytes);
-    },
-  );
-
-  it.each(["worktree", "repository"] as const)(
-    "surfaces a corrupt %s receipt instead of treating it as ownership evidence",
-    async (kind) => {
-      insertCandidate(kind, "corrupt-candidate");
-      const table =
-        kind === "worktree"
-          ? "github_publication_requests"
-          : "github_repository_publication_requests";
-      openOpenClawStateDatabase()
-        .db.prepare("UPDATE " + table + " SET request_digest = 'invalid' WHERE request_id = ?")
-        .run("corrupt-candidate");
-      await expect(readGitHubContinuationCandidatesAsync(input)).rejects.toThrow(
-        /receipt is corrupt/,
-      );
-    },
-  );
-
-  it("does not skip a second receipt family sharing the page-boundary key", async () => {
-    for (let index = 0; index < 63; index += 1) {
-      insertCandidate("worktree", "prefix-" + index, foreignRequester, index);
-    }
-    insertCandidate("worktree", "shared-key", requester, 63);
-    insertCandidate("repository", "shared-key", requester, 63);
-    const first = await readGitHubContinuationCandidatesAsync(input);
-    expect(first.candidates.map(({ kind }) => kind)).toEqual(["worktree", "repository"]);
-    expect(first.next).toEqual({ createdAtMs: 63, requestId: "shared-key" });
-    expect(await readGitHubContinuationCandidatesAsync({ ...input, after: first.next })).toEqual({
-      candidates: [],
-    });
-  });
-
-  it("excludes personal and unpublished repository receipts", async () => {
-    const workspace = { workspaceId: "retired-workspace", branch: BRANCH };
-    insertRepositoryReceipt(workspace, {
-      request_id: "unpublished",
-      idempotency_key: "unpublished",
-      requester_authority_json: requester,
-      pull_request_url: url,
-      head_commit: NEW_HEAD,
-    });
-    insertRepositoryReceipt(workspace, {
-      request_id: "personal",
-      idempotency_key: "personal",
-      owner_profile_id: "current-profile",
-      connection_generation: "22222222-2222-4222-8222-222222222222",
-      identity_source: "personal",
-      status: "published",
-      pull_request_url: url,
-      head_commit: NEW_HEAD,
-    });
-    expect(await readGitHubContinuationCandidatesAsync(input)).toEqual({ candidates: [] });
-    expect(
-      await readGitHubContinuationCandidatesAsync({
-        ...input,
-        publisher: { ...input.publisher, source: "personal" },
-      }),
-    ).toEqual({ candidates: [] });
-  });
-
-  it("does not create missing receipt tables or a missing database", async () => {
-    const database = openOpenClawStateDatabase();
-    const schema = () =>
-      database.db.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all();
-    const before = schema();
-    expect(await readGitHubContinuationCandidatesAsync(input)).toEqual({ candidates: [] });
-    expect(schema()).toEqual(before);
-    const missingRoot = path.join(root, "candidate-store-not-created");
-    vi.stubEnv("OPENCLAW_STATE_DIR", missingRoot);
-    expect(await readGitHubContinuationCandidatesAsync(input)).toEqual({ candidates: [] });
-    await expect(fs.stat(missingRoot)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
-  it("captures only the secret-free publisher tuple and the admitted profile aliases before yielding", async () => {
-    insertCandidate("worktree", "captured");
-    const observed = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
-    const mutable = {
-      ...input,
-      verifiedProfileIds: ["verified-alias"],
-      publisher: {
-        ...input.publisher,
-        account: { ...input.publisher.account },
-        env: { GITHUB_TOKEN: "fixture-secret" },
-      },
-    };
-    const pending = readGitHubContinuationCandidatesAsync(mutable);
-    mutable.verifiedProfileIds.splice(0);
-    mutable.publisher.account.login = "different";
-    expect(await pending).toMatchObject({ candidates: [{ receipt: { request_id: "captured" } }] });
-    expect(observed.mock.calls[0]?.[1]).toMatchObject({
-      type: "githubPublications.continuationCandidates",
-      input: { publisher: input.publisher, verifiedProfileIds: ["verified-alias"] },
-    });
-    expect(JSON.stringify(observed.mock.calls)).not.toContain("fixture-secret");
-  });
-});
 
 describe("shared worktree receipt observation", () => {
   it.each(["worktree", "repository"] as const)(

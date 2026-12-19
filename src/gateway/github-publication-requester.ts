@@ -31,7 +31,6 @@ import {
 import type { GitHubPublicationSourceSelector } from "../state/github-publication-source.types.js";
 import { UserProfileMutationUnsettledError } from "../state/user-profile-events.js";
 import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
-import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import {
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
@@ -547,7 +546,7 @@ export async function admitGitHubPublicationRequester(
       }
     }
     const fences: Array<{
-      prepared: Awaited<ReturnType<typeof prepareGitHubPublicationSession>>;
+      prepared: PreparedPublicationSession;
       view: ReturnType<typeof captureSessionEntryView>;
     }> = [];
     for (const target of [
@@ -593,25 +592,8 @@ export async function admitGitHubPublicationRequester(
       ) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
-      let lifecycle;
-      try {
-        lifecycle = await prepareGitHubPublicationSession(target.session.sessionKey, {
-          agentId: facts.target.agentId,
-          cfg: config,
-          target: {
-            agentId: facts.target.agentId,
-            sessionKey: facts.target.storeKey,
-            storePath: facts.target.storePath,
-          },
-          fields: ["sessionId", "lifecycleRevision"],
-        });
-        releases.push(lifecycle.release);
-        prepared.readCurrent(getConfig());
-      } catch (cause) {
-        throw sessionStorageUnavailable(cause);
-      }
       fences.push({
-        prepared: lifecycle,
+        prepared,
         view: captureSessionEntryView(
           {
             ...facts.target.entry,
@@ -638,7 +620,7 @@ export async function admitGitHubPublicationRequester(
       for (const fence of fences) {
         let entry;
         try {
-          entry = fence.prepared.readCurrent().entry;
+          entry = fence.prepared.readCurrent(getConfig()).target.entry;
         } catch (cause) {
           throw sessionStorageUnavailable(cause);
         }

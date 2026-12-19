@@ -255,7 +255,6 @@ ${pnpmSource}
       expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
         ok: true,
         version: "2026.11.21",
-        buildId: "fixture-build",
       });
       expect(await fs.readFile(path.join(staging, "openclaw", "dist", "ui-built"), "utf8")).toBe(
         "ready",

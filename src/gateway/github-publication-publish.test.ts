@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,16 +8,10 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
-import type { GitHubPublicationTarget } from "./github-publication-publish.js";
 
 const github = vi.hoisted(() => ({
   bare: "",
-  fork: "",
-  pulls: [] as Array<{
-    html_url: string;
-    head: string;
-    base: string;
-  }>,
+  pulls: [] as Array<{ html_url: string; head: string; base: string }>,
   posts: 0,
   loseCreateResponse: false,
   crashBeforeCreate: false,
@@ -25,15 +19,7 @@ const github = vi.hoisted(() => ({
 
 vi.mock("../agents/github-host.js", async (original) => ({
   ...(await original<typeof import("../agents/github-host.js")>()),
-  githubRepositoryUrl: (repository: string) => {
-    if (repository === "openclaw/openclaw") {
-      return `file://${github.bare}`;
-    }
-    if (repository === "publisher/openclaw" && github.fork) {
-      return `file://${github.fork}`;
-    }
-    throw new Error(`Unexpected publication repository: ${repository}`);
-  },
+  githubRepositoryUrl: () => `file://${github.bare}`,
 }));
 
 vi.mock("../process/exec.js", async (original) => {
@@ -129,13 +115,10 @@ async function withPublication(
       updateTargetDigest?: string,
     ) => ReturnType<typeof publishGitHubWorktree>;
     remoteHead: () => string;
-    target: GitHubPublicationTarget;
   }) => Promise<void>,
-  fork = false,
 ) {
   await withOpenClawTestState({ label: "linear-publication" }, async (state) => {
     github.pulls = [];
-    github.fork = "";
     github.posts = 0;
     github.loseCreateResponse = false;
     github.crashBeforeCreate = false;
@@ -151,26 +134,6 @@ async function withPublication(
     git(cwd, "push", "-q", github.bare, "main");
     git(cwd, "switch", "-qc", "local-name-is-irrelevant");
     await fs.writeFile(path.join(cwd, "file.txt"), "change\n");
-    if (fork) {
-      github.fork = state.path("fork.git");
-      git(state.root, "init", "-q", "--bare", "-b", "main", github.fork);
-      git(cwd, "push", "-q", github.fork, "main");
-      git(cwd, "commit", "-qam", "fork contribution");
-      git(cwd, "push", "-q", github.fork, `HEAD:refs/heads/${BRANCH}`);
-      github.pulls.push({
-        html_url: "https://github.com/openclaw/openclaw/pull/7",
-        head: `publisher:${BRANCH}`,
-        base: "main",
-      });
-    }
-    const target: GitHubPublicationTarget = {
-      pushRepository: fork ? "publisher/openclaw" : "openclaw/openclaw",
-      repository: "openclaw/openclaw",
-      branch: BRANCH,
-      baseBranch: "main",
-      pushOwner: fork ? "publisher" : "openclaw",
-      githubHost: "github.com",
-    };
     const publish = (
       lastPublishedHead?: string | null,
       confirmed?: { sourceHeadCommit: string; workspaceTree: string },
@@ -197,14 +160,21 @@ async function withPublication(
           account: { accountId: 42, login: "publisher", avatarUrl: null },
           env: { GH_TOKEN: "synthetic-publication-token" },
         },
-        target,
+        target: {
+          pushRepository: "openclaw/openclaw",
+          repository: "openclaw/openclaw",
+          branch: BRANCH,
+          baseBranch: "main",
+          pushOwner: "openclaw",
+          githubHost: "github.com",
+        },
         lastPublishedHead,
         confirmed,
         updateTargetDigest,
         assertWorkflowChangesAllowed: () => {},
       });
-    const remoteHead = () => git(github.fork || github.bare, "rev-parse", `refs/heads/${BRANCH}`);
-    await run({ cwd, publish, remoteHead, target });
+    const remoteHead = () => git(github.bare, "rev-parse", `refs/heads/${BRANCH}`);
+    await run({ cwd, publish, remoteHead });
   });
 }
 
@@ -224,92 +194,19 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
   });
 });
 
-it.each([false, true])(
-  "keeps a named update local without a resolved PR (fork=%s)",
-  async (fork) => {
-    await withPublication(async ({ cwd, publish, remoteHead }) => {
-      const initial = fork
-        ? { url: github.pulls[0]!.html_url, headCommit: remoteHead() }
-        : await publish();
-      github.pulls = [];
-      await fs.writeFile(path.join(cwd, "file.txt"), "follow-up\n");
-      await expect(publish(initial.headCommit, undefined, sha256Hex(initial.url))).rejects.toThrow(
-        "The requested PR is not open on this publishing branch",
-      );
-      expect(remoteHead()).toBe(initial.headCommit);
-      expect(git(cwd, "rev-parse", "HEAD")).toBe(initial.headCommit);
-      expect(await fs.readFile(path.join(cwd, "file.txt"), "utf8")).toBe("follow-up\n");
-      expect(github.posts).toBe(fork ? 0 : 1);
-    }, fork);
-  },
-);
-
-it("updates the named publisher fork despite conflicting base history, without touching upstream", async () => {
-  await withPublication(async ({ cwd, publish, remoteHead, target }) => {
-    const forkHead = remoteHead();
-    const url = github.pulls[0]!.html_url;
-    target.pullRequestUrl = url;
-    git(cwd, "branch", "-m", BRANCH);
-    git(cwd, "switch", "-q", "main");
-    await fs.writeFile(path.join(cwd, "file.txt"), "upstream change\n");
-    git(cwd, "commit", "-qam", "conflicting upstream change");
-    git(cwd, "push", "-q", github.bare, "main");
-    const baseHead = git(cwd, "rev-parse", "HEAD");
-    git(cwd, "switch", "-q", BRANCH);
-    await fs.writeFile(path.join(cwd, "file.txt"), "fork follow-up\n");
-    git(cwd, "commit", "-qam", "fork follow-up");
-    const pendingHead = git(cwd, "rev-parse", "HEAD");
-    const conflict = spawnSync("git", ["merge-tree", "--write-tree", baseHead, pendingHead], {
-      cwd,
-      env,
-      encoding: "utf8",
-    });
-    expect(conflict.status).toBe(1);
-    expect(conflict.stdout).toContain("CONFLICT (content): Merge conflict in file.txt");
-    expect(git(cwd, "ls-files", "--unmerged")).toBe("");
-
-    const published = await publish(forkHead, undefined, sha256Hex(url));
-
-    expect(published.url).toBe(url);
-    expect(remoteHead()).toBe(published.headCommit);
-    expect(git(cwd, "merge-base", forkHead, published.headCommit)).toBe(forkHead);
-    expect(git(cwd, "merge-base", pendingHead, published.headCommit)).toBe(pendingHead);
-    expect(git(github.bare, "for-each-ref", "--format=%(refname):%(objectname)")).toBe(
-      `refs/heads/main:${baseHead}`,
-    );
-    expect(git(github.fork, "show", `${BRANCH}:file.txt`)).toBe("fork follow-up");
-    expect(await publish(published.headCommit, undefined, sha256Hex(url))).toEqual(published);
-    expect(github.pulls).toHaveLength(1);
-    expect(github.posts).toBe(0);
-
-    expect(() => git(cwd, "merge", "--no-edit", "main")).toThrow();
-    expect(git(cwd, "ls-files", "--unmerged")).not.toBe("");
-    await expect(publish(published.headCommit, undefined, sha256Hex(url))).rejects.toThrow(
-      "Workspace base integration is pending",
-    );
-    expect(remoteHead()).toBe(published.headCommit);
-    expect(github.posts).toBe(0);
-  }, true);
-});
-
-it("refuses a resolved fork target that does not match the named PR before changing either repository", async () => {
-  await withPublication(async ({ cwd, publish, remoteHead, target }) => {
-    const forkHead = remoteHead();
-    const upstreamRefs = git(github.bare, "for-each-ref", "--format=%(refname):%(objectname)");
-    const pull = github.pulls[0]!;
-    target.pullRequestUrl = "https://github.com/openclaw/openclaw/pull/8";
-    await fs.writeFile(path.join(cwd, "file.txt"), "pending follow-up\n");
-    await expect(publish(forkHead, undefined, sha256Hex(pull.html_url))).rejects.toThrow(
+it("keeps a named update local when the PR is no longer open", async () => {
+  await withPublication(async ({ cwd, publish, remoteHead }) => {
+    const initial = await publish();
+    github.pulls = [];
+    await fs.writeFile(path.join(cwd, "file.txt"), "follow-up\n");
+    await expect(publish(initial.headCommit, undefined, sha256Hex(initial.url))).rejects.toThrow(
       "The requested PR is not open on this publishing branch",
     );
-    expect(remoteHead()).toBe(forkHead);
-    expect(git(github.bare, "for-each-ref", "--format=%(refname):%(objectname)")).toBe(
-      upstreamRefs,
-    );
-    expect(git(cwd, "rev-parse", "HEAD")).toBe(forkHead);
-    expect(await fs.readFile(path.join(cwd, "file.txt"), "utf8")).toBe("pending follow-up\n");
-    expect(github.posts).toBe(0);
-  }, true);
+    expect(remoteHead()).toBe(initial.headCommit);
+    expect(git(cwd, "rev-parse", "HEAD")).toBe(initial.headCommit);
+    expect(await fs.readFile(path.join(cwd, "file.txt"), "utf8")).toBe("follow-up\n");
+    expect(github.posts).toBe(1);
+  });
 });
 
 it("retries after a crash between push and PR creation without a duplicate PR", async () => {
@@ -368,38 +265,25 @@ it("refuses contents or history other than what a personal confirmation approved
   });
 });
 
-it.each([false, true])(
-  "refuses to overwrite a branch someone else pushed, with a one-line error (fork=%s)",
-  async (fork) => {
-    await withPublication(async ({ cwd, publish, remoteHead, target }) => {
-      const first = fork
-        ? { url: github.pulls[0]!.html_url, headCommit: remoteHead() }
-        : await publish();
-      if (fork) {
-        target.pullRequestUrl = first.url;
-      }
-      const remote = github.fork || github.bare;
-      const foreign = path.join(path.dirname(cwd), "foreign");
-      git(path.dirname(cwd), "clone", "-q", "-b", BRANCH, remote, foreign);
-      await fs.writeFile(path.join(foreign, "file.txt"), "foreign\n");
-      git(foreign, "commit", "-qam", "foreign");
-      git(foreign, "push", "-q", "origin", BRANCH);
-      const foreignHead = remoteHead();
-      git(cwd, "commit", "-q", "--amend", "-m", "rewrite the published head");
+it("refuses to overwrite a branch someone else pushed, with a one-line error", async () => {
+  await withPublication(async ({ cwd, publish, remoteHead }) => {
+    const first = await publish();
+    const foreign = path.join(path.dirname(cwd), "foreign");
+    git(path.dirname(cwd), "clone", "-q", "-b", BRANCH, github.bare, foreign);
+    await fs.writeFile(path.join(foreign, "file.txt"), "foreign\n");
+    git(foreign, "commit", "-qam", "foreign");
+    git(foreign, "push", "-q", "origin", BRANCH);
+    const foreignHead = remoteHead();
+    git(cwd, "commit", "-q", "--amend", "-m", "rewrite the published head");
 
-      const error = await publish(
-        first.headCommit,
-        undefined,
-        fork ? sha256Hex(first.url) : undefined,
-      ).catch((caught: unknown) => caught);
+    const error = await publish(first.headCommit).catch((caught: unknown) => caught);
 
-      const failure = resolveGitHubPublicationFailure(error);
-      expect(failure.code).toBe("push_rejected");
-      expect(failure.nextAction).toMatch(/stale info.*Retry the publication\.$/u);
-      expect(failure.nextAction).not.toContain("\n");
-      expect(failure.nextAction).not.toContain(remote);
-      expect(remoteHead()).toBe(foreignHead);
-      expect(github.posts).toBe(fork ? 0 : 1);
-    }, fork);
-  },
-);
+    const failure = resolveGitHubPublicationFailure(error);
+    expect(failure.code).toBe("push_rejected");
+    expect(failure.nextAction).toMatch(/stale info.*Retry the publication\.$/u);
+    expect(failure.nextAction).not.toContain("\n");
+    expect(failure.nextAction).not.toContain(github.bare);
+    expect(remoteHead()).toBe(foreignHead);
+    expect(github.posts).toBe(1);
+  });
+});

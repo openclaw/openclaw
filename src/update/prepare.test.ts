@@ -133,10 +133,7 @@ describe("release preparation", () => {
           timeoutMs: 30_000,
         });
         if (compatible) {
-          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
-            ok: true,
-            buildId: "fixture-build",
-          });
+          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({ ok: true });
         } else {
           expect(result).toMatchObject({
             ok: false,
@@ -246,7 +243,7 @@ process.exit(result.status ?? 1);
     vi.stubEnv("PATH", bin);
     const staging = path.join(root, "staging");
     const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
-    expect(result).toMatchObject({ ok: true, version: "2026.11.21", buildId: "fixture-build" });
+    expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
     expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
       "install --frozen-lockfile\nbuild\n",
     );
@@ -1633,14 +1630,15 @@ describe("update preflight", () => {
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
   });
 
-  it("refuses a missing required tool", async () => {
-    const target = await repository();
-    await fs.rm(path.join(bin, "pnpm"));
+  // Under Bun, resolveNpmCommand runs the bundled npm CLI, so npm can't be missing from PATH.
+  it.skipIf(Boolean(process.versions.bun))("refuses a Bun package update without npm", async () => {
+    await fs.rm(path.join(bin, "npm"), { force: true });
     expect(
       await preflight({
-        runningRoot: target.checkout,
-        target: { kind: "git", ...target, version: "2026.11.21" },
+        runningRoot: root,
+        target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
         prefix: root,
+        node: path.join(bin, "bun"),
         env: { ...process.env, PATH: bin },
       }),
     ).toMatchObject({ ok: false, reason: "missing-tool" });

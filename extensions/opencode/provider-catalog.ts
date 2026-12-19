@@ -1,4 +1,3 @@
-import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOpenAICompatibleLiveModels,
@@ -103,7 +102,7 @@ export const {
   resolveStarterModel: resolveOpencodeZenStarterModel,
 } = opencodeZenCatalog;
 
-export function listOpencodeZenModelCatalogEntries(): ModelCatalogEntry[] {
+export function listOpencodeZenModelCatalogEntries() {
   return listProviderCatalogSnapshotEntries(opencodeZenCatalog.getSnapshot());
 }
 
