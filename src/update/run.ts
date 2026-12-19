@@ -173,8 +173,8 @@ export async function prepareUpdate(params: {
     const text = stripAnsi(output).trim();
     const cause = /^.{0,20}?\w{0,40}Error\b(?:.|\n(?!\s+at )){0,300}/mu.exec(text)?.[0] ?? "";
     const lead = text.slice(-UPDATE_RUN_TEXT_LIMIT).includes(cause) ? "" : `${cause}\n…\n`;
-    const tail = sliceUtf16Safe(text, lead.length - UPDATE_RUN_TEXT_LIMIT);
-    const detail = lead + (`\n${text}`.endsWith(`\n${tail}`) ? tail : tail.replace(/^.*\n/u, ""));
+    const tail = sliceUtf16Safe(`\n${text}`, lead.length - UPDATE_RUN_TEXT_LIMIT - 1);
+    const detail = lead + tail.replace(/^(?:[^\n]{0,200}\n|.)/su, "");
     const skipped = reason === "cancelled" || reason === "downgrade-confirmation-required";
     const record = await finishRun({
       status: skipped ? "skipped" : "failed",
