@@ -39,6 +39,7 @@ import {
   CodexNativeSubagentHistoryRecovery,
   type HistoryCompletion,
   awaitsTurnDetails,
+  hasTurnFallback,
   readNativeTurnEnd,
   readTurnCompletion,
   readTurnFailure,
@@ -1575,9 +1576,7 @@ class Monitor {
           !child.terminal &&
           !child.settledWithoutCompletion &&
           !child.cancellationRequested &&
-          // A completed header can promote the next worker before its item
-          // page loads. The original turn still owns its live reply.
-          (awaitsTurnDetails(child) || child.nativeTurnState === "completed")
+          awaitsTurnDetails(child)
         ) {
           return child;
         }
@@ -1616,8 +1615,12 @@ class Monitor {
     if (childState.nativeTurnId && turnId !== childState.nativeTurnId) {
       return Promise.resolve();
     }
-    if (childState.terminalHandling || childState !== observedChild) {
-      const fallback = childState.fallbackCompletion;
+    const fallback = childState.fallbackCompletion;
+    if (
+      childState.terminalHandling ||
+      childState !== observedChild ||
+      (fallback?.statusLabel === "task_failed" && !childState.cancellationRequested)
+    ) {
       const incoming =
         turnId && turnId === childState.nativeTurnId
           ? history
@@ -1764,7 +1767,7 @@ class Monitor {
       await this.processCompletion(state, childState, completion, completion.completedAt);
       return;
     }
-    if (!awaitsTurnDetails(childState)) {
+    if (!hasTurnFallback(childState)) {
       this.resumeChild(childState, { scheduleRecovery: false });
       this.recovery.setRecoveryFallback(
         childState,
@@ -1887,7 +1890,7 @@ class Monitor {
     const fallback = recovery.completion ?? recovery.fallbackCompletion;
     // A failed turn outranks an empty parent success even when its detail
     // page is offline. A thread-level system error cannot identify that turn.
-    if (fallback && (fallback.statusLabel === "task_failed" || !awaitsTurnDetails(child))) {
+    if (fallback && (fallback.statusLabel === "task_failed" || !hasTurnFallback(child))) {
       this.recovery.setRecoveryFallback(child, fallback, fallback.completedAt ?? Date.now());
     }
     return undefined;

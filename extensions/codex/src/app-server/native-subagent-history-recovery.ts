@@ -599,15 +599,20 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
   };
 }
 
-export function awaitsTurnDetails(child: ChildState): boolean {
+export function hasTurnFallback(child: ChildState): boolean {
   const pending = child.fallbackCompletion;
-  // Missing reply or error text gets the same bounded recovery window.
-  // A thread-level error must not reset the clock for a known terminal turn.
   return Boolean(
     child.nativeTurnId &&
     pending &&
     (pending.statusLabel === "task_failed" || isNoFinalCompletion(pending)),
   );
+}
+
+export function awaitsTurnDetails(child: ChildState): boolean {
+  // The next turn can start before a completed turn's items load. Keep
+  // routing its answer and reject weaker thread errors, but only start
+  // the fallback clock for an actual empty reply or incomplete failure.
+  return child.nativeTurnState === "completed" || hasTurnFallback(child);
 }
 
 export function retainTurnCompletion(

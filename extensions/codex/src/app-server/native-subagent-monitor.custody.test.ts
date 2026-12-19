@@ -1911,12 +1911,14 @@ it("keeps a queued completion when an earlier read reports an interruption", asy
 });
 
 it.each([
-  { status: "completed", detail: "result B" },
-  { status: "completed", detail: undefined },
-  { status: "failed", detail: "failure B" },
+  { status: "completed", detail: "result B", current: false },
+  { status: "completed", detail: undefined, current: false },
+  { status: "failed", detail: "failure B", current: false },
+  { status: "completed", detail: "result B", current: true },
+  { status: "failed", detail: "failure B", current: true },
 ] as const)(
-  "routes $status with $detail after the next start when the item page is offline",
-  async ({ status, detail }) => {
+  "routes $status with $detail when the item page is offline (current: $current)",
+  async ({ status, detail, current }) => {
     const { client, history, custody, runtime, consume, submissionStore } =
       await startQueuedWorker();
     client.setThreadRead("child-thread", {
@@ -1943,17 +1945,32 @@ it.each([
       expect.anything(),
     );
     client.setThreadRead("child-thread", new Error("Worker unloaded"));
-    await startTurn(client, "turn-c");
-    await completeTurn(client, "turn-c", "result C");
+    const runNext = async () => {
+      await startTurn(client, "turn-c");
+      await completeTurn(client, "turn-c", "result C");
+    };
+    if (!current) {
+      await runNext();
+    } else if (status === "completed") {
+      await client.notify({
+        method: "thread/status/changed",
+        params: { threadId: "child-thread", status: { type: "systemError" } },
+      });
+      await vi.advanceTimersByTimeAsync(7_000);
+    }
     expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
     if (status === "failed") {
       // An incomplete duplicate must not finalize the placeholder first.
       await client.completeTurn({ turnId: "turn-b", status });
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
       await client.completeTurn({ turnId: "turn-b", status, error: detail });
     } else if (detail) {
       await completeTurn(client, "turn-b", detail);
     } else {
       await client.finishTurn("turn-b");
+    }
+    if (current) {
+      await runNext();
     }
     await vi.advanceTimersByTimeAsync(17_000);
     expect(
