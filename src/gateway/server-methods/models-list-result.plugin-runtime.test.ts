@@ -1,5 +1,6 @@
 import { Check } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
+import { GatewayErrorDetailsSchema } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
 import {
   type ModelsListResult,
   ModelsListResultSchema,
@@ -280,6 +281,7 @@ describe("models.list plugin metadata handoff", () => {
             details: { code: "UNKNOWN_MODEL_PROVIDER" },
           });
           expect(respond.mock.calls[0]?.[2]?.message).toContain("openclaw models list --all");
+          expect(Check(GatewayErrorDetailsSchema, respond.mock.calls[0]?.[2]?.details)).toBe(true);
           expect(loadGatewayModelCatalogSnapshot).not.toHaveBeenCalled();
           return;
         }

@@ -139,6 +139,7 @@ export const GatewayErrorDetailsSchema = Type.Union([
   PendingInputNotRetiredErrorDetailsSchema,
   closedObject({ code: Type.Literal(GatewayErrorDetailCodes.TASK_HISTORY_PREVIEW_CAPACITY) }),
   closedObject({ code: Type.Literal(GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY) }),
+  closedObject({ code: Type.Literal(GatewayErrorDetailCodes.UNKNOWN_MODEL_PROVIDER) }),
 ]);
 
 export function errorShape(
