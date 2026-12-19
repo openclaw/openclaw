@@ -304,3 +304,29 @@ it("leaves the reset review unloaded while OpenClaw ID is off and no automation 
     page.remove();
   }
 });
+
+it("lets a member with cron scope review and restore their own suspended automation without admin scope", async () => {
+  const own = jobs.slice(0, 1);
+  const request = cronRpc({
+    "cron.listSuspended": () => ({ jobs: own }),
+    "cron.reauthorize": () => {
+      own.splice(0);
+      return { restored: [{ id: "one", enabled: true }], skipped: [] };
+    },
+  });
+  const { gateway, page } = mountCronPage(request);
+  gateway.emitSnapshot({
+    hello: operatorHello(["operator.read", "operator.cron"]),
+    selfUser: { id: "member-river", name: "River" },
+  });
+  await shown(review);
+  expect(page.querySelector(review)?.textContent).toContain("Morning digest");
+  expect(page.querySelector(review)?.textContent).not.toContain("Travel report");
+  click(restore);
+  await shown(confirm);
+  click(confirm);
+  await waitForSolid(() => expect(page.textContent).toContain("Turned on: 1"));
+  expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toEqual([
+    ["cron.reauthorize", { jobs: [{ id: "one", revision: "rev1" }] }],
+  ]);
+});

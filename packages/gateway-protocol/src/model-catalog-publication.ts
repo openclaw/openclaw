@@ -19,14 +19,14 @@ const fields = {
   }),
 };
 
-export const ModelsSnapshotEventSchema = closedObject({
+const ModelsSnapshotEventSchema = closedObject({
   ...fields,
   catalog: ModelsListResultSchema,
   revision: Type.Optional(ModelCatalogRevisionSchema),
 });
 export type ModelsSnapshotEvent = Static<typeof ModelsSnapshotEventSchema>;
 
-export const NegotiatedModelsSnapshotEventSchema = Type.Union([
+const NegotiatedModelsSnapshotEventSchema = Type.Union([
   ModelsSnapshotEventSchema,
   closedObject({ ...fields, unchanged: Type.Literal(true), revision: ModelCatalogRevisionSchema }),
 ]);
