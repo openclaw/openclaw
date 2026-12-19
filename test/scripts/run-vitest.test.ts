@@ -246,7 +246,7 @@ describe("scripts/run-vitest", () => {
       pnpmArgs: [
         "exec",
         "node",
-        resolveVitestCliEntry(),
+        buildPrerequisites.resolveVitestCliEntry(),
         "run",
         "--config",
         config,
