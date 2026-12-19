@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -444,7 +445,8 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
   const context = resolveWebSearchRequestContext(params);
   const { config, search, runtimeWebSearch } = context;
   const candidates = await resolveWebSearchCandidates(params, context);
-  if (candidates.length === 0) {
+  const [firstCandidate] = candidates;
+  if (!firstCandidate) {
     const selectedProviderId = normalizeOptionalLowercaseString(search?.provider);
     throw new Error(
       selectedProviderId
@@ -458,6 +460,19 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
     providerId: params.providerId,
     providers: candidates,
   });
+  const eligibleCandidates =
+    params.args.category == null
+      ? candidates
+      : (allowAutomaticFallback ? candidates : [firstCandidate]).filter(({ id }) => id === "exa");
+  if (eligibleCandidates.length === 0) {
+    return {
+      provider: firstCandidate.id,
+      result: {
+        error: "unsupported_category",
+        message: "Select Exa Search to use category, or omit category for general web search.",
+      },
+    };
+  }
   const assertCurrent = params.assertCurrent;
   return await withGuardedFetchRequestAuthority(
     assertCurrent
@@ -468,7 +483,7 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
       : undefined,
     async (assertRequestCurrent) => {
       let firstFailure: WebSearchProviderError | undefined;
-      for (const candidate of candidates) {
+      for (const candidate of eligibleCandidates) {
         const allowFallback =
           allowAutomaticFallback &&
           !(
@@ -489,6 +504,20 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
               throw new Error(`web_search provider "${candidate.id}" is not available.`);
             }
             continue;
+          }
+          if (params.args.category != null) {
+            const { parameters } = definition;
+            const properties = isRecord(parameters) ? parameters.properties : undefined;
+            if (!isRecord(properties) || !isRecord(properties.category)) {
+              return {
+                provider: candidate.id,
+                result: {
+                  error: "unsupported_category",
+                  message:
+                    "Update the Exa plugin to use category, or omit category for general web search.",
+                },
+              };
+            }
           }
           const executed = await definition.execute(params.args, {
             signal: params.signal,

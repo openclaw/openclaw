@@ -3,6 +3,7 @@ import {
   createWebSearchProviderContractFields,
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search-contract";
+import { EXA_CATEGORIES } from "./exa-web-search-params.js";
 
 const EXA_CREDENTIAL_PATH = "plugins.entries.exa.config.webSearch.apiKey";
 const EXA_SEARCH_TYPES = ["auto", "neural", "fast", "deep", "deep-reasoning", "instant"] as const;
@@ -22,6 +23,11 @@ const ExaSearchSchema = {
       description: "Number of results to return (1-100, subject to Exa search-type limits).",
       minimum: 1,
       maximum: EXA_MAX_SEARCH_COUNT,
+    },
+    category: {
+      type: "string",
+      enum: [...EXA_CATEGORIES],
+      description: "Search people profiles or company pages.",
     },
     freshness: {
       type: "string",
@@ -66,7 +72,7 @@ export function createExaWebSearchProvider(): WebSearchProviderPlugin {
   return {
     id: "exa",
     label: "Exa Search",
-    hint: "Neural + keyword search with date filters and content extraction",
+    hint: "Web search, people profiles, and company pages",
     onboardingScopes: ["text-inference"],
     credentialLabel: "Exa API key",
     envVars: ["EXA_API_KEY"],
@@ -83,7 +89,7 @@ export function createExaWebSearchProvider(): WebSearchProviderPlugin {
     }),
     createTool: (ctx) => ({
       description:
-        "Search the web using Exa AI. Supports neural or keyword search, publication date filters, and optional highlights or text extraction.",
+        "Search the web, people profiles, or company pages with Exa. General web search supports publication-date filters.",
       parameters: ExaSearchSchema,
       execute: async (args, context) => {
         context?.signal?.throwIfAborted();

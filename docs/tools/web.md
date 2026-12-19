@@ -509,6 +509,7 @@ same xAI credentials as Grok. `openclaw doctor --fix` migrates legacy
 | `count`               | Results to return (1-10, default: 5)                               |
 | `country`             | 2-letter ISO country code (e.g. "US", "DE")                        |
 | `language`            | ISO 639-1 language code (e.g. "en", "de")                          |
+| `category`            | `company` pages or `people` profiles (Exa only)                    |
 | `search_lang`         | Search-language code (Brave only)                                  |
 | `freshness`           | Time filter: `day`, `week`, `month`, or `year`                     |
 | `date_after`          | Results after this date (YYYY-MM-DD)                               |
@@ -519,9 +520,13 @@ same xAI credentials as Grok. `openclaw doctor --fix` migrates legacy
 | `max_tokens_per_page` | Per-page extraction token limit, native Perplexity Search API only |
 
 <Warning>
+  Category searches require Exa. If Exa is unavailable, the request fails
+  instead of using a general search provider.
   Not all parameters work with all providers. Brave `llm-context` mode
   rejects `ui_lang`; `date_before` also needs `date_after` because Brave custom
   freshness ranges require both start and end dates.
+  Exa's `company` and `people` categories do not support `freshness`,
+  `date_after`, or `date_before`.
   Gemini and Grok return one synthesized answer with citations. They
   accept `count` for shared-tool compatibility, but it does not change the
   grounded answer shape. Gemini treats `day` freshness as a recency hint with

@@ -141,6 +141,58 @@ describe("web search runtime", () => {
     clearRuntimeAuthProfileStoreSnapshots();
   });
 
+  it("rejects categories when another provider is explicitly selected", async () => {
+    const execute = vi.fn(async () => ({ results: [] }));
+    useProviders(
+      searchProvider("brave", { createTool: () => tool(execute) }),
+      searchProvider("exa", { createTool: () => tool(execute) }),
+    );
+
+    await expect(
+      runWebSearch({
+        config: selected("brave"),
+        args: { query: "UK trains", category: "company" },
+      }),
+    ).resolves.toMatchObject({ provider: "brave", result: { error: "unsupported_category" } });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps general search available when the installed Exa tool lacks category support", async () => {
+    const execute = vi.fn(async () => ({ results: [] }));
+    useProviders(searchProvider("exa", { createTool: () => tool(execute) }));
+    const config = selected("exa");
+
+    await expect(
+      runWebSearch({ config, args: { query: "UK trains", category: "company" } }),
+    ).resolves.toMatchObject({
+      provider: "exa",
+      result: { error: "unsupported_category", message: expect.stringContaining("Update") },
+    });
+    expect(execute).not.toHaveBeenCalled();
+    await expect(search({ config })).resolves.toMatchObject({ result: { results: [] } });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("keeps automatic category searches on Exa even if Exa fails", async () => {
+    const generalSearch = vi.fn(async () => ({ results: [] }));
+    const categorySearch = vi.fn().mockRejectedValue(new Error("Search failed"));
+    useProviders(
+      searchProvider("brave", { autoDetectOrder: 1, createTool: () => tool(generalSearch) }),
+      searchProvider("exa", {
+        createTool: () => ({
+          ...tool(categorySearch),
+          parameters: { properties: { category: { type: "string" } } },
+        }),
+      }),
+    );
+    const args = { query: "UK trains", category: "company" };
+
+    await expect(runWebSearch({ config: {}, args })).rejects.toMatchObject({ provider: "exa" });
+    expect(categorySearch).toHaveBeenCalledOnce();
+    expect(categorySearch).toHaveBeenCalledWith(args, expect.any(Object));
+    expect(generalSearch).not.toHaveBeenCalled();
+  });
+
   describe("OAuth and environment auto-detection", () => {
     afterEach(() => vi.unstubAllEnvs());
 

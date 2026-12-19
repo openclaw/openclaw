@@ -34,6 +34,11 @@ const WebSearchSchema = {
       type: "string",
       description: "ISO 639-1 language.",
     },
+    category: {
+      type: "string",
+      enum: ["company", "people"],
+      description: "Exa only. Search people profiles or company pages.",
+    },
     freshness: {
       type: "string",
       description: "Time filter: day/week/month/year.",
