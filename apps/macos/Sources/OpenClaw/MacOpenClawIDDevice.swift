@@ -20,6 +20,7 @@ struct MacOpenClawIDDevice: Equatable {
     /// The OpenClaw ID account a member device joined for. Only its Discovery session can tell that
     /// the claw no longer lists this member; another account's session is asked to sign in again.
     var memberAccountID: String?
+    var ownerAccountID: String?
 
     var admission: OpenClawIDAdmission {
         self.memberRole == nil ? .owner : .member
@@ -66,9 +67,28 @@ final class MacOpenClawIDDeviceStore {
     private let key = "openclaw.mac.openClawID.device"
     let databaseURL: URL
 
-    init(defaults: UserDefaults, databaseURL: URL) {
+    private let sessionStorage: any OpenClawIDSessionStorage
+    private let renewal: OpenClawIDSessionRenewal?
+    let http: any OpenClawIDNodeEnrollmentHTTP
+
+    init(
+        defaults: UserDefaults,
+        databaseURL: URL,
+        sessionStorage: any OpenClawIDSessionStorage = OpenClawIDSessionKeychainStore(
+            service: AppProfile.current.keychainService(base: "ai.openclaw.openclaw-id-session")),
+        configuration: MacOpenClawIDConfiguration? = .current(),
+        http: any OpenClawIDNodeEnrollmentHTTP = OpenClawIDNodeEnrollmentURLSession())
+    {
         self.defaults = defaults
         self.databaseURL = databaseURL
+        self.sessionStorage = sessionStorage
+        self.http = http
+        self.renewal = configuration.map {
+            OpenClawIDSessionRenewal(
+                storage: sessionStorage,
+                issuer: OpenClawIDIssuer(issuer: $0.issuer, clientID: $0.clientID, http: http),
+                discovery: OpenClawIDDiscoveryAccount(origin: $0.discoveryOrigin, http: http))
+        }
     }
 
     private let pendingRecoveryKey = "openclaw.mac.openClawID.pendingRecovery"
@@ -358,18 +378,6 @@ final class MacOpenClawIDDeviceStore {
 
     // MARK: Discovery session (Keychain, device-only; it authenticates the person to Discovery only)
 
-    private var sessionStorage: OpenClawIDSessionKeychainStore {
-        .init(service: AppProfile.current.keychainService(base: "ai.openclaw.openclaw-id-session"))
-    }
-
-    /// Renews the saved session with its refresh token. Nil in a build without native sign-in.
-    private lazy var renewal: OpenClawIDSessionRenewal? = MacOpenClawIDConfiguration.current().map {
-        OpenClawIDSessionRenewal(
-            storage: self.sessionStorage,
-            issuer: OpenClawIDIssuer(issuer: $0.issuer, clientID: $0.clientID),
-            discovery: OpenClawIDDiscoveryAccount(origin: $0.discoveryOrigin))
-    }
-
     func session() -> OpenClawIDDiscoverySession? {
         guard let session = self.sessionStorage.load(), session.expiresAt > Int64(Date().timeIntervalSince1970)
         else { return nil }
@@ -420,26 +428,34 @@ final class MacOpenClawIDDeviceStore {
     /// Signs the person in again for this device's claw and reconnects. A sign-in already running
     /// is joined rather than started twice.
     func signInAgain() async throws {
-        if let signingIn = self.signingIn { return try await signingIn.value }
-        let task = Task { @MainActor in
-            defer { self.signingIn = nil }
+        try await self.signInAgain(authenticate: { freshLogin in
             guard let configuration = MacOpenClawIDConfiguration.current() else {
                 throw OpenClawIDDeviceRouteError.signInRequired
             }
-            // After another account was rejected, ask the issuer for a fresh login rather than its
-            // browser session, which would return the same account.
-            let tokens = try await MacOpenClawIDSignIn(configuration: configuration)
-                .signIn(freshLogin: self.rejectedAccount)
-            let session = try await OpenClawIDDiscoveryAccount(origin: configuration.discoveryOrigin)
+            let tokens = try await MacOpenClawIDSignIn(configuration: configuration).signIn(freshLogin: freshLogin)
+            return try await OpenClawIDDiscoveryAccount(origin: configuration.discoveryOrigin)
                 .createSession(idToken: tokens.idToken, refreshToken: tokens.refreshToken)
+        }, reconnect: {
+            MacOpenClawIDOperatorRoute.shared.stop()
+            await GatewayEndpointStore.shared.refresh()
+        })
+    }
+
+    func signInAgain(
+        authenticate: @escaping @MainActor (Bool) async throws -> OpenClawIDDiscoverySession,
+        reconnect: @escaping @MainActor () async -> Void) async throws
+    {
+        if let signingIn = self.signingIn { return try await signingIn.value }
+        let task = Task { @MainActor in
+            defer { self.signingIn = nil }
+            let session = try await authenticate(self.rejectedAccount)
             if let device = self.load(), Self.readable(session, by: device) == nil {
                 self.rejectedAccount = true
                 throw MacOpenClawIDSignInAgainError.differentAccount(claw: device.hostname)
             }
             self.rejectedAccount = false
             self.saveSession(session)
-            MacOpenClawIDOperatorRoute.shared.stop()
-            await GatewayEndpointStore.shared.refresh()
+            await reconnect()
         }
         self.signingIn = task
         try await task.value
@@ -474,7 +490,7 @@ final class MacOpenClawIDDeviceStore {
 }
 
 @MainActor
-private final class MacOpenClawIDV2Route {
+final class MacOpenClawIDV2Route {
     private let store: MacOpenClawIDDeviceStore
     private var device: MacOpenClawIDDevice
     private let route: OpenClawIDV2DialRoute
@@ -486,12 +502,16 @@ private final class MacOpenClawIDV2Route {
     }
 
     func resolve() async throws -> OpenClawIDV2Channel {
+        try await self.resolve { try await self.persist($0) }
+    }
+
+    func resolve(persist: @Sendable (OpenClawIDV2Claw) async throws -> Void) async throws -> OpenClawIDV2Channel {
         guard self.store.load() == self.device else { throw CancellationError() }
         do {
             let channel = try await self.route.resolve(
                 session: self.store.session(for: self.device),
-                discovery: OpenClawIDDiscoveryAccount(origin: self.device.discoveryOrigin),
-                persist: { try await self.persist($0) })
+                discovery: OpenClawIDDiscoveryAccount(origin: self.device.discoveryOrigin, http: self.store.http),
+                persist: persist)
             guard self.store.load() == self.device else { throw CancellationError() }
             return channel
         } catch OpenClawIDNodeEnrollmentError.ownerReset {
