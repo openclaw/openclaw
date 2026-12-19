@@ -110,13 +110,13 @@ export function settleQueuedChatSendFailure(
     (err instanceof GatewayRequestError
       ? err.retryable
       : /gateway (?:not connected|closed)|websocket|disconnected/i.test(error));
-  if (recoverable) {
-    const failedBeforeTransport =
-      err instanceof Error &&
-      !(err instanceof GatewayRequestError) &&
-      err.message === "gateway not connected";
-    const retryDelayMs = retryableGatewayDelayMs(err);
-    const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
+  const failedBeforeTransport =
+    err instanceof Error &&
+    !(err instanceof GatewayRequestError) &&
+    err.message === "gateway not connected";
+  const retryDelayMs = retryableGatewayDelayMs(err);
+  const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
+  if (recoverable && !(safelyRejected && options?.retryTargetIsCurrent)) {
     if (!readQueuedMessageById(host, id)) {
       finishSending();
       return "pending";

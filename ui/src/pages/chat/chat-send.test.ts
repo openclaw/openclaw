@@ -3826,6 +3826,58 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
 
+  it.each(["restart", "pre-transport failure", "lost acknowledgment"] as const)(
+    "preserves the reviewed Retry across reconnect (%s)",
+    async (cause) => {
+      const uncertain = cause === "lost acknowledgment";
+      const rejection =
+        cause === "restart"
+          ? new GatewayRequestError({
+              code: "UNAVAILABLE",
+              message: "Gateway is restarting",
+              retryable: true,
+              details: { reason: "gateway-restarting" },
+            })
+          : new Error(uncertain ? "gateway closed (1006)" : "gateway not connected");
+      const send = vi
+        .fn((params: unknown) => sendAck(params, "reviewed Retry", "started"))
+        .mockRejectedValueOnce(rejection);
+      const host = makeChatHost({
+        chatMessage: "Keep the draft",
+        chatQueue: [
+          queuedMessage("retry", "Retry this", {
+            sessionKey: "agent:main",
+            routingSessionKey: "agent:main",
+            sendRunId: "original",
+            sendState: "failed",
+          }),
+        ],
+        requestHandlers: {
+          "chat.startup": retryHistory("original", "Previous turn"),
+          "chat.history": retryHistory(uncertain ? "original" : "replacement", "Next turn"),
+          "chat.send": send,
+        },
+      });
+      admitHostQueueItems(host);
+      await loadChatHistory(host, startupOptions);
+      await retryQueuedChatMessage(host, "retry", { source: "user" });
+      expect(send).toHaveBeenCalledTimes(1);
+      const first = requireRecord(send.mock.calls[0]?.[0], "first Retry");
+      host.connectionEpoch++;
+      await loadChatHistory(host, { deferBranches: true });
+      await resumeStoredChatOutboxes(host);
+      if (!uncertain) {
+        expect(send).toHaveBeenCalledTimes(1);
+        expectItems(host.chatQueue, { sendState: "failed", text: "Retry this" });
+        await retryQueuedChatMessage(host, "retry", { source: "user" });
+      }
+      expect(send).toHaveBeenCalledTimes(2);
+      const next = requireRecord(send.mock.calls[1]?.[0], "recovery send");
+      expect(next.idempotencyKey === first.idempotencyKey).toBe(uncertain);
+      expect(host.chatMessage).toBe("Keep the draft");
+    },
+  );
+
   it.each([
     { startupFails: true, reset: true, failedRefresh: true },
     { startupFails: true, reset: true },
