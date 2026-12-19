@@ -23,6 +23,8 @@ registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
+export const DIFF_SKIP_MARKER = "⋯";
+
 export function createDiffPresentation(props: {
   active?: boolean;
   lines: readonly DiffLine[];
@@ -301,7 +303,7 @@ export function DiffBlock(props: {
                 </span>
                 <span class="chat-diff__text">
                   {line.kind === "skip"
-                    ? (props.renderSkip?.(line) ?? line.text) || "⋯"
+                    ? (props.renderSkip?.(line) ?? line.text) || DIFF_SKIP_MARKER
                     : renderLine(line)}
                 </span>
               </div>
