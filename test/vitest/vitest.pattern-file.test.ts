@@ -43,6 +43,21 @@ it("normalizes absolute include entries inside their project root", () => {
     ),
   ).toEqual([file]);
   expect(intersect([`./${file}`], [file])).toEqual([file]);
+  expect(intersect([`.//${file}`], [file])).toEqual([file]);
+});
+
+it("narrows the terminal filename without rewriting directory globs", () => {
+  const patterns = intersect(
+    ["src/**/*.e2e.test.ts"],
+    ["src/{agents/spec.*.test.data,commands}/models*.test.ts"],
+  );
+  expect(patterns).not.toBeNull();
+  expect(filterFiles(["src/commands/models.set.e2e.test.ts"], patterns!)).toEqual([
+    "src/commands/models.set.e2e.test.ts",
+  ]);
+  expect(filterFiles(["src/commands/models.auth.provider-resolution.test.ts"], patterns!)).toEqual(
+    [],
+  );
 });
 function fixturePath(root: string, file: string) {
   const target = path.join(root, file);
