@@ -88,6 +88,28 @@ describe("matrixMessageActions", () => {
     }
   });
 
+  it("keeps metadata room hints discoverable outside Matrix turns", () => {
+    const discovery = discover();
+    const contribution = listSchemas(discovery?.schema).find((s) =>
+      s.actions?.includes("member-info"),
+    );
+    expect(contribution?.visibility).toBe("all-configured");
+    for (const key of ["channelId", "roomId", "chatId"]) {
+      expect(contribution?.properties).toHaveProperty(key);
+    }
+  });
+
+  it("registers room target aliases for the metadata actions", () => {
+    expect(matrixMessageActions.messageActionTargetAliases?.["member-info"]).toEqual({
+      aliases: ["roomId", "chatId"],
+      deliveryTargetAliases: [],
+    });
+    expect(matrixMessageActions.messageActionTargetAliases?.["channel-info"]).toEqual({
+      aliases: ["roomId", "chatId"],
+      deliveryTargetAliases: ["roomId", "chatId"],
+    });
+  });
+
   it("hides actions until defaultAccount is set for ambiguous multi-account configs", () => {
     const discovery = matrixMessageActions.describeMessageTool({
       cfg: { channels: { matrix: { accounts: { assistant: auth, ops: auth } } } },

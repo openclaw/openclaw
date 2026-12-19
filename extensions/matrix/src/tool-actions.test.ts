@@ -296,6 +296,29 @@ describe("Matrix public message actions", () => {
     expect(mocks.getMatrixRoomInfo).toHaveBeenCalledWith(roomId, authorizedOpts);
   });
 
+  it("accepts chatId as a room alias for member and room info actions", async () => {
+    await runScoped("member-info", { userId: "@u:example", chatId: roomId });
+    await runScoped("channel-info", { chatId: roomId });
+    expect(mocks.getMatrixMemberInfo).toHaveBeenCalledWith("@u:example", {
+      ...authorizedOpts,
+      roomId,
+    });
+    expect(mocks.getMatrixRoomInfo).toHaveBeenCalledWith(roomId, authorizedOpts);
+  });
+
+  it("asks for channelId when member and room info actions lack a room id", async () => {
+    await expectError(
+      runScoped("member-info", { userId: "@u:example" }),
+      "Matrix member-info requires a room id: pass channelId",
+    );
+    await expectError(
+      runScoped("channel-info", {}),
+      "Matrix channel-info requires a room id: pass channelId",
+    );
+    expect(mocks.getMatrixMemberInfo).not.toHaveBeenCalled();
+    expect(mocks.getMatrixRoomInfo).not.toHaveBeenCalled();
+  });
+
   it("forwards scoped self-profile edits and local avatar access to the profile owner", async () => {
     const expectedResult = structuredClone(matrixActionResults.profile);
     const result = await runMatrixAction(
