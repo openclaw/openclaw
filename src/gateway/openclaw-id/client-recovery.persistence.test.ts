@@ -1890,6 +1890,7 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
 });
 
 function liveFixture(stateDir: string) {
+  let loseUpdateReply = true;
   const connection = {};
   const identity = { accountId: "owner", clawId: "example", generation: "g1" };
   const context = {
@@ -1955,7 +1956,10 @@ function liveFixture(stateDir: string) {
             throw new Error("invalid update");
           }
           remote = { ...remote, checkpoint: next.checkpoint };
-          throw new Error("lost update reply");
+          if (loseUpdateReply) {
+            throw new Error("lost update reply");
+          }
+          return remote;
         }
         if (
           !approved ||
@@ -2038,6 +2042,9 @@ function liveFixture(stateDir: string) {
     authorize: () => {
       authorized = true;
     },
+    acknowledgeUpdates: () => {
+      loseUpdateReply = false;
+    },
     counts: () => ({ accepted, sends }),
   };
 }
@@ -2080,6 +2087,47 @@ async function enrollFirstOwner(
   expect(await service.publish()).toMatchObject({ state: "published" });
   return { api, initial, plan, request };
 }
+
+it("publishes a newer device on restart after losing a refresh acknowledgment", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const f = liveFixture(state.stateDir);
+  let service = f.open();
+  try {
+    const { api, initial } = await enrollFirstOwner(f, service);
+    expect(await service.publish()).toMatchObject({ state: "failed", retryable: true });
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    const request = (await api.prepareDevice(f.connection, signer.keys, {
+      method: "kit",
+      peerKey: peer(20),
+    }))!;
+    const proof = await proveClientRecoveryEnrollment(
+      initial.kit,
+      await clientRecoveryEnrollmentForRequest(request),
+      signer,
+      nativeRecoveryMlDsa87,
+    );
+    expect(await api.commitDevice(f.connection, request.operationId, proof)).toBe(true);
+    expect((await readStoredClaw())?.client_trust).toMatchObject({
+      revision: 3,
+      delivery: { pending: { target: { checkpoint: { membershipRevision: 2 } } } },
+    });
+    await service.stop();
+    await closeOpenClawStateDatabaseAsync();
+    f.acknowledgeUpdates();
+    service = f.open();
+    const live = (await service.liveAuthority())!;
+    expect(await service.publish()).toMatchObject({ state: "published", snapshotSeq: 3 });
+    expect(live.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
+    expect((await readStoredClaw())?.client_trust?.delivery).toMatchObject({
+      accepted: { checkpoint: { membershipRevision: 3 } },
+      pending: null,
+    });
+  } finally {
+    await service.stop();
+  }
+});
 
 it("delivers a saved kit-use notice when the restarted Gateway acquires registration", async ({
   state,

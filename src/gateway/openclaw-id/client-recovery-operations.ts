@@ -275,7 +275,9 @@ export function createClientRecoveryOperations(owner: {
         }
       );
     },
-    async publish(signal: AbortSignal) {
+    publish: async function publish(
+      signal: AbortSignal,
+    ): Promise<Awaited<ReturnType<typeof publishReset>> | undefined> {
       if (!source?.publication) {
         return undefined;
       }
@@ -347,7 +349,7 @@ export function createClientRecoveryOperations(owner: {
         previous && previous.checkpoint.bindingDigest !== staged.trust.binding.bindingDigest
           ? publicationGuard(staged.trust.binding, staged.trust.binding.bindingDigest)
           : staged.guard;
-      await serialize(async () => {
+      const newerMembership = await serialize(async () => {
         const current = await load();
         const latest = current?.client_trust;
         if (
@@ -362,7 +364,11 @@ export function createClientRecoveryOperations(owner: {
           { ...current, client_trust: { ...latest, delivery: { accepted, pending: null } } },
           settle,
         );
+        return latest.revision > accepted.checkpoint.membershipRevision;
       });
+      if (newerMembership) {
+        return publish(signal);
+      }
       return {
         state: "published" as const,
         ownerAccountId: staged.trust.publicBinding.accountId,
