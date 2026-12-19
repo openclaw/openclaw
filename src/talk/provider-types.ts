@@ -175,6 +175,13 @@ export type RealtimeVoicePlaybackItem = {
   audioEndMs: number;
 };
 
+export type RealtimeVoiceTranscriptMetadata = {
+  /** Replaces provisional text; omission retains incremental deltas. */
+  textMode?: "snapshot";
+  itemId?: string;
+  responseId?: string;
+};
+
 export type RealtimeVoiceBridgeCallbacks = {
   onAudio: (audio: Buffer, metadata?: RealtimeVoiceAudioChunkMetadata) => void;
   getPlaybackState?: () => readonly RealtimeVoicePlaybackItem[];
@@ -184,7 +191,7 @@ export type RealtimeVoiceBridgeCallbacks = {
     role: RealtimeVoiceRole,
     text: string,
     isFinal: boolean,
-    metadata?: { textMode: "snapshot" },
+    metadata?: RealtimeVoiceTranscriptMetadata,
   ) => void;
   handleDelegationInput?: (
     text: string,
