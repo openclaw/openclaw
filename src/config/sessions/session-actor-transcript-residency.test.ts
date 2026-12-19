@@ -468,7 +468,8 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
         }),
       ).toThrow("Synthetic rewrite rollback");
       expect(publications).toEqual([]);
-      expectInvalidated(context);
+      expect(context.read()?.snapshot.events).toEqual(transcript(f));
+      expectProjections(context);
       expect(readSessionTranscriptBoundedActiveContextCore(f.scope, limits).events).toEqual(
         transcript(f),
       );

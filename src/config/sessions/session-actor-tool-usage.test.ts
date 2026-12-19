@@ -223,7 +223,7 @@ it.each(["begin", "flush"] as const)(
       expect(readAgentToolUsageInDatabase(f.database.db, now)).toEqual(before.usage);
       expect(readAgentToolUsageLiveRunsInDatabase(f.database.db, now)).toEqual(before.runs);
       const after = f.read();
-      expect(after.version.epoch).not.toBe(before.actor.version.epoch);
+      expect(after.version).toEqual(before.actor.version);
       expect(after).toEqual({
         ...before.actor,
         version: after.version,
