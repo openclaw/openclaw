@@ -207,8 +207,12 @@ export async function importMemory(context: MemoryImportContext): Promise<Memory
 
   await recoverMemoryHistory(context, selection.sources.includes("sessions"));
   const sources = async function* () {
-    if (notes) yield* memoryNoteSources(context, notes);
-    if (selection.sources.includes("sessions")) yield* memoryHistorySources(context);
+    if (notes) {
+      yield* memoryNoteSources(context, notes);
+    }
+    if (selection.sources.includes("sessions")) {
+      yield* memoryHistorySources(context);
+    }
   };
   for await (const source of sources()) {
     assertImportCurrent(context);

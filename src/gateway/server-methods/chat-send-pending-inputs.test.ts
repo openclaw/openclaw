@@ -134,7 +134,7 @@ describe("ordinary chat input admission", () => {
       });
       const expectSelection = (message: unknown) => {
         expect(isRecord(message) && message.role).toBe("user");
-        const metadata = isRecord(message) ? message.__openclaw : undefined;
+        const metadata = isRecord(message) ? message["__openclaw"] : undefined;
         if (mode === "ordinary") {
           expect(metadata).not.toHaveProperty("knowledgeMemorySources");
         } else {

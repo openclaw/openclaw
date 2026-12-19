@@ -652,8 +652,12 @@ export class StorageIngestion extends StorageLifecycle {
             attribution,
           ),
         );
-      if (input.before !== undefined) query = query.where("rowid", "<", input.before);
-      if (input.original?.requestId) query = query.where("request", "=", input.original.requestId);
+      if (input.before !== undefined) {
+        query = query.where("rowid", "<", input.before);
+      }
+      if (input.original?.requestId) {
+        query = query.where("request", "=", input.original.requestId);
+      }
       const rows = executeSqliteQuerySync(db, query.orderBy("rowid", "desc").limit(20)).rows;
       const publications: {
         requestId: string;
@@ -671,8 +675,9 @@ export class StorageIngestion extends StorageLifecycle {
           plan.actor !== "agent" ||
           plan.agentId !== access.agentId ||
           plan.conversationWindow
-        )
+        ) {
           continue;
+        }
         const records = plan.records ?? [plan.record];
         if (
           !records.length ||
@@ -680,16 +685,18 @@ export class StorageIngestion extends StorageLifecycle {
             (record) =>
               record.metadata.kind !== "claim" || record.metadata.attribution !== attribution,
           )
-        )
+        ) {
           continue;
+        }
         const receipt: Receipt = JSON.parse(row.receipt);
         const verified = (value: RememberInput) => {
           if (
             !Check(RememberInput, value) ||
             value.requestId !== row.request ||
             value.attribution !== attribution
-          )
+          ) {
             return false;
+          }
           const publication = { excerpt: value.excerpt, items: value.items };
           if (
             ![input.sourceHash, undefined].some(
@@ -697,8 +704,9 @@ export class StorageIngestion extends StorageLifecycle {
                 publicationRequestId(canonical(["memory-import", sourceKey, hash, publication])) ===
                 row.request,
             )
-          )
+          ) {
             return false;
+          }
           const intent = digest(canonical({ operation: "remember", input: value }));
           return row.intent === intent || row.intent === "remember:" + intent;
         };
@@ -720,8 +728,10 @@ export class StorageIngestion extends StorageLifecycle {
             ) {
               const items = plan.rememberPlan.flatMap((decision, index) => {
                 const id = receipt.items?.find((item) => item.key === `i${index}`)?.id;
-                const record = records.find((record) => record.id === id);
-                if (!record || decision.duplicateOf || decision.sameAs !== undefined) return [];
+                const record = records.find((candidate) => candidate.id === id);
+                if (!record || decision.duplicateOf || decision.sameAs !== undefined) {
+                  return [];
+                }
                 const metadata = record.metadata;
                 return [
                   {
@@ -738,8 +748,9 @@ export class StorageIngestion extends StorageLifecycle {
                 ];
               });
               const proposed = { requestId: row.request, attribution, excerpt, items };
-              if (items.length === plan.rememberPlan.length && Check(RememberInput, proposed))
+              if (items.length === plan.rememberPlan.length && Check(RememberInput, proposed)) {
                 original = proposed;
+              }
             }
           }
         }

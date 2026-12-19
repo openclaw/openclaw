@@ -2336,7 +2336,8 @@ it.each(["missing", "denied", "stopped"] as const)(
     context.params.toolBindings = {
       knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
     };
-    const started = createDeferred<void>();
+    const started = createDeferred();
+    const stopReason = new Error("Import stopped");
     if (outcome !== "missing") {
       context.automaticMemoryImportTool = {
         ...createStubTool("knowledge_memory_import_progress"),
@@ -2359,7 +2360,14 @@ it.each(["missing", "denied", "stopped"] as const)(
           }
           started.resolve();
           await new Promise<void>((_resolve, reject) => {
-            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+            signal?.addEventListener(
+              "abort",
+              () => {
+                expect(signal.reason).toBe(stopReason);
+                reject(stopReason);
+              },
+              { once: true },
+            );
           });
           return { content: [], details: {} };
         },
@@ -2377,7 +2385,7 @@ it.each(["missing", "denied", "stopped"] as const)(
     );
     if (outcome === "stopped") {
       await started.promise;
-      controller.abort(new Error("Import stopped"));
+      controller.abort(stopReason);
     }
     await rejected;
     expect(supervisorSpawnMock).not.toHaveBeenCalled();

@@ -70,7 +70,9 @@ function historyInputFits(input: MemoryImportBatch["input"]) {
 
 function historyTextPrefix(line: HistoryLine) {
   const text = importTextPrefix(line.text);
-  if (historyInputFits(historyInput([{ ...line, text }]))) return text;
+  if (historyInputFits(historyInput([{ ...line, text }]))) {
+    return text;
+  }
   let low = 0;
   let high = text.length;
   while (low < high) {
@@ -83,16 +85,22 @@ function historyTextPrefix(line: HistoryLine) {
     }
   }
   const prefix = truncateUtf16Safe(text, low);
-  if (!prefix) throw new Error("The history evidence unit exceeds its extraction bound.");
+  if (!prefix) {
+    throw new Error("The history evidence unit exceeds its extraction bound.");
+  }
   return prefix;
 }
 
 function bindHistoryLessons(lessons: MemoryImportLesson[], units: readonly HistoryUnit[]) {
   const bound: BoundHistoryLesson[] = [];
   for (const lesson of lessons) {
-    if (!lesson.kind) throw new Error("History facts require source attribution.");
+    if (!lesson.kind) {
+      throw new Error("History facts require source attribution.");
+    }
     const matches = units.filter((unit) => unit.fragment.text.includes(lesson.excerpt));
-    if (matches.length !== 1) return undefined;
+    if (matches.length !== 1) {
+      return undefined;
+    }
     const unit = matches[0]!;
     const referenceDate = historyReferenceDate(unit.fragment);
     if (!referenceDate && lesson.sourceRelativeDates !== undefined) {
@@ -172,7 +180,9 @@ function historyPrefix() {
     },
     digest: (partial?: HistoryLine) => {
       const copy = hash.copy();
-      if (partial) copy.update(encoded(partial));
+      if (partial) {
+        copy.update(encoded(partial));
+      }
       return copy.digest("hex");
     },
   };
@@ -185,12 +195,15 @@ export async function recoverMemoryHistory(context: MemoryImportContext, selecte
     runtime.enqueue(assertCurrent, work, { signal: access.signal });
   const saved = await call(() => runtime.client.call("historyImportProgress", access, {}));
   if (saved.pendingRequestId) {
-    if (!selected) throw new Error("A history publication is pending outside the selected import.");
+    if (!selected) {
+      throw new Error("A history publication is pending outside the selected import.");
+    }
     const receipt = await call(() =>
       runtime.client.call("resume", access, { requestId: saved.pendingRequestId! }),
     );
-    if (receipt.state !== "published")
+    if (receipt.state !== "published") {
       throw new Error("The original history publication is still pending.");
+    }
   }
 }
 
@@ -205,7 +218,9 @@ export async function* memoryHistorySources(
     const saved = await call(() =>
       runtime.client.call("historyImportProgress", access, { sourcePath }),
     );
-    if (saved.pendingRequestId) throw new Error("A history publication is still pending.");
+    if (saved.pendingRequestId) {
+      throw new Error("A history publication is still pending.");
+    }
     return saved.published;
   };
   assertCurrent();
@@ -228,9 +243,13 @@ export async function* memoryHistorySources(
     yield {
       read: async (consume) => {
         const source = await reader.open(reference.id);
-        if (!source) return { complete: true, skipped: true };
+        if (!source) {
+          return { complete: true, skipped: true };
+        }
         const revision = source.reference.revision;
-        if (!revision) throw new Error("The history source has no revision.");
+        if (!revision) {
+          throw new Error("The history source has no revision.");
+        }
         let saved = await progress(source.reference.id);
         if (saved?.sourceWindow.complete && saved.sourceWindow.revision === revision) {
           await source.assertUnchanged();
@@ -242,7 +261,9 @@ export async function* memoryHistorySources(
         let scanned = 0;
         let verified = !saved;
         if (saved?.sourceWindow.end === 0) {
-          if (validation.digest() !== saved.sourceWindow.prefixHash) throw changed();
+          if (validation.digest() !== saved.sourceWindow.prefixHash) {
+            throw changed();
+          }
           verified = true;
         }
         const validationRead = await source.read(async (page) => {
@@ -265,11 +286,18 @@ export async function* memoryHistorySources(
           }
         });
         assertCurrent();
-        if (validationRead === null) return { complete: true, skipped: true };
-        if (!validationRead.complete)
+        if (validationRead === null) {
+          return { complete: true, skipped: true };
+        }
+        if (!validationRead.complete) {
           throw new Error("The selected history source was not completely read.");
-        if (!verified) throw changed();
-        if (validationRead.lineCount === 0) return { complete: true, skipped: true };
+        }
+        if (!verified) {
+          throw changed();
+        }
+        if (validationRead.lineCount === 0) {
+          return { complete: true, skipped: true };
+        }
         await source.assertUnchanged();
         const prefix = historyPrefix();
         let start = saved?.sourceWindow.end ?? 0;
@@ -291,7 +319,9 @@ export async function* memoryHistorySources(
           for (const { lesson, unit } of lessons) {
             const { fragment, offset } = unit;
             const { sourceRelativeDates: _relative, ...item } = lesson;
-            if (!item.kind) throw new Error("History learning returned an untyped fact.");
+            if (!item.kind) {
+              throw new Error("History learning returned an untyped fact.");
+            }
             const speaker =
               fragment.provenance.originClass === "system"
                 ? `System ${fragment.role.toLowerCase()}`
@@ -318,8 +348,9 @@ export async function* memoryHistorySources(
             );
             input.lessons.push({ ...item, kind: item.kind, text: label + item.text });
           }
-          if (!Check(FinishConversationInput, input))
+          if (!Check(FinishConversationInput, input)) {
             throw new Error("History learning exceeded its lesson limit.");
+          }
           const window: ConversationSourceWindow = {
             revision,
             start,
@@ -344,8 +375,9 @@ export async function* memoryHistorySources(
               }),
             { signal: access.signal },
           );
-          if (receipt.state !== "published")
+          if (receipt.state !== "published") {
             throw new Error("History publication is still pending; retry the original window.");
+          }
           saved = { requestId: receipt.requestId, through: boundary.through, sourceWindow: window };
           start = boundary.end;
           const inserted = receipt.items?.filter((item) => item.key !== "checkpoint").length ?? 0;
@@ -353,14 +385,18 @@ export async function* memoryHistorySources(
         };
         let units: HistoryUnit[] = [];
         const flush = async () => {
-          if (!units.length) return;
+          if (!units.length) {
+            return;
+          }
           const batch = units;
           units = [];
           await consume({
             input: historyInput(batch.map((unit) => unit.fragment)),
             publish: async (lessons) => {
               const bound = bindHistoryLessons(lessons, batch);
-              if (bound) return publish(batch.at(-1)!, bound);
+              if (bound) {
+                return publish(batch.at(-1)!, bound);
+              }
               const narrowed: Array<{ unit: HistoryUnit; lessons: BoundHistoryLesson[] }> = [];
               for (const unit of batch) {
                 assertCurrent();
@@ -369,7 +405,9 @@ export async function* memoryHistorySources(
                   input: historyInput([unit.fragment]),
                   publish: async (candidates) => {
                     const mapped = bindHistoryLessons(candidates, [unit]);
-                    if (!mapped) throw new Error("History learning returned an unbound fact.");
+                    if (!mapped) {
+                      throw new Error("History learning returned an unbound fact.");
+                    }
                     narrowed.push({ unit, lessons: mapped });
                     return { saved: 0, alreadyKnown: 0 };
                   },
@@ -385,7 +423,9 @@ export async function* memoryHistorySources(
                 pending = [];
               };
               for (const entry of narrowed) {
-                if (pending.length + entry.lessons.length > HISTORY_IMPORT_UNITS) await settle();
+                if (pending.length + entry.lessons.length > HISTORY_IMPORT_UNITS) {
+                  await settle();
+                }
                 pending.push(...entry.lessons);
                 boundary = entry.unit;
               }
@@ -401,8 +441,9 @@ export async function* memoryHistorySources(
             end += line.text.length;
             if (end <= start) {
               prefix.append(line);
-              if (end === start && prefix.digest() !== saved?.sourceWindow.prefixHash)
+              if (end === start && prefix.digest() !== saved?.sourceWindow.prefixHash) {
                 throw changed();
+              }
               continue;
             }
             let offset = Math.max(0, start - lineStart);
@@ -410,8 +451,9 @@ export async function* memoryHistorySources(
               offset &&
               prefix.digest({ ...line, text: line.text.slice(0, offset) }) !==
                 saved?.sourceWindow.prefixHash
-            )
+            ) {
               throw changed();
+            }
             while (offset < line.text.length) {
               const text = historyTextPrefix({ ...line, text: line.text.slice(offset) });
               const fragment = { ...line, text };
@@ -435,7 +477,9 @@ export async function* memoryHistorySources(
                 through,
               });
               offset = next;
-              if (units.length === HISTORY_IMPORT_UNITS) await flush();
+              if (units.length === HISTORY_IMPORT_UNITS) {
+                await flush();
+              }
             }
             prefix.append(line);
           }

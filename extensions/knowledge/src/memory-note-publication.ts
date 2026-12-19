@@ -76,7 +76,9 @@ export function projectNotePublication(staged: NotePublication): NoteImportOrigi
     }),
     rejected: staged.learning.items.flatMap<NoteImportOriginal["rejected"][number]>(
       (item, index) => {
-        if (staged.accepted.includes(index)) return [];
+        if (staged.accepted.includes(index)) {
+          return [];
+        }
         const passage = staged.passages?.[index];
         const start = passage?.offset ?? offset;
         const excerpt = passage
@@ -254,9 +256,9 @@ export async function recoverNotePublications(
       if ((!input || pendingProposal) && publication.activity) {
         const activity = publication.activity;
         let cursor: string | undefined;
-        for (let page = 0; page < 4; page++) {
+        for (let historyPage = 0; historyPage < 4; historyPage++) {
           assertImportCurrent(context);
-          const history = await api.runtime.gateway.request<unknown>("chat.history", {
+          const history = await api.runtime.gateway.request("chat.history", {
             sessionKey: activity.sessionKey,
             sessionId: activity.sessionId,
             limit: 200,
@@ -269,8 +271,9 @@ export async function recoverNotePublications(
             !isRecord(history) ||
             history.sessionId !== activity.sessionId ||
             !Array.isArray(history.messages)
-          )
+          ) {
             break;
+          }
           const calls = history.messages.flatMap((message) =>
             isRecord(message) && message.role === "assistant" && Array.isArray(message.content)
               ? message.content.filter(
@@ -282,7 +285,9 @@ export async function recoverNotePublications(
                 )
               : [],
           );
-          if (calls.length > 1) break;
+          if (calls.length > 1) {
+            break;
+          }
           if (calls.length === 1) {
             const call = calls[0];
             const args: unknown = isRecord(call) ? call.arguments : undefined;
@@ -310,16 +315,22 @@ export async function recoverNotePublications(
                   original: candidate.input,
                 });
                 input = checked.publications[0]?.input;
-                if (input) staged = candidate;
+                if (input) {
+                  staged = candidate;
+                }
               }
             }
             break;
           }
-          if (typeof history.olderCursor !== "string" || history.olderCursor === cursor) break;
+          if (typeof history.olderCursor !== "string" || history.olderCursor === cursor) {
+            break;
+          }
           cursor = history.olderCursor;
         }
       }
-      if (!input) continue;
+      if (!input) {
+        continue;
+      }
       staged ??= {
         input,
         learning: { excerpt: input.excerpt, items: input.items },
@@ -329,17 +340,20 @@ export async function recoverNotePublications(
       const result = await settleNotePublication(runtime, access, dates, staged);
       counts.saved += result.saved;
       counts.alreadyKnown += result.alreadyKnown;
-      for (const id of publication.ids) unresolved.delete(id);
+      for (const id of publication.ids) {
+        unresolved.delete(id);
+      }
       const source = await verifyMemoryImportSource(
         tool,
         { path: sourcePath, sha256: dates.sourceHash },
         input.excerpt,
         access.signal,
       );
-      if (source.offset === undefined)
+      if (source.offset === undefined) {
         throw new Error(
           "The original import passage cannot be located; its publication was recovered but file coverage remains pending.",
         );
+      }
       staged.offset = source.offset;
       const excerptKey = digest(staged.learning.excerpt);
       if (dates.excerpts?.[excerptKey] === staged.learning.excerpt) {
@@ -350,7 +364,9 @@ export async function recoverNotePublications(
           }
         }
         delete dates.excerpts[excerptKey];
-        if (!Object.keys(dates.excerpts).length) delete dates.excerpts;
+        if (!Object.keys(dates.excerpts).length) {
+          delete dates.excerpts;
+        }
       }
       originals.push(projectNotePublication(staged));
     }

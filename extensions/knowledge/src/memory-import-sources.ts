@@ -665,7 +665,9 @@ function decodeImportPage(bytes: Buffer, offset: number, size: number, maxBytes:
   for (let trim = 0; trim <= 3 && trim <= end; trim++) {
     try {
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, end - trim));
-      if (!text && offset < size) continue;
+      if (!text && offset < size) {
+        continue;
+      }
       return { text, nextOffset: offset + end - trim, size };
     } catch {}
   }
@@ -827,7 +829,9 @@ fi
   const supported = new Set<number>();
   for await (const bytes of input) {
     hash.update(bytes);
-    if (prefix && size < prefixEnd!) prefix.update(bytes.subarray(0, prefixEnd! - size));
+    if (prefix && size < prefixEnd!) {
+      prefix.update(bytes.subarray(0, prefixEnd! - size));
+    }
     if (page && size < page.offset + page.maxBytes && size + bytes.length > page.offset) {
       pages.push(
         bytes.subarray(

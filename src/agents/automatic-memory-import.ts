@@ -51,7 +51,7 @@ export async function runAutomaticMemoryImport(params: {
         "Couldn’t confirm the import’s progress. Open Knowledge → Scribes to review Learn from Memory.",
       );
     }
-    return `Scribe status: ${summary.complete ? "done" : "needs attention"} — Read ${summary.read} sources. Saved ${summary.saved} facts. Already known: ${summary.alreadyKnown}. Skipped: ${summary.skipped}. Unfinished: ${summary.unfinished}.`;
+    return `Scribe status: ${summary.complete ? "done" : "needs attention"} — Read ${Number(summary.read)} sources. Saved ${Number(summary.saved)} facts. Already known: ${Number(summary.alreadyKnown)}. Skipped: ${Number(summary.skipped)}. Unfinished: ${Number(summary.unfinished)}.`;
   } catch (error) {
     if (error instanceof Error) {
       recordModelFallbackStop(error);
