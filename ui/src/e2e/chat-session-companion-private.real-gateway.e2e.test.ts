@@ -60,7 +60,6 @@ async function startEchoInference() {
                 .filter((text): text is string => typeof text === "string")
                 .join("")
             : "";
-      // Automatic titles share the endpoint with the chat turns checked below.
       const isTitle = typeof safeParseJsonRecord(userText)?.conversationLabelSource === "string";
       const question = userText.match(/Question [AB]\d/g)?.at(-1);
       if (!isTitle) {
