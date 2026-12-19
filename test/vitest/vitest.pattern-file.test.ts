@@ -42,6 +42,7 @@ it("normalizes absolute include entries inside their project root", () => {
       root,
     ),
   ).toEqual([file]);
+  expect(intersect([`./${file}`], [file])).toEqual([file]);
 });
 function fixturePath(root: string, file: string) {
   const target = path.join(root, file);

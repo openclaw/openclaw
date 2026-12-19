@@ -225,8 +225,13 @@ function intersectTestExtensions(pattern: string, constraint: string): string[] 
   ) {
     const narrowed = selectedPattern.replace(
       /(^|\/)([A-Za-z0-9_.-]*)\*\.test\./u,
-      (match, separator: string, prefix: string) =>
-        /\.(?:e(?:2(?:e)?)?)?$/u.test(prefix) ? match : `${separator}${prefix}*.e2e.test.`,
+      (_match, separator: string, prefix: string) => {
+        const overlap = prefix.match(/\.(?:e(?:2(?:e)?)?)?$/u)?.[0];
+        const basename = overlap
+          ? `{${prefix}*,${prefix.slice(0, -overlap.length)}}`
+          : `${prefix}*`;
+        return `${separator}${basename}.e2e.test.`;
+      },
     );
     if (narrowed === selectedPattern) {
       return null;
@@ -263,7 +268,7 @@ export function intersectIncludePatterns(
   const normalize = (requested: string) => {
     const relative = path.isAbsolute(requested) ? path.relative(rootDir, requested) : requested;
     return !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative)
-      ? relative.replaceAll("\\", "/")
+      ? relative.replaceAll("\\", "/").replace(/^(?:\.\/)+/u, "")
       : requested;
   };
   const normalizedIncludes = includePatterns.map(normalize);
