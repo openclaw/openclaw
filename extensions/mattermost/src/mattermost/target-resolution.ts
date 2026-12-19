@@ -53,6 +53,11 @@ export function parseMattermostTarget(raw: string): MattermostTarget {
     if (!trimmed) {
       throw new Error("Channel id is required for Mattermost sends");
     }
+  } else if (lower.startsWith("group:")) {
+    const id = trimmed.slice("group:".length).trim();
+    if (isMattermostId(id)) {
+      return { kind: "channel", id };
+    }
   } else if (lower.startsWith("user:") || lower.startsWith("mattermost:")) {
     const id = trimmed.slice(trimmed.indexOf(":") + 1).trim();
     if (!id) {
