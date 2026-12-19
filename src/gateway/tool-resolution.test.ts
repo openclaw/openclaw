@@ -125,13 +125,12 @@ it("forwards CLI MCP progressCardVisibleInChat=false into the loopback progress_
     modelProvider: "anthropic",
     modelId: "claude-opus-4-6",
   });
-  const result = await resolveTools({
-    ...grant,
+  const result = await resolveMcpLoopbackScopedTools({
     cfg: {
       plugins: { enabled: false },
       tools: { allow: ["progress_card"] },
     },
-    senderIsOwner: true,
+    context: grant,
   });
   const progressCard = result.tools.find((tool) => tool.name === "progress_card");
   assert(progressCard);
