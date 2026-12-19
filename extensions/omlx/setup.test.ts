@@ -748,4 +748,112 @@ describe("oMLX setup through the inference catalog", () => {
     }
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
+
+  it("detects VLMs from oMLX model_type and vision metadata while honoring explicit text-only signals", async () => {
+    fixture([
+      { id: "vlm-default", model_type: "vlm", max_model_len: 32_768 },
+      {
+        id: "vlm-text-only-modalities",
+        model_type: "vlm",
+        input_modalities: ["text"],
+        max_model_len: 32_768,
+      },
+      {
+        id: "vlm-disabled-image",
+        model_type: "vlm",
+        capabilities: { image_input: { supported: false } },
+        max_model_len: 32_768,
+      },
+      {
+        id: "llm-with-vision-capability",
+        model_type: "llm",
+        capabilities: { vision: true },
+        max_model_len: 32_768,
+      },
+      { id: "plain-llm", model_type: "llm", max_model_len: 32_768 },
+    ]);
+    const discovered = await discoverOmlxProvider(catalogContext());
+    assert(discovered && "provider" in discovered);
+    const byId = new Map(discovered.provider.models.map((row) => [row.id, row]));
+    expect(byId.get("vlm-default")?.input).toEqual(["text", "image"]);
+    expect(byId.get("vlm-text-only-modalities")?.input).toEqual(["text"]);
+    expect(byId.get("vlm-disabled-image")?.input).toEqual(["text"]);
+    expect(byId.get("llm-with-vision-capability")?.input).toEqual(["text", "image"]);
+    expect(byId.get("plain-llm")?.input).toEqual(["text"]);
+  });
+
+  it("detects oMLX decision models, excludes them from chat setup, and exposes decision capabilities", async () => {
+    fixture([
+      ...rows,
+      { id: "clef-flash-4bit", model_type: "decision", max_model_len: 262_144 },
+      {
+        id: "decision-text-only",
+        model_type: "decision",
+        input_modalities: ["text"],
+        max_model_len: 16_384,
+      },
+      {
+        id: "dual-chat-decision",
+        model_type: "vlm",
+        endpoints: ["/v1/chat/completions", "/v1/decisions"],
+        max_model_len: 32_768,
+      },
+    ]);
+    const discovered = await discoverOmlxProvider(catalogContext());
+    assert(discovered && "provider" in discovered);
+    const byId = new Map(discovered.provider.models.map((row) => [row.id, row]));
+
+    expect(byId.get("clef-flash-4bit")).toMatchObject({
+      id: "clef-flash-4bit",
+      input: ["text", "image"],
+      inference: {
+        chat: false,
+        decision: {
+          protocol: "openai-decisions",
+          input: ["text", "image"],
+          reasoning: { modes: ["auto"] },
+          questions: {
+            boolean: { probabilities: "boolean", abstention: false },
+            choice: {
+              probabilities: "categorical",
+              abstention: false,
+              minOptions: 2,
+              maxOptions: 255,
+            },
+            score: {
+              probabilities: "categorical",
+              abstention: false,
+              minOptions: 2,
+              maxOptions: 10,
+            },
+          },
+          confidence: "provider-specific",
+          limits: { maxQuestions: 200 },
+        },
+      },
+    });
+    expect(byId.get("decision-text-only")?.inference).toMatchObject({
+      chat: false,
+      decision: {
+        protocol: "openai-decisions",
+        input: ["text"],
+        limits: { maxQuestions: 200 },
+      },
+    });
+    expect(byId.get("decision-text-only")?.inference?.decision?.limits?.image).toBeUndefined();
+    expect(byId.get("dual-chat-decision")).toMatchObject({
+      input: ["text", "image"],
+      inference: {
+        chat: true,
+        decision: { protocol: "openai-decisions", input: ["text", "image"] },
+      },
+    });
+    expect(byId.get("text-embedding-mini")?.inference?.decision).toBeUndefined();
+    expect(byId.get(modelId)?.inference?.decision).toBeUndefined();
+
+    // Dedicated decision models must not be accepted as chat setup models.
+    const ctx = nonInteractiveContext();
+    ctx.opts.customModelId = "clef-flash-4bit";
+    await expect(validateOmlxNonInteractive(ctx)).resolves.toBe(false);
+  });
 });
