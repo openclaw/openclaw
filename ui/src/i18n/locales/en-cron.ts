@@ -200,6 +200,8 @@ const enCron = {
         "Transfer to {name} pending. Couldn’t verify your OpenClaw ID. Reopen this automation to try again.",
       sharedTransferOffered:
         "Transfer to {name} pending. To accept, connect as the OpenClaw ID owner with administrator access and the Shared owner profile. For a linked profile, the sender can cancel and offer it directly.",
+      transferSuspended:
+        "Transfer to {name} pending. This automation needs reauthorization before the transfer can be accepted or canceled.",
       transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",

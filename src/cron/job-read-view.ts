@@ -62,12 +62,14 @@ export function cronJobDefinitionFromReadView(
     effectiveAgentId?: string | null;
     canManage?: boolean;
     canAcceptTransfer?: boolean;
+    transferBlockedBySuspension?: true;
   },
 ) {
   const {
     effectiveAgentId: _effectiveAgentId,
     canManage: _canManage,
     canAcceptTransfer: _canAcceptTransfer,
+    transferBlockedBySuspension: _transferBlockedBySuspension,
     configRevision: _configRevision,
     reauthorizationRequired: _reauthorizationRequired,
     streamExecutionHost: _streamExecutionHost,

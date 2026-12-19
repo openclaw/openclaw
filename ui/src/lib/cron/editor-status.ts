@@ -85,18 +85,29 @@ export async function loadCronStatus(
             ) {
               opts?.onDefinitionChanged?.(fresh);
               if (ownsSelectedJob()) {
-                state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+                const retired = retireSharedTransferAccess(selectedJob);
+                state.cronEditingJob =
+                  fresh.transferBlockedBySuspension ||
+                  (selectedJob.transferBlockedBySuspension && !fresh.pendingOwnerProfileId)
+                    ? {
+                        ...retired,
+                        pendingOwnerProfileId: fresh.pendingOwnerProfileId,
+                        transferBlockedBySuspension: fresh.transferBlockedBySuspension,
+                      }
+                    : retired;
               }
             } else if (
               fresh.configRevision &&
               (fresh.canManage !== selectedJob.canManage ||
                 fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
+                fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
                 fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId)
             ) {
               state.cronEditingJob = {
                 ...selectedJob,
                 canManage: fresh.canManage,
                 canAcceptTransfer: fresh.canAcceptTransfer,
+                transferBlockedBySuspension: fresh.transferBlockedBySuspension,
                 pendingOwnerProfileId: fresh.pendingOwnerProfileId,
               };
             }

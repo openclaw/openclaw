@@ -127,10 +127,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     ({ respond, client, context }, { human, job }) => {
       const view = cronJobReadView(job);
       if (isDirectGatewayUserClient(client)) {
-        const current =
-          job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID
-            ? context.cron.getJob(job.id)
-            : job;
+        const current = job.pendingOwnerProfileId ? context.cron.getJob(job.id) : job;
         Object.assign(view, cronViewerAccess(human, view, current));
       }
       respond(true, view, undefined);

@@ -53,7 +53,12 @@ export function canAcceptCronTransfer(
 ): boolean {
   const identity = gateway.snapshot.selfUser?.identity;
   const pending = job.pendingOwnerProfileId;
-  if (!pending || !job.configRevision || identity?.type !== "profile") {
+  if (
+    !pending ||
+    job.transferBlockedBySuspension ||
+    !job.configRevision ||
+    identity?.type !== "profile"
+  ) {
     return false;
   }
   if (identity.id === job.ownerProfileId) {

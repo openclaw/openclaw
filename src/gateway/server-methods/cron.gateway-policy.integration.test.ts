@@ -1169,6 +1169,114 @@ it("rejects a passive rename racing an administrator's command change", async ()
   });
 });
 
+it.each(["personal", "Shared"] as const)(
+  "reports a suspended offer from a %s owner only while it matches",
+  async (kind) => {
+    await withSharedOwner(async ({ cron, writer, source, invoke, context, readJobs }) => {
+      const personal = (profileName: string) =>
+        createOperatorClient({ profileName, scopes: ["operator.write"] });
+      const sender = kind === "Shared" ? writer : personal("alex");
+      const recipient = personal("sam");
+      const ownerProfileId = expectDefined(sender.authenticatedUserProfile, "sender").profileId;
+      const pendingOwnerProfileId = expectDefined(
+        recipient.authenticatedUserProfile,
+        "recipient",
+      ).profileId;
+      const sessionKey = "agent:main:main";
+      const { id } = await cron.add(
+        {
+          ...jobInput,
+          enabled: true,
+          owner: { agentId: "main", sessionKey, accountId: "work" },
+          payload: { kind: "agentTurn", message: "Read notes", toolsAllow: ["read"] },
+        },
+        {
+          operatorSource: {
+            ...source,
+            snapshot: { ...source.snapshot, profileId: ownerProfileId },
+          },
+          createdActor: { type: "human", source: "profile", id: ownerProfileId },
+          scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+            ownerSessionKey: sessionKey,
+            ownerAccountId: "work",
+          }),
+        },
+      );
+      const call = (client: GatewayClient, method: string, params: Record<string, unknown>) =>
+        invoke(method, params, undefined, undefined, client);
+      for (const patch of [{ ownerProfileId: pendingOwnerProfileId }, { enabled: false }]) {
+        expect((await call(sender, "cron.update", { id, patch }))[0]).toBe(true);
+      }
+      const read = async (client: GatewayClient, blocked: boolean) => {
+        const expected = {
+          id,
+          ownerProfileId,
+          pendingOwnerProfileId,
+          enabled: false,
+          reauthorizationRequired: true,
+          canManage: client === sender,
+        };
+        const get = await call(client, "cron.get", { id });
+        const page = await call(client, "cron.list", { includeDisabled: true });
+        expect(get[1]).toMatchObject(expected);
+        expect(page[1]).toMatchObject({ jobs: [expected] });
+        for (const [view, prefix] of [
+          [get[1], ""],
+          [page[1], "jobs.0."],
+        ] as const) {
+          expect(view).not.toHaveProperty(prefix + "canAcceptTransfer");
+          if (blocked) {
+            expect(view).toHaveProperty(prefix + "transferBlockedBySuspension", true);
+          } else {
+            expect(view).not.toHaveProperty(prefix + "transferBlockedBySuspension");
+          }
+        }
+      };
+      await read(sender, false);
+      await read(recipient, false);
+      await cron.suspendOpenClawIdJobs({ clawId: "schedule", rootPub: "owner-root" }, () => {});
+      const before = await readJobs();
+      const job = expectDefined(cron.getJob(id), "suspended offer");
+      const expectedConfigRevision = resolveCronJobConfigRevision(job);
+      for (const client of [sender, recipient]) {
+        await read(client, true);
+        const patch = {
+          ownerProfileId: client === sender ? ownerProfileId : pendingOwnerProfileId,
+        };
+        expectDenied(
+          await call(client, "cron.update", { id, expectedConfigRevision, patch }),
+          "Reauthorize",
+        );
+      }
+      const compact = await call(sender, "cron.list", { includeDisabled: true, compact: true });
+      expect(compact[1]).toMatchObject({ jobs: [{ id }] });
+      expect(compact[1]).not.toHaveProperty("jobs.0.transferBlockedBySuspension");
+      const indirect = await invoke("cron.get", { id });
+      expect(indirect[1]).toMatchObject({ id });
+      expect(indirect[1]).not.toHaveProperty("transferBlockedBySuspension");
+      const loaded = vi.spyOn(cron, "getLoadedJobs");
+      const lookup = vi.spyOn(cron, "getJob");
+      for (const changed of [
+        { ...job, ownerProfileId: "other" },
+        { ...job, pendingOwnerProfileId: undefined },
+        { ...job, name: "New revision" },
+      ]) {
+        lookup.mockReturnValueOnce(changed);
+        const stale = await call(sender, "cron.get", { id });
+        expect(stale[1]).toMatchObject({ id });
+        expect(stale[1]).not.toHaveProperty("transferBlockedBySuspension");
+        loaded.mockReturnValueOnce([changed]);
+        const list = await sharedCronList(context, sender, false);
+        expect(list).toMatchObject({ jobs: [{ id }] });
+        expect(list).not.toHaveProperty("jobs.0.transferBlockedBySuspension");
+      }
+      expect(cronJobReadView(job)).not.toHaveProperty("transferBlockedBySuspension");
+      expect(resolveCronJobConfigRevision(job)).toBe(expectedConfigRevision);
+      expect(await readJobs()).toEqual(before);
+    });
+  },
+);
+
 it("checks the Shared owner generation and host approval on each reset review item", async () => {
   const previous = { v: 2 as const, clawId: "schedule", generation: "previous" };
   const current = {
@@ -1220,6 +1328,13 @@ it("checks the Shared owner generation and host approval on each reset review it
       expect((await call(writer, "cron.listSuspended", {}))[1]).toEqual({ jobs: [] });
       expectDenied(await call(admin, "cron.update", edit), "Reauthorize");
       const blocked = await expectSharedOfferAccess(context, admin, ordinary.id, false);
+      expect((await call(admin, "cron.get", { id: ordinary.id }))[1]).toHaveProperty(
+        "transferBlockedBySuspension",
+        true,
+      );
+      expect((await call(admin, "cron.get", { id: old.id }))[1]).not.toHaveProperty(
+        "transferBlockedBySuspension",
+      );
       await expect(rpc(admin, blocked)).rejects.toThrow("Reauthorize");
       expect(await readJobs()).toEqual(before);
       const { client } = await recoveryFixture(stateDir, profileId, {
@@ -1274,6 +1389,9 @@ it("checks the Shared owner generation and host approval on each reset review it
       });
       expect(restored.operatorSource?.source.snapshot.openclawIdPrincipal).toBeUndefined();
       const accept = await expectSharedOfferAccess(context, admin, ordinary.id, true);
+      expect((await call(admin, "cron.get", { id: ordinary.id }))[1]).not.toHaveProperty(
+        "transferBlockedBySuspension",
+      );
       await expect(rpc(admin, blocked)).rejects.toThrow();
       await rpc(admin, accept);
       expect(cron.getJob(ordinary.id)).toMatchObject({
@@ -1984,7 +2102,9 @@ it("projects a pending Shared offer for the current browser after each cached re
         ...cronJobReadView(current),
         canManage: true,
         canAcceptTransfer: true,
+        transferBlockedBySuspension: true,
       });
+      expect(definition).not.toHaveProperty("transferBlockedBySuspension");
       expect(definition).not.toHaveProperty("canAcceptTransfer");
       expect(resolveCronJobConfigRevision(current)).toBe(configRevision);
       expect(current).not.toHaveProperty("canAcceptTransfer");

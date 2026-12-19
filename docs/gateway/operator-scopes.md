@@ -80,22 +80,22 @@ pause, delete, or transfer eligible jobs with `operator.write`.
 | Cross-conversation management                        | Fresh Control UI or native app admin turn with `operator.admin` |
 | Restrict everyone, including admins, to caller scope | `tools.gatewayPolicy.automations.scope: "caller"`               |
 
-Owners and admins can change **Agent** > **Owner**. Paused jobs stay paused.
-Active jobs transfer immediately to an admin selecting their personal profile
-or when changing only the owner to a personal profile preserves the recipient's
-existing authorization.
+Owners and admins edit **Agent** > **Owner**. Paused jobs stay paused.
+Active jobs transfer immediately when admins select their personal profile
+or changing only the owner preserves the recipient's existing authorization
+for a personal profile.
 Otherwise, ownership and schedule stay unchanged pending acceptance.
 Save or discard edits first. Owners can cancel. **Accept and use my account**
-preserves the next run without starting one.
+preserves the next run without starting one. Suspended offers remain visible
+but require reauthorization before acceptance or cancellation.
 
-**Shared owner** requires OpenClaw ID. Only the OpenClaw ID owner connected
-as Shared owner with admin access can accept. Tokens and passwords alone
-don't qualify. If OpenClaw ID is disabled or the system event is paused,
-choose a personal profile. For a linked profile, cancel any offer and select
-that profile instead.
+Only the OpenClaw ID owner signed in as **Shared owner** with admin access
+can accept for that profile. Tokens and passwords alone don't qualify.
+Choose a personal profile for paused system events or disabled OpenClaw ID.
+For a linked profile, cancel the offer and select that profile.
 
-Without an offer, a verified Shared owner admin can take a paused agent turn by
-selecting **Shared owner** and saving its full settings.
+Without an offer, verified Shared owner admins can take paused agent turns by
+selecting **Shared owner** and saving all settings.
 
 Only admins manage jobs without trusted creator provenance. Models use the owning
 agent's credentials or the job's `model@profile` pin. Ownership preserves host command,

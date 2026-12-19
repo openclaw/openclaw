@@ -94,7 +94,11 @@ export function DetailView(
           reads={editing() ? props.reads : undefined}
         />
         <NoticeBanner notice={props.notice} />
-        <Show when={selectedJob()?.reauthorizationRequired}>
+        <Show
+          when={
+            selectedJob()?.reauthorizationRequired && !selectedJob()?.transferBlockedBySuspension
+          }
+        >
           <InlineAlert tone="warning">{t("cron.attention.reauthorizationNotice")}</InlineAlert>
         </Show>
         <div id="cron-detail-panel" class="cron-tab-panel">
@@ -191,11 +195,13 @@ function DetailHeader(
           {(pending) => (
             <div class="cron-detail-description" data-test-id="cron-transfer-pending">
               {t(
-                pending() !== GATEWAY_OWNER_PROFILE_ID
-                  ? "cron.form.transferOffered"
-                  : props.sharedOwnerVerificationUnavailable
-                    ? "cron.form.sharedTransferUnavailable"
-                    : "cron.form.sharedTransferOffered",
+                props.selectedJob?.transferBlockedBySuspension
+                  ? "cron.form.transferSuspended"
+                  : pending() !== GATEWAY_OWNER_PROFILE_ID
+                    ? "cron.form.transferOffered"
+                    : props.sharedOwnerVerificationUnavailable
+                      ? "cron.form.sharedTransferUnavailable"
+                      : "cron.form.sharedTransferOffered",
                 {
                   name: props.ownerOptions?.find((p) => p.value === pending())?.label ?? pending(),
                 },

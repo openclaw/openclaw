@@ -28,6 +28,9 @@ describe("native protocol build artifacts", () => {
     const job = swift.split("public struct CronJob: Codable, Sendable {")[1]?.split("\n}")[0];
     expect(job).toContain("public let canaccepttransfer: Bool?\n");
     expect(job).toContain("        canaccepttransfer: Bool? = nil");
+    expect(job).toContain("public let transferblockedbysuspension: Bool?\n");
+    expect(job).toContain("        transferblockedbysuspension: Bool? = nil");
+    expect(job).toContain('case transferblockedbysuspension = "transferBlockedBySuspension"');
     expect(swift).toContain("public enum TemplateSkillAcknowledgement: Codable, Sendable");
     expect(swift).toContain("public let acknowledgeskillwarnings: [TemplateSkillAcknowledgement]?");
     expect(swift).toContain(

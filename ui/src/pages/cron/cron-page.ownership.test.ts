@@ -275,6 +275,98 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked", "v2", "d
   },
 );
 
+it.each([
+  "sender",
+  "recipient",
+  "sender to Shared",
+  "Shared sender",
+  "sender in settings",
+  "sender with draft",
+])("keeps the offer visible and waits for reauthorization for the %s", async (kind) => {
+  const sender = kind !== "recipient";
+  const ownerProfileId = kind === "Shared sender" ? "gateway-owner" : "alex";
+  const pendingOwnerProfileId = kind === "sender to Shared" ? "gateway-owner" : "sam";
+  const offer = scheduledJob("weekly", {
+    ownerProfileId,
+    pendingOwnerProfileId,
+    enabled: false,
+    reauthorizationRequired: true,
+    configRevision: "paused",
+    canManage: sender,
+    ...(pendingOwnerProfileId === "gateway-owner" ? { canAcceptTransfer: false } : {}),
+  });
+  const blocked: CronJob = {
+    ...offer,
+    transferBlockedBySuspension: true,
+    configRevision: "suspended",
+  };
+  let current = offer;
+  const next = Promise.withResolvers<CronJob>();
+  let reconnecting = false;
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([current]),
+    "cron.get": () => (reconnecting ? next.promise : current),
+    "cron.update": () => ({ ...offer, pendingOwnerProfileId: undefined }),
+  });
+  const id = sender ? ownerProfileId : pendingOwnerProfileId;
+  const { gateway, page } = mountOwner(request, id);
+  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+  const draft = kind === "sender with draft";
+  page.selectJob(offer, undefined, draft || kind === "sender in settings" ? true : undefined);
+  if (draft) {
+    await page.settle();
+    page.patchForm({ name: "Draft" });
+  }
+  const action = () =>
+    page.querySelector<HTMLButtonElement>('[data-test-id="cron-accept-transfer"]');
+  await waitForCronPage(() =>
+    expect(action()?.textContent).toContain(
+      sender ? "Cancel transfer" : "Accept and use my account",
+    ),
+  );
+  current = blocked;
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(action()).toBeNull());
+  expect(page.cron.cronEditingJob?.configRevision).toBe(draft ? "paused" : "suspended");
+  expect(page.querySelector('[data-test-id="cron-transfer-pending"]')?.textContent).toContain(
+    "pending. This automation needs reauthorization",
+  );
+  expect(page.textContent).not.toContain("Ask the agent to save");
+  if (draft) {
+    current = {
+      ...blocked,
+      pendingOwnerProfileId: undefined,
+      transferBlockedBySuspension: undefined,
+    };
+    emitEvent(gateway);
+    await waitForCronPage(() =>
+      expect(page.querySelector('[data-test-id="cron-transfer-pending"]')).toBeNull(),
+    );
+    expect(page.cron.cronForm.name).toBe("Draft");
+    expect(page.cron.cronFormEdited).toBe(true);
+    expect(page.cron.cronEditingJob?.configRevision).toBe("paused");
+    expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+    return;
+  }
+  reconnecting = true;
+  gateway.emitSnapshot({ phase: "stopped", hello: null });
+  gateway.emitSnapshot({ phase: "connected", hello: operatorHello(["operator.write"]) });
+  await page.settle();
+  expect(action()).toBeNull();
+  expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+  current = { ...offer, configRevision: "restored" };
+  next.resolve(current);
+  await waitForCronPage(() => expect(action()).not.toBeNull());
+  action()?.click();
+  await waitForCronPage(() =>
+    expect(request).toHaveBeenCalledWith("cron.update", {
+      id: offer.id,
+      expectedConfigRevision: "restored",
+      patch: { ownerProfileId: id },
+    }),
+  );
+});
+
 it("waits for a full read of the saved Shared offer before allowing acceptance", async () => {
   const job = scheduledJob("weekly", { ownerProfileId: "alex", configRevision: "before" });
   const saved = { ...job, pendingOwnerProfileId: "gateway-owner", configRevision: "saved" };

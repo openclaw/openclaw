@@ -130,17 +130,28 @@ export function cronViewerAccess(
   const current =
     job && job.id === view.id && job.ownerProfileId === view.ownerProfileId ? job : undefined;
   const canManage = Boolean(current && human.canManage(current));
-  if (view.pendingOwnerProfileId !== GATEWAY_OWNER_PROFILE_ID) {
+  const pending = view.pendingOwnerProfileId;
+  const shared = pending === GATEWAY_OWNER_PROFILE_ID;
+  if (!pending || (!shared && !current?.openClawIdSuspension)) {
     return { canManage };
   }
+  const offer =
+    current &&
+    current.pendingOwnerProfileId === pending &&
+    resolveCronJobConfigRevision(current) === view.configRevision
+      ? current
+      : undefined;
+  const blocked = offer?.openClawIdSuspension;
   return {
     canManage,
-    canAcceptTransfer: Boolean(
-      current &&
-      !current.openClawIdSuspension &&
-      human.transferRecipient(current) === view.pendingOwnerProfileId &&
-      resolveCronJobConfigRevision(current) === view.configRevision,
-    ),
+    ...(blocked ? { transferBlockedBySuspension: true } : {}),
+    ...(shared
+      ? {
+          canAcceptTransfer: Boolean(
+            offer && !blocked && human.transferRecipient(offer) === pending,
+          ),
+        }
+      : {}),
   };
 }
 

@@ -187,7 +187,9 @@ export function createCronPresentation(deps: CronPresentationDeps) {
           ...options,
           onDefinitionChanged(job) {
             if (
-              deps.readingJob() &&
+              (deps.readingJob() ||
+                job.transferBlockedBySuspension ||
+                current.cronEditingJob?.transferBlockedBySuspension) &&
               !current.cronFormEdited &&
               !isCronMutationBlocked(current, job.id)
             ) {
