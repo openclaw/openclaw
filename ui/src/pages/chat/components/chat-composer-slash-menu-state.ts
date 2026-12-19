@@ -40,7 +40,7 @@ export function getSlashCommandOptionId(paneId: string, cmd: SlashCommandDef): s
 export function getSlashArgOptionId(paneId: string, commandName: string, arg: string): string {
   return paneDomId(
     paneId,
-    `slash-option-arg-${slashOptionIdSegment(commandName)}-${slashOptionIdSegment(arg)}`,
+    `slash-option-arg-${slashOptionIdSegment(commandName)}-${encodeURIComponent(arg)}`,
   );
 }
 
@@ -313,22 +313,10 @@ export function createSlashMenu() {
           state.slashMenuCompletion = null;
           if (deviceArgs) {
             const start = deviceArgs.index!;
-            const nameStart = selectionEnd - argMatch[2]!.length;
-            const remainder = value.slice(nameStart).toLowerCase();
-            let end = selectionEnd;
-            for (const option of filtered) {
-              if (
-                nameStart + option.length > end &&
-                remainder.startsWith(option.toLowerCase()) &&
-                !/^[\p{L}\p{N}_-]/u.test(remainder.slice(option.length))
-              ) {
-                end = nameStart + option.length;
-              }
-            }
             state.slashMenuCompletion = {
               query: cmdName,
               start,
-              end,
+              end: selectionEnd,
               inline: start > 0,
             };
           }
@@ -475,7 +463,9 @@ export function createSlashMenu() {
     const completion = state.slashMenuCompletion;
     cancelSkillPick(state);
     if (cmd.key === "sshDevices" && completion && cmd.argOptions) {
-      replaceSlashToken("/devices", completion, host);
+      if (!host.getDraft().startsWith("/devices ", completion.start)) {
+        replaceSlashToken("/devices", completion, host);
+      }
       const draft = host.getDraft();
       state.slashMenuCompletion = {
         ...completion,
@@ -578,10 +568,26 @@ export function createSlashMenu() {
   ): void {
     const { slashMenuCommand: command, slashMenuCompletion: completion } = state;
     if (command?.key === "sshDevices") {
-      resetSlashMenuState(state);
       if (completion) {
-        replaceSlashToken(t("chat.commands.sshMachine", { name: arg }), completion, host);
+        const nameStart = completion.start + "/devices ".length;
+        const remainder = host.getDraft().slice(nameStart).toLowerCase();
+        let end = completion.end;
+        for (const option of state.slashMenuArgItems) {
+          if (
+            nameStart + option.length > end &&
+            remainder.startsWith(option.toLowerCase()) &&
+            !/^[\p{L}\p{N}_-]/u.test(remainder.slice(option.length))
+          ) {
+            end = nameStart + option.length;
+          }
+        }
+        replaceSlashToken(
+          t("chat.commands.sshMachine", { name: arg }),
+          { ...completion, end },
+          host,
+        );
       }
+      resetSlashMenuState(state);
       return;
     }
     if (
