@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
@@ -854,14 +855,10 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       },
       "main",
     );
-    const persistenceEntered = createDeferred();
-    const releasePersistence = createDeferred();
+    const persistenceEnteredGate = createEnteredGate();
     const persistLifecycleEvent = vi
       .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
-      .mockImplementation(async () => {
-        persistenceEntered.resolve();
-        await releasePersistence.promise;
-      });
+      .mockImplementation(persistenceEnteredGate.wait);
     const clientRunId = "failed-ops-global-send";
     const target = {
       scope: "/isolated/dispatch-terminal",
@@ -935,7 +932,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       expect(getTerminalSessionWorkAdmissionRelease(target)).toBe(false);
       await lifecycle.handleError(new Error("dispatch rejected"));
       const finalization = lifecycle.finalize();
-      await persistenceEntered.promise;
+      await persistenceEnteredGate.entered;
       expect(dedupe.get(`chat:${clientRunId}`)).toBeUndefined();
       expect(broadcast).not.toHaveBeenCalled();
       expect(persistLifecycleEvent).toHaveBeenCalledWith({
@@ -957,7 +954,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       });
       expect(cleanupAdmittedRun).not.toHaveBeenCalled();
       expect(recordFailureNotice).not.toHaveBeenCalled();
-      releasePersistence.resolve();
+      persistenceEnteredGate.release();
       await finalization;
       expect(recordFailureNotice).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ runId: clientRunId, error: "Error: dispatch rejected" }),
@@ -975,7 +972,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       expect(activeRunCleanup).toHaveBeenCalledExactlyOnceWith();
       expect(cleanupAdmittedRun).toHaveBeenCalledOnce();
     } finally {
-      releasePersistence.resolve();
+      persistenceEnteredGate.release();
       work.release();
       registration.cleanup();
       persistLifecycleEvent.mockRestore();
