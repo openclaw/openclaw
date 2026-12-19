@@ -439,16 +439,20 @@ export function wakeOwedExec(
       : undefined;
   let receipt: ReturnType<typeof enqueueSessionEvent>;
   try {
-    receipt = enqueueSessionEvent(owed.text, {
-      ...options,
-      execResultStored: storedRetries !== undefined,
-      agentId: owed.to.agentId,
-      sessionKey: owed.to.sessionKey,
-      source: "exec",
-      sourceRunId: owed.originFacts?.sourceRunId,
-      contextKey: owed.id,
-      sourceTurnId: owed.id,
-    });
+    receipt = enqueueSessionEvent(
+      owed.text,
+      {
+        ...options,
+        execResultStored: storedRetries !== undefined,
+        agentId: owed.to.agentId,
+        sessionKey: owed.to.sessionKey,
+        source: "exec",
+        sourceRunId: owed.originFacts?.sourceRunId,
+        contextKey: owed.id,
+        sourceTurnId: owed.id,
+      },
+      storedRetries === 0 ? "retry" : "shared",
+    );
   } catch (error) {
     const failure: SessionEventOutcome = {
       status: "failed",
@@ -491,6 +495,23 @@ export function wakeOwedExec(
   return receipt.settled.then((outcome) => {
     if (outcome.status === "completed") {
       onCompleted?.();
+    } else if (outcome.status === "failed") {
+      const shared = receipt.retryFolded?.(async (target, bind) => {
+        let completed = false;
+        const retry = (stored: Owed) =>
+          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, 0, () => {
+            completed = true;
+          });
+        await settleOwedExecWake(owed, outcome, wakeAgain ? retry : undefined);
+        return completed;
+      });
+      if (shared) {
+        return shared.then((completed) => {
+          if (completed) {
+            onCompleted?.();
+          }
+        });
+      }
     }
     return settleOwedExecWake(owed, outcome, wakeAgain);
   });
