@@ -31,7 +31,7 @@ const plan: StoragePlan = {
   traceFormatHash: "trace-format",
   abi: "v6.12-space-info-flags",
 };
-const sample = <T extends object>(origin: Stamp["origin"], at: number, data: T) => ({
+const sample = <const T extends object>(origin: Stamp["origin"], at: number, data: T) => ({
   origin,
   attempt: plan.attempt,
   ref: origin + ":" + at,

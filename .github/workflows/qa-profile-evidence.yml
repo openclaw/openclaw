@@ -678,13 +678,13 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$GITHUB_SHA" == "$REQUESTED" ]]
-          [[ "$PARENT" == ce6fd0cf64b83d78d58c9aea73a40c33b76ed5c8 ]]
+          [[ "$PARENT" == 05a7667f21640c4d93398e0d2b2d1afab7658b37 ]]
           mkdir -m 0700 "$RUNNER_TEMP/cc-compare"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$RUNNER_TEMP/cc-compare/job"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 15
+          fetch-depth: 16
           persist-credentials: false
       - name: Verify exact input scope
         env:
@@ -693,7 +693,8 @@ jobs:
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-compare"
-          [[ "$(git show -s --format=%P "$PARENT")" == 60a38cfe57e0c305a78649279372e842507b27af ]]
+          [[ "$(git show -s --format=%P "$PARENT")" == ce6fd0cf64b83d78d58c9aea73a40c33b76ed5c8 ]]
+          [[ "$(git show -s --format=%P ce6fd0cf64b83d78d58c9aea73a40c33b76ed5c8)" == 60a38cfe57e0c305a78649279372e842507b27af ]]
           [[ "$(git show -s --format=%P 60a38cfe57e0c305a78649279372e842507b27af)" == 3470e84b69c9e0f9a47bedef62a5d6f23a6d7ad2 ]]
           [[ "$(git show -s --format=%P 3470e84b69c9e0f9a47bedef62a5d6f23a6d7ad2)" == 1152d2c2e2dbe0dcff87f6eb843488fc4c2ba89b ]]
           [[ "$(git show -s --format=%P 1152d2c2e2dbe0dcff87f6eb843488fc4c2ba89b)" == 291d12ced34115db1f629a11fa7b81433fc053fc ]]
@@ -710,7 +711,7 @@ jobs:
           printf '%s\n' .github/workflows/qa-profile-evidence.yml extensions/qa-lab/src/gateway-child-setup.ts extensions/qa-lab/src/gateway-child.ts scripts/qa/chaos-claw/healthy-browser.mjs scripts/qa/chaos-claw/healthy-c-owner.mts scripts/qa/chaos-claw/healthy-guest.py scripts/qa/chaos-claw/healthy-readback.py scripts/qa/chaos-claw/healthy-storage-nomination.test.ts scripts/qa/chaos-claw/healthy-storage-nomination.ts scripts/qa/chaos-claw/mounted-control-turn.ts scripts/qa/chaos-claw/one-chat-baseline.mts scripts/qa/chaos-claw/pressure-frontier.ts scripts/qa/chaos-claw/prospective-storage-admission.ts scripts/qa/chaos-claw/storage-driver.ts scripts/qa/chaos-claw/storage-gateway-link.ts scripts/qa/chaos-claw/storage-gateway-preload.mjs scripts/qa/chaos-claw/storage-gateway-wire.ts scripts/qa/chaos-claw/storage-io.test.ts scripts/qa/chaos-claw/storage-io.ts scripts/qa/chaos-claw/storage-outcome.test.ts scripts/qa/chaos-claw/storage-outcome.ts scripts/qa/chaos-claw/storage-replay-comparison.ts src/config/sessions/session-actor.worker.ts src/infra/sqlite-append-witness.ts src/infra/sqlite-store.worker.ts src/infra/sqlite-worker-broker-reply.ts > "$out/expected"
           cmp "$out/changed" "$out/expected"
           git diff --name-only "$PARENT" HEAD > "$out/increment"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/storage-outcome.test.ts scripts/qa/chaos-claw/storage-replay-comparison.ts | cmp - "$out/increment"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/storage-outcome.test.ts | cmp - "$out/increment"
           while read -r p; do [[ -f "$p" && ! -L "$p" ]]; done < "$out/expected"
           mapfile -t owned < "$out/expected"
           sha256sum "${owned[@]}" pnpm-lock.yaml > "$out/inputs.sha256"
