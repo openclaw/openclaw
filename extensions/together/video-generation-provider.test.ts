@@ -181,6 +181,14 @@ it.each<[Partial<VideoGenerationRequest>, Record<string, unknown>]>([
   [{ size: "1280x720" }, { resolution: "720P", ratio: "16:9" }],
   [{ size: "1080x1920" }, { resolution: "1080P", ratio: "9:16" }],
   [
+    { model: imageModel, durationSeconds: 1, size: "1104x832" },
+    { model: imageModel, resolution: "720P", ratio: "4:3" },
+  ],
+  [
+    { model: "minimax/hailuo-02", durationSeconds: 1 },
+    { model: "minimax/hailuo-02", seconds: "1" },
+  ],
+  [
     { model: "minimax/hailuo-02", size: "1366x768", durationSeconds: 6 },
     { model: "minimax/hailuo-02", width: 1366, height: 768, seconds: "6" },
   ],
