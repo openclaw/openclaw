@@ -374,6 +374,21 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   );
 
   reportTest(
+    "keeps native listing filters inside explicit file scope",
+    async ({ expect, reports }) => {
+      const result = await reports.run("file-list", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "unmatched-filter", "--filesOnly", "--json"],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual([]);
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
     "lists an inherited package glob without evaluating the E2E inventory",
     async ({ expect, reports }) => {
       const includeFile = path.join(reports.root, "package-includes.json");

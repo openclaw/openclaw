@@ -18,6 +18,10 @@ const narrow = (include: string[], ...args: string[]) =>
   cli.narrowIncludePatternsForCli(include, ["node", "vitest", "run", ...args]);
 const matches = (file: string, include: string[], ...args: string[]) =>
   cli.matchesVitestCliSelection(file, include, ["run", ...args], "", {});
+
+it("excludes literal non-E2E owners from an E2E CLI filter", () => {
+  expect(narrow(["src/infra/boundary-path.test.ts"], "src/**/*.e2e.test.ts")).toEqual([]);
+});
 function fixturePath(root: string, file: string) {
   const target = path.join(root, file);
   mkdirSync(path.dirname(target), { recursive: true });

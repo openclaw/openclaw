@@ -377,12 +377,13 @@ describe("test-projects args", () => {
     expect(specs[0]!.pnpmArgs).toContain("list");
   });
 
-  it("retains forwarded E2E files in mixed package listings", () => {
+  it("keeps forwarded E2E filters within an explicitly selected package project", () => {
     const target = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
     const extra = "src/commands/models.set.e2e.test.ts";
     const [plan] = planRuns([target, "--", "list", extra, "--filesOnly"]);
-    expect(plan?.config).toBe("test/vitest/vitest.e2e.config.ts");
-    expect(plan?.forwardedArgs).toEqual(["list", target, extra, "--filesOnly"]);
+    expect(plan?.config).toBe("test/vitest/vitest.package-contract.config.ts");
+    expect(plan?.includePatterns).toEqual([target]);
+    expect(plan?.forwardedArgs).toEqual(["list", extra, "--filesOnly"]);
   });
 
   it("keeps literal changed flags after the native list separator", () => {
@@ -524,12 +525,13 @@ describe("test-projects args", () => {
     expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
   });
 
-  it("keeps generated list filters out of optional option values", () => {
+  it("keeps explicit list scope out of optional option values", () => {
     const file = "src/commands/models.set.e2e.test.ts";
     const [spec] = runSpecs([file, "--", "list", "--changed", "--json"]);
     const parsed = parseCLI(["vitest", ...spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)]);
     expect(parsed.options).toMatchObject({ changed: true, json: true });
-    expect(parsed.filter).toContain(file);
+    expect(parsed.filter).toEqual([]);
+    expect(spec?.includePatterns).toEqual([file]);
   });
 
   it.each([["--watch", "false"], ["--no-watch"]])(

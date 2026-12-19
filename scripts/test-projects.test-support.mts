@@ -4839,7 +4839,7 @@ export function buildVitestRunPlans(
     }
     const config = VITEST_CONFIG_BY_KIND[kind] ?? DEFAULT_VITEST_CONFIG;
     const useCliTargetArgs =
-      !(nativeCommand === "list" && changedTargetArgs !== null) &&
+      nativeCommand !== "list" &&
       (kind === "e2e" ||
         kind === "packageContract" ||
         grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||

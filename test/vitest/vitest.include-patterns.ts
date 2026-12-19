@@ -72,6 +72,13 @@ function patternsCouldOverlap(value: string, pattern: string, matchesGlob: GlobM
   );
 }
 
+function normalizeDirectoryTestPattern(pattern: string, includePatterns: string[]): string {
+  return pattern.replace(
+    /\.test\.\*$/u,
+    includePatterns.some((include) => include.includes("tsx")) ? ".test.{ts,tsx}" : ".test.ts",
+  );
+}
+
 export function narrowIncludePatterns(
   includePatterns: string[],
   candidatePatterns: string[] | null,
@@ -84,15 +91,16 @@ export function narrowIncludePatterns(
   const narrowed = new Set<string>();
   for (const candidate of candidatePatterns) {
     const isLiteral = !/[?*[\]{}]/u.test(candidate);
-    const directoryCandidate = candidate.replace(
-      /\.test\.\*$/u,
-      includePatterns.some((pattern) => pattern.includes("tsx")) ? ".test.{ts,tsx}" : ".test.ts",
-    );
+    const directoryCandidate = normalizeDirectoryTestPattern(candidate, includePatterns);
     const candidateRoot = directoryTestPatternRoot(directoryCandidate);
     for (const laneScope of includePatterns) {
       if (isLiteral) {
         if (matchesGlob(candidate, laneScope)) {
           narrowed.add(candidate);
+        }
+      } else if (isPlainRepoRelativePath(laneScope)) {
+        if (matchesGlob(laneScope, candidate)) {
+          narrowed.add(laneScope);
         }
       } else if (patternsCouldOverlap(candidate, laneScope, matchesGlob)) {
         const ownerRoot = directoryTestPatternRoot(laneScope);
@@ -237,11 +245,12 @@ export function intersectIncludePatterns(
       if (globIncludes.length === 0) {
         continue;
       }
-      if (globIncludes.includes(candidate)) {
-        result.push(candidate);
+      const globCandidate = normalizeDirectoryTestPattern(candidate, globIncludes);
+      if (globIncludes.includes(globCandidate)) {
+        result.push(globCandidate);
         continue;
       }
-      const intersection = intersectDirectoryTestPattern(globIncludes, candidate, matchesGlob);
+      const intersection = intersectDirectoryTestPattern(globIncludes, globCandidate, matchesGlob);
       if (!intersection) {
         throw new Error(`cannot safely intersect non-literal include path: ${candidate}`);
       }

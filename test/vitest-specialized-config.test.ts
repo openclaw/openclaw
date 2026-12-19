@@ -83,6 +83,7 @@ describe("specialized Vitest discovery", () => {
   it.each([
     "src/commands/**/*.e2e.test.ts",
     "src/commands/**/*.test.ts",
+    "src/commands/**/*.test.*",
     "src/commands/*.e2e.test.ts",
   ])("keeps the E2E inventory inside an inherited nested scope: %s", (pattern) => {
     const root = tempDirs.make("openclaw-e2e-selection-");

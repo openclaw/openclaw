@@ -26,6 +26,8 @@ Forward native Vitest listing after the selected project and `--`. For example,
 lists that project's files without running its tests. The wrapper consumes the
 separator after the selected targets; a further `--` is preserved as Vitest's
 end-of-options marker.
+Paths before the separator select project scope; native filename filters after
+`list` narrow that scope without adding projects.
 These positional `list` commands do not update the execution durations used for shard scheduling.
 An empty changed selection produces `[]` for a JSON file or test inventory.
 With `--changed HEAD -- list <filter>`, the filter narrows the changed-file
