@@ -11,7 +11,7 @@ import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { parseConfiguredModelVisibilityEntries } from "../agents/model-selection-shared.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
-import { resolveProviderTransportSsrFPolicy } from "../agents/provider-network-policy.js";
+import { resolveProviderHttpNetworkOptions } from "../agents/provider-network-policy.js";
 import {
   buildProviderRequestDispatcherPolicy,
   normalizeBaseUrl,
@@ -133,7 +133,7 @@ async function fetchSelfHostedDiscoveryJson(params: {
         ),
       },
       capture: params.requestPolicy.capture,
-      policy: resolveProviderTransportSsrFPolicy({ ...params.requestPolicy, url: params.url }),
+      ...resolveProviderHttpNetworkOptions({ ...params.requestPolicy, url: params.url }),
       dispatcherPolicy,
       timeoutMs: params.timeoutMs,
       signal: params.signal,
