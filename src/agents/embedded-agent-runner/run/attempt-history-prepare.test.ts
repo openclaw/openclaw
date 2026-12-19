@@ -1216,9 +1216,10 @@ it.each([
   { limit: 10_000, historyTokens: 60_000, followUp: false, restore: true },
   { limit: 10_000, historyTokens: 60_000, followUp: true, restore: false },
   { limit: 10_000, historyTokens: 1_000, followUp: false, restore: false },
+  { limit: 10_000, historyTokens: 3_000, followUp: false, restore: false, toolChars: 5_000 },
 ])(
   "preserves corrections with $limit transcript bytes, $historyTokens history tokens and follow-up=$followUp",
-  async ({ limit, historyTokens, followUp, restore }) => {
+  async ({ limit, historyTokens, followUp, restore, toolChars }) => {
     const { input, messages, agent, assertActive } = createFixture();
     mocks.readEntry.mockResolvedValue(undefined);
     using byteLimit = vi.spyOn(engineRegistry, "resolveContextEngineTranscriptByteLimit");
@@ -1281,6 +1282,11 @@ it.each([
       capabilityToolNames: new Set(["read"]),
       replayAllowedToolNames: new Set(["read"]),
     });
+    if (toolChars) {
+      Object.assign(agent.state, {
+        tools: [{ name: "read", description: "x".repeat(toolChars), parameters: {} }],
+      });
+    }
     await prepareEmbeddedAttemptHistory(input, assertActive);
     const sent = agent.state.messages;
     expect(sent.slice(1, 3)).toEqual([goal, correction]);

@@ -62,6 +62,7 @@ import { buildAfterTurnRuntimeContext } from "./attempt-prompt-helpers.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
 import { projectCopiedForkMessages } from "./fork-working-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { estimateToolSchemaTokenPressure } from "./preemptive-compaction.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
@@ -485,11 +486,15 @@ export async function prepareEmbeddedAttemptHistory(
           maxActiveTranscriptBytes: transcriptMaxBytes,
         }),
         transcriptMaxBytes,
-        historyTokenBudget: () =>
-          resolveAssemblyHistoryTokenBudget({
+        historyTokenBudget: () => {
+          const available = resolveAssemblyHistoryTokenBudget({
             ...attempt,
             promptBudget: (promptBudget ??= buildPromptBudget()),
-          }),
+          });
+          return available === undefined
+            ? undefined
+            : available - estimateToolSchemaTokenPressure(activeSession.agent.state.tools);
+        },
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
