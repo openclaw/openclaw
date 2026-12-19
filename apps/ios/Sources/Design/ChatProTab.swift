@@ -148,6 +148,12 @@ struct ChatProTab: View {
         return false
     }
 
+    /// The short landscape bar and the vertical bar float over the transcript. The open iPhone Duo's top bar
+    /// shares the status bar's row, so the transcript starts below it.
+    private var extendsUnderNativeToolbar: Bool {
+        self.usesNativeToolbar && (self.verticalSizeClass == .compact || self.usesVerticalToolbar)
+    }
+
     /// In the system's vertical bar, other chats show their avatar in the bar and their title as the screen title.
     private var showsSessionTitleInNavigationBar: Bool {
         self.usesVerticalToolbar && self.childKey == nil && !self.isMainChat &&
@@ -209,7 +215,7 @@ struct ChatProTab: View {
                         isBlocked: self.isAttachmentOwnerPinned)
                 }
             }
-            .ignoresSafeArea(.container, edges: self.usesNativeToolbar ? .top : [])
+            .ignoresSafeArea(.container, edges: self.extendsUnderNativeToolbar ? .top : [])
             // In landscape the keyboard can leave less than the bars' minimum height. Anchor the overflow above it.
             .frame(
                 minHeight: self.usesNativeToolbar ? 0 : nil,
@@ -217,7 +223,7 @@ struct ChatProTab: View {
                 alignment: .bottom)
             // The compact toolbar stays native; reserve its actual inset at the start of the transcript.
             .onGeometryChange(for: CGFloat.self) { geometry in
-                self.usesNativeToolbar ? max(0, geometry.frame(in: .global).minY) : 0
+                self.extendsUnderNativeToolbar ? max(0, geometry.frame(in: .global).minY) : 0
             } action: { self.compactToolbarInset = $0 }
             .scrollEdgeEffectStyle(.soft, for: .vertical)
             .navigationTitle(self.showsSessionTitleInNavigationBar
@@ -769,7 +775,7 @@ struct ChatProTab: View {
     }
 
     private var titleHalo: Color {
-        self.usesNativeToolbar && self.verticalSizeClass == .compact ? .clear : OpenClawBrand.canvas
+        self.usesNativeToolbar ? .clear : OpenClawBrand.canvas
     }
 
     /// Use the tapped row while the chat's own facts have no title yet.
