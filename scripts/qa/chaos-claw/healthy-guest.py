@@ -119,11 +119,12 @@ def as_user(*args,**opts):
 def owned_digest(p):
     return as_user("sha256sum","--",p,stdout=subprocess.PIPE).stdout.decode().split()[0]
 
-def capture(*, live=False):
+def capture(*, live=False, arm=False):
     folder=evidence/("one-chat-"+trial)
     # Open the application receipts as the isolated UID. Never follow links.
     common=("observation.json","answer.png","live-ready.json","writer-arm.json")
-    for name in common if live else (*common,"terminal.json","read-incomplete.json","live-joined.json"):
+    names=("writer-arm.json",) if arm else common if live else (*common,"terminal.json","read-incomplete.json","live-joined.json")
+    for name in names:
         result=as_user("/usr/bin/python3","-I","-S","-c",r"""
 import os,stat,sys,pathlib
 p=pathlib.Path(sys.argv[1])
@@ -141,14 +142,14 @@ with os.fdopen(fd,"rb") as f:
 """,folder/name,stdout=subprocess.PIPE)
         data=result.stdout
         if not data:
-            need(not live and not (out/name).exists(),"missing trial evidence")
+            need(not (live or arm) and not (out/name).exists(),"missing trial evidence")
             continue
         if name.endswith(".json"):
             need(json.loads(data)["attempt"]==trial,"wrong trial")
         else:
             need(data.startswith(b"\x89PNG\r\n\x1a\n"),"missing PNG header")
         if (out/name).exists():
-            need(not live and name in common and (out/name).read_bytes()==data,"live receipt changed")
+            need(not arm and (not live or name=="writer-arm.json") and name in common and (out/name).read_bytes()==data,"live receipt changed")
         else:
             with (out/name).open("xb") as receipt: receipt.write(data)
 
@@ -259,7 +260,7 @@ with os.fdopen(os.open(db,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
 
 # Read-only observation: run as the isolated chat UID, not root. No file content,
 # paths, environment variables or process command lines in the retained packet.
-def observe_live_store(pid, main_file, observation_sha):
+def observe_live_store(pid, main_file, observation_sha, writer=None):
     need(type(pid) is int and 1 < pid < 1<<22 and unit == user+"-chat", "live owner")
     service = unit+".service"
     cgroup = output("systemctl","show",service,"--property=ControlGroup","--value")
@@ -270,7 +271,7 @@ def observe_live_store(pid, main_file, observation_sha):
 import os, stat, sys, json, select
 from pathlib import Path
 pid=int(sys.argv[1])
-cg,expected,node,state=sys.argv[2:]
+cg,expected,node,state,task,born=sys.argv[2:]
 proc=Path("/proc")/str(pid)
 def require(b):
     if not b: raise SystemExit("live file identity not established")
@@ -287,6 +288,18 @@ handle=os.pidfd_open(pid)
 poll=select.poll()
 poll.register(handle, select.POLLIN)
 birth=owner()
+def task_owner():
+    if not task: return {}
+    tid=int(task)
+    require(1<tid<1<<22)
+    t=proc/"task"/task
+    require(t.stat().st_uid==os.getuid() and
+            (t/"cgroup").read_text().splitlines()==["0::"+cg] and
+            all(os.path.samefile(t/"ns"/n,proc/"ns"/n) for n in ("time","pid","mnt")))
+    row=(t/"stat").read_text()
+    require(int(row.split(" ",1)[0])==tid and row.rsplit(")",1)[1].split()[19]==born)
+    return dict(tid=tid,taskBirth=born)
+worker=task_owner()
 root=Path(state)
 main,=root.glob("*/state/agents/qa/agent/openclaw-agent.sqlite")
 require(main.resolve(strict=True)==main)
@@ -312,11 +325,16 @@ common=opened() & opened()
 require(common and birth==owner() and os.path.samestat(st,main.lstat()) and os.path.samestat(st,in_service.stat()) and not poll.poll(0))
 names={k:os.readlink(proc/"ns"/ns) for k,ns in (("pidNs","pid"),("mountNs","mnt"))}
 boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-require(not poll.poll(0) and owner()==birth)
-print(json.dumps(dict(pid=pid,startTicks=str(birth),mainFile=actual,writeHandles=len(common),boot=boot,**names)))
-""",str(pid),cgroup,main_file,str(node),state,stdout=subprocess.PIPE,timeout=5)
+require(not poll.poll(0) and owner()==birth and worker==task_owner())
+print(json.dumps(dict(pid=pid,startTicks=str(birth),mainFile=actual,writeHandles=len(common),boot=boot,**worker,**names)))
+""",str(pid),cgroup,main_file,str(node),state,str(writer["tid"]) if writer else "",
+        writer["taskBirth"] if writer else "",stdout=subprocess.PIPE,timeout=5)
     seen=json.loads(result.stdout)
-    need(set(seen)=={"pid","startTicks","mainFile","writeHandles","pidNs","mountNs","boot"} and
+    if writer:
+        need(all(seen[k]==writer[k] for k in ("tid","taskBirth","boot","pidNs","mountNs")) and
+             seen["startTicks"]==writer["processBirth"],"writer task changed")
+    need(set(seen)==({"pid","startTicks","mainFile","writeHandles","pidNs","mountNs","boot"} |
+                     ({"tid","taskBirth"} if writer else set())) and
          seen["pid"]==pid and seen["mainFile"]==main_file and
          type(seen["startTicks"]) is str and re.fullmatch(r"[1-9][0-9]*",seen["startTicks"]) and
          type(seen["writeHandles"]) is int and seen["writeHandles"]>0,
@@ -380,6 +398,32 @@ process.stdout.write(JSON.stringify(choice));"""
     return report_hash,selection_sha,payload
 
 
+def before_send(line,started):
+    match=re.fullmatch(rb"CC_WRITER_READY_V1 ([a-f0-9]{64})",line)
+    need(match and time.monotonic()<started+160,"no valid writer cut")
+    capture(arm=True)
+    path=out/"writer-arm.json"
+    digest=match[1].decode("ascii")
+    need(sha(path)==digest,"pre-send receipt drift")
+    w=json.loads(path.read_bytes())
+    need(w["attempt"]==trial and w["pin"]==head and w["finalWord"]==0 and
+         type(w["tid"]) is int and 1<w["tid"]<1<<22 and
+         all(re.fullmatch("[1-9][0-9]{0,19}",w[k]) for k in
+             ("processBirth","taskBirth","armDeadlineNs","armedNs")) and
+         re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*",w["mainFile"]) and
+         w["mainFile"].split(":")[0]==str(state.stat().st_dev) and
+         int(w["armedNs"])<=time.monotonic_ns()<int(w["armDeadlineNs"]),
+         "unconfirmed writer task before click")
+    seen=observe_live_store(w["pid"],w["mainFile"],None,w)
+    need(int(w["armedNs"])<=seen["begin"]<=seen["end"]<int(w["armDeadlineNs"]) and
+         sha(path)==digest,"late or changed writer cut")
+    del seen["observationSha256"]
+    record("store-before-send.json",dict(**seen,armSha256=digest,source=w["source"],
+           readySlot=w["readySlot"],routeSlot=w["routeSlot"],prefix=w["prefix"]))
+    need(time.monotonic_ns()<int(w["armDeadlineNs"]),"writer proof too late")
+    return b"CC_WRITER_VERIFIED_V1 "+match[1]+b"\n"
+
+
 def live_check(line,started):
     join=re.fullmatch(rb"CC_HEALTHY_LIVE_READY_V1 ([a-f0-9]{64})",line)
     need(join and time.monotonic()<started+160,"live checkpoint unavailable")
@@ -394,7 +438,17 @@ def live_check(line,started):
          live["observationSha256"]==digest and observed["pin"]==head and
          live["uid"]==int(output("id","-u",user)) and live["pid"]==observed["pid"] and observed["stateDev"]==str(state.stat().st_dev) and
          re.fullmatch(r"[0-9]+:[0-9]+",observed["mainFile"]),"live observation binding")
-    seen=observe_live_store(observed["pid"],observed["mainFile"],digest)
+    w=json.loads((out/"writer-arm.json").read_bytes())
+    early=json.loads((out/"store-before-send.json").read_bytes())
+    writer=observed["answerWriter"]
+    ready_row=writer["rows"][w["readySlot"]]
+    need(early["armSha256"]==writer["armSha256"]==sha(out/"writer-arm.json") and
+         early["end"]<int(writer["sendStartNs"]) and ready_row["kind"]=="ready" and
+         all(early[k]==ready_row[k]==w[k] for k in ("pid","tid","taskBirth","source","boot","pidNs","mountNs")) and
+         early["startTicks"]==ready_row["processBirth"]==w["processBirth"],"pre-click writer not corroborated")
+    seen=observe_live_store(observed["pid"],observed["mainFile"],digest,w)
+    need(all(early[k]==seen[k] for k in ("pid","tid","taskBirth","boot","pidNs","mountNs","startTicks",
+                                         "mainFile","fsid","revision","attempt")),"writer changed after Send")
     need(live["opening"]["startTicks"]==seen["startTicks"],"Gateway changed")
     allocation("live")
     record("store-live.json",{**seen,"readySha256":challenge})
@@ -433,6 +487,7 @@ def supervise_chat(action,budget):
             with selectors.DefaultSelector() as wait:
                 wait.register(child.stdout,selectors.EVENT_READ)
                 scan=0
+                arm_seen=False
                 while True:
                     due=end-time.monotonic()
                     need(due>0 and wait.select(due),"chat supervisor deadline")
@@ -443,7 +498,20 @@ def supervise_chat(action,budget):
                     while (k:=data.find(b"\n",scan))!=-1:
                         line=bytes(data[scan:k])
                         scan=k+1
+                        if line.startswith(b"CC_WRITER_READY_V1 "):
+                            need(not arm_seen and not released and raised is None,"duplicate writer cut")
+                            arm_seen=True
+                            try:
+                                reply=before_send(line,started)
+                                need(time.monotonic()<started+160 and child.poll() is None and
+                                     os.write(fd,reply)==len(reply),"unconfirmed pre-send response")
+                            except (Exception,SystemExit) as exc:
+                                if isinstance(exc,SystemExit) and exc.code=="interrupted":raise
+                                raised=exc
+                                child.stdin.close()
+                            continue
                         if not line.startswith(b"CC_HEALTHY_LIVE_READY_V1 "):continue
+                        need(arm_seen,"missing pre-click writer binding")
                         need(not released and raised is None,"duplicate live boundary")
                         try:
                             reply=live_check(line,started)

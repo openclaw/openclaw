@@ -977,6 +977,13 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
         firstCount: number;
         finalWord: number;
         cutNs: string;
+        tid: number;
+        taskBirth: string;
+        nodeThreadId: number;
+        processBirth: string;
+        boot: string;
+        pidNs: string;
+        mountNs: string;
       }) => void,
     ) {
       if (
@@ -1062,6 +1069,35 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
         selected.source !== route.source
       )
         throw new Error("arm-ready-mismatch");
+      const gateway = prefix[0];
+      if (
+        !gateway ||
+        gateway.kind !== "ready" ||
+        gateway.role !== "gateway" ||
+        gateway.pid !== process.pid ||
+        selected.pid !== gateway.pid ||
+        typeof selected.processBirth !== "string" ||
+        !/^[1-9][0-9]*$/u.test(selected.processBirth) ||
+        selected.processBirth !== gateway.processBirth ||
+        typeof selected.tid !== "number" ||
+        !Number.isSafeInteger(selected.tid) ||
+        selected.tid <= 0 ||
+        selected.tid === selected.pid ||
+        typeof selected.taskBirth !== "string" ||
+        !/^[1-9][0-9]*$/u.test(selected.taskBirth) ||
+        typeof selected.nodeThreadId !== "number" ||
+        !Number.isSafeInteger(selected.nodeThreadId) ||
+        selected.nodeThreadId <= 0 ||
+        !uuid(selected.boot) ||
+        selected.boot !== gateway.boot ||
+        typeof selected.pidNs !== "string" ||
+        !/^pid:\[\d+\]$/u.test(selected.pidNs) ||
+        selected.pidNs !== gateway.pidNs ||
+        typeof selected.mountNs !== "string" ||
+        !/^mnt:\[\d+\]$/u.test(selected.mountNs) ||
+        selected.mountNs !== gateway.mountNs
+      )
+        throw new Error("arm-ready-mismatch");
       const prefixSha256 = createHash("sha256").update(JSON.stringify(prefix)).digest("hex");
       const finalWord = readWord(),
         cut = process.hrtime.bigint();
@@ -1087,6 +1123,13 @@ export function srHealthyAnswerCarrier(attempt: string, key: string, digest: str
         firstCount,
         finalWord,
         cutNs: cut.toString(),
+        tid: selected.tid,
+        taskBirth: selected.taskBirth,
+        nodeThreadId: selected.nodeThreadId,
+        processBirth: selected.processBirth,
+        boot: selected.boot,
+        pidNs: selected.pidNs,
+        mountNs: selected.mountNs,
       });
     },
     close() {

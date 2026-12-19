@@ -206,6 +206,20 @@ def check_answer_writer(held,opening,ready):
        nonneg(src['nodeThreadId']) and src['nodeThreadId']>0 and nonneg(src['tid']) and src['tid']>0 and
        ns(src['taskBirth']) and uid(src['boot']) and
        all(src[k]==host[k]==held[k] for k in ('pidNs','mountNs','boot')), 'actual ready writer isolate and process birth')
+ early=js('store-before-send')
+ check(early['armSha256']==packet['verifiedArmSha256']==packet['armSha256'] and
+       early['attempt']==trial and early['revision']==head and early['fsid']==held['fsid'] and
+       early['mainFile']==arm['mainFile'] and early['startTicks']==src['processBirth'] and
+       all(early[k]==src[k]==arm[k]==held[k] for k in ('pid','tid','taskBirth','boot','pidNs','mountNs')) and
+       early['source']==arm['source']==src['source'] and arm['nodeThreadId']==src['nodeThreadId'] and
+       all(early[k]==arm[k] for k in ('readySlot','routeSlot','prefix')) and
+       nonneg(early['writeHandles']) and early['writeHandles']>0 and
+       nonneg(early['begin']) and nonneg(early['end']) and
+       ns(arm['armedNs'])<=early['begin']<=early['end']<=ns(packet['verifiedNs'])
+       <=ns(packet['sendStartNs'])<ns(arm['armDeadlineNs']), 'pre-click supervisor writer receipt')
+ if not live:
+  check(t['verifiedWriterArm']==dict(sha256=early['armSha256'],verifiedNs=packet['verifiedNs']),
+        'terminal writer verification differs')
  check('transaction' not in dec and 'generation' not in dec and uid(grant['transaction']) and
        uid(grant['generation']) and grant['openedRole']=='main' and
        all(x['transaction']==grant['transaction'] and x['generation']==grant['generation'] for x in chain[1:]) and
@@ -297,7 +311,7 @@ if has_live:
         all(ending[k]==opening[k] for k in ('startTicks','bootSequence')),'live receipt brackets')
   live_inputs=('scope.json','storage.json','observation.json','answer.png','allocation-initial.json',
                'allocation-before.json','live-ready.json','store-live.json','job')
-  if want_writer or 'answerWriter' in o or (A/'writer-arm.json').exists(): live_inputs+=('writer-arm.json',)
+  if want_writer or 'answerWriter' in o or (A/'writer-arm.json').exists(): live_inputs+=('writer-arm.json','store-before-send.json')
   for name in live_inputs: read(name)
   check(live_report['schema']=='sr01-live-healthy-known-cuts-v1' and live_report['readySha256']==ready_sha and
         live_report['observationSha256']==sha(ob) and live_report['admittedMenu']==[] and

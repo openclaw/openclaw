@@ -109,6 +109,13 @@ if (
                     firstCount: arm.firstCount,
                     finalWord: arm.finalWord,
                     cutNs: arm.cutNs,
+                    tid: arm.tid,
+                    taskBirth: arm.taskBirth,
+                    nodeThreadId: arm.nodeThreadId,
+                    processBirth: arm.processBirth,
+                    boot: arm.boot,
+                    pidNs: arm.pidNs,
+                    mountNs: arm.mountNs,
                   })
                   .catch(lost);
               })

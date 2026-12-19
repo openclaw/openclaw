@@ -34,6 +34,7 @@ import {
   type TransitionWitness,
 } from "./lineage-planner.js";
 import { sendFields } from "./mounted-chat.ts";
+import { runMountedControlTurn } from "./mounted-control-turn.ts";
 import { captureMountedInputs } from "./mounted-storage-inputs.ts";
 import { captureOriginalPost, type PostScope } from "./original-post-transport.ts";
 import {
@@ -1082,7 +1083,22 @@ export function bindAnswerTiming(
   return { commits, missing };
 }
 
-export async function runStorageDriver(o: StorageDriverOptions) {
+export type StorageCOnlyOptions = Readonly<{ mode: "c-only" }>;
+type COnlyReturn = ReturnType<typeof import("./healthy-c-owner.mts").runMountedCOnly>;
+export function runStorageDriver(o: StorageCOnlyOptions): COnlyReturn;
+export function runStorageDriver(
+  o: StorageDriverOptions,
+): ReturnType<typeof runIndependentStorageDriver>;
+export function runStorageDriver(o: StorageDriverOptions | StorageCOnlyOptions) {
+  if ("mode" in o) {
+    if (o.mode !== "c-only" || Reflect.ownKeys(o).length !== 1)
+      throw new DriverIssue("Invalid C-only options");
+    return import("./healthy-c-owner.mts").then(({ runMountedCOnly }) => runMountedCOnly());
+  }
+  return runIndependentStorageDriver(o);
+}
+
+async function runIndependentStorageDriver(o: StorageDriverOptions) {
   const { attempt, session, dataDemandBytes } = o.plan,
     sel = storageTurnInputs(attempt),
     { markers, digests } = sel;
@@ -1743,7 +1759,7 @@ export async function runStorageDriver(o: StorageDriverOptions) {
             throw new DriverIssue("F disabled: control, link, hold or occurrence changed");
         }
       };
-      const click = async (t: Turn) => {
+      const click = async (t: "F" | "R") => {
         const d = t === "F" ? times.fault : times.work;
         liveClick(t);
         await checkPane();
@@ -1802,16 +1818,56 @@ export async function runStorageDriver(o: StorageDriverOptions) {
         }
       };
       stage = "control";
-      if ((await box.inputValue()) !== "") throw new DriverIssue("Unsent input before C");
-      await box.fill(markers.C.input, { timeout: remaining(times.work) });
-      await ui.sample();
-      await click("C");
-      let controlView: Awaited<ReturnType<typeof answerCut>> | undefined;
-      try {
-        controlView = await answerCut("C", times.fault);
-      } catch {
-        missing.add("unbound control terminal/view");
-      }
+      const mounted = o.page.locator("section.chat[data-chat-session-key]:visible");
+      const cShot = await runMountedControlTurn({
+        pane: mounted,
+        key: s.key,
+        prompt: markers.C.input,
+        answer: markers.C.answer,
+        onlyAnswer: false,
+        belongsToOriginal: (button) =>
+          button.evaluate(
+            (el, original) => el.isConnected && el.closest("section.chat") === original,
+            pane,
+          ),
+        bound: <V>(promise: Promise<V>) => notification(promise, limit),
+        sendMs: () => remaining(times.work),
+        answerMs: () => remaining(times.fault),
+        prepare: async () => {
+          await ui!.sample();
+          liveClick("C");
+          await checkPane();
+        },
+        beforeDispatch: () => liveClick("C"),
+        returned: () => {},
+        rendering: () => {},
+        terminal: async () => {
+          const e = await notification(final.C.promise, signalUntil(times.fault, limit));
+          if (e.state !== "final" || e.answer !== digests.C.answer)
+            throw new DriverIssue("No scoped public C answer");
+          return e;
+        },
+      });
+      await checkPane();
+      const shotRef = await ui.sample("C-view"),
+        row = domAnswer.get(shotRef),
+        e = cShot.terminal;
+      if (
+        !row ||
+        row.turn !== "C" ||
+        row.document !== document ||
+        row.entry !== cShot.rendered.entry ||
+        (e.entry !== null && row.entry !== e.entry)
+      )
+        throw new DriverIssue("Unbound C terminal/view");
+      const cPair = writerTurn(session, "C", unique("C"), endpoints.C, digests.C.answer);
+      publicAnswers.C = Object.freeze({
+        ...cPair,
+        viewRef: shotRef,
+        domEntry: row.entry,
+        wireEntry: e.entry,
+      });
+      const controlView = { shotRef, entry: row.entry };
       const prefix = phaseCut("C"),
         inputs = phaseInput(prefix, false);
       const provisional = prefix && inputs && controlPath(session, inputs, prefix.ref, wire);
