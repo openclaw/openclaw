@@ -122,6 +122,7 @@ export async function resolveDirectStatusReplyForSessionCore(
   };
 
   return await buildStatusReply({
+    ctx: { InputProvenance: { kind: "external_user" } },
     cfg: statusCfg,
     agentId: statusAgentId,
     command,

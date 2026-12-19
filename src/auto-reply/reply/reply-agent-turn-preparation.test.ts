@@ -486,6 +486,11 @@ it("uses admission-time session generation, model lock, policy, and goal context
   const entry = makeEntry({
     sessionId: operation.sessionId,
     modelSelectionLocked: true,
+    providerOverride: "fixture",
+    modelOverride: "child",
+    modelOverrideSource: "user",
+    modelOverrideFallbackOriginProvider: "fixture",
+    modelOverrideFallbackOriginModel: "child",
     updatedAt: 2,
   });
   const { start } = sessionFixture(makeEntry(), entry);
@@ -505,6 +510,7 @@ it("uses admission-time session generation, model lock, policy, and goal context
     sessionId: "admitted-session",
     sessionFile: "main",
     modelSelectionLocked: true,
+    hasAutoFallbackProvenance: true,
   });
   expect(turn.queued.currentInboundContext).toEqual({ text: "fresh goal" });
   expect(turn.sendPolicy).toBe("deny");
@@ -521,12 +527,14 @@ it("clears queued generation facts when only the lifecycle revision advances", a
   const { start } = sessionFixture(initial, entry);
   state.loadEntry.mockReturnValue(entry);
   const queued = createRun();
+  queued.run.hasAutoFallbackProvenance = true;
   queued.run.cliSessionBindingFacts = { provider: "claude-cli" } as never;
   queued.run.autoFallbackPrimaryProbe = { provider: "anthropic", model: "claude" } as never;
   const turn = await start({}, queued);
   expect(turn.queued.run).toMatchObject({
     cliSessionBindingFacts: undefined,
     autoFallbackPrimaryProbe: undefined,
+    hasAutoFallbackProvenance: undefined,
   });
 });
 

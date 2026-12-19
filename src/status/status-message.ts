@@ -32,6 +32,7 @@ import type {
   VerboseLevel,
 } from "../auto-reply/thinking.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import {
   resolveProjectedSessionContextTokens,
   resolveProjectedSessionContextBudgetStatus,
@@ -95,6 +96,7 @@ type StatusArgs = StatusMessageUsageArgs & {
   preparedTtsPreferences?: PreparedTtsPreferences;
   agent: AgentConfig;
   agentId?: string;
+  preparedFallbacks?: string[];
   configuredDefaultModelLabel?: string;
   selectedContextWindow?: number;
   selectedContextTokens?: number;
@@ -630,13 +632,11 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const selectedEndpoint = args.selectedUnavailableReason
     ? "selected unavailable"
     : formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
-  const configuredFallbacks = (() => {
-    const modelConfig = args.agent?.model;
-    if (typeof modelConfig === "object" && modelConfig) {
-      return sessionHasPersistedModelSelection ? undefined : modelConfig.fallbacks;
-    }
-    return undefined;
-  })();
+  const configuredFallbacks =
+    args.preparedFallbacks ??
+    (sessionHasPersistedModelSelection
+      ? undefined
+      : resolveAgentModelFallbackValues(args.agent.model));
   const configuredFallbacksLine = configuredFallbacks?.length
     ? `🔄 Fallback chain: ${configuredFallbacks.join(", ")}`
     : null;

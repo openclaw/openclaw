@@ -63,7 +63,7 @@ const cfg: OpenClawConfig = {
     ownership: "explicit",
     entries: { main: {} },
     defaults: {
-      model: { primary: `anthropic/${model}` },
+      model: { primary: `anthropic/${model}`, fallbacks: ["openai/backup"] },
       models: { [`anthropic/${model}`]: {} },
       thinkingDefault: "off",
       reasoningDefault: "off",
@@ -153,6 +153,7 @@ describe("direct status selection is read-only", () => {
       });
 
       expect(result?.text).toContain("anthropic/no-longer-allowed-model");
+      expect(result?.text).toContain("Fallback chain: openai/backup");
       expect(result?.text).toContain(`🧵 Session: ${sessionKey}`);
       expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
     });

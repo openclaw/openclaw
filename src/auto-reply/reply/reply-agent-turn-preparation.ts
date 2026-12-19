@@ -7,6 +7,7 @@ import { prepareChildSessionPublication } from "../../channels/message-access/ch
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { hasSessionAutoModelFallbackProvenance } from "../../config/sessions/model-override-provenance.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
@@ -316,6 +317,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
           ...(sessionRotated ? { sessionId: operation.sessionId } : {}),
           sessionFile: resolveRunSessionFile(run),
           modelSelectionLocked: activeEntry?.modelSelectionLocked === true,
+          hasAutoFallbackProvenance:
+            hasSessionAutoModelFallbackProvenance(activeEntry) || undefined,
           ...(sessionRotated || lifecycleRevisionChanged
             ? {
                 cliSessionBindingFacts: undefined,

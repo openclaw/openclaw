@@ -1,12 +1,10 @@
 import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
+import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
 import {
   modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
+  resolveSessionModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import {
-  findNormalizedProviderValue,
-  parseModelRef,
-} from "../../agents/model-selection-normalize.js";
+import { findNormalizedProviderValue } from "../../agents/model-selection-normalize.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -25,26 +23,24 @@ export function chatSendPreparationConfig(
   const agent = resolveAgentEntry(cfg, agentId);
   const selected = resolveSessionModelRef(cfg, entry, agentId);
   const { refs, repairConfigPath } = resolveConfiguredModelPolicyAllow({ cfg, agentId });
-  const fallbacks =
-    modelFallbackOverrideFromAvailability(
-      resolveModelFallbackAvailability({
+  const availability = resolveSessionModelFallbackAvailability(
+    cfg,
+    agentId,
+    sessionKey,
+    entry,
+    selected,
+  );
+  const fallbacks = modelFallbackOverrideFromAvailability(availability);
+  const modelRefs = selected
+    ? resolveModelCandidateChain({
         cfg,
         agentId,
-        sessionKey,
-        selectedModel: selected,
-        hasSessionModelOverride: Boolean(entry?.modelOverride),
-        modelOverrideSource:
-          entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-        modelSelectionLocked: entry?.modelSelectionLocked,
-      }),
-    ) ?? [];
-  const modelRefs = [
-    ...(selected ? [selected] : []),
-    ...fallbacks.flatMap((model) => {
-      const parsed = selected && parseModelRef(model, selected.provider);
-      return parsed ? [parsed] : [];
-    }),
-  ];
+        ...selected,
+        requestedRouteResolution: "resolved",
+        allowPluginNormalization: false,
+        fallbacksOverride: fallbacks,
+      })
+    : [];
   const providers = Object.fromEntries(
     [...new Set(modelRefs.map(({ provider }) => provider))].map((id) => {
       const provider = findNormalizedProviderValue(cfg.models?.providers, id);
@@ -73,6 +69,7 @@ export function chatSendPreparationConfig(
   return {
     defaultModel: defaults?.model,
     agentModel: agent?.model,
+    fallbacks,
     defaultModels: defaults?.models,
     agentModels: agent?.models,
     modelPolicy: { refs, owner: refs.length > 0 ? repairConfigPath : null },

@@ -11,25 +11,19 @@ type ModelOverrideProvenanceEntry = Pick<
 >;
 
 export function hasSessionAutoModelFallbackProvenance(
-  entry:
-    | Pick<
-        SessionEntry,
-        | "providerOverride"
-        | "modelOverride"
-        | "modelOverrideFallbackOriginProvider"
-        | "modelOverrideFallbackOriginModel"
-      >
-    | undefined,
+  entry: ModelOverrideProvenanceEntry | undefined,
 ): boolean {
-  const hasActiveOverride = Boolean(
-    normalizeOptionalString(entry?.providerOverride) ||
-    normalizeOptionalString(entry?.modelOverride),
-  );
-  return Boolean(
-    hasActiveOverride &&
-    normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider) &&
-    normalizeOptionalString(entry?.modelOverrideFallbackOriginModel),
-  );
+  const provider = normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider);
+  const model = normalizeOptionalString(entry?.modelOverrideFallbackOriginModel);
+  if (!entry || !provider || !model) {
+    return false;
+  }
+  return entry.modelOverrideSource === "user"
+    ? entry.providerOverride === provider && entry.modelOverride === model
+    : Boolean(
+        normalizeOptionalString(entry.providerOverride) ||
+        normalizeOptionalString(entry.modelOverride),
+      );
 }
 
 export function hasUserPinnedModelSelection(

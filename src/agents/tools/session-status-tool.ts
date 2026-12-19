@@ -22,6 +22,7 @@ import {
   parseAgentSessionKey,
   resolveAgentIdFromSessionKey,
 } from "../../routing/session-key.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   getSessionStateVersion,
   listSessionStateEventsSince,
@@ -203,6 +204,9 @@ export function createSessionStatusTool(opts?: {
   sandboxed?: boolean;
   activeModelProvider?: string;
   activeModelId?: string;
+  inputProvenance?: InputProvenance;
+  recordedInputProvenance?: InputProvenance;
+  oneShotCliRun?: boolean;
   requesterThinkingLevel?: ThinkLevel;
   requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -625,6 +629,12 @@ export function createSessionStatusTool(opts?: {
           const defaultModelForCard = hasExplicitModelOverride
             ? (configured?.model ?? "")
             : runtimeModelForCard || (configured?.model ?? "");
+          const runSessionKey = opts?.runSessionKey?.trim();
+          const isLiveRunSession =
+            agentId === requesterAgentId &&
+            (runSessionKey
+              ? scopedResolved.key.trim() === runSessionKey
+              : liveSessionKeys.has(scopedResolved.key.trim()));
           const statusSessionEntry = activeModelIdentity
             ? withActiveStatusModelIdentity(scopedResolved.entry, activeModelIdentity)
             : !hasExplicitModelOverride && !runtimeProviderForCard && runtimeModelForCard
@@ -651,17 +661,18 @@ export function createSessionStatusTool(opts?: {
               : {}),
           });
           const { buildStatusText } = await loadCommandsStatusRuntime();
-          const runSessionKey = opts?.runSessionKey?.trim();
-          const isLiveRunSession =
-            agentId === requesterAgentId &&
-            (runSessionKey
-              ? scopedResolved.key.trim() === runSessionKey
-              : liveSessionKeys.has(scopedResolved.key.trim()));
           const runModes = isLiveRunSession && modelRaw === undefined ? opts : undefined;
           const runFastMode = runModes?.requesterFastMode;
           const statusText = await buildStatusText({
             cfg,
             agentId,
+            fallbackSessionEntry: activeModelIdentity ? scopedResolved.entry : undefined,
+            modelSelectionContext:
+              isLiveRunSession &&
+              !opts?.oneShotCliRun &&
+              (opts?.inputProvenance ?? opts?.recordedInputProvenance)?.kind === "external_user"
+                ? "chat"
+                : undefined,
             sessionEntry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             parentSessionKey: statusSessionEntry.parentSessionKey,
