@@ -25,13 +25,14 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { cronJobDefinitionFromReadView, cronJobReadView } from "../../cron/job-read-view.js";
+import { buildCronCommandBody } from "../../cron/run-prompt.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import type { CronAddOptions } from "../../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import type { CronJobCreate, CronJobPatch } from "../../cron/types.js";
+import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -1121,19 +1122,71 @@ it.each(["command", "on-exit", "stream"] as const)(
           deliveryAttemptFence: null,
           sourceGuard: () => {},
         });
-      const original = expectDefined(current().operatorSource, "original source");
+      const prompt = (job: CronStoredJob) =>
+        buildCronCommandBody({
+          job,
+          cfg: {},
+          message: job.payload.kind === "agentTurn" ? job.payload.message : "",
+          baseSessionKey: "main",
+          formattedTime: "now",
+          timeLine: "now",
+        }).commandBody;
+      const before = current();
+      const original = expectDefined(before.operatorSource, "original source");
       expectDefined(await admit(), "original admission").release();
       await rpc(editor, { id, patch: { name: "New name" } });
       const saved = expectDefined((await readJobs()).jobs[0], "renamed job");
-      expect(saved.name).toBe("New name");
-      expect.soft(saved.operatorSource?.source).toEqual(original.source);
-      expect(saved.operatorSource?.executionRevision).not.toBe(original.executionRevision);
+      expect(saved.displayName ?? saved.name).toBe("New name");
+      expect(saved.operatorSource?.source).toEqual(original.source);
+      if (kind === "command") {
+        expect(saved.name).toBe("New name");
+        expect(saved.operatorSource?.executionRevision).not.toBe(original.executionRevision);
+      } else {
+        expect.soft(prompt(saved)).toBe(prompt(before));
+        expect.soft(saved.operatorSource?.executionRevision).toBe(original.executionRevision);
+        expect.soft(saved.name).toBe(before.name);
+        expect(resolveCronJobConfigRevision(saved)).not.toBe(resolveCronJobConfigRevision(before));
+        await rpc(editor, { id, patch: { displayName: null } });
+        const cleared = expectDefined((await readJobs()).jobs[0], "cleared label");
+        expect(cleared.displayName).toBeUndefined();
+        expect(prompt(cleared)).toBe(prompt(before));
+        expect(cleared.operatorSource).toEqual(original);
+      }
       expectDefined(await admit(), "renamed admission").release();
       setOpenClawIdTunnelPrincipalLookup(lookup);
       await expect(admit().then((grant) => grant?.release())).rejects.toThrow();
     });
   },
 );
+
+it("distinguishes passive labels from explicit watcher definition edits", async () => {
+  await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {
+    const { id, name } = await cron.add(
+      { ...jobInput, displayName: "Old label", schedule: { kind: "on-exit", command: "fixture" } },
+      {
+        createdActor: { type: "human", source: "profile", id: "gateway-owner" },
+        operatorSource: source,
+      },
+    );
+    const before = await readJobs();
+    for (const displayName of ["Different", null]) {
+      await expect(rpc(writer, { id, patch: { name: "New name", displayName } })).rejects.toThrow(
+        "operator.admin",
+      );
+    }
+    expect(await readJobs()).toEqual(before);
+    await rpc(writer, { id, patch: { name: " Label ", displayName: "Label" } });
+    expect(cron.getJob(id)).toMatchObject({ name, displayName: "Label" });
+    await rpc(writer, { id, patch: { name, displayName: null } });
+    expect(cron.getJob(id)?.displayName).toBeUndefined();
+    expect(cron.getJob(id)?.operatorSource).toEqual(before.jobs[0]?.operatorSource);
+    await rpc(admin, { id, patch: { name: "New name", displayName: "Different" } });
+    expect((await readJobs()).jobs[0]).toMatchObject({
+      name: "New name",
+      displayName: "Different",
+    });
+  });
+});
 
 it("rejects a passive rename racing an administrator's command change", async () => {
   await withSharedOwner(async ({ cron, writer, admin, rpc, source }) => {
@@ -1499,7 +1552,11 @@ it.each(["on-exit", "stream"] as const)(
         });
         expect(response[0], response[2]?.message).toBe(true);
         const saved = await read();
-        expect(saved).toMatchObject({ name: "Renamed", description: "Paused" });
+        expect(saved).toMatchObject({
+          name: before.name,
+          displayName: "Renamed",
+          description: "Paused",
+        });
         expect.soft(saved.payload).toEqual(before.payload);
         expect.soft(saved.scheduledToolPolicy).toBeUndefined();
         expect.soft(resolveCronRunToolsAllow(saved)).toEqual(["read"]);
@@ -1529,7 +1586,7 @@ it("distinguishes exhausted host stream activation from a passive edit", async (
     expect(await readJobs()).toEqual(before);
     await rpc(writer, { id: stream.id, patch: { name: "Still exhausted" } });
     expect((await readJobs()).jobs[0]).toMatchObject({
-      name: "Still exhausted",
+      displayName: "Still exhausted",
       state: { streamRestartExhausted: true },
     });
     await rpc(admin, enable);
@@ -1562,7 +1619,7 @@ it("allows effective on-exit retention defaults without allowing retention chang
     expectDenied(await edit(true), "operator.admin");
     const renamed = await edit(false);
     expect(renamed[0], renamed[2]?.message).toBe(true);
-    expect((await readJobs()).jobs[0]?.name).toBe("Renamed");
+    expect((await readJobs()).jobs[0]?.displayName).toBe("Renamed");
   });
 });
 

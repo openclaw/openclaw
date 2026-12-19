@@ -321,6 +321,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       connected,
     });
     nextCron.canRefresh = () => canRefreshCron(nextCron);
+    nextCron.canExecuteJob = (job) => canExecuteCronJob(context().gateway, job);
     nextCron.onActionError = (message) => {
       if (active && cron === nextCron) {
         showToast({ severity: "error", message });

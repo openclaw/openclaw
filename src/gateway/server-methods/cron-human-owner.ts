@@ -279,12 +279,20 @@ export function humanCronUpdatePatch(
   submitted: CronJobPatch,
 ): { patch: CronJobPatch; passiveHost: boolean } {
   const passiveHost = !human.canManageAny && isHostCommand(job, submitted);
-  return {
-    patch: passiveHost
-      ? Object.fromEntries(Object.entries(submitted).filter(isPassiveControl))
-      : submitted,
-    passiveHost,
-  };
+  if (!passiveHost) {
+    return { patch: submitted, passiveHost };
+  }
+  const patch: CronJobPatch = Object.fromEntries(
+    Object.entries(submitted).filter(isPassiveControl),
+  );
+  if (job.payload.kind === "agentTurn" && patch.name !== undefined) {
+    const label = patch.name.trim();
+    if (label !== job.name && patch.displayName === undefined) {
+      patch.displayName = label;
+    }
+    delete patch.name;
+  }
+  return { patch, passiveHost };
 }
 
 export function assertHumanCronExecutionAccess(
@@ -307,6 +315,11 @@ export function assertHumanCronExecutionAccess(
   const passivePatch =
     patch &&
     !replacesToolAuthority &&
+    (job.payload.kind !== "agentTurn" ||
+      (applied?.name === undefined &&
+        (patch.name === undefined ||
+          patch.name.trim() === job.name ||
+          applied?.displayName === patch.name.trim()))) &&
     (!applied || Object.entries(applied).every(isPassiveControl)) &&
     patch.enabled !== true &&
     !cronUpdateRequiresStreamExecAuthority(patch, job) &&

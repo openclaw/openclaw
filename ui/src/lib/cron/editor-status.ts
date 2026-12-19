@@ -79,34 +79,30 @@ export async function loadCronStatus(
               return;
             }
             selectedJob.state = fresh.state;
-            if (
+            const changed =
               fresh.configRevision !== selectedJob.configRevision ||
-              fresh.ownerProfileId !== selectedJob.ownerProfileId
-            ) {
+              fresh.ownerProfileId !== selectedJob.ownerProfileId;
+            if (changed) {
               opts?.onDefinitionChanged?.(fresh);
-              if (ownsSelectedJob()) {
-                const retired = retireSharedTransferAccess(selectedJob);
-                state.cronEditingJob =
-                  fresh.transferBlockedBySuspension ||
-                  (selectedJob.transferBlockedBySuspension && !fresh.pendingOwnerProfileId)
-                    ? {
-                        ...retired,
-                        pendingOwnerProfileId: fresh.pendingOwnerProfileId,
-                        transferBlockedBySuspension: fresh.transferBlockedBySuspension,
-                      }
-                    : retired;
+              if (!ownsSelectedJob()) {
+                return;
               }
-            } else if (
-              fresh.configRevision &&
-              (fresh.canManage !== selectedJob.canManage ||
-                fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
+            }
+            const canManage = changed ? selectedJob.canManage : fresh.canManage;
+            const { canAcceptTransfer } = changed ? retireSharedTransferAccess(fresh) : fresh;
+            if (
+              (changed || fresh.configRevision) &&
+              (canManage !== selectedJob.canManage ||
+                canAcceptTransfer !== selectedJob.canAcceptTransfer ||
+                fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
                 fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
                 fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId)
             ) {
               state.cronEditingJob = {
                 ...selectedJob,
-                canManage: fresh.canManage,
-                canAcceptTransfer: fresh.canAcceptTransfer,
+                canManage,
+                canAcceptTransfer,
+                reauthorizationRequired: fresh.reauthorizationRequired,
                 transferBlockedBySuspension: fresh.transferBlockedBySuspension,
                 pendingOwnerProfileId: fresh.pendingOwnerProfileId,
               };

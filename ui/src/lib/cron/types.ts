@@ -141,6 +141,8 @@ export type CronJobsState<Row = CronJob> = {
 
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
   canRefreshRuns?: () => boolean;
+  canExecuteJob?: (job: CronJob) => boolean;
+  cronEditingDisplayName?: boolean;
   cronStatus: CronStatus | null;
   cronScopedTotal: number | null;
   cronScopedNextWakeAtMs: number | null;

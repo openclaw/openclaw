@@ -151,6 +151,7 @@ function clearCronEditState(state: CronState) {
   state.cronError = null;
   state.cronNotice = null;
   state.cronEditingJob = null;
+  state.cronEditingDisplayName = false;
   state.cronCloningJob = null;
   state.cronFormEdited = false;
 }
@@ -365,8 +366,13 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const sessionKeyRaw = form.sessionKey.trim();
     const sessionKey = sessionKeyRaw || (editingJob?.sessionKey ? null : undefined);
     const hostCommand = editingJob && !canExecuteCronJob(null, editingJob);
+    const name = form.name.trim() || undefined;
     const controls = {
-      name: form.name.trim() || undefined,
+      ...(editingJob && state.cronEditingDisplayName
+        ? name === (editingJob.displayName ?? editingJob.name)
+          ? {}
+          : { displayName: name === editingJob.name ? null : name }
+        : { name }),
       description: form.description.trim(),
       ...(editingJob && form.ownerProfileId && form.ownerProfileId !== editingJob.ownerProfileId
         ? { ownerProfileId: form.ownerProfileId }
@@ -707,7 +713,14 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
 }
 
 export function startCronEdit(state: CronState, job: CronJob) {
-  setCronEditState(state, job, jobToForm(job, state.cronForm));
+  const form = jobToForm(job, state.cronForm);
+  state.cronEditingDisplayName =
+    job.payload.kind === "agentTurn" &&
+    !(state.canExecuteJob?.(job) ?? canExecuteCronJob(null, job));
+  if (state.cronEditingDisplayName) {
+    form.name = job.displayName ?? job.name;
+  }
+  setCronEditState(state, job, form);
 }
 
 function buildCloneName(name: string, existingNames: Set<string>) {

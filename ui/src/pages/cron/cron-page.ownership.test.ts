@@ -282,8 +282,9 @@ it.each([
   "Shared sender",
   "sender in settings",
   "sender with draft",
+  "recipient with draft",
 ])("keeps the offer visible and waits for reauthorization for the %s", async (kind) => {
-  const sender = kind !== "recipient";
+  const sender = !kind.startsWith("recipient");
   const ownerProfileId = kind === "Shared sender" ? "gateway-owner" : "alex";
   const pendingOwnerProfileId = kind === "sender to Shared" ? "gateway-owner" : "sam";
   const offer = scheduledJob("weekly", {
@@ -309,9 +310,10 @@ it.each([
     "cron.update": () => ({ ...offer, pendingOwnerProfileId: undefined }),
   });
   const id = sender ? ownerProfileId : pendingOwnerProfileId;
-  const { gateway, page } = mountOwner(request, id);
+  const scopes = kind === "recipient with draft" ? ["operator.admin"] : ["operator.write"];
+  const { gateway, page } = mountOwner(request, id, scopes);
   await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
-  const draft = kind === "sender with draft";
+  const draft = kind.endsWith("with draft");
   page.selectJob(offer, undefined, draft || kind === "sender in settings" ? true : undefined);
   if (draft) {
     await page.settle();
@@ -332,9 +334,35 @@ it.each([
     "pending. This automation needs reauthorization",
   );
   expect(page.textContent).not.toContain("Ask the agent to save");
+  reconnecting = true;
+  gateway.emitSnapshot({ phase: "stopped", hello: null });
+  gateway.emitSnapshot({ phase: "connected", hello: operatorHello(scopes) });
+  await page.settle();
+  expect(action()).toBeNull();
+  expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+  current = { ...offer, reauthorizationRequired: undefined, configRevision: "restored" };
+  reconnecting = false;
+  next.resolve(current);
   if (draft) {
+    await waitForCronPage(() =>
+      expect(page.querySelector('[data-test-id="cron-transfer-pending"]')?.textContent).toContain(
+        "pending. The current owner",
+      ),
+    );
+    expect(page.textContent).not.toContain("Ask the agent to save");
+    expect(page.cron.cronEditingJob?.configRevision).toBe("paused");
+    expect(action()).not.toBeNull();
+    action()?.click();
+    await page.settle();
+    expect(page.textContent).toContain("Save or discard");
+    const restored = current;
+    if (sender) {
+      current = blocked;
+      emitEvent(gateway);
+      await waitForCronPage(() => expect(action()).toBeNull());
+    }
     current = {
-      ...blocked,
+      ...current,
       pendingOwnerProfileId: undefined,
       transferBlockedBySuspension: undefined,
     };
@@ -346,16 +374,9 @@ it.each([
     expect(page.cron.cronFormEdited).toBe(true);
     expect(page.cron.cronEditingJob?.configRevision).toBe("paused");
     expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
-    return;
+    current = restored;
+    page.selectJob(current);
   }
-  reconnecting = true;
-  gateway.emitSnapshot({ phase: "stopped", hello: null });
-  gateway.emitSnapshot({ phase: "connected", hello: operatorHello(["operator.write"]) });
-  await page.settle();
-  expect(action()).toBeNull();
-  expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
-  current = { ...offer, configRevision: "restored" };
-  next.resolve(current);
   await waitForCronPage(() => expect(action()).not.toBeNull());
   action()?.click();
   await waitForCronPage(() =>
@@ -674,7 +695,7 @@ it.each(["verified", "unavailable"])(
   },
 );
 
-it.each(["on-exit", "stream", "system-event"] as const)(
+it.each(["on-exit", "stream", "system-event", "administrator"] as const)(
   "renames an active %s job without requesting activation",
   async (kind) => {
     const job = scheduledJob("watch", {
@@ -695,12 +716,21 @@ it.each(["on-exit", "stream", "system-event"] as const)(
           }
         : {}),
     });
+    const labelOnly = kind === "on-exit" || kind === "stream";
+    const saved = {
+      ...job,
+      ...(labelOnly ? { displayName: "Renamed" } : { name: "Renamed" }),
+      configRevision: "saved",
+    };
+    let current = job;
     const request = cronRpc({
-      "cron.list": () => cronListResponse([job]),
-      "cron.get": () => job,
-      "cron.update": () => ({ ...job, name: "Renamed" }),
+      "cron.list": () => cronListResponse([current]),
+      "cron.get": () => current,
+      "cron.update": () => (current = saved),
     });
-    const { page } = mountOwner(request, "alex");
+    const { page, gateway } = mountOwner(request, "alex", [
+      kind === "administrator" ? "operator.admin" : "operator.write",
+    ]);
     await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
     page.selectJob(job, undefined, true);
     await page.settle();
@@ -710,7 +740,31 @@ it.each(["on-exit", "stream", "system-event"] as const)(
       expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(true),
     );
     const patch = request.mock.calls.find(([method]) => method === "cron.update")?.[1];
-    expect(patch).toHaveProperty("patch.name", "Renamed");
+    await waitForCronPage(() => expect(page.cron.cronEditingJob?.configRevision).toBe("saved"));
+    await page.settle();
+    page.selectJob(saved, undefined, true);
+    await page.settle();
+    expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe("Renamed");
+    expect(patch).toHaveProperty(labelOnly ? "patch.displayName" : "patch.name", "Renamed");
+    if (labelOnly) {
+      expect(patch).not.toHaveProperty("patch.name");
+      page.patchForm({ name: job.name });
+      if (kind === "stream") {
+        gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
+        await page.settle();
+      }
+      page.submitForm();
+      await waitForCronPage(() =>
+        expect(request).toHaveBeenCalledWith("cron.update", {
+          id: job.id,
+          expectedConfigRevision: "saved",
+          patch: expect.objectContaining({ displayName: null }),
+        }),
+      );
+      expect(
+        request.mock.calls.filter(([method]) => method === "cron.update")[1]?.[1],
+      ).not.toHaveProperty("patch.name");
+    }
     expect(patch).not.toHaveProperty("patch.enabled");
     expect(patch).not.toHaveProperty("patch.payload");
     expect(patch).not.toHaveProperty("patch.delivery");
