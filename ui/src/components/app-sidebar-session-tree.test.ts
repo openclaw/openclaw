@@ -84,6 +84,17 @@ it("keeps a workflow continuation in the same place without changing ordinary fo
     project([home, source, { ...copy, workflowContinuation: undefined, movedRunId: undefined }])[0]
       ?.children,
   ).toMatchObject([{ key: source.key, children: [{ key: conversationKey }] }]);
+  const grouped = { ...copy, sessionId: "current", category: "Trip planning", sidebarRoot: true };
+  const next = makeRow("agent:main:dashboard:next", {
+    category: grouped.category,
+    parentSessionKey: grouped.key,
+    forkSource: { sessionKey: grouped.key, sessionId: grouped.sessionId },
+    workflowContinuation: true,
+    movedRunId: "another",
+  });
+  expect(project([next, grouped, source])).toMatchObject([
+    { key: next.key, backgroundTaskCount: 2, runningChildCount: 1 },
+  ]);
 });
 
 it("reattaches a persistent session through hidden runs and reveals its visible ancestor", () => {

@@ -478,6 +478,7 @@ export async function createChildSession(
             ? {
                 forkFrom: "last-completed" as const,
                 backgroundRunId: options.backgroundRunId,
+                ...(session.category ? { category: session.category } : {}),
                 ...(session.label.trim() ? { displayName: session.label.trim() } : {}),
               }
             : (session.gatewayHasActiveRun ?? session.hasActiveRun)
