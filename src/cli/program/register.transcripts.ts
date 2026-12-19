@@ -103,6 +103,16 @@ export function registerTranscriptsCli(program: Command): void {
     .option("--transcript", "Materialize and print transcript.jsonl")
     .option("--json", "Print JSON")
     .action(async (selector: string, options: TranscriptsPathOptions): Promise<void> => {
+      const selectedFlags = [
+        options.dir ? "--dir" : null,
+        options.metadata ? "--metadata" : null,
+        options.transcript ? "--transcript" : null,
+      ].filter((flag): flag is string => flag !== null);
+      if (selectedFlags.length > 1) {
+        throwExpectedCliError(
+          `Choose at most one of --dir, --metadata, or --transcript (received ${selectedFlags.join(", ")}).`,
+        );
+      }
       const { materializeLocalTranscript } = await import("../../transcripts/local-library.js");
       const kind = options.dir
         ? "all"
