@@ -6,6 +6,7 @@ import type { SessionsSearchResult } from "../../../packages/gateway-protocol/sr
 import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
 import { createSessionsSearchTool } from "../../agents/tools/sessions-search-tool.js";
+import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
@@ -136,12 +137,14 @@ async function seed(
 
 test("rejects rewritten agent selectors without changing search scope defaults", async () => {
   await withSearchState(async () => {
-    const cfg: OpenClawConfig = {
-      agents: {
-        defaults: { sessionStore: { agentId: "main" } },
-        entries: { main: {}, work: {} },
+    const cfg = retainLegacyDefaultAgentId(
+      {
+        agents: {
+          entries: { main: {}, work: {} },
+        },
       },
-    };
+      "main",
+    );
     setRuntimeConfigSnapshot(cfg);
     const owner = ensureProfileForEmail("search-selector@example.test").id;
     const main = await seed("main", "main", owner, "needle");
