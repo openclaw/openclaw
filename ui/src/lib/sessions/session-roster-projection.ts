@@ -76,8 +76,6 @@ export function createSessionRosterProjection(
       let current = row;
       const primary = primaryRows.get(key);
       const observed = observedRows.get(key);
-      // A warm list can offer the primary row again. Only collapse adjacent offers
-      // in the same direction, since history publishes into the primary row.
       if (
         primary &&
         (publishToPrimary || observed?.[0] !== primary) &&
