@@ -398,14 +398,16 @@ export function buildSessionEventContext(params: {
     // and the conversation they spoke in so the turn resolves their current sender, DM and
     // group policy; this grants nothing itself, and owner-checked effects (for example
     // Gateway maintenance) still recheck the sender at use. Restore them only on the
-    // requester's own channel account, where the raw ID names them, and only on a turn of
-    // their conversation's type, since a DM restriction applies only to a direct turn.
-    // Otherwise the turn stays senderless and gets the unknown-sender policy.
+    // requester's own channel account, where the raw ID names them, only on a route to the
+    // conversation they spoke in (a shared session's stored route can name another chat), and
+    // only on a turn of their conversation's type, since a DM restriction applies only to a
+    // direct turn. Otherwise the turn stays senderless and gets the unknown-sender policy.
     const requester = readSessionEventTargetRetainedRequester(target);
     if (
       requester &&
       deliveryContext?.channel === requester.channel &&
-      normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId)
+      normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId) &&
+      channelRouteTargetsShareConversation({ left: deliveryContext, right: requester.route })
     ) {
       // A route that differs from the stored one only by its thread (a Slack DM stores none
       // when replyToMode is "off") still reaches the requester's conversation and takes its type.

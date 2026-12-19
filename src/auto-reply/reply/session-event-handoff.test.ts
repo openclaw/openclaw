@@ -684,6 +684,7 @@ describe("session event target custody", () => {
       groupSpace = "200001",
       senderAliases?: string[],
       groupParentId?: string,
+      turnSourceThreadId?: string,
     ) =>
       withGatewayToolCallerIdentity(
         {
@@ -698,6 +699,9 @@ describe("session event target custody", () => {
             groupSpace,
             groupParentId,
           },
+          turnSourceChannel: "telegram",
+          turnSourceTo: `telegram:${conversationId}`,
+          turnSourceThreadId,
         },
         () => captureTarget("main", sessionKey, { env, retainRequesterOwner: true }),
       );
@@ -715,6 +719,7 @@ describe("session event target custody", () => {
       sameAliased,
       threaded,
       sameThread,
+      inTopic,
     ] = await Promise.all([
       capture("456"),
       capture("456"),
@@ -729,6 +734,7 @@ describe("session event target custody", () => {
       capture("789", "789", "alice", "200001", ["uuid:789"]),
       capture("789", "789", "alice", "200001", undefined, "300001"),
       capture("789", "789", "alice", "200001", undefined, "300001"),
+      capture("789", "789", "alice", "200001", undefined, undefined, "7"),
     ]);
     const combines = (targets: Awaited<ReturnType<typeof capture>>[]) => {
       try {
@@ -752,6 +758,7 @@ describe("session event target custody", () => {
       sameAliases: combines([aliased, sameAliased]),
       threadParent: combines([guest, threaded]),
       sameThreadParent: combines([threaded, sameThread]),
+      otherTurnRoute: combines([guest, inTopic]),
     }).toEqual({
       sameOwner: true,
       guest: false,
@@ -765,6 +772,7 @@ describe("session event target custody", () => {
       sameAliases: true,
       threadParent: false,
       sameThreadParent: true,
+      otherTurnRoute: false,
     });
   });
 

@@ -860,7 +860,13 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
       await replaceSessionEntry(scope, { sessionId: "owner-requester", updatedAt: Date.now() });
       const senderId = requester === "guest" ? "789" : "456";
       const target = await withGatewayToolCallerIdentity(
-        { ...scope, requesterOrigin: { ...scope, messageProvider: "telegram", senderId } },
+        // The requester spoke in the chat the completion returns to.
+        {
+          ...scope,
+          requesterOrigin: { ...scope, messageProvider: "telegram", senderId },
+          turnSourceChannel: "telegram",
+          turnSourceTo: "456",
+        },
         () =>
           captureSessionEventTargetForHost("main", scope.sessionKey, {
             retainRequesterOwner: true,

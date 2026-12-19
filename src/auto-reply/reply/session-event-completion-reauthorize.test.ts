@@ -135,6 +135,7 @@ const rows: Array<{
   on?: Exclude<keyof typeof conversations, "dm">;
   revoke?: Revocation;
   after?: true;
+  stored?: string;
   to?: string;
   thread?: string;
   commandOwner?: true;
@@ -164,6 +165,15 @@ const rows: Array<{
     requester: OWNER,
     revoke: "DM",
     to: "telegram:-100200",
+    outcome: "gated",
+  },
+  // The DM session is shared and its stored route names another sender's DM. A completion that
+  // brings no route of its own (node system.run outside Telegram) goes there, not to the requester.
+  {
+    label: "Slack DM, completion routed to another DM stored on the shared session",
+    requester: SLACK_USER,
+    on: "slack",
+    stored: "user:U100002",
     outcome: "gated",
   },
   // The stored route has no thread (a Slack DM with replyToMode "off", #212904); the completion
@@ -232,6 +242,7 @@ it.for(rows)(
   "runs completion-side exec only under the requester's current sender and conversation policy: $label",
   async (row, { signal, onTestFinished }) => {
     const { sessionKey, chatType, route, origin } = conversations[row.on ?? "dm"];
+    const stored = { ...route, to: row.stored ?? route.to };
     const scope = { agentId: "main", sessionKey };
     await runEventFixture("session-event-completion-reauthorize", onTestFinished, async (state) => {
       const registry = captureActivePluginRegistrySnapshot();
@@ -252,12 +263,13 @@ it.for(rows)(
         chatType,
         delivery: {
           kind: "external",
-          route: { channel: route.channel, accountId: ACCOUNT, target: { to: route.to } },
-          context: route,
+          route: { channel: stored.channel, accountId: ACCOUNT, target: { to: stored.to } },
+          context: stored,
           origin: { provider: route.channel, chatType, accountId: ACCOUNT },
         },
       });
-      // The host-owned exec caller supplies the requester and conversation it spoke in.
+      // The host-owned exec caller supplies the requester, the conversation they spoke in, and
+      // the route of their turn.
       const target = await withGatewayToolCallerIdentity(
         {
           ...scope,
@@ -271,6 +283,10 @@ it.for(rows)(
             senderUsername: "alice",
             senderName: "Alice",
           },
+          turnSourceChannel: route.channel,
+          turnSourceTo: route.to,
+          turnSourceAccountId: ACCOUNT,
+          turnSourceThreadId: row.thread,
         },
         () =>
           captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
@@ -310,7 +326,7 @@ it.for(rows)(
         expectedTarget: target,
         abortSignal: signal,
         deliver: false,
-        deliveryContext: { ...route, to: row.to ?? route.to, threadId: row.thread },
+        deliveryContext: { ...stored, to: row.to ?? stored.to, threadId: row.thread },
       });
       await expect(receipt.settled).resolves.toMatchObject({ status: "completed" });
       const ran = await fs.readFile(marker, "utf8").then(
