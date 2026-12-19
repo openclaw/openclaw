@@ -281,7 +281,7 @@ export function retainSessionHistoryWorkerDatabase(
                 return runSessionReadWithCapacityWait(
                   () => {
                     const attemptRemaining = remainingTime();
-                    return requestLane.pool.run(
+                    return requestLane.pool.runDatabaseRead(
                       () => {
                         assertCurrent();
                         assertAgentCreationClaimAliases(readOptions);
