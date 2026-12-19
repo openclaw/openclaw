@@ -1100,6 +1100,7 @@ describe("keep-warm eligibility", () => {
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
   it.each([
     ["refused before sending", "Cache prewarm is not available with budget thinking.", false],
+    ["retargeted locally", "Cache prewarm is not available with a changed model route.", false],
     ["failed at the provider", "429 rate limited", true],
   ])("backs off the provider for a ping %s: %s", async (_label, message, backsOff) => {
     await withWarmSession("keep-warm-refusal", async ({ seed, workspaceDir }) => {
@@ -1425,6 +1426,11 @@ describe("keep-warm eligibility", () => {
       slot: "summary",
     },
     { name: "a large session after two pings", slot: "summary", persists: true },
+    {
+      name: "a session above the history guard threshold",
+      firstAnswer: { provider: "openai", bytes: 14_000_000 },
+      slot: "none",
+    },
     // The switch turn's runner opens the session by its logical store locator.
     {
       name: "a large session whose switch turn opens it by its store locator",

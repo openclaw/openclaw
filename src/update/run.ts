@@ -12,7 +12,6 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
-import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
@@ -56,7 +55,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
-import { checkGatewayReleasePin, checkNodeNpm, preflight } from "./preflight.js";
+import { checkGatewayReleasePin, checkNodeNpm, preflight, runsOnBun } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
@@ -114,10 +113,12 @@ export async function prepareUpdate(params: {
   sha?: string;
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
+  restart?: boolean;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   acceptCapabilities?: boolean;
   onProgress?: (record: UpdateRunRecord) => void;
+  signal?: AbortSignal;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -163,6 +164,7 @@ export async function prepareUpdate(params: {
       await removeTrial(prefix);
     }
     const pluginsChanged = await maintainPlugins(serving.root);
+    params.signal?.throwIfAborted();
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
     return { status: "current", version, pluginsChanged };
@@ -307,17 +309,14 @@ export async function prepareUpdate(params: {
       if (missingGit) {
         await assertMacosGitForUnownedCheckout(ownership, { missingGit });
       }
-      const nodeNpm =
-        isBunRuntime(node) || (node === process.execPath && process.versions.bun)
-          ? undefined
-          : npmBesideNode(node);
+      const nodeNpm = runsOnBun(node) ? undefined : npmBesideNode(node);
       if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
         const refusal = await checkNodeNpm(nodeNpm, env, probeOptions().timeoutMs);
         if (refusal) {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
       }
-      const releases = path.join(prefix, "releases") + path.sep;
+      const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
       const globalPackage = targetKind === "package" && !runningRoot.startsWith(releases);
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
@@ -556,6 +555,7 @@ export async function prepareUpdate(params: {
           },
         });
       }
+      params.signal?.throwIfAborted();
       if (!verdict.ok) {
         return await fail(
           "release-check-failed",
@@ -585,6 +585,7 @@ export async function prepareUpdate(params: {
         runningRoot,
         selected: serving.selection?.capture.target,
         convertService: globalPackage,
+        preferPatchedNode: params.restart ?? true,
         env,
         warn: (message) => warnings.push(message),
       });
@@ -621,6 +622,7 @@ export async function prepareUpdate(params: {
           });
         }
       }
+      params.signal?.throwIfAborted();
       const record = await recordPhase("activating", {
         after: {
           version: prepared.version,
@@ -653,6 +655,9 @@ export async function prepareUpdate(params: {
       }
       return { status: "pending", record };
     } catch (error) {
+      if (params.signal?.aborted) {
+        return await fail("interrupted", "Update interrupted. The current version keeps running.");
+      }
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
       }

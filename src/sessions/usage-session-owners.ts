@@ -1,4 +1,3 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveSessionCreatorActor,
@@ -47,52 +46,62 @@ export function usageCreatorKey(
 
 type UsageOwnerEntry = Pick<SessionEntry, "sessionId" | "updatedAt" | "usageFamilySessionIds">;
 
-export function buildUsageSessionOwners<Entry extends UsageOwnerEntry>(
-  store: Record<string, Entry>,
-  targetsBySessionKey: ReadonlyMap<string, { agentId: string }>,
-) {
-  type StoredUsageSession = { key: string; entry: Entry };
-  const matchesByIdentity = new Map<string, Array<[string, Entry]>>();
-  for (const [key, entry] of Object.entries(store)) {
-    if (!entry?.sessionId) {
+export function buildUsageSessionOwners<
+  Row extends { key: string; agentId: string; entry: UsageOwnerEntry },
+>(rows: ReadonlyMap<string, Row>, familySessionIds?: ReadonlySet<string>) {
+  type Matches = { sessionId: string; rows: Array<[string, UsageOwnerEntry]> };
+  const addMatch = (groups: Map<string, Matches>, row: Row, sessionId: string) => {
+    const identity = usageSessionIdentity(row.agentId, sessionId);
+    const match: [string, UsageOwnerEntry] = [row.key, row.entry];
+    const group = groups.get(identity);
+    if (group) {
+      group.rows.push(match);
+    } else {
+      groups.set(identity, { sessionId, rows: [match] });
+    }
+  };
+  const resolveOwner = ({ sessionId, rows: matches }: Matches) => {
+    const key =
+      matches.length === 1
+        ? matches[0]?.[0]
+        : resolvePreferredSessionKeyForSessionIdMatches(matches, sessionId);
+    return key ? rows.get(key) : undefined;
+  };
+  const matchesByIdentity = new Map<string, Matches>();
+  for (const row of rows.values()) {
+    if (!row.entry.sessionId) {
       continue;
     }
-    const agentId = expectDefined(targetsBySessionKey.get(key), "stored session owner").agentId;
-    const identity = usageSessionIdentity(agentId, entry.sessionId);
-    const matches = matchesByIdentity.get(identity) ?? [];
-    matches.push([key, entry]);
-    matchesByIdentity.set(identity, matches);
+    addMatch(matchesByIdentity, row, row.entry.sessionId);
   }
-
-  const storeByIdentity = new Map<string, StoredUsageSession>();
+  const storeByIdentity = new Map<string, Row>();
   for (const [identity, matches] of matchesByIdentity) {
-    const sessionId = expectDefined(matches[0], "stored session match")[1].sessionId;
-    const preferredKey = resolvePreferredSessionKeyForSessionIdMatches(matches, sessionId);
-    if (!preferredKey) {
-      continue;
-    }
-    const preferredEntry = store[preferredKey];
-    if (preferredEntry) {
-      storeByIdentity.set(identity, { key: preferredKey, entry: preferredEntry });
+    const owner = resolveOwner(matches);
+    if (owner) {
+      storeByIdentity.set(identity, owner);
     }
   }
-  const familyMatches = new Map<string, { sessionId: string; matches: Array<[string, Entry]> }>();
-  for (const { key, entry } of storeByIdentity.values()) {
-    const agentId = expectDefined(targetsBySessionKey.get(key), "stored session owner").agentId;
-    for (const sessionId of entry.usageFamilySessionIds ?? []) {
-      const identity = usageSessionIdentity(agentId, sessionId);
-      if (!storeByIdentity.has(identity)) {
-        const candidates = familyMatches.get(identity) ?? { sessionId, matches: [] };
-        candidates.matches.push([key, entry]);
-        familyMatches.set(identity, candidates);
+  if (!familySessionIds) {
+    return { storeByIdentity, familyOwners: storeByIdentity };
+  }
+  const familyMatches = new Map<string, Matches>();
+  for (const row of storeByIdentity.values()) {
+    for (const sessionId of row.entry.usageFamilySessionIds ?? []) {
+      if (
+        familySessionIds.has(sessionId) &&
+        !storeByIdentity.has(usageSessionIdentity(row.agentId, sessionId))
+      ) {
+        addMatch(familyMatches, row, sessionId);
       }
     }
   }
-  const familyOwners = new Map(storeByIdentity);
-  for (const [identity, { sessionId, matches }] of familyMatches) {
-    const key = resolvePreferredSessionKeyForSessionIdMatches(matches, sessionId);
-    if (key) {
-      familyOwners.set(identity, { key, entry: expectDefined(store[key], "family owner") });
+  const familyOwners = new Map(
+    [...storeByIdentity].filter(([, row]) => familySessionIds.has(row.entry.sessionId)),
+  );
+  for (const [identity, matches] of familyMatches) {
+    const owner = resolveOwner(matches);
+    if (owner) {
+      familyOwners.set(identity, owner);
     }
   }
   return { storeByIdentity, familyOwners };

@@ -1,8 +1,13 @@
 import type { ProviderDefaultThinkingPolicyContext } from "openclaw/plugin-sdk/core";
+import { MINIMAX_M3_DEFAULT_THINKING_LEVELS } from "./model-profiles/m3.generated.js";
 import { MINIMAX_M31_MODEL_ID, resolveMinimaxThinkingProfile } from "./thinking.js";
 
 export function resolveThinkingProfile(context: ProviderDefaultThinkingPolicyContext) {
-  const profile = resolveMinimaxThinkingProfile(context.modelId);
+  const m3Default =
+    context.provider === "minimax" && context.agentRuntime === "openclaw"
+      ? MINIMAX_M3_DEFAULT_THINKING_LEVELS.get(context.modelId)
+      : undefined;
+  const profile = resolveMinimaxThinkingProfile(context.modelId, m3Default);
   const requestedDefaultLevel = context.modelProfileDefaultThinkingLevel;
   if (
     !profile ||
@@ -14,6 +19,6 @@ export function resolveThinkingProfile(context: ProviderDefaultThinkingPolicyCon
   }
   const acceptsDefault =
     context.modelId.trim().toLowerCase() === MINIMAX_M31_MODEL_ID.toLowerCase() ||
-    (context.modelId === "MiniMax-M3" && requestedDefaultLevel === "adaptive");
+    requestedDefaultLevel === m3Default;
   return acceptsDefault ? { ...profile, requestedDefaultLevel } : profile;
 }

@@ -242,7 +242,12 @@ describe("adaptive CI prior restore", () => {
 
   it.each([
     { status: "in_progress", conclusion: null },
+    ...["pending", "queued", "requested", "waiting"].map((status) => ({
+      status,
+      conclusion: null,
+    })),
     { status: "completed", conclusion: "failure" },
+    { status: "in_progress", conclusion: null, freshStatus: "pending" },
     {
       status: "in_progress",
       conclusion: null,
@@ -353,9 +358,41 @@ describe("adaptive CI prior restore", () => {
     },
   );
 
+  it.each([0, 100])(
+    "finds observations among paginated evaluation artifacts at index %s",
+    async (index) => {
+      const f = fixture();
+      const artifacts = Array.from({ length: 100 }, (_, id) => ({
+        ...f.artifacts[0]!,
+        id: id + 1000,
+        name: `ci-adaptive-evaluations-20-1-job-${id}`,
+      }));
+      artifacts.splice(index, 0, f.artifacts[0]!);
+      const pages: number[] = [];
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.pathname.endsWith("/actions/runs/20/artifacts")) {
+          const page = Number(url.searchParams.get("page") ?? 1);
+          pages.push(page);
+          return Response.json({
+            artifacts: artifacts.slice((page - 1) * 100, page * 100),
+            total_count: artifacts.length,
+          });
+        }
+        return f.fetchImpl(input, init);
+      };
+      const bundle = await restoreCiAdaptivePriors({ env, fetchImpl });
+      expect(bundle.candidates).toHaveLength(2);
+      expect(bundle.fallbackReasons).toEqual([]);
+      expect(pages).toEqual([1, 2]);
+      expect(f.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(1);
+    },
+  );
+
   it("retains the workflow-completion cutoff for legacy artifact names", async () => {
     for (const state of [
       { status: "in_progress", conclusion: null },
+      { status: "pending", conclusion: null },
       { status: "completed", conclusion: "success", updatedAt: later },
     ]) {
       const f = fixture(state);

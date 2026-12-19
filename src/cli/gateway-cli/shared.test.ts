@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { defaultRuntime } from "../../runtime.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { maybeExplainGatewayServiceStop } from "./shared.js";
 
@@ -15,10 +16,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_PROFILE", "work");
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("does not warn when the managed service is unloaded", async () => {
   isLoaded.mockResolvedValue(false);

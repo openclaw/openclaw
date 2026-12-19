@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NODE_WORKER_BUNDLE_INSTALL_COMMAND } from "../../infra/node-commands.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import type { NodeWorkerBundleInstallInput } from "../../worker/node-bundle-install-protocol.js";
 import type {
   NodeWorkerSupervisorNodeProof,
@@ -139,10 +140,7 @@ function observedInstaller() {
 }
 
 describe("Gateway node worker bundle installer", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
   it.each([false, true])(
     "negotiates archive-only prefetch while preserving session install (supported=%s)",
     async (supported) => {

@@ -6,7 +6,7 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { chatOutboxDeliveryKey, type ChatComposerScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 
 type FailureEvidence = {
   decision: Map<string, boolean>;
@@ -78,7 +78,7 @@ export function readChatFailureEvidence(
 ) {
   return chatFailureEvidenceForScope(
     host,
-    resolveUiConversationIdentity(host, sessionKey, agentId),
+    resolveStoredUiConversationIdentity(host, sessionKey, agentId),
   );
 }
 
@@ -93,7 +93,7 @@ export function settleChatFailureEvidence(
   if (!sessions || isIncognitoSessionKey(sessionKey)) {
     return;
   }
-  const scope = resolveUiConversationIdentity(host, sessionKey, agentId);
+  const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId);
   const key = chatOutboxDeliveryKey(host, scope);
   const evidence = sessions.get(key);
   if (evidence?.pending.length) {

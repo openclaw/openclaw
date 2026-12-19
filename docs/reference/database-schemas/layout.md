@@ -801,7 +801,7 @@ not grant admission or perform cleanup.
 
 The immutable adapter uses that same installation-sibling control database path,
 with one `immutable_installation` row instead of a package operation. The accepted
-[immutable update design](/reference/team-immutable-update-design#detect-and-adopt-an-immutable-installation)
+[immutable update design](https://github.com/openclaw/openclaw/blob/main/contributing/reference/team-immutable-update-design.md#detect-and-adopt-an-immutable-installation)
 binds explicit adoption to the physical installation and current generation,
 system service and account, state/config/profile, pinned external runtime, and
 official source. Its strict descriptor is recorded adoption state: version 1

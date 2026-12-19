@@ -16,7 +16,6 @@ const sharedInteractionEntries = new Set([
   "ui/src/components/app-sidebar-online.tsx",
 ]);
 const chatInteractionEntries = new Set([
-  "ui/src/pages/chat/chat-composer-capability-host.tsx",
   "ui/src/components/markdown-live.ts",
   "ui/src/pages/chat/chat-send-delivery.runtime.ts",
   "ui/src/pages/chat/chat-live-events.runtime.ts",

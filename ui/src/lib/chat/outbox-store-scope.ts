@@ -1,8 +1,10 @@
+import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
 import {
   DEFAULT_AGENT_ID,
   DEFAULT_MAIN_KEY,
   parseAgentSessionKey,
 } from "../sessions/session-key.ts";
+import type { ChatQueueItem } from "./chat-types.ts";
 
 export type ComposerStorageTarget = {
   key: string;
@@ -32,4 +34,28 @@ export function storedChatOutboxScopeKey(scope: StoredChatOutboxScope): string {
       ? UNRESOLVED_GLOBAL_AGENT_SCOPE
       : DEFAULT_AGENT_ID);
   return `${scope.sessionKey}\u0000agent:${agentScope}`;
+}
+
+type RecoveryHost = {
+  client?: OfflineStorageClient | null;
+  connected?: boolean;
+  settings?: { gatewayUrl?: string | null };
+};
+export function outboxStorageScope(host: RecoveryHost): string | undefined {
+  const owner = readOfflineStorageScope(host);
+  return owner
+    ? JSON.stringify([host.settings?.gatewayUrl?.trim() || "default", owner])
+    : undefined;
+}
+
+export function outboxPayloadCanRecover(host: RecoveryHost, item: ChatQueueItem): boolean {
+  return (
+    (!item.storageScope || item.storageScope === outboxStorageScope(host)) &&
+    (!item.attachmentPayload ||
+      item.attachmentPayload.recoveryScope === readOfflineStorageScope(host))
+  );
+}
+
+export function outboxPayloadMatchesOwner(host: RecoveryHost, item: ChatQueueItem): boolean {
+  return Boolean(item.storageScope && outboxPayloadCanRecover(host, item));
 }

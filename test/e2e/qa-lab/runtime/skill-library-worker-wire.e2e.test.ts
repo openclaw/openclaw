@@ -12,7 +12,6 @@ import type {
   SkillsLibraryReceipt,
   SkillsLibraryReadResult,
 } from "../../../../packages/gateway-protocol/src/schema/skill-library.js";
-import { resolvePreferredOpenClawTmpDir } from "../../../../src/infra/tmp-openclaw-dir.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS, waitFor } from "./cloud-worker-midturn-loss-fixture.js";
 import {
@@ -145,7 +144,12 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       await instance.state.writeConfig({
         ...config,
         gateway: authConfig.gateway,
-        tools: { ...config.tools, codeMode: false, exec: { mode: "full" } },
+        tools: {
+          ...config.tools,
+          codeMode: false,
+          exec: { mode: "full" },
+          sandbox: { tools: { alsoAllow: ["skill_library"] } },
+        },
         nodeHost: { workerRuns: { enabled: true } },
       });
       await instance.startGateway();
@@ -352,14 +356,13 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       });
       const workerSkillDir = workerFirst.directory;
       expect(outside(workerSkillDir, await fs.realpath(instance.stateDir))).toBe(true);
-      expect(outside(workerSkillDir, remoteCwd)).toBe(true);
-      const materializationDir = path.dirname(workerSkillDir);
-      const workerTmpDir = node.tmpDir;
-      expect(path.dirname(materializationDir)).toBe(
-        await fs.realpath(resolvePreferredOpenClawTmpDir({ tmpdir: () => workerTmpDir })),
-      );
-      expect(path.basename(materializationDir)).toMatch(/^skill-resources-[a-f0-9]{16}$/u);
-      expect(outside(workerSkillDir, await fs.realpath(node.stateDir))).toBe(true);
+      const turnResourceDir = (directory: string) => {
+        const [first] = path.relative(remoteCwd, directory).split(path.sep);
+        expect(first).toMatch(/^openclaw-inbound-[0-9a-f-]{36}$/u);
+        return path.join(remoteCwd, first!);
+      };
+      const materializationDir = turnResourceDir(workerSkillDir);
+      await expect(fs.access(materializationDir)).rejects.toMatchObject({ code: "ENOENT" });
       expect(workerSkillDir).not.toBe(await fs.realpath(localFirst.directory));
 
       const draft = {
@@ -459,10 +462,8 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
         "ALICE-RESOURCE-1\n",
       );
       const workerStillPinned = await turn(bob, remoteKey, "bob-still-pinned");
-      expect(workerStillPinned).toMatchObject({
-        reference: "ALICE-RESOURCE-1\n",
-        directory: workerSkillDir,
-      });
+      expect(workerStillPinned.reference).toBe("ALICE-RESOURCE-1\n");
+      expect(turnResourceDir(workerStillPinned.directory)).not.toBe(materializationDir);
       const newKey = await createSession("new-default");
       expect((await turn(alice, newKey, "new-default")).reference).toBe("ALICE-RESOURCE-2\n");
 
