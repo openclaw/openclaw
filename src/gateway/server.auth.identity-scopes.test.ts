@@ -26,7 +26,8 @@ import {
   publicKeyRawBase64UrlFromPem,
 } from "../infra/device-identity.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
-import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
+import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
   listDevicePairing,
@@ -35,6 +36,7 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
+import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import {
   linkEmail,
   setDisplayName,
@@ -656,6 +658,69 @@ test.each([
     } finally {
       invalidateOperatorRolePolicy(profile.id);
     }
+  });
+});
+
+test("refreshes a role-capped browser sign-in only through the verified proxy", async () => {
+  const email = "member@example.test";
+  const headers = { ...TRUSTED_PROXY_HEADERS, "x-forwarded-user": email };
+  const limited: OperatorScope[] = ["operator.read", "operator.sessions.write"];
+  await configureGatewayAuth(proxyAuth(), {
+    default: "contributor",
+    definitions: { contributor: role(limited), maintainer: role(READ_WRITE) },
+  });
+  const profile = ensureProfileForEmail(email);
+  await withIdentityServer(async ({ connect }) => {
+    const identityPath = deviceIdentityPath("role-promotion");
+    const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+    const { connected } = await connect(
+      { scopes: READ_WRITE, deviceIdentityPath: identityPath },
+      headers,
+    );
+    expectScopes(connected, limited);
+    const replay = {
+      prePairDevice: false,
+      deviceIdentityPath: identityPath,
+      deviceToken: responseAuth(connected)?.deviceToken,
+      scopes: limited,
+    };
+    const automatic = { ...replay, caps: ["trusted-proxy-role-refresh"] };
+    expectScopes((await connect(automatic, headers)).connected, limited);
+    await setCanonicalUserProfileRole(profile.id, "maintainer");
+    expectScopes((await connect(replay, headers)).connected, limited);
+    const capped = await connect(automatic, { ...headers, "x-openclaw-scopes": "operator.read" });
+    expectScopes(capped.connected, ["operator.read"]);
+    const refresh = await connect(automatic, headers);
+    expect(refresh.connected).toMatchObject({
+      ok: false,
+      error: {
+        retryable: true,
+        details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes: READ_WRITE },
+      },
+    });
+    const renewed = await connect(
+      { deviceIdentityPath: identityPath, prePairDevice: false, scopes: READ_WRITE },
+      headers,
+    );
+    expectScopes(renewed.connected, READ_WRITE);
+    await expectUnchangedPairing(deviceId, READ_WRITE);
+    const rotated = await rotateDeviceToken({
+      deviceId,
+      role: "operator",
+      scopes: ["operator.read"],
+    });
+    if (!rotated.ok) {
+      throw new Error("Expected a narrowed credential");
+    }
+    const narrowed = await connect(
+      {
+        ...automatic,
+        deviceToken: deviceAuthTokenForWire(rotated.entry),
+        scopes: ["operator.read"],
+      },
+      headers,
+    );
+    expectScopes(narrowed.connected, ["operator.read"]);
   });
 });
 
