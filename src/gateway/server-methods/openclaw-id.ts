@@ -508,7 +508,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       resolveOpenClawIdClientChannel(opts.client),
       resolveOpenClawIdClientPeerKey(opts.client),
     );
-    const link = await service.linkSummary();
+    const link = await service.linkSummary(resolveOpenClawIdClientChannel(opts.client));
     const remoteAccessSetup = resolveRemoteAccessSetupRoute(opts.client);
     const setup =
       remoteAccessSetup === "personal_admin" && link.linked && !ownerCheck()
