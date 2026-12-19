@@ -394,7 +394,6 @@ export class ModelSetupWizardRunner {
         ((state.step.type === "text" && !state.step.sensitive) ||
           (state.step.type === "note" && state.step.format === "plain"))
       ) {
-        // Skipping a post-sign-in step leaves no active poll for the saved sign-in receipt.
         await this.completeInBackground(await this.requestNext(session));
       }
       return isCurrent() ? "running" : undefined;
