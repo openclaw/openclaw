@@ -221,4 +221,15 @@ describe("transcripts CLI", () => {
     });
     expect(ownershipReads, "standalone export ownership SQL on the caller thread").toEqual([]);
   });
+
+  it.each([
+    [["--dir", "--metadata"], "--dir, --metadata"],
+    [["--dir", "--transcript"], "--dir, --transcript"],
+    [["--metadata", "--transcript"], "--metadata, --transcript"],
+    [["--dir", "--metadata", "--transcript"], "--dir, --metadata, --transcript"],
+  ])("rejects conflicting artifact selector flags (%s)", async (flags, expected) => {
+    await expect(runCli(["path", "design-review", ...flags])).rejects.toThrow(
+      `Choose at most one of --dir, --metadata, or --transcript (received ${expected}).`,
+    );
+  });
 });
