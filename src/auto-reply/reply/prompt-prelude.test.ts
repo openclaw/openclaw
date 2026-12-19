@@ -20,7 +20,7 @@ afterEach(() => vi.restoreAllMocks());
 
 type Options = Parameters<typeof prepareReplyRunContext>[0];
 type Additions = Parameters<PreparedReplyRunContext["buildPromptBodies"]>[0];
-const context = (Body: string, fields: Options["ctx"] = {}) =>
+const context = (Body: string, fields: Options["ctx"]) =>
   finalizeInboundContext({ Body, BodyStripped: Body, ...fields });
 const currentPrompt = (envelope: Awaited<ReturnType<typeof envelopeFor>>) =>
   buildCurrentInboundPrompt({

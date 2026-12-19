@@ -1,4 +1,3 @@
-import { isNonTerminalAgentRunStatus } from "../../../../src/shared/agent-run-status.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
@@ -16,7 +15,7 @@ import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
 import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { setChatError } from "./chat-history-state.ts";
+import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
@@ -411,14 +410,28 @@ export async function sendPreparedChatQueueItem(
           });
           return "failed";
         }
-        if (
-          isNonTerminalAgentRunStatus(ack.status) &&
-          isVisible() &&
-          ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt")
-        ) {
-          adoptStartedChatRun(host, ack.runId, startedAt);
+        const completed = ack.status === "ok";
+        if (!completed && isVisible()) {
+          if ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt") {
+            adoptStartedChatRun(host, ack.runId, startedAt);
+          }
+          const acknowledgedAt = performance.now();
+          if (
+            acknowledgedAt - requestStartedAtMs >= 5_000 &&
+            ack.runId === runId &&
+            host.chatRunId === runId &&
+            sendingItem.sessionId &&
+            sendingItem.sessionId === host.currentSessionId
+          ) {
+            chatHistoryRequests(host).delayedAck = {
+              runId,
+              sessionId: sendingItem.sessionId,
+              connectionEpoch: host.connectionEpoch,
+              readAfter: acknowledgedAt + 5_000,
+            };
+          }
         }
-        const inputConsumed = ack.status === "ok" && ack.messageSeq !== undefined;
+        const inputConsumed = completed && ack.messageSeq !== undefined;
         const projectedMessage =
           storageMode === "memory" && !inputConsumed ? buildSubmittedUserMessage() : null;
         let retirement: Awaited<ReturnType<typeof retireDeliveredQueuedUserTurn>> = "retired";
@@ -456,7 +469,7 @@ export async function sendPreparedChatQueueItem(
               { scope: projectionScope },
             );
           }
-          if (ack.status === "ok") {
+          if (completed) {
             const ownsLocalRun = host.chatRunId === ack.runId;
             reconcileChatRunLifecycle(host, {
               outcome: "done",
@@ -475,7 +488,7 @@ export async function sendPreparedChatQueueItem(
                 flushStoredChatOutbox(host, chatOutboxDrainDependencies),
               );
             }
-          } else if (isNonTerminalAgentRunStatus(ack.status)) {
+          } else {
             const setupHeld =
               prepared.sessionId &&
               host.sessionsResult?.sessions.some(
@@ -492,9 +505,9 @@ export async function sendPreparedChatQueueItem(
         }
         if (prepared.refreshSessions) {
           const target = { sessionKey: route, agentId: prepared.agentId };
-          if (ack.status === "ok") {
+          if (completed) {
             void refreshChatSessionListForTarget(host, target);
-          } else if (isNonTerminalAgentRunStatus(ack.status)) {
+          } else {
             host.refreshSessionsAfterChat.set(ack.runId, target);
           }
         }
