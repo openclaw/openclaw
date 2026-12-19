@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selectBackgroundSource } from "../../../packages/gateway-protocol/src/schema/background-preferences.ts";
 import { DEFAULT_SIDEBAR_ENTRIES } from "../app-navigation.ts";
@@ -21,7 +20,6 @@ import { applyServerUiPrefs, resolveServerUiPrefState } from "./server-prefs-rec
 import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { backgroundPreferenceStorageKey, saveBackgroundPreference } from "./settings-background.ts";
 import {
-  clearSavedThemePalette,
   loadGatewaySessionSelection,
   loadLocalUserIdentity,
   loadSettings,
@@ -29,10 +27,8 @@ import {
   patchSettings,
   persistSessionToken,
   readSettingsForGateway,
-  readSavedThemePalette,
   resolvePageGatewaySettings,
   saveSettings,
-  writeSavedThemePalette,
 } from "./settings.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
@@ -45,10 +41,8 @@ function writeStored(value: Record<string, unknown>, gatewayUrl = expectedGatewa
 }
 
 describe("resolveApplicationStartupSettings", () => {
-  installSettingsStorageLifecycle();
   beforeEach(() => {
     vi.stubGlobal("window", {});
-    setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
   });
 
   afterEach(() => {
@@ -61,22 +55,17 @@ describe("resolveApplicationStartupSettings", () => {
     (transport) => {
       vi.stubGlobal("navigator", { userAgent: "Android", platform: "Linux armv8l" });
       const gatewayUrl = "wss://gateway.example";
-      writeStored({ gatewayUrl, theme: "rose", themeMode: "dark" }, gatewayUrl);
       if (transport === "injected") {
         window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] = { gatewayUrl, token: "synthetic-token" };
       }
-      const startup = resolveApplicationStartupSettings(
-        makeUiSettings("wss://previous.example.test", { theme: "knot", themeMode: "light" }),
-        {
-          pathname: "/chat",
-          search: "",
-          hash:
-            transport === "message-port"
-              ? `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`
-              : "",
-        },
-      );
-      expect(startup.settings).toMatchObject({ gatewayUrl, theme: "rose", themeMode: "dark" });
+      resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
+        pathname: "/chat",
+        search: "",
+        hash:
+          transport === "message-port"
+            ? `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`
+            : "",
+      });
       expect(window["__OPENCLAW_NATIVE_CONTROL_AUTH__"]).toBeUndefined();
       expect(isNativeMobileHost()).toBe(true);
     },
@@ -174,53 +163,39 @@ describe("gateway settings and layout persistence", () => {
     );
   });
 
-  it("keeps applied colors local while preserving newer settings", () => {
-    const gatewayUrl = expectedGatewayUrl("");
-    saveSettings(makeUiSettings(gatewayUrl, { theme: "user/violet" }));
-    writeStored({ ...readStored(), navWidth: 333, token: "legacy-credential" });
-    const imported = createImportedCustomThemeFixture();
-    const saved = expectDefined(
-      writeSavedThemePalette(gatewayUrl, {
-        id: "user/violet",
-        palette: { light: imported.light, dark: imported.dark },
-        profileId: "profile-a",
-      }),
-      "saved palette",
-    );
-    expect(readStored().navWidth).toBe(333);
-    expect(readStored()).not.toHaveProperty("token");
-    expect(loadSettings()).not.toHaveProperty("appliedTheme");
-    expect(loadUiPreferences()).not.toHaveProperty("appliedTheme");
-    saveSettings({ ...loadSettings(), chatShowThinking: false });
-    expect(readSavedThemePalette(gatewayUrl, "user/violet")).toEqual(saved);
-    expect(readStored().chatShowThinking).toBe(false);
-    saveSettings({ ...loadSettings(), theme: "rose" });
-    expect(readStored().appliedTheme).toBeUndefined();
-    expect(readStored().navWidth).toBe(333);
-  });
-
-  it("does not erase a newer profile palette when the previous owner is rejected", () => {
-    const gatewayUrl = expectedGatewayUrl("");
-    saveSettings(makeUiSettings(gatewayUrl, { theme: "user/violet" }));
-    const imported = createImportedCustomThemeFixture();
-    const palette = {
-      id: "user/violet" as const,
-      palette: { light: imported.light, dark: imported.dark },
-    };
-    const previous = expectDefined(
-      writeSavedThemePalette(gatewayUrl, { ...palette, profileId: "profile-a" }),
-      "previous palette",
-    );
-    const current = expectDefined(
-      writeSavedThemePalette(gatewayUrl, { ...palette, profileId: "profile-b" }),
-      "current palette",
-    );
-    clearSavedThemePalette(gatewayUrl, previous);
-    expect(readSavedThemePalette(gatewayUrl, "user/violet")).toEqual(current);
-    clearSavedThemePalette(gatewayUrl, current);
-    expect(readStored().appliedTheme).toBeUndefined();
-    expect(readStored().theme).toBe("user/violet");
-  });
+  it.each(["native", "page"])(
+    "loads destination appearance during %s handoff without writing settings",
+    (kind) => {
+      const target = expectedGatewayUrl("");
+      const source = makeUiSettings("wss://other.example.test", {
+        theme: "rose",
+        themeMode: "dark",
+        token: "source-only",
+      });
+      writeStored({ gatewayUrl: target, theme: "user/ink", themeMode: "light", accent: "#abcdef" });
+      const before = readStored();
+      if (kind === "native") {
+        window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] = { gatewayUrl: target, token: null };
+      }
+      try {
+        const settings =
+          kind === "native"
+            ? resolveApplicationStartupSettings(source, { pathname: "/", search: "", hash: "" })
+                .settings
+            : resolvePageGatewaySettings(source);
+        expect(settings).toMatchObject({
+          gatewayUrl: target,
+          theme: "user/ink",
+          themeMode: "light",
+          accent: "#abcdef",
+          token: "",
+        });
+        expect(readStored()).toEqual(before);
+      } finally {
+        setNativeControlHost(false);
+      }
+    },
+  );
 
   it("keeps development credentials scoped to the upstream when the Vite target changes", () => {
     setTestLocation({ protocol: "http:", host: "localhost:5173", pathname: "/" });

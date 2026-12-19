@@ -152,7 +152,10 @@ export async function servePublicSessionRepresentation(params: {
           if (typeof body !== "string") {
             return 503 as const;
           }
-          res.setHeader("Content-Security-Policy", buildPublicSessionContentSecurityPolicy(body));
+          res.setHeader(
+            "Content-Security-Policy",
+            buildPublicSessionContentSecurityPolicy(params.document.themeScript),
+          );
           res.setHeader("ETag", etag);
           if (matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)) {
             res.statusCode = 304;
@@ -258,7 +261,7 @@ export async function serveControlUiPublicChat(params: {
         : null;
     return index?.file.body
       ?.toString()
-      .match(/<script\b[^>]*\bid="openclaw-document-theme"[^>]*>([\s\S]*?)<\/script>/u)?.[1];
+      .match(/<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u)?.[1];
   };
   const unavailable = async (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
     if (status !== 404) {
@@ -270,8 +273,8 @@ export async function serveControlUiPublicChat(params: {
           : "This conversation is temporarily unavailable. Please retry.",
       );
     }
+    const themeScript = await readThemeScript();
     const body = renderPublicSessionDocument({
-      themeScript: await readThemeScript(),
       title: "Conversation unavailable",
       messages: [],
       truncated: false,
@@ -281,8 +284,9 @@ export async function serveControlUiPublicChat(params: {
       assetBasePath: basePath,
       cardUrl: `${origin}${basePath}/share/card.png`,
       unavailable: true,
+      themeScript,
     });
-    res.setHeader("Content-Security-Policy", buildPublicSessionContentSecurityPolicy(body));
+    res.setHeader("Content-Security-Policy", buildPublicSessionContentSecurityPolicy(themeScript));
     return end(404, body);
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);

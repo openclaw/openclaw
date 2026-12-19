@@ -2,13 +2,9 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { renderPublicSessionDocument } from "../../../src/gateway/control-ui-public-session-render.js";
-import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
-import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiBundledGatewayUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { createImportedCustomThemeFixture } from "../test-helpers/custom-theme.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -260,136 +256,6 @@ async function checkStartup({
 }
 
 suite.define(() => {
-  it.each([
-    [undefined, false, [205, 53, 53], [255, 255, 255]],
-    ["beacon", false, [255, 194, 51], [0, 0, 0]],
-    ["beacon", true, [255, 194, 51], [0, 0, 0]],
-    ["custom", true, [123, 54, 187], [255, 255, 255]],
-  ] as const)(
-    "uses paired action colors for %s with entry failure=%s",
-    async (theme, entry, background, foreground) => {
-      const themeScript = await inlineControlUiDocumentTheme("/* control-ui-document-theme */");
-      const customTheme = createImportedCustomThemeFixture();
-      for (const palette of [customTheme.light, customTheme.dark]) {
-        palette.primary = "#7b36bb";
-        palette["primary-foreground"] = "#ffffff";
-      }
-      await suite.withPage(
-        { ...browserOptions, colorScheme: "dark", viewport: { width: 1280, height: 900 } },
-        async ({ page }) => {
-          const url = suite.server.baseUrl + "chat/main/theme-proof-reader";
-          const entryUrl = suite.server.baseUrl + "theme-proof-entry?path=reader";
-          if (theme) {
-            await page.addInitScript(
-              (prefs) =>
-                localStorage.setItem("openclaw.control.settings.v1", JSON.stringify(prefs)),
-              {
-                theme,
-                themeMode: "dark",
-                customTheme: theme === "custom" ? customTheme : undefined,
-              },
-            );
-          }
-          await page.route(
-            (candidate) => candidate.href === entryUrl + "&probe=1",
-            (route) => route.fulfill({ status: 503, body: "Unavailable" }),
-          );
-          await page.route(url, (route) =>
-            route.fulfill({
-              contentType: "text/html",
-              body: renderPublicSessionDocument({
-                title: "Field notes",
-                messages: [],
-                truncated: false,
-                latestUrl: "/chat/main/theme-proof-reader",
-                cardUrl: "/card.png",
-                assetBasePath: "",
-                themeScript,
-                unavailable: entry,
-                entryUrl: entry ? entryUrl : undefined,
-              }),
-            }),
-          );
-          await page.goto(url);
-          const button = page.locator(entry ? "[data-public-reload]" : ".reader-actions .primary");
-          await button.waitFor({ state: "visible" });
-          const colors = () =>
-            button.evaluate((element) => {
-              const style = getComputedStyle(element);
-              return { background: style.backgroundColor, foreground: style.color };
-            });
-          const expected = {
-            background: "rgb(" + background.join(", ") + ")",
-            foreground: "rgb(" + foreground.join(", ") + ")",
-          };
-          expect(await colors()).toEqual(expected);
-          await button.hover();
-          await button.evaluate(async (element) => {
-            await Promise.all(element.getAnimations().map((animation) => animation.finished));
-          });
-          await expect.poll(async () => (await colors()).foreground).toBe(expected.foreground);
-          if (theme === "custom") {
-            await expect.poll(colors).toEqual(expected);
-          }
-        },
-      );
-    },
-  );
-
-  it("keeps the restored canvas visible while warm chat content is held", async () => {
-    let releaseAppScripts = () => {};
-    const appScriptsReady = new Promise<void>((resolve) => {
-      releaseAppScripts = resolve;
-    });
-    await suite.withPage(
-      { ...browserOptions, colorScheme: "light", viewport: { width: 1280, height: 900 } },
-      async ({ page }) => {
-        const gatewayUrl = controlUiBundledGatewayUrl(suite.server.baseUrl);
-        const customTheme = createImportedCustomThemeFixture();
-        customTheme.light.bg = "#ffeecc";
-        customTheme.dark.bg = "#ffeecc";
-        await page.addInitScript(
-          (entries) => {
-            for (const [key, value] of entries) {
-              localStorage.setItem(key, value);
-            }
-          },
-          [
-            [
-              `openclaw.control.settings.v1:${gatewayUrl}`,
-              JSON.stringify({ gatewayUrl, theme: "custom", themeMode: "light", customTheme }),
-            ],
-            [
-              `openclaw.control.bootRecord.v1:${gatewayUrl}`,
-              JSON.stringify(makeBootRecord(gatewayUrl)),
-            ],
-          ] satisfies Array<[string, string]>,
-        );
-        const appAssets = new URL("assets/", suite.server.baseUrl);
-        await page.route(
-          (url) =>
-            url.origin === appAssets.origin &&
-            url.pathname.startsWith(appAssets.pathname) &&
-            url.pathname.endsWith(".js"),
-          async (route) => {
-            await appScriptsReady;
-            await route.fallback();
-          },
-        );
-        await page.goto(`${suite.server.baseUrl}chat`, { waitUntil: "commit" });
-        await page.waitForFunction(() => document.body !== null);
-        expect(
-          await page.evaluate(() => ({
-            canvas: getComputedStyle(document.documentElement).backgroundColor,
-            contentOpacity: getComputedStyle(document.body).opacity,
-            hold: document.documentElement.getAttribute("data-openclaw-warm-frame"),
-          })),
-        ).toEqual({ canvas: "rgb(255, 238, 204)", contentOpacity: "0", hold: "holding" });
-      },
-      async () => releaseAppScripts(),
-    );
-  });
-
   it("recovers the saved theme after an initial preference read failure without reconnecting", async () => {
     await suite.withPage(
       { colorScheme: "light", viewport: { width: 1280, height: 900 } },

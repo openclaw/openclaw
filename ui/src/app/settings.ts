@@ -21,11 +21,7 @@ import {
 } from "../pages/chat/sidebar-layout-persistence.ts";
 import { normalizeChatSplitLayout } from "../pages/chat/split-layout-persistence.ts";
 import { resolveControlUiPaths } from "./browser.ts";
-import {
-  parseImportedCustomTheme,
-  parseSavedThemePalette,
-  type SavedThemePalette,
-} from "./custom-theme.ts";
+import { parseImportedCustomTheme } from "./custom-theme.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { resolveProfileAppearanceProfileId } from "./server-prefs-profile.ts";
 import {
@@ -89,7 +85,6 @@ type PersistedUiSettings = Omit<
   | "background"
 > &
   Partial<ProfileNavigation> & {
-    appliedTheme?: SavedThemePalette;
     token?: never;
     sessionsByGateway?: Record<string, ScopedSessionSelection>;
     navigationByProfile?: Record<string, Partial<ProfileNavigation> & Record<string, unknown>>;
@@ -160,8 +155,7 @@ export function resolvePageGatewaySettings(settings: UiSettings): UiSettings {
     return settings;
   }
   return {
-    ...loadSettings(effectiveUrl),
-    gatewayUrl: effectiveUrl,
+    ...loadUiPreferences(effectiveUrl),
     token: resolveGatewayCredentialsForUrlEdit(settings.gatewayUrl, effectiveUrl, {
       token: settings.token,
       password: "",
@@ -520,69 +514,6 @@ export function loadLocalUserIdentity(): LocalUserIdentity {
   }
 }
 
-export function readSavedThemePalette(
-  gatewayUrl: string,
-  theme: unknown,
-): SavedThemePalette | null {
-  try {
-    const source = readSettingsForGateway(getSafeLocalStorage(), gatewayUrl);
-    return source && source.parsed.theme === theme
-      ? parseSavedThemePalette(source.parsed.appliedTheme, theme)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function updateSavedThemePalette(
-  gatewayUrl: string,
-  palette: SavedThemePalette | undefined,
-  expected?: SavedThemePalette,
-): boolean {
-  try {
-    const storage = getSafeLocalStorage();
-    const source = readSettingsForGateway(storage, gatewayUrl);
-    if (!source || (palette && source.parsed.theme !== palette.id)) {
-      return false;
-    }
-    const previous = source.parsed.appliedTheme;
-    if (
-      expected &&
-      (!previous ||
-        previous.id !== expected.id ||
-        previous.savedAt !== expected.savedAt ||
-        previous.profileId !== expected.profileId)
-    ) {
-      return false;
-    }
-    const key = settingsKeyForGateway(gatewayUrl);
-    const record = { ...source.parsed, gatewayUrl: source.gatewayUrl, appliedTheme: palette };
-    delete record.token;
-    const pendingNavigation =
-      settingsFallback?.key === key ? settingsFallback.pendingNavigation : null;
-    settingsFallback = { key, record, pendingNavigation };
-    if (storage && source.available) {
-      storage.setItem(key, JSON.stringify(record));
-      settingsFallback.pendingNavigation = null;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function writeSavedThemePalette(
-  gatewayUrl: string,
-  value: Omit<SavedThemePalette, "savedAt">,
-): SavedThemePalette | null {
-  const palette = parseSavedThemePalette({ ...value, savedAt: Date.now() }, value.id);
-  return palette && updateSavedThemePalette(gatewayUrl, palette) ? palette : null;
-}
-
-export function clearSavedThemePalette(gatewayUrl: string, expected: SavedThemePalette): void {
-  updateSavedThemePalette(gatewayUrl, undefined, expected);
-}
-
 export function saveSettings(
   next: UiSettings,
   options: {
@@ -639,7 +570,6 @@ export function saveSettings(
   const persisted: PersistedUiSettings = {
     gatewayUrl: next.gatewayUrl,
     theme: next.theme,
-    appliedTheme: parseSavedThemePalette(source?.parsed.appliedTheme, next.theme) ?? undefined,
     themeMode: next.themeMode,
     accent: normalizeAccentColor(next.accent),
     fontUi: normalizeTypefaceOverride(next.fontUi),

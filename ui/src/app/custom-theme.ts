@@ -1,7 +1,6 @@
 import { asNullableRecord as readThemeRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { isThemeId, type ThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 export const THEME_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const CUSTOM_THEME_STYLE_ID = "openclaw-custom-theme";
 const MAX_CSS_TOKEN_LENGTH = 240;
@@ -142,66 +141,6 @@ export function describeThemeLabel(value: string | undefined) {
   return normalized ? truncateUtf16Safe(normalized, 80) : "";
 }
 
-export type SavedThemePalette = {
-  id: ThemeId;
-  mode?: "light" | "dark";
-  palette: Pick<ImportedCustomTheme, "light" | "dark">;
-  savedAt: number;
-  profileId?: string | null;
-};
-
-export function parseSavedThemePalette(
-  value: unknown,
-  selectedTheme: unknown,
-): SavedThemePalette | null {
-  const record = readThemeRecord(value);
-  if (
-    !record ||
-    !isThemeId(record.id) ||
-    !record.id.includes("/") ||
-    record.id !== selectedTheme ||
-    typeof record.savedAt !== "number" ||
-    !Number.isFinite(record.savedAt) ||
-    record.savedAt < 0 ||
-    Date.now() - record.savedAt > 30 * 24 * 60 * 60 * 1000 ||
-    (record.mode !== undefined && record.mode !== "light" && record.mode !== "dark") ||
-    (record.profileId !== undefined &&
-      record.profileId !== null &&
-      (typeof record.profileId !== "string" || !record.profileId.trim()))
-  ) {
-    return null;
-  }
-  try {
-    if (new TextEncoder().encode(JSON.stringify(record)).length > 64 * 1024) {
-      return null;
-    }
-    const palette = parseCustomThemePalette(record.palette);
-    return palette
-      ? {
-          id: record.id,
-          mode: record.mode,
-          palette,
-          savedAt: record.savedAt,
-          profileId: record.profileId,
-        }
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function parseCustomThemePalette(
-  value: unknown,
-): Pick<ImportedCustomTheme, "light" | "dark"> | null {
-  const record = readThemeRecord(value);
-  if (!record) {
-    return null;
-  }
-  const light = normalizeStoredTokenMap(readThemeRecord(record.light) ?? undefined);
-  const dark = normalizeStoredTokenMap(readThemeRecord(record.dark) ?? undefined);
-  return light && dark ? { light, dark } : null;
-}
-
 export function parseImportedCustomTheme(value: unknown): ImportedCustomTheme | null {
   const record = readThemeRecord(value);
   if (!record) {
@@ -218,8 +157,9 @@ export function parseImportedCustomTheme(value: unknown): ImportedCustomTheme | 
   }
   try {
     requireThemeId(themeId);
-    const palette = parseCustomThemePalette(record);
-    if (!palette) {
+    const light = normalizeStoredTokenMap(readThemeRecord(record.light) ?? undefined);
+    const dark = normalizeStoredTokenMap(readThemeRecord(record.dark) ?? undefined);
+    if (!light || !dark) {
       return null;
     }
     return {
@@ -227,7 +167,8 @@ export function parseImportedCustomTheme(value: unknown): ImportedCustomTheme | 
       themeId,
       label: describeThemeLabel(label),
       importedAt,
-      ...palette,
+      light,
+      dark,
     };
   } catch {
     return null;

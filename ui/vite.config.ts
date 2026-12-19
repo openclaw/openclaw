@@ -30,7 +30,6 @@ import {
   controlUiIsolatedDesktopRuntimePlugin,
 } from "./config/control-ui-chunking.ts";
 import { createControlUiDevGateway } from "./config/control-ui-dev-gateway.ts";
-import { inlineControlUiDocumentTheme } from "./config/control-ui-document-theme.ts";
 import { gzipControlUiAsset } from "./config/control-ui-gzip.ts";
 import { controlUiHoverGuardPlugin } from "./config/control-ui-hover-guard.ts";
 import { controlUiLocaleModulesPlugin } from "./config/control-ui-locales.ts";
@@ -795,12 +794,6 @@ export default function controlUiViteConfig(
     options.command === "serve"
       ? createControlUiDevGateway(process.env.OPENCLAW_UI_DEV_GATEWAY_URL)
       : undefined;
-  const runtimeDefines = {
-    ...controlUiRuntimeDefines(options.command, buildInfo),
-    "globalThis.OPENCLAW_UI_DEV_GATEWAY": devGateway
-      ? JSON.stringify(devGateway.gateway)
-      : "undefined",
-  };
   const staticImports = new Map<string, readonly string[]>();
   const styledChunks = new Set<string>();
   const parallelStyleTargets = new Set<string>();
@@ -858,7 +851,12 @@ export default function controlUiViteConfig(
         output: { codeSplitting: false },
       },
     },
-    define: runtimeDefines,
+    define: {
+      ...controlUiRuntimeDefines(options.command, buildInfo),
+      "globalThis.OPENCLAW_UI_DEV_GATEWAY": devGateway
+        ? JSON.stringify(devGateway.gateway)
+        : "undefined",
+    },
     publicDir: path.resolve(here, "public"),
     css: {
       postcss: {
@@ -907,13 +905,6 @@ export default function controlUiViteConfig(
       ...(devGateway ? { proxy: devGateway.proxy } : {}),
     },
     plugins: [
-      {
-        name: "control-ui-document-theme",
-        transformIndexHtml: {
-          order: "pre",
-          handler: (html) => inlineControlUiDocumentTheme(html, runtimeDefines),
-        },
-      },
       controlUiSolidPlugin(),
       peleClassicBundlePlugin(),
       controlUiIsolatedDesktopRuntimePlugin(),
@@ -973,6 +964,20 @@ export default function controlUiViteConfig(
       ...controlUiUpdateCachePlugins(),
       {
         name: "control-ui-dev-stubs",
+        transformIndexHtml() {
+          if (options.command === "serve") {
+            return [
+              {
+                tag: "meta",
+                attrs: {
+                  name: "openclaw-dev-gateway",
+                  content: devGateway?.gateway.gatewayUrl ?? "",
+                },
+                injectTo: "head-prepend",
+              },
+            ];
+          }
+        },
         configureServer(server) {
           if (devGateway) {
             return;
