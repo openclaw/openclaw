@@ -345,7 +345,7 @@ export async function bindNamedGitHubPublication(params: {
       number: pr.number,
       base: pr.base,
       head,
-      origin: "external-pr",
+      origin: inspected.ownPublication ? "session-publication" : "external-pr",
       preparedHeadCommit: head.commit,
     },
   );
