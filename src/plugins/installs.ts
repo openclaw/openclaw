@@ -41,6 +41,7 @@ export function artifactKey(record: Readonly<Record<string, unknown>> | undefine
   } else if (
     record.source === "clawhub" &&
     typeof record.clawhubPackage === "string" &&
+    parseClawHubPluginSpec(`clawhub:${record.clawhubPackage}`)?.name === record.clawhubPackage &&
     typeof record.version === "string" &&
     record.version &&
     (spec === undefined ||

@@ -467,6 +467,17 @@ describe("Gateway core reload policy", () => {
               { telemetry: previous },
             ).reloadPlugins,
           ).toBe(true);
+          const unresolvedPackage = {
+            ...previous,
+            spec: undefined,
+            clawhubPackage: "telemetry@1.0.0",
+          };
+          expect(
+            planInstallChange(
+              { telemetry: { ...unresolvedPackage, spec: previous.spec } },
+              { telemetry: unresolvedPackage },
+            ).reloadPlugins,
+          ).toBe(true);
         }
         expect(
           planInstallChange(
