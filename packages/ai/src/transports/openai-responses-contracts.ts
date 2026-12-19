@@ -202,6 +202,17 @@ export type ResponsesPromptObservation = {
   expectedChars: number;
   observedChars: number;
   matchesAssembledPrompt: boolean;
+  historyProof?: {
+    seedBegin: boolean;
+    seedMiddle: boolean;
+    seedEnd: boolean;
+    echoBegin: boolean;
+    echoMiddle: boolean;
+    echoEnd: boolean;
+    dense: boolean;
+    recall: boolean;
+    continued: boolean;
+  };
   checkpoint?: {
     matches: boolean;
     missing: boolean;

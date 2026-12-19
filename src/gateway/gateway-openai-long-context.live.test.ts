@@ -292,6 +292,29 @@ async function requestTurn(params: {
     });
     expect(observation.data?.expectedChars).toBeGreaterThan(0);
     expect(observation.data?.observedChars).toBe(observation.data?.expectedChars);
+    if (
+      params.phase === "dense-1" ||
+      params.phase === "first-replay" ||
+      params.phase === "post-restart"
+    ) {
+      const proof = observation.data?.historyProof;
+      const keys = [
+        "seedBegin",
+        "seedMiddle",
+        "seedEnd",
+        "echoBegin",
+        "echoMiddle",
+        "echoEnd",
+        "dense",
+        "recall",
+        "continued",
+      ] as const;
+      if (!isRecord(proof) || !keys.every((key) => typeof proof[key] === "boolean")) {
+        throw new Error("Missing routed history observation");
+      }
+      const facts = Object.fromEntries(keys.map((key) => [key, proof[key] === true]));
+      console.error(`[gateway-history:${params.phase}] ${JSON.stringify(facts)}`);
+    }
     if (params.phase === "first-replay" || params.phase === "post-restart") {
       const fact = observation.data?.checkpoint;
       if (!isRecord(fact)) {
@@ -440,11 +463,19 @@ describeLive("Gateway OpenAI long-context compaction (live)", () => {
     async () => {
       const settings = requireSettings();
       const { profile } = settings;
+      const markers: LongOutputMarkers = {
+        begin: `DURABLE-BEGIN-${randomUUID().toUpperCase()}`,
+        middle: `DURABLE-MIDDLE-${randomUUID().toUpperCase()}`,
+        end: `DURABLE-END-${randomUUID().toUpperCase()}`,
+      };
       const instance = await createOpenClawTestInstance({
         name: `gateway-openai-long-context-${profile.name}`,
         env: {
           OPENAI_API_KEY: settings.apiKey,
           [OPENAI_LONG_CONTEXT_LIVE_ENV]: "1",
+          OPENCLAW_TEST_HISTORY_FINGERPRINTS: [markers.begin, markers.middle, markers.end]
+            .map((value) => createHash("sha256").update(value).digest("hex"))
+            .join(":"),
           OPENAI_BASE_URL: undefined,
           OPENAI_API_BASE: undefined,
           OPENCLAW_SKIP_PROVIDERS: undefined,
@@ -516,11 +547,6 @@ describeLive("Gateway OpenAI long-context compaction (live)", () => {
       const sessionId = created.sessionId;
       await assertSessionIdentity(client, profile, sessionId);
 
-      const markers: LongOutputMarkers = {
-        begin: `DURABLE-BEGIN-${randomUUID().toUpperCase()}`,
-        middle: `DURABLE-MIDDLE-${randomUUID().toUpperCase()}`,
-        end: `DURABLE-END-${randomUUID().toUpperCase()}`,
-      };
       const seedMessage = [
         `Remember durable beginning marker ${markers.begin}.`,
         `Remember durable middle marker ${markers.middle}.`,

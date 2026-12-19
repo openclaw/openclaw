@@ -22,9 +22,16 @@ it.each(["sse", "websocket", "websocket-cached"] as const)(
     onTestFinished(() => {
       vi.unstubAllEnvs();
     });
+    vi.stubEnv(
+      "OPENCLAW_TEST_HISTORY_FINGERPRINTS",
+      ["a", "b", "c"].map((value) => value.repeat(64)).join(":"),
+    );
     const model = createReplayModel();
     const identity = { sessionId: `checkpoint-wire-${transport}` };
     const context = createCompactionContext(model, identity);
+    const recall =
+      "Reply with the durable beginning, middle, and end markers in that order, separated by |, and nothing else.";
+    context.messages[2] = userMessage(recall, 2);
     context.messages.push(
       userMessage("current runtime facts", 3, { operatorMessage: { turnScoped: true } }),
     );
@@ -70,13 +77,16 @@ it.each(["sse", "websocket", "websocket-cached"] as const)(
     expect(input[0]?.encrypted_content === canonical.data).toBe(true);
     expect(input[0]?.id === canonical.id).toBe(true);
     expect(input.at(-2)?.role === "user" && input.at(-1)?.role === "developer").toBe(true);
+    expect(JSON.stringify(input.at(-2)?.content).includes(recall)).toBe(true);
     expect(observations.length).toBe(1);
+    expect(observations[0]?.historyProof).toMatchObject({ recall: true, continued: false });
     const emitted = JSON.stringify(observations);
     for (const sensitive of [
       canonical.data,
       canonical.id,
       "synthetic-only",
       "current runtime facts",
+      recall,
     ]) {
       expect(emitted.includes(sensitive)).toBe(false);
     }
