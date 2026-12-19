@@ -11,10 +11,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,7 +49,7 @@ class GatewaySessionTlsTest {
       GatewaySession(
         scope = scope,
         identityStore = testDeviceIdentityStore(RuntimeEnvironment.getApplication()),
-        deviceAuthStore = NoopTlsDeviceAuthStore(),
+        deviceAuthStore = EmptyGatewayTestAuthStore(),
         onConnected = { connected.complete(Unit) },
         onDisconnected = {},
         onEvent = { _, _ -> },
@@ -65,26 +61,12 @@ class GatewaySessionTlsTest {
     try {
       server.useHttps(fixture.socketFactory, false)
       server.enqueue(
-        MockResponse().withWebSocketUpgrade(
-          object : WebSocketListener() {
-            override fun onOpen(
-              webSocket: WebSocket,
-              response: Response,
-            ) {
-              webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"tls-test-nonce","ts":1700000000123}}""")
-            }
-
-            override fun onMessage(
-              webSocket: WebSocket,
-              text: String,
-            ) {
-              val frame = Json.parseToJsonElement(text).jsonObject
-              if (frame["method"]?.jsonPrimitive?.content != "connect") return
-              val id = frame.getValue("id").jsonPrimitive.content
-              webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{}}""")
-            }
-          },
-        ),
+        gatewayWebSocketUpgrade({ """{"type":"event","event":"connect.challenge","payload":{"nonce":"tls-test-nonce","ts":1700000000123}}""" }) { webSocket, text ->
+          val frame = Json.parseToJsonElement(text).jsonObject
+          if (frame["method"]?.jsonPrimitive?.content != "connect") return@gatewayWebSocketUpgrade
+          val id = frame.getValue("id").jsonPrimitive.content
+          webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{}}""")
+        },
       )
       server.start(InetAddress.getByName("127.0.0.1"), 0)
       session.connect(
@@ -94,12 +76,9 @@ class GatewaySessionTlsTest {
         password = null,
         tls = GatewayTlsParams(if (case == TlsCase.WRONG) fixture.wrongFingerprint else fixture.fingerprint),
         options =
-          GatewayConnectOptions(
+          gatewayTestConnectOptions(
             role = "operator",
             scopes = emptyList(),
-            caps = emptyList(),
-            commands = emptyList(),
-            permissions = emptyMap(),
             client = GatewayClientInfo("openclaw-android-test", "Android Test", "test", "android", "ui", "tls-test", "android", "test"),
           ),
       )
@@ -142,29 +121,5 @@ class GatewaySessionTlsTest {
     MATCHING,
     WRONG,
     BLOCKLISTED,
-  }
-
-  private class NoopTlsDeviceAuthStore : DeviceAuthTokenStore {
-    override fun loadEntry(
-      gatewayId: String,
-      deviceId: String,
-      role: String,
-    ): DeviceAuthEntry? = null
-
-    override fun saveToken(
-      gatewayId: String,
-      deviceId: String,
-      role: String,
-      token: String,
-      scopes: List<String>,
-      replacesStoredToken: String?,
-    ) = true
-
-    override fun clearToken(
-      gatewayId: String,
-      deviceId: String,
-      role: String,
-      onlyIfToken: String?,
-    ) = Unit
   }
 }

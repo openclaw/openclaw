@@ -29,9 +29,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -151,6 +149,8 @@ private data class NodeHarness(
   val session: GatewaySession,
   val sessionJob: Job,
   val deviceAuthStore: DeviceAuthTokenStore,
+  val connected: CompletableDeferred<Unit>,
+  val lastDisconnect: AtomicReference<String>,
 )
 
 private data class InvokeScenarioResult(
@@ -170,8 +170,6 @@ class GatewaySessionInvokeTest {
         Triple("talk.catalog", false, null),
         Triple("models.list", true, null),
       )) {
-        val connected = CompletableDeferred<Unit>()
-        val lastDisconnect = AtomicReference("")
         val requests = AtomicInteger()
         val server =
           startGatewayServer(testJson()) { webSocket, id, requestedMethod, _ ->
@@ -186,12 +184,12 @@ class GatewaySessionInvokeTest {
             }
           }
         val harness =
-          createNodeHarness(connected = connected, lastDisconnect = lastDisconnect) {
+          createNodeHarness {
             InvokeResult.ok("{}")
           }
         try {
           connectNodeSession(harness.session, server.port)
-          awaitConnectedOrThrow(connected, lastDisconnect, server)
+          harness.awaitConnected(server)
           val result = harness.session.requestDetailed(method, "{}", timeoutMs = timeoutMs)
           val shouldRetry = method == "talk.catalog" && retryable
           assertEquals(shouldRetry, result.ok)
@@ -205,8 +203,6 @@ class GatewaySessionInvokeTest {
   @Test
   fun rosterRefusalRetainsTheTopLevelRetryHintWithoutInventingErrorDetails() =
     runBlocking {
-      val connected = CompletableDeferred<Unit>()
-      val lastDisconnect = AtomicReference("")
       val server =
         startGatewayServer(testJson()) { socket, id, method, _ ->
           if (method == "connect") {
@@ -215,10 +211,10 @@ class GatewaySessionInvokeTest {
             socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"UNAVAILABLE","message":"try later","retryable":true,"retryAfterMs":1750}}""")
           }
         }
-      val harness = createNodeHarness(connected = connected, lastDisconnect = lastDisconnect) { InvokeResult.ok("{}") }
+      val harness = createNodeHarness { InvokeResult.ok("{}") }
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
         val result = harness.session.requestDetailed("sessions.list", "{}")
         assertFalse(result.ok)
         val error = requireNotNull(result.error)
@@ -233,8 +229,6 @@ class GatewaySessionInvokeTest {
   fun connect_usesGatewayChallengeTimestamp() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val lastDisconnect = AtomicReference("")
       val server =
         startGatewayServer(json) { webSocket, id, method, frame ->
           if (method == "connect") {
@@ -252,15 +246,11 @@ class GatewaySessionInvokeTest {
             webSocket.send(connectResponseFrame(id))
           }
         }
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
+      val harness = createNodeHarness()
 
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
       } finally {
         shutdownHarness(harness, server)
       }
@@ -270,8 +260,6 @@ class GatewaySessionInvokeTest {
   fun connect_rejectsChallengeWithoutTimestamp() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val lastDisconnect = AtomicReference("")
       val connectRequests = AtomicInteger()
       val server =
         startGatewayServer(
@@ -281,18 +269,14 @@ class GatewaySessionInvokeTest {
         ) { _, _, method, _ ->
           if (method == "connect") connectRequests.incrementAndGet()
         }
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
+      val harness = createNodeHarness()
 
       try {
         connectNodeSession(harness.session, server.port)
         withTimeout(TEST_TIMEOUT_MS) {
-          while (lastDisconnect.get().isEmpty()) delay(10)
+          while (harness.lastDisconnect.get().isEmpty()) delay(10)
         }
-        assertFalse(connected.isCompleted)
+        assertFalse(harness.connected.isCompleted)
         assertEquals(0, connectRequests.get())
       } finally {
         shutdownHarness(harness, server)
@@ -369,8 +353,6 @@ class GatewaySessionInvokeTest {
     contextPath: String,
   ) {
     val json = testJson()
-    val connected = CompletableDeferred<Unit>()
-    val lastDisconnect = AtomicReference("")
     val refreshRequests = AtomicInteger()
     val documentPath = "/__openclaw__/canvas/documents/widget-1/index.html"
     val documentBody = "<html><body>Gateway widget</body></html>"
@@ -437,10 +419,7 @@ class GatewaySessionInvokeTest {
           }
         }
       }
-    val harness =
-      createNodeHarness(connected = connected, lastDisconnect = lastDisconnect) {
-        InvokeResult.ok("""{"handled":true}""")
-      }
+    val harness = createNodeHarness()
 
     try {
       connectNodeSession(
@@ -450,7 +429,7 @@ class GatewaySessionInvokeTest {
         scopes = if (role == "operator") listOf("operator.read") else listOf("node:invoke"),
         contextPath = contextPath,
       )
-      awaitConnectedOrThrow(connected, lastDisconnect, server)
+      harness.awaitConnected(server)
       val oldUrl = requireNotNull(harness.session.currentCanvasHostRoute()?.url)
       val beforeRefresh = loadDocument(oldUrl)
       val refreshed = harness.session.refreshCanvasHostUrlIfCurrent(oldUrl)
@@ -478,8 +457,6 @@ class GatewaySessionInvokeTest {
   fun refreshCanvasHostUrl_preservesExplicitSurfaceRoutes() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val lastDisconnect = AtomicReference("")
       val contextPath = "/tenant%20gateway/gw"
       val capabilityPath = "/__openclaw__/cap/token"
       val advertised = AtomicReference("https://canvas.example:9443$capabilityPath")
@@ -491,10 +468,10 @@ class GatewaySessionInvokeTest {
             webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"pluginSurfaceUrls":{"canvas":"${advertised.get()}"}}}""")
           }
         }
-      val harness = createNodeHarness(connected, lastDisconnect) { InvokeResult.ok(null) }
+      val harness = createNodeHarness { InvokeResult.ok(null) }
       try {
         connectNodeSession(harness.session, server.port, role = "operator", scopes = listOf("operator.read"), contextPath = contextPath)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
         assertEquals(advertised.get(), harness.session.currentCanvasHostRoute()?.url)
         val origin = "http://127.0.0.1:${server.port}"
         val explicitRoutes =
@@ -522,33 +499,13 @@ class GatewaySessionInvokeTest {
   @Test
   fun connect_advertisesCompatibleProtocolRange() =
     runBlocking {
-      val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val connectParams = CompletableDeferred<JsonObject>()
-      val lastDisconnect = AtomicReference("")
-      val server =
-        startGatewayServer(json) { webSocket, id, method, frame ->
-          when (method) {
-            "connect" -> {
-              if (!connectParams.isCompleted) {
-                connectParams.complete(frame["params"]!!.jsonObject)
-              }
-              webSocket.send(connectResponseFrame(id))
-            }
-          }
-        }
-
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
-
-      try {
-        connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
-
-        val params = withTimeout(TEST_TIMEOUT_MS) { connectParams.await() }
+      withConnectRequest(
+        closeAfterHello = false,
+        connect = { harness, port ->
+          connectNodeSession(harness.session, port)
+        },
+      ) { request ->
+        val params = request["params"]!!.jsonObject
         assertEquals(
           GATEWAY_MIN_PROTOCOL_VERSION,
           params["minProtocol"]?.jsonPrimitive?.content?.toInt(),
@@ -557,8 +514,6 @@ class GatewaySessionInvokeTest {
           GATEWAY_PROTOCOL_VERSION,
           params["maxProtocol"]?.jsonPrimitive?.content?.toInt(),
         )
-      } finally {
-        shutdownHarness(harness, server)
       }
     }
 
@@ -566,10 +521,8 @@ class GatewaySessionInvokeTest {
   fun disconnectFailsPendingRpcWithUnknownOutcomeWithoutWaitingForTimeout() {
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
       val slowRequestSeen = CompletableDeferred<Unit>()
       val requestResult = CompletableDeferred<Result<RpcResult>>()
-      val lastDisconnect = AtomicReference("")
       val serverWebSocket = AtomicReference<WebSocket?>(null)
       val server =
         startGatewayServer(json) { webSocket, id, method, _ ->
@@ -585,16 +538,12 @@ class GatewaySessionInvokeTest {
           }
         }
 
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
+      val harness = createNodeHarness()
       var requestJob: Job? = null
 
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
         requestJob =
           launch {
             requestResult.complete(
@@ -611,7 +560,7 @@ class GatewaySessionInvokeTest {
         assertEquals(true, result.exceptionOrNull() is GatewayRequestOutcomeUnknown)
         serverWebSocket.get()?.close(1000, "done")
         withTimeoutOrNull(2_000) {
-          while (lastDisconnect.get().isEmpty()) delay(10)
+          while (harness.lastDisconnect.get().isEmpty()) delay(10)
         }
       } finally {
         requestJob?.cancelAndJoin()
@@ -629,14 +578,12 @@ class GatewaySessionInvokeTest {
     runBlocking {
       for (peerRejects in listOf(false, true)) {
         val json = testJson()
-        val connected = CompletableDeferred<Unit>()
         val requestSeen = CompletableDeferred<Pair<WebSocket, String>>()
         val errors = CopyOnWriteArrayList<ErrorShape>()
         val entryGate = RpcCallbackEntryGate()
         val responsePumpHeld = CompletableDeferred<Job?>()
         val releaseResponsePump = CountDownLatch(1)
         val responsePumpReleased = CompletableDeferred<Boolean>()
-        val lastDisconnect = AtomicReference("")
         val serverWebSocket = AtomicReference<WebSocket?>(null)
         val server =
           startGatewayServer(json) { webSocket, id, method, _ ->
@@ -648,8 +595,6 @@ class GatewaySessionInvokeTest {
           }
         val harness =
           createNodeHarness(
-            connected = connected,
-            lastDisconnect = lastDisconnect,
             extraContext = entryGate,
             onEvent = { event, _ ->
               if (event == "test.block.responses") {
@@ -660,7 +605,7 @@ class GatewaySessionInvokeTest {
           ) { InvokeResult.ok("""{"handled":true}""") }
         try {
           connectNodeSession(harness.session, server.port)
-          awaitConnectedOrThrow(connected, lastDisconnect, server)
+          harness.awaitConnected(server)
           val lease = requireNotNull(harness.session.captureRequestLease())
           assertTrue(
             requireNotNull(serverWebSocket.get()).send("""{"type":"event","event":"test.block.responses","payload":{}}"""),
@@ -720,12 +665,10 @@ class GatewaySessionInvokeTest {
   fun eventsAreDispatchedInWebSocketFrameOrder() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
       val firstEventStarted = CompletableDeferred<Unit>()
       val releaseFirstEvent = CompletableDeferred<Unit>()
       val secondEventHandled = CompletableDeferred<Unit>()
       val events = CopyOnWriteArrayList<String>()
-      val lastDisconnect = AtomicReference("")
       val serverWebSocket = AtomicReference<WebSocket?>(null)
       val server =
         startGatewayServer(json) { webSocket, id, method, _ ->
@@ -739,8 +682,6 @@ class GatewaySessionInvokeTest {
 
       val harness =
         createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
           onEvent = { event, _ ->
             if (event == "voice.first") {
               firstEventStarted.complete(Unit)
@@ -755,7 +696,7 @@ class GatewaySessionInvokeTest {
 
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
         withTimeout(TEST_TIMEOUT_MS) { firstEventStarted.await() }
 
         assertNull(withTimeoutOrNull(200) { secondEventHandled.await() })
@@ -775,9 +716,7 @@ class GatewaySessionInvokeTest {
   fun explicitNullPayloadsRemainPresentForResponsesAndEvents() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
       val eventPayload = CompletableDeferred<String?>()
-      val lastDisconnect = AtomicReference("")
       val server =
         startGatewayServer(json) { webSocket, id, method, _ ->
           when (method) {
@@ -793,8 +732,6 @@ class GatewaySessionInvokeTest {
         }
       val harness =
         createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
           onEvent = { event, payload ->
             if (event == GatewayEvent.Health.rawValue) eventPayload.complete(payload)
           },
@@ -802,7 +739,7 @@ class GatewaySessionInvokeTest {
 
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
 
         val response = harness.session.requestDetailed("test.null-payload", null)
 
@@ -816,135 +753,71 @@ class GatewaySessionInvokeTest {
   @Test
   fun connect_usesBootstrapTokenWhenSharedAndDeviceTokensAreAbsent() =
     runBlocking {
-      val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val connectAuth = CompletableDeferred<JsonObject?>()
-      val lastDisconnect = AtomicReference("")
-      val server =
-        startGatewayServer(json) { webSocket, id, method, frame ->
-          when (method) {
-            "connect" -> {
-              if (!connectAuth.isCompleted) {
-                connectAuth.complete(frame["params"]?.jsonObject?.get("auth")?.jsonObject)
-              }
-              webSocket.send(connectResponseFrame(id))
-              webSocket.close(1000, "done")
-            }
-          }
-        }
-
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
-
-      try {
-        connectNodeSession(
-          session = harness.session,
-          port = server.port,
-          token = null,
-          bootstrapToken = "bootstrap-token",
-        )
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
-
-        val auth = withTimeout(TEST_TIMEOUT_MS) { connectAuth.await() }
+      withConnectRequest(
+        closeAfterHello = true,
+        connect = { harness, port ->
+          connectNodeSession(
+            session = harness.session,
+            port = port,
+            token = null,
+            bootstrapToken = "bootstrap-token",
+          )
+        },
+      ) { request ->
+        val auth = request["params"]?.jsonObject?.get("auth")?.jsonObject
         assertEquals("bootstrap-token", auth?.get("bootstrapToken")?.jsonPrimitive?.content)
         assertNull(auth?.get("token"))
-      } finally {
-        shutdownHarness(harness, server)
       }
     }
 
   @Test
   fun connect_prefersFreshBootstrapTokenOverStoredDeviceToken() =
     runBlocking {
-      val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val connectAuth = CompletableDeferred<JsonObject?>()
-      val lastDisconnect = AtomicReference("")
-      val server =
-        startGatewayServer(json) { webSocket, id, method, frame ->
-          when (method) {
-            "connect" -> {
-              if (!connectAuth.isCompleted) {
-                connectAuth.complete(frame["params"]?.jsonObject?.get("auth")?.jsonObject)
-              }
-              webSocket.send(connectResponseFrame(id))
-            }
-          }
-        }
+      withConnectRequest(
+        closeAfterHello = false,
+        connect = { harness, port ->
+          val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
+          harness.deviceAuthStore.saveToken(gatewayIdForPort(port), deviceId, "node", "device-token")
 
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
-
-      try {
-        val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
-        harness.deviceAuthStore.saveToken(gatewayIdForPort(server.port), deviceId, "node", "device-token")
-
-        connectNodeSession(
-          session = harness.session,
-          port = server.port,
-          token = null,
-          bootstrapToken = "bootstrap-token",
-        )
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
-
-        val auth = withTimeout(TEST_TIMEOUT_MS) { connectAuth.await() }
+          connectNodeSession(
+            session = harness.session,
+            port = port,
+            token = null,
+            bootstrapToken = "bootstrap-token",
+          )
+        },
+      ) { request ->
+        val auth = request["params"]?.jsonObject?.get("auth")?.jsonObject
         assertEquals("bootstrap-token", auth?.get("bootstrapToken")?.jsonPrimitive?.content)
         assertNull(auth?.get("token"))
-      } finally {
-        shutdownHarness(harness, server)
       }
     }
 
   @Test
   fun connect_reusesStoredDeviceTokenScopes() =
     runBlocking {
-      val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val connectParams = CompletableDeferred<JsonObject>()
-      val lastDisconnect = AtomicReference("")
-      val server =
-        startGatewayServer(json) { webSocket, id, method, frame ->
-          if (method == "connect") {
-            if (!connectParams.isCompleted) {
-              connectParams.complete(frame["params"]!!.jsonObject)
-            }
-            webSocket.send(connectResponseFrame(id))
-            webSocket.close(1000, "done")
-          }
-        }
+      withConnectRequest(
+        closeAfterHello = true,
+        connect = { harness, port ->
+          val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
+          harness.deviceAuthStore.saveToken(
+            gatewayId = gatewayIdForPort(port),
+            deviceId = deviceId,
+            role = "operator",
+            token = "operator-device-token",
+            scopes = listOf("operator.pairing", "operator.write"),
+          )
 
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
-
-      try {
-        val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
-        harness.deviceAuthStore.saveToken(
-          gatewayId = gatewayIdForPort(server.port),
-          deviceId = deviceId,
-          role = "operator",
-          token = "operator-device-token",
-          scopes = listOf("operator.pairing", "operator.write"),
-        )
-
-        connectNodeSession(
-          session = harness.session,
-          port = server.port,
-          token = null,
-          role = "operator",
-          scopes = listOf("operator.approvals", "operator.read", "operator.write"),
-        )
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
-
-        val params = withTimeout(TEST_TIMEOUT_MS) { connectParams.await() }
+          connectNodeSession(
+            session = harness.session,
+            port = port,
+            token = null,
+            role = "operator",
+            scopes = listOf("operator.approvals", "operator.read", "operator.write"),
+          )
+        },
+      ) { request ->
+        val params = request["params"]!!.jsonObject
         assertEquals(
           "operator-device-token",
           params["auth"]
@@ -954,55 +827,34 @@ class GatewaySessionInvokeTest {
             ?.content,
         )
         assertEquals(listOf("operator.pairing", "operator.write"), params.scopes())
-      } finally {
-        shutdownHarness(harness, server)
       }
     }
 
   @Test
   fun bootstrapConnect_requestsCanonicalLimitedOperatorHandoffScopes() =
     runBlocking {
-      val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val connectParams = CompletableDeferred<JsonObject>()
-      val lastDisconnect = AtomicReference("")
-      val server =
-        startGatewayServer(json) { webSocket, id, method, frame ->
-          if (method == "connect") {
-            if (!connectParams.isCompleted) {
-              connectParams.complete(frame["params"]!!.jsonObject)
-            }
-            webSocket.send(connectResponseFrame(id))
-            webSocket.close(1000, "done")
-          }
-        }
-
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
-
-      try {
-        connectNodeSession(
-          session = harness.session,
-          port = server.port,
-          token = null,
-          bootstrapToken = "setup-bootstrap-token",
-          role = "operator",
-          scopes =
-            listOf(
-              "operator.approvals",
-              "operator.pairing",
-              "operator.questions",
-              "operator.read",
-              "operator.talk.secrets",
-              "operator.write",
-            ),
-        )
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
-
-        val params = withTimeout(TEST_TIMEOUT_MS) { connectParams.await() }
+      withConnectRequest(
+        closeAfterHello = true,
+        connect = { harness, port ->
+          connectNodeSession(
+            session = harness.session,
+            port = port,
+            token = null,
+            bootstrapToken = "setup-bootstrap-token",
+            role = "operator",
+            scopes =
+              listOf(
+                "operator.approvals",
+                "operator.pairing",
+                "operator.questions",
+                "operator.read",
+                "operator.talk.secrets",
+                "operator.write",
+              ),
+          )
+        },
+      ) { request ->
+        val params = request["params"]!!.jsonObject
         assertEquals(
           "setup-bootstrap-token",
           params["auth"]
@@ -1021,8 +873,6 @@ class GatewaySessionInvokeTest {
           ),
           params.scopes(),
         )
-      } finally {
-        shutdownHarness(harness, server)
       }
     }
 
@@ -1052,12 +902,10 @@ class GatewaySessionInvokeTest {
         )
       for ((caseName, errorDetails, retryAllowed) in cases) {
         val json = testJson()
-        val connected = CompletableDeferred<Unit>()
         val authFailure = CompletableDeferred<Boolean>()
         val firstConnectAuth = CompletableDeferred<JsonObject?>()
         val secondConnectAuth = CompletableDeferred<JsonObject?>()
         val connectAttempts = AtomicInteger(0)
-        val lastDisconnect = AtomicReference("")
         val server =
           startGatewayServer(json) { webSocket, id, method, frame ->
             when (method) {
@@ -1087,8 +935,6 @@ class GatewaySessionInvokeTest {
 
         val harness =
           createNodeHarness(
-            connected = connected,
-            lastDisconnect = lastDisconnect,
             onConnectFailure = { _, pauseReconnect -> authFailure.complete(pauseReconnect) },
           ) { InvokeResult.ok("""{"handled":true}""") }
 
@@ -1104,7 +950,7 @@ class GatewaySessionInvokeTest {
           )
           assertEquals(caseName, !retryAllowed, withTimeout(TEST_TIMEOUT_MS) { authFailure.await() })
           if (!retryAllowed) harness.session.reconnect()
-          awaitConnectedOrThrow(connected, lastDisconnect, server)
+          harness.awaitConnected(server)
 
           val firstAuth = withTimeout(TEST_TIMEOUT_MS) { firstConnectAuth.await() }
           val secondAuth = withTimeout(TEST_TIMEOUT_MS) { secondConnectAuth.await() }
@@ -1132,8 +978,6 @@ class GatewaySessionInvokeTest {
         Triple("rotated token uses hello scopes", "rotated-operator-token", listOf("operator.read")),
       ).forEach { (caseName, returnedToken, expectedScopes) ->
         val json = testJson()
-        val connected = CompletableDeferred<Unit>()
-        val lastDisconnect = AtomicReference("")
         val server =
           startGatewayServer(json) { webSocket, id, method, _ ->
             if (method == "connect") {
@@ -1147,11 +991,7 @@ class GatewaySessionInvokeTest {
             }
           }
 
-        val harness =
-          createNodeHarness(
-            connected = connected,
-            lastDisconnect = lastDisconnect,
-          ) { InvokeResult.ok("""{"handled":true}""") }
+        val harness = createNodeHarness()
 
         try {
           val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
@@ -1170,7 +1010,7 @@ class GatewaySessionInvokeTest {
             role = "operator",
             scopes = listOf("operator.read"),
           )
-          awaitConnectedOrThrow(connected, lastDisconnect, server)
+          harness.awaitConnected(server)
 
           val entry = harness.deviceAuthStore.loadEntry(gatewayIdForPort(server.port), deviceId, "operator")
           assertEquals(caseName, returnedToken, entry?.token)
@@ -1185,8 +1025,6 @@ class GatewaySessionInvokeTest {
   fun bootstrapConnect_storesAdditionalBoundedDeviceTokensOnTrustedTransport() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val lastDisconnect = AtomicReference("")
       val server =
         startGatewayServer(json) { webSocket, id, method, _ ->
           when (method) {
@@ -1202,11 +1040,7 @@ class GatewaySessionInvokeTest {
           }
         }
 
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
+      val harness = createNodeHarness()
 
       try {
         connectNodeSession(
@@ -1215,7 +1049,7 @@ class GatewaySessionInvokeTest {
           token = null,
           bootstrapToken = "bootstrap-token",
         )
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
 
         val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
         val nodeEntry = harness.deviceAuthStore.loadEntry(gatewayIdForPort(server.port), deviceId, "node")
@@ -1246,10 +1080,6 @@ class GatewaySessionInvokeTest {
         val store = DeviceAuthStore(prefs)
         val operatorConnect = CompletableDeferred<JsonObject>()
         val releaseOperatorHello = CountDownLatch(1)
-        val operatorConnected = CompletableDeferred<Unit>()
-        val operatorDisconnected = AtomicReference("")
-        val nodeConnected = CompletableDeferred<Unit>()
-        val nodeDisconnected = AtomicReference("")
         val server =
           startGatewayServer(testJson()) { socket, id, method, frame ->
             if (method == "connect") {
@@ -1279,22 +1109,22 @@ class GatewaySessionInvokeTest {
         assertTrue(operatorHelloToken, store.saveToken(gatewayId, deviceId, "operator", "old-operator", listOf("operator.read")))
         prefs.saveGatewayCredentials(gatewayId, bootstrapToken = "setup")
         val handoff = prefs.prepareGatewayBootstrapHandoff(gatewayId, "setup", false)
-        val operator = createNodeHarness(operatorConnected, operatorDisconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
-        val node = createNodeHarness(nodeConnected, nodeDisconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
+        val operator = createNodeHarness(deviceAuthStore = store) { InvokeResult.ok(null) }
+        val node = createNodeHarness(deviceAuthStore = store) { InvokeResult.ok(null) }
         try {
           connectNodeSession(operator.session, server.port, token = null, role = "operator", scopes = listOf("operator.read"))
           val params = withTimeout(TEST_TIMEOUT_MS) { operatorConnect.await() }
           assertEquals(operatorHelloToken, "old-operator", params["auth"]!!.jsonObject["token"]?.jsonPrimitive?.content)
 
           connectNodeSession(node.session, server.port, token = null, bootstrapToken = "setup", bootstrapHandoff = handoff)
-          awaitConnectedOrThrow(nodeConnected, nodeDisconnected, server)
+          node.awaitConnected(server)
           assertEquals(operatorHelloToken, "new-operator", store.loadEntry(gatewayId, deviceId, "operator")?.token)
           assertEquals(operatorHelloToken, "new-node", store.loadEntry(gatewayId, deviceId, "node")?.token)
           assertTrue(operatorHelloToken, handoff.completed)
           assertNull(operatorHelloToken, prefs.loadGatewayCredentials(gatewayId).bootstrapToken)
 
           releaseOperatorHello.countDown()
-          awaitConnectedOrThrow(operatorConnected, operatorDisconnected, server)
+          operator.awaitConnected(server)
           assertEquals(operatorHelloToken, "new-operator", store.loadEntry(gatewayId, deviceId, "operator")?.token)
           assertEquals(operatorHelloToken, "new-node", store.loadEntry(gatewayId, deviceId, "node")?.token)
           assertTrue(operatorHelloToken, operator.session.isReady())
@@ -1317,8 +1147,6 @@ class GatewaySessionInvokeTest {
       val operatorAuthFrames = Channel<JsonObject>(Channel.UNLIMITED)
       val releaseMismatch = CountDownLatch(1)
       val retryRejected = CompletableDeferred<Unit>()
-      val nodeConnected = CompletableDeferred<Unit>()
-      val nodeDisconnected = AtomicReference("")
       val server =
         startGatewayServer(testJson()) { socket, id, method, frame ->
           if (method == "connect") {
@@ -1354,14 +1182,12 @@ class GatewaySessionInvokeTest {
       val handoff = prefs.prepareGatewayBootstrapHandoff(gatewayId, "setup", false)
       val operator =
         createNodeHarness(
-          CompletableDeferred(),
-          AtomicReference(""),
           deviceAuthStore = store,
           onConnectFailure = { error, _ ->
             if (error.details?.code == "AUTH_DEVICE_TOKEN_MISMATCH") retryRejected.complete(Unit)
           },
         ) { InvokeResult.ok(null) }
-      val node = createNodeHarness(nodeConnected, nodeDisconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
+      val node = createNodeHarness(deviceAuthStore = store) { InvokeResult.ok(null) }
       try {
         connectNodeSession(operator.session, server.port, token = "shared-token", role = "operator", scopes = listOf("operator.read"))
         val firstAuth = withTimeout(TEST_TIMEOUT_MS) { operatorAuthFrames.receive() }
@@ -1372,7 +1198,7 @@ class GatewaySessionInvokeTest {
         assertEquals("old-operator", retryAuth["deviceToken"]?.jsonPrimitive?.content)
 
         connectNodeSession(node.session, server.port, token = null, bootstrapToken = "setup", bootstrapHandoff = handoff)
-        awaitConnectedOrThrow(nodeConnected, nodeDisconnected, server)
+        node.awaitConnected(server)
         val freshOperatorEntry = store.loadEntry(gatewayId, deviceId, "operator")
         assertEquals("new-operator", freshOperatorEntry?.token)
         assertTrue(handoff.completed)
@@ -1416,9 +1242,7 @@ class GatewaySessionInvokeTest {
       var harness: NodeHarness? = null
       try {
         repeat(2) { launch ->
-          val connected = CompletableDeferred<Unit>()
-          val disconnected = AtomicReference("")
-          val current = createNodeHarness(connected, disconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
+          val current = createNodeHarness(deviceAuthStore = store) { InvokeResult.ok(null) }
           harness = current
           val bootstrap = prefs.loadGatewayCredentials(gatewayId).bootstrapToken
           connectNodeSession(
@@ -1430,7 +1254,7 @@ class GatewaySessionInvokeTest {
           )
           val auth = withTimeout(TEST_TIMEOUT_MS) { authFrames.receive() }
           assertEquals(if (launch == 0) "setup" else "new-node", auth[if (launch == 0) "bootstrapToken" else "token"]?.jsonPrimitive?.content)
-          awaitConnectedOrThrow(connected, disconnected, server)
+          current.awaitConnected(server)
           assertNull(prefs.loadGatewayCredentials(gatewayId).bootstrapToken)
           current.session.reconnect()
           val reconnectAuth = withTimeout(TEST_TIMEOUT_MS) { authFrames.receive() }
@@ -1455,8 +1279,6 @@ class GatewaySessionInvokeTest {
       for (failure in listOf("node", "operator", "missing-operator", "duplicate-operator")) {
         val prefs = testPrefs(RuntimeEnvironment.getApplication())
         val store = InMemoryDeviceAuthStore()
-        val connected = CompletableDeferred<Unit>()
-        val disconnected = AtomicReference("")
         val authFrames = Channel<JsonObject>(Channel.UNLIMITED)
         val operatorTokens =
           when (failure) {
@@ -1483,11 +1305,11 @@ class GatewaySessionInvokeTest {
         store.saveResult = { role, token -> role != failure && token != "failed-operator" }
         prefs.saveGatewayCredentials(gatewayId, bootstrapToken = "setup")
         val handoff = prefs.prepareGatewayBootstrapHandoff(gatewayId, "setup", false)
-        val harness = createNodeHarness(connected, disconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
+        val harness = createNodeHarness(deviceAuthStore = store) { InvokeResult.ok(null) }
         try {
           connectNodeSession(harness.session, server.port, token = null, bootstrapToken = "setup", bootstrapHandoff = handoff)
           withTimeout(TEST_TIMEOUT_MS) { authFrames.receive() }
-          awaitConnectedOrThrow(connected, disconnected, server)
+          harness.awaitConnected(server)
           assertFalse(failure, handoff.completed)
           assertEquals(failure, "setup", prefs.loadGatewayCredentials(gatewayId).bootstrapToken)
           harness.session.reconnect()
@@ -1506,8 +1328,6 @@ class GatewaySessionInvokeTest {
       for (replacement in listOf(true, false)) {
         val prefs = testPrefs(RuntimeEnvironment.getApplication())
         val store = InMemoryDeviceAuthStore()
-        val connected = CompletableDeferred<Unit>()
-        val disconnected = AtomicReference("")
         val authFrames = Channel<JsonObject>(Channel.UNLIMITED)
         val retired = CompletableDeferred<Unit>()
         val attempts = AtomicInteger()
@@ -1527,7 +1347,7 @@ class GatewaySessionInvokeTest {
         val gatewayId = gatewayIdForPort(server.port)
         prefs.saveGatewayCredentials(gatewayId, bootstrapToken = "setup")
         val oldHandoff = prefs.prepareGatewayBootstrapHandoff(gatewayId, "setup", false)
-        val harness = createNodeHarness(connected, disconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
+        val harness = createNodeHarness(deviceAuthStore = store) { InvokeResult.ok(null) }
         store.saveResult = { role, _ ->
           if (role == "operator") {
             if (replacement) {
@@ -1555,7 +1375,7 @@ class GatewaySessionInvokeTest {
           if (replacement) {
             val next = withTimeout(TEST_TIMEOUT_MS) { authFrames.receive() }
             assertEquals("new-setup", next["bootstrapToken"]?.jsonPrimitive?.content)
-            awaitConnectedOrThrow(connected, disconnected, server)
+            harness.awaitConnected(server)
           }
           harness.session.disconnectAndJoin()
           assertFalse(oldHandoff.completed)
@@ -1572,8 +1392,6 @@ class GatewaySessionInvokeTest {
       for ((explicit, hasOperator) in listOf(false to true, true to true, false to false)) {
         val prefs = testPrefs(RuntimeEnvironment.getApplication())
         val store = InMemoryDeviceAuthStore()
-        val connected = CompletableDeferred<Unit>()
-        val disconnected = AtomicReference("")
         val authFrames = Channel<JsonObject>(Channel.UNLIMITED)
         val attempts = AtomicInteger()
         val server =
@@ -1593,17 +1411,17 @@ class GatewaySessionInvokeTest {
         if (hasOperator) store.saveToken(gatewayId, deviceId, "operator", "old-operator")
         prefs.saveGatewayCredentials(gatewayId, bootstrapToken = "setup")
         val handoff = prefs.prepareGatewayBootstrapHandoff(gatewayId, "setup", !explicit)
-        val harness = createNodeHarness(connected, disconnected, deviceAuthStore = store) { InvokeResult.ok(null) }
+        val harness = createNodeHarness(deviceAuthStore = store) { InvokeResult.ok(null) }
         try {
           connectNodeSession(harness.session, server.port, token = null, bootstrapToken = "setup", bootstrapHandoff = handoff)
           assertEquals("setup", withTimeout(TEST_TIMEOUT_MS) { authFrames.receive() }["bootstrapToken"]?.jsonPrimitive?.content)
-          withTimeout(TEST_TIMEOUT_MS) { while (!disconnected.get().contains("bootstrap token invalid")) yield() }
+          withTimeout(TEST_TIMEOUT_MS) { while (!harness.lastDisconnect.get().contains("bootstrap token invalid")) yield() }
           harness.session.reconnect()
           val retry = withTimeout(TEST_TIMEOUT_MS) { authFrames.receive() }
           val recovered = !explicit && hasOperator
           assertEquals(if (recovered) "old-node" else null, retry["token"]?.jsonPrimitive?.content)
           assertEquals(if (recovered) null else "setup", retry["bootstrapToken"]?.jsonPrimitive?.content)
-          awaitConnectedOrThrow(connected, disconnected, server)
+          harness.awaitConnected(server)
           assertEquals(recovered, handoff.completed)
           assertEquals(if (recovered) null else "setup", prefs.loadGatewayCredentials(gatewayId).bootstrapToken)
         } finally {
@@ -1616,8 +1434,6 @@ class GatewaySessionInvokeTest {
   fun nonBootstrapConnect_ignoresAdditionalBootstrapDeviceTokens() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
-      val lastDisconnect = AtomicReference("")
       val server =
         startGatewayServer(json) { webSocket, id, method, _ ->
           when (method) {
@@ -1634,11 +1450,7 @@ class GatewaySessionInvokeTest {
           }
         }
 
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
+      val harness = createNodeHarness()
 
       try {
         connectNodeSession(
@@ -1647,7 +1459,7 @@ class GatewaySessionInvokeTest {
           token = "shared-auth-token",
           bootstrapToken = null,
         )
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
 
         val deviceId = testDeviceIdentityStore(RuntimeEnvironment.getApplication()).loadOrCreate().deviceId
         val nodeEntry = harness.deviceAuthStore.loadEntry(gatewayIdForPort(server.port), deviceId, "node")
@@ -1875,10 +1687,8 @@ class GatewaySessionInvokeTest {
   fun nodeInvokeRequest_doesNotSendResultAfterCancellation() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
       val invokeStarted = CompletableDeferred<Unit>()
       val invokeResult = CompletableDeferred<Unit>()
-      val lastDisconnect = AtomicReference("")
       val serverWebSocket = AtomicReference<WebSocket?>(null)
       val server =
         startGatewayServer(json) { webSocket, id, method, _ ->
@@ -1897,14 +1707,14 @@ class GatewaySessionInvokeTest {
           }
         }
       val harness =
-        createNodeHarness(connected = connected, lastDisconnect = lastDisconnect) {
+        createNodeHarness {
           invokeStarted.complete(Unit)
           throw CancellationException("cancelled")
         }
 
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
         withTimeout(TEST_TIMEOUT_MS) { invokeStarted.await() }
 
         assertNull(withTimeoutOrNull(250) { invokeResult.await() })
@@ -1919,9 +1729,7 @@ class GatewaySessionInvokeTest {
   fun sendNodeEventDetailedForEndpoint_sendsPresenceAlivePayloadAndReturnsStructuredResponse() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
       val nodeEventParams = CompletableDeferred<JsonObject>()
-      val lastDisconnect = AtomicReference("")
       val server =
         startGatewayServer(json) { webSocket, id, method, frame ->
           when (method) {
@@ -1943,15 +1751,11 @@ class GatewaySessionInvokeTest {
           }
         }
 
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
+      val harness = createNodeHarness()
 
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
 
         val result =
           harness.session.sendNodeEventDetailedForEndpoint(
@@ -1979,9 +1783,7 @@ class GatewaySessionInvokeTest {
   fun sendNodeEventForEndpoint_sendsHostStatsAndAcceptsUnhandledAck() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
       val nodeEventParams = CompletableDeferred<JsonObject>()
-      val lastDisconnect = AtomicReference("")
       val server =
         startGatewayServer(json) { webSocket, id, method, frame ->
           when (method) {
@@ -1997,8 +1799,7 @@ class GatewaySessionInvokeTest {
             }
           }
         }
-      val harness =
-        createNodeHarness(connected, lastDisconnect) { InvokeResult.ok("{}") }
+      val harness = createNodeHarness { InvokeResult.ok("{}") }
       val payloadJson =
         NodeHostStatsReporter.makePayloadJson(
           NodeHostStatsReporter.Sample(8, 8_000_000_000, 3_000_000_000, 128_000_000_000, 64_000_000_000),
@@ -2006,7 +1807,7 @@ class GatewaySessionInvokeTest {
 
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
         assertFalse(
           harness.session.sendNodeEventForEndpoint("another-gateway", NodeHostStatsReporter.EVENT_NAME, payloadJson),
         )
@@ -2029,10 +1830,8 @@ class GatewaySessionInvokeTest {
   fun sendNodeEventForEndpoint_canDelegateFailureLoggingToCaller() =
     runBlocking {
       for (suppressLog in listOf(false, true)) {
-        val connected = CompletableDeferred<Unit>()
         val nodeEventSeen = CompletableDeferred<Unit>()
         val sent = CompletableDeferred<Boolean>()
-        val lastDisconnect = AtomicReference("")
         val server =
           startGatewayServer(testJson()) { webSocket, id, method, _ ->
             when (method) {
@@ -2040,8 +1839,7 @@ class GatewaySessionInvokeTest {
               "node.event" -> nodeEventSeen.complete(Unit)
             }
           }
-        val harness =
-          createNodeHarness(connected, lastDisconnect) { InvokeResult.ok("{}") }
+        val harness = createNodeHarness { InvokeResult.ok("{}") }
 
         fun failureLogs(): Int =
           ShadowLog.getLogsForTag("OpenClawGateway").count {
@@ -2051,7 +1849,7 @@ class GatewaySessionInvokeTest {
 
         try {
           connectNodeSession(harness.session, server.port)
-          awaitConnectedOrThrow(connected, lastDisconnect, server)
+          harness.awaitConnected(server)
           val logsBefore = failureLogs()
           val gatewayId = gatewayIdForPort(server.port)
           sendJob =
@@ -2079,13 +1877,11 @@ class GatewaySessionInvokeTest {
   fun sendNodeEvent_preservesCompletedRpcAsSuccessWhenGatewayReturnsError() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
       val nodeEventParams = CompletableDeferred<JsonObject>()
       val responseQueued = CompletableDeferred<Boolean>()
       val responsePumpHeld = CompletableDeferred<Unit>()
       val releaseResponsePump = CountDownLatch(1)
       val responsePumpReleased = CompletableDeferred<Boolean>()
-      val lastDisconnect = AtomicReference("")
       val serverWebSocket = AtomicReference<WebSocket?>(null)
       val server =
         startGatewayServer(json) { webSocket, id, method, frame ->
@@ -2111,8 +1907,6 @@ class GatewaySessionInvokeTest {
 
       val harness =
         createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
           onEvent = { event, _ ->
             if (event == "test.block.responses") {
               responsePumpHeld.complete(Unit)
@@ -2123,7 +1917,7 @@ class GatewaySessionInvokeTest {
 
       try {
         connectNodeSession(harness.session, server.port)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
         val lease = requireNotNull(harness.session.captureRequestLease())
         assertTrue(
           requireNotNull(serverWebSocket.get()).send("""{"type":"event","event":"test.block.responses","payload":{}}"""),
@@ -2160,12 +1954,10 @@ class GatewaySessionInvokeTest {
   fun sendNodeEvent_waitsForCompletedConnectHandshake() =
     runBlocking {
       val json = testJson()
-      val connected = CompletableDeferred<Unit>()
       val connectRequestSeen = CompletableDeferred<Unit>()
       val releaseConnectResponse = CompletableDeferred<Unit>()
       val nodeEvents = CopyOnWriteArrayList<String>()
       val eventAfterConnect = CompletableDeferred<Unit>()
-      val lastDisconnect = AtomicReference("")
       val server =
         startGatewayServer(json) { webSocket, id, method, frame ->
           when (method) {
@@ -2194,11 +1986,7 @@ class GatewaySessionInvokeTest {
             }
           }
         }
-      val harness =
-        createNodeHarness(
-          connected = connected,
-          lastDisconnect = lastDisconnect,
-        ) { InvokeResult.ok("""{"handled":true}""") }
+      val harness = createNodeHarness()
 
       try {
         connectNodeSession(harness.session, server.port)
@@ -2214,7 +2002,7 @@ class GatewaySessionInvokeTest {
         assertTrue(nodeEvents.isEmpty())
 
         releaseConnectResponse.complete(Unit)
-        awaitConnectedOrThrow(connected, lastDisconnect, server)
+        harness.awaitConnected(server)
         assertTrue(
           harness.session.sendNodeEventForEndpoint(
             expectedEndpointStableId = null,
@@ -2240,15 +2028,15 @@ class GatewaySessionInvokeTest {
       ?: emptyList()
 
   private fun createNodeHarness(
-    connected: CompletableDeferred<Unit>,
-    lastDisconnect: AtomicReference<String>,
     onEvent: (event: String, payloadJson: String?) -> Unit = { _, _ -> },
     extraContext: CoroutineContext = EmptyCoroutineContext,
     deviceAuthStore: DeviceAuthTokenStore = InMemoryDeviceAuthStore(),
     onConnectFailure: (ErrorShape, Boolean) -> Unit = { _, _ -> },
-    onInvoke: suspend (GatewayNodeInvokeRequest) -> InvokeResult,
+    onInvoke: suspend (GatewayNodeInvokeRequest) -> InvokeResult = { InvokeResult.ok("""{"handled":true}""") },
   ): NodeHarness {
     val app = RuntimeEnvironment.getApplication()
+    val connected = CompletableDeferred<Unit>()
+    val lastDisconnect = AtomicReference("")
     val sessionJob = SupervisorJob()
     val session =
       GatewaySession(
@@ -2266,7 +2054,31 @@ class GatewaySessionInvokeTest {
         onInvoke = onInvoke,
       )
 
-    return NodeHarness(session = session, sessionJob = sessionJob, deviceAuthStore = deviceAuthStore)
+    return NodeHarness(session, sessionJob, deviceAuthStore, connected, lastDisconnect)
+  }
+
+  private suspend fun withConnectRequest(
+    closeAfterHello: Boolean,
+    connect: (NodeHarness, Int) -> Unit,
+    verify: (JsonObject) -> Unit,
+  ) {
+    val request = CompletableDeferred<JsonObject>()
+    val server =
+      startGatewayServer(testJson()) { socket, id, method, frame ->
+        if (method == "connect") {
+          if (!request.isCompleted) request.complete(frame)
+          socket.send(connectResponseFrame(id))
+          if (closeAfterHello) socket.close(1000, "done")
+        }
+      }
+    val harness = createNodeHarness()
+    try {
+      connect(harness, server.port)
+      harness.awaitConnected(server)
+      verify(withTimeout(TEST_TIMEOUT_MS) { request.await() })
+    } finally {
+      shutdownHarness(harness, server)
+    }
   }
 
   private fun connectNodeSession(
@@ -2293,12 +2105,9 @@ class GatewaySessionInvokeTest {
       bootstrapToken = bootstrapToken,
       password = null,
       options =
-        GatewayConnectOptions(
+        gatewayTestConnectOptions(
           role = role,
           scopes = scopes,
-          caps = emptyList(),
-          commands = emptyList(),
-          permissions = emptyMap(),
           client =
             GatewayClientInfo(
               id = "openclaw-android-test",
@@ -2318,11 +2127,7 @@ class GatewaySessionInvokeTest {
 
   private fun gatewayIdForPort(port: Int): String = "manual|127.0.0.1|$port"
 
-  private suspend fun awaitConnectedOrThrow(
-    connected: CompletableDeferred<Unit>,
-    lastDisconnect: AtomicReference<String>,
-    server: MockWebServer,
-  ) {
+  private suspend fun NodeHarness.awaitConnected(server: MockWebServer) {
     val connectedWithinTimeout =
       withTimeoutOrNull(TEST_TIMEOUT_MS) {
         connected.await()
@@ -2349,10 +2154,8 @@ class GatewaySessionInvokeTest {
     onInvoke: suspend (GatewayNodeInvokeRequest) -> InvokeResult,
   ): InvokeScenarioResult {
     val json = testJson()
-    val connected = CompletableDeferred<Unit>()
     val invokeRequest = CompletableDeferred<GatewayNodeInvokeRequest>()
     val invokeResultParams = CompletableDeferred<String>()
-    val lastDisconnect = AtomicReference("")
     val server =
       startGatewayServer(
         json = json,
@@ -2374,17 +2177,14 @@ class GatewaySessionInvokeTest {
         }
       }
     val harness =
-      createNodeHarness(
-        connected = connected,
-        lastDisconnect = lastDisconnect,
-      ) { req ->
+      createNodeHarness { req ->
         if (!invokeRequest.isCompleted) invokeRequest.complete(req)
         onInvoke(req)
       }
 
     try {
       connectNodeSession(harness.session, server.port)
-      awaitConnectedOrThrow(connected, lastDisconnect, server)
+      harness.awaitConnected(server)
       val request = withTimeout(TEST_TIMEOUT_MS) { invokeRequest.await() }
       val resultParamsJson = withTimeout(TEST_TIMEOUT_MS) { invokeResultParams.await() }
       val resultParams = json.parseToJsonElement(resultParamsJson).jsonObject
@@ -2426,27 +2226,13 @@ class GatewaySessionInvokeTest {
               return onHttpRequest?.invoke(request) ?: MockResponse().setResponseCode(404)
             }
             onHandshake?.invoke(request)
-            return MockResponse().withWebSocketUpgrade(
-              object : WebSocketListener() {
-                override fun onOpen(
-                  webSocket: WebSocket,
-                  response: Response,
-                ) {
-                  webSocket.send(challengeFrame)
-                }
-
-                override fun onMessage(
-                  webSocket: WebSocket,
-                  text: String,
-                ) {
-                  val frame = json.parseToJsonElement(text).jsonObject
-                  if (frame["type"]?.jsonPrimitive?.content != "req") return
-                  val id = frame["id"]?.jsonPrimitive?.content ?: return
-                  val method = frame["method"]?.jsonPrimitive?.content ?: return
-                  onRequestFrame(webSocket, id, method, frame)
-                }
-              },
-            )
+            return gatewayWebSocketUpgrade({ challengeFrame }) { webSocket, text ->
+              val frame = json.parseToJsonElement(text).jsonObject
+              if (frame["type"]?.jsonPrimitive?.content != "req") return@gatewayWebSocketUpgrade
+              val id = frame["id"]?.jsonPrimitive?.content ?: return@gatewayWebSocketUpgrade
+              val method = frame["method"]?.jsonPrimitive?.content ?: return@gatewayWebSocketUpgrade
+              onRequestFrame(webSocket, id, method, frame)
+            }
           }
         }
       start()
