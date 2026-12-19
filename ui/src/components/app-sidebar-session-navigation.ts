@@ -433,7 +433,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       sessionKey: session.backgroundChatKey ?? session.key,
       fallbackAgentId: this.sessionNavigationAgentId(session),
       basePath: this.context.basePath,
-      row: session,
+      row: session.backgroundChatKey ? undefined : session,
       mainKey: this.sessionMainKey(),
       preferenceDerivedFace: true,
     }).href;
@@ -444,11 +444,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   readonly selectSession = (
-    sessionKey: string,
+    requestedKey: string,
     mainAgentId?: string,
     resolvedRow?: SidebarRecentSession,
   ) => {
-    const row = resolvedRow ?? this.findSidebarSessionByKey(sessionKey);
+    const sessionKey = resolvedRow?.backgroundChatKey ?? requestedKey;
+    const row =
+      resolvedRow?.key === sessionKey ? resolvedRow : this.findSidebarSessionByKey(sessionKey);
     const mainChat = mainAgentId !== undefined && this.sidebarAgentsMode === "roster";
     const face = mainChat ? "chat" : resolveSessionPreferredFace(row);
     const agentId = mainAgentId ?? this.sessionNavigationAgentId(row ?? { key: sessionKey });
@@ -540,7 +542,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
     handleSidebarSessionRowClick(event, session, this.sessionSelection, (key) =>
-      this.selectSession(session.backgroundChatKey ?? key, undefined, session),
+      this.selectSession(key, undefined, session),
     );
   }
 

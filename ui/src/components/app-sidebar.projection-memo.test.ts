@@ -168,9 +168,14 @@ it("keeps both background moves and the first request’s approval on one sideba
   expect(row(current.key)).not.toBeNull();
   expect(row(original.key)).toBeNull();
   expect(row(second.key)).toBeNull();
+  const link = (rowKey: string) =>
+    row(rowKey)?.querySelector(".sidebar-recent-session__link")?.getAttribute("href");
+  const currentHref = link(current.key);
+  expect(currentHref).toBeTruthy();
   await update(sidebar, { sidebarEntries: [`session:${original.key}`] });
   expect(row(original.key)).not.toBeNull();
   expect(row(current.key)).toBeNull();
+  expect(link(original.key)).toBe(currentHref);
 });
 
 it("does not prepare unreachable worker keys for single-agent root promotion", async () => {
