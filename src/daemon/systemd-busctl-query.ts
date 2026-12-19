@@ -3,12 +3,22 @@ import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
 } from "./service-inspection-budget.js";
-import { ServiceInspectionError, SystemdInspectionTimeout } from "./service-inspection-error.js";
+import {
+  ServiceInspectionError,
+  SystemdInspectionTimeout,
+  SystemdUnsupportedPropertyError,
+} from "./service-inspection-error.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 import { decodeSystemdBusProperties, type SystemdBusQuery } from "./systemd-bus-query.js";
 import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
 import { execBusctlSystem, execBusctlUser, systemdInspectionError } from "./systemd-exec.js";
 import { resolveUnavailableSystemdInspectionReason } from "./systemd-unavailable.js";
+
+// An unimplemented property is reported by the manager itself: "Unknown
+// interface ... or property ..." on systemd 249, "Unknown property" on older
+// versions. This text is only available here, before the generic message
+// replaces it.
+const UNSUPPORTED_PROPERTY_DETAIL = /\bunknown (?:property|interface)\b/iu;
 
 export function createSystemdBusctlQuery(options: {
   env: GatewayServiceEnv;
@@ -104,6 +114,9 @@ export function createSystemdBusctlQuery(options: {
               detail === "Call failed: No such file or directory")))
       ) {
         return null;
+      }
+      if (args[0] === "get-property" && UNSUPPORTED_PROPERTY_DETAIL.test(detail)) {
+        throw new SystemdUnsupportedPropertyError();
       }
       throw systemdInspectionError(result, unavailable().message, scope);
     }

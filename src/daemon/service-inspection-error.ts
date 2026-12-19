@@ -105,6 +105,18 @@ export class SystemdInspectionTimeout extends ServiceInspectionError {
   }
 }
 
+// The manager answered, but does not implement the requested property (an
+// older systemd): the property is absent rather than unknown. Only the
+// busctl query layer can classify this, because it reads the manager's own
+// error text before that text is replaced by a generic message.
+export class SystemdUnsupportedPropertyError extends ServiceInspectionError {
+  constructor() {
+    super(undefined);
+    this.name = "SystemdUnsupportedPropertyError";
+    this.message = "The systemd manager does not implement a requested property.";
+  }
+}
+
 const SERVICE_OWNERSHIP_REFUSALS = {
   "systemd-account-refused":
     "System systemd Gateway runs as another account; run Doctor as the service's User= account.",
