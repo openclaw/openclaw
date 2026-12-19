@@ -170,7 +170,6 @@ describe("Google SDK construction auth", () => {
 
   it.each([
     ["gemini-helium", helium, "XHIGH"],
-    ["fixture-thinking-row", helium, "XHIGH"],
     ["gemini-4-carbon", carbon, "HIGH"],
   ] as const)(
     "sends the catalog's xhigh thinking level on generateContent and Vertex for %s",

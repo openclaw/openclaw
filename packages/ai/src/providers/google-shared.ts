@@ -275,7 +275,7 @@ function buildGoogleThinking(
   if (clampedReasoning === "off") {
     return disabled();
   }
-  if (model.thinkingLevelMap?.[clampedReasoning] === "xhigh") {
+  if (interactions && model.thinkingLevelMap?.[clampedReasoning] === "xhigh") {
     return { enabled: true, level: ThinkingLevel.XHIGH };
   }
   const levelEffort: GoogleThinkingEffort = clampedReasoning === "max" ? "high" : clampedReasoning;
@@ -347,7 +347,11 @@ function getGoogleThinkingLevel(
   effort: GoogleThinkingEffort,
   model: Pick<Model, "id" | "thinkingLevelMap">,
 ): ThinkingLevel {
-  if (effort === "xhigh" && googleSupportsXHighThinking(model)) {
+  if (
+    effort === "xhigh" &&
+    isGoogleThinkingLevelModel(model) &&
+    googleSupportsXHighThinking(model)
+  ) {
     return ThinkingLevel.XHIGH;
   }
   if (isGemma4Model(model)) {
