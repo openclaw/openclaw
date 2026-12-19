@@ -259,7 +259,9 @@ function resolveCodexForwardCompatModel(
   } else if (
     ctx.agentRuntimeId === "codex" &&
     ctx.authProfileId === undefined &&
-    ctx.authProfileMode === undefined &&
+    (ctx.authProfileMode === undefined ||
+      ctx.authProfileMode === "oauth" ||
+      ctx.authProfileMode === "token") &&
     ctx.providerConfig?.auth === undefined
   ) {
     templateIds = OPENAI_CODEX_GPT_56_MODEL_IDS;
