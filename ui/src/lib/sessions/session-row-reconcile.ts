@@ -87,15 +87,18 @@ export function hasUnconfirmedChildLinks(
 }
 
 export function sanitizeSessionRow(row: GatewaySessionRow): GatewaySessionRow {
-  let next = row;
-  for (const [key, value] of Object.entries(row)) {
-    if (value === undefined) {
-      if (next === row) {
-        next = { ...row };
-      }
+  const values: unknown[] = Object.values(row);
+  if (!values.includes(undefined)) {
+    return row;
+  }
+  // Plain session rows have the same own field order for keys and values.
+  // Only rows with explicit undefined values need field names and a writable copy.
+  const next = { ...row };
+  Object.keys(row).forEach((key, index) => {
+    if (values[index] === undefined) {
       Reflect.deleteProperty(next, key);
     }
-  }
+  });
   return next;
 }
 
