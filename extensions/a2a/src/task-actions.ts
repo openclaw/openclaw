@@ -8,6 +8,7 @@ import {
   a2aPeerScope,
   getTaskReceipt,
   pruneTaskReceipts,
+  taskReceiptSource,
   watchTaskReplacement,
 } from "./task-receipts.js";
 
@@ -37,12 +38,6 @@ function taskText(parts: unknown[]): string {
       (!("kind" in part) || part.kind === "text"),
   );
   return extractA2aMessageText(textParts) ?? "";
-}
-
-function sourceKey(ctx: ChannelMessageActionContext): string | undefined {
-  return ctx.agentId && ctx.sessionKey && ctx.sessionId
-    ? JSON.stringify([ctx.agentId, ctx.sessionKey, ctx.sessionId])
-    : undefined;
 }
 
 function peerScope(ctx: ChannelMessageActionContext, to: string): string {
@@ -79,7 +74,10 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   // subsequent reads still require a fresh, matching receipt.
   pruneTaskReceipts();
   const receipt = getTaskReceipt(scope, taskId);
-  if (!directOperator && (!assertAuthority || !receipt || receipt.source !== sourceKey(ctx))) {
+  if (
+    !directOperator &&
+    (!assertAuthority || !receipt || receipt.source !== taskReceiptSource(ctx))
+  ) {
     throw new Error(
       "A2A task read requires a SendMessage receipt from this exact agent/session incarnation and configured peer. Missing, expired or restarted receipts cannot be recovered from a task ID alone; ask an operator to reconcile, do not resend the task.",
     );

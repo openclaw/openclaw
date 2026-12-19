@@ -109,6 +109,7 @@ function fixture(taskIdOverride?: string) {
     agentId: "main",
     sessionKey: `agent:main:telegram:group:fixture-${sequence}`,
     sessionId: `fixture-session-${sequence}`,
+    sessionLifecycleRevision: "before-reset",
     conversationReadOrigin: "delegated",
     toolContext: { currentChannelProvider: "telegram", currentChannelId: "fixture-human-chat" },
     assertDirectAdapterHandoff: () => undefined,
@@ -147,7 +148,12 @@ async function sendThroughCore(ctx: ChannelMessageActionContext, attested = true
     sessionId: ctx.sessionId ?? undefined,
     messageActionSource:
       attested && ctx.agentId && ctx.sessionKey && ctx.sessionId
-        ? { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId }
+        ? {
+            agentId: ctx.agentId,
+            sessionKey: ctx.sessionKey,
+            sessionId: ctx.sessionId,
+            sessionLifecycleRevision: ctx.sessionLifecycleRevision,
+          }
         : undefined,
     defaultAccountId: ctx.accountId ?? undefined,
     gatewayOwnedDelivery: true,
@@ -351,6 +357,7 @@ describe("A2A task reads through real host action admission", () => {
                 agentId: f.context.agentId,
                 sessionKey: f.context.sessionKey,
                 sessionId: f.context.sessionId,
+                sessionLifecycleRevision: f.context.sessionLifecycleRevision,
               }
             : undefined,
         defaultAccountId: "default",
@@ -469,6 +476,9 @@ describe("A2A task reads through real host action admission", () => {
     await expect(dispatchChannelMessageAction(f.readContext)).resolves.toMatchObject({
       details: { state: "working" },
     });
+    await expect(
+      dispatchChannelMessageAction({ ...f.readContext, sessionLifecycleRevision: "after-reset" }),
+    ).rejects.toThrow("exact agent/session");
     await expect(
       dispatchChannelMessageAction({ ...f.readContext, sessionId: "different-session" }),
     ).rejects.toThrow("exact agent/session");

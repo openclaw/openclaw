@@ -1,5 +1,27 @@
 import { createHash } from "node:crypto";
 
+export function taskReceiptSource(source?: {
+  agentId?: string | null;
+  sessionKey?: string | null;
+  sessionId?: string | null;
+  sessionLifecycleRevision?: string | null;
+}): string | undefined {
+  if (
+    !source?.agentId ||
+    !source.sessionKey ||
+    !source.sessionId ||
+    source.sessionLifecycleRevision === undefined
+  ) {
+    return undefined;
+  }
+  return JSON.stringify([
+    source.agentId,
+    source.sessionKey,
+    source.sessionId,
+    source.sessionLifecycleRevision,
+  ]);
+}
+
 /**
  * Authority store for A2A task reads.
  *

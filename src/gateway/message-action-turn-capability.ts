@@ -55,6 +55,8 @@ export type DashboardMessageReadAdmission = Readonly<{
 }>;
 
 export type MessageActionAuthorization = {
+  /** Host-side receipt binding. Null is a known legacy lifecycle, undefined is unbound. */
+  sessionLifecycleRevision?: string | null;
   channelReadSource?: Required<
     Pick<
       AgentRuntimeMessageActionContextBase,
@@ -195,6 +197,7 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     runId,
     sessionKey,
     sessionId: normalizeOptionalString(params.sessionId),
+    sessionLifecycleRevision: params.sessionLifecycleRevision,
     sourceReplySessionKey: normalizeOptionalString(params.sourceReplySessionKey),
     requesterAccountId: normalizeOptionalString(params.requesterAccountId),
     requesterSenderId: normalizeOptionalString(params.requesterSenderId),
@@ -373,6 +376,7 @@ export function resolveMessageActionTurnAuthorization(
     ? {
         ...copyMessageActionTurnContext(capability),
         channelReadSource: capability.channelReadSource,
+        sessionLifecycleRevision: capability.sessionLifecycleRevision,
         scheduled: capability.scheduled,
         deliveryAttempt: capability.deliveryAttempt,
         assertDashboardReadCurrent: capability.assertDashboardReadCurrent,

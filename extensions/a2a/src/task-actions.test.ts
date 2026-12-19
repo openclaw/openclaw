@@ -21,7 +21,12 @@ async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   }
   const source =
     ctx.agentId && ctx.sessionKey && ctx.sessionId
-      ? { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId }
+      ? {
+          agentId: ctx.agentId,
+          sessionKey: ctx.sessionKey,
+          sessionId: ctx.sessionId,
+          sessionLifecycleRevision: ctx.sessionLifecycleRevision,
+        }
       : undefined;
   const result = await send({
     cfg: ctx.cfg,
@@ -79,6 +84,7 @@ function fixture() {
     agentId: "main",
     sessionKey: "agent:main:telegram:group:fixture",
     sessionId: "incarnation-1",
+    sessionLifecycleRevision: "first",
     accountId: "default",
     conversationReadOrigin: "delegated",
   };
@@ -327,6 +333,8 @@ describe("A2A source-bound task reads", () => {
   it.each([
     { sessionKey: "agent:main:telegram:group:other" },
     { sessionId: "reset-incarnation" },
+    { sessionLifecycleRevision: "after-reset" },
+    { sessionLifecycleRevision: undefined },
     { agentId: "tech-docs" },
     { params: { to: "beta" } },
     { accountId: "other" },

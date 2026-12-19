@@ -7,20 +7,42 @@ const sessionKey = "agent:main:telegram:group:fixture";
 const sessionId = "fixture-incarnation";
 const request = { agentId: "main", sessionKey, sessionId };
 
-function clientWithTurn() {
-  return messageActionClientForTests(sessionKey, {
-    messageActionContext: { expiresAtMs: Date.now() + 60_000, sessionId },
-  });
+function clientWithTurn(revision: string | null = "revision-1") {
+  return messageActionClientForTests(
+    sessionKey,
+    {
+      messageActionContext: { expiresAtMs: Date.now() + 60_000, sessionId },
+    },
+    revision,
+  );
 }
 
 describe("message action receipt source attestation", () => {
+  it("keeps a known legacy lifecycle distinct from an unbound turn", () => {
+    const legacy = clientWithTurn(null);
+    expect(
+      resolveTrustedMessageActionToolContext({ client: legacy as never, request }),
+    ).toMatchObject({ messageActionSource: { sessionLifecycleRevision: null } });
+    const unbound = messageActionClientForTests(sessionKey, {
+      messageActionContext: { expiresAtMs: Date.now() + 60_000, sessionId },
+    });
+    expect(
+      resolveTrustedMessageActionToolContext({ client: unbound as never, request }),
+    ).not.toHaveProperty("messageActionSource");
+  });
+
   it("captures the exact redeemed live turn", () => {
     const client = clientWithTurn();
     expect(
       resolveTrustedMessageActionToolContext({ client: client as never, request }),
     ).toMatchObject({
       ok: true,
-      messageActionSource: { agentId: "main", sessionKey, sessionId },
+      messageActionSource: {
+        agentId: "main",
+        sessionKey,
+        sessionId,
+        sessionLifecycleRevision: "revision-1",
+      },
     });
   });
 

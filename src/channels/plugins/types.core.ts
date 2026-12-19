@@ -591,6 +591,8 @@ export type ChannelMessageActionContext = {
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   sessionKey?: string | null;
   sessionId?: string | null;
+  /** Host-attested source lifecycle for channel actions that bind task receipts. */
+  sessionLifecycleRevision?: string | null;
   inboundEventKind?: InboundEventKind;
   agentId?: string | null;
   gateway?: {

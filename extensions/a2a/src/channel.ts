@@ -48,7 +48,7 @@ import {
 } from "./protocol.js";
 import { filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
-import { clearA2aTaskReadReceipts } from "./task-receipts.js";
+import { clearA2aTaskReadReceipts, taskReceiptSource } from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
@@ -144,13 +144,7 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
         accountId: ctx.accountId,
         to: ctx.to,
         text: ctx.text,
-        receiptSource: ctx.messageActionSource
-          ? JSON.stringify([
-              ctx.messageActionSource.agentId,
-              ctx.messageActionSource.sessionKey,
-              ctx.messageActionSource.sessionId,
-            ])
-          : undefined,
+        receiptSource: taskReceiptSource(ctx.messageActionSource),
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       });
       return {
