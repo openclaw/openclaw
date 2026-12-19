@@ -15,6 +15,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { registerPluginCommandInRegistry } from "../../plugins/command-registration.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { hasExecutableCommand } from "../command-detection.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
@@ -86,10 +87,7 @@ beforeEach(() => {
     defaultModel.mockImplementation(defaultImplementation);
   }
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function seedSession(
   entry: InternalSessionEntry,
