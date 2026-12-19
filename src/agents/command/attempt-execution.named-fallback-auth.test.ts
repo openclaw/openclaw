@@ -15,8 +15,8 @@ import { prepareStoredAgentCommand } from "../agent-command.prepared-config.test
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover/error.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
-import { apiKey, model as definition } from "../model-catalog-fixtures.test-support.js";
 import { providerEntry } from "../model-auth.fixtures.test-support.js";
+import { apiKey, model as definition } from "../model-catalog-fixtures.test-support.js";
 import { prepareResolvedAuthPlanFixture } from "../runtime-plan/prepare-auth.test-support.js";
 import { makeSessionEntry } from "./attempt-execution.cli.test-support.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";

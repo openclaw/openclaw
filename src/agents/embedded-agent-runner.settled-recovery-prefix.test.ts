@@ -337,7 +337,9 @@ it("forwards admitted fallback policy through embedded dispatch to the actual st
       });
       expect(statusText).toEqual(expect.stringContaining("Model: status-fixture/own"));
       expect(
-        typeof statusText === "string" ? statusText.match(/Fallback chain: ([^\n]+)/)?.[1] : undefined,
+        typeof statusText === "string"
+          ? statusText.match(/Fallback chain: ([^\n]+)/)?.[1]
+          : undefined,
       ).toBe("status-fixture/own");
       expect(result.payloads?.map((payload) => payload.text)).toEqual(["Status checked."]);
       expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();

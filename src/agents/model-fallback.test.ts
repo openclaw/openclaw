@@ -1806,7 +1806,10 @@ describe("fallback recovery eligibility", () => {
       auth: undefined,
     });
     const store = apiKeyStore([primary]);
-    store.profiles["openai:default"] = { ...oauthCredential("openai"), expires: Date.now() + 60_000 };
+    store.profiles["openai:default"] = {
+      ...oauthCredential("openai"),
+      expires: Date.now() + 60_000,
+    };
     store.usageStats = {
       "openai:default": {
         blockedReason: "subscription_limit",

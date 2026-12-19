@@ -9,11 +9,11 @@ import {
   shouldSwitchToLiveModel,
   clearLiveModelSwitchPending,
 } from "../../agents/live-model-switch.js";
+import { providerEntry } from "../../agents/model-auth.fixtures.test-support.js";
 import {
   apiKey,
   model as modelDefinition,
 } from "../../agents/model-catalog-fixtures.test-support.js";
-import { providerEntry } from "../../agents/model-auth.fixtures.test-support.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -84,7 +84,9 @@ function config(workspace: string): Partial<OpenClawConfig> {
         [provider]: providerEntry("https://example.test/v1", {
           api: "openai-completions",
           apiKey: "synthetic-key",
-          models: models.map((id) => modelDefinition(id, id, { contextWindow: 64000, maxTokens: 1000 })),
+          models: models.map((id) =>
+            modelDefinition(id, id, { contextWindow: 64000, maxTokens: 1000 }),
+          ),
         }),
       },
     },
@@ -258,127 +260,127 @@ it.for([false, true])(
     }),
 );
 
-it(
-  "drops the old named-backup account when a host child switches to a strict ordinary selection",
-  ({ onTestFinished, signal }) =>
-    runEventFixture("child-fallback-live-switch", onTestFinished, async (state) => {
-      const childScope = { ...scope, sessionKey: `${scope.sessionKey}-switch` };
-      const targetModel = "backup";
-      const selectedProfile = "fixture:ordinary";
-      const input = config(state.workspaceDir);
-      input.auth = { order: { [provider]: ["fixture:ordinary", "fixture:named"] } };
-      input.agents!.defaults!.subagents = {
-        model: { fallbacks: ["fixture/backup@fixture:named", "fixture/last"] },
-      };
-      const cfg = await configureEventState(state, input);
-      await state.writeAuthProfiles({
-        version: 1,
-        profiles: {
-          "fixture:ordinary": apiKey(provider, "synthetic-ordinary"),
-          "fixture:named": apiKey(provider, "synthetic-named-backup"),
-        },
-      });
-      await replaceSessionEntry(childScope, { ...childEntry });
-      const entered = createDeferred();
-      const release = createDeferred();
-      const calls: string[] = [];
-      const profiles: Array<string | undefined> = [];
-      const admissions: Array<RunEmbeddedAgentParams["preparedRunAdmission"]> = [];
-      model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
-        calls.push(params.model ?? "missing");
-        profiles.push(params.authProfileId);
-        admissions.push(params.preparedRunAdmission);
-        expect(params.trigger).toBe("event");
-        await startEmbeddedTurn(params, "child live switch inference");
-        if (params.model === "child") {
-          entered.resolve();
-          await release.promise;
-          const selected = expectDefined(
-            await shouldSwitchToLiveModel({
-              cfg,
-              sessionKey: childScope.sessionKey,
-              agentId: childScope.agentId,
-              defaultProvider: provider,
-              defaultModel: "primary",
-              currentProvider: provider,
-              currentModel: "child",
-              currentAgentRuntime: "openclaw",
-            }),
-            "persisted live assignment",
-          );
-          await clearLiveModelSwitchPending({
+it("drops the old named-backup account when a host child switches to a strict ordinary selection", ({
+  onTestFinished,
+  signal,
+}) =>
+  runEventFixture("child-fallback-live-switch", onTestFinished, async (state) => {
+    const childScope = { ...scope, sessionKey: `${scope.sessionKey}-switch` };
+    const targetModel = "backup";
+    const selectedProfile = "fixture:ordinary";
+    const input = config(state.workspaceDir);
+    input.auth = { order: { [provider]: ["fixture:ordinary", "fixture:named"] } };
+    input.agents!.defaults!.subagents = {
+      model: { fallbacks: ["fixture/backup@fixture:named", "fixture/last"] },
+    };
+    const cfg = await configureEventState(state, input);
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "fixture:ordinary": apiKey(provider, "synthetic-ordinary"),
+        "fixture:named": apiKey(provider, "synthetic-named-backup"),
+      },
+    });
+    await replaceSessionEntry(childScope, { ...childEntry });
+    const entered = createDeferred();
+    const release = createDeferred();
+    const calls: string[] = [];
+    const profiles: Array<string | undefined> = [];
+    const admissions: Array<RunEmbeddedAgentParams["preparedRunAdmission"]> = [];
+    model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
+      calls.push(params.model ?? "missing");
+      profiles.push(params.authProfileId);
+      admissions.push(params.preparedRunAdmission);
+      expect(params.trigger).toBe("event");
+      await startEmbeddedTurn(params, "child live switch inference");
+      if (params.model === "child") {
+        entered.resolve();
+        await release.promise;
+        const selected = expectDefined(
+          await shouldSwitchToLiveModel({
             cfg,
-            ...childScope,
+            sessionKey: childScope.sessionKey,
+            agentId: childScope.agentId,
             defaultProvider: provider,
             defaultModel: "primary",
-            expectedSelection: selected,
-          });
-          throw new LiveSessionModelSwitchError(selected);
-        }
-        if (params.model === targetModel) {
-          throw new FailoverError("Synthetic strict model unavailable", {
-            reason: "model_not_found",
-            provider,
-            model: params.model,
-          });
-        }
-        return {
-          payloads: [{ text: "completed" }],
-          meta: {
-            durationMs: 1,
-            agentMeta: { sessionId: params.sessionId, provider, model: params.model ?? "backup" },
-          },
-        };
+            currentProvider: provider,
+            currentModel: "child",
+            currentAgentRuntime: "openclaw",
+          }),
+          "persisted live assignment",
+        );
+        await clearLiveModelSwitchPending({
+          cfg,
+          ...childScope,
+          defaultProvider: provider,
+          defaultModel: "primary",
+          expectedSelection: selected,
+        });
+        throw new LiveSessionModelSwitchError(selected);
+      }
+      if (params.model === targetModel) {
+        throw new FailoverError("Synthetic strict model unavailable", {
+          reason: "model_not_found",
+          provider,
+          model: params.model,
+        });
+      }
+      return {
+        payloads: [{ text: "completed" }],
+        meta: {
+          durationMs: 1,
+          agentMeta: { sessionId: params.sessionId, provider, model: params.model ?? "backup" },
+        },
+      };
+    });
+    const target = await captureSessionEventTargetForHost(
+      childScope.agentId,
+      childScope.sessionKey,
+    );
+    const first = enqueueSessionEventForHost("active host completion", {
+      ...childScope,
+      source: "exec",
+      contextKey: "exec:active",
+      expectedTarget: target,
+      abortSignal: signal,
+      deliver: false,
+    });
+    let fresh: ReturnType<typeof enqueueSessionEventForHost> | undefined;
+    try {
+      await withinTest(entered.promise, signal);
+      const patch = await patchModel(cfg, state, targetModel, signal, childScope.sessionKey);
+      expect(patch, JSON.stringify(patch)).toMatchObject({ ok: true });
+      const entry = expectDefined(await readSessionEntryInWorker(childScope), "patched child");
+      expect(entry).toMatchObject({
+        modelOverride: targetModel,
+        modelOverrideSource: "user",
+        liveModelSwitchPending: true,
       });
-      const target = await captureSessionEventTargetForHost(
-        childScope.agentId,
-        childScope.sessionKey,
-      );
-      const first = enqueueSessionEventForHost("active host completion", {
+      expect(entry.modelOverrideFallbackOriginModel).toBeUndefined();
+      release.resolve();
+      const active = await withinTest(first.settled, signal);
+      expect.soft(calls).toEqual(["child", targetModel]);
+      expect.soft(profiles).toEqual(["fixture:ordinary", selectedProfile]);
+      expect(admissions[1]).toBe(admissions[0]);
+      expect.soft(active).toMatchObject({ status: "failed" });
+      const count = calls.length;
+      fresh = enqueueSessionEventForHost("fresh host completion", {
         ...childScope,
         source: "exec",
-        contextKey: "exec:active",
-        expectedTarget: target,
+        contextKey: "exec:fresh",
+        expectedTarget: await captureSessionEventTargetForHost(
+          childScope.agentId,
+          childScope.sessionKey,
+        ),
         abortSignal: signal,
         deliver: false,
       });
-      let fresh: ReturnType<typeof enqueueSessionEventForHost> | undefined;
-      try {
-        await withinTest(entered.promise, signal);
-        const patch = await patchModel(cfg, state, targetModel, signal, childScope.sessionKey);
-        expect(patch, JSON.stringify(patch)).toMatchObject({ ok: true });
-        const entry = expectDefined(await readSessionEntryInWorker(childScope), "patched child");
-        expect(entry).toMatchObject({
-          modelOverride: targetModel,
-          modelOverrideSource: "user",
-          liveModelSwitchPending: true,
-        });
-        expect(entry.modelOverrideFallbackOriginModel).toBeUndefined();
-        release.resolve();
-        const active = await withinTest(first.settled, signal);
-        expect.soft(calls).toEqual(["child", targetModel]);
-        expect.soft(profiles).toEqual(["fixture:ordinary", selectedProfile]);
-        expect(admissions[1]).toBe(admissions[0]);
-        expect.soft(active).toMatchObject({ status: "failed" });
-        const count = calls.length;
-        fresh = enqueueSessionEventForHost("fresh host completion", {
-          ...childScope,
-          source: "exec",
-          contextKey: "exec:fresh",
-          expectedTarget: await captureSessionEventTargetForHost(
-            childScope.agentId,
-            childScope.sessionKey,
-          ),
-          abortSignal: signal,
-          deliver: false,
-        });
-        expect(await withinTest(fresh.settled, signal)).toMatchObject({ status: "failed" });
-        expect(calls.slice(count)).toEqual([targetModel]);
-        expect(profiles.slice(count)).toEqual([selectedProfile]);
-      } finally {
-        release.resolve();
-        await Promise.allSettled([first.settled, fresh?.settled]);
-        await disposeSessionReadContexts();
-      }
-    }),
-);
+      expect(await withinTest(fresh.settled, signal)).toMatchObject({ status: "failed" });
+      expect(calls.slice(count)).toEqual([targetModel]);
+      expect(profiles.slice(count)).toEqual([selectedProfile]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([first.settled, fresh?.settled]);
+      await disposeSessionReadContexts();
+    }
+  }));

@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeTestText } from "../../../test/helpers/normalize-text.js";
 import { saveAuthProfileStore } from "../../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
-import { createClaudeCliBackends, testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import {
+  createClaudeCliBackends,
+  testing as cliBackendsTesting,
+} from "../../agents/cli-backends.test-support.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import {
@@ -20,8 +23,8 @@ import {
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import * as logger from "../../logger.js";
 import { createEmptyPluginSetupRegistry } from "../../plugins/setup-registry.test-support.js";
-import * as statusText from "../../status/status-text.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
+import * as statusText from "../../status/status-text.js";
 import { expectText } from "../../test-utils/text-assertions.js";
 import { buildStatusPluginsReply, buildStatusReply, buildStatusText } from "./commands-status.js";
 import { buildKiraStatusReply, buildStatusReplyForTest } from "./commands-status.test-support.js";
@@ -578,7 +581,10 @@ describe("status fallback policy", () => {
     const config: OpenClawConfig = {
       ...cfg,
       agents: {
-        defaults: { ...cfg.agents!.defaults, models: { "backup/rescue": { alias: "rescue-route" } } },
+        defaults: {
+          ...cfg.agents!.defaults,
+          models: { "backup/rescue": { alias: "rescue-route" } },
+        },
         entries: { main: { model: { primary: "origin/default", fallbacks: ["rescue-route"] } } },
       },
     };

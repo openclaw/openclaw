@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
-import { apiKey, model as definition } from "../../agents/model-catalog-fixtures.test-support.js";
 import { providerEntry } from "../../agents/model-auth.fixtures.test-support.js";
+import { apiKey, model as definition } from "../../agents/model-catalog-fixtures.test-support.js";
 import { prepareResolvedAuthPlanFixture } from "../../agents/runtime-plan/prepare-auth.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
