@@ -11,10 +11,14 @@ import {
   setCliRunnerPrepareTestDeps,
 } from "../../agents/cli-runner/prepare.test-support.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "../../agents/cli-runner/types.js";
+import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
+import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { mockCall } from "../../test-utils/mock-call-assertions.js";
 import { applyJobPatch } from "../service/jobs.js";
+import { resolveDeliveryState } from "../service/timer-trigger.js";
 import { messageToolOutcome } from "./delivery-dispatch.test-fixtures.js";
 import { makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
+import type { runCronEmbeddedAgent } from "./run-embedded.runtime.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as h from "./run.test-harness.js";
 
@@ -321,6 +325,84 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       expect(h.dispatchCronDeliveryMock).toHaveBeenCalledTimes(1);
       dispatch({ deliveryRequested: true, skipDelivery: "heartbeat" });
     });
+
+    it.each([
+      { dispatched: true, threadId: "42", accountId: "bot-a", expected: "unknown" },
+      { dispatched: true, threadId: "43", accountId: "bot-a", expected: "not-delivered" },
+      { dispatched: true, threadId: "42", accountId: "bot-b", expected: "not-delivered" },
+      { dispatched: false, threadId: "42", accountId: "bot-a", expected: "not-delivered" },
+    ])(
+      "records $expected after a lost reply on $accountId topic $threadId (dispatched=$dispatched)",
+      async ({ dispatched, threadId, accountId, expected }) => {
+        const destination = { channel: "telegram", accountId: "bot-a", threadId: 42 };
+        mockAnnounce(destination);
+        h.resolveDeliveryTargetMock.mockResolvedValue(resolvedTarget(destination));
+        const job = makeJob({ ...announce, ...destination }, { toolsAllow: ["message"] });
+        const [{ executeSendAction }, transport] = await Promise.all([
+          import("../../infra/outbound/outbound-send-service.js"),
+          import("../../infra/outbound/message.js"),
+        ]);
+        const lost = new Error("Network request failed", {
+          cause: Object.assign(new Error("socket closed"), { code: "ECONNRESET" }),
+        });
+        const sender = vi.spyOn(transport, "sendMessage").mockImplementation(async (input) => {
+          if (dispatched) {
+            await input.onPlatformSendDispatch?.();
+          }
+          throw lost;
+        });
+        type Run = Parameters<typeof runCronEmbeddedAgent>[0];
+        h.runEmbeddedAgentMock.mockImplementation(async (run: Run) => {
+          const authorization = resolveMessageActionTurnAuthorization({
+            token: run.messageActionTurnCapability,
+            agentId: run.agentId ?? "default",
+            runId: run.runId,
+            sessionId: run.sessionId,
+            sessionKey: run.sessionKey,
+          });
+          await expect(
+            executeSendAction({
+              ctx: {
+                cfg: {},
+                channel: "telegram",
+                channelPlugin: createChannelTestPluginBase({ id: "telegram" }),
+                accountId,
+                dryRun: false,
+                params: {},
+                input: {
+                  cfg: {},
+                  action: "send",
+                  params: {},
+                  actionOrigin: "message-tool",
+                  messageActionAuthorization: authorization,
+                  onPlatformSendDispatch: async () => {},
+                  forceCoreDelivery: true,
+                },
+              },
+              to: target.to,
+              threadId,
+              message: "report",
+            }),
+          ).rejects.toBe(lost);
+          return {
+            payloads: [{ text: lost.message, isError: true }],
+            meta: { agentMeta: { usage }, terminalReply: { disposition: "silent" } },
+          };
+        });
+        try {
+          const result = await runCronIsolatedAgentTurn(makeParams(job));
+          expect(result.status).toBe("error");
+          expect(sender).toHaveBeenCalledTimes(1);
+          expect(result.deliveryAttempted).toBe(expected === "unknown");
+          expect(result.delivery?.delivered).toBe(expected === "unknown" ? undefined : false);
+          const state = resolveDeliveryState({ job, ...result, runStatus: result.status });
+          expect(state.status).toBe(expected);
+          expect(h.dispatchCronDeliveryMock).not.toHaveBeenCalled();
+        } finally {
+          sender.mockRestore();
+        }
+      },
+    );
 
     it("does not dispatch fatal error announces after a verified message-tool delivery", async () => {
       mockAnnounce();

@@ -28,6 +28,7 @@ import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-l
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
+import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import {
@@ -99,6 +100,7 @@ export function createCronPromptExecutor(
       ? "lightweight"
       : undefined;
   const { sourceDelivery, runId, job, agentPayload } = params;
+  let unconfirmedSendToTarget = false;
   const scheduledToolPolicy = resolveCronJobToolPolicyContext(job, agentPayload?.toolsAllow);
   const messageChannel = sourceDelivery.target.channel ?? params.resolvedDelivery.channel;
   if (scheduledToolPolicy?.mode === "account") {
@@ -203,6 +205,9 @@ export function createCronPromptExecutor(
         ? { assertSourceCurrent: params.occurrence.childParent.assertCurrent }
         : {}),
       deliveryAttemptFence: params.deliveryAttemptFence,
+      onUnconfirmedSend: (target) => {
+        unconfirmedSendToTarget ||= sourceDeliveryTargetsMatch(target, sourceDelivery.target);
+      },
       cfg: params.cfgWithAgentDefaults,
       agentId: params.agentId,
       runId,
@@ -641,6 +646,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
+      unconfirmedSendToTarget,
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,
