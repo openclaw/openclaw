@@ -153,14 +153,15 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
 
 ### `models.authStatus`
 
-`models.authStatus` (`operator.read`) reports provider sign-in health for an
-agent. Optional `agentId` selects the agent workspace; omit it for the default.
-The optional `refresh` and `refreshUsage` flags control usage acquisition and
-have different meanings. `refresh: true` forces a provider usage request even
-when the cached usage is still valid. `refreshUsage: true` does not force one:
-it returns cached usage unchanged while the cache is valid, and waits for the
-requested usage instead of returning stale data when a refresh is due. Combine
-both to force a fresh usage request and wait for its result.
+`models.authStatus` (`operator.read`) reports provider sign-in health and usage
+for an agent. Optional `agentId` selects the agent; omit it for the default.
+
+- `refresh: true` re-reads saved sign-ins and starts a provider usage request
+  even when cached usage is still valid. Without `refreshUsage`, the response
+  can still carry the cached usage.
+- `refreshUsage: true` returns valid cached usage unchanged, and waits for a
+  due usage request instead of returning stale usage.
+- Combine both to force a fresh usage request and wait for its result.
 
 When a provider has a refreshable profile, its status row can include
 `oauthAccountActions`, projected from the loaded auth methods:
@@ -183,9 +184,10 @@ and the control labels in [Settings](/web/control-ui/settings#models-and-account
 `models.authLogout` (`operator.admin`, control-plane write) removes saved
 sign-ins. Parameters are `provider` (required), optional `profileIds`,
 `credentialType: "api_key"`, `revoke: true`, and `agentId`. Omit `profileIds`
-to remove every profile for the provider, or pass specific IDs; `credentialType:
-"api_key"` narrows the default selection to API-key profiles that are not key
-references. An unknown profile ID is rejected with `INVALID_REQUEST`.
+to remove every profile for the provider, or pass specific IDs. Without
+`profileIds`, `credentialType: "api_key"` removes only API-key profiles that are
+not key references; the two parameters cannot be combined. An unknown profile
+ID is rejected with `INVALID_REQUEST`.
 
 `revoke: true` disconnects the account at the provider before deleting the
 local profile. It requires exactly one `profileIds` element (otherwise
