@@ -598,37 +598,16 @@ async function gitOutForBaseline(cwd: string, args: string[]): Promise<string | 
   return result.stdout.toString("utf8");
 }
 
-async function collectBaselineCandidates(
-  root: string,
-  baseInfo: { base: string } | null,
-  untrackedPaths?: string[],
-): Promise<{ candidates: BaselineCandidate[]; root: string; truncated: boolean }> {
-  const [trackedText, untracked] = await Promise.all([
-    baseInfo
-      ? gitOutForBaseline(root, ["diff", "-M", baseInfo.base, "--name-status", "-z"])
-      : Promise.resolve(""),
-    untrackedPaths ??
-      gitOutForBaseline(root, ["ls-files", "--others", "--exclude-standard", "-z"]).then((text) =>
-        text === null ? null : text.split("\0").filter(Boolean),
-      ),
-  ]);
-  if (trackedText === null || untracked === null) {
-    return { root, candidates: [], truncated: true };
+function differsFromHead(base: string | undefined, head: string | undefined) {
+  return base !== undefined && head !== undefined && base !== "HEAD" && base !== head;
+}
+
+async function readTrackedBaseline(root: string, base: string | undefined) {
+  if (!base) {
+    return [];
   }
-  const tracked = parseNameStatusZ(trackedText);
-  const candidates = [
-    ...tracked.slice(0, MAX_FILES),
-    ...untracked.slice(0, MAX_UNTRACKED_FILES).map((path) => ({
-      path,
-      status: "added" as const,
-      untracked: true,
-    })),
-  ].toSorted((left, right) => left.path.localeCompare(right.path));
-  return {
-    root,
-    candidates,
-    truncated: tracked.length > MAX_FILES || untracked.length > MAX_UNTRACKED_FILES,
-  };
+  const text = await gitOutForBaseline(root, ["diff", "-M", base, "--name-status", "-z"]);
+  return text === null ? null : parseNameStatusZ(text).slice(0, MAX_FILES + 1);
 }
 
 export async function collectCheckoutDiffBaseline(
@@ -639,29 +618,60 @@ export async function collectCheckoutDiffBaseline(
   if (!checkout) {
     return undefined;
   }
-  const collected = await collectBaselineCandidates(
-    checkout.root,
-    await resolveCheckoutBase(checkout),
-  );
-  const fingerprinted = await fingerprintBaselineCandidates(collected);
+  const { root, head } = checkout;
+  const base = (await resolveCheckoutBase(checkout))?.base;
+  const [tracked, working, listing] = await Promise.all([
+    readTrackedBaseline(root, base),
+    differsFromHead(base, head) ? readTrackedBaseline(root, head) : [],
+    gitOutForBaseline(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
+  ]);
+  if (!tracked || listing === null) {
+    return { version: 1, root, files: [], truncated: true };
+  }
+  if (working?.length && tracked.length <= MAX_FILES) {
+    const paths = new Set(tracked.map((file) => file.path));
+    tracked.push(...working.filter((file) => !paths.has(file.path)));
+  }
+  const untracked = listing.split("\0", MAX_UNTRACKED_FILES + 1).filter(Boolean);
+  const candidates = [
+    ...tracked.slice(0, MAX_FILES),
+    ...untracked.slice(0, MAX_UNTRACKED_FILES).map((path) => ({
+      path,
+      status: "added" as const,
+      untracked: true,
+    })),
+  ].toSorted((left, right) => left.path.localeCompare(right.path));
+  const fingerprinted = await fingerprintBaselineCandidates({ root, candidates });
+  const truncated =
+    !working ||
+    tracked.length > MAX_FILES ||
+    untracked.length > MAX_UNTRACKED_FILES ||
+    fingerprinted.truncated;
   return {
     version: 1,
-    root: collected.root,
+    root,
     files: fingerprinted.files,
-    ...(collected.truncated || fingerprinted.truncated ? { truncated: true } : {}),
+    ...(truncated ? { truncated: true } : {}),
   };
+}
+
+async function readBaselineDescriptors(root: string, base: string | undefined) {
+  const tracked = await readTrackedBaseline(root, base);
+  return new Map(tracked?.slice(0, MAX_FILES).map((file) => [file.path, file]));
 }
 
 async function readDefaultBaseDescriptors(checkout: CheckoutRevision) {
   const base = await resolveCheckoutBase({ ...checkout, baseCommit: undefined });
-  const descriptors = new Map<string, BaselineCandidate>();
-  if (base && base.base !== checkout.baseCommit) {
-    const { candidates } = await collectBaselineCandidates(checkout.root, base, []);
-    for (const candidate of candidates) {
-      descriptors.set(candidate.path, candidate);
-    }
-  }
-  return descriptors;
+  return readBaselineDescriptors(
+    checkout.root,
+    base?.base !== checkout.baseCommit ? base?.base : undefined,
+  );
+}
+
+function isTrackedEdit(file: BaselineCandidate) {
+  return (
+    !file.untracked && !file.oldPath && (file.status === "added" || file.status === "modified")
+  );
 }
 
 async function fingerprintBaselineCandidates(params: {
@@ -689,12 +699,12 @@ async function fingerprintBaselineCandidates(params: {
     let fingerprint = hashBaselineDescriptor(candidate, data.content, data.bytes);
     if (
       params.existing?.checkout.baseCommit &&
-      !candidate.untracked &&
+      isTrackedEdit(candidate) &&
       params.existing.fingerprints.get(candidate.path) !== fingerprint
     ) {
       defaultDescriptors ??= await readDefaultBaseDescriptors(params.existing.checkout);
       const prior = defaultDescriptors.get(candidate.path);
-      if (prior && (prior.status !== candidate.status || prior.oldPath !== candidate.oldPath)) {
+      if (prior && isTrackedEdit(prior) && prior.status !== candidate.status) {
         fingerprint = hashBaselineDescriptor(prior, data.content, data.bytes);
       }
     }
@@ -729,26 +739,20 @@ async function applySessionDiffBaseline(params: {
     return diff;
   }
   const fingerprints = new Map(baseline.files.map((file) => [file.path, file.fingerprint]));
-  if (!diff.files.some((file) => fingerprints.has(file.path))) {
+  const visible = diff.files.filter((file) => fingerprints.has(file.path));
+  if (visible.length === 0) {
     return diff;
   }
-  const candidates =
+  const base = params.branchBase?.base;
+  const descriptors =
     params.scope === "uncommitted" &&
-    params.branchBase?.base !== params.checkout.head &&
-    params.branchBase?.base !== "HEAD" &&
-    diff.files.some((file) => !file.untracked && fingerprints.has(file.path))
-      ? (
-          await collectBaselineCandidates(
-            diff.root,
-            params.branchBase,
-            diff.files.filter((file) => file.untracked).map((file) => file.path),
-          )
-        ).candidates
-      : diff.files;
-  const visiblePaths = new Set(diff.files.map((file) => file.path));
+    differsFromHead(base, params.checkout.head) &&
+    visible.some(isTrackedEdit)
+      ? await readBaselineDescriptors(diff.root, base)
+      : undefined;
   const current = await fingerprintBaselineCandidates({
-    candidates: candidates.filter(
-      (file) => fingerprints.has(file.path) && visiblePaths.has(file.path),
+    candidates: visible.map((file) =>
+      isTrackedEdit(file) ? (descriptors?.get(file.path) ?? file) : file,
     ),
     root: diff.root,
     existing: { checkout: params.checkout, fingerprints },

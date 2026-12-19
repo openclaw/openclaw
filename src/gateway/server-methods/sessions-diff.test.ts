@@ -556,6 +556,77 @@ describe("loadSessionDiff", () => {
     }
   });
 
+  it("keeps new renames visible and filters pre-session restorations to the managed base", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    await drainGlobalSingletonLifecycleState("restart");
+    const stateRoot = tempDir("openclaw-review-baseline-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+    const worktree = { id: randomUUID(), repoRoot, branch: "task" };
+    try {
+      openOpenClawStateDatabase();
+      seedRepo({ "upstream.txt": "zero\n" });
+      repoGit("update-ref", "refs/remotes/origin/main", revision());
+      repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      write("upstream.txt", "one\n");
+      write("old.txt", "original\n");
+      commitFiles("accepted");
+      const baseCommit = revision();
+      repoGit("checkout", "-qb", "task");
+      write("upstream.txt", "two\n");
+      commitFiles("topic");
+      await seedManagedReview(
+        worktree,
+        { sessionKey: "agent:main:s1", sessionId: "s1" },
+        stateRoot,
+        baseCommit,
+      );
+      write("upstream.txt", "one\n");
+      write("copy.txt", "original\n");
+      repoGit("add", "copy.txt");
+      const fresh = await captureSessionDiffBaseline({
+        cwd: repoRoot,
+        workspaceRoot: repoRoot,
+        baseCommit,
+        sessionId: "s1",
+      });
+      const saved = await baseline();
+      expect.soft(fresh).toMatchObject({
+        version: 1,
+        files: [{ path: "copy.txt" }, { path: "upstream.txt" }],
+      });
+      expect(saved).toMatchObject({
+        version: 1,
+        files: [{ path: "copy.txt" }, { path: "old.txt" }, { path: "upstream.txt" }],
+      });
+      const checkChanges = async (
+        expected: { path: string; status: string; oldPath?: string }[],
+      ) => {
+        for (const sessionDiffBaseline of [fresh, saved]) {
+          mockSession(repoRoot, { worktree, sessionDiffBaseline });
+          for (const scope of ["all", "uncommitted"] as const) {
+            for (const summaryOnly of [false, true]) {
+              const result = await readDiff({ scope, summaryOnly });
+              expect
+                .soft(result)
+                .toMatchObject({ root: repoRoot, baseRef: baseCommit, files: expected });
+            }
+          }
+        }
+      };
+      await checkChanges([]);
+      repoGit("rm", "-q", "old.txt");
+      write("upstream.txt", "three\n");
+      await checkChanges([
+        { path: "copy.txt", status: "renamed", oldPath: "old.txt" },
+        { path: "upstream.txt", status: "modified" },
+      ]);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      await drainGlobalSingletonLifecycleState("restart");
+    }
+  });
+
   it("uses the accepted managed base for working, committed, and archived reads", async () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
