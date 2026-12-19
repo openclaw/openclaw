@@ -150,57 +150,12 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
     to replace such a skill anyway.
   - Config mode patches `skills.entries.<skillKey>` values such as `enabled`,
     `apiKey`, and `env`.
-
-### `models.authStatus`
-
-`models.authStatus` (`operator.read`) reports provider sign-in health and usage
-for an agent. Optional `agentId` selects the agent; omit it for the default.
-
-- `refresh: true` re-reads saved sign-ins and starts a provider usage request
-  even when cached usage is still valid. Without `refreshUsage`, the response
-  can still carry the cached usage.
-- `refreshUsage: true` returns valid cached usage unchanged, and waits for a
-  due usage request instead of returning stale usage.
-- Combine both to force a fresh usage request and wait for its result.
-
-When a provider has a refreshable profile, its status row can include
-`oauthAccountActions`, projected from the loaded auth methods:
-
-- `disconnect` is present when an auth method exposes a `revoke` hook; its
-  optional `label` is the method's `disconnectLabel` (otherwise the object is
-  empty and the client supplies its own wording).
-- `manage` is present when an auth method exposes an HTTPS
-  `accountManagementUrl`; it carries that `url` and an optional `label` from
-  `accountManagementLabel`.
-
-The two actions are chosen independently and may come from different auth
-methods. If neither is available, `oauthAccountActions` is omitted entirely.
-The hook-level meaning of these actions is described in
-[Provider setup and auth](/plugins/manifest/setup-and-auth#providerauthchoices-reference)
-and the control labels in [Settings](/web/control-ui/settings#models-and-accounts).
-
-### `models.authLogout`
-
-`models.authLogout` (`operator.admin`, control-plane write) removes saved
-sign-ins. Parameters are `provider` (required), optional `profileIds`,
-`credentialType: "api_key"`, `revoke: true`, and `agentId`. Omit `profileIds`
-to remove every profile for the provider, or pass specific IDs. Without
-`profileIds`, `credentialType: "api_key"` removes only API-key profiles that are
-not key references; the two parameters cannot be combined. An unknown profile
-ID is rejected with `INVALID_REQUEST`.
-
-`revoke: true` disconnects the account at the provider before deleting the
-local profile. It requires exactly one `profileIds` element (otherwise
-`INVALID_REQUEST: revoke requires exactly one profileId`) and an OAuth profile
-with a loaded `revoke` hook; other sign-ins are told to use plain sign-out
-instead. The provider hook gets a 30-second timeout. If it fails, the profile
-is kept and the call returns `UNAVAILABLE` with the provider message plus "The
-sign-in is still saved on this device." Only after the hook succeeds is the
-local profile removed. Without `revoke`, the profile is removed from this
-Gateway only and the provider grant stays valid.
-
-These are the RPC equivalents of the **Sign out on this device** and
-**Disconnect account** actions in [Settings](/web/control-ui/settings#models-and-accounts).
+- `models.authStatus` (`operator.read`) returns provider sign-in and usage
+  status. `refresh: true` re-reads sign-ins and refetches usage;
+  `refreshUsage: true` waits for due usage.
+- `models.authLogout` (`operator.admin`) removes saved sign-ins for `provider`,
+  or only `profileIds`. With one OAuth profile, `revoke: true` first
+  disconnects it at the provider.
 
 ### `models.list` views
 
