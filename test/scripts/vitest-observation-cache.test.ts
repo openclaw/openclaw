@@ -9,6 +9,7 @@ import {
   pruneFsModuleCache,
 } from "../../scripts/ci-run-node-test-shard.mts";
 import { createVitestCacheSlots } from "../../scripts/lib/vitest-cache-slots.mts";
+import { projectWorkspaceEntries } from "../../src/gateway/worker-environments/workspace-path-exclusions.js";
 import { createNodeEvalArgs } from "../../src/test-utils/node-process.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -86,6 +87,16 @@ it.skipIf(process.platform === "win32")(
       expect(directory).toBeTruthy();
       expect(path.isAbsolute(directory)).toBe(true);
       expect(directory.startsWith(spec.cwd + path.sep)).toBe(true);
+      const relative = path.relative(spec.cwd, directory).split(path.sep).join("/");
+      expect(
+        projectWorkspaceEntries(
+          [
+            { path: `${relative}/vitest/fixture/dependencies.json`, type: "file" },
+            { path: `${relative}.lock`, type: "file" },
+          ],
+          () => false,
+        ),
+      ).toEqual([]);
       expect(env.OPENCLAW_VITEST_OBSERVATION_DIR).toBe(spec.env.OPENCLAW_VITEST_OBSERVATION_DIR);
       writeNativeRecord(directory, "previous native record");
       const transformDirectory = path.resolve(spec.cwd, env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!);
@@ -123,19 +134,19 @@ import path from "node:path";
 import { createVitestCacheSlots } from ${JSON.stringify(owner)};
 import { pruneFsModuleCache } from ${JSON.stringify(pruner)};
 fs.mkdirSync("storage");
-fs.symlinkSync(path.resolve("storage"), ".artifacts", "dir");
+fs.symlinkSync(path.resolve("storage"), ".cache", "dir");
 let directory;
 await createVitestCacheSlots()({
   config: "test/vitest/vitest.unit-fast.config.ts", watchMode: false,
   env: { CI: "1", OPENCLAW_VITEST_OBSERVATION_DIR: path.resolve("capture") },
-  cacheAssignment: { kind: "scheduler", root: path.resolve(".artifacts/transforms") },
+  cacheAssignment: { kind: "scheduler", root: path.resolve(".cache/transforms") },
 }, async ({ env }) => {
   directory = env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR;
   fs.mkdirSync(path.join(directory, "vitest", "fixture"), { recursive: true });
   fs.writeFileSync(path.join(directory, "vitest", "fixture", "dependencies.json"), "active record");
   fs.writeFileSync(path.join(directory, "optimizer-state"), "retained");
-  fs.writeFileSync(".artifacts/old-transform", "old");
-  fs.symlinkSync(path.resolve(".artifacts"), "cache-alias", "dir");
+  fs.writeFileSync(".cache/old-transform", "old");
+  fs.symlinkSync(path.resolve(".cache"), "cache-alias", "dir");
   assert.equal(pruneFsModuleCache(path.resolve("cache-alias"), 0).removedFiles, 1);
   assert.equal(fs.readFileSync(path.join(directory, "vitest", "fixture", "dependencies.json"), "utf8"), "active record");
   assert.ok(fs.existsSync(directory + ".lock"));

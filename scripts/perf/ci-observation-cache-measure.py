@@ -66,8 +66,10 @@ clone = f"""
 import {{ clonePersistentCacheSlots }} from {json.dumps((source / 'scripts/ci-run-node-test-shard.mts').as_uri())};
 if (clonePersistentCacheSlots(process.argv[1], 2, 'node') !== 1) throw new Error('Missing seed slot');
 """
-vite_directory = (source / ".artifacts/vitest-observation-cache" /
-                  hashlib.sha256(config.encode()).hexdigest())
+cache_subdir = subprocess.check_output([args.node, "--input-type=module", "--eval",
+    "import { VITEST_OBSERVATION_CACHE_SUBDIR } from './scripts/lib/ci-test-observation-paths.mts'; "
+    "process.stdout.write(VITEST_OBSERVATION_CACHE_SUBDIR);"], cwd=source, text=True)
+vite_directory = source / cache_subdir / hashlib.sha256(config.encode()).hexdigest()
 
 
 def discard_producer_vite_cache(mode):

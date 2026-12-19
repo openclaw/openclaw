@@ -1550,9 +1550,27 @@ describe("test-projects build admission", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["related", "bench"])(
+    "keeps %s on native Vite cache with scheduled transforms",
+    async (command) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-subcommand-"));
+      vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
+      await start([configPath("unit-fast"), "--", command]);
+      await terminal.promise;
+      expect(commands.reader).toHaveBeenCalledOnce();
+      const env = commands.reader.mock.calls[0]![0].env;
+      expect(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR).toBeUndefined();
+      expect(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH).toContain(`${path.sep}slots${path.sep}`);
+    },
+  );
+
   it.for([[], ["--experimental.recordDependencies=true"]])(
     "keeps native cache clearing outside scheduler capture state: %j",
     async (recordingArgs) => {
+      vi.stubEnv("CI", "1");
       vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
       vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
       vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-cache-control-"));

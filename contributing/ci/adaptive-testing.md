@@ -83,7 +83,8 @@ recall denominator.
 
 Scheduler-owned CI `unit-fast` and Markdown runs share a stable Vite cache directory
 per configuration with ordinary cache warming. Cloned transform slots retain
-that identity. Captures lease and clear native dependency records while keeping
+that identity under `.cache/vitest/observations`, outside managed workspace results.
+Captures lease and clear native dependency records while keeping
 optimizer and result caches. Windows, watch mode, caller-owned or disabled caches,
 and unavailable leases retain per-capture isolation. Native dependency recording
 requested without OpenClaw export retains the caller's output location. Native

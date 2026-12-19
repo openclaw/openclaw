@@ -1,6 +1,6 @@
 import path from "node:path";
 
-export const VITEST_OBSERVATION_CACHE_SUBDIR = path.join(".artifacts", "vitest-observation-cache");
+export const VITEST_OBSERVATION_CACHE_SUBDIR = path.join(".cache", "vitest", "observations");
 
 export function isObservationPath(value: unknown): value is string {
   return (

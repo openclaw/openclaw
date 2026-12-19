@@ -1254,6 +1254,7 @@ export async function runVitest(
           watchMode: sourceMode,
           fsModuleCache: execution?.options.fsModuleCache,
           recordDependencies: execution?.options.experimental?.recordDependencies,
+          nonRunCommand: hasNonRunVitestSubcommand(guardedVitestArgs),
           ...(!sourceMode &&
           config &&
           !spawnEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.trim() &&
