@@ -270,7 +270,6 @@ export type ChatItem =
         data: Record<string, unknown>;
       };
       failure?: true;
-      manualRecovery?: true;
       files?: string;
       runError?: RunFailureNotice;
       repeatCount?: number;

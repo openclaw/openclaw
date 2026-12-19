@@ -15,10 +15,8 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { createSessionGoalFixture } from "../../gateway/session-goal.test-support.js";
-import { createExecRequestOwner } from "../../infra/exec-request-context.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import { releaseSessionControllerClaim } from "../../sessions/session-controller.mailbox.js";
-import * as sessionReader from "../../sessions/session-controller.session-reader.js";
 import * as configuredOwners from "../../state/user-channel-identity-operations.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import type { FollowupRun } from "./queue/types.js";
@@ -207,49 +205,6 @@ it("reports a queued event's admission refusal to its source before consuming it
     reason: "lifecycle-invalidated",
   });
   expect(onFailed).toHaveBeenCalledExactlyOnceWith(error);
-});
-
-it("requires an owed exec answer only in its admitted physical session", async () => {
-  const owner = createExecRequestOwner({
-    runId: "failed-source",
-    agentId: "agent",
-    sessionKey: "main",
-    sessionId: "queued-session",
-    storePath: "/synthetic/source/sessions.db",
-  });
-  const target = {
-    storePath: "/synthetic/other/sessions.db",
-    target: { canonicalKey: "main", storeKeys: ["main"] },
-  };
-  const readTarget = vi
-    .spyOn(sessionReader, "getReplyOperationSessionTarget")
-    .mockReturnValue(target);
-  const makeWake = () => {
-    const queued = createRun();
-    queued.run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
-    queued.run.internalEventExecution = {
-      execSourceRunId: "failed-source",
-      execRequestOwners: [owner],
-      failedExecSourceReplyOwed: () => true,
-      onStarted: vi.fn(),
-      onTerminal: vi.fn(),
-    };
-    return queued;
-  };
-  try {
-    const otherStore = await admitted(prepare(makeWake()));
-    expect(otherStore.queued.run.terminalReplyExpectation).toBeUndefined();
-    target.storePath = "/synthetic/source/sessions.db";
-    const matching = await admitted(prepare(makeWake()));
-    expect(matching.queued.run.terminalReplyExpectation).toBe("result-required");
-    const suppressed = makeWake();
-    suppressed.run.internalEventExecution!.deliver = false;
-    expect(
-      (await admitted(prepare(suppressed))).queued.run.terminalReplyExpectation,
-    ).toBeUndefined();
-  } finally {
-    readTarget.mockRestore();
-  }
 });
 
 it.each([

@@ -1,12 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import type { MessagingToolSourceReplyPayload } from "../../agents/embedded-agent-messaging.types.js";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import { prepareEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-preparation.js";
 import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
-import { makeTerminalInput } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import {
+  expectComplete,
+  makeTerminalInput,
+} from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
 import { createUsageAccumulator } from "../../agents/embedded-agent-runner/usage-accumulator.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -23,6 +26,10 @@ import { createDeliverySuite } from "./agent-runner-delivery-suite.test-support.
 import { agentAccountingPersistenceDiagnostic as diagnostic } from "./agent-runner-result-accounting.persistence.test-support.js";
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import { applyPreparedReplyMedia } from "./reply-media-paths.js";
+import {
+  REPLY_OPERATION_RUN_STATE,
+  type ReplyOperationRunState,
+} from "./reply-operation-run-state.js";
 
 const suite = createDeliverySuite();
 const { createFixture } = suite;
@@ -147,6 +154,62 @@ async function prepareLocalReply(
   expect(resolved.result.sourceReplyDeliveryState).toBe(facts.source);
   return scope;
 }
+
+it.each([
+  { expectation: "result-required", delivery: "pending", outcome: "pending" },
+  { expectation: "result-required", delivery: "delivered", outcome: "delivered" },
+  { expectation: "optional", delivery: "missing", outcome: "silent" },
+] as const)(
+  "preserves $delivery custody through silent $expectation result finalization",
+  async ({ expectation, delivery, outcome }) => {
+    const { context, sessionId } = await createFixture();
+    const assistant = buildEmbeddedRunnerAssistant({
+      content: [{ type: "text", text: "NO_REPLY" }],
+      stopReason: "stop",
+    });
+    const attempt = makeEmbeddedRunnerAttempt({
+      assistantTexts: ["NO_REPLY"],
+      lastAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      currentAttemptCompletedAssistant: assistant,
+      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+    });
+    const input = makeTerminalInput({
+      attempt,
+      finalAssistantRawText: "NO_REPLY",
+      replyDeliveryState: delivery,
+      sourceReplyDeliveryState: delivery,
+      runParams: {
+        sessionId,
+        sessionKey: context.sessionKey,
+        runId: context.runId,
+        config: context.cfg,
+        terminalReplyExpectation: expectation,
+      },
+    });
+    const terminal = await resolveEmbeddedRunTerminal(input);
+    expectComplete(terminal);
+    expect(terminal.result.meta.error).toBeUndefined();
+    expect(terminal.result.meta.terminalReply).toEqual({ disposition: "silent" });
+    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+    context.execution.result = terminal.result;
+    context.followupRun.run.terminalReplyExpectation = expectation;
+    const runState: ReplyOperationRunState = {};
+    const observed = vi.fn(async () => {});
+    context.opts = {
+      ...context.opts,
+      [REPLY_OPERATION_RUN_STATE]: runState,
+      resolveReplyDelivery: async () => delivery,
+      onObservedReplyDelivery: observed,
+    };
+
+    expect(await finalizeReplyAgentRun(context)).toBeUndefined();
+    expect(runState.replyCompletion).toEqual({ expectation, outcome });
+    expect(context.replyOperation.result?.kind).not.toBe("failed");
+    expect(observed).toHaveBeenCalledTimes(delivery === "delivered" ? 1 : 0);
+  },
+);
 
 it("publishes a prepared final only after its worker completion commits without host transactions", async () => {
   const fixture = await createFixture();

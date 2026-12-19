@@ -87,11 +87,22 @@ it(
     let launchedCommands = 0;
     let cleanupAttempts = 0;
     const wakeRuns: string[] = [];
+    const failureFrames: Array<{ runId?: string; suppressErrorNotice?: boolean }> = [];
     let completionAttempts = 0;
     let sawRealExit = false;
     const result = "Foreground job finished (exit status 0).";
     const fixture = createChatFixture("failed-exec-wake", {
       onEvent: ({ event, payload }) => {
+        if (event === "chat" && payload && typeof payload === "object" && "state" in payload) {
+          const frame = payload as {
+            state?: string;
+            runId?: string;
+            suppressErrorNotice?: boolean;
+          };
+          if (frame.state === "error") {
+            failureFrames.push(frame);
+          }
+        }
         if (event !== "agent" || !payload || typeof payload !== "object") {
           return;
         }
@@ -177,6 +188,17 @@ it(
         );
         expect(original.status).toBe("error");
         expect(original.endedAt).toEqual(expect.any(Number));
+        await expect
+          .poll(() => failureFrames.filter((frame) => frame.runId === accepted.runId))
+          .toEqual([expect.objectContaining({ suppressErrorNotice: true })]);
+        const pendingHistory = await fixture.client.request<{
+          messages: Array<{ openclawRunError?: { runId?: string } }>;
+        }>("chat.history", { sessionKey });
+        expect(
+          pendingHistory.messages.some(
+            (message) => message.openclawRunError?.runId === accepted.runId,
+          ),
+        ).toBe(false);
         expect(await fs.readFile(path.join(workspace, "started"), "utf8")).toBe("12");
         await fs.writeFile(path.join(workspace, "release"), "");
         await expect

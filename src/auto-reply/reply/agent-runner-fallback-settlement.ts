@@ -1,3 +1,4 @@
+import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
@@ -15,6 +16,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
+import { suppressPendingExecFailureNotice } from "./agent-runner-execution-outcome.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCandidatesResult } from "./agent-runner-fallback-candidate.js";
 import type {
@@ -196,6 +198,17 @@ export async function settleAgentFallbackCycle(params: {
       cycle.modelPatch.captureFallbackFailure(fallbackAttempts) === undefined
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
+    }
+    const failureReason = projectChatErrorDetail(deferredTerminal.metadata.errorObservation)
+      ?.failoverReason;
+    if (
+      (terminalOutcome.status === "timeout" ||
+        failureReason === "timeout" ||
+        failureReason === "unknown") &&
+      suppressPendingExecFailureNotice(turn, cycle.runId)
+    ) {
+      runResult.meta.suppressErrorNotice = true;
+      deferredTerminal.metadata.suppressErrorNotice = true;
     }
     emitSettledLifecycleError(
       terminalError,

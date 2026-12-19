@@ -10,8 +10,8 @@ import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
 import { renderChatComposerNotices } from "../chat-view-notices.tsx";
-import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { ChatFailedReply as ChatNotice } from "./chat-failed-reply.tsx";
+import { readRetiredChatFailureTitle } from "./chat-failure-text.ts";
 import { nativeRows } from "./chat-transcript-rows.ts";
 
 let container: HTMLDivElement;
@@ -141,25 +141,23 @@ it("preserves a saved rate-limit model name before the catalog is available", ()
         description: "Acme is limiting requests to Example Large.",
       },
     }),
-    { failureActionsRunId: "run-a", onChooseRunFailureModel: vi.fn() },
   );
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
-it("keeps diagnostics on actionable failures without displaying unclassified receipts", () => {
+it("shows the provider's reason under classified and unclassified failures", () => {
   const detail = "Upstream provider openai returned 429: Rate limit reached";
   const summary = `⚠️ The AI service is having trouble.\n\nError details: ${detail}`;
   drawNotice(
     failureWith(summary, {
-      cause: { provider: "acme", model: "large", failoverReason: "billing" },
+      cause: { provider: "acme", model: "large", failoverReason: "server_error" },
     }),
   );
-  expect(part("title")?.textContent).toBe("Billing problem");
+  expect(part("title")?.textContent).toBe("The AI service is having trouble.");
   expect(part("details")?.textContent).toBe(detail);
-  const raw = failure(summary);
-  drawNotice(raw);
-  expect(query(".chat-run-failure-row")).toBeNull();
-  expect(raw.runError.summary).toBe(summary);
+  drawNotice(failure(summary));
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  expect(part("details")?.textContent).toBe(detail);
   expect(query(disclosureTarget)).toBeNull();
 });
 
@@ -178,7 +176,6 @@ it("offers one manual retry after the reset elapses without sending automaticall
       isCurrent: () => true,
       latestFailedRunId: () => "run-a",
       canContinue: () => true,
-      openFailureModelPicker: vi.fn(),
       readConfirmedModel: () => ({ modelProvider: "acme", model: "large" }),
     },
   );
@@ -201,19 +198,20 @@ it("offers one manual retry after the reset elapses without sending automaticall
   );
 });
 
-it("keeps a cached unclassified failure hidden before and after lazy loading", async () => {
+it("renders a cached fallback failure without mounting raw diagnostics or a focus target", async () => {
   const summary = "Cached failure details\n  at synthetic stack frame";
-  const item = failure(summary);
-  mountStatefulSolid(nativeRows.notice, { item }, container);
-  expect(query(".chat-run-failure-row")).toBeNull();
-  await vi.dynamicImportSettled();
-  await waitForSolid(() => expect(query(".chat-retired-failure")).not.toBeNull());
-  expect(query(".chat-run-failure-row, button, " + disclosureTarget)).toBeNull();
-  expect(container.textContent?.trim()).toBe("");
-  expect(item.runError.summary).toBe(summary);
+  mountStatefulSolid(nativeRows.notice, { item: failure(summary) }, container);
+  expect(query('[data-chat-row-key="failure"]')).not.toBeNull();
+  expect(container.textContent?.trim()).toBe("Couldn’t finish this reply");
+  await waitForSolid(() =>
+    expect(container.querySelectorAll(".chat-run-failure__heading svg")).toHaveLength(1),
+  );
+  expect(container.textContent?.trim()).toBe("Couldn’t finish this reply");
+  expect(query(".chat-run-failure__heading svg")?.getAttribute("aria-hidden")).toBe("true");
+  expect(query("button, " + disclosureTarget)).toBeNull();
 });
 
-it("does not treat a curated legacy title as an available recovery", () => {
+it("preserves a curated legacy title without rendering its diagnostic tail", () => {
   const title = "The session ended before the reply was saved.";
   const item = failure(title + "\n  at synthetic stack frame");
   drawNotice(
@@ -221,53 +219,61 @@ it("does not treat a curated legacy title as an available recovery", () => {
     { failureActionsRunId: item.runError.runId, onRetryRun: vi.fn() },
   );
   expect(part("retry")).toBeNull();
-  expect(query(".chat-run-failure-row")).toBeNull();
-  expect(container.textContent?.trim()).toBe("");
+  expect(part("title")?.textContent).toBe(title);
+  expect(container.textContent?.trim()).toBe(title);
   expect(query(disclosureTarget)).toBeNull();
 });
 
-it("hides retry-only transcript and live notices without altering the receipt", async () => {
-  const summary = "The AI service needs a short break.";
+it("describes an unclassified failed reply and offers only admitted actions", async () => {
+  const summary = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const message = {
     role: "custom",
     content: summary,
     timestamp: 1,
     openclawRunError: { runId: "run-a", summary },
   };
-  const [item] = projectChatSystemNotice({ kind: "message", key: "failure", message });
+  const items = projectChatSystemNotice({ kind: "message", key: "failure", message });
+  expect(items).toHaveLength(1);
+  const item = items[0];
   if (item?.kind !== "notice") {
     throw new Error("Expected failure notice");
   }
   const onRetry = vi.fn();
   drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: onRetry });
-  expect(query(".chat-run-failure-row")).toBeNull();
-  expect(onRetry).not.toHaveBeenCalled();
-  expect(message.openclawRunError.summary).toBe(summary);
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  expect(part("description")?.textContent).toBe(
+    "An unexpected error stopped the reply before it was complete.",
+  );
+  expect(container.textContent).not.toContain("⚠");
+  expect(query(disclosureTarget)).toBeNull();
+  expect(container.textContent).not.toContain("The AI service needs a short break");
+  expect(part("retry")?.matches(".btn.primary")).toBe(true);
+  retry();
+  expect(onRetry).toHaveBeenCalledExactlyOnceWith("run-a");
   for (const runId of ["run-a", "run-b"]) {
     const view = mountSolid(() =>
       renderChatComposerNotices({ messages: [message], runError: { runId, summary } }),
     );
-    await vi.dynamicImportSettled();
-    await waitForSolid(() => expect(view.container.querySelector(".chat-error")).toBeNull());
+    await waitForSolid(() =>
+      expect(view.container.querySelector(".chat-error") === null).toBe(runId === "run-a"),
+    );
   }
 });
 
-it("keeps a repair action focused on refresh but not across failed runs", async () => {
+it("keeps Try again focused on refresh but not across failed runs", async () => {
   const onRetry = vi.fn();
-  const item = failureWith("First failure\nFirst details", {
-    presentation: { title: "Refresh this conversation.", recoveries: ["refresh"] },
-  });
+  const item = failure("First failure\nFirst details");
   const view = mountStatefulSolid(
     nativeRows.notice,
     {
       item,
-      recovery: { failureActionsRunId: "run-a", onRefreshRunFailure: onRetry },
+      recovery: { failureActionsRunId: "run-a", onRetryRun: onRetry },
     },
     container,
   );
-  await waitForSolid(() => expect(part("action")).not.toBeNull());
+  await waitForSolid(() => expect(part("retry")).not.toBeNull());
   const host = query("openclaw-chat-run-failure-notice");
-  const button = part("action");
+  const button = part("retry");
   button?.focus();
   expect(container.textContent).not.toContain("First details");
 
@@ -276,8 +282,8 @@ it("keeps a repair action focused on refresh but not across failed runs", async 
   const summary = `⚠️ ${detail}`;
   const update = (runId: string) =>
     view.update({
-      item: { ...item, runError: { ...item.runError, runId, summary } },
-      recovery: { failureActionsRunId: runId, onRefreshRunFailure: nextRetry },
+      item: { ...item, runError: { runId, summary } },
+      recovery: { failureActionsRunId: runId, onRetryRun: nextRetry },
     });
   update("run-a");
   expect(query("openclaw-chat-run-failure-notice")).toBe(host);
@@ -289,21 +295,19 @@ it("keeps a repair action focused on refresh but not across failed runs", async 
   expect(nextRetry).toHaveBeenCalledExactlyOnceWith("run-a");
 
   update("run-b");
-  await waitForSolid(() => expect(part("action")).not.toBeNull());
-  expect(part("action")).not.toBe(button);
+  await waitForSolid(() => expect(part("retry")).not.toBeNull());
+  expect(part("retry")).not.toBe(button);
 });
 
 it.each([{ failureActionsRunId: "run-b" }, { failureActionsRunId: "run-a", runActive: true }])(
   "removes recovery actions when the run is no longer eligible: %j",
   (recovery) => {
-    const item = failureWith("Failure details", {
-      presentation: { title: "Refresh this conversation.", recoveries: ["refresh"] },
-    });
-    const actions = { onRefreshRunFailure: vi.fn() };
+    const item = failure("Failure details");
+    const actions = { onRetryRun: vi.fn() };
     drawNotice(item, { failureActionsRunId: "run-a", ...actions });
-    expect(query(".chat-run-failure__action")).not.toBeNull();
+    expect(query(".chat-run-failure__retry")).not.toBeNull();
     drawNotice(item, { ...recovery, ...actions });
-    expect(query(".chat-run-failure__action")).toBeNull();
+    expect(query(".chat-run-failure__retry")).toBeNull();
     expect(query("button")).toBeNull();
   },
 );
@@ -317,7 +321,7 @@ it("keeps ordinary assistant warning text as authored content", () => {
   expect(projectChatSystemNotice(item)).toEqual([item]);
 });
 
-it("requires a runnable repair rather than a structured title or retry", () => {
+it("shows only the structured title when no recovery can run", () => {
   const item = failureWith("Legacy provider text must not leak into the new presentation.", {
     presentation: {
       title: "OpenClaw couldn’t finish this reply.",
@@ -325,29 +329,25 @@ it("requires a runnable repair rather than a structured title or retry", () => {
     },
   });
   drawNotice(item);
-  expect(query(".chat-run-failure-row")).toBeNull();
-  drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: vi.fn() });
-  expect(query(".chat-run-failure-row")).toBeNull();
-  const choose = vi.fn();
-  drawNotice(item, { failureActionsRunId: "run-a", onChooseRunFailureModel: choose });
-  part("action")?.click();
-  expect(choose).toHaveBeenCalledExactlyOnceWith("run-a");
+  expect(part("title")?.textContent).toBe("OpenClaw couldn’t finish this reply.");
+  expect(query(".chat-run-failure--card")).toBeNull();
+  expect(query("button")).toBeNull();
   expect(container.textContent).not.toContain("Legacy provider text");
+  drawNotice(item, { failureActionsRunId: "run-a", onRetryRun: vi.fn() });
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+  expect(part("description")?.textContent).toBe(
+    "An unexpected error stopped the reply before it was complete.",
+  );
+  expect(part("actions")?.textContent).toBe("Try again");
 });
 
 it("shows the grouped failure count without offering another retry", () => {
-  const item = failureWith("Conversation state unavailable", {
-    cause: { provider: "acme", code: "item_conflict" },
-  });
+  const item = failure("Rate-limit recovery stopped");
   const onRetryRun = vi.fn();
-  const recovery = {
-    failureActionsRunId: "run-a",
-    onRetryRun,
-    onChooseRunFailureModel: vi.fn(),
-  };
+  const recovery = { failureActionsRunId: "run-a", onRetryRun };
   drawNotice({ ...item, repeatCount: 3 }, recovery);
   expect(part("retry")).toBeNull();
-  expect(query(".chat-run-failure--card")).not.toBeNull();
+  expect(query(".chat-run-failure--card")).toBeNull();
   expect(part("repeat")?.textContent).toBe("· 3 times");
   drawNotice(item, recovery);
   expect(part("repeat")).toBeNull();
@@ -485,7 +485,7 @@ it("uses the provider display name when projecting an older sign-in notice", () 
   expect(part("title")?.textContent).toBe("OpenClaw couldn’t sign in to Acme Cloud.");
 });
 
-it("hides a structured title with only undisplayed details", () => {
+it("stays inline when a structured notice has a title and only undisplayed details", () => {
   const item = failureWith("Compatibility diagnostics are not public details.", {
     presentation: {
       title: "The reply stopped.",
@@ -494,7 +494,7 @@ it("hides a structured title with only undisplayed details", () => {
   });
   drawNotice(item);
   expect(query(".chat-run-failure--card")).toBeNull();
-  expect(container.textContent?.trim()).toBe("");
+  expect(container.textContent?.trim()).toBe("The reply stopped.");
   expect(query("button, " + disclosureTarget)).toBeNull();
 });
 
@@ -502,6 +502,7 @@ it.each<{
   cause: RunFailureCause | undefined;
   action: NonNullable<Parameters<typeof ChatNotice>[0]["recovery"]>;
 }>([
+  { cause: undefined, action: { onRetryRun: vi.fn() } },
   {
     cause: { provider: "acme", failoverReason: "auth" },
     action: { runFailureModelsAction: () => vi.fn() },
@@ -514,10 +515,7 @@ it.each<{
     cause: { provider: "acme", code: "harness_update_required" },
     action: { onStartNewSession: vi.fn() },
   },
-  {
-    cause: { provider: "acme", failoverReason: "rate_limit" },
-    action: { onChooseRunFailureModel: vi.fn() },
-  },
+  { cause: { provider: "acme", failoverReason: "rate_limit" }, action: {} },
 ])("keeps a retired card hidden with unavailable actions ($cause)", ({ cause, action }) => {
   const base = failure("A failure receipt without stored presentation");
   const item = { ...base, runError: { ...base.runError, cause } };
@@ -584,6 +582,58 @@ it("retires a failure after a delivered terminal answer, not commentary", () => 
   expect(receipt.openclawRunError.summary).toBe("Private synthetic diagnostic");
 });
 
+it("keeps explicitly text-only notices and non-retryable streaks in history", () => {
+  const item = failure("The reply stopped.");
+  const recovery = { failureRetirement: () => "hidden" as const };
+  drawNotice({ ...item, repeatCount: 3 }, recovery);
+  expect(part("title")?.textContent).toBe("Couldn’t finish this reply");
+  drawNotice(
+    { ...item, runError: { ...item.runError, presentation: { title: item.runError.summary } } },
+    recovery,
+  );
+  expect(part("title")?.textContent).toBe("The reply stopped.");
+  expect(query(".chat-run-failure--card, button")).toBeNull();
+});
+
+it.each([
+  {
+    cause: { provider: "acme", failoverReason: "tls_certificate" },
+    title: "Couldn't connect securely to the AI service.",
+  },
+  {
+    cause: { provider: "acme", code: "harness_update_required" },
+    title: undefined,
+  },
+  {
+    cause: { provider: "acme", failoverReason: "auth" },
+    curatedTitle: "Sign-in failed",
+    title: "Sign-in failed",
+  },
+  {
+    cause: { provider: "acme", failoverReason: "auth" },
+    curatedTitle: "Check the provider's sign-in settings.",
+    title: undefined,
+  },
+] satisfies Array<{ cause: RunFailureCause; curatedTitle?: string; title?: string }>)(
+  "uses the same safe inline title for retired typed failures ($cause)",
+  ({ cause, curatedTitle, title }) => {
+    const item = failure("Private synthetic diagnostic");
+    const runError = {
+      ...item.runError,
+      cause,
+      ...(curatedTitle
+        ? { summaryAsTitle: true as const, presentation: { title: curatedTitle } }
+        : {}),
+    };
+    const retired = { ...item, runError };
+    expect(readRetiredChatFailureTitle(runError)).toBe(title);
+    drawNotice(retired, { failureRetirement: () => "hidden" });
+    expect(part("title")?.textContent).toBe(title);
+    expect(query(".chat-run-failure--card, button")).toBeNull();
+    expect(container.textContent).not.toContain("Private synthetic diagnostic");
+  },
+);
+
 it("renders structured descriptions and only runnable, native actions", () => {
   const message = {
     role: "custom",
@@ -621,7 +671,9 @@ it("renders structured descriptions and only runnable, native actions", () => {
   expect(part("action")?.matches(".btn.primary")).toBe(true);
   drawNotice(item, { failureActionsRunId: "run-a", runActive: true, onRefreshRunFailure });
   expect(part("actions")).toBeNull();
-  expect(query(".chat-run-failure-row")).toBeNull();
+  expect(query(".chat-run-failure--card")).not.toBeNull();
+  expect(part("title")?.textContent).toBe("The AI service stopped.");
+  expect(part("description")?.textContent).toBe("Your earlier reply is still here.");
   expect(query(disclosureTarget)).toBeNull();
   expect(container.textContent).not.toContain("Public diagnostic note");
   const onStartNewSession = vi.fn();
@@ -729,119 +781,4 @@ it("keeps an update session incognito when the failed conversation was incognito
     model: "openai/gpt-6.2-sol",
     agentRuntime: "openclaw",
   });
-});
-
-it("preserves native manual system repair guidance and retained file names", async () => {
-  await loadNoticeContent.preload();
-  const cases = [
-    {
-      title: 'Task "Review notes" needs your input',
-      guidance: "Send a message to continue.",
-      message: {
-        role: "custom",
-        customType: "subagent-completion-notice",
-        display: true,
-        content:
-          'Task "Review notes" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
-        details: { runId: "synthetic-helper-run" },
-      },
-    },
-    {
-      title: "OpenClaw couldn’t load one or more images",
-      guidance: "Send the missing images again.",
-      message: {
-        role: "custom",
-        customType: "openclaw.system-note",
-        display: true,
-        content: "System note: 1 image attachment could not be loaded.",
-        details: {
-          source: "prompt-image-hydration",
-          runId: "synthetic-image-run",
-          failedMediaCount: 1,
-        },
-      },
-    },
-    {
-      title: "“Inventory check” couldn’t start",
-      guidance: "OpenClaw couldn’t sign in. Check your account in Models.",
-      message: {
-        role: "assistant",
-        provider: "openclaw",
-        model: "automation-result",
-        openclawAutomation: {
-          kind: "cron",
-          jobId: "inventory",
-          runId: "synthetic-automation-run",
-        },
-        idempotencyKey: "cron-failure-alert:inventory:1",
-        content:
-          'Automation "Inventory check" could not run: no account is signed in for its model.',
-      },
-    },
-    {
-      title: "Some files were too large to save",
-      guidance:
-        "OpenClaw saved your other changes. To keep these files, open Files, select each one, and choose Download.",
-      file: "field-notes.csv",
-      message: {
-        role: "custom",
-        customType: "cloud-workspace-history-note",
-        display: true,
-        content: 'These files exceed the transfer limit.\n\n- "reports/field-notes.csv"',
-      },
-    },
-  ];
-  for (const row of cases) {
-    const [item] = projectChatSystemNotice({
-      kind: "message",
-      key: "repair",
-      message: row.message,
-    });
-    if (item?.kind !== "notice") {
-      throw new Error("Expected native repair notice");
-    }
-    drawNotice(item);
-    expect(container.textContent).toContain(row.title);
-    expect(container.textContent).toContain(row.guidance);
-    if ("file" in row) {
-      expect(container.textContent).toContain(row.file);
-    }
-  }
-});
-
-it("keeps legacy and retry-only system failures hidden", async () => {
-  await loadNoticeContent.preload();
-  const messages = [
-    {
-      role: "custom",
-      customType: "subagent-completion-notice",
-      display: true,
-      content:
-        'Couldn\'t deliver the automatic follow-up from "Review notes". Its status is saved for the next turn.',
-      details: { runId: "synthetic-helper-run" },
-    },
-    {
-      role: "custom",
-      customType: "openclaw.system-note",
-      display: true,
-      content: "System note: 1 image attachment could not be loaded.",
-    },
-    {
-      role: "custom",
-      customType: "session-snooze-failed",
-      display: true,
-      details: {
-        outcome: "failed",
-      },
-      content: "The requested snooze time could not be saved.",
-    },
-  ];
-  for (const message of messages) {
-    const [item] = projectChatSystemNotice({ kind: "message", key: "unactionable", message });
-    if (item?.kind !== "notice") {
-      throw new Error("Expected projected system notice");
-    }
-    drawNotice(item);
-    expect(container.textContent).toBe("");
-  }
 });

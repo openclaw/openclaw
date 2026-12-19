@@ -4883,6 +4883,7 @@
     "native.apple.d3e1d54154887d17": "Pide al propietario una invitación privada de nodo.",
     "native.apple.d4015177cb634fc6": "Archivos leídos y modificados",
     "native.apple.d40597f2d391f8cf": "La entrada de audio seleccionada no tiene un formato Float32 utilizable",
+    "native.apple.d40aee7f93a6d731": "No se pudo cargar un archivo adjunto. Revisa el mensaje y vuelve a adjuntar el archivo antes de enviarlo.",
     "native.apple.d41a945dcaad4944": "El pin guardado del certificado TLS de %@ ya no coincide con el certificado del Gateway. Este dispositivo confía en el nuevo certificado; esto suele deberse a la rotación de certificados.",
     "native.apple.d45ae0bafb4079af": "No se pudo reproducir la respuesta por voz. Léela en el chat.",
     "native.apple.d4693fe5e971933d": "No se pudieron actualizar las habilidades.",

@@ -4,6 +4,7 @@ import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import {
   getReplyPayloadMetadata,
+  isHostNoticePayload,
   isReplyPayloadTerminalContent,
   type ReplyPayload,
 } from "../reply-payload.js";
@@ -64,13 +65,14 @@ export async function requireQueuedReplyDelivery(params: {
   }
 }
 
-export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
+export function createReplyTurnLedger(
+  dispatcher: ReplyDispatcher,
+  options?: { onTerminalDelivered?: () => void },
+) {
   const outcomes = new Set<ReplyDispatchDeliveryOutcome>();
   let pendingDelivery = false;
   let terminalDelivery: ReplyDeliveryState = "missing";
-  let answerDelivery: ReplyDeliveryState = "missing";
   let queuedTerminalDeliveries = 0;
-  let queuedAnswerDeliveries = 0;
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
     kind: ReplyDispatchKind,
@@ -101,11 +103,12 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       const metadata = getReplyPayloadMetadata(payload);
       if (
         payload.isError !== true &&
+        (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
-        answerDelivery !== "delivered"
+        delivery === "delivered"
       ) {
-        answerDelivery = delivery;
+        options?.onTerminalDelivered?.();
       }
     }
   };
@@ -134,17 +137,9 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       kind !== "tool" &&
       (isReplyPayloadTerminalContent(payload) ||
         (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
-    const metadata = getReplyPayloadMetadata(payload);
-    const answer =
-      terminal &&
-      payload.isError !== true &&
-      !metadata?.runFailureReply &&
-      !metadata?.terminalProviderError;
     queuedTerminalDeliveries += Number(terminal);
-    queuedAnswerDeliveries += Number(answer);
     const outcome = capture.promise.then((settled) => {
       queuedTerminalDeliveries -= Number(terminal);
-      queuedAnswerDeliveries -= Number(answer);
       recordDelivery(kind, payload, settled, capture.hasPendingDelivery());
       return settled;
     });
@@ -201,10 +196,9 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     hasObservedDelivery: () => outcomes.has("delivered"),
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
-    resolveTerminalDelivery: (scope?: "answer"): ReplyDeliveryState => {
-      const delivery = scope === "answer" ? answerDelivery : terminalDelivery;
-      const queued = scope === "answer" ? queuedAnswerDeliveries : queuedTerminalDeliveries;
-      return delivery === "missing" && queued > 0 ? "pending" : delivery;
-    },
+    resolveTerminalDelivery: (): ReplyDeliveryState =>
+      terminalDelivery === "missing" && queuedTerminalDeliveries > 0
+        ? "pending"
+        : terminalDelivery,
   };
 }

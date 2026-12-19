@@ -23,6 +23,10 @@ import {
   readErrorCauses,
 } from "../../infra/errors.js";
 import {
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
+import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
@@ -197,13 +201,28 @@ export function createFollowupRunner(
     let terminalReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
+    const followupExecRequestOwners = new Set<ExecRequestOwner>(
+      queued.run.internalEventExecution?.execRequestOwners ?? [],
+    );
+    const onExecRequestOwnersCaptured = (owners: readonly ExecRequestOwner[]) => {
+      for (const owner of owners) {
+        if (terminalReplySent) {
+          owner.unansweredUserReply = false;
+        } else {
+          followupExecRequestOwners.add(owner);
+        }
+      }
+    };
     const onObservedReplyDelivery = async (terminal = true) => {
+      const firstTerminal = terminal && !terminalReplySent;
       terminalReplySent ||= terminal;
-      if (visibleReplySent) {
-        return;
+      if (terminal) {
+        setExecRequestOwnersUnansweredUserReply([...followupExecRequestOwners], false);
       }
       visibleReplySent = true;
-      await defaults.opts?.onObservedReplyDelivery?.();
+      if (firstTerminal) {
+        await defaults.opts?.onObservedReplyDelivery?.();
+      }
     };
     const deliverProgress = async (
       turn: AdmittedFollowupTurn,
@@ -274,6 +293,7 @@ export function createFollowupRunner(
           defaults,
           onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
           onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
+          onExecRequestOwnersCaptured,
         }),
       );
       disposition = { kind: "consumed" };

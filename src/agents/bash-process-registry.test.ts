@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { createExecRequestOwner, withExecRequestOwners } from "../infra/exec-request-context.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
   acknowledgeNotifyOnExitFrom,
@@ -9,6 +10,7 @@ import {
   clearFinishedSessionsForScopes,
   deleteSession,
   getFinishedSession,
+  hasPendingOrdinaryExecResult,
   isProcessSessionIdTaken,
   listFinishedSessions,
   markBackgrounded,
@@ -139,6 +141,34 @@ it("observes a durable process while unrelated background commands keep finishin
     markExited(makeSession({ id: `ordinary-${i}` }), 0, null, "completed");
   }
   expect(observe).toHaveBeenCalledOnce();
+});
+
+it("retains only an original ordinary command with a pending completion route", () => {
+  const owner = createExecRequestOwner({ runId: "original-run", sessionId: "original-session" });
+  const session = withExecRequestOwners(
+    createProcessSessionFixture({ id: "ordinary-result", backgrounded: true }),
+    [owner],
+  );
+  session.startedByRunId = "original-run";
+  session.sessionKey = "agent:main:ordinary-result";
+  addSession(session);
+  expect(hasPendingOrdinaryExecResult(owner)).toBe(true);
+  expect(hasPendingOrdinaryExecResult(createExecRequestOwner(owner.identity))).toBe(false);
+  session.independentService = true;
+  expect(hasPendingOrdinaryExecResult(owner)).toBe(false);
+  delete session.independentService;
+  session.resumesYieldedRun = true;
+  expect(hasPendingOrdinaryExecResult(owner)).toBe(false);
+  delete session.resumesYieldedRun;
+  session.notifyOnExit = false;
+  expect(hasPendingOrdinaryExecResult(owner)).toBe(false);
+  session.notifyOnExit = true;
+  markExited(session, 0, null, "completed");
+  expect(hasPendingOrdinaryExecResult(owner)).toBe(false);
+  recordNotifyOnExitRemoval(session, () => true);
+  expect(hasPendingOrdinaryExecResult(owner)).toBe(true);
+  owner.controller.abort();
+  expect(hasPendingOrdinaryExecResult(owner)).toBe(false);
 });
 
 it("suppresses a notify-on-exit event when terminal poll acknowledgement wins the race", () => {

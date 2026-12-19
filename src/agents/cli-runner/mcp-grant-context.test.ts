@@ -145,5 +145,10 @@ describe("buildCliMcpGrantContext", () => {
     }
     expect(buildGrant({ chatId: " D01234567 " }).nativeChannelId).toBe("D01234567");
     expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
+    expect(buildGrant()).not.toHaveProperty("progressCardVisibleInChat");
+    expect(
+      buildGrant({ messageProvider: "whatsapp", progressCardVisibleInChat: false })
+        .progressCardVisibleInChat,
+    ).toBe(false);
   });
 });

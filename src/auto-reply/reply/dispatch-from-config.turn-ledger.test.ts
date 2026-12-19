@@ -1,6 +1,8 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import { createIdleReplyDispatcher } from "../../plugins/reply-dispatch.test-support.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -66,24 +68,50 @@ it("does not authorize another final after an adapter copies a terminal payload"
   expect(deliver).toHaveBeenCalledOnce();
   expect(ledger.hasObservedDelivery()).toBe(true);
   expect(ledger.resolveTerminalDelivery()).toBe("pending");
-  expect(ledger.resolveTerminalDelivery("answer")).toBe("pending");
 });
 
 it("records routed settlements only when delivered and contentful", () => {
-  const ledger = createReplyTurnLedger(createIdleReplyDispatcher());
+  const onTerminalDelivered = vi.fn();
+  const ledger = createReplyTurnLedger(createIdleReplyDispatcher(), { onTerminalDelivered });
+  for (const notice of [
+    createMissingReplyNotice(),
+    { text: "Provider request failed.", isError: true },
+    setReplyPayloadMetadata({ text: "Run failed." }, { runFailureReply: true }),
+    setReplyPayloadMetadata({ text: "Provider failed." }, { terminalProviderError: true }),
+  ]) {
+    ledger.recordRoutedDelivery("final", notice, { ok: true, delivered: true });
+  }
+  expect(ledger.resolveTerminalDelivery()).toBe("delivered");
+  expect(onTerminalDelivered).not.toHaveBeenCalled();
   ledger.recordRoutedDelivery(
     "final",
     { text: "suppressed" },
     { ok: true, delivered: false, reason: "channel_transform" },
   );
   ledger.recordRoutedDelivery("final", { text: "" }, { ok: true, delivered: true });
-  expect(ledger.mayHaveDelivered()).toBe(false);
+  expect(onTerminalDelivered).not.toHaveBeenCalled();
   ledger.recordRoutedDelivery(
     "final",
-    { mediaUrl: "https://example.com/seatmap.png" },
+    { text: "The requested answer." },
+    { ok: true, delivered: true, ambiguous: true },
+  );
+  expect(onTerminalDelivered).not.toHaveBeenCalled();
+  ledger.recordRoutedDelivery(
+    "final",
+    { mediaUrl: "https://example.test/seatmap.png" },
     { ok: true, delivered: true },
   );
   expect(ledger.mayHaveDelivered()).toBe(true);
+  expect(onTerminalDelivered).toHaveBeenCalledOnce();
+  ledger.recordRoutedDelivery(
+    "final",
+    setReplyPayloadMetadata(
+      { text: "The requested status.", isStatusNotice: true },
+      { commandReply: true },
+    ),
+    { ok: true, delivered: true },
+  );
+  expect(onTerminalDelivered).toHaveBeenCalledTimes(2);
 });
 
 it.each([false, true])(
@@ -101,7 +129,7 @@ it.each([false, true])(
       abortController.abort();
     }
     try {
-      expect(ledger.resolveTerminalDelivery("answer")).toBe("pending");
+      expect(ledger.resolveTerminalDelivery()).toBe("pending");
       await expect(
         alreadyAborted ? Promise.race([settled, Promise.resolve("pending")]) : settled,
       ).resolves.toBe("aborted");

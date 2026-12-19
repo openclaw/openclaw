@@ -5,10 +5,6 @@ import type { Page, Locator } from "playwright";
 import { assert, expect, it } from "vitest";
 import { renderFormatErrorCopy } from "../../../src/agents/failover/assistant-request-failure-copy.js";
 import { projectChatDisplayMessage } from "../../../src/gateway/chat-display-projection.core.js";
-import {
-  SESSION_REFRESH_GUIDANCE,
-  SESSION_REFRESH_PRESENTATION,
-} from "../../../src/shared/run-failure-notice.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -104,8 +100,7 @@ suite.define(() => {
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
             waitUntil: "domcontentloaded",
           });
-          await page.locator(".agent-chat__input textarea").waitFor();
-          expect(await page.locator(".chat-run-failure-row").count()).toBe(0);
+          await page.locator(".chat-run-failure-row").getByRole("status").waitFor();
         } finally {
           loadCard.resolve();
         }
@@ -185,21 +180,20 @@ suite.define(() => {
         ],
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      const thread = page.locator(".chat-thread");
-      await thread.getByText("Check the model configuration.", { exact: true }).waitFor();
-      expect(await thread.locator(".chat-run-failure").count()).toBe(0);
-      expect(await thread.textContent()).not.toContain("Service tier fast");
+      const notice = page.locator(".chat-run-failure");
+      await notice.getByText("Couldn’t finish this reply", { exact: true }).waitFor();
+      expect(await notice.textContent()).not.toContain("Service tier fast");
+      expect(await notice.locator("button, [popover], [tabindex]").count()).toBe(0);
       expect(content).toContain(String.raw`C\:\\`);
     });
   });
 
-  it("keeps the submitted request without a dead-end background failure notice", async () => {
+  it("does not offer a history refresh for a failed background result", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
       const gateway = await installMockGateway(page, { sessionKey, historyMessages: [] });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       const { runId } = await sendPrompt(page, gateway, "Summarize the project notes.");
       const diagnostic = "Error: Invalid background result placement marker";
-      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       await gateway.emitGatewayEvent("chat", {
         sessionKey,
         runId,
@@ -207,13 +201,11 @@ suite.define(() => {
         state: "error",
         errorMessage: diagnostic,
       });
-      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
-      await page
-        .locator(".chat-thread")
-        .getByText("Summarize the project notes.", { exact: true })
-        .waitFor();
-      expect(await page.locator(".chat-error--reply").count()).toBe(0);
-      expect(await page.locator(".chat-thread").textContent()).not.toContain(diagnostic);
+      const notice = page.locator(".chat-error--reply");
+      await notice.getByText(diagnostic, { exact: true }).waitFor();
+      expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
+      await notice.getByRole("button", { name: "Dismiss error" }).click();
+      await notice.waitFor({ state: "hidden" });
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     });
   });
@@ -323,7 +315,7 @@ suite.define(() => {
     },
   );
 
-  it("keeps the request without displaying a title-only startup failure", async () => {
+  it("keeps startup failure guidance visible without inventing recovery activity", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
       const runId = "workspace-startup-failure";
       const summary = "The request was interrupted because OpenClaw storage is busy.";
@@ -352,13 +344,15 @@ suite.define(() => {
         ],
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      const thread = page.locator(".chat-thread");
-      await thread.getByText("Help me plan today's work.", { exact: true }).waitFor();
-      expect(await thread.locator(".chat-run-failure").count()).toBe(0);
-      expect(await thread.textContent()).not.toContain(summary);
+      const notice = page.locator(".chat-run-failure");
+      const title = notice.getByText(summary, { exact: true });
+      await title.waitFor();
+      expect(await notice.locator("button, [popover], [tabindex]").count()).toBe(0);
+      expect(await notice.textContent()).not.toContain("Check any completed work");
+      expect(await notice.textContent()).not.toContain("Automatic recovery has stopped");
       await page.reload();
-      await thread.getByText("Help me plan today's work.", { exact: true }).waitFor();
-      expect(await thread.locator(".chat-run-failure").count()).toBe(0);
+      await title.waitFor();
+      expect(await notice.locator("button, [popover], [tabindex]").count()).toBe(0);
     });
   });
 
@@ -458,13 +452,15 @@ suite.define(() => {
     });
   });
 
-  it("refreshes a changed conversation without losing the submitted message or newer draft", async () => {
+  it("keeps a rejected session-change message and full redacted recovery text without disclosure", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
       const prompt = "Continue reviewing the example project";
       const skillPath = "/home/operator/.openclaw/projects/example/.agents/skills/review";
-      const diagnostic = `DispatchSessionRefreshRequiredError: The conversation changed before dispatch.\nroot="${skillPath}"\npassword=synthetic-password`;
-      const recovery = SESSION_REFRESH_GUIDANCE;
+      const diagnostic = `DispatchSessionRefreshRequiredError: Session "${sessionKey}" changed while starting work. Retry.\nroot="${skillPath}" | INVALID_BUNDLE.\npassword=synthetic-password`;
+      const recovery =
+        "Your message didn't run because the conversation changed. Refresh the conversation, then send it again.";
       const errorMessage = `${recovery}\n\n${diagnostic}`;
+      const safeError = errorMessage.replace("password=synthetic-password", "password=[redacted]");
       const gateway = await installMockGateway(page, { sessionKey });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       const { runId } = await sendPrompt(page, gateway, prompt);
@@ -484,17 +480,10 @@ suite.define(() => {
         runId,
         state: "error",
         errorMessage,
-        message: {
-          openclawRunError: {
-            runId,
-            summary: recovery,
-            presentation: SESSION_REFRESH_PRESENTATION,
-          },
-        },
       });
       const alert = page.locator(".chat-error");
       await alert.waitFor();
-      expect(await alert.locator(".app-toast__message").textContent()).toContain(recovery);
+      expect(await alert.locator(".app-toast__message").textContent()).toBe(safeError);
       expect(
         await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);

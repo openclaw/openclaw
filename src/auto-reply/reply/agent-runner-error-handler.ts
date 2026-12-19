@@ -5,7 +5,6 @@ import {
   classifyOAuthRefreshFailure,
   classifyOAuthRefreshFailureError,
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
-import { CliCredentialRemovedError } from "../../agents/cli-runner/auth-profile-preparation-error.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
 import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
@@ -38,11 +37,7 @@ import { isChannelRunAuthorizationError } from "../../channels/message-access/ru
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
 import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
-import {
-  collectErrorGraphCandidates,
-  formatErrorMessage,
-  readErrorCauses,
-} from "../../infra/errors.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
@@ -53,6 +48,7 @@ import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
+import { suppressPendingExecFailureNotice } from "./agent-runner-execution-outcome.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
   appendAudienceFailureDetail,
@@ -171,7 +167,10 @@ export async function handleAgentExecutionError(params: {
       summaryAsTitle?: true;
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
+    deferPendingExec = false,
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    const suppressErrorNotice =
+      deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId);
     const errorNotice = summaryAsTitle
       ? payload.text
       : appendFailoverErrorDetail(payload.text, err);
@@ -192,6 +191,7 @@ export async function handleAgentExecutionError(params: {
           : {}),
       }),
       ...terminalMetadata,
+      ...(suppressErrorNotice ? { suppressErrorNotice: true } : {}),
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
@@ -215,7 +215,7 @@ export async function handleAgentExecutionError(params: {
     });
     return {
       kind: "final",
-      payload: markAgentRunFailureReplyPayload(payload),
+      payload: suppressErrorNotice ? {} : markAgentRunFailureReplyPayload(payload),
       postCompactionModelFailure,
     };
   };
@@ -379,27 +379,6 @@ export async function handleAgentExecutionError(params: {
       ),
     );
   }
-  const removedAccount = params.shouldSurfaceToControlUi
-    ? collectErrorGraphCandidates(err, readErrorCauses).find(
-        (candidate) => candidate instanceof CliCredentialRemovedError,
-      )
-    : undefined;
-  if (removedAccount) {
-    const selected = params.state.pendingLifecycleTerminal;
-    return settleFailure(
-      {
-        text: "The selected account was removed. Choose a connected account or sign in again under Models, then retry.",
-        summaryAsTitle: true,
-      },
-      {
-        errorObservation: projectChatErrorDetail({
-          provider: selected?.provider ?? params.state.attemptedRuntimeProvider,
-          model: selected?.model ?? params.state.attemptedRuntimeModel,
-          failoverReason: "auth",
-        }),
-      },
-    );
-  }
   const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
   const attempts = isFailoverError(err) ? err.attempts : undefined;
   const failureSummary = resolveReplyFailureSummary({
@@ -456,7 +435,11 @@ export async function handleAgentExecutionError(params: {
   });
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure({ text: sharedText });
+    return await settleFailure(
+      { text: sharedText },
+      undefined,
+      failoverReason === "timeout" || failoverReason === "unknown",
+    );
   }
   const selectedLoginCopy =
     failoverFacts.code === "selected_auth_profile_unavailable"
@@ -526,5 +509,9 @@ export async function handleAgentExecutionError(params: {
           rateLimitResetAt:
             failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
         });
-  return await settleFailure(failure ? { ...reply, failure } : reply, terminalMetadata);
+  return await settleFailure(
+    failure ? { ...reply, failure } : reply,
+    terminalMetadata,
+    failoverReason === "timeout" || failoverReason === "unknown",
+  );
 }

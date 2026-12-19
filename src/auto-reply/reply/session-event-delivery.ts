@@ -4,6 +4,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import {
   copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
   isHostNoticePayload,
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
@@ -65,13 +66,13 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
+  onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
   const state: {
     delivered: boolean;
-    terminalAnswerDelivered: boolean;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
@@ -80,7 +81,6 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
-    terminalAnswerDelivered: false,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
     get channelRoute() {
@@ -99,8 +99,28 @@ export function createSessionEventReplyDelivery(params: {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       const route = state.channelRoute;
+      const metadata = getReplyPayloadMetadata(payload);
+      const terminalAnswer =
+        kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        payload.isError !== true &&
+        (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
+        !metadata?.runFailureReply &&
+        !metadata?.terminalProviderError;
+      if (!route) {
+        if (
+          terminalAnswer &&
+          params.options.deliver !== false &&
+          params.target()?.deliver !== false &&
+          metadata?.localTranscriptDeliveryConfirmed === true &&
+          !metadata.pendingFinalDeliveryCompletion
+        ) {
+          params.assertEffectCurrent();
+          params.onDelivered?.();
+        }
+        return;
+      }
       if (
-        !route ||
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
@@ -159,13 +179,9 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
-      state.terminalAnswerDelivered ||=
-        kind === "final" &&
-        isReplyPayloadTerminalContent(payload) &&
-        !isHostNoticePayload(payload) &&
-        result.ok &&
-        result.delivered &&
-        !result.ambiguous;
+      if (terminalAnswer && result.ok && result.delivered && !result.ambiguous) {
+        params.onDelivered?.();
+      }
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
         if (!params.options.scheduledAutomation) {

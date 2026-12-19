@@ -29,6 +29,7 @@ const entries = {
     "pages/chat/components/chat-header-panel-menu-content.tsx",
     "pages/chat/components/chat-sidebar-region.runtime.tsx",
   ],
+  profile: ["pages/profile/profile-page.tsx", "components/settings-sidebar-shell.tsx"],
   appearance: [
     "pages/config/config-page.tsx",
     "components/settings-sidebar-shell.tsx",

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { parseRetryAfterHeaderSeconds } from "./retry-after.js";
 import { createChannelApiRetryRunner } from "./retry-policy.js";
 
@@ -32,10 +33,7 @@ async function expectRetryDelay(options: RunnerOptions, error: unknown, delayMs:
 }
 
 describe("createChannelApiRetryRunner", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it.each([
     [false, false, 2],

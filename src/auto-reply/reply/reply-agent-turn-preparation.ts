@@ -8,7 +8,6 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { matchesSessionTranscriptAddress } from "../../config/sessions/transcript-store-identity.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { rebindModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
@@ -16,7 +15,6 @@ import {
   getInProcessGatewayRequestContext,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { ReplyRunLifecycleAdmissionBlockedError } from "../../sessions/session-controller.contracts.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
@@ -27,7 +25,6 @@ import {
   releaseSessionControllerClaim,
   type SessionControllerMailboxClaim,
 } from "../../sessions/session-controller.mailbox.js";
-import { getReplyOperationSessionTarget } from "../../sessions/session-controller.session-reader.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import { resolveRunAfterAutoFallbackPrimaryProbeRecheck } from "./agent-runner-auto-fallback.js";
@@ -50,7 +47,6 @@ import {
   resolveFollowupAbortSignal,
   type InternalFollowupRun,
 } from "./queue/types.js";
-import { resolveReplySessionEventDelivery } from "./reply-operation-run-state.js";
 import {
   prepareReplySourceAdmission,
   prepareReplySystemPrincipalAuthority,
@@ -549,32 +545,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const source = turn.queued.queuedFollowupReplyDisposition;
       if (source?.kind === "deliver" && source.deliver.onYielded) {
         turn.queued.queuedFollowupReplyDisposition = { ...source, sendPolicy: turn.sendPolicy };
-      }
-      const event = turn.queued.run.internalEventExecution;
-      const execOwner =
-        event?.execRequestOwners?.length === 1 ? event.execRequestOwners[0] : undefined;
-      const target = event?.failedExecSourceReplyOwed
-        ? getReplyOperationSessionTarget(operation)
-        : undefined;
-      if (
-        event?.execSourceRunId &&
-        execOwner?.identity.runId === event.execSourceRunId &&
-        !execOwner.signal.aborted &&
-        isExecCompletionInputProvenance(turn.queued.run.inputProvenance) &&
-        target &&
-        replySessionKey &&
-        matchesSessionTranscriptAddress(execOwner.identity, {
-          agentId: turn.queued.run.agentId,
-          sessionKey: replySessionKey,
-          sessionId: operation.sessionId,
-          storePath: target.storePath,
-        }) &&
-        resolveReplySessionEventDelivery(params.defaults.opts, turn.queued.run) !== false &&
-        (turn.queued.run.sourceReplyDeliveryMode ??
-          params.defaults.opts?.sourceReplyDeliveryMode) !== "message_tool_only" &&
-        event.failedExecSourceReplyOwed?.()
-      ) {
-        turn.queued.run.terminalReplyExpectation = "result-required";
       }
       queuedFollowupAdmitted = false;
       releaseSourceAdmission = undefined;

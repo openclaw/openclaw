@@ -127,19 +127,20 @@ it("nudges once, then returns a visible failure instead of successful JSON text"
             : undefined;
       });
       const dispatcher = createReplyDispatcher({ deliver });
-      const ledger = createReplyTurnLedger(dispatcher);
+      const onTerminalDelivered = vi.fn();
+      const ledger = createReplyTurnLedger(dispatcher, { onTerminalDelivered });
       try {
         expect(ledger.sendQueued("final", replyPayloads[0]!).queued).toBe(true);
         expect(ledger.resolveTerminalDelivery()).toBe("pending");
-        expect
-          .soft(ledger.resolveTerminalDelivery("answer"))
-          .toBe(isAnswer ? "pending" : "missing");
+        expect(onTerminalDelivered).not.toHaveBeenCalled();
         release.resolve();
         expect(await ledger.settleQueued()).toBe("settled");
         expect(deliver).toHaveBeenCalledOnce();
         const delivery = outcome === "delivered" ? "delivered" : "pending";
         expect(ledger.resolveTerminalDelivery()).toBe(delivery);
-        expect.soft(ledger.resolveTerminalDelivery("answer")).toBe(isAnswer ? delivery : "missing");
+        expect(onTerminalDelivered).toHaveBeenCalledTimes(
+          isAnswer && outcome === "delivered" ? 1 : 0,
+        );
         expect(ledger.canAttemptFallback()).toBe(false);
       } finally {
         release.resolve();
