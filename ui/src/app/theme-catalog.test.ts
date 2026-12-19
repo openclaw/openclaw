@@ -375,6 +375,7 @@ it.each([false, true])(
     });
     current().testOptions.onHello?.({
       ...GATEWAY_STORE_TEST_HELLO,
+      auth: { role: "operator", scopes: ["operator.read"] },
       features: { methods: ["users.self"], events: [] },
     });
     try {
@@ -388,18 +389,20 @@ it.each([false, true])(
       expect(paletteReads).toBe(1);
 
       expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
-      await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
-      expect(applicationTheme.catalog?.error).toBeNull();
-      expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-        "--bg: #111122;",
+      await vi.waitFor(() =>
+        expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+          "--bg: #111122;",
+        ),
       );
+      expect(document.documentElement.dataset.themeId).toBe(descriptor.id);
+      expect(applicationTheme.catalog?.error).toBeNull();
       expect(paletteReads).toBe(2);
       const applied = localStorage.getItem(cacheKey);
       const revalidation = createDeferred<ThemesListResult>();
       response = revalidation.promise;
       const self = gateway.loadSelfProfile();
       profile.resolve(selfProfile("viewer"));
-      await self;
+      expect((await self)?.id).toBe("viewer");
       revalidation.reject(new Error("Catalog revalidation temporarily unavailable"));
       await vi.waitFor(() => expect(applicationTheme.catalog?.error).toBeTruthy());
       expect(getComputedStyle(document.documentElement).getPropertyValue("--bg")).toBe("#111122");

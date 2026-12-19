@@ -249,8 +249,7 @@ it.each([false, true])("updates standalone system appearance (cached: %s)", asyn
     const root = page.window.document.documentElement;
     expect(root.dataset.theme).toBe(cached ? "custom" : "dark");
     Object.defineProperty(mediaQuery, "matches", { value: true });
-    mediaQuery.onchange?.call(
-      mediaQuery,
+    mediaQuery.onchange?.(
       Object.assign(new page.window.Event("change"), {
         matches: true,
         media: mediaQuery.media,
