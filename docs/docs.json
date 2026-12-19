@@ -3,8 +3,116 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/channels/discord/threads-and-sessions",
+      "destination": "/channels/discord/messaging#forum-channels"
+    },
+    {
+      "source": "/channels/discord/rich-messages",
+      "destination": "/channels/discord/messaging#interactive-components"
+    },
+    {
+      "source": "/channels/discord/events",
+      "destination": "/channels/discord/sessions-and-events#events-and-operations"
+    },
+    {
+      "source": "/channels/telegram/threads-and-sessions",
+      "destination": "/channels/telegram/messaging#forum-topics-and-sessions"
+    },
+    {
+      "source": "/channels/telegram/rich-messages",
+      "destination": "/channels/telegram/rich-messages-and-media#rich-messages-and-approvals"
+    },
+    {
+      "source": "/channels/telegram/media",
+      "destination": "/channels/telegram/rich-messages-and-media#media-and-attachments"
+    },
+    {
+      "source": "/channels/telegram/events",
+      "destination": "/channels/telegram/messaging#events-and-operations"
+    },
+    {
       "source": "/concepts/dreaming",
       "destination": "/concepts/memory#existing-dreaming-data"
+    },
+    {
+      "source": "/plugins/codex-harness-reference",
+      "destination": "/plugins/codex-harness"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime",
+      "destination": "/plugins/codex-harness"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/supervision",
+      "destination": "/plugins/codex-harness/supervision"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/app-server-transport",
+      "destination": "/plugins/codex-harness/app-server-transport"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/approval-and-sandbox",
+      "destination": "/plugins/codex-harness/approval-and-sandbox"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/auth",
+      "destination": "/plugins/codex-harness/auth"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/dynamic-tools",
+      "destination": "/plugins/codex-harness/dynamic-tools"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/timeouts",
+      "destination": "/plugins/codex-harness/timeouts"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/model-discovery",
+      "destination": "/plugins/codex-harness/model-discovery"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/restricted-turns",
+      "destination": "/plugins/codex-harness/restricted-turns"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/workspace-bootstrap-files",
+      "destination": "/plugins/codex-harness/workspace-bootstrap-files"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/recovery",
+      "destination": "/plugins/codex-harness/recovery"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/threads",
+      "destination": "/plugins/codex-harness/threads"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/replies",
+      "destination": "/plugins/codex-harness/replies"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/hooks",
+      "destination": "/plugins/codex-harness/hooks"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/sandbox-streaming",
+      "destination": "/plugins/codex-harness/sandbox-streaming"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/v1-support-contract",
+      "destination": "/plugins/codex-harness/v1-support-contract"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/permissions",
+      "destination": "/plugins/codex-harness/permissions"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/queue-and-feedback",
+      "destination": "/plugins/codex-harness/queue-and-feedback"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/compaction",
+      "destination": "/plugins/codex-harness/compaction"
     },
     {
       "source": "/start/teams",
@@ -300,27 +408,27 @@
     },
     {
       "source": "/help/gpt54-codex-agentic-parity",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/help/gpt54-codex-agentic-parity-maintainers",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/help/gpt55-codex-agentic-parity",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/help/gpt55-codex-agentic-parity-maintainers",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/pi",
-      "destination": "/agent-runtime-architecture"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
     },
     {
       "source": "/pi-dev",
-      "destination": "/openclaw-agent-runtime"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/openclaw-agent-runtime.md"
     },
     {
       "source": "/providers/modelstudio",
@@ -356,7 +464,7 @@
     },
     {
       "source": "/specs/claw-supervisor",
-      "destination": "/specs/codex-supervision"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/specs/codex-supervision.md"
     },
     {
       "source": "/gateway/admin-http-rpc",
@@ -372,6 +480,10 @@
     },
     {
       "source": "/reference/code-mode",
+      "destination": "/tools/code-mode"
+    },
+    {
+      "source": "/tools/code-mode/maintainers",
       "destination": "/tools/code-mode"
     },
     {
@@ -576,7 +688,7 @@
     },
     {
       "source": "/RELEASING",
-      "destination": "/reference/RELEASING"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
     },
     {
       "source": "/agent",
@@ -636,7 +748,27 @@
     },
     {
       "source": "/browser-linux-troubleshooting",
-      "destination": "/tools/browser-linux-troubleshooting"
+      "destination": "/tools/browser/troubleshooting#linux"
+    },
+    {
+      "source": "/tools/browser-linux-troubleshooting",
+      "destination": "/tools/browser/troubleshooting#linux"
+    },
+    {
+      "source": "/tools/browser-wsl2-windows-remote-cdp-troubleshooting",
+      "destination": "/tools/browser/troubleshooting#wsl2-gateway-with-windows-chrome"
+    },
+    {
+      "source": "/tools/browser-login",
+      "destination": "/tools/browser/profiles#sign-in-to-sites"
+    },
+    {
+      "source": "/tools/browser/security",
+      "destination": "/gateway/security/browser-control"
+    },
+    {
+      "source": "/tools/browser/isolation",
+      "destination": "/tools/browser/profiles#isolation-guarantees"
     },
     {
       "source": "/bun",
@@ -832,7 +964,7 @@
     },
     {
       "source": "/mac/dev-setup",
-      "destination": "/platforms/mac/dev-setup"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md"
     },
     {
       "source": "/mac/health",
@@ -860,7 +992,7 @@
     },
     {
       "source": "/mac/release",
-      "destination": "/reference/RELEASING"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
     },
     {
       "source": "/mac/remote",
@@ -1164,7 +1296,15 @@
     },
     {
       "source": "/wizard",
-      "destination": "/start/wizard"
+      "destination": "/start/onboarding"
+    },
+    {
+      "source": "/start/wizard",
+      "destination": "/start/onboarding"
+    },
+    {
+      "source": "/start/onboarding-overview",
+      "destination": "/start/onboarding"
     },
     {
       "source": "/start/wizard-cli-flow",
@@ -1323,6 +1463,10 @@
       "destination": "/web/control-ui/chat#composer-capability-menu"
     },
     {
+      "source": "/web/control-ui/feature-reference",
+      "destination": "/web/control-ui/settings#feature-and-rpc-reference"
+    },
+    {
       "source": "/web/control-ui/hosted-embeds",
       "destination": "/web/control-ui/chat#hosted-embeds"
     },
@@ -1372,103 +1516,103 @@
     },
     {
       "source": "/ci/pipeline-overview",
-      "destination": "/ci/pipeline#pipeline-overview"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#pipeline-overview"
     },
     {
       "source": "/ci/fail-fast-order",
-      "destination": "/ci/pipeline#fail-fast-order"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#fail-fast-order"
     },
     {
       "source": "/ci/control-ui-size-budgets",
-      "destination": "/ci/pipeline#control-ui-assets"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#control-ui-size-budgets"
     },
     {
       "source": "/ci/watching-pull-request-ci",
-      "destination": "/ci/watching-runs#watching-pull-request-ci"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/watching-runs.md#watching-pull-request-ci"
     },
     {
       "source": "/ci/pr-context-and-evidence",
-      "destination": "/ci/watching-runs#pr-context-and-evidence"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/watching-runs.md#pr-context-and-evidence"
     },
     {
       "source": "/ci/checkout-ownership",
-      "destination": "/ci/checkout#checkout-ownership"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/checkout.md#checkout-ownership"
     },
     {
       "source": "/ci/measured-shard-weights",
-      "destination": "/ci/capacity#measured-shard-weights"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/capacity.md#measured-shard-weights"
     },
     {
       "source": "/ci/clawsweeper-activity-forwarding",
-      "destination": "/ci/scheduled-workflows#clawsweeper-activity-forwarding"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#clawsweeper-activity-forwarding"
     },
     {
       "source": "/ci/manual-dispatches",
-      "destination": "/ci/scope-and-routing#manual-dispatches"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scope-and-routing.md#manual-dispatches"
     },
     {
       "source": "/ci/runner-registration-budget",
-      "destination": "/ci/capacity#runner-registration-budget"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/capacity.md#runner-registration-budget"
     },
     {
       "source": "/ci/surface-ratchets",
-      "destination": "/ci/local-proof#surface-ratchets"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/local-proof.md#surface-ratchets"
     },
     {
       "source": "/ci/local-equivalents",
-      "destination": "/ci/local-proof#local-equivalents"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/local-proof.md#local-equivalents"
     },
     {
       "source": "/ci/openclaw-performance",
-      "destination": "/ci/scheduled-workflows#openclaw-performance"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#openclaw-performance"
     },
     {
       "source": "/ci/full-release-validation",
-      "destination": "/ci/release-validation#full-release-validation"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation.md#full-release-validation"
     },
     {
       "source": "/ci/live-and-e2e-shards",
-      "destination": "/ci/release-validation#live-and-e2e-shards"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation.md#live-and-e2e-shards"
     },
     {
       "source": "/ci/package-acceptance",
-      "destination": "/ci/release-validation#package-acceptance"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation.md#package-acceptance"
     },
     {
       "source": "/ci/install-smoke",
-      "destination": "/ci/release-validation#install-smoke"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation.md#install-smoke"
     },
     {
       "source": "/ci/local-docker-e2e",
-      "destination": "/ci/release-validation#local-docker-e2e"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation.md#local-docker-e2e"
     },
     {
       "source": "/ci/plugin-prerelease",
-      "destination": "/ci/release-validation#plugin-prerelease"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation.md#plugin-prerelease"
     },
     {
       "source": "/ci/qa-lab",
-      "destination": "/ci/scheduled-workflows#qa-lab"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#qa-lab"
     },
     {
       "source": "/ci/codeql",
-      "destination": "/ci/scheduled-workflows#codeql"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#codeql"
     },
     {
       "source": "/ci/maintenance-workflows",
-      "destination": "/ci/scheduled-workflows#maintenance-workflows"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#maintenance-workflows"
     },
     {
       "source": "/ci/local-check-gates-and-changed-routing",
-      "destination": "/ci/local-proof#local-check-gates-and-changed-routing"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/local-proof.md#local-check-gates-and-changed-routing"
     },
     {
       "source": "/ci/testbox-validation",
-      "destination": "/ci/local-proof#testbox-validation"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/local-proof.md#testbox-validation"
     },
     {
       "source": "/ci/runner-backend-modes",
-      "destination": "/ci/runners#runner-backend-modes"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/runners.md#runner-backend-modes"
     },
     {
       "source": "/automation/tasks",
@@ -1641,6 +1785,278 @@
     {
       "source": "/help/testing/writing-tests",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/writing-tests.md"
+    },
+    {
+      "source": "/tools/exec-approvals-advanced",
+      "destination": "/tools/exec-approvals"
+    },
+    {
+      "source": "/channels/discord/troubleshooting",
+      "destination": "/channels/troubleshooting#discord"
+    },
+    {
+      "source": "/channels/feishu/troubleshooting",
+      "destination": "/channels/troubleshooting#feishu"
+    },
+    {
+      "source": "/channels/imessage/troubleshooting",
+      "destination": "/channels/troubleshooting#imessage"
+    },
+    {
+      "source": "/channels/msteams/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#microsoft-teams"
+    },
+    {
+      "source": "/channels/slack/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#slack"
+    },
+    {
+      "source": "/channels/telegram/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#telegram"
+    },
+    {
+      "source": "/reference/RELEASING",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
+    },
+    {
+      "source": "/reference/full-release-validation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation.md"
+    },
+    {
+      "source": "/reference/full-release-validation/continuation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/continuation.md"
+    },
+    {
+      "source": "/reference/full-release-validation/dispatch",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/dispatch.md"
+    },
+    {
+      "source": "/reference/full-release-validation/evidence",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/evidence.md"
+    },
+    {
+      "source": "/reference/full-release-validation/extended-stable",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/extended-stable.md"
+    },
+    {
+      "source": "/reference/full-release-validation/profiles",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/profiles.md"
+    },
+    {
+      "source": "/reference/full-release-validation/release-checks",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/release-checks.md"
+    },
+    {
+      "source": "/reference/full-release-validation/stages",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/stages.md"
+    },
+    {
+      "source": "/reference/pull-request-review-flow",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md"
+    },
+    {
+      "source": "/reference/release-performance-sweep",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/release-performance-sweep.md"
+    },
+    {
+      "source": "/agent-runtime-architecture",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md"
+    },
+    {
+      "source": "/architecture/writer-admission-authority",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/architecture/writer-admission-authority.md"
+    },
+    {
+      "source": "/concepts/runtime-profiles",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md"
+    },
+    {
+      "source": "/concepts/subagent-yield-handoff",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/concepts/subagent-yield-handoff.md"
+    },
+    {
+      "source": "/install/standalone-aot-actions",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/install/standalone-aot-actions.md"
+    },
+    {
+      "source": "/install/updating/implementation-background",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md"
+    },
+    {
+      "source": "/openclaw-agent-runtime",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/openclaw-agent-runtime.md"
+    },
+    {
+      "source": "/plugins/research-adapters",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/plugins/research-adapters.md"
+    },
+    {
+      "source": "/refactor/conversation-transcript-ownership",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/refactor/conversation-transcript-ownership.md"
+    },
+    {
+      "source": "/refactor/cron-worker-owned",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/refactor/cron-worker-owned.md"
+    },
+    {
+      "source": "/refactor/transcript-event-bytes",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/refactor/transcript-event-bytes.md"
+    },
+    {
+      "source": "/reference/control-ui-warm-transcript-design",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/control-ui-warm-transcript-design.md"
+    },
+    {
+      "source": "/reference/session-start-measurement",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/session-start-measurement.md"
+    },
+    {
+      "source": "/reference/team-immutable-update-design",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/team-immutable-update-design.md"
+    },
+    {
+      "source": "/specs/codex-supervision",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/specs/codex-supervision.md"
+    },
+    {
+      "source": "/specs/native-local-personal-identity",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/specs/native-local-personal-identity.md"
+    },
+    {
+      "source": "/web/control-ui/asset-delivery",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/web/control-ui/asset-delivery.md"
+    },
+    {
+      "source": "/web/dashboard-architecture",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/web/dashboard-architecture.md"
+    },
+    {
+      "source": "/channels/qa-channel",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/channels/qa-channel.md"
+    },
+    {
+      "source": "/platforms/mac/dev-setup",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md"
+    },
+    {
+      "source": "/platforms/mac/openclaw-id-sign-in-testing",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/openclaw-id-sign-in-testing.md"
+    },
+    {
+      "source": "/platforms/mobile-store-release-readiness",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mobile-store-release-readiness.md"
+    },
+    {
+      "source": "/ci",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci.md"
+    },
+    {
+      "source": "/ci/adaptive-testing",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/adaptive-testing.md"
+    },
+    {
+      "source": "/ci/capacity",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/capacity.md"
+    },
+    {
+      "source": "/ci/checkout",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/checkout.md"
+    },
+    {
+      "source": "/ci/local-proof",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/local-proof.md"
+    },
+    {
+      "source": "/ci/pipeline",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md"
+    },
+    {
+      "source": "/ci/release-validation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation.md"
+    },
+    {
+      "source": "/ci/release-validation/full-release-validation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation/full-release-validation.md"
+    },
+    {
+      "source": "/ci/release-validation/install-smoke-and-docker-e2e",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation/install-smoke-and-docker-e2e.md"
+    },
+    {
+      "source": "/ci/release-validation/live-and-e2e-shards",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation/live-and-e2e-shards.md"
+    },
+    {
+      "source": "/ci/release-validation/package-acceptance",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation/package-acceptance.md"
+    },
+    {
+      "source": "/ci/release-validation/plugin-prerelease",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/release-validation/plugin-prerelease.md"
+    },
+    {
+      "source": "/ci/routing-costs",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/routing-costs.md"
+    },
+    {
+      "source": "/ci/runners",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/runners.md"
+    },
+    {
+      "source": "/ci/scheduled-workflows",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md"
+    },
+    {
+      "source": "/ci/scope-and-routing",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scope-and-routing.md"
+    },
+    {
+      "source": "/ci/scope-and-routing/job-budgets",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scope-and-routing/job-budgets.md"
+    },
+    {
+      "source": "/ci/scope-and-routing/manual-dispatches",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scope-and-routing/manual-dispatches.md"
+    },
+    {
+      "source": "/ci/scope-and-routing/node-test-lanes",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scope-and-routing/node-test-lanes.md"
+    },
+    {
+      "source": "/ci/scope-and-routing/selection",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/scope-and-routing/selection.md"
+    },
+    {
+      "source": "/ci/watching-runs",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/watching-runs.md"
+    },
+    {
+      "source": "/channels/slack/threads-and-sessions",
+      "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/channels/slack/media",
+      "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/channels/slack/rich-messages",
+      "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/channels/slack/events",
+      "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/cli/update/status-and-history",
+      "destination": "/cli/update#update-status"
+    },
+    {
+      "source": "/reference/database-engines",
+      "destination": "/gateway/postgresql"
+    },
+    {
+      "source": "/logging",
+      "destination": "/gateway/logging"
     }
   ],
   "navigation": {
@@ -1672,8 +2088,6 @@
                 "group": "First steps",
                 "pages": [
                   "start/getting-started",
-                  "start/onboarding-overview",
-                  "start/wizard",
                   "start/onboarding"
                 ]
               },
@@ -1819,13 +2233,10 @@
                       "channels/discord/setup",
                       "channels/discord/access-control",
                       "channels/discord/messaging",
-                      "channels/discord/threads-and-sessions",
-                      "channels/discord/rich-messages",
-                      "channels/discord/events",
+                      "channels/discord/sessions-and-events",
                       "channels/discord/voice-channels",
                       "channels/discord/voice-transcripts",
                       "channels/discord/voice-follow",
-                      "channels/discord/troubleshooting",
                       "channels/discord-activities"
                     ]
                   },
@@ -1841,7 +2252,6 @@
                       "channels/imessage/media",
                       "channels/imessage/rich-messages",
                       "channels/imessage/messaging",
-                      "channels/imessage/troubleshooting",
                       "channels/imessage-from-bluebubbles",
                       "announcements/bluebubbles-imessage"
                     ]
@@ -1872,8 +2282,7 @@
                       "channels/msteams/manifest-and-permissions",
                       "channels/msteams/configuration",
                       "channels/msteams/messaging",
-                      "channels/msteams/cards-and-actions",
-                      "channels/msteams/troubleshooting"
+                      "channels/msteams/cards-and-actions"
                     ]
                   },
                   "channels/signal",
@@ -1886,12 +2295,7 @@
                       "channels/slack/enterprise-grid",
                       "channels/slack/manifest-and-scopes",
                       "channels/slack/access-control",
-                      "channels/slack/threads-and-sessions",
-                      "channels/slack/messaging",
-                      "channels/slack/media",
-                      "channels/slack/rich-messages",
-                      "channels/slack/events",
-                      "channels/slack/troubleshooting"
+                      "channels/slack/messaging"
                     ]
                   },
                   "channels/sms",
@@ -1902,13 +2306,9 @@
                       "channels/telegram/setup",
                       "channels/telegram/access-control",
                       "channels/telegram/messaging",
-                      "channels/telegram/threads-and-sessions",
-                      "channels/telegram/rich-messages",
-                      "channels/telegram/media",
-                      "channels/telegram/events",
+                      "channels/telegram/rich-messages-and-media",
                       "channels/telegram/transports",
-                      "channels/telegram/mini-app",
-                      "channels/telegram/troubleshooting"
+                      "channels/telegram/mini-app"
                     ]
                   },
                   "channels/whatsapp",
@@ -1944,8 +2344,7 @@
                       "channels/feishu/advanced-configuration",
                       "channels/feishu/dynamic-agents",
                       "channels/feishu/messaging",
-                      "channels/feishu/configuration-reference",
-                      "channels/feishu/troubleshooting"
+                      "channels/feishu/configuration-reference"
                     ]
                   },
                   "channels/line",
@@ -1970,7 +2369,8 @@
                   "channels/broadcast-groups",
                   "channels/channel-routing",
                   "channels/location",
-                  "channels/troubleshooting"
+                  "channels/troubleshooting",
+                  "channels/troubleshooting-teams-slack-telegram"
                 ]
               }
             ]
@@ -2108,13 +2508,41 @@
                           "plugins/codex-harness/config-fields",
                           "plugins/codex-harness/commands",
                           "plugins/codex-harness/runtime-behavior",
+                          "plugins/codex-harness/instructions-and-media",
                           "plugins/codex-harness/native-features",
-                          "plugins/codex-harness/troubleshooting"
+                          "plugins/codex-harness/troubleshooting",
+                          {
+                            "group": "Harness reference",
+                            "pages": [
+                              "plugins/codex-harness/app-server-transport",
+                              "plugins/codex-harness/approval-and-sandbox",
+                              "plugins/codex-harness/auth",
+                              "plugins/codex-harness/dynamic-tools",
+                              "plugins/codex-harness/model-discovery",
+                              "plugins/codex-harness/restricted-turns",
+                              "plugins/codex-harness/supervision",
+                              "plugins/codex-harness/timeouts",
+                              "plugins/codex-harness/workspace-bootstrap-files"
+                            ]
+                          },
+                          {
+                            "group": "Harness runtime",
+                            "pages": [
+                              "plugins/codex-harness/compaction",
+                              "plugins/codex-harness/hooks",
+                              "plugins/codex-harness/permissions",
+                              "plugins/codex-harness/queue-and-feedback",
+                              "plugins/codex-harness/recovery",
+                              "plugins/codex-harness/replies",
+                              "plugins/codex-harness/sandbox-streaming",
+                              "plugins/codex-harness/threads",
+                              "plugins/codex-harness/v1-support-contract"
+                            ]
+                          }
                         ]
                       },
                       "plugins/codex-native-plugins",
-                      "plugins/codex-supervision",
-                      "specs/codex-supervision"
+                      "plugins/codex-supervision"
                     ]
                   },
                   "plugins/copilot",
@@ -2314,7 +2742,6 @@
                       "tools/elevated",
                       "tools/exec",
                       "tools/exec-approvals",
-                      "tools/exec-approvals-advanced",
                       "tools/permission-modes",
                       "tools/secrets"
                     ]
@@ -2356,8 +2783,7 @@
                           "tools/code-mode/guest-api",
                           "tools/code-mode/output",
                           "tools/code-mode/internals",
-                          "tools/code-mode/troubleshooting",
-                          "tools/code-mode/maintainers"
+                          "tools/code-mode/troubleshooting"
                         ]
                       },
                       "tools/autoreview",
@@ -2400,18 +2826,14 @@
                           "tools/browser/profiles",
                           "tools/browser/existing-session",
                           "tools/browser/configuration",
+                          "tools/browser/chromium-browsers",
                           "tools/browser/remote",
                           "tools/browser/lightweight",
-                          "tools/browser/security",
-                          "tools/browser/isolation",
                           "tools/browser/agent-tools",
                           "tools/browser/troubleshooting"
                         ]
                       },
                       "tools/browser-control",
-                      "tools/browser-linux-troubleshooting",
-                      "tools/browser-login",
-                      "tools/browser-wsl2-windows-remote-cdp-troubleshooting",
                       "tools/chrome-extension",
                       "tools/firecrawl",
                       "tools/web-fetch"
@@ -2717,7 +3139,6 @@
                   {
                     "group": "Setup",
                     "pages": [
-                      "platforms/mac/dev-setup",
                       "platforms/mac/menu-bar",
                       "platforms/mac/icon",
                       "platforms/mac/permissions",
@@ -2862,7 +3283,6 @@
                       },
                       "gateway/audit",
                       "gateway/telemetry",
-                      "logging",
                       "gateway/opentelemetry",
                       {
                         "group": "OpenTelemetry",
@@ -3097,7 +3517,6 @@
                       "web/control-ui/chat",
                       "web/control-ui/panels",
                       "web/control-ui/settings",
-                      "web/control-ui/feature-reference",
                       "web/control-ui/offline-and-reconnect",
                       "web/control-ui/security-model",
                       "web/control-ui/development"
@@ -3107,7 +3526,6 @@
                   "web/notifications",
                   "web/dashboard",
                   "web/dashboards",
-                  "web/dashboard-architecture",
                   "web/urls",
                   "web/webchat",
                   "web/tui",
@@ -3158,7 +3576,6 @@
                       {
                         "group": "Update",
                         "pages": [
-                          "cli/update/status-and-history",
                           "cli/update/repair-and-recovery",
                           "cli/update/how-updates-run"
                         ]
@@ -3227,6 +3644,7 @@
                     "pages": [
                       "cli/approvals",
                       "cli/browser",
+                      "cli/browser-files-state-debugging",
                       "cli/cron",
                       "cli/connect",
                       "cli/devices",
@@ -3316,41 +3734,6 @@
                 "group": "RPC and API",
                 "pages": [
                   "reference/rpc"
-                ]
-              },
-              {
-                "group": "Codex runtime reference",
-                "pages": [
-                  "plugins/codex-harness-reference",
-                  {
-                    "group": "Codex harness reference",
-                    "pages": [
-                      "plugins/codex-harness-reference/supervision",
-                      "plugins/codex-harness-reference/app-server-transport",
-                      "plugins/codex-harness-reference/approval-and-sandbox",
-                      "plugins/codex-harness-reference/auth",
-                      "plugins/codex-harness-reference/dynamic-tools",
-                      "plugins/codex-harness-reference/timeouts",
-                      "plugins/codex-harness-reference/model-discovery",
-                      "plugins/codex-harness-reference/restricted-turns",
-                      "plugins/codex-harness-reference/workspace-bootstrap-files"
-                    ]
-                  },
-                  "plugins/codex-harness-runtime",
-                  {
-                    "group": "Codex harness runtime",
-                    "pages": [
-                      "plugins/codex-harness-runtime/recovery",
-                      "plugins/codex-harness-runtime/threads",
-                      "plugins/codex-harness-runtime/replies",
-                      "plugins/codex-harness-runtime/hooks",
-                      "plugins/codex-harness-runtime/sandbox-streaming",
-                      "plugins/codex-harness-runtime/v1-support-contract",
-                      "plugins/codex-harness-runtime/permissions",
-                      "plugins/codex-harness-runtime/queue-and-feedback",
-                      "plugins/codex-harness-runtime/compaction"
-                    ]
-                  }
                 ]
               },
               {
@@ -3510,8 +3893,6 @@
               {
                 "group": "Technical reference",
                 "pages": [
-                  "agent-runtime-architecture",
-                  "openclaw-agent-runtime",
                   "reference/openclaw-ai",
                   "reference/token-use",
                   "reference/api-usage-costs",
@@ -3531,7 +3912,6 @@
                   },
                   "reference/transcript-hygiene",
                   "reference/memory-config",
-                  "reference/database-engines",
                   "reference/database-schemas",
                   {
                     "group": "Database schemas",
@@ -3561,8 +3941,7 @@
               {
                 "group": "Project and contributing",
                 "pages": [
-                  "reference/credits",
-                  "reference/pull-request-review-flow"
+                  "reference/credits"
                 ]
               }
             ]
@@ -3574,6 +3953,7 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.15",
                   "releases/2026.12.14",
                   "releases/2026.12.13",
                   "releases/2026.12.12",
@@ -3629,21 +4009,6 @@
               {
                 "group": "Release process",
                 "pages": [
-                  "reference/RELEASING",
-                  "reference/full-release-validation",
-                  {
-                    "group": "Full release validation",
-                    "pages": [
-                      "reference/full-release-validation/dispatch",
-                      "reference/full-release-validation/continuation",
-                      "reference/full-release-validation/extended-stable",
-                      "reference/full-release-validation/stages",
-                      "reference/full-release-validation/release-checks",
-                      "reference/full-release-validation/profiles",
-                      "reference/full-release-validation/evidence"
-                    ]
-                  },
-                  "reference/release-performance-sweep",
                   "gateway/security/dependency-locking"
                 ]
               }
@@ -3662,40 +4027,6 @@
               {
                 "group": "Testing and CI",
                 "pages": [
-                  "ci",
-                  {
-                    "group": "CI",
-                    "pages": [
-                      "ci/pipeline",
-                      "ci/watching-runs",
-                      "ci/checkout",
-                      "ci/scope-and-routing",
-                      {
-                        "group": "Scope and routing",
-                        "pages": [
-                          "ci/scope-and-routing/selection",
-                          "ci/scope-and-routing/node-test-lanes",
-                          "ci/scope-and-routing/job-budgets",
-                          "ci/scope-and-routing/manual-dispatches"
-                        ]
-                      },
-                      "ci/runners",
-                      "ci/capacity",
-                      "ci/release-validation",
-                      {
-                        "group": "Release validation",
-                        "pages": [
-                          "ci/release-validation/full-release-validation",
-                          "ci/release-validation/live-and-e2e-shards",
-                          "ci/release-validation/package-acceptance",
-                          "ci/release-validation/install-smoke-and-docker-e2e",
-                          "ci/release-validation/plugin-prerelease"
-                        ]
-                      },
-                      "ci/scheduled-workflows",
-                      "ci/local-proof"
-                    ]
-                  },
                   "help/scripts",
                   "concepts/qa-e2e-automation",
                   {

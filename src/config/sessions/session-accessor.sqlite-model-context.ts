@@ -322,12 +322,14 @@ export function readSessionTranscriptContextSeed(
 
 function withTranscriptNavigationSnapshot<T>(
   db: OpenClawAgentDatabase["db"],
-  bounded: boolean,
+  sessionId: string | undefined,
   read: (navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>) => T,
 ): T {
   // A nested read may already be pinned to rows older than the live cache receipts.
   const revision =
-    bounded && !db.isTransaction ? readModelContextNavigationRevision(db) : undefined;
+    sessionId !== undefined && !db.isTransaction
+      ? readModelContextNavigationRevision(db, sessionId)
+      : undefined;
   return runSqliteReadSnapshotSync(db, () => read(revision), {
     operationLabel: "session context snapshot read",
   });
@@ -342,12 +344,15 @@ function withTranscriptContextSnapshot<T>(
 ): { found: true; value: T } | { found: false } {
   const { through, limits } = selection.kind === "model" ? selection : {};
   const seed = selection.kind === "messages" ? selection.seed : undefined;
+  const compactedReader = !isMainThread && (selection.kind === "messages" || limits !== undefined);
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
       withTranscriptNavigationSnapshot(
         database.db,
-        limits?.maxEvents !== undefined,
+        limits !== undefined || (compactedReader && !isPostgresSqlConnection(database.db))
+          ? resolved.sessionId
+          : undefined,
         (navigationWriteRevision) => {
           const db = getSessionKysely(database.db);
           const nativeJsonValid = jsonValid(database.db, sql`coalesce(event_json, '{}')`);
@@ -452,13 +457,16 @@ function withTranscriptContextSnapshot<T>(
             ),
             readRows,
             readCompacted:
-              (selection.kind === "messages" || limits !== undefined) &&
+              compactedReader &&
               (!fence || (selection.kind === "model" && !through)) &&
-              !isMainThread &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
                       kind: selection.kind,
+                      prefixToken:
+                        typeof navigationWriteRevision === "string"
+                          ? navigationWriteRevision
+                          : undefined,
                       through,
                       fence,
                     })

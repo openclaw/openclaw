@@ -72,7 +72,7 @@ when reconnecting, local setup becomes available again. If the service ownership
 record cannot be read, installation stops: check the LaunchAgent and retry.
 
 Unbundled DEBUG builds use a separate installer and channel chooser. See
-[macOS development setup](/platforms/mac/dev-setup).
+[macOS development setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md).
 
 ### Set up Chrome
 
@@ -341,7 +341,7 @@ bundled private worker is not a Node LaunchAgent.
 Package the rebuild with the release identity. A default debug package has
 separate permissions, default-profile preferences, and saved Gateway profiles.
 It also prompts for login-keychain access to the release app's Keychain items.
-See [Replace an installed release app](/platforms/mac/dev-setup#replace-an-installed-release-app).
+See [Replace an installed release app](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#replace-an-installed-release-app).
 
 ### Existing app-managed Node services
 
@@ -529,7 +529,14 @@ Local connections prefer configured `gateway.auth.token` or
 matching Gateway startup. Environment credentials are fallbacks when no
 configured credential resolves. Remote connections keep environment overrides.
 
-If your token comes from a file, a command, or the secret store, the Mac app
+For a remote connection, OpenClaw reads `gateway.remote.password` or
+`gateway.remote.token` [SecretRefs](/gateway/secrets/secretref-contract) on
+this Mac. If OpenClaw can’t read the saved sign-in details, check that the
+provider is available to the app and that your vault is unlocked. Choose
+**Reload** in Dashboard after restoring access. Leave the sign-in fields blank when
+editing other settings for the same destination to keep the reference.
+
+If your local token comes from a file, a command, or the secret store, the Mac app
 may say it can’t read the token even though the Gateway is running. To reconnect,
 make the same token available to both the app and the Gateway in an environment
 variable, such as `LOCAL_GATEWAY_TOKEN`. Change `gateway.auth.token` to refer to
@@ -554,8 +561,10 @@ After an in-place app update, the app hands its new runtime to the
 Gateway itself. The new build checks the saved configuration without opening
 state, then the service restarts once into a trial. The new Gateway migrates its
 databases at boot; if it cannot start, the launcher restores the previous build
-and its pre-migration databases and the app reports the failure. Credentials are
-prepared only after the trial settles. Releases run on the stable
+and its pre-migration databases and the app reports the failure. If the Gateway
+already serves a newer release than the app's build, the app keeps it and
+starts no trial. Credentials are prepared only after the trial
+settles. Releases run on the stable
 `runtime/service/bun`, which follows the newest app, and keep the SQLite library
 the service was converted with; the app retains that build's library while the
 service uses it.

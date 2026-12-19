@@ -231,6 +231,7 @@ it.each([true, false])(
         ...sendStarted,
       },
       hasPendingInitialTurn: () => pending,
+      hasPendingStoredInitialTurn: () => pending,
       chatFollowUpMode: connected ? "steer" : "interrupt",
     });
     await handleSendChat(host);
@@ -271,6 +272,7 @@ it.each(["initial-turn", "recovery-scope", "send-access"])(
       chatMessage: "later turn",
       pendingSettingsPatches: { "agent:main": settingsPatch.promise },
       hasPendingInitialTurn: () => pending,
+      hasPendingStoredInitialTurn: () => pending,
       ...(hold === "send-access" ? { sessionsResult: sessions(row) } : {}),
     });
     const send = handleSendChat(host, undefined, { onOutboxAdmitted: () => admitted.resolve() });

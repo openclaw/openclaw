@@ -392,11 +392,13 @@ export async function runDoctorRepairSequence(params: {
     );
     const primaryRepair = await preserveImplicitOpenAIPrimary(state.candidate, { env });
     applyMutation(primaryRepair);
-    const modelRepair = repairStaleAgentModelRefs(state.candidate, {
-      modelReplacements: params.modelReplacements,
-      env,
-      pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
-    });
+    const modelRepair = runWithCurrentPluginMetadata(() =>
+      repairStaleAgentModelRefs(state.candidate, {
+        modelReplacements: params.modelReplacements,
+        env,
+        pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
+      }),
+    );
     retiredModelRefConfig = modelRepair.retiredModelRefConfig;
     applyMutation(modelRepair);
     if (primaryRepair.changes.length > 0) {
@@ -417,6 +419,7 @@ export async function runDoctorRepairSequence(params: {
         Boolean(params.modelReplacements?.length),
       installRepair: missingConfiguredPluginInstallRepair,
       repairStalePluginConfig,
+      runWithCurrentPluginMetadata,
       env,
       pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
     }))
@@ -470,6 +473,7 @@ async function hasRepairsAwaitingPluginConvergence(params: {
     changes: string[];
     warnings?: string[];
   };
+  runWithCurrentPluginMetadata: <T>(run: () => T) => T;
   env: NodeJS.ProcessEnv;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 }): Promise<boolean> {
@@ -487,10 +491,12 @@ async function hasRepairsAwaitingPluginConvergence(params: {
     (cfg: OpenClawConfig) => params.repairStalePluginConfig(cfg),
     (cfg: OpenClawConfig) => preserveImplicitOpenAIPrimary(cfg, { env: params.env }),
     (cfg: OpenClawConfig) =>
-      repairStaleAgentModelRefs(cfg, {
-        env: params.env,
-        pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-      }),
+      params.runWithCurrentPluginMetadata(() =>
+        repairStaleAgentModelRefs(cfg, {
+          env: params.env,
+          pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+        }),
+      ),
   ];
   let candidate = structuredClone(params.candidate);
   for (const step of steps) {

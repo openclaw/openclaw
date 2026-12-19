@@ -27,6 +27,7 @@ export type PreparedSessionTranscriptReload = PreparedSessionTranscriptHydration
 export type SessionManagerTranscriptCohort = {
   selection: NonNullable<SessionEntryCohortRequest["transcript"]>;
   consume: (prepared: PreparedSessionTranscriptReload, assertView: () => void) => void;
+  readBeforeWriteSettlement?: boolean;
 };
 export type SessionManagerBoundedView = Pick<
   SessionTranscriptBoundedActiveContext,

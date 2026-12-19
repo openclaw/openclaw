@@ -79,7 +79,7 @@ describe("AppSidebar gateway session pagination", () => {
       statusFilter;
     sidebar.sessionData.resetSessionList();
     await sidebar.sessionData.refreshSidebarSessions("main");
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
     expect(sidebar.sessionData.sessionsResult?.sessions).toHaveLength(pageSize * 2);
     harness.list.mockClear();
 
@@ -240,7 +240,7 @@ describe("AppSidebar gateway session pagination", () => {
     const refreshing = sidebar.sessionData.refreshSidebarSessions("main");
 
     expect(sidebar.sessionData.sessionsLoading).toBe(true);
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
     expect(harness.list).toHaveBeenCalledTimes(1);
     expect(harness.list).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "main", archivedFilter: statusFilter }),
@@ -340,7 +340,7 @@ describe("AppSidebar gateway session pagination", () => {
       harness.sessions,
     );
 
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
 
     expect(harness.refresh).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "main", archivedFilter: "active", offset: 50 }),
@@ -367,7 +367,7 @@ describe("AppSidebar gateway session pagination", () => {
     );
     harness.refresh.mockClear();
 
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
 
     expect(harness.refresh).not.toHaveBeenCalled();
   });
@@ -410,7 +410,7 @@ describe("AppSidebar gateway session pagination", () => {
     await sidebar.sessionData.refreshSidebarSessions("main");
     harness.list.mockClear();
 
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await sidebar.loadMoreSidebarSessions();
 
     expect(harness.list).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "main", archivedFilter: statusFilter, offset: 60 }),

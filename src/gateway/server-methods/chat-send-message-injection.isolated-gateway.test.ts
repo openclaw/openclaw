@@ -260,6 +260,15 @@ describe("ordinary steering isolated-gateway proof", () => {
           event.details?.runId === report.details?.runId,
       );
       expect(settlement).toMatchObject({ details: { stage: "steer" } });
+      const settlementChild = (name: string) =>
+        phases.find(
+          (event) =>
+            event.name === `chat.send.detail.run_admission.steer_settlement.${name}` &&
+            event.details?.runId === report.details?.runId,
+        );
+      expect(settlementChild("active_run_accept")).toMatchObject({ details: { stage: "steer" } });
+      expect(settlementChild("active_run_accept")?.durationMs).toBeLessThan(clock);
+      expect(settlementChild("active_run_commit")?.durationMs).toBeGreaterThanOrEqual(clock);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     } finally {
       retireSessionControllerInput(older);
