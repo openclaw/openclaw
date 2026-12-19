@@ -23,7 +23,9 @@ Use the commands below for the suite you need:
 
 Forward native Vitest listing after the selected project and `--`. For example,
 `pnpm test test/vitest/vitest.unit-fast-isolated.config.ts -- list --filesOnly`
-lists that project's files without running its tests.
+lists that project's files without running its tests. The wrapper consumes the
+separator after the selected targets; a further `--` is preserved as Vitest's
+end-of-options marker.
 Listings do not update the execution durations used for shard scheduling.
 
 Plain-text `list --filesOnly` supports multiple projects. For JSON output, run
