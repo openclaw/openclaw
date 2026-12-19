@@ -250,6 +250,21 @@ it("a scheduled pass links across every store and partition, skips unprovisioned
   ]);
 });
 
+it("runs each scheduled maintenance minute once through a half-hour rollback", async () => {
+  const f = await fixture({ schedule: "30,45 1 * * *", timezone: "Australia/Lord_Howe" });
+  const scheduler = fakeScheduler(Date.parse("2026-04-04T14:29:00Z"));
+  const service = await f.boot(scheduler);
+  for (const slot of [
+    "2026-04-04T14:30:00.000Z",
+    "2026-04-04T14:45:00.000Z",
+    "2026-04-05T15:00:00.000Z",
+  ]) {
+    await scheduler.fire("knowledge-maintenance");
+    const { lastRun } = await service.maintenance_status({}, operatorContext(f.host.api));
+    expect(lastRun?.slot).toBe(slot);
+  }
+});
+
 it("disabled maintenance, invalid schedules and write-disabled installs schedule nothing", async () => {
   for (const [maintenance, writesEnabled, expected] of [
     [{ enabled: false }, true, /^$/],
