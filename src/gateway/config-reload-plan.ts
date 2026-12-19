@@ -639,7 +639,12 @@ export function buildGatewayReloadPlan(
       continue;
     }
     const rule = matchRule(path);
-    const kind = rule?.kind ?? "restart";
+    const v2Authority =
+      matchesReloadPrefix(path, "gateway.openclawId") &&
+      (path === "gateway.openclawId.protocol" ||
+        options.previousConfig?.gateway?.openclawId?.protocol === "v2" ||
+        options.candidateConfig?.gateway?.openclawId?.protocol === "v2");
+    const kind = v2Authority ? "restart" : (rule?.kind ?? "restart");
     const isCredentialRotation =
       rule &&
       AUTH_CREDENTIAL_PATHS.includes(rule.prefix) &&

@@ -31,6 +31,10 @@ Shows whether remote access is on, the claw's hostname, its binding number with 
 Discovery has, the connection keys (endpoint key and Gateway key) as short fingerprints,
 and the last publication.
 
+If another copy of this claw is serving remote access, stop the Gateway on the old
+computer. This copy takes over automatically. If the old Gateway stopped without
+releasing its registration, the wait can be up to 5 minutes.
+
 When a key file is missing or holds a different key, status says so:
 
 - `keys_missing`: "Remote access is off: this claw's connection keys are missing from this
@@ -156,12 +160,11 @@ claw's address. This works even if the computer is offline or you lost both the 
 and kit. The local **Unlink from OpenClaw ID** menu item opens the same account page.
 `openclaw id unlink` prints the link. `--yes` cannot bypass account confirmation.
 
-Unlink permanently retires the claw ID. Devices can no longer connect. When the Gateway
-next checks its registration, it stops the tunnel and forgets remote access. Local data,
-settings and automations stay on the computer. Work that needed remote access loses that
-access. To turn remote access on again, use normal setup. The same account can keep the
-hostname; setup gives the claw a new claw ID and generation, and the retired claw's
-devices, invitations and routes stay retired.
+The old claw ID is retired. When the Gateway next checks its registration, it stops the
+tunnel and forgets remote access. Local data, settings and automations stay on the
+computer. Work that needed remote access loses that access. The same account can use
+normal setup to reuse the address with a new claw ID. Old devices and invitations no
+longer work. Invite people and pair nodes again.
 
 ### Unlink a v1 claw
 
