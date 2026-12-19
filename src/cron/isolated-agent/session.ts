@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import { clearAllCliSessions } from "../../agents/cli-session.js";
+import { getSubagentDepthFromEntryLookup } from "../../agents/subagents/spawn/subagent-depth-policy.js";
+import { getSubagentDepthFromSessionStoreInWorker } from "../../agents/subagents/spawn/subagent-depth.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { hasProviderOwnedSession } from "../../config/sessions/entry-freshness.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
@@ -132,6 +134,8 @@ type CronSessionParams = {
   sessionKey: string;
   sourceSessionKey?: string;
   permissionSourceSessionKey?: string;
+  depthSourceSessionKey?: string;
+  creatorSpawnDepth?: number;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   nowMs: number;
   agentId: string;
@@ -146,11 +150,13 @@ export async function prepareCronSession(params: CronSessionParams) {
   });
   const sourceSessionKey = params.sourceSessionKey?.trim();
   const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
+  const depthSourceSessionKey = params.depthSourceSessionKey?.trim();
   const permissionAgent = parseAgentSessionKey(permissionSourceSessionKey)?.agentId;
   const foreignPermission =
     permissionSourceSessionKey && permissionAgent && permissionAgent !== params.agentId
       ? { agentId: permissionAgent, sessionKey: permissionSourceSessionKey }
       : undefined;
+  const depthSourceAgent = parseAgentSessionKey(depthSourceSessionKey)?.agentId;
   const prepared = await readSessionEntriesFromStoreInWorker({
     agentId: params.agentId,
     storePath,
@@ -173,9 +179,17 @@ export async function prepareCronSession(params: CronSessionParams) {
         })
       )?.permissionMode
     : undefined;
+  const creatorSpawnDepth =
+    params.forceNew && depthSourceSessionKey
+      ? await getSubagentDepthFromSessionStoreInWorker(depthSourceSessionKey, {
+          cfg: params.cfg,
+          agentId: depthSourceAgent ?? params.agentId,
+        })
+      : undefined;
   return resolveCronSession({
     ...params,
     foreignPermissionMode,
+    creatorSpawnDepth,
     store: Object.fromEntries(prepared.entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
     lifecycleTimestamps: prepared.lifecycleTimestamps,
     storePath,
@@ -199,6 +213,13 @@ export function resolveCronSession(
   const store = params.store;
   const sourceSessionKey = params.sourceSessionKey?.trim();
   const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
+  const depthSourceSessionKey = params.depthSourceSessionKey?.trim();
+  const creatorDepth =
+    params.creatorSpawnDepth !== undefined
+      ? params.creatorSpawnDepth
+      : params.forceNew && depthSourceSessionKey
+        ? getSubagentDepthFromEntryLookup(depthSourceSessionKey, (key) => store[key])
+        : undefined;
   const sourceSessionDiffers = Boolean(sourceSessionKey && sourceSessionKey !== params.sessionKey);
   const targetEntry = store[params.sessionKey];
   const entry = store[sourceSessionKey || params.sessionKey];
@@ -281,6 +302,9 @@ export function resolveCronSession(
       : {}),
     systemSent,
   };
+  if (params.forceNew && creatorDepth !== undefined && creatorDepth > 0) {
+    sessionEntry.spawnDepth = creatorDepth;
+  }
   if ((params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only") {
     sessionEntry.permissionMode = "read-only";
   }

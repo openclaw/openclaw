@@ -68,7 +68,7 @@ New jobs that can run tools always store an explicit tool policy. A job created 
 `--tools` (or with `*`) stores `*`: each run uses the owner session's current tool policy,
 including its group, agent, sandbox, and runtime restrictions. A `read-only` owner session
 stays `read-only` for its isolated and current-session jobs: their runs omit managed mutation
-tools and deny exec, and the ceiling follows the owner session's current mode. An agent that requests a
+tools and deny exec, and the ceiling follows the owner session's current mode. A detached job inherits its scheduling session's spawn depth, so `agents.defaults.subagents.maxSpawnDepth` also bounds `sessions_spawn` from isolated and current-session runs. An agent that requests a
 finite list is capped to the tools available to its creating turn and cannot widen the
 stored list. If a requested name, group, or pattern matches no captured tool, agent-created
 jobs and agent tool-cap edits fail with that entry in the error instead of saving a partial
