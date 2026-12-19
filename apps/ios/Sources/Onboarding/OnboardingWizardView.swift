@@ -897,7 +897,16 @@ extension OnboardingWizardView {
             return
         }
 
-        guard let parsedLink = GatewayConnectDeepLink.fromSetupInput(raw) else {
+        let parsedLink: GatewayConnectDeepLink
+        switch GatewayConnectDeepLink.parseSetupInput(raw) {
+        case let .success(link):
+            parsedLink = link
+        case .failure(.expired):
+            self.setupCodeStatus = String(
+                localized: "This setup code has expired. Generate a new code and paste it here.",
+                comment: "Shown when a pasted Gateway pairing code has already expired.")
+            return
+        case .failure(.invalid):
             self.setupCodeStatus = "Setup code not recognized or uses an insecure ws:// gateway URL."
             return
         }
