@@ -90,6 +90,31 @@ it("resolves roster owners only when carrying presentation fields", () => {
   expect(row.lastMessagePreview).toBeUndefined();
 });
 
+it("admits clean session rows without building field pairs", () => {
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    sessionRow({ sessionId: String(index), label: "Task", snapshotAt: 1 }),
+  );
+  const incoming = new Set<unknown>(rows);
+  using entries = vi.spyOn(Object, "entries");
+  const reused = rows.every((row) => reconcileSessionRow(row, undefined).admittedRow === row);
+  const paired = entries.mock.calls.filter(([value]) => incoming.has(value)).length;
+
+  expect({ reused, paired }).toEqual({ reused: true, paired: 0 });
+});
+
+it("drops only undefined fields from a copy of a partial session row", () => {
+  const row = sessionRow({ sessionId: "same", updatedAt: null, label: "", totalTokens: 0 });
+  const partial = Object.freeze({
+    ...row,
+    derivedTitle: undefined,
+    hasActiveRun: false,
+    snapshotAt: undefined,
+  });
+  const admitted = reconcileSessionRow(partial, undefined).admittedRow;
+
+  expect(admitted).toStrictEqual({ ...row, hasActiveRun: false });
+});
+
 it("reuses unchanged session rows without filtering snapshot keys", () => {
   const rows = Array.from({ length: 200 }, (_, index) =>
     sessionRow({ sessionId: String(index), label: "Task", snapshotAt: 1 }),

@@ -1031,6 +1031,8 @@ In each sweep's JSON progress, `eligibleCount` counts candidates passing initial
 
 The 64 issue slots prioritize current failures in order, then interrupted creations, then other issues. Displaced creations still count toward `failedCount`. `retiredCheckoutPaths` retains all retained paths. `orphansRetired` counts orphan records retired with files preserved. Only actual removals count as deletions.
 
+When a sweep preserves multiple checkouts, the Gateway health log shows the path count and one example. It lists one interrupted creation and keeps the other reported failures and deferrals. The CLI shows every preserved path and all listed issues.
+
 Stall warnings group interrupted creations by cause across paths and report the sample size when details were truncated.
 
 Idle collection checks registry eligibility, remembered dispositions, owner activity, and run leases before requesting Git inventories. It classifies candidates serially and shares one preliminary lock and branch inventory per repository. Known provisioning ledgers use filesystem checks without Git setup. Ordinary removal rereads the current lock and HEAD and verifies worktree activity under its allocation lease. Cap eviction ranks branch history in the Git worker and checks live removal authority again before deletion. Preliminary inventories never authorize removal. If cleanup cannot acquire the lease, it preserves orphan candidates and expired snapshots for a later pass.
