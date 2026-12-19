@@ -8,7 +8,7 @@ import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
-import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
+import { MediaFetchError, type OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { normalizePollInput, type PollInput } from "openclaw/plugin-sdk/poll-runtime";
@@ -189,25 +189,42 @@ export async function sendMessageWhatsApp(
       let visibleTextAfterVoice: string | undefined;
       let forceDocumentDelivery = false;
       let media: PreparedWhatsAppOutboundMedia | undefined;
+      let missingFile: MediaFetchError | undefined;
       if (mediaPayload) {
         media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl);
       } else if (primaryMediaUrl) {
-        const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
-          maxBytes: resolveWhatsAppMediaMaxBytes(account),
-          optimizeImages: options.forceDocument ? false : undefined,
-          mediaAccess: options.mediaAccess,
-          mediaLocalRoots: options.mediaLocalRoots,
-          mediaReadFile: options.mediaReadFile,
-        });
-        const mediaWithRequestedType = options.contentType
-          ? { ...loadedMedia, contentType: options.contentType, kind: undefined }
-          : loadedMedia;
-        media = await prepareWhatsAppOutboundMedia(
-          options.fileName
-            ? { ...mediaWithRequestedType, fileName: options.fileName }
-            : mediaWithRequestedType,
-          primaryMediaUrl,
-        );
+        try {
+          const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
+            maxBytes: resolveWhatsAppMediaMaxBytes(account),
+            optimizeImages: options.forceDocument ? false : undefined,
+            mediaAccess: options.mediaAccess,
+            mediaLocalRoots: options.mediaLocalRoots,
+            mediaReadFile: options.mediaReadFile,
+          });
+          const mediaWithRequestedType = options.contentType
+            ? { ...loadedMedia, contentType: options.contentType, kind: undefined }
+            : loadedMedia;
+          media = await prepareWhatsAppOutboundMedia(
+            options.fileName
+              ? { ...mediaWithRequestedType, fileName: options.fileName }
+              : mediaWithRequestedType,
+            primaryMediaUrl,
+          );
+        } catch (error) {
+          const hasReplyText = Boolean(text.trim() || textChunks.some((chunk) => chunk.trim()));
+          if (!(error instanceof MediaFetchError) || error.status !== 404 || !hasReplyText) {
+            throw error;
+          }
+          missingFile = error;
+          const notice = "[File not found. Send a working link or attach the file directly.]";
+          if (textChunks.length > 0) {
+            const lastIndex = textChunks.length - 1;
+            const last = textChunks[lastIndex] ?? "";
+            textChunks[lastIndex] = last.trim() ? `${last}\n\n${notice}` : notice;
+          } else {
+            text = text.trim() ? `${text}\n\n${notice}` : notice;
+          }
+        }
       }
       if (media) {
         mediaBuffer = media.buffer;
@@ -295,6 +312,9 @@ export async function sendMessageWhatsApp(
       for (const trailingText of trailingTextChunks) {
         const trailingResult = await sendPart(trailingText);
         await reportProgress?.(trailingResult);
+      }
+      if (missingFile) {
+        throw missingFile;
       }
       return { messageId: result.messageId, toJid: result.toJid };
     } catch (err) {

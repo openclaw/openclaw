@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "./inbound/send-result.test-helper.js";
 import type { ActiveWebListener } from "./inbound/types.js";
@@ -162,6 +163,41 @@ describe("web outbound", () => {
     expect(sendMessage).toHaveBeenCalledOnce();
     expect(onDeliveryResult).not.toHaveBeenCalled();
   });
+
+  it("sends the reply text when the attachment link is missing", async () => {
+    loadWebMediaMock.mockRejectedValueOnce(
+      new MediaFetchError("http_error", "missing", { status: 404 }),
+    );
+
+    await expect(
+      sendText("Answer", { mediaUrl: "https://example.invalid/missing.pdf" }),
+    ).rejects.toMatchObject({
+      sentBeforeError: true,
+      deliveryResult: { messageIds: ["msg123"], visibleReplySent: true },
+    });
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
+      "+1555",
+      "Answer\n\n[File not found. Send a working link or attach the file directly.]",
+      undefined,
+      undefined,
+    );
+  });
+
+  it.each([
+    ["", 404],
+    ["Answer", 503],
+  ] as const)(
+    "does not send %j when the attachment download status is %i",
+    async (body, status) => {
+      const error = new MediaFetchError("http_error", "unavailable", { status });
+      loadWebMediaMock.mockRejectedValueOnce(error);
+
+      await expect(
+        sendText(body, { mediaUrl: "https://example.invalid/missing.pdf" }),
+      ).rejects.toBe(error);
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it("still sends when composing presence fails", async () => {
     sendComposingTo.mockRejectedValueOnce(new Error("presence update unavailable"));
