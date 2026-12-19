@@ -453,7 +453,7 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
       }
     });
     try {
-      const before = context.seed();
+      context.seed();
       const row = readTranscriptEventRows(f.database, f.scope.sessionId)[1]!;
       const rewritten = correlation("next-run");
       const rewrite = (event = rewritten, expectedEventJson = row.eventJson) =>
@@ -468,11 +468,13 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
         }),
       ).toThrow("Synthetic rewrite rollback");
       expect(publications).toEqual([]);
-      expect(context.read()?.snapshot.events).toEqual(transcript(f));
-      expectProjections(context);
+      expectInvalidated(context);
       expect(readSessionTranscriptBoundedActiveContextCore(f.scope, limits).events).toEqual(
         transcript(f),
       );
+      const before = context.seed();
+      expect(context.read()?.snapshot.events).toEqual(transcript(f));
+
       runSqliteImmediateTransactionSync(f.database.db, () => rewrite());
       expect(publications).toHaveLength(1);
       expect(context.read()?.snapshot.events).toEqual([transcript(f)[0], rewritten, answer]);
