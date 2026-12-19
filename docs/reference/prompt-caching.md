@@ -524,12 +524,15 @@ discards it for every model.
 
 When no summary can be applied (for example, the session went idle before
 keep-warm could write one, or keep-warm is off), a cold return of a large
-session still does not resend its whole history. If the model that answered
+session can avoid resending its whole history. If the model that answered
 last finished its turn with a prompt of at least 150,000 tokens, and its cache
 expired (after the later of the session's recorded cache expiry and its last
 reply plus the cache lifetime), the request gets the same bounded
 [context handoff view](/concepts/model-failover#history-after-a-switch) a cold
-model switch gets: no model call, and nothing is compacted or rewritten. The
+model switch gets, but only if it cuts the history that would otherwise be
+replayed by at least 15%. Otherwise the session replays its open view and the
+turns since it, or its full history if no view is open. Opening a view makes
+no model call and does not compact or rewrite the transcript. The
 Gateway logs `idle return view for`. The request's replies record the view as
 an idle handoff, and the session's later turns rebuild the same prefix from
 that record, so they read the cache again. The Control UI marks that turn
