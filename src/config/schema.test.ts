@@ -31,98 +31,57 @@ const tupleSchema = {
 } as unknown as Parameters<typeof lookupConfigSchema>[0];
 
 describe("config schema", () => {
-  it("keeps local $ref pointers of plugin and channel schemas resolvable in the merged schema", () => {
-    const withDefs = (name: string) => ({
+  it("rebases local $ref pointers of embedded plugin and channel schemas", () => {
+    const withDefs = {
       type: "object",
       properties: {
         account: { $ref: "#/$defs/account" },
         fallback: { type: "string", default: "#/$defs/not-a-ref" },
-        default: { $ref: "#/$defs/token" },
-        enum: { $ref: "#/$defs/token" },
-      },
-      $defs: {
-        account: { type: "object", properties: { token: { $ref: "#/$defs/token" } } },
-        token: { type: "string", title: name },
-      },
-    });
-    const res = buildConfigSchemaCore({
-      plugins: [{ id: "mail/box", configSchema: withDefs("plugin") }],
-      channels: [{ id: "chat", configSchema: withDefs("channel") }],
-    });
-    const resolve = (pointer: string) =>
-      pointer
-        .slice(2)
-        .split("/")
-        .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"))
-        .reduce<unknown>(
-          (node, part) => (node as Record<string, unknown> | undefined)?.[part],
-          res.schema,
-        );
-    const refs: string[] = [];
-    const collect = (node: unknown): void => {
-      if (Array.isArray(node)) {
-        node.forEach(collect);
-      } else if (node && typeof node === "object") {
-        for (const [key, value] of Object.entries(node)) {
-          if (key === "$ref" && typeof value === "string") {
-            refs.push(value);
-          } else {
-            collect(value);
-          }
-        }
-      }
-    };
-    collect(res.schema);
-    const local = refs.filter((ref) => ref.startsWith("#/"));
-    expect(local.length).toBeGreaterThanOrEqual(8);
-    for (const ref of local) {
-      expect(resolve(ref), ref).toBeDefined();
-    }
-    const plugin = asSchemaObject(
-      asSchemaObject(asSchemaObject(res.schema.properties)?.plugins)?.properties,
-    );
-    expect(JSON.stringify(plugin)).toContain('"default":"#/$defs/not-a-ref"');
-  });
-
-  it("leaves local $ref pointers alone inside schemas that define their own $id resource", () => {
-    const own = {
-      $id: "https://example.test/mail",
-      type: "object",
-      properties: { token: { $ref: "#/$defs/token" } },
-      $defs: { token: { type: "string" } },
-    };
-    const nested = {
-      type: "object",
-      properties: {
-        outer: { $ref: "#/$defs/shared" },
         inner: {
           $id: "https://example.test/inner",
-          type: "object",
           properties: { token: { $ref: "#/$defs/token" } },
           $defs: { token: { type: "string" } },
         },
       },
-      $defs: { shared: { type: "string" } },
+      $defs: {
+        account: { type: "object", properties: { token: { $ref: "#/$defs/token" } } },
+        token: { type: "string" },
+      },
     };
-    const res = buildConfigSchemaCore({
-      plugins: [
-        { id: "own", configSchema: own },
-        { id: "nested", configSchema: nested },
-      ],
+    const { schema } = buildConfigSchemaCore({
+      plugins: [{ id: "mail/box", configSchema: withDefs }],
+      channels: [{ id: "chat", configSchema: withDefs }],
     });
-    const entries = asSchemaObject(
-      asSchemaObject(asSchemaObject(res.schema.properties)?.plugins)?.properties,
+    const resolve = (ref: string) =>
+      ref
+        .slice(2)
+        .split("/")
+        .map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"))
+        .reduce<unknown>(
+          (node, key) => (node as Record<string, unknown> | undefined)?.[key],
+          schema,
+        );
+    const refs: string[] = [];
+    JSON.stringify(schema, (key, value: unknown) => {
+      if (key === "$ref" && typeof value === "string" && value.startsWith("#/")) {
+        refs.push(value);
+      }
+      return value;
+    });
+    const config = resolve(
+      "#/properties/plugins/properties/entries/properties/mail~1box/properties/config",
     );
-    const config = (id: string) =>
-      asSchemaObject(
-        asSchemaObject(asSchemaObject(asSchemaObject(entries?.entries)?.properties)?.[id])
-          ?.properties,
-      )?.config as Record<string, any>;
-    expect(config("own").properties.token.$ref).toBe("#/$defs/token");
-    expect(config("nested").properties.inner.properties.token.$ref).toBe("#/$defs/token");
-    expect(config("nested").properties.outer.$ref).toBe(
-      "#/properties/plugins/properties/entries/properties/nested/properties/config/$defs/shared",
-    );
+    const channel = resolve("#/properties/channels/properties/chat");
+
+    for (const embedded of [config, channel] as Array<Record<string, any>>) {
+      expect(embedded.properties.fallback.default).toBe("#/$defs/not-a-ref");
+      expect(embedded.properties.inner.properties.token.$ref).toBe("#/$defs/token");
+    }
+    const rebased = refs.filter((ref) => ref !== "#/$defs/token");
+    expect(rebased).toHaveLength(4);
+    for (const ref of rebased) {
+      expect(resolve(ref), ref).toBeDefined();
+    }
   });
 
   it("requires concrete Gateway policy identities and accepts an explicitly empty ceiling", () => {

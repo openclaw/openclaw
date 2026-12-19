@@ -29,30 +29,20 @@ type ConfigSchema = Record<string, unknown>;
 
 type JsonSchemaNode = Record<string, unknown>;
 
-function definesSchemaResource(schema: Record<string, unknown>): boolean {
-  return typeof schema.$id === "string" && schema.$id !== "" && !schema.$id.startsWith("#");
-}
-
-function escapeJsonPointerSegment(segment: string): string {
-  return segment.replaceAll("~", "~0").replaceAll("/", "~1");
-}
-
-function rebaseLocalSchemaRefs(schema: unknown, basePointer: string): JsonSchemaNode {
-  return mapJsonSchema(structuredClone(schema) as JsonSchemaNode, (node, ancestors) => {
-    const ref = node.$ref;
-    if (
-      typeof ref !== "string" ||
-      !ref.startsWith("#/") ||
-      [...ancestors, node].some(definesSchemaResource)
-    ) {
-      return node;
-    }
-    return { ...node, $ref: `#${basePointer}${ref.slice(1)}` };
-  }) as JsonSchemaNode;
-}
-
-function extensionSchemaPointer(...segments: string[]): string {
-  return segments.map((segment) => `/${escapeJsonPointerSegment(segment)}`).join("");
+// Extension schemas are embedded under a sub-path, but their local "#/..." refs point at their own
+// root. Rebase them onto the embedding path so strict validators can resolve them. Refs inside a
+// nested `$id` resource resolve against that resource and stay as they are.
+function rebaseLocalSchemaRefs(schema: JsonSchemaNode, path: string[]): JsonSchemaNode {
+  const base = path.map((key) => `/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`).join("");
+  return mapJsonSchema(structuredClone(schema), (node, ancestors) =>
+    typeof node.$ref === "string" &&
+    node.$ref.startsWith("#/") &&
+    ![...ancestors, node].some(
+      ({ $id }) => typeof $id === "string" && $id !== "" && !$id.startsWith("#"),
+    )
+      ? { ...node, $ref: `#${base}${node.$ref.slice(1)}` }
+      : node,
+  ) as JsonSchemaNode;
 }
 
 function isObjectSchema(schema: JsonSchemaObject): boolean {
@@ -353,19 +343,16 @@ function mergeExtensionSchemas(
       ? structuredClone(entryBase)
       : { type: "object" };
     const baseConfigSchema = asSchemaObject(entryObject.properties?.config);
-    const pluginConfigSchema = rebaseLocalSchemaRefs(
-      plugin.configSchema,
-      extensionSchemaPointer(
-        "properties",
-        "plugins",
-        "properties",
-        "entries",
-        "properties",
-        plugin.id,
-        "properties",
-        "config",
-      ),
-    );
+    const pluginConfigSchema = rebaseLocalSchemaRefs(plugin.configSchema, [
+      "properties",
+      "plugins",
+      "properties",
+      "entries",
+      "properties",
+      plugin.id,
+      "properties",
+      "config",
+    ]);
     const pluginSchema = asSchemaObject(pluginConfigSchema);
     const nextConfigSchema =
       baseConfigSchema &&
@@ -394,10 +381,12 @@ function mergeExtensionSchemas(
       continue;
     }
     const existing = asSchemaObject(channelProps[channel.id]);
-    const channelConfigSchema = rebaseLocalSchemaRefs(
-      channel.configSchema,
-      extensionSchemaPointer("properties", "channels", "properties", channel.id),
-    );
+    const channelConfigSchema = rebaseLocalSchemaRefs(channel.configSchema, [
+      "properties",
+      "channels",
+      "properties",
+      channel.id,
+    ]);
     const incoming = asSchemaObject(channelConfigSchema);
     if (existing && incoming && isObjectSchema(existing) && isObjectSchema(incoming)) {
       channelProps[channel.id] = mergeObjectSchema(existing, incoming);
