@@ -329,7 +329,6 @@ export class DurableChatComposerPersistence {
         try {
           const local = newerTab ? baseline.snapshot : undefined;
           let originals: ChatAttachment[] = [];
-          // Empty and text-only drafts do not need the attachment decoding runtime.
           if (
             draft.attachments.length ||
             draft.goalPreviousAttachments?.length ||
