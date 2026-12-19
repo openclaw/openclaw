@@ -281,6 +281,9 @@ describe("GitHub publication branch history", () => {
     );
     expect(await f.head(`${remote}^{commit}`)).toBe(remote);
     expect(await f.head("refs/remotes/origin/main")).toBe(cached);
+    expect(f.calls.some((args) => args.includes("rev-parse") && args.includes(`${head}^{tree}`))).toBe(
+      false,
+    );
   });
 
   it("publishes initial work and fast-forward edits, then reuses an attributed published head across requests", async () => {

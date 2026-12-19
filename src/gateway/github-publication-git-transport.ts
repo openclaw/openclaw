@@ -155,8 +155,13 @@ export async function probeGitHubPublicationCommit(
   run: ReturnType<typeof createGitHubPublicationCommandRunner>["run"],
   sha: string,
   refs: string[],
-  options: Pick<GitCommandOptions, "cwd" | "env" | "timeoutMs">,
+  options: Pick<GitCommandOptions, "cwd" | "env" | "timeoutMs"> & { treeOf?: string },
 ) {
+  const { treeOf, ...command } = options;
+  const input = [sha, ...refs].map((ref) => `${ref}^{commit}\n`);
+  if (treeOf) {
+    input.push(`${treeOf}^{tree}\n`);
+  }
   const result = await run(
     [
       "git",
@@ -165,16 +170,20 @@ export async function probeGitHubPublicationCommit(
       "cat-file",
       "--batch-check=%(objectname) %(objecttype)",
     ],
-    { ...options, input: [sha, ...refs].map((ref) => `${ref}^{commit}\n`).join("") },
+    { ...command, input: input.join("") },
   );
-  const [commit, ...tips] = result.stdout
-    .toString("utf8")
-    .trim()
-    .split("\n")
+  const rows = result.stdout.toString("utf8").trimEnd().split("\n");
+  const [commit, ...tips] = rows
+    .slice(0, refs.length + 1)
     .map((line) => /^([a-f0-9]{40}(?:[a-f0-9]{24})?) commit$/u.exec(line)?.[1] ?? "");
+  const tree =
+    treeOf && result.code === 0 && !result.error && rows.length === input.length
+      ? /^([a-f0-9]{40}(?:[a-f0-9]{24})?) tree$/u.exec(rows[refs.length + 1]!)?.[1]
+      : undefined;
   return {
     present: result.code === 0 && Boolean(commit),
     tips: [...new Set(tips.filter(Boolean))],
+    tree,
   };
 }
 

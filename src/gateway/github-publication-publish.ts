@@ -309,7 +309,7 @@ export async function publishGitHubWorktree(params: {
     target.githubHost,
     identity.env,
   );
-  const { present, tips } = await probeGitHubPublicationCommit(
+  const { present, tips, tree } = await probeGitHubPublicationCommit(
     runPublicationCommand,
     baseCommit,
     [
@@ -317,7 +317,12 @@ export async function publishGitHubWorktree(params: {
       `refs/remotes/origin/${target.baseBranch}`,
       `refs/heads/${target.baseBranch}`,
     ],
-    { cwd, env: params.materialize ? transportEnv : undefined, timeoutMs: NETWORK_TIMEOUT_MS },
+    {
+      cwd,
+      env: params.materialize ? transportEnv : undefined,
+      timeoutMs: NETWORK_TIMEOUT_MS,
+      treeOf: headCommit,
+    },
   );
   if (!present) {
     await run(
@@ -344,7 +349,8 @@ export async function publishGitHubWorktree(params: {
         allowFailure: true,
       })
     ).code === 0;
-  const treeChanged = (await git(["rev-parse", `${headCommit}^{tree}`])) !== snapshot.workspaceTree;
+  const headTree = tree ?? (await git(["rev-parse", `${headCommit}^{tree}`]));
+  const treeChanged = headTree !== snapshot.workspaceTree;
   if (!treeChanged && !target.pullRequestUrl && (await isAncestor(headCommit, baseCommit))) {
     throw new GitHubPublicationKnownFailure(
       `There are no changes to publish against ${target.baseBranch}.`,
