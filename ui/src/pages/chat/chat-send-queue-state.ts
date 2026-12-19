@@ -50,6 +50,20 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatMessageMetadataEnglish();
 
+export function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
+  return Boolean(
+    entry.sendRunId &&
+    !entry.localCommandName &&
+    ((entry.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined),
+  );
+}
+
+export function queuedChatRejectionState(item: ChatQueueItem): "held" | "failed" {
+  return item.retryLifecycleRevision !== undefined && hasAttemptedChatDelivery(item)
+    ? "held"
+    : "failed";
+}
+
 export function resolveQueuedChatLeaf(
   host: ChatHost,
   item: ChatQueueItem,
@@ -97,8 +111,7 @@ export function waitForQueuedChatHistory(
     item.retryLifecycleRevision !== undefined &&
     item.sendAttempts &&
     history.phase === "failed" &&
-    history.retryable &&
-    !history.startup;
+    history.retryable;
   const historyReady =
     !retryRead &&
     !host.chatLoading &&
@@ -260,7 +273,7 @@ export function finishChatDeliveryAdmission(
   }
   if (current.workContextUnavailable) {
     const error = t("chat.messages.attachedContext.restoreFailed");
-    if (!setState("failed", error)) {
+    if (!setState(queuedChatRejectionState(current), error)) {
       return storageFailed();
     }
     surfaceChatDeliveryFailure(host, route, current.agentId, error, {

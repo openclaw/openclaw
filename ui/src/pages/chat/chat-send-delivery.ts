@@ -31,6 +31,7 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import {
   deliveryStateWriter,
   finishChatDeliveryAdmission,
+  queuedChatRejectionState,
   resolveQueuedChatLeaf,
   settleDeliverySettings,
   waitForQueuedChatHistory,
@@ -72,8 +73,9 @@ export async function sendQueuedChatMessage(
   }
   // The dispatch guard is boolean; carry its failed write back through the async delivery result.
   let preparationFailure: "storage-failed" | "pending" | undefined;
-  const failPreparation = (error: string, state: "failed" | "held" = "failed") => {
-    const saved = deliveryStateWriter(host, storageMode, id)(state, error);
+  const rejectionState = queuedChatRejectionState(queued);
+  const failPreparation = (error: string) => {
+    const saved = deliveryStateWriter(host, storageMode, id)(rejectionState, error);
     if (!saved) {
       preparationFailure = "storage-failed";
     }
@@ -103,10 +105,7 @@ export async function sendQueuedChatMessage(
         preparationFailure = "pending";
         return false;
       }
-      return failPreparation(
-        t("chat.sendErrors.activeLeafChanged"),
-        reviewed.sendAttempts ? "held" : "failed",
-      );
+      return failPreparation(t("chat.sendErrors.activeLeafChanged"));
     }
     return (
       !options?.canDispatch ||

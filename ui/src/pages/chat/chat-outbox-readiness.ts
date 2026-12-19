@@ -48,7 +48,11 @@ import {
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
-import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
+import {
+  hasAttemptedChatDelivery,
+  queuedChatRejectionState,
+  waitForQueuedChatHistory,
+} from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   storedChatSendHoldReason,
@@ -60,14 +64,6 @@ import {
 import { formatConnectError } from "./connect-error.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
-
-function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
-  return Boolean(
-    entry.sendRunId &&
-    !entry.localCommandName &&
-    ((entry.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined),
-  );
-}
 
 function isFailedChatInput(entry: ChatQueueItem): boolean {
   return entry.sendState === "failed" && !entry.attachmentStorageError && !entry.intent;
@@ -327,7 +323,7 @@ export async function reconcileStoredChatOutboxHead(
   const holdReason =
     item.routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
   const reviewedRetry = item.retryLifecycleRevision !== undefined;
-  const rejectionState = reviewedRetry && hasAttemptedChatDelivery(item) ? "held" : "failed";
+  const rejectionState = queuedChatRejectionState(item);
   const runId = host.chatRunId;
   const runGeneration = host.chatRunLifecycleGeneration;
   const sessionId = host.currentSessionId;

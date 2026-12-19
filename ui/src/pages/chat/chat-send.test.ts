@@ -4057,11 +4057,15 @@ describe("handleSendChat", () => {
     "foreground history",
     "history unavailable",
     "next wake after outage",
+    "next wake after startup outage",
     "history disconnect",
+    "lower attachment limit",
     "background attachment",
   ] as const)("confirms a lost-ack Retry after the last pending read (%s)", async (waiting) => {
     const background = waiting === "background attachment";
-    const outage = waiting === "history unavailable" || waiting === "next wake after outage";
+    const startupOutage = waiting === "next wake after startup outage";
+    const nextWake = startupOutage || waiting === "next wake after outage";
+    const outage = waiting === "history unavailable" || nextWake;
     const history = createDeferred<ChatHistoryResult>();
     const { attachments } = createDeliveryAttachmentBatch();
     let reset = false;
@@ -4072,15 +4076,17 @@ describe("handleSendChat", () => {
         new GatewayRequestError({ code: "INVALID_REQUEST", message: "Rejected" }),
       )
       .mockRejectedValueOnce(new Error("gateway closed (1006)"));
+    const readHistory = () =>
+      background || retryHistoryRead
+        ? retryHistory(reset ? "replacement" : "original", "Next turn")
+        : history.promise;
+    const opened = retryHistory("original", "Previous turn");
     const host = makeChatHost({
       chatMessage: "Review the attached note",
       chatAttachments: attachments,
       requestHandlers: {
-        "chat.startup": retryHistory("original", "Previous turn"),
-        "chat.history": () =>
-          background || retryHistoryRead
-            ? retryHistory(reset ? "replacement" : "original", "Next turn")
-            : history.promise,
+        "chat.startup": startupOutage ? vi.fn(readHistory).mockReturnValueOnce(opened) : opened,
+        "chat.history": readHistory,
         "chat.send": send,
       },
     });
@@ -4092,6 +4098,26 @@ describe("handleSendChat", () => {
     expect(send).toHaveBeenCalledTimes(2);
     const key = requireRecord(send.mock.calls[1]?.[0], "unconfirmed Retry").idempotencyKey;
     host.connectionEpoch++;
+    if (waiting === "lower attachment limit") {
+      retryHistoryRead = true;
+      const hello = expectDefined(host.hello, "Gateway hello");
+      host.hello = {
+        ...hello,
+        policy: { ...hello.policy, attachments: { maxBytes: 1, maxImageBytes: 1 } },
+      };
+      await resumeStoredChatOutboxes(host);
+      expect(send).toHaveBeenCalledTimes(2);
+      expectItems(host.chatQueue, {
+        sendState: "held",
+        sendRunId: key,
+        attachmentPayload: failed.attachmentPayload,
+      });
+      host.hello = hello;
+      await retryQueuedChatMessage(host, failed.id, { source: "user" });
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(send.mock.calls[2]?.[0]).toMatchObject({ idempotencyKey: key });
+      return;
+    }
     if (background) {
       host.sessionKey = "agent:main:other";
       host.currentSessionId = "another-chat";
@@ -4118,7 +4144,10 @@ describe("handleSendChat", () => {
           vi.useRealTimers();
         });
       }
-      const refresh = loadChatHistory(host, { deferBranches: true });
+      const refresh = loadChatHistory(
+        host,
+        startupOutage ? startupOptions : { deferBranches: true },
+      );
       const replay = resumeStoredChatOutboxes(host);
       try {
         expect(await raceWithMacrotask(replay)).toBe("pending");
@@ -4145,11 +4174,18 @@ describe("handleSendChat", () => {
         }
         await Promise.all([refresh, replay]);
       }
+      if (outage) {
+        expect(getChatHistoryLoadState(host)).toMatchObject({
+          phase: "failed",
+          retryable: true,
+          startup: startupOutage,
+        });
+      }
       if (waiting === "history disconnect" || outage) {
         expectItems(host.chatQueue, { sendState: "waiting-reconnect", sendRunId: key });
         retryHistoryRead = true;
         host.connected = true;
-        if (waiting !== "next wake after outage") {
+        if (!nextWake) {
           await loadChatHistory(host, { deferBranches: true });
         }
         await resumeStoredChatOutboxes(host);
@@ -4293,6 +4329,39 @@ describe("handleSendChat", () => {
       }
     },
   );
+
+  it("keeps a rejected send bound when startup confirms the conversation is absent", async () => {
+    const host = makeChatHost({
+      chatMessage: "Keep the draft",
+      chatQueue: [
+        queuedMessage("retry", "Do not recreate the chat", {
+          sessionKey: "agent:main",
+          routingSessionKey: "agent:main",
+          sessionId: "removed",
+          sendRunId: "rejected",
+          sendAttempts: 1,
+          sendState: "failed",
+        }),
+      ],
+      requestHandlers: {
+        "chat.startup": { messages: [], sessionId: null },
+        "chat.send": (params: unknown) => sendAck(params, "unexpected send", "started"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await loadChatHistory(host, startupOptions);
+    expect(getChatHistoryLoadState(host)).toMatchObject({ phase: "committed", sessionId: null });
+    await retryQueuedChatMessage(host, "retry", { source: "user" });
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    expectItems(host.chatQueue, {
+      sendState: "failed",
+      sessionId: "removed",
+      sendRunId: "rejected",
+    });
+    expect(host.chatError).toContain("conversation changed");
+    expect(host.chatMessage).toBe("Keep the draft");
+  });
 
   it.each([false, true])("restores a reviewed Retry after reload (reset: %s)", async (reset) => {
     const send = vi

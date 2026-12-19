@@ -283,7 +283,7 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     required:
       host.chatMessages.length > 0 ||
       history.phase === "failed" ||
-      (history.phase === "committed" && Boolean(host.currentSessionId)),
+      (history.phase === "committed" && Boolean(host.currentSessionId || item.sessionId)),
     loading: host.chatLoading,
   };
   const [{ retryChatDelivery }] = await retryControlUiImport(() =>

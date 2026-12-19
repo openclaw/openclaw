@@ -37,6 +37,7 @@ import {
 import {
   deliveryStateWriter,
   finishChatDeliveryAdmission,
+  queuedChatRejectionState,
   resolveQueuedChatLeaf,
   settleDeliverySettings,
   updateQueuedSendItem,
@@ -242,7 +243,7 @@ export async function sendPreparedChatQueueItem(
       const attachmentError = attachmentBatchRejection(attachments, host.hello?.policy);
       if (attachmentError !== undefined) {
         if (!restoreComposer()) {
-          if (!setState("failed", attachmentError)) {
+          if (!setState(queuedChatRejectionState(queued), attachmentError)) {
             return storageFailed();
           }
         }

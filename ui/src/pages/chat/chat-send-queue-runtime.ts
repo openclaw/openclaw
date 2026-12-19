@@ -23,7 +23,11 @@ import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { isActiveLeafChangedError } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { deliveryStateWriter, updateQueuedSendItem } from "./chat-send-queue-state.ts";
+import {
+  deliveryStateWriter,
+  queuedChatRejectionState,
+  updateQueuedSendItem,
+} from "./chat-send-queue-state.ts";
 import {
   surfaceChatDeliveryFailure,
   chatOfflineQueueStorageError,
@@ -62,8 +66,7 @@ export function settleQueuedChatSendFailure(
   const restoreComposer = () => isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
   const setState = deliveryStateWriter(host, storageMode, id, queued);
-  const rejectionState =
-    queued.retryLifecycleRevision !== undefined && queued.sendAttempts ? "held" : "failed";
+  const rejectionState = queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
