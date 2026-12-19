@@ -223,6 +223,7 @@ type GatewayAbortCall = {
 };
 
 async function waitForAgentCommandCall(expectedCalls = 1) {
+  await vi.dynamicImportSettled();
   await vi.waitFor(() => expect(agentCommand).toHaveBeenCalledTimes(expectedCalls));
 }
 
