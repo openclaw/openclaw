@@ -553,17 +553,12 @@ describe("native scheduled command execution", () => {
         const id = await createContinuation(fixture);
         const entered = createDeferredCore();
         const release = createDeferredCore();
-        const settled = createDeferredCore();
         let retained: PluginCommandContext["runtimeContext"];
         fixture.handler.mockImplementation(async (ctx) => {
           retained = ctx.runtimeContext;
           entered.resolve();
-          try {
-            await release.promise;
-            return { text: "must not appear after invalidation" };
-          } finally {
-            settled.resolve();
-          }
+          await release.promise;
+          return { text: "must not appear after invalidation" };
         });
         const running = fixture.cron.run(id, "force");
         try {
@@ -581,7 +576,8 @@ describe("native scheduled command execution", () => {
           release.resolve();
         }
         await running;
-        await settled.promise;
+        // Cancellation can settle cron.run before the gateway runner records its result.
+        await vi.waitFor(() => expect(fixture.scheduledResults).toHaveLength(1));
         expect(fixture.scheduledResults[0]).toMatchObject({
           status: "error",
           executionStarted: true,
