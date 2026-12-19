@@ -25,6 +25,8 @@ export type OpenClawIdStatusResult = {
       | "checking";
   };
   link: {
+    version?: 2;
+    accountUnlinkUrl?: string;
     linked: boolean;
     clawId?: string;
     hostname?: string;

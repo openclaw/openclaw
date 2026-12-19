@@ -31,6 +31,7 @@ vi.mock("../../commands/models/list.probe.js", async () => {
 });
 
 import { modelsProbeHandlers } from "./models-probe.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 
 const handler = expectDefined(modelsProbeHandlers["models.probe"], "models.probe handler");
 
@@ -189,11 +190,7 @@ it("probes the requested provider so overrides and model selection resolve", asy
     modelCandidates: ["byteplus-plan/ark-code-latest"],
     options: expect.objectContaining({ provider: "byteplus-plan" }),
   });
-  expect(respond).toHaveBeenCalledWith(
-    true,
-    expect.objectContaining({ provider: "byteplus-plan" }),
-    undefined,
-  );
+  expectRpcResult(respond, expect.objectContaining({ provider: "byteplus-plan" }));
 });
 
 it("does not invent a native default for a harness-runtime agent", async () => {

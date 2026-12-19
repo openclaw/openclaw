@@ -3,6 +3,7 @@ import { createRoot, createSignal } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   createComposerContainer,
@@ -50,11 +51,7 @@ function fixture({ pending = false, runActive = false, sessionKey = "main" } = {
   const input = container.querySelector("textarea")!;
   const prediction = () => container.querySelector(".agent-chat__composer-prediction");
   const finish = (runId = "run-a", eventSessionKey = sessionKey) =>
-    listener?.({
-      type: "event",
-      event: "chat",
-      payload: { sessionKey: eventSessionKey, runId, state: "final" },
-    });
+    listener?.(gatewayEventFrame("chat", { sessionKey: eventSessionKey, runId, state: "final" }));
   if (pending) {
     finish();
   }

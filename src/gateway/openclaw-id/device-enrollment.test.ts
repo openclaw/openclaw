@@ -102,7 +102,7 @@ function restartedAfterCommit() {
     }),
     holder: () => "holder",
     trust: () => state.trust,
-    recovery: { prepare, complete: async () => false },
+    recovery: { prepare, complete: async () => false, deny: async () => false },
     notify() {},
   });
   return { enrollment, trust, state, relay, postResult, prepare, head, item };

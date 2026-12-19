@@ -21,6 +21,7 @@ const ServiceUrlSchema = z
 
 export const GatewayOpenClawIdConfigSchema = z.strictObject({
   enabled: z.boolean().optional(),
+  protocol: z.enum(["v1", "v2"]).optional(),
   issuerUrl: ServiceUrlSchema.optional(),
   clientId: z.string().trim().min(1).max(128).optional(),
   discoveryUrl: ServiceUrlSchema.optional(),

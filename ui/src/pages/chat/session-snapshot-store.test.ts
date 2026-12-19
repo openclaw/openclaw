@@ -12,6 +12,7 @@ import {
 import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
@@ -181,11 +182,9 @@ describe("persistent chat session snapshots", () => {
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
     const make = (prefix: string, count: number): ChatSessionSnapshot => ({
       ...snapshot(),
-      messages: Array.from({ length: count }, (_, index) => ({
-        role: "assistant",
-        content: "Synthetic image",
-        __openclaw: { id: `${prefix}-${index}` },
-      })),
+      messages: Array.from({ length: count }, (_, index) =>
+        untimedMessage("assistant", "Synthetic image", { id: `${prefix}-${index}` }),
+      ),
       rowDisplay: Object.fromEntries(
         Array.from({ length: count }, (_, index) => [
           `${prefix}-${index}`,

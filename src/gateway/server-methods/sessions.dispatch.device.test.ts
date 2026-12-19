@@ -30,6 +30,7 @@ import type { WorkerSessionPlacementRecord } from "../worker-environments/placem
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { activePlacement } from "../worker-environments/placement-suite.test-support.js";
 import { deriveEnvironmentIntent } from "../worker-environments/service-contract.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import {
   dispatchTestSessionId,
   dispatchTestSessionKey,
@@ -199,16 +200,12 @@ describe("sessions.dispatch device targets", () => {
         const respond = await invokeSessionDispatch(context, { autoDevice: true });
 
         expect(dispatch).not.toHaveBeenCalled();
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: ErrorCodes.INVALID_REQUEST,
-            message: expect.stringContaining(
-              reason === "unpaired" ? "not a paired" : "not connected",
-            ),
-          }),
-        );
+        expectRpcError(respond, {
+          code: ErrorCodes.INVALID_REQUEST,
+          message: expect.stringContaining(
+            reason === "unpaired" ? "not a paired" : "not connected",
+          ),
+        });
       },
     );
 
@@ -225,14 +222,10 @@ describe("sessions.dispatch device targets", () => {
         );
 
         expect(dispatch).not.toHaveBeenCalled();
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: ErrorCodes.INVALID_REQUEST,
-            message: expect.stringMatching(/choose exactly one.*autoDevice.*deviceId.*profileId/i),
-          }),
-        );
+        expectRpcError(respond, {
+          code: ErrorCodes.INVALID_REQUEST,
+          message: expect.stringMatching(/choose exactly one.*autoDevice.*deviceId.*profileId/i),
+        });
       },
     );
 
@@ -316,11 +309,7 @@ describe("sessions.dispatch device targets", () => {
         await Promise.all(requests);
       }
       for (const respond of responses) {
-        expect(respond).toHaveBeenCalledWith(
-          true,
-          expect.objectContaining({ ok: true }),
-          undefined,
-        );
+        expectRpcResult(respond, expect.objectContaining({ ok: true }));
       }
     });
 
@@ -338,14 +327,10 @@ describe("sessions.dispatch device targets", () => {
       );
 
       expect(dispatch).not.toHaveBeenCalled();
-      expect(respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: ErrorCodes.INVALID_REQUEST,
-          message: expect.stringContaining("pair a node, enable session hosting"),
-        }),
-      );
+      expectRpcError(respond, {
+        code: ErrorCodes.INVALID_REQUEST,
+        message: expect.stringContaining("pair a node, enable session hosting"),
+      });
     });
 
     it.each([
@@ -390,14 +375,13 @@ describe("sessions.dispatch device targets", () => {
           expect.any(Function),
           undefined,
         );
-        expect(respond).toHaveBeenCalledWith(
-          true,
+        expectRpcResult(
+          respond,
           expect.objectContaining({
             placement: expect.objectContaining({
               runner: { kind: "device", status: "available", deviceId: "second" },
             }),
           }),
-          undefined,
         );
       },
     );
@@ -609,14 +593,10 @@ describe("sessions.dispatch device targets", () => {
       );
 
       expect(dispatch).not.toHaveBeenCalled();
-      expect(respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: ErrorCodes.INVALID_REQUEST,
-          message: scenario.expectedMessage,
-        }),
-      );
+      expectRpcError(respond, {
+        code: ErrorCodes.INVALID_REQUEST,
+        message: scenario.expectedMessage,
+      });
     });
 
     it.each([
@@ -661,16 +641,12 @@ describe("sessions.dispatch device targets", () => {
       } else {
         expect(dispatch).not.toHaveBeenCalled();
       }
-      expect(respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: supported ? ErrorCodes.UNAVAILABLE : ErrorCodes.INVALID_REQUEST,
-          message: supported
-            ? "paired-device dispatch reached"
-            : "runtime cloud-only does not support paired-device placement; select a compatible runtime or cloud worker provider",
-        }),
-      );
+      expectRpcError(respond, {
+        code: supported ? ErrorCodes.UNAVAILABLE : ErrorCodes.INVALID_REQUEST,
+        message: supported
+          ? "paired-device dispatch reached"
+          : "runtime cloud-only does not support paired-device placement; select a compatible runtime or cloud worker provider",
+      });
     });
   });
 
@@ -720,14 +696,10 @@ describe("sessions.dispatch device targets", () => {
       expect(placement).toBeUndefined();
       expect(harness.environments.createWithRequest).not.toHaveBeenCalled();
       expect(harness.environments.startTunnel).not.toHaveBeenCalled();
-      expect(respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: ErrorCodes.INVALID_REQUEST,
-          message: expect.stringContaining(expectedMessage),
-        }),
-      );
+      expectRpcError(respond, {
+        code: ErrorCodes.INVALID_REQUEST,
+        message: expect.stringContaining(expectedMessage),
+      });
       expect(respond).not.toHaveBeenCalledWith(
         false,
         undefined,

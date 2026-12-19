@@ -329,6 +329,7 @@ export function createGatewayConnectionState(params: {
       return undefined;
     },
     deliverNotification: notifications.deliver,
+    deliverConfirmedNotification: notifications.deliverConfirmed,
     isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),

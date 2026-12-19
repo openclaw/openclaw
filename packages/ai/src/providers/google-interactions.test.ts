@@ -1224,6 +1224,32 @@ describe("google-interactions provider", () => {
     expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
   });
 
+  it("coalesces adjacent Google Interactions text for one step and body read", async () => {
+    const text = (index: number, value: string) =>
+      `data: ${JSON.stringify({ event_type: "step.delta", index, delta: { type: "text", text: value } })}\n\n`;
+    mockSse(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(encoder.encode(text(0, "a") + text(0, "b") + text(1, "c")));
+          controller.enqueue(encoder.encode(text(1, "d") + completedSse()));
+          controller.close();
+        },
+      }),
+    );
+    const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-api-key",
+    });
+    const deltas: string[] = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        deltas.push(event.delta);
+      }
+    }
+    expect(deltas).toEqual(["ab", "c", "d"]);
+    expect((await stream.result()).content).toEqual([{ type: "text", text: "abcd" }]);
+  });
+
   it("keeps a newline-terminated final event at EOF", async () => {
     mockSse(completedSse().trimEnd() + "\n");
 

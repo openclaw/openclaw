@@ -18,6 +18,25 @@ describe("Gateway core reload policy", () => {
   beforeEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
   afterEach(() => resetPluginRuntimeStateForTest());
 
+  it("restarts for v2 authority changes but keeps existing v1 settings hot", () => {
+    const v2 = { gateway: { openclawId: { protocol: "v2" as const, enabled: true } } };
+    const v1 = { gateway: { openclawId: { enabled: true } } };
+    for (const [previousConfig, candidateConfig] of [
+      [v1, v2],
+      [v2, v1],
+      [v2, v2],
+    ]) {
+      expect(
+        buildGatewayReloadPlan(["gateway.openclawId.discoveryUrl"], {
+          previousConfig,
+          candidateConfig,
+        }).restartGateway,
+      ).toBe(true);
+    }
+    expect(buildGatewayReloadPlan(["gateway.openclawId.protocol"]).restartGateway).toBe(true);
+    expect(buildGatewayReloadPlan(["gateway.openclawId.discoveryUrl"]).restartGateway).toBe(false);
+  });
+
   it("hot-applies DeepSeek search credentials without replacing plugin resources", async () => {
     const { default: deepseek } = await loadBundledPluginFacade<{
       default: OpenClawPluginDefinition;
