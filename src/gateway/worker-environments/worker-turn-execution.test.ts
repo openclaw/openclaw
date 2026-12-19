@@ -31,7 +31,9 @@ import {
   CORE_WORKER_LAUNCH_TOOL_NAMES,
   resolveCoreToolExecutionLocation,
 } from "../../agents/tool-catalog.js";
+import { disposeGoalWaitTimers, peekGoalWaitTimer } from "../../auto-reply/reply/goal-wait.js";
 import {
+  loadSessionEntry,
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
@@ -1122,6 +1124,88 @@ describe("worker turn execution", () => {
   );
 
   registerWorkerTurnInferenceTests();
+
+  it("binds goal_wait to the placement session, store and config even when the sandbox session differs", async () => {
+    await seedActivePlacement();
+    const goal = {
+      schemaVersion: 1 as const,
+      id: "goal-worker-wait",
+      objective: "Wait for an external deploy",
+      status: "active" as const,
+      createdAt: 1,
+      updatedAt: 1,
+      tokenStart: 0,
+      tokenStartFresh: true,
+      tokensUsed: 0,
+      continuationTurns: 0,
+    };
+    await patchSessionEntryCore(sessionTarget, (entry) => ({ ...entry, goal }), {
+      skipMaintenance: true,
+    });
+    let waitDetails: unknown;
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async (request) => {
+      const runtime = getWorkerTurnToolSurface({
+        sessionId: SESSION_ID,
+        runId: request.plan.assignment.runId,
+        environmentId: request.plan.admission.environmentId,
+        ownerEpoch: request.plan.admission.ownerEpoch,
+        turnClaim: request.turnClaim,
+      });
+      assert(runtime, "expected the worker tool surface");
+      const identity = { protocolFeatures: [] } as never;
+      const surface = await runtime.getSurface(identity);
+      const goalWait = surface.tools.find((tool) => tool.definition.name === "goal_wait");
+      assert(goalWait, "expected goal_wait on the worker tool surface");
+      expect(goalWait.execution).toBe("gateway");
+      const waitResult = await runtime.invoke(
+        identity,
+        {
+          generation: surface.generation,
+          toolId: goalWait.id,
+          toolCallId: "worker-goal-wait-call",
+          arguments: { seconds: 900, reason: "waiting on the fixture deploy" },
+        } as never,
+        { send: () => {} } as never,
+      );
+      waitDetails = "details" in waitResult ? waitResult.details : waitResult;
+      throw new WorkerRunnerCapacityError();
+    });
+    const input = turn("worker-goal-wait");
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    try {
+      await expect(
+        execute(provider, {
+          ...input,
+          sandboxSessionKey: "agent:main:sandbox-session",
+          sandboxAgentId: "main",
+          config: {
+            ...input.config,
+            agents: {
+              ...input.config.agents,
+              defaults: {
+                ...input.config.agents.defaults,
+                experimental: { goalWait: true },
+              },
+            },
+            session: { store: sessionTarget.storePath },
+          },
+        }),
+      ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+      if (!isRecord(waitDetails) || waitDetails.status !== "waiting") {
+        assert.fail(`unexpected goal_wait result: ${JSON.stringify(waitDetails)}`);
+      }
+      expect(waitDetails).toMatchObject({ status: "waiting" });
+      const entry = loadSessionEntry({
+        storePath: sessionTarget.storePath,
+        sessionKey: sessionTarget.sessionKey,
+      });
+      expect(entry?.goal?.wait).toMatchObject({ reason: "waiting on the fixture deploy" });
+      expect(peekGoalWaitTimer(sessionTarget.sessionKey)).toBe(entry?.goal?.wait?.untilMs);
+    } finally {
+      disposeGoalWaitTimers();
+      input.preparedRunAdmission.close();
+    }
+  });
 
   it("fences a stale worker receipt while a current receipt proceeds to execution", async () => {
     await seedActivePlacement();

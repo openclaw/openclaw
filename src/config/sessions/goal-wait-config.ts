@@ -23,6 +23,8 @@ export const GOAL_WAIT_DEFAULT_MAX_COUNT = 3;
 export const GOAL_WAIT_DEFAULT_MAX_TOTAL_MS = 12 * 60 * 60 * 1000;
 /** Hard ceiling of the wait itself, independent of configuration. */
 export const GOAL_WAIT_HARD_CAP_MS = 24 * 60 * 60 * 1000;
+/** Retention grace past a wait deadline before session cleanup may remove the row. */
+export const GOAL_WAIT_RETENTION_GRACE_MS = 24 * 60 * 60 * 1000;
 /** Largest accepted `seconds` value. */
 export const GOAL_WAIT_MAX_SECONDS = 86_400;
 export const GOAL_WAIT_REASON_MAX_CHARS = 200;

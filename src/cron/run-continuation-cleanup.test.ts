@@ -14,6 +14,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import * as queue from "../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryDeadLetteredError } from "../infra/session-delivery-queue.records.js";
 import { enqueueUnclaimedSessionDeliveryFixture } from "../infra/session-delivery-queue.test-helpers.js";
@@ -31,6 +32,32 @@ const exact = { ...base, sessionKey: `${base.sessionKey}:run:run-123` };
 const payload = { kind: "systemEvent" as const, sessionKey: exact.sessionKey, text: "resume" };
 type QueueContext = ReturnType<typeof captureOpenClawStateWorkerContext>;
 const writers = ["ordinary", "claimed"] as const;
+const goalWaitConfig = { agents: { defaults: { experimental: { goalWait: true } } } };
+const activeGoalWait = (
+  overrides: Partial<NonNullable<SessionEntry["goal"]>> = {},
+): NonNullable<SessionEntry["goal"]> => ({
+  schemaVersion: 1,
+  id: "goal-1",
+  objective: "finish the exact run",
+  status: "active",
+  createdAt: 1,
+  updatedAt: 1,
+  tokenStart: 0,
+  tokenStartFresh: true,
+  tokensUsed: 0,
+  continuationTurns: 0,
+  waitCount: 1,
+  totalWaitMs: 60_000,
+  wait: {
+    untilMs: Date.now() + 60_000,
+    reason: "wait for the deploy",
+    kind: "duration",
+    setAtMs: 1,
+    waitCount: 1,
+    totalWaitMs: 60_000,
+  },
+  ...overrides,
+});
 const enqueue = async (context: QueueContext, writer: (typeof writers)[number]) =>
   writer === "ordinary"
     ? enqueueUnclaimedSessionDeliveryFixture(payload, context)
@@ -48,6 +75,42 @@ async function seedContinuation() {
 
 const withContinuation = (run: (context: QueueContext) => Promise<void>) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => run(await seedContinuation()));
+
+it("retains an exact continuation while its active goal waits, then removes it after the wait clears", () =>
+  withContinuation(async (context) => {
+    setRuntimeConfigSnapshot(goalWaitConfig);
+    const goal = activeGoalWait();
+    await upsertSessionEntryCore(exact, { goal });
+    await removeIdle(exact.sessionKey, undefined, context);
+    expect(loadSessionEntry(exact)?.goal).toEqual(goal);
+
+    const { wait: _cleared, ...clearedGoal } = goal;
+    await upsertSessionEntryCore(exact, { goal: clearedGoal });
+    await removeIdle(exact.sessionKey, undefined, context);
+    expect(loadSessionEntry(exact)).toBeUndefined();
+    expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
+  }));
+
+it("removes an exact continuation after the goal-wait retention grace", () =>
+  withContinuation(async (context) => {
+    setRuntimeConfigSnapshot(goalWaitConfig);
+    const template = activeGoalWait();
+    const staleGoal = activeGoalWait({
+      wait: { ...template.wait!, untilMs: Date.now() - 25 * 60 * 60 * 1000 },
+    });
+    await upsertSessionEntryCore(exact, { goal: staleGoal });
+    await removeIdle(exact.sessionKey, undefined, context);
+    expect(loadSessionEntry(exact)).toBeUndefined();
+    expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
+  }));
+
+it("keeps feature-off cleanup for a stored goal wait", () =>
+  withContinuation(async (context) => {
+    await upsertSessionEntryCore(exact, { goal: activeGoalWait() });
+    await removeIdle(exact.sessionKey, undefined, context);
+    expect(loadSessionEntry(exact)).toBeUndefined();
+    expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
+  }));
 
 it("does not grant a private navigation reference authority over exact continuation cleanup", () =>
   withContinuation(async (context) => {

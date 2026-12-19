@@ -76,6 +76,8 @@ type InternalReplySessionOptions = {
   modelOverride?: string;
   /** Host-owned scheduling authority retained through ordinary session execution. */
   scheduledAutomation?: ScheduledSessionAutomation;
+  /** Host-owned continuation policy for an ended cron run session; never from input. */
+  scheduledToolPolicy?: import("../../agents/scheduled-tool-policy.js").ScheduledToolPolicyContext;
   /** Host-owned silence permission for a producer's turn; never derived from provenance. */
   replyExpectation?: "optional";
   /** Producer callbacks follow this occurrence through queueing and delivery. */

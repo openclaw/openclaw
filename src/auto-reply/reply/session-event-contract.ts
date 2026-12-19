@@ -23,6 +23,7 @@ import type {
   CronStoredJob,
 } from "../../cron/types.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
+import type { EndedCronRunContinuation } from "../../infra/agent-run-registry.automation.js";
 import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type {
   SourceDeliveryOutcome,
@@ -158,6 +159,8 @@ export type SessionEventOptions = {
   suppressErrorDelivery?: true;
   /** Host-owned: the producer's prompt permits NO_REPLY; input provenance never selects it. */
   replyExpectation?: "optional";
+  /** Host-issued private continuation for one exact ended cron run session (stored goal wait). */
+  endedCronRunContinuation?: EndedCronRunContinuation;
   /** Host producer remains live through admission, execution and delivery. */
   assertCurrent?: () => void;
 };

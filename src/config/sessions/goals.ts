@@ -34,6 +34,8 @@ type SessionGoalSnapshot = {
    * happens to reuse the key.
    */
   sessionId?: string;
+  /** Lifecycle revision of the entry the goal was read from. */
+  lifecycleRevision?: string;
 };
 
 type SessionGoalStoreOptions = {
@@ -174,6 +176,7 @@ export async function getSessionGoal(
               status: "found",
               goal,
               ...(entry?.sessionId ? { sessionId: entry.sessionId } : {}),
+              ...(entry?.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
             }
           : { status: "missing" };
       },

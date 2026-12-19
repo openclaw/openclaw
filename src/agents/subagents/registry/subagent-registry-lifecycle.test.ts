@@ -3,6 +3,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
+import {
+  clearSessionGoalWait,
+  createSessionGoal,
+  setSessionGoalWait,
+} from "../../../config/sessions/goals.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
 import {
@@ -2515,6 +2520,247 @@ describe("subagent registry lifecycle hardening", () => {
     expect(finalPostimage?.delivery?.status === "delivered").toBe(false);
     expect(runs.has(entry.runId)).toBe(false);
     expect(finalPostimage?.delivery?.announcedAt).toBeUndefined();
+  });
+
+  it("defers delete-mode cleanup while the child goal wait is armed, then deletes after it clears", async () => {
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { experimental: { goalWait: true } } },
+    });
+    const sessionKey = "agent:main:subagent:child";
+    const scope = { sessionKey, agentId: "main" };
+    const now = Date.now();
+    const goal = await createSessionGoal({
+      ...scope,
+      objective: "wait inside the child session",
+    });
+    const armed = await setSessionGoalWait({
+      ...scope,
+      goalId: goal.id,
+      untilMs: now + 60_000,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 12 * 60 * 60 * 1000,
+    });
+    expect(armed.status).toBe("armed");
+    const entry = createRunEntry({
+      cleanup: "delete",
+      expectsCompletionMessage: false,
+      spawnMode: "session",
+      childSessionIdentity: { ...childSessionIdentity },
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const controller = createLifecycleController({ entry, runs });
+    const join = observeRootWork();
+    try {
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join(true);
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+      expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
+      expect(runs.has(entry.runId)).toBe(true);
+      expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "sessions.delete" }),
+      );
+      expect(controller.scheduledResumeTimers.size).toBe(1);
+
+      await clearSessionGoalWait({ ...scope });
+      expect(controller.startSubagentAnnounceCleanupFlow(readLifecycleRun(entry))).toBe(true);
+      await join();
+
+      expect(gatewayMocks.callGateway).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "sessions.delete",
+          params: expect.objectContaining({ key: sessionKey }),
+        }),
+      );
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+    } finally {
+      controller.clearRuntimeState();
+    }
+  });
+
+  it("keeps delivered delete cleanup free of session deletion with the goal-wait switch off", async () => {
+    const sessionKey = "agent:main:subagent:delivered-base";
+    const identity = {
+      sessionId: "delivered-base-session",
+      lifecycleRevision: "delivered-base-rev",
+    };
+    sessionAccessor.replaceSessionEntrySync(
+      { agentId: "main", sessionKey },
+      { ...identity, createdAt: 1, updatedAt: 1 },
+    );
+    const entry = createRunEntry({
+      childSessionKey: sessionKey,
+      childSessionIdentity: identity,
+      cleanup: "delete",
+      endedAt: 4_000,
+      delivery: { status: "delivered", announcedAt: 3_500, deliveredAt: 3_500 },
+      deleteCleanupDispatchedAt: 3_400,
+    });
+    const notifyContextEngineSubagentEnded = vi.fn(async () => {});
+    const runs = new Map([[entry.runId, entry]]);
+    const controller = createLifecycleController({ entry, runs, notifyContextEngineSubagentEnded });
+    const join = observeRootWork();
+    try {
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+    } finally {
+      controller.clearRuntimeState();
+    }
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.delete" }),
+    );
+    expect(helperMocks.safeRemoveAttachmentsDir).toHaveBeenCalled();
+    expect(notifyContextEngineSubagentEnded).toHaveBeenCalledWith(
+      expect.objectContaining({ childSessionKey: sessionKey, reason: "deleted" }),
+      expect.anything(),
+    );
+  });
+
+  it("keeps delivered retry effects after announce deletion without suppressing session effects", async () => {
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { experimental: { goalWait: true } } },
+    });
+    const sessionKey = "agent:main:subagent:delivered-deleted";
+    const entry = createRunEntry({
+      childSessionKey: sessionKey,
+      childSessionIdentity: { sessionId: "gone-session", lifecycleRevision: "gone-revision" },
+      cleanup: "delete",
+      endedAt: 4_000,
+      delivery: { status: "delivered", announcedAt: 3_500, deliveredAt: 3_500 },
+      deleteCleanupDispatchedAt: 3_400,
+    });
+    const notifyContextEngineSubagentEnded = vi.fn(async () => {});
+    const runs = new Map([[entry.runId, entry]]);
+    const controller = createLifecycleController({ entry, runs, notifyContextEngineSubagentEnded });
+    const join = observeRootWork();
+    try {
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+    } finally {
+      controller.clearRuntimeState();
+    }
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.delete" }),
+    );
+    expect(helperMocks.safeRemoveAttachmentsDir).toHaveBeenCalled();
+    expect(notifyContextEngineSubagentEnded).toHaveBeenCalledWith(
+      expect.objectContaining({ childSessionKey: sessionKey, reason: "deleted" }),
+      expect.anything(),
+    );
+  });
+
+  it("does not delete a consumed-input child session without a dispatched delete", async () => {
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { experimental: { goalWait: true } } },
+    });
+    const sessionKey = "agent:main:subagent:consumed-delivered";
+    const identity = { sessionId: "consumed-session", lifecycleRevision: "consumed-revision" };
+    sessionAccessor.replaceSessionEntrySync(
+      { agentId: "main", sessionKey },
+      { ...identity, createdAt: 1, updatedAt: 1 },
+    );
+    const entry = createRunEntry({
+      childSessionKey: sessionKey,
+      childSessionIdentity: identity,
+      cleanup: "delete",
+      endedAt: 4_000,
+      delivery: {
+        status: "pending",
+        requesterDelivery: { state: "consumed", runId: "requester-continuation" },
+      },
+    });
+    const notifyContextEngineSubagentEnded = vi.fn(async () => {});
+    const runs = new Map([[entry.runId, entry]]);
+    const controller = createLifecycleController({ entry, runs, notifyContextEngineSubagentEnded });
+    const join = observeRootWork();
+    try {
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+    } finally {
+      controller.clearRuntimeState();
+    }
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.delete" }),
+    );
+    expect(helperMocks.safeRemoveAttachmentsDir).toHaveBeenCalled();
+    expect(notifyContextEngineSubagentEnded).toHaveBeenCalledWith(
+      expect.objectContaining({ childSessionKey: sessionKey, reason: "deleted" }),
+      expect.anything(),
+    );
+  });
+
+  it("defers a delivered delete retry while the child goal wait is armed, then deletes after it clears", async () => {
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { experimental: { goalWait: true } } },
+    });
+    const sessionKey = "agent:main:subagent:delivered-waiting";
+    const identity = { sessionId: "waiting-session", lifecycleRevision: "waiting-revision" };
+    sessionAccessor.replaceSessionEntrySync(
+      { agentId: "main", sessionKey },
+      { ...identity, createdAt: 1, updatedAt: 1 },
+    );
+    const scope = { sessionKey, agentId: "main" };
+    const now = Date.now();
+    const goal = await createSessionGoal({ ...scope, objective: "wait before the retry deletes" });
+    const armed = await setSessionGoalWait({
+      ...scope,
+      goalId: goal.id,
+      untilMs: now + 60_000,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 12 * 60 * 60 * 1000,
+    });
+    expect(armed.status).toBe("armed");
+    const entry = createRunEntry({
+      childSessionKey: sessionKey,
+      childSessionIdentity: identity,
+      cleanup: "delete",
+      endedAt: 4_000,
+      delivery: { status: "delivered", announcedAt: 3_500, deliveredAt: 3_500 },
+      deleteCleanupDispatchedAt: 3_400,
+    });
+    const persisted: SubagentRunRecord[] = [];
+    const runs = new Map([[entry.runId, entry]]);
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      beforeWrite: ({ postimages }) => {
+        const postimage = postimages.get(entry.runId);
+        if (postimage) {
+          persisted.push(structuredClone(postimage));
+        }
+      },
+    });
+    const first = observeRootWork();
+    try {
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await first();
+      expect(gatewayMocks.callGateway).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "sessions.delete" }),
+      );
+      expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
+      expect(controller.scheduledResumeTimers.size).toBe(1);
+
+      await clearSessionGoalWait({ ...scope });
+      const second = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(readLifecycleRun(entry))).toBe(true);
+      await second();
+      expect(gatewayMocks.callGateway).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "sessions.delete",
+          params: expect.objectContaining({ key: sessionKey }),
+        }),
+      );
+      expect(persisted.some((snapshot) => typeof snapshot.cleanupCompletedAt === "number")).toBe(
+        true,
+      );
+    } finally {
+      controller.clearRuntimeState();
+    }
   });
 
   it("finishes old cleanup without deleting a newer session generation", async () => {

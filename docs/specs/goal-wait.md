@@ -53,8 +53,8 @@ weakness - fix the wake path before relying on waits in production.
 | `src/auto-reply/reply/agent-runner-result.ts`, `followup-runner.ts`                              | call sites stay; wait logic lives in the coordinator, no duplicate owner                                      |
 | new `src/auto-reply/reply/goal-wait.ts`                                                          | wait state, wake prompt, process timer + reconciliation pass                                                  |
 | new `src/auto-reply/reply/goal-wait-startup.ts`                                                  | startup scan of a store's persisted waits (re-arm / wake)                                                     |
-| new `src/agents/goal-wait-invocation.ts`                                                         | host classification of the run for `goal_wait` eligibility (fail-closed)                                      |
-| `src/agents/embedded-agent-runner/run/attempt-tool-prepare.ts`                                   | resolves that classification once per attempt from host-authored facts                                        |
+| new `src/agents/goal-wait-invocation.ts`                                                         | host binding of the goal-owning session, store and wait limits for `goal_wait`                                |
+| `src/agents/embedded-agent-runner/run/attempt-tool-prepare.ts`                                   | resolves that host binding once per attempt from the admitted attempt session                                 |
 | `src/agents/core-tool-facts.ts`, `src/agents/tool-catalog.ts`, `src/agents/sandbox/constants.ts` | reachability: catalog fact + description, sandbox default allow                                               |
 | `src/gateway/server-startup-session-migration.ts`                                                | calls the startup scan per admitted store when the switch is on                                               |
 | `src/auto-reply/reply/queue/state.ts`                                                            | unchanged (wake uses the existing queue)                                                                      |
@@ -65,11 +65,13 @@ weakness - fix the wake path before relying on waits in production.
 
 Switch off by default and inert when off; the tool schema is built statically from config (prompt-prefix stability must stay green); no new owner beside the follow-up queue; the existing goal, goal-operation receipt and verification suites stay green with the switch off (`goals-operations.test.ts`), and `pnpm tsgo:core` stays green.
 
-## Reachability, eligibility and one wait per goal (implemented in `feat/goal-wait-reachability-eligibility`)
+## Reachability, host binding and one wait per goal
 
-This round makes `goal_wait` reachable and refuses runs that cannot serve its
-wake. It changes **no** wake-path code: `src/auto-reply/reply/goal-wait.ts`,
-`goal-wait-startup.ts` and `goal-continuation.ts` stay exactly as on `pro/main`.
+This round makes `goal_wait` reachable and binds its target and store to the host.
+The wake path keeps its timer, reconciliation and follow-up queue; it only adds
+the ended-cron-run continuation permit and the retention rules described under
+"Retention and continuation policy". `goal-wait-startup.ts` and
+`goal-continuation.ts` stay as on `pro/main`.
 
 **Reachability.** Three facts must agree before a run can call the tool: the opt-in
 switch (unchanged), `goal_wait` in the `agents` core-tool catalog facts (shared
@@ -84,29 +86,57 @@ and reason). Nothing changes: no wait, no counter, no attention marker, no wait
 budget. The model clears the standing wait first (a user turn, `update_goal`, an
 operator `/goal pause|complete|block` or `/goal resume`) and may then wait again.
 
-**Eligibility.** The host binds the one session the run may wait on, once per
-attempt, from host-authored facts (`resolveGoalWaitBinding`,
+**Host binding, no run-origin restriction.** There is no run-origin or
+session-key-shape restriction for `goal_wait`. The host binds the session that
+owns the goal once per attempt from host-authored facts (`resolveGoalWaitBinding`,
 `src/agents/goal-wait-invocation.ts`), together with the session store and wait
-limits from the host's own config; the embedded runner, the native harness host
-(`createToolSurfaceAsync`) and the Gateway loopback for CLI backends all set it,
-after any plugin-supplied options, so a plugin's config cannot move the wait to
-another store or change its limits. The public plugin SDK tool factories never
-carry a binding, so a wait through them is refused. The tool refuses before any
-state change when its effective target session differs from that session, or
-when the run has no session of its own (a missing key never falls back to
-`main`). Every
-top-level turn on the session that owns the goal is eligible: a user turn, a goal
-continuation, a session-event wake, and a heartbeat or other in-session automation
-(`trigger: "cron"` with a scheduler `admissionSource`) including a scheduled-origin
-successor. The wake is a session event on that session, independent of the run
-that armed it. Refused with `code: goal-wait-unwakeable-run` are every spawned run
-(hidden, nested, incognito, visible or scheduled spawn, bound child - a binding
-changes nothing), isolated cron runs (a cron trigger on a `cron:` session) and any
-run without trustworthy facts (a cron trigger without its admission, memory flush,
-compaction, manual internal runs, no trigger; fail-closed). Session-key shape
-(`isCronRunSessionKey` and `isSubagentEnvelopeSession`, with the same session-entry
-read `session-event-target.ts` uses) is an independent second gate.
+limits from the host's own config. The embedded runner (`attempt.sessionKey`),
+the native harness host (`createToolSurfaceAsync`) and the Gateway loopback for
+CLI backends (`originSessionKey`, present only when the CLI run has its own
+session) all set it, after any plugin-supplied options, so a plugin's config,
+session option or binding cannot move the wait to another store, session or
+limit. The public plugin SDK tool factories never carry a binding, so a wait
+through them is refused.
+
+Every admitted run may wait on the goal-owning session the host binds: a user
+turn, a goal continuation, a session-event wake, a heartbeat or other in-session
+automation, a scheduled-origin successor, an isolated cron run, any spawned run
+(hidden, nested, incognito, visible or scheduled spawn, bound child), a memory
+flush, a compaction/overflow run, a manual internal run, and a run missing its
+trigger. Cron trigger scripts get no binding and are refused. The tool writes the wait, arms the timer and wakes only that bound
+session, independent of the run that armed it. If a trusted host binds a distinct
+goal owner, that owner is the target; the tool never infers a different goal via
+`spawnedBy` or tool session options, and every other session's goal stays
+untouched. A run with no trusted session binding (a public SDK caller, an
+unadmitted external Gateway or loopback call, or a sessionless run) is refused
+with `code: goal-wait-unwakeable-run` before any state change and never falls
+back to `main` or a caller-supplied session.
+
+## Retention and continuation policy
+
+- An isolated cron `:run:` continuation row and a subagent child session stay
+  retained while their active goal holds a stored wait, pending or due, until
+  the wake clears it or the retention bound `wait.untilMs + 24h` passes. Child
+  cleanup also defers while the wake turn has active or queued session work;
+  retries are bounded (at least 30s from the check).
+- A goal-wait wake on an ended isolated cron run session runs under the exact
+  continuation policy stored on that run row (`toolsAllow` with its pinned exec
+  envelope, `scheduledToolPolicy` and exec target). The host issues this only
+  through the private continuation permit bound to that session and the stored
+  wait; after acceptance the permit checks the lifecycle generation, session id,
+  continuation marker and the same active goal id, not the cleared wait. A
+  missing marker or a policy that cannot be normalized fails closed with no
+  wake turn and the wait stays stored. The pinned exec grant is not restored
+  unless the scheduled-tool policy context can enforce its exec target.
+- Cron trigger scripts are not model runs and get no host session binding:
+  `goal_wait` is refused there before any state change.
+- Known gap: lifecycle events of a wake turn on a ready exact cron row are
+  dropped by `acceptsCronRunContinuationLifecycleEvent`
+  (`src/config/sessions/session-run-lifecycle-projection.ts`). Token usage and
+  goal accounting still apply through the separate usage patch, but the wake
+  turn's session status, timestamps and `lastRunError` are not recorded. No
+  production writer claims the `continuing` marker (`ownerRunId`) yet.
 
 ## Non-goals
 
-Condition scripts/watchers (`expect` is text only), waits in subagent/ACP runs, replacing cron/standing orders, and any behavior change for goals while the switch is off.
+Condition scripts/watchers (`expect` is text only), replacing cron/standing orders, and any behavior change for goals while the switch is off.

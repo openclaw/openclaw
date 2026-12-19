@@ -270,9 +270,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   // Tool construction binds these; the catalog reuses those bindings only when they match.
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
   const goalWaitBinding = resolveGoalWaitBinding({
-    trigger: attempt.trigger,
-    spawnedBy: attempt.spawnedBy,
-    admissionSource: attempt.admittedRunContext.admissionSource,
     sessionKey: attempt.sessionKey,
     agentId: params.setup.sessionAgentId,
     config: toolConfig,

@@ -12,6 +12,7 @@ import { runWithSessionControllerCleanup } from "../../../sessions/session-contr
 import { createLazyRuntimeModule } from "../../../shared/lazy-runtime.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
+import { resolveSubagentSessionGoalWaitDeadline } from "./subagent-session-goal-wait.js";
 
 // Shutdown preparation must retain this importer's promise before installed chunks can change.
 export const loadSubagentSessionCleanupRuntime = createLazyRuntimeModule(
@@ -25,7 +26,7 @@ type CallGateway = (options: {
   prepareDispatchCurrent?: () => Promise<void>;
   assertDispatchCurrent?: () => void;
 }) => Promise<unknown>;
-type SubagentSessionCleanupOutcome = "deleted" | "changed" | "failed";
+type SubagentSessionCleanupOutcome = "deleted" | "changed" | "deferred" | "failed";
 
 export async function deleteSubagentSessionForCleanup(params: {
   callGateway: CallGateway;
@@ -41,6 +42,7 @@ export async function deleteSubagentSessionForCleanup(params: {
   expectedSessionId?: string;
   expectedLifecycleRevision?: string;
   timeoutMs?: number;
+  onGoalWaitDeferred?: (untilMs: number) => void;
   onError?: (error: unknown) => void;
 }): Promise<SubagentSessionCleanupOutcome> {
   const childAgentId = resolveSubagentChildAgentId(params);
@@ -69,6 +71,19 @@ export async function deleteSubagentSessionForCleanup(params: {
       }
     : undefined;
   try {
+    if (params.isCurrent?.() === false) {
+      throw new Error("subagent cleanup owner is no longer current");
+    }
+    const goalWaitUntilMs = await resolveSubagentSessionGoalWaitDeadline({
+      childSessionKey: params.childSessionKey,
+      childAgentId,
+      expectedSessionId: params.expectedSessionId,
+      expectedLifecycleRevision: params.expectedLifecycleRevision,
+    });
+    if (goalWaitUntilMs !== undefined) {
+      params.onGoalWaitDeferred?.(goalWaitUntilMs);
+      return "deferred";
+    }
     const run = async () => {
       const resolver = params.gatewayBinding?.resolveGatewayContext;
       if (resolver && isCurrent) {

@@ -86,7 +86,6 @@ function withGoalWait<
     ...options,
     config,
     goalWaitBinding: resolveGoalWaitBinding({
-      trigger: "user",
       sessionKey: options.runSessionKey,
       agentId: options.sessionAgentId,
       config,

@@ -1,12 +1,17 @@
 /** Removes an idle exact-run continuation through the session lifecycle owner. */
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../agents/media-generation-activity.js";
 import { assertSubagentReadContext } from "../agents/subagents/registry/subagent-registry-read-cache.js";
-import { getRuntimeConfig } from "../config/config.js";
+import { getRuntimeConfig, getRuntimeConfigSnapshot } from "../config/config.js";
+import {
+  GOAL_WAIT_RETENTION_GRACE_MS,
+  isGoalWaitEnabled,
+} from "../config/sessions/goal-wait-config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
 import { readSessionEntriesFromStoreInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
@@ -38,6 +43,20 @@ function canRemoveCronRunContinuation(marker: SessionEntry["cronRunContinuation"
   );
 }
 
+export function hasRetainableGoalWait(
+  entry: Pick<SessionEntry, "goal">,
+  cfg: OpenClawConfig,
+  now = Date.now(),
+): boolean {
+  const wait = entry.goal?.wait;
+  return (
+    isGoalWaitEnabled(cfg) &&
+    entry.goal?.status === "active" &&
+    wait !== undefined &&
+    now < wait.untilMs + GOAL_WAIT_RETENTION_GRACE_MS
+  );
+}
+
 export async function removeCronRunContinuationSessionIfIdle(
   sessionKey: string,
   settledDeliveryId?: string,
@@ -51,6 +70,7 @@ export async function removeCronRunContinuationSessionIfIdle(
   const context = queueContext ?? captureOpenClawStateWorkerContext();
   const assertCurrent = () => assertSubagentReadContext(context);
   const agentId = resolveAgentIdFromSessionKey(sessionKey);
+  const cfg = getRuntimeConfigSnapshot() ?? {};
   const storePath =
     capturedStorePath ??
     resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
@@ -69,7 +89,8 @@ export async function removeCronRunContinuationSessionIfIdle(
     !original ||
     !read.entries.some((row) => row.sessionKey === baseSessionKey) ||
     (original.pinnedAt !== undefined && isPinnableSessionEntry(sessionKey, original)) ||
-    !canRemoveCronRunContinuation(original.cronRunContinuation)
+    !canRemoveCronRunContinuation(original.cronRunContinuation) ||
+    hasRetainableGoalWait(original, cfg)
   ) {
     return;
   }

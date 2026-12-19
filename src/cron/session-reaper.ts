@@ -6,6 +6,7 @@ import {
 } from "../agents/media-generation-activity.js";
 import { assertSubagentReadContext } from "../agents/subagents/registry/subagent-registry-read-cache.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
+import { getRuntimeConfigSnapshot } from "../config/config.js";
 import {
   applySessionEntryLifecycleMutation,
   type SessionEntryLifecycleRemoval,
@@ -28,6 +29,7 @@ import type { CronAgentAvailability } from "./agent-availability.js";
 import { prepareCronDescendantDeletion } from "./isolated-agent/run-subagent-registry.runtime.js";
 import { deleteCronSessionViaGateway } from "./isolated-agent/session-cleanup.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
+import { hasRetainableGoalWait } from "./run-continuation-cleanup.js";
 import type { Logger } from "./service/state.js";
 
 const DEFAULT_RETENTION_MS = 24 * 3_600_000; // 24 hours
@@ -239,8 +241,12 @@ export async function sweepCronRunSessions(params: {
       continuationKeys.length > 0
         ? await prepareCronDescendantDeletion(continuationKeys)
         : undefined;
+    const goalWaitConfig = descendants ? getRuntimeConfigSnapshot() : null;
     for (const { sessionKey, entry } of expiredEntries) {
       if (entry.cronRunContinuation) {
+        if (goalWaitConfig && hasRetainableGoalWait(entry, goalWaitConfig, now)) {
+          continue;
+        }
         // Build one unordered snapshot only when an expired continuation needs it.
         // Fresh rows and stores without continuations never read media operation state.
         pendingMediaSessionKeys ??= buildPendingGeneratedMediaSessionKeySet();

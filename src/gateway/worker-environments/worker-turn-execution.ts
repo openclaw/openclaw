@@ -12,6 +12,7 @@ import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runn
 import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { resolveGoalWaitBinding } from "../../agents/goal-wait-invocation.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
@@ -394,6 +395,11 @@ export async function executeWorkerTurn(
                     githubPublicationAvailable: true,
                     additionalInheritedToolNamesRef,
                     cronCreatorAuthorityUnavailableReason: undefined,
+                    goalWaitBinding: resolveGoalWaitBinding({
+                      sessionKey: placement.sessionKey,
+                      agentId: placement.agentId,
+                      config: turn.config,
+                    }),
                     runSessionKey: placement.sessionKey,
                     sessionKey: turn.sandboxSessionKey ?? placement.sessionKey,
                     policyAgentId: turn.sandboxAgentId ?? turn.agentId,

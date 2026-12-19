@@ -429,6 +429,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/session-event-config-readmission.test.ts",
   "src/auto-reply/reply/session-event-handoff.test.ts",
   "src/auto-reply/reply/session-event-handoff.restart-requester.test.ts",
+  "src/auto-reply/reply/goal-wait-session-event-wake.test.ts",
   "src/auto-reply/reply/session-event-permissions.test.ts",
   "src/auto-reply/reply/session-event-plugin-generation-retirement.test.ts",
   "src/auto-reply/reply/session-event-plugin-retry.test.ts",

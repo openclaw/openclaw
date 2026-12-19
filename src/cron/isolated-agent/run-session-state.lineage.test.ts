@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { applySessionEntryPatch } from "../../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -120,6 +120,90 @@ it("stamps the occurrence's parent only through cron run preparation", async () 
   await continuation.recordScheduledMemoryParent(parent);
   await continuation.seal();
   expect(load()?.scheduledMemoryParent).toEqual(parent);
+});
+
+function staleGoalBaseFixture() {
+  const staleBaseGoal: SessionEntry["goal"] = {
+    schemaVersion: 1,
+    id: "base-goal",
+    objective: "stale base objective",
+    status: "complete",
+    createdAt: 1,
+    updatedAt: 1,
+    tokenStart: 0,
+    tokenStartFresh: true,
+    tokensUsed: 0,
+    continuationTurns: 0,
+  };
+  const entry: SessionEntry = {
+    sessionId: "base-session",
+    updatedAt: 1000,
+    goal: staleBaseGoal,
+  };
+  const cronSession: MutableCronSession = {
+    storePath: path.join(sessionDirs.make(), "sessions.json"),
+    store: {},
+    sessionEntry: entry,
+    lifecycleRevision: "run-revision",
+    systemSent: true,
+    isNewSession: true,
+    previousSessionId: undefined,
+    resetBoundaryPending: undefined,
+    initialSessionEntry: entry,
+  };
+  return { cronSession, runSessionKey: "agent:main:cron:job:run:base-session" };
+}
+
+const exactRunGoal: NonNullable<SessionEntry["goal"]> = {
+  schemaVersion: 1,
+  id: "exact-goal",
+  objective: "advance the exact run",
+  status: "active",
+  createdAt: 2,
+  updatedAt: 2,
+  tokenStart: 0,
+  tokenStartFresh: true,
+  tokensUsed: 0,
+  continuationTurns: 0,
+  waitCount: 1,
+  totalWaitMs: 60_000,
+  wait: {
+    untilMs: 120_000,
+    reason: "wait for the deploy",
+    kind: "duration",
+    setAtMs: 2,
+    waitCount: 1,
+    totalWaitMs: 60_000,
+  },
+};
+
+it("does not copy the stable cron row's goal into a new exact run continuation", async () => {
+  const { cronSession, runSessionKey } = staleGoalBaseFixture();
+  const continuation = createCronRunContinuationSession({ cronSession, runSessionKey });
+  await continuation.initialize();
+  expect(
+    loadSessionEntry({ storePath: cronSession.storePath, sessionKey: runSessionKey })?.goal,
+  ).toBeUndefined();
+});
+
+it("keeps the exact run's own goal across sync and seal despite a stale base goal", async () => {
+  const { cronSession, runSessionKey } = staleGoalBaseFixture();
+  const continuation = createCronRunContinuationSession({ cronSession, runSessionKey });
+  await continuation.initialize();
+  const exact = loadSessionEntry({ storePath: cronSession.storePath, sessionKey: runSessionKey })!;
+  await replaceSessionEntry(
+    { storePath: cronSession.storePath, sessionKey: runSessionKey },
+    { ...exact, goal: exactRunGoal },
+  );
+
+  await continuation.sync();
+  expect(
+    loadSessionEntry({ storePath: cronSession.storePath, sessionKey: runSessionKey })?.goal,
+  ).toEqual(exactRunGoal);
+  await continuation.seal({ basePersisted: true });
+  expect(
+    loadSessionEntry({ storePath: cronSession.storePath, sessionKey: runSessionKey })?.goal,
+  ).toEqual(exactRunGoal);
 });
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cron-lineage-");

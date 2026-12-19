@@ -166,7 +166,7 @@ export function createSubagentSweepContext(
         let suppressSessionCleanup = false;
         try {
           const result = await removeSession(entry);
-          if (result === "pending") {
+          if (result === "pending" || result === "deferred") {
             return;
           }
           suppressSessionCleanup = result === "changed" || result === "suppressed";
@@ -259,7 +259,7 @@ export function createSubagentSweepContext(
     let sessionOwnershipChanged: boolean;
     try {
       const result = await removeSession(entry);
-      if (result === "pending") {
+      if (result === "pending" || result === "deferred") {
         return;
       }
       sessionOwnershipChanged = result === "changed";
@@ -331,7 +331,7 @@ export function createSubagentSweepContext(
         }
         try {
           const result = await removeSession(current);
-          if (result === "pending") {
+          if (result === "pending" || result === "deferred") {
             continue collectorGroups;
           }
           if (result === "changed") {

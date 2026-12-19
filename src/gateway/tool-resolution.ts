@@ -420,9 +420,6 @@ export async function resolveGatewayScopedTools(
     goalWaitBinding:
       surface === "loopback" && params.admittedRunContext
         ? resolveGoalWaitBinding({
-            trigger: params.trigger,
-            spawnedBy: params.spawnedBy,
-            admissionSource: params.admittedRunContext.admissionSource,
             sessionKey: params.originSessionKey,
             agentId: sessionAgentId,
             config: params.cfg,

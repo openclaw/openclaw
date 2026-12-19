@@ -9,7 +9,7 @@ import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generat
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
-import { setRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import * as maintenanceReads from "../config/sessions/session-entry-read-maintenance.js";
 import * as sessionEntryReader from "../config/sessions/session-entry-read-runtime.js";
@@ -90,6 +90,31 @@ describe("sweepCronRunSessions", () => {
         basePersisted: true,
       },
     });
+  const activeGoalWait = (
+    overrides: Partial<NonNullable<SessionEntry["goal"]>> = {},
+  ): NonNullable<SessionEntry["goal"]> => ({
+    schemaVersion: 1,
+    id: "goal-1",
+    objective: "finish the exact run",
+    status: "active",
+    createdAt: 1,
+    updatedAt: 1,
+    tokenStart: 0,
+    tokenStartFresh: true,
+    tokensUsed: 0,
+    continuationTurns: 0,
+    waitCount: 1,
+    totalWaitMs: 60_000,
+    wait: {
+      untilMs: now + 60_000,
+      reason: "wait for the deploy",
+      kind: "duration",
+      setAtMs: 1,
+      waitCount: 1,
+      totalWaitMs: 60_000,
+    },
+    ...overrides,
+  });
   async function holdWriter(sessionKey: string) {
     const entered = createDeferred();
     const released = createDeferred();
@@ -562,5 +587,73 @@ describe("sweepCronRunSessions", () => {
     expect(buildPendingSet).toHaveBeenCalledOnce();
     expect(log.warn).not.toHaveBeenCalled();
     expect(readSessionEntries(storePath)).toEqual({ [keptKey]: kept });
+  });
+
+  it("retains an expired continuation while its active goal waits, then prunes after the wait clears", async () => {
+    const sessionKey = "agent:main:cron:job1:run:goal-wait";
+    const goal = activeGoalWait();
+    const waiting = { ...continuation("goal-wait"), goal };
+    setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { goalWait: true } } } });
+    try {
+      await writeEntry(sessionKey, waiting);
+      await expectSweep(now);
+      expect(readSessionEntries(storePath)[sessionKey]).toEqual(waiting);
+
+      const { wait: _cleared, ...clearedGoal } = goal;
+      await writeEntry(sessionKey, {
+        ...waiting,
+        goal: clearedGoal,
+        updatedAt: now - 25 * 3_600_000,
+      });
+      await expectSweep(now + 5 * 60_000, 1);
+      expect(readSessionEntries(storePath)[sessionKey]).toBeUndefined();
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
+  it("prunes an expired continuation after the goal-wait retention grace", async () => {
+    const sessionKey = "agent:main:cron:job1:run:goal-wait-stale";
+    const template = activeGoalWait();
+    const waiting = {
+      ...continuation("goal-wait-stale"),
+      goal: activeGoalWait({
+        wait: { ...template.wait!, untilMs: now - 25 * 3_600_000 },
+      }),
+    };
+    setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { goalWait: true } } } });
+    try {
+      await writeEntry(sessionKey, waiting);
+      await expectSweep(now, 1);
+      expect(readSessionEntries(storePath)[sessionKey]).toBeUndefined();
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
+  it.each(["paused", "complete"] as const)(
+    "prunes an expired continuation with a %s goal wait",
+    async (status) => {
+      const sessionKey = `agent:main:cron:job1:run:${status}-goal-wait`;
+      const waiting = {
+        ...continuation(`${status}-goal-wait`),
+        goal: activeGoalWait({ status }),
+      };
+      setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { goalWait: true } } } });
+      try {
+        await writeEntry(sessionKey, waiting);
+        await expectSweep(now, 1);
+        expect(readSessionEntries(storePath)[sessionKey]).toBeUndefined();
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
+
+  it("keeps feature-off retention for an expired goal-wait continuation", async () => {
+    const sessionKey = "agent:main:cron:job1:run:goal-wait-off";
+    await writeEntry(sessionKey, { ...continuation("goal-wait-off"), goal: activeGoalWait() });
+    await expectSweep(now, 1);
+    expect(readSessionEntries(storePath)[sessionKey]).toBeUndefined();
   });
 });

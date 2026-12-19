@@ -1,11 +1,23 @@
+import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { getRuntimeConfigSnapshot } from "../../config/config.js";
 import { isGoalWaitEnabled } from "../../config/sessions/goal-wait-config.js";
 import { clearSessionGoalWait, getSessionGoal } from "../../config/sessions/goals.js";
-import type { SessionGoal, SessionGoalWait } from "../../config/sessions/types.js";
+import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import type { SessionEntry, SessionGoal, SessionGoalWait } from "../../config/sessions/types.js";
+import {
+  restoreCronPinnedExecGrant,
+  resolveCronToolsAllowExecTargetRecoveryError,
+} from "../../cron/scheduled-tool-policy.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  issueEndedCronRunContinuation,
+  type EndedCronRunContinuation,
+} from "../../infra/agent-run-registry.automation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { runWithGatewayDetachedWorkAdmission } from "../../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 // Explicit, durable goal waits (opt-in `goal_wait`): the wait-aware prompt, the
 // one in-process timer per session, and the idempotent reconciliation pass.
 //
@@ -28,6 +40,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 // nor tear down a newer wait's deadline. See docs/specs/goal-wait.md.
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { registerGoalWaitAdmittedStores } from "./goal-wait-admitted-stores.js";
+import type { SessionEventTarget } from "./session-event-contract.js";
 
 const log = createSubsystemLogger("auto-reply/goal-wait");
 
@@ -539,6 +552,8 @@ export async function wakeGoalWait(
     sessionKey,
     prompt,
     sourceTurnId: input.sourceTurnId,
+    goal: input.goal,
+    wait: input.wait,
   });
   if (!accepted) {
     // A wait that could not be accepted must fail loudly upstream; the caller
@@ -800,6 +815,99 @@ export async function reconcileGoalWait(params: {
   return delivery === "accepted" ? "woke" : delivery;
 }
 
+function resolveGoalWaitCronContinuationPolicy(entry: SessionEntry) {
+  const continuation = entry.cronRunContinuation;
+  if (!continuation) {
+    throw new Error("Goal wait continuation requires a stored cron continuation marker");
+  }
+  const recoveryError = resolveCronToolsAllowExecTargetRecoveryError({
+    requirement: continuation.toolsAllowExecTargetRequirement,
+    execTarget: continuation.toolsAllowExecTarget,
+  });
+  if (recoveryError) {
+    throw new Error("Goal wait continuation exec restriction is invalid");
+  }
+  const scheduledToolPolicy = resolveScheduledToolPolicyContext({
+    toolsAllow: continuation.toolsAllow,
+    scheduledToolPolicy: continuation.scheduledToolPolicy,
+    callerOrigin: continuation.scheduledToolCallerOrigin,
+    execTarget: continuation.toolsAllowExecTarget,
+  });
+  if (continuation.scheduledToolPolicy !== undefined && !scheduledToolPolicy) {
+    throw new Error("Goal wait continuation scheduled tool policy cannot be normalized");
+  }
+  const toolsAllow = scheduledToolPolicy?.execTarget
+    ? restoreCronPinnedExecGrant({
+        toolsAllow: continuation.toolsAllow,
+        requirement: continuation.toolsAllowExecTargetRequirement,
+        execTarget: continuation.toolsAllowExecTarget,
+      })
+    : continuation.toolsAllow
+      ? [...continuation.toolsAllow]
+      : undefined;
+  return { toolsAllow, scheduledToolPolicy };
+}
+
+function issueGoalWaitCronContinuation(params: {
+  agentId: string;
+  sessionKey: string;
+  target: SessionEventTarget;
+  goal: SessionGoal;
+  wait: SessionGoalWait;
+  env?: NodeJS.ProcessEnv;
+}): EndedCronRunContinuation {
+  const { agentId, sessionKey, target, goal, wait, env } = params;
+  const { storePath, sessionId } = target;
+  if (!storePath || !sessionId) {
+    throw new Error("Goal wait continuation requires an existing target session");
+  }
+  const readEntry = () =>
+    loadSessionEntry({
+      agentId,
+      sessionKey,
+      storePath,
+      ...(env ? { env } : {}),
+    });
+  const generation = getAgentEventLifecycleGeneration();
+  let accepted = false;
+  const assertCurrent = () => {
+    if (getAgentEventLifecycleGeneration() !== generation) {
+      throw new Error("Goal wait continuation lost its lifecycle generation");
+    }
+    const entry = readEntry();
+    if (entry?.sessionId !== sessionId) {
+      throw new Error("Goal wait continuation target session changed");
+    }
+    if (!entry.cronRunContinuation) {
+      throw new Error("Goal wait continuation requires a stored cron continuation marker");
+    }
+    const storedGoal = entry.goal;
+    if (storedGoal?.id !== goal.id || storedGoal.status !== "active") {
+      throw new Error("Goal wait continuation no longer matches the stored goal");
+    }
+    if (
+      !accepted &&
+      (storedGoal.wait?.setAtMs !== wait.setAtMs || storedGoal.wait?.untilMs !== wait.untilMs)
+    ) {
+      throw new Error("Goal wait continuation no longer matches the stored wait");
+    }
+  };
+  assertCurrent();
+  const initial = readEntry();
+  if (!initial || initial.sessionId !== sessionId) {
+    throw new Error("Goal wait continuation target session changed");
+  }
+  const policy = resolveGoalWaitCronContinuationPolicy(initial);
+  return issueEndedCronRunContinuation({
+    sessionKey,
+    assertCurrent,
+    policy,
+    onAccepted: () => {
+      accepted = true;
+    },
+  });
+}
+
 /**
  * The durable wake: one model-only session event through the existing dispatch
  * (which owns the follow-up queue), the same path watcher reconciliation uses.
@@ -814,6 +922,9 @@ export async function wakeGoalWaitThroughSessionEvent(params: {
   prompt: string;
   /** Stable wait identity; identical re-discovery must reuse this exact key. */
   sourceTurnId: string;
+  /** The stored due wait this wake continues; only the host permit uses it. */
+  goal?: SessionGoal;
+  wait?: SessionGoalWait;
 }): Promise<boolean> {
   const { enqueueSessionEventForHost, captureSessionEventTargetForHost } =
     await import("./session-event-handoff.js");
@@ -824,6 +935,19 @@ export async function wakeGoalWaitThroughSessionEvent(params: {
     });
     return false;
   }
+  const sessionKey = target.sessionKey ?? params.sessionKey;
+  let continuation: EndedCronRunContinuation | undefined;
+  if (params.goal && params.wait && isCronRunSessionKey(sessionKey)) {
+    const { readSessionEventTargetEnvironment } = await import("./session-event-target.js");
+    continuation = issueGoalWaitCronContinuation({
+      agentId: target.agentId ?? params.agentId,
+      sessionKey,
+      target,
+      goal: params.goal,
+      wait: params.wait,
+      env: readSessionEventTargetEnvironment(target),
+    });
+  }
   const receipt = enqueueSessionEventForHost(params.prompt, {
     agentId: params.agentId,
     sessionKey: params.sessionKey,
@@ -831,6 +955,7 @@ export async function wakeGoalWaitThroughSessionEvent(params: {
     replyExpectation: "optional",
     expectedTarget: target,
     sourceTurnId: params.sourceTurnId,
+    ...(continuation ? { endedCronRunContinuation: continuation } : {}),
   });
   // The wait may only be cleared once the wake is durably accepted; a rejection
   // or a settled failure must keep the stored wait for the next reconciliation.

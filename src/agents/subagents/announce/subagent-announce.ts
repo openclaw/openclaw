@@ -138,6 +138,7 @@ type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDi
   onExecutionStarted?: () => void;
   onDeliveryResult?: (delivery: SubagentAnnounceDeliveryResult) => void | Promise<void>;
   onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
+  onChildSessionCleanupDeferred?: (untilMs: number) => void;
   resolveGatewayContext?: import("../../../gateway/server-methods/types.js").GatewayContextResolver;
   /** A killed child produces no further output, so its notice never waits for one. */
   endedReason?: SubagentRunRecord["endedReason"];
@@ -595,6 +596,7 @@ async function runSubagentAnnounceFlowBound(
         spawnMode: params.spawnMode,
         expectedSessionId: params.childSessionIdentity?.sessionId,
         expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
+        onGoalWaitDeferred: params.onChildSessionCleanupDeferred,
       });
     }
   }

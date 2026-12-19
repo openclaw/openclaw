@@ -541,6 +541,7 @@ export async function executePreparedReplyRun(
       scheduledAutomation: opts?.scheduledAutomation,
       scheduledToolPolicy: resolveReplyScheduledToolPolicy({
         scheduledAutomation: opts?.scheduledAutomation,
+        scheduledToolPolicy: opts?.scheduledToolPolicy,
       }),
       onOperationAdmitted: opts?.onReplyOperationAdmitted,
       internalEventExecution: opts?.internalEventExecution,

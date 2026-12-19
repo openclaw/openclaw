@@ -1,10 +1,16 @@
-// goal_wait eligibility through the real tool factories: the embedded attempt
-// preparation and the native harness (Codex) host tool surface. Every top-level
-// turn on the session that owns the goal can wait, whatever started it; spawned
-// runs, isolated cron runs and runs without trustworthy facts cannot.
+// goal_wait binding through the real tool factories: the embedded attempt
+// preparation, the native harness (Codex) host tool surface and the CLI loopback
+// grant. Every admitted run may wait on the goal-owning session the host binds,
+// whatever its origin: user turns, session events, automations, isolated cron
+// runs, memory/manual/overflow runs, missing triggers and spawned runs (hidden,
+// nested or visible). Unbound invocations still refuse before any state change.
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
-import { disposeGoalWaitTimers, peekGoalWaitTimer } from "../auto-reply/reply/goal-wait.js";
+import {
+  disposeGoalWaitTimers,
+  peekGoalWaitTimer,
+  reconcileGoalWait,
+} from "../auto-reply/reply/goal-wait.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -16,6 +22,7 @@ import {
   createOpenClawCodingTools,
   createOpenClawCodingToolsAsync,
 } from "../plugin-sdk/agent-harness.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import {
   createOperationalRunInstanceRef,
@@ -43,9 +50,29 @@ type RunFacts = {
   admissionSource?: AdmittedRunContext["admissionSource"];
 };
 
-async function seedGoalSession(sessionKey: string, experimental: Record<string, unknown> = {}) {
-  const template = path.join(tempDirs.make(), "{agentId}", "sessions.json");
-  const storePath = resolveSessionStorePathCore(template, { agentId: "main" });
+function makeTemplate() {
+  return path.join(tempDirs.make(), "{agentId}", "sessions.json");
+}
+
+function makeConfig(template: string, experimental: Record<string, unknown> = {}) {
+  return {
+    session: { store: template },
+    agents: {
+      entries: { main: {} },
+      defaults: { experimental: { goalWait: true, ...experimental } },
+    },
+    tools: { profile: "coding" },
+  } as OpenClawConfig;
+}
+
+async function seedGoalSession(
+  sessionKey: string,
+  experimental: Record<string, unknown> = {},
+  options: { template?: string; entry?: Partial<SessionEntry> } = {},
+) {
+  const template = options.template ?? makeTemplate();
+  const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? "main";
+  const storePath = resolveSessionStorePathCore(template, { agentId });
   await upsertSessionEntryCore({ storePath, sessionKey }, {
     sessionId: "sess-main",
     createdAt: 1,
@@ -65,16 +92,17 @@ async function seedGoalSession(sessionKey: string, experimental: Record<string, 
       tokensUsed: 0,
       continuationTurns: 0,
     },
+    ...options.entry,
   } as SessionEntry);
-  const config = {
-    session: { store: template },
-    agents: {
-      entries: { main: {} },
-      defaults: { experimental: { goalWait: true, ...experimental } },
-    },
-    tools: { profile: "coding" },
-  } as OpenClawConfig;
-  return { config, readWait: () => loadSessionEntry({ storePath, sessionKey })?.goal?.wait };
+  const config = makeConfig(template, experimental);
+  return {
+    config,
+    template,
+    storePath,
+    agentId,
+    readGoal: (key = sessionKey) => loadSessionEntry({ storePath, sessionKey: key })?.goal,
+    readWait: (key = sessionKey) => loadSessionEntry({ storePath, sessionKey: key })?.goal?.wait,
+  };
 }
 
 async function callGoalWait(tools: readonly AnyAgentTool[], callId: string) {
@@ -180,17 +208,27 @@ async function harnessTools(
   return tools ?? [];
 }
 
-const allowed: Array<[string, Omit<RunFacts, "sessionKey">]> = [
-  ["a user turn", { trigger: "user" }],
+const allowed: Array<[string, RunFacts]> = [
+  ["a user turn", { sessionKey: "agent:main:main", trigger: "user" }],
   // Goal continuations are queued follow-ups and run with the user trigger.
-  ["a goal continuation", { trigger: "user" }],
-  ["a session event wake", { trigger: "event" }],
-  ["a scheduled-origin successor", { trigger: "event", admissionSource: "requester-schedule" }],
-  ["a heartbeat automation", { trigger: "cron", admissionSource: "operator-schedule" }],
-  ["an in-session automation", { trigger: "cron", admissionSource: "requester-schedule" }],
-];
-
-const refused: Array<[string, RunFacts & { sessionKey: string }]> = [
+  ["a goal continuation", { sessionKey: "agent:main:main", trigger: "user" }],
+  ["a session event wake", { sessionKey: "agent:main:main", trigger: "event" }],
+  [
+    "a scheduled-origin successor",
+    { sessionKey: "agent:main:main", trigger: "event", admissionSource: "requester-schedule" },
+  ],
+  [
+    "a heartbeat automation",
+    { sessionKey: "agent:main:main", trigger: "cron", admissionSource: "operator-schedule" },
+  ],
+  [
+    "an in-session automation",
+    { sessionKey: "agent:main:main", trigger: "cron", admissionSource: "requester-schedule" },
+  ],
+  ["a cron run without its admission", { sessionKey: "agent:main:main", trigger: "cron" }],
+  ["a manual internal run", { sessionKey: "agent:main:main", trigger: "manual" }],
+  ["a compaction overflow run", { sessionKey: "agent:main:main", trigger: "overflow" }],
+  ["a run without a trigger", { sessionKey: "agent:main:main" }],
   ["a spawned run", { sessionKey: "agent:main:main", trigger: "user", spawnedBy: "agent:main:x" }],
   [
     "a scheduled spawn",
@@ -202,6 +240,30 @@ const refused: Array<[string, RunFacts & { sessionKey: string }]> = [
     },
   ],
   [
+    "a hidden subagent child",
+    {
+      sessionKey: "agent:main:subagent:child-1",
+      trigger: "user",
+      spawnedBy: "agent:main:main",
+    },
+  ],
+  [
+    "a nested grandchild",
+    {
+      sessionKey: "agent:main:subagent:child-1:subagent:grand-1",
+      trigger: "user",
+      spawnedBy: "agent:main:subagent:child-1",
+    },
+  ],
+  [
+    "a visible spawned session",
+    {
+      sessionKey: "agent:main:dashboard:spawned-task",
+      trigger: "user",
+      spawnedBy: "agent:main:main",
+    },
+  ],
+  [
     "an isolated cron run",
     {
       sessionKey: "agent:main:cron:job-1:run:r1",
@@ -209,74 +271,146 @@ const refused: Array<[string, RunFacts & { sessionKey: string }]> = [
       admissionSource: "operator-schedule",
     },
   ],
-  ["a scheduler run without its admission", { sessionKey: "agent:main:main", trigger: "cron" }],
-  ["a compaction overflow run", { sessionKey: "agent:main:main", trigger: "overflow" }],
-  ["a manual internal run", { sessionKey: "agent:main:main", trigger: "manual" }],
-  ["a run without a trigger", { sessionKey: "agent:main:main" }],
 ];
 
 describe.each([
   ["embedded attempt", embeddedTools],
   ["native harness host", harnessTools],
-] as const)("goal_wait eligibility through the %s tool factory", (_label, buildTools) => {
-  it.each(allowed)("lets %s on the goal-owning session wait", async (name, facts) => {
-    const sessionKey = "agent:main:main";
-    const { config, readWait } = await seedGoalSession(sessionKey);
-    const tools = await buildTools({ sessionKey, ...facts }, config, `run-${name}`);
+] as const)("goal_wait binding through the %s tool factory", (_label, buildTools) => {
+  it.each(allowed)(
+    "lets %s wait on the goal-owning session it is bound to",
+    async (name, facts) => {
+      const sessionKey = facts.sessionKey!;
+      const { config, readWait } = await seedGoalSession(sessionKey);
+      const tools = await buildTools(facts, config, `run-${name}`);
 
-    expect(await callGoalWait(tools, name)).toMatchObject({ status: "waiting" });
-    expect(readWait()?.reason).toBe(`waiting (${name})`);
-    expect(peekGoalWaitTimer(sessionKey)).toBe(readWait()?.untilMs);
+      expect(await callGoalWait(tools, name)).toMatchObject({ status: "waiting" });
+      expect(readWait()?.reason).toBe(`waiting (${name})`);
+      expect(peekGoalWaitTimer(sessionKey)).toBe(readWait()?.untilMs);
+    },
+  );
+
+  it("wakes the bound session (not the spawner) through real reconciliation", async () => {
+    const template = makeTemplate();
+    const parentKey = "agent:main:main";
+    const childKey = "agent:main:subagent:child-wake";
+    const parent = await seedGoalSession(parentKey, {}, { template });
+    const child = await seedGoalSession(childKey, {}, { template });
+    const tools = await buildTools(
+      { sessionKey: childKey, trigger: "user", spawnedBy: parentKey },
+      child.config,
+      "run-wake",
+    );
+
+    expect(await callGoalWait(tools, "wake")).toMatchObject({ status: "waiting" });
+    const stored = child.readWait();
+    expect(stored?.reason).toBe("waiting (wake)");
+    expect(peekGoalWaitTimer(childKey)).toBe(stored?.untilMs);
+    expect(peekGoalWaitTimer(parentKey)).toBeUndefined();
+    expect(parent.readGoal()).toMatchObject({ status: "active" });
+    expect(parent.readWait()).toBeUndefined();
+
+    const wakeCalls: string[] = [];
+    const wake = async (input: { wait: { reason: string } }) => {
+      wakeCalls.push(input.wait.reason);
+      return true;
+    };
+    const outcome = await reconcileGoalWait({
+      sessionKey: childKey,
+      storePath: child.storePath,
+      agentId: "main",
+      enabled: true,
+      now: (stored?.untilMs ?? 0) + 1,
+      wake,
+    });
+
+    expect(outcome).toBe("woke");
+    expect(wakeCalls).toEqual(["waiting (wake)"]);
+    expect(child.readWait()).toBeUndefined();
+    expect(peekGoalWaitTimer(childKey)).toBeUndefined();
+    expect(parent.readGoal()).toMatchObject({ status: "active" });
+    expect(parent.readWait()).toBeUndefined();
+
+    const second = await reconcileGoalWait({
+      sessionKey: childKey,
+      storePath: child.storePath,
+      agentId: "main",
+      enabled: true,
+      now: (stored?.untilMs ?? 0) + 1,
+      wake,
+    });
+    expect(second).toBe("none");
+    expect(wakeCalls).toHaveLength(1);
   });
 
-  it.each(refused)("refuses %s and stores nothing", async (name, facts) => {
-    const { config, readWait } = await seedGoalSession(facts.sessionKey);
-    const tools = await buildTools(facts, config, `run-${name}`);
+  it("refuses a run whose host supplied no session key and stores nothing", async () => {
+    const sessionKey = "agent:main:main";
+    const { config, readWait } = await seedGoalSession(sessionKey);
+    const tools = await buildTools({ trigger: "user" }, config, "run-no-session");
 
-    expect(await callGoalWait(tools, name)).toMatchObject({
+    expect(await callGoalWait(tools, "no-session")).toMatchObject({
       status: "error",
       code: "goal-wait-unwakeable-run",
     });
     expect(readWait()).toBeUndefined();
-    expect(peekGoalWaitTimer(facts.sessionKey)).toBeUndefined();
+    expect(peekGoalWaitTimer(sessionKey)).toBeUndefined();
   });
 });
 
 function forgeBinding(sessionKey: string, config: OpenClawConfig) {
-  return resolveGoalWaitBinding({ trigger: "user", sessionKey, config });
+  return resolveGoalWaitBinding({ sessionKey, config });
 }
 
-it("ignores a plugin-supplied session binding on the native harness host", async () => {
+it("lets a harness run with the memory trigger wait on its bound session", async () => {
   const sessionKey = "agent:main:main";
   const { config, readWait } = await seedGoalSession(sessionKey);
-  const tools = await harnessTools(
-    { sessionKey, trigger: "user", spawnedBy: "agent:main:x" },
-    config,
-    "run-plugin-claim",
-    { goalWaitBinding: forgeBinding(sessionKey, config) },
-  );
+  const tools = await harnessTools({ sessionKey, trigger: "memory" }, config, "run-memory");
 
-  expect(await callGoalWait(tools, "plugin-claim")).toMatchObject({
-    code: "goal-wait-unwakeable-run",
-  });
-  expect(readWait()).toBeUndefined();
+  expect(await callGoalWait(tools, "memory")).toMatchObject({ status: "waiting" });
+  expect(readWait()?.reason).toBe("waiting (memory)");
+  expect(peekGoalWaitTimer(sessionKey)).toBe(readWait()?.untilMs);
 });
 
-it("refuses a native plugin that targets another session than the admitted one", async () => {
-  const sessionKey = "agent:main:main";
-  const { config, readWait } = await seedGoalSession(sessionKey);
+it("ignores a plugin-supplied session binding on the native harness host", async () => {
+  const template = makeTemplate();
+  const ownerKey = "agent:main:owner";
+  const otherKey = "agent:main:other";
+  const owner = await seedGoalSession(ownerKey, {}, { template });
+  const other = await seedGoalSession(otherKey, {}, { template });
   const tools = await harnessTools(
-    { sessionKey: "agent:main:other", trigger: "user" },
-    config,
-    "run-native-cross",
-    { sessionKey },
+    { sessionKey: ownerKey, trigger: "user", spawnedBy: "agent:main:x" },
+    owner.config,
+    "run-plugin-claim",
+    { goalWaitBinding: forgeBinding(otherKey, owner.config) },
   );
 
-  expect(await callGoalWait(tools, "native-cross")).toMatchObject({
-    code: "goal-wait-unwakeable-run",
-  });
-  expect(readWait()).toBeUndefined();
-  expect(peekGoalWaitTimer(sessionKey)).toBeUndefined();
+  expect(await callGoalWait(tools, "plugin-claim")).toMatchObject({ status: "waiting" });
+  expect(owner.readWait()?.reason).toBe("waiting (plugin-claim)");
+  expect(other.readWait()).toBeUndefined();
+  expect(other.readGoal()?.waitCount ?? 0).toBe(0);
+  expect(peekGoalWaitTimer(ownerKey)).toBe(owner.readWait()?.untilMs);
+  expect(peekGoalWaitTimer(otherKey)).toBeUndefined();
+});
+
+it("ignores an untrusted session option and waits on the host-bound owner only", async () => {
+  const template = makeTemplate();
+  const ownerKey = "agent:main:owner";
+  const otherKey = "agent:main:other";
+  const owner = await seedGoalSession(ownerKey, {}, { template });
+  const other = await seedGoalSession(otherKey, {}, { template });
+  const tools = await harnessTools(
+    { sessionKey: ownerKey, trigger: "user" },
+    owner.config,
+    "run-native-cross",
+    { sessionKey: otherKey },
+  );
+
+  expect(await callGoalWait(tools, "native-cross")).toMatchObject({ status: "waiting" });
+  expect(owner.readWait()?.reason).toBe("waiting (native-cross)");
+  expect(other.readWait()).toBeUndefined();
+  expect(other.readGoal()?.waitCount ?? 0).toBe(0);
+  expect(peekGoalWaitTimer(ownerKey)).toBe(owner.readWait()?.untilMs);
+  expect(peekGoalWaitTimer(otherKey)).toBeUndefined();
 });
 
 it("refuses a native plugin that supplies the session a sessionless run lacks", async () => {
@@ -287,6 +421,7 @@ it("refuses a native plugin that supplies the session a sessionless run lacks", 
   });
 
   expect(await callGoalWait(tools, "native-missing")).toMatchObject({
+    status: "error",
     code: "goal-wait-unwakeable-run",
   });
   expect(readWait()).toBeUndefined();
@@ -333,6 +468,7 @@ describe.each([
     const tools = await createTools({ config, sessionKey, trigger: "user", ...forged });
 
     expect(await callGoalWait(tools, "sdk-forged")).toMatchObject({
+      status: "error",
       code: "goal-wait-unwakeable-run",
     });
     expect(readWait()).toBeUndefined();
@@ -340,7 +476,7 @@ describe.each([
   });
 });
 
-describe("goal_wait eligibility through the CLI loopback grant", () => {
+describe("goal_wait binding through the CLI loopback grant", () => {
   async function loopbackTools(
     run: Partial<RunCliAgentParams>,
     config: OpenClawConfig,
@@ -371,6 +507,33 @@ describe("goal_wait eligibility through the CLI loopback grant", () => {
 
     expect(await callGoalWait(tools, "cli-own")).toMatchObject({ status: "waiting" });
     expect(readWait()?.reason).toBe("waiting (cli-own)");
+    expect(peekGoalWaitTimer(sessionKey)).toBe(readWait()?.untilMs);
+  });
+
+  it("lets a spawned CLI run and a trigger-less CLI run wait on their session", async () => {
+    const sessionKey = "agent:main:main";
+    const spawnedSeed = await seedGoalSession(sessionKey);
+    const spawned = await loopbackTools(
+      { sessionKey, trigger: "user", spawnedBy: "agent:main:parent" },
+      spawnedSeed.config,
+      "run-cli-spawned",
+    );
+    expect(await callGoalWait(spawned.tools, "cli-spawned")).toMatchObject({ status: "waiting" });
+    expect(spawnedSeed.readWait()?.reason).toBe("waiting (cli-spawned)");
+    expect(peekGoalWaitTimer(sessionKey)).toBe(spawnedSeed.readWait()?.untilMs);
+    disposeGoalWaitTimers();
+
+    const missingSeed = await seedGoalSession(sessionKey);
+    const missingTrigger = await loopbackTools(
+      { sessionKey },
+      missingSeed.config,
+      "run-cli-no-trigger",
+    );
+    expect(await callGoalWait(missingTrigger.tools, "cli-no-trigger")).toMatchObject({
+      status: "waiting",
+    });
+    expect(missingSeed.readWait()?.reason).toBe("waiting (cli-no-trigger)");
+    expect(peekGoalWaitTimer(sessionKey)).toBe(missingSeed.readWait()?.untilMs);
   });
 
   it("refuses a sessionless run instead of waiting on the main fallback", async () => {
@@ -380,6 +543,7 @@ describe("goal_wait eligibility through the CLI loopback grant", () => {
 
     expect(loopback.sessionKey).toBe(sessionKey);
     expect(await callGoalWait(loopback.tools, "cli-no-key")).toMatchObject({
+      status: "error",
       code: "goal-wait-unwakeable-run",
     });
     expect(readWait()).toBeUndefined();

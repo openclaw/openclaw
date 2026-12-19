@@ -83,6 +83,7 @@ export function prepareSessionEventOccurrence(text: string, options: SessionEven
   const acceptanceAssertion = cronRunAcceptance(
     context.sessionKey,
     options.assertAcceptanceCurrent,
+    options.endedCronRunContinuation,
   );
   const controller = new AbortController();
   const execRequestOwners = resolveSessionEventExecRequestOwners(options);

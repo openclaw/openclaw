@@ -1,3 +1,4 @@
+import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { ToolInputError } from "../agents/tool-input-error.js";
 import { parseAutomationResult } from "../cron/automation-result.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
@@ -12,6 +13,66 @@ import {
 import type { AutomationResult } from "./agent-run-registry.types.js";
 
 export const CRON_RUN_ENDED_ERROR = "cron run has ended; inspect the result in its run record";
+
+/**
+ * A private, host-issued permit to continue one exact ended cron run session.
+ * Only object identity issued here is honored; text, source, a turn id or a
+ * structurally identical object never confers it.
+ */
+export type EndedCronRunContinuation = Readonly<{ assertCurrent: () => void }>;
+
+export type EndedCronRunContinuationPolicy = Readonly<{
+  toolsAllow?: readonly string[];
+  scheduledToolPolicy?: ScheduledToolPolicyContext;
+}>;
+
+type EndedCronRunContinuationRecord = Readonly<{
+  sessionKey: string;
+  assertCurrent: () => void;
+  policy: EndedCronRunContinuationPolicy;
+  onAccepted?: () => void;
+}>;
+
+const endedCronRunContinuations = new WeakMap<
+  EndedCronRunContinuation,
+  EndedCronRunContinuationRecord
+>();
+
+/** Host owner that observed the durable work issues the permit for its exact session. */
+export function issueEndedCronRunContinuation(record: {
+  sessionKey: string;
+  assertCurrent: () => void;
+  policy?: EndedCronRunContinuationPolicy;
+  onAccepted?: () => void;
+}): EndedCronRunContinuation {
+  const continuation: EndedCronRunContinuation = Object.freeze({
+    assertCurrent: record.assertCurrent,
+  });
+  endedCronRunContinuations.set(continuation, {
+    sessionKey: record.sessionKey,
+    assertCurrent: record.assertCurrent,
+    policy: record.policy ?? {},
+    ...(record.onAccepted ? { onAccepted: record.onAccepted } : {}),
+  });
+  return continuation;
+}
+
+/** Host owner records the first durable acceptance of the permitted occurrence. */
+export function markEndedCronRunContinuationAccepted(
+  continuation: EndedCronRunContinuation | undefined,
+): void {
+  const permitted = continuation && endedCronRunContinuations.get(continuation);
+  permitted?.onAccepted?.();
+}
+
+/** Host-only policy carried by a permit issued here for this exact session. */
+export function readEndedCronRunContinuationPolicy(
+  continuation: EndedCronRunContinuation | undefined,
+  sessionKey: string,
+): EndedCronRunContinuationPolicy | undefined {
+  const permitted = continuation && endedCronRunContinuations.get(continuation);
+  return permitted?.sessionKey === sessionKey ? permitted.policy : undefined;
+}
 
 /**
  * A cron run is one-shot: once its executor's own run (the one carrying the job invocation) no
@@ -39,12 +100,18 @@ export function isEndedCronRun(sessionKey: string): boolean {
 export function cronRunAcceptance(
   sessionKey: string,
   producer: (() => void) | undefined,
+  continuation?: EndedCronRunContinuation,
 ): (() => void) | undefined {
   const assertAccepted = () => {
     producer?.();
-    if (isEndedCronRun(sessionKey)) {
+    if (!isEndedCronRun(sessionKey)) {
+      return;
+    }
+    const permitted = continuation && endedCronRunContinuations.get(continuation);
+    if (!permitted || permitted.sessionKey !== sessionKey) {
       throw new Error(CRON_RUN_ENDED_ERROR);
     }
+    permitted.assertCurrent();
   };
   assertAccepted();
   return assertAccepted;

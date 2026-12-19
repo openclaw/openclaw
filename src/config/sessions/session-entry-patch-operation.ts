@@ -359,6 +359,8 @@ export function reduceSessionEntryPatch(
       return projectCronSessionEntry(operation, existingEntry);
     case "cron-run-continuation": {
       const { source, continuation, sessionKey } = operation;
+      const sourceWithoutGoal = { ...source };
+      delete sourceWithoutGoal.goal;
       if (
         existingEntry
           ? existingEntry.cronRunContinuation?.lifecycleRevision !== continuation.lifecycleRevision
@@ -380,11 +382,11 @@ export function reduceSessionEntryPatch(
         ...existingEntry,
         ...(existingEntry
           ? preserveSqliteSameKeySessionRolloverLineage({
-              next: source,
+              next: sourceWithoutGoal,
               previous: existingEntry,
               sessionKey,
             })
-          : source),
+          : sourceWithoutGoal),
         // Absence clears invalid native handles instead of resurrecting the prior binding.
         cliSessionBindings: source.cliSessionBindings,
         cliSessionIds: source.cliSessionIds,

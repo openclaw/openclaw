@@ -5,6 +5,7 @@ type PublicReplyOptions<T> = T extends undefined
   : Omit<
       T,
       | "replyExpectation"
+      | "scheduledToolPolicy"
       | "internalEventExecution"
       | "onReplyOperationAdmitted"
       | "onReplyOperationOwned"
@@ -42,6 +43,7 @@ export function publicReplyOptions(
   }
   const publicOptions = { ...options };
   Reflect.deleteProperty(publicOptions, "replyExpectation");
+  Reflect.deleteProperty(publicOptions, "scheduledToolPolicy");
   Reflect.deleteProperty(publicOptions, "internalEventExecution");
   Reflect.deleteProperty(publicOptions, "onReplyOperationAdmitted");
   Reflect.deleteProperty(publicOptions, "onReplyOperationOwned");

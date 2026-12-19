@@ -394,31 +394,33 @@ goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "dep
 
 ### Who can wait
 
-A wait belongs to an _eligible invocation_ on the session that owns the goal. At
-call time, before it writes any state, the tool requires both facts to agree:
+A wait belongs to the session that owns the goal, which the host binds for the
+run. There is no run-origin or session-key-shape restriction: every admitted run
+may wait on its host-bound session. The embedded runner, native harnesses such
+as Codex and CLI backends through the Gateway loopback all set that binding once
+per attempt from host facts, together with the session store and wait limits
+from the host's own config. Plugin-supplied options, config, session keys and
+bindings never move the target, store or limits.
 
-- the host classification of this run is a top-level turn - resolved from spawn
-  provenance, the run trigger, the scheduler's ingress admission and the run's
-  session, and deliberately fail-closed (a run the host cannot classify is
-  refused); and
-- the session key plus the stored entry say the session is neither a cron run nor a
-  subagent-envelope session.
+The tool writes the wait, arms the timer and wakes only the bound session. If a
+trusted host binds a distinct goal owner, that owner is the target; the tool
+never infers a different goal from `spawnedBy` or tool session options, and
+other sessions' goals stay untouched.
 
-The embedded runner, native harnesses such as Codex and CLI backends through the
-Gateway loopback all resolve this classification from the same host facts; a
-plugin cannot supply its own.
+| Run that calls `goal_wait`                                                                                                                             | Result                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| A user turn, goal continuation, session-event wake, heartbeat or other in-session automation, or scheduled-origin successor on the goal-owning session | Allowed on the bound session.                                                                                       |
+| An isolated cron run (its own `cron:` session) or a scheduled spawn                                                                                    | Allowed on the bound session.                                                                                       |
+| Any spawned run (hidden child, nested grandchild, incognito child, visible spawn, or child with an active binding)                                     | Allowed on the bound session; channel bindings do not change the target. A child never waits on its spawner's goal. |
+| A memory flush, compaction/overflow run or manual internal run                                                                                         | Allowed on the bound session.                                                                                       |
+| A cron trigger script (`:trigger` session; not a model run)                                                                                            | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent.        |
+| A public plugin SDK caller, an unadmitted external Gateway or loopback call, or a sessionless run                                                      | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent.        |
 
-| Run that calls `goal_wait`                                                                                                                                                           | Result                                                                                                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| Top-level turn on the session that owns the goal: a user turn, a goal continuation, a session-event wake, a heartbeat or another in-session automation, a scheduled-origin successor | Allowed.                                                                                                     |
-| An isolated cron run (its own `cron:` session)                                                                                                                                       | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent. |
-| Any spawned run (hidden child, nested grandchild, incognito child, visible spawn, scheduled spawn, child with an active binding)                                                     | Refused, same no-op. A binding changes nothing: the rule never consults session bindings.                    |
-| A run without trustworthy invocation facts (a scheduler trigger without its admission, a memory flush, a compaction or other internal run)                                           | Refused, same no-op.                                                                                         |
-
-The refusal is deliberately actionable, because the work is still real:
+Only an invocation without a trusted host session binding is refused, and it
+never falls back to `main` or a caller-supplied session:
 
 ```text
-goal_wait requires an eligible invocation: only a top-level turn on the session that owns the goal may wait. Isolated cron runs and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait requires a host-bound session that owns the goal and can take the wait wake. This invocation has no trusted host session binding (for example an external Gateway or plugin SDK call, or a run without its own session), so no wait was stored. Continue without waiting, or report the external condition to the session that owns the goal.
 ```
 
 Reachability needs three facts to agree: the opt-in switch (unchanged from the base),
@@ -427,9 +429,23 @@ profile, exactly like `update_goal`), and admission in the sandbox default allow
 With the switch off the tool is absent from the run's agent-facing surface; the static
 `tools.catalog` inventory still lists the id.
 
+A stored wait keeps its session alive until the wake: an isolated cron `:run:`
+continuation row and a subagent child session are not cleaned up while the
+active goal holds a pending or due wait (bounded to the deadline plus 24h), and
+child cleanup waits for an active or queued wake turn before deleting. A wake
+on an ended isolated cron run session runs under the job policy stored on that
+run row (tool cap, scheduled-tool policy and exec target); a missing or
+unnormalizable marker keeps the wait stored and starts no turn. A pinned exec
+grant is restored only when the scheduled-tool policy context can enforce its
+exec target. Cron trigger scripts get no binding and are refused. The wake
+turn's lifecycle start/end projection is not recorded on a ready exact cron row
+(token and goal accounting use the separate usage patch); see
+`docs/specs/goal-wait.md`.
+
 ### Boundary on this base (measured, not fixed here)
 
-Waking is the base's mechanism and this change does not touch it. Four independent review rounds
+Waking is the base's mechanism. The host binding only adds the ended cron run permit and the
+retention rules above; the timer and reconciliation stay as they were. Four independent review rounds
 measured that overlapping reads/writes around the process timer can delay or lose a wake: the
 stored wait survives, but nothing resumes the goal until the next reconciliation (an admitted
 turn or a restart). "Exactly one wake" therefore holds on the ordinary path only. Delivering

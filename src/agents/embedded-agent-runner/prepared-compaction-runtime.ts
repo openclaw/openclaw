@@ -29,6 +29,7 @@ import {
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveOpenClawReferencePaths } from "../docs-path.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { resolveGoalWaitBinding } from "../goal-wait-invocation.js";
 import { prepareAgentMemoryPrompt } from "../memory-prompt-prepare.js";
 import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../model-auth.js";
 import { supportsModelTools } from "../model-tool-support.js";
@@ -329,6 +330,11 @@ export async function buildPreparedCompactionRuntime(
             ...conversationContext,
             authProfileStore,
             agentId: sessionAgentId,
+            goalWaitBinding: resolveGoalWaitBinding({
+              sessionKey: params.sessionKey,
+              agentId: sessionAgentId,
+              config: params.config,
+            }),
             exec: {
               ...execOverrides,
               config: params.config,

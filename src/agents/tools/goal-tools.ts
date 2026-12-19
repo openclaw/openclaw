@@ -24,13 +24,10 @@ import {
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
-import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import type { GoalWaitBinding } from "../goal-wait-invocation.js";
 import { stringEnum } from "../schema/typebox.js";
-import { isSubagentEnvelopeSession } from "../subagents/spawn/subagent-capabilities.js";
 import {
   type AnyAgentTool,
   ToolInputError,
@@ -207,24 +204,7 @@ const GoalWaitToolSchema = Type.Object({
 });
 
 export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
-  "goal_wait requires an eligible invocation: only a top-level turn on the session that owns the goal may wait. Isolated cron runs and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
-
-async function canTakeGoalWaitWake(params: GoalWaitBinding): Promise<boolean> {
-  const { sessionKey, config: cfg } = params;
-  if (isCronRunSessionKey(sessionKey)) {
-    return false;
-  }
-  // A visible spawn carries a dashboard key, and only the stored entry tells it
-  // apart from an interactive dashboard session: this is the dispatcher's own
-  // entry read (session-event-target uses the same helper), and the classifier
-  // needs the entry for exactly that key shape.
-  const entry = await readSessionEntryReadOnlyInWorker({
-    sessionKey,
-    agentId: params.agentId,
-    storePath: params.storePath,
-  });
-  return !isSubagentEnvelopeSession(sessionKey, { cfg, entry });
-}
+  "goal_wait requires a host-bound session that owns the goal and can take the wait wake. This invocation has no trusted host session binding (for example an external Gateway or plugin SDK call, or a run without its own session), so no wait was stored. Continue without waiting, or report the external condition to the session that owns the goal.";
 
 /**
  * The explicit, durable wait. Waiting is a deliberate choice, never a way to
@@ -242,7 +222,6 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
     parameters: GoalWaitToolSchema,
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
-      const scope = resolveGoalSessionScope(options);
       const binding = options.goalWaitBinding;
       const settings = resolveGoalWaitSettings(binding?.config ?? options.config ?? {});
       if (!settings.enabled) {
@@ -255,17 +234,17 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
           nextAction: "Continue the goal normally; do not wait.",
         });
       }
-      // Reachability is not enough: the invocation must be eligible and the
-      // session must be able to take the wake. Both checks run before any state
-      // change, so a refused run neither stores a wait nor arms a timer nor
-      // spends wait budget.
-      if (binding?.sessionKey !== scope.sessionKey || !(await canTakeGoalWaitWake(binding))) {
+      // The host binds the one session that owns the goal and takes its wake.
+      // Tool options and plugins never move that target; an unbound invocation
+      // refuses before any state change, so it neither stores a wait nor arms a
+      // timer nor spends wait budget.
+      if (!binding) {
         return jsonResult({
           status: "error",
           code: "goal-wait-unwakeable-run",
           error: GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL,
           nextAction:
-            "Do not retry goal_wait here. Report the external condition and end this run; the session that owns the goal can wait.",
+            "Do not retry goal_wait here. Continue this run without waiting, or report the external condition to the session that owns the goal.",
         });
       }
       const reason = readToolStringParam(params, "reason", { required: true });
@@ -313,7 +292,9 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
           nextAction:
             result.code === "goal-wait-already-armed"
               ? "Exactly one wait exists per goal, so no second wait was stored. The standing wait names itself above: a user turn, update_goal, an operator /goal pause|complete|block or /goal resume clears it (and its own wake does, once it is delivered). Call goal_wait again only after that, and only for a NEW reason with new evidence."
-              : "No wait was stored. Keep working on the goal now — do not wait, and do not retry goal_wait with the same reason.",
+              : result.code === "goal-not-found"
+                ? "There is no goal on this session to wait for. Continue the current run without waiting."
+                : "No wait was stored. Keep working on the goal now — do not wait, and do not retry goal_wait with the same reason.",
         });
       }
       const until = result.goal.wait?.untilMs ?? request.untilMs;
