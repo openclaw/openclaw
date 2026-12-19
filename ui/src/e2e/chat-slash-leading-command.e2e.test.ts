@@ -44,15 +44,6 @@ async function openComposer(page: Page) {
         thinkingLevel: null,
       },
       "commands.list": { commands },
-      "environments.list": {
-        environments: ["Cedar Lab", "Pine"].map((label) => ({
-          type: "node",
-          id: "node:ssh:" + encodeURIComponent(label),
-          label,
-          status: "available",
-          capabilities: ["ssh", ...(label === "Cedar Lab" ? ["system.run"] : [])],
-        })),
-      },
     },
   });
   await page.goto(`${suite.server.baseUrl}chat`);
@@ -79,13 +70,27 @@ suite.define(() => {
   it("inserts an allowed SSH machine without sending or binding the session", async () => {
     await suite.withPage({}, async ({ page }) => {
       const { gateway, composer } = await openComposer(page);
+      await gateway.deferNext("environments.list");
       await composer.fill("/devices ");
-      const choices = page.getByRole("listbox", { name: "Command arguments" });
-      await choices.getByRole("option", { name: "Cedar Lab" }).waitFor();
-      expect(await choices.getByRole("option").count()).toBe(1);
       expect((await gateway.waitForRequest("environments.list")).params).toMatchObject({
         agentId: "main",
       });
+      await composer.press("Enter");
+      expect(await composer.inputValue()).toBe("/devices ");
+      await gateway.resolveDeferred("environments.list", {
+        environments: ["Cedar Lab", "Pine"].map((label) => ({
+          type: "node",
+          id: "node:ssh:" + encodeURIComponent(label),
+          label,
+          status: "available",
+          capabilities: ["ssh", ...(label === "Cedar Lab" ? ["system.run"] : [])],
+        })),
+      });
+      const choices = page.getByRole("listbox", { name: "Command arguments" });
+      await choices.getByRole("option", { name: "Cedar Lab" }).waitFor();
+      expect(await choices.getByRole("option").count()).toBe(1);
+      await composer.selectText();
+      await composer.dispatchEvent("select");
       await composer.press("Enter");
       await expect.poll(() => composer.inputValue()).toBe("SSH machine “Cedar Lab” ");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);

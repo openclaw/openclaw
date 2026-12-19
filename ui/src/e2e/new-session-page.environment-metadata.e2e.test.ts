@@ -161,12 +161,15 @@ suite.define(() => {
       await page.setViewportSize({ width: 400, height: 900 });
       await page.reload();
       const composer = page.locator(".new-session-page__composer textarea");
-      await composer.fill("Check disk space on /devices");
-      await composer.evaluate((input: HTMLTextAreaElement) => {
-        const caret = input.value.indexOf("ices");
-        input.setSelectionRange(caret, caret);
-      });
-      await composer.dispatchEvent("select");
+      const editBefore = async (draft: string, suffix: string) => {
+        await composer.fill(draft);
+        await composer.evaluate((input: HTMLTextAreaElement, tail) => {
+          const caret = input.value.indexOf(tail);
+          input.setSelectionRange(caret, caret);
+        }, suffix);
+        await composer.dispatchEvent("select");
+      };
+      await editBefore("Check disk space on /devices", "ices");
       await page.getByRole("option", { name: /\/devices/ }).click();
       const choices = page.getByRole("listbox", { name: "Command arguments" });
       const machine = choices.getByRole("option", { name: "Cedar", exact: true });
@@ -178,6 +181,11 @@ suite.define(() => {
       await expect
         .poll(() => composer.inputValue())
         .toBe("Check disk space on SSH machine “Cedar” ");
+      await editBefore("Check disk space on /devices Cedar tomorrow", "dar");
+      await machine.click();
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe("Check disk space on SSH machine “Cedar” tomorrow");
     });
   });
 
