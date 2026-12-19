@@ -1,15 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
   ensureAuthProfileStoreWithoutExternalProfiles,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
   resolveApiKeyForProfile,
   replaceRuntimeAuthProfileStoreSnapshots,
+  resolveAuthProfileOrder,
   setAuthProfileOrder,
 } from "../../agents/auth-profiles.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
@@ -299,6 +301,88 @@ it.each([
     profiles: { "sample:plan": signIn, "sample:manual": profileConfig },
     ...(order ? { order } : {}),
   });
+});
+
+describe("provider alias API-key updates", () => {
+  it.each([
+    { provider: "minimax-cn", stored: "minimax" },
+    { provider: "minimax", stored: "minimax-cn" },
+  ])("updates $stored:manual in place via $provider", async ({ provider, stored }) => {
+    const profileId = `${stored}:manual`;
+    writeConfig({
+      plugins: { allow: ["minimax"] },
+      auth: { profiles: { [profileId]: { provider: stored, mode: "api_key" } } },
+      agents: { defaults: { modelPolicy: { allow: ["other/*"] } } },
+    });
+    await replaceCredential(profileId, keyCredential("old-key", stored), "writer");
+
+    expect(await save("new-key", undefined, { provider })).toMatchObject({ profileId });
+
+    expect(profiles()).toEqual({ [profileId]: keyCredential("new-key", "minimax") });
+    const cfg = await readConfig();
+    expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: "minimax", mode: "api_key" });
+    expect(cfg.agents?.defaults?.modelPolicy?.allow).toEqual(["other/*", `${provider}/*`]);
+  });
+
+  it.each([
+    { provider: "minimax-cn", canonical: "minimax", baseUrl: connection.baseUrl },
+    { provider: "arcee", canonical: "openrouter", baseUrl: "https://openrouter.ai/api/v1" },
+  ])(
+    "keeps the $provider connection bound to $canonical:manual",
+    async ({ provider, canonical, baseUrl }) => {
+      const profileId = `${canonical}:manual`;
+      const binding = { baseUrl, models: [], apiKey: profileId };
+      writeConfig({
+        plugins: { allow: ["minimax", "arcee", "openrouter"] },
+        models: { providers: { [provider]: binding } },
+      });
+      await replaceCredential(profileId, keyCredential("old-key", canonical));
+
+      expect(await save("new-key", undefined, { provider })).toMatchObject({ profileId });
+
+      expect(savedProfile(profileId, null)).toEqual(keyCredential("new-key", canonical));
+      const cfg = await readConfig();
+      expect(cfg.models?.providers?.[provider]).toEqual(binding);
+      expect(cfg.auth?.profiles?.[profileId]).toEqual({ provider: canonical, mode: "api_key" });
+      const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir("writer"));
+      for (const id of [provider, canonical]) {
+        expect(resolveAuthProfileOrder({ cfg, store, provider: id })).toEqual([profileId]);
+      }
+    },
+  );
+
+  const ownershipError =
+    "The API-key profile belongs to another sign-in. Manage that saved sign-in first.";
+  it.each([
+    { profileId: "xai:manual", credential: keyCredential("kept", "xai"), error: ownershipError },
+    {
+      profileId: "minimax:oauth",
+      credential: {
+        type: "oauth",
+        provider: "minimax",
+        access: "synthetic-access",
+        refresh: "synthetic-refresh",
+        expires: Date.now() + 60_000,
+      },
+      error: ownershipError,
+    },
+    {
+      profileId: "minimax:env",
+      credential: { ...externalCredential("MINIMAX_API_KEY"), provider: "minimax" },
+      error: "This API-key profile uses an external secret reference",
+    },
+  ] as const)(
+    "refuses to overwrite explicit profile $profileId",
+    async ({ profileId, credential, error }) => {
+      writeConfig({ plugins: { allow: ["minimax", "xai"] } });
+      await replaceCredential(profileId, credential, "writer");
+      const before = configBytes();
+
+      await expect(save("new-key", profileId, { provider: "minimax-cn" })).rejects.toThrow(error);
+      expect(savedProfile(profileId)).toEqual(credential);
+      expect(configBytes()).toBe(before);
+    },
+  );
 });
 
 it.each(["configured", "explicit", "ordered"])(
