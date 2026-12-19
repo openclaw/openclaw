@@ -25,6 +25,7 @@ export type ReportFixtureMode =
   | "overlap"
   | "serial"
   | "file-list"
+  | "bench-filter"
   | "parallel"
   | "automatic"
   | "grouped"
@@ -232,7 +233,9 @@ if(output&&path.basename(path.dirname(output))==='1'&&process.argv.some(arg=>arg
           ]
         : mode === "file-list"
           ? ["src/commands/models.set.e2e.test.ts", "beta.test.ts"]
-          : ["alpha.test.ts", "beta.test.ts"];
+          : mode === "bench-filter"
+            ? ["bench.test.ts", "beta.test.ts"]
+            : ["alpha.test.ts", "beta.test.ts"];
     const mergeAfterJoins = path.join(evidence, "merge-after-joins");
     const asyncPlugin = mode.endsWith("async-plugin");
     if (asyncPlugin) {
@@ -308,7 +311,7 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
         ? testFiles
         : mode === "file-list"
           ? [testFiles[0]!]
-          : mode === "single"
+          : mode === "single" || mode === "bench-filter"
             ? [configs[0]!]
             : [...configs];
     const originalSource =

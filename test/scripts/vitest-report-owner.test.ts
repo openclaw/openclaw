@@ -210,12 +210,16 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     "samples timing from the executed command: %s",
     async (command, { expect, reports }) => {
       const output = path.join(reports.root, "command-timings.json");
-      await reports.run("single", {
+      const result = await reports.run(command === "bench" ? "bench-filter" : "single", {
         entry: "projects",
         report: false,
         nativeArgs: [command],
         env: { OPENCLAW_TEST_PROJECTS_TIMINGS: "1", OPENCLAW_TEST_PROJECTS_TIMINGS_PATH: output },
       });
+      expect(result.code, result.stderr).toBe(0);
+      if (command === "bench") {
+        expect(text(reports.root, "reports/executed.jsonl")).toContain("alpha/one");
+      }
       const configs = fs.existsSync(output) ? JSON.parse(text(output)).configs : {};
       expect(Object.keys(configs)).toHaveLength(command === "list" ? 0 : 1);
     },
