@@ -39,7 +39,7 @@ function session(
 function modelState(
   params: Partial<Omit<ModelInput, "sessionKey">> & {
     sessionsResult?: SessionsListResult | null;
-  } = {},
+  },
 ): ModelInput {
   const sessionsResult = params.sessionsResult ?? createSessionsListResult();
   return {
