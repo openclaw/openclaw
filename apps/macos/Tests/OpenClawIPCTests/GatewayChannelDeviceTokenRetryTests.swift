@@ -381,7 +381,7 @@ struct GatewayChannelDeviceTokenRetryTests {
         try await DeviceIdentityStore.withStateDirectory(tempDir) {
             // A new route has no device token yet, but the gateway still offers the device-token retry.
             let recorder = ConnectAuthRecorder()
-            let (session, channel) = try self.rejectedTokenChannel(recorder)
+            let (_, channel) = try self.rejectedTokenChannel(recorder)
             await channel._test_setConnectFailureBackoffWaitHandler {}
 
             do {
