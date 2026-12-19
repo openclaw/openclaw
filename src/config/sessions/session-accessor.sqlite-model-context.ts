@@ -74,7 +74,9 @@ import {
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import {
+  transcriptEventContextTreeSql,
   transcriptEventJsonSql,
   transcriptEventModelBytesSql,
   transcriptEventModelNavigationSql,
@@ -136,14 +138,14 @@ function validateContextVersion(
       database.db,
       getSessionKysely(database.db)
         .selectFrom("transcript_events")
-        .select(["seq", transcriptEventModelNavigationSql(database.db).as("navigation_json")])
+        .select(["seq", transcriptEventContextTreeSql(database.db).as("navigation_json")])
         .where("session_id", "=", sessionId)
         .orderBy("seq", "asc"),
     ),
     (row) => {
-      // SAFETY: The codec owns the navigation object; sequence comes from the same row.
-      const entry = JSON.parse(row.navigation_json) as ContextEntry;
-      entry.seq = row.seq;
+      // SQLite returns the full event when it exceeds the native JSON nesting limit.
+      const entry: { seq: number; type?: unknown } = { seq: row.seq };
+      projectTranscriptNavigationFields(JSON.parse(row.navigation_json), entry);
       return entry;
     },
   );
@@ -155,8 +157,10 @@ function validateContextVersion(
   const path = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
   if (
     entries.at(-1)?.seq !== current.rawSeq ||
-    suffix.some(({ entry }) =>
-      ["compaction", "reset", "leaf", "branch_summary"].includes(entry.type),
+    suffix.some(
+      ({ entry }) =>
+        typeof entry.type === "string" &&
+        ["compaction", "reset", "leaf", "branch_summary"].includes(entry.type),
     ) ||
     expected.length !== path.length ||
     expected.some(

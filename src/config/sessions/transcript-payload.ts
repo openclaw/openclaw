@@ -24,6 +24,7 @@ import {
   projectModelContextEventSql,
   projectModelContextNavigationSql,
   projectResetBoundaryNavigationSql,
+  projectTranscriptNavigationSql,
 } from "./session-model-context-projection.js";
 import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
 import {
@@ -606,6 +607,20 @@ export function transcriptEventResetNavigationSql(
     "reset",
     projectResetBoundaryNavigationSql(database, identity),
     alias,
+  );
+}
+
+export function transcriptEventContextTreeSql(database: EngineConnection): RawBuilder<string> {
+  // Keep the stored model projection. Unprojected rows only need the transcript tree for prefix checks.
+  const event =
+    /* kysely-allow-raw: the prefix reader uses the unaliased transcript table. */ sql.ref<string>(
+      "transcript_events.event_json",
+    );
+  return storedProjectionSql(
+    database,
+    "model",
+    projectTranscriptNavigationSql(database, event),
+    "transcript_events",
   );
 }
 
