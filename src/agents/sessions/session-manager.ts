@@ -186,10 +186,8 @@ export class SessionManager extends SessionManagerBranching {
       this.boundedContextLimits &&
       !("compaction" in this.boundedContextLimits)
     ) {
-      const pressure = this.getHistoryGuardPressure(this.boundedContextLimits);
-      if (pressure.shouldCompact) {
+      if (this.getHistoryGuardPressure(this.boundedContextLimits).shouldCompact) {
         await this.loadCompactionHistory();
-        this.historyGuardDropped = pressure.historyDropped;
         this.preparedInitialContext = undefined;
         return restore(this[sessionManagerReadTranscriptBranch]());
       }

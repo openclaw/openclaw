@@ -601,6 +601,7 @@ describe("cold transcript storage workers", () => {
     const before = freePages();
     expect(before).toBeGreaterThan(8);
 
+    const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
     const workers = vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation");
     let clock = 0;
     let unitMs = 1_000;
@@ -624,10 +625,12 @@ describe("cold transcript storage workers", () => {
       }),
       0,
     );
+    expect(prepare).not.toHaveBeenCalled();
     expect(units).toBe(0);
     expect(freePages()).toBe(before);
 
     await expectCounts(maintain(fixture), 0);
+    expect(prepare).toHaveBeenCalled();
     const remaining = freePages();
     expect(units).toBe(1);
     expect(remaining).toBeGreaterThan(0);

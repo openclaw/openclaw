@@ -12,6 +12,7 @@ import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { withLoopbackTestServer } from "../commands/loopback-server.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import { verifyDeviceSignature } from "./device-identity.js";
 import { startProxy, stopProxy } from "./net/proxy/proxy-lifecycle.js";
@@ -35,10 +36,7 @@ import {
 } from "./push-apns.js";
 import { mockApnsRelayFetch, mockApnsRelayIdentity } from "./push-apns.relay.test-support.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 const testAuthPrivateKey = generateKeyPairSync("ec", {
   namedCurve: "prime256v1",

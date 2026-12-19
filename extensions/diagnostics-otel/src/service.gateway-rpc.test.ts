@@ -1039,3 +1039,97 @@ test("parents run SQLite work under the message span once the RPC dispatch has c
   expect(message).toBeDefined();
   expect(sqlite?.parentSpanContext?.spanId).toBe(message?.spanContext().spanId);
 });
+
+test("exports SQLite wait, commit and checkpoint timing with the lock holder", async () => {
+  await startOtelService({ traces: true });
+  await waitForDiagnosticEventsDrained();
+  const request = createDiagnosticTraceContext();
+  const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;
+  emit({ ...rpc, phase: "received" });
+  await waitForDiagnosticEventsDrained();
+  emit({
+    type: "worker.request",
+    kind: "sqlite_writer",
+    requestClass: "session.transcript.append",
+    phase: "completed",
+    queueDepth: 0,
+    durationMs: 40,
+    trace: request,
+    timing: {
+      enqueued: 100,
+      dispatched: 104.25,
+      posted: 104.5,
+      received: 105.5,
+      executeStarted: 110,
+      executeFinished: 130,
+      admissionWaitMs: 3,
+      lockWaitMs: 2,
+      commitMs: 6,
+      nativeCommitMs: 5,
+      walCheckpointMs: 4,
+    },
+    lockHolderOperation: "session.compact",
+  });
+  emit({ ...rpc, ...dispatched(50) });
+  await waitForDiagnosticEventsDrained();
+
+  expect(spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.sqlite.request")?.attributes).toEqual(
+    {
+      "db.system.name": "sqlite",
+      "openclaw.sqlite.kind": "writer",
+      "openclaw.sqlite.request_class": "session.transcript.append",
+      "openclaw.sqlite.queue_wait_ms": 4.3,
+      "openclaw.sqlite.delivery_ms": 1,
+      "openclaw.sqlite.admission_wait_ms": 3,
+      "openclaw.sqlite.lock_wait_ms": 2,
+      "openclaw.sqlite.execute_ms": 20,
+      "openclaw.sqlite.commit_ms": 6,
+      "openclaw.sqlite.native_commit_ms": 5,
+      "openclaw.sqlite.wal_checkpoint_ms": 4,
+      "openclaw.sqlite.lock_holder_operation": "session.compact",
+    },
+  );
+});
+
+test("exports a plugin reload as its own root and links calls it interrupted", async () => {
+  await startOtelService({ traces: true });
+  await waitForDiagnosticEventsDrained();
+  const call = createDiagnosticTraceContext();
+  const reload = createDiagnosticTraceContext();
+  const now = Date.now();
+  emit({
+    type: "diagnostic.phase.completed",
+    name: "gateway.plugin_reload",
+    startedAt: now - 50,
+    endedAt: now,
+    durationMs: 50,
+    trace: reload,
+    details: { root: true, trigger: "reload", outcome: "applied", pluginIds: "demo" },
+  });
+  await waitForDiagnosticEventsDrained();
+  emit({
+    type: "diagnostic.phase.completed",
+    name: "gateway.plugin_reload.interrupted_call",
+    startedAt: now - 10,
+    endedAt: now - 10,
+    durationMs: 0,
+    trace: call,
+    details: { pluginId: "demo", linkTraceId: reload.traceId, linkSpanId: reload.spanId! },
+  });
+  await waitForDiagnosticEventsDrained();
+
+  const spans = sdk.exporter.getFinishedSpans();
+  const phaseSpan = (name: string) =>
+    spans.find((span) => span.attributes["openclaw.phase"] === name)!;
+  const root = phaseSpan("gateway.plugin_reload");
+  const interrupted = phaseSpan("gateway.plugin_reload.interrupted_call");
+  expect(root.parentSpanContext).toBeUndefined();
+  expect(root.attributes).toEqual({
+    "openclaw.phase": "gateway.plugin_reload",
+    "openclaw.phase.detail.trigger": "reload",
+    "openclaw.phase.detail.outcome": "applied",
+    "openclaw.phase.detail.pluginIds": "demo",
+  });
+  expect(interrupted.attributes).not.toHaveProperty("openclaw.phase.detail.linkSpanId");
+  expect(interrupted.links.map((link) => link.context.spanId)).toEqual([root.spanContext().spanId]);
+});

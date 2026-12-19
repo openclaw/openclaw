@@ -336,6 +336,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setNavigationRosterVisible: (visible: boolean) =>
+      scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>
       scopedSessions!.subscribeList(...args),
     observeList: (...args: Parameters<SessionCapability["observeList"]>) =>

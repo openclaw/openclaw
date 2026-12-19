@@ -215,6 +215,15 @@ jobs:
         timeout-minutes: 10
         uses: ./.release-harness/.github/actions/setup-ripgrep
 
+      - name: Prefetch historical sources for extended-stable guards
+        if: ${{ matrix.stage == 'guards' && inputs.npm_dist_tag == 'extended-stable' }}
+        run: |
+          [[ -f scripts/database-worker-inventory.mjs ]] || exit 0
+          timeout --kill-after=10s 120s git diff --no-ext-diff --no-textconv --no-renames --numstat refs/remotes/origin/main...HEAD -- \
+            {src,extensions,scripts,packages}/'*.'{ts,tsx,js,mjs,mts,cts,cjs} \
+            ':!*.test.*' ':!*.spec.*' ':!*/__tests__/*' ':!*/fixtures/*' ':!*/test/*' >/dev/null ||
+            echo '::warning::Historical source prefetch failed; continuing with normal Git reads.'
+
       - name: Check source, test types, and architecture
         env:
           SOURCE_STAGE: ${{ matrix.stage }}

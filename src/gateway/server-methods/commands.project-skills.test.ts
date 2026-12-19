@@ -107,6 +107,7 @@ test("draft catalogs keep enabled library defaults private through publication",
     );
     await change("disable");
     expect(await names(alice.id)).toEqual([]);
+    expect(await names(alice.id, registered.id)).toEqual(["project_fixture"]);
     await change("enable");
     for (const projectId of [undefined, registered.id]) {
       await change("share");

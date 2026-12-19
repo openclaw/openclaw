@@ -1146,13 +1146,6 @@
       "count": 1,
       "kind": "html-text",
       "name": "text",
-      "path": "ui/src/pages/config/updates-timeline.tsx",
-      "text": "(npm"
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
       "path": "ui/src/pages/config/updates.tsx",
       "text": "OpenClaw"
     },

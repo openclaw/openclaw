@@ -114,6 +114,7 @@ it("scans selected paths to the same result in any order", async () => {
   }
   await fs.rm(path.join(root, "e/y.txt"));
   const select = inventory.selectLocalWorkspaceCanonicalPaths;
+  const ignoreDiscovery = vi.spyOn(inventory, "readLocalWorkspaceGitExclusions");
   let order: (paths: string[]) => string[] = (paths) => paths.toSorted();
   vi.spyOn(inventory, "selectLocalWorkspaceCanonicalPaths").mockImplementation(
     async (...args) => new Set(order([...(await select(...args))])),
@@ -143,6 +144,13 @@ it("scans selected paths to the same result in any order", async () => {
   for (let round = 0; round < 8; round++) {
     expect(await scan()).toEqual(expected);
   }
+  expect(ignoreDiscovery).not.toHaveBeenCalled();
+
+  await fs.mkdir(path.join(root, "dist"));
+  await fs.writeFile(path.join(root, "dist", "checked-in.txt"), "tracked");
+  await requireGit(root, ["add", "-f", "dist/checked-in.txt"]);
+  expect((await scan()).currentManifestRaw).toContain("dist/checked-in.txt");
+  expect(ignoreDiscovery).toHaveBeenCalledTimes(1);
 });
 
 it.each(["edit", "delete one-child root", "delete two-sided root"])(

@@ -75,6 +75,12 @@ page reload, corrected credentials, or a new pairing request. A visible tab that
 reconnecting also checks same-origin reachability, so it recovers even when the
 OS never reports an offline or online change.
 
+When the open conversation has a message ready to send or a reply in progress,
+the browser gives it priority on reconnect. Automatic catalog and background
+list refreshes can wait for that turn to finish, for up to two minutes across
+reconnects. You can still open a picker, refresh a list, approve a request, or
+stop the run without waiting for those refreshes.
+
 Apart from the queues described below, reconnecting never replays requests.
 Reads retry; plugin installs, setup answers, and Usage exports must be repeated
 by hand.
@@ -158,11 +164,23 @@ Sending waits during the first connection and account recovery; the draft stays
 in the composer. After that, ordinary text and attachment messages queue in a
 per-tab browser outbox and send automatically after reconnect.
 
-| State                     | Meaning                                                                             |
-| ------------------------- | ----------------------------------------------------------------------------------- |
-| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`        |
-| **Needs review**          | Its conversation is unknown; **Retry** binds it to the conversation you are viewing |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                               |
+A message queued offline in an open chat can send before history loads when the
+browser saved its conversation and position. A Gateway that supports this check
+accepts the message only while the conversation is idle. Otherwise the browser
+checks the conversation first. Messages without a saved position wait for
+history.
+
+| State                     | Meaning                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`               |
+| **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
+| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+
+- **Retry** on a message with an unknown conversation binds it to the
+  conversation you are viewing. If an older Gateway could not verify an earlier
+  send, **Retry** keeps the original ID.
+- If the Gateway confirms a stop before it accepted a message, only an explicit
+  **Retry** sends it again, with its original ID, conversation, and branch.
 
 - The Gateway recognizes a recorded submission in the same session, so a resend
   does not start a second turn. Reusing a key with different content is rejected.

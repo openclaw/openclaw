@@ -204,7 +204,12 @@ it("routes source history through the trusted ancestry owner", () => {
   expectText(metadata, ["--unshallow origin", '"+refs/tags/v*:refs/tags/v*"']);
   const sourceSteps = preflight.jobs?.check_openclaw_npm_stage?.steps ?? [];
   expect(sourceSteps.indexOf(trustedCheckout)).toBeLessThan(sourceSteps.indexOf(sourceAncestry));
-  expect(sourceSteps.indexOf(sourceAncestry)).toBeLessThan(sourceSteps.indexOf(sourceCheck));
+  const prefetch = sourceStep("Prefetch historical sources for extended-stable guards");
+  expect(prefetch.if).toBe(
+    "${{ matrix.stage == 'guards' && inputs.npm_dist_tag == 'extended-stable' }}",
+  );
+  expect(sourceSteps.indexOf(sourceAncestry)).toBeLessThan(sourceSteps.indexOf(prefetch));
+  expect(sourceSteps.indexOf(prefetch)).toBeLessThan(sourceSteps.indexOf(sourceCheck));
   expect(sourceSteps.indexOf(sourceCheck)).toBeLessThan(sourceSteps.indexOf(pluginCompatibility));
 });
 

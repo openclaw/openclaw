@@ -926,8 +926,13 @@ edit qualifies:
   `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
   manifests. Reuse may cross manifests and sections, including development to runtime,
   when the same declared package and source exist at the PR merge base.
-  Transitive entries alone do not qualify. Changed values must remain npm semver
-  versions or ranges; npm aliases must retain their target package.
+  Workspace dependencies also qualify for reuse when the same package name and
+  exact `workspace:` specifier already exist at the merge base. This covers
+  bare `workspace:`, `workspace:*`, `workspace:^`, `workspace:~`, and workspace semver ranges;
+  workspace aliases, relative paths, and edits to existing workspace specifiers
+  still require approval. Transitive entries alone do not qualify. Registry
+  version updates must remain npm semver versions or ranges; npm aliases must
+  retain their target package.
 - Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
   must remain unchanged, values must remain npm semver versions or ranges, and npm
   aliases must retain their target package. Override additions/removals and package
@@ -957,9 +962,15 @@ also requires approval. Existing removal-only behavior and broader Admin/SecOps
 author exemptions remain. Workflow and native merge admission share this classification
 against the PR merge base.
 
-All versions of controlled `@openclaw/*` packages bypass the release-age cooldown,
-regardless of PR author. New packages still require approval. Third-party
-dependencies, including transitive dependencies, retain their cooldown.
+All versions of controlled `@openclaw/*` packages and the exact names
+`@clawdbot/lobster`, `acpx`, `clawpdf`, `libopus-wasm`, `openclaw`, and `rastermill`
+bypass the release-age cooldown, regardless of PR author. The exemptions live in
+`minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. Other internally developed
+packages outside the controlled scope need a reviewed exact-name exemption after
+verifying OpenClaw project ownership and npm publishing control. A maintainer's
+unrelated packages do not qualify automatically. New packages still require
+approval. Existing third-party exemptions remain; other third-party dependencies,
+including dependencies of internal packages, retain their cooldown.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
 write token, or GitHub explicitly denies the cleanup mutation's permissions, the

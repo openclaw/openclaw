@@ -194,7 +194,7 @@ describe("DraftSubmissionFlow submit gates", () => {
     expect(flow.submitBlock()).toBeUndefined();
   });
 
-  it.each(["retry", "choose-workspace"] as const)(
+  it.each(["retry", "choose-workspace", "ssh"] as const)(
     "retains a saved project after failed discovery until %s resolves the choice",
     async (recovery) => {
       replaceBrowserPreference("ws://gateway.example", "main", {
@@ -205,14 +205,28 @@ describe("DraftSubmissionFlow submit gates", () => {
       const discovery = createDeferred<ProjectsListResult>();
       const availability = createDeferred<ProjectsCheckoutOptionsResult>();
       let projects = discovery.promise;
-      const { place, flow, context } = withMessage({
-        methods: projectMethods,
+      const { place, flow, context, gateway } = withMessage({
+        methods: [...projectMethods, "environments.list"],
+        scopes: adminScopes,
         request: (method) =>
-          method === "projects.list"
-            ? projects
-            : method === "projects.checkoutOptions"
-              ? availability.promise
-              : Promise.resolve({ repositoryStatus: "not_git", branches: [] }),
+          method === "environments.list"
+            ? Promise.resolve({
+                environments: [
+                  {
+                    id: "node:ssh:Cedar",
+                    type: "node",
+                    status: "available",
+                    sessionHost: false,
+                    capabilities: ["ssh", "system.run"],
+                  },
+                ],
+                profiles: [],
+              })
+            : method === "projects.list"
+              ? projects
+              : method === "projects.checkoutOptions"
+                ? availability.promise
+                : Promise.resolve({ repositoryStatus: "not_git", branches: [] }),
       });
       const read = place.browser.refreshProjects();
       expectGate(flow, "preference-restore", "Restoring your last session setup…");
@@ -228,7 +242,11 @@ describe("DraftSubmissionFlow submit gates", () => {
       await flow.submit(undefined, true);
       expect(context.sessions.createResult).not.toHaveBeenCalled();
 
-      if (recovery === "choose-workspace") {
+      if (recovery === "ssh") {
+        await gateway.inventory.start();
+        place.selectDevice("ssh:Cedar");
+        expect(place.execNode).toBe("ssh:Cedar");
+      } else if (recovery === "choose-workspace") {
         place.applyFolder("/workspace");
       } else {
         projects = Promise.resolve({
@@ -245,6 +263,9 @@ describe("DraftSubmissionFlow submit gates", () => {
       await flow.submit();
       expect(context.sessions.createResult).toHaveBeenCalledOnce();
       const params = vi.mocked(context.sessions.createResult).mock.calls[0]?.[0];
+      if (recovery === "ssh") {
+        expect(params).toHaveProperty("execNode", "ssh:Cedar");
+      }
       if (recovery === "retry") {
         expect(params).toHaveProperty("projectId", "registered");
       } else {
