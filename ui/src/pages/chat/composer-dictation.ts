@@ -19,8 +19,8 @@ import type { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 type DictationPhase = "idle" | "starting" | "connecting" | "recording" | "stopping";
 
-type ComposerDictationFailure = {
-  kind: "interrupted" | "recovering" | "start" | "busy";
+export type ComposerDictationFailure = {
+  kind: "interrupted" | "recovering" | "start" | "busy" | "capture";
   preservesText: boolean;
 };
 
@@ -319,7 +319,7 @@ export class ComposerDictationOwner extends EventTarget {
     }
     let describeStartError = (error: unknown): [string, ComposerDictationFailure["kind"]] => [
       formatUiError(error),
-      "start",
+      recording ? "capture" : "start",
     ];
     try {
       this.playback.prepare(client, () => this.cancel());
@@ -351,7 +351,7 @@ export class ComposerDictationOwner extends EventTarget {
               return;
             }
             if (message) {
-              this.options.onError(message, { kind: "busy", preservesText: false });
+              this.options.onError(message, { kind: "capture", preservesText: false });
             }
             this.cancel();
           },
@@ -441,7 +441,7 @@ export class ComposerDictationOwner extends EventTarget {
     }
     const audio = this.audio;
     if (audio) {
-      if (!options.commit || !this.options.connected) {
+      if (!options.commit) {
         audio.cancel();
         this.audio = undefined;
         this.setPhase("idle");
