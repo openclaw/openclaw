@@ -253,11 +253,14 @@ export function resolveAnthropicThinkingEffort(
   const thinkingLevelMap = resolveClaudeNativeThinkingLevelMap(model);
   const clampModel = {
     ...model,
-    ...(typeof model.params?.canonicalModelId === "string" ? { reasoning: true } : {}),
+    // Implicit high still honors exclusions on rows without a reasoning ladder.
+    ...(requestedLevel === undefined || typeof model.params?.canonicalModelId === "string"
+      ? { reasoning: true }
+      : {}),
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
   };
-  const resolvedLevel = requestedLevel ? clampThinkingLevel(clampModel, requestedLevel) : undefined;
-  const mapped = resolvedLevel ? thinkingLevelMap?.[resolvedLevel] : undefined;
+  const resolvedLevel = clampThinkingLevel(clampModel, requestedLevel ?? "high");
+  const mapped = thinkingLevelMap?.[resolvedLevel];
   if (typeof mapped === "string") {
     return mapped as AnthropicEffort;
   }
