@@ -26,8 +26,10 @@ import {
 } from "./github-publication-requester.test-support.js";
 import {
   guardBrowserChannel,
+  isOpenClawIdTunnelPrincipalCurrent,
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
+  type ScheduledOwnerLookup,
 } from "./openclaw-id/tunnel-principal.js";
 import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 
@@ -372,15 +374,16 @@ describe("member publication authority", () => {
   it("captures a v2 owner on its live browser channel and stores the v2 authority", async () => {
     const f = await createRequesterPublicationFixture(checkpoint, "repository");
     await setCanonicalUserProfileRole(f.guestProfile, "maintainer");
+    const authority = Object.freeze({
+      v: 2 as const,
+      clawId: "publication-claw",
+      generation: "g1",
+      grantId: "owner-grant",
+    });
     const v2Owner: OpenClawIdTunnelPrincipal = Object.freeze({
       kind: "owner",
       peerKey: `iroh:${"ef".repeat(32)}`,
-      authority: Object.freeze({
-        v: 2,
-        clawId: "publication-claw",
-        generation: "g1",
-        grantId: "owner-grant",
-      }),
+      authority,
     });
     let connected = true;
     guardBrowserChannel(v2Owner, () => connected);
@@ -390,12 +393,29 @@ describe("member publication authority", () => {
       ...f.guestSource.session,
       openclawIdPrincipal: v2Owner,
     });
-    expect(captured.requester.snapshot.openclawIdPrincipal).toBe(v2Owner);
-    expect(captured.requester.assertCurrent).not.toThrow();
+    const live = expectDefined(captured.requester.snapshot.openclawIdPrincipal, "live owner");
+    expect(live).toBe(v2Owner);
+    expect(isOpenClawIdTunnelPrincipalCurrent(live)).toBe(true);
+    connected = false;
+    expect(isOpenClawIdTunnelPrincipalCurrent(live)).toBe(false);
     const json = encodeGitHubPublicationRequester(captured.requester.snapshot);
     expect(decodeGitHubPublicationRequester(json)?.openclawIdPrincipal).toEqual(v2Owner);
-    connected = false;
-    expect(captured.requester.assertCurrent).toThrow();
+    const recover = (owner: ScheduledOwnerLookup) => {
+      setOpenClawIdTunnelPrincipalLookup(() => undefined, undefined, owner);
+      return admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      });
+    };
+    const restored = await recover((peerKey) =>
+      peerKey === v2Owner.peerKey ? { ...authority } : undefined,
+    );
+    onTestFinished(restored.release);
+    expect(restored.requester.snapshot.openclawIdPrincipal).toEqual(v2Owner);
+    await expect(recover(() => ({ ...authority, generation: "g2" }))).rejects.toBeInstanceOf(
+      GitHubPublicationRequesterUnavailableError,
+    );
+    await expect(recover(() => null)).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
   });
   it("waits for membership hydration rather than permanently revoking a valid requester", async () => {
     const f = await createRequesterPublicationFixture(checkpoint, "repository");

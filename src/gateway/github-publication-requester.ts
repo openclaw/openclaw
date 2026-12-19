@@ -41,6 +41,7 @@ import {
 } from "./github-publication-source.js";
 import { operatorRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 import {
+  isOpenClawIdScheduledPrincipalCurrent,
   isOpenClawIdTunnelPrincipalCurrent,
   OpenClawIdPrincipalChangedError,
   openclawIdSubjectRolePolicy,
@@ -386,7 +387,8 @@ export async function admitGitHubPublicationRequester(
         decoded.origin?.sessionKey,
         decoded.participation?.ceiling.sessionKey,
       ]);
-      if (decoded.openclawIdPrincipal) {
+      const storedAuthority = decoded.openclawIdPrincipal?.authority;
+      if (decoded.openclawIdPrincipal && !(storedAuthority && "v" in storedAuthority)) {
         try {
           await prepareOpenClawIdTunnelPrincipal(decoded.openclawIdPrincipal);
         } catch (error) {
@@ -438,8 +440,19 @@ export async function admitGitHubPublicationRequester(
     }
     const transfer = "transfer" in basis;
     const principal = snapshot.openclawIdPrincipal;
-    if (!transfer && principal && !isOpenClawIdTunnelPrincipalCurrent(principal)) {
-      throw new GitHubPublicationRequesterUnavailableError();
+    if (!transfer && principal) {
+      const admitted =
+        "stored" in basis
+          ? isOpenClawIdScheduledPrincipalCurrent(principal)
+          : isOpenClawIdTunnelPrincipalCurrent(principal);
+      if (admitted === null) {
+        throw new GitHubPublicationRecoveryPendingError(
+          "GitHub publication owner authority is unavailable; retry recovery after OpenClaw ID starts.",
+        );
+      }
+      if (!admitted) {
+        throw new GitHubPublicationRequesterUnavailableError();
+      }
     }
     const role = openclawIdSubjectRolePolicy(principal, () =>
       current
