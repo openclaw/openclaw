@@ -67,7 +67,10 @@ struct GatewayConnectFailureBackoff {
             self.reset()
             return
         }
-        let delayMs = pendingDeviceTokenRetry ? min(self.milliseconds, 250) : self.milliseconds
+        // Only the rejection that grants a device-token retry earns the short delay; a transport
+        // failure while that retry stays pending backs off like any other.
+        let grantsDeviceTokenRetry = pendingDeviceTokenRetry && error is GatewayConnectAuthError
+        let delayMs = grantsDeviceTokenRetry ? min(self.milliseconds, 250) : self.milliseconds
         let normalRetry = now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
         if let silentChallengeRetryAt, !pendingDeviceTokenRetry, Self.isTransportLoss(error as NSError) {
             self.retryNotBefore = min(normalRetry, max(now.advanced(by: .milliseconds(500)), silentChallengeRetryAt))
