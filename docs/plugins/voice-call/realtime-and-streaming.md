@@ -266,7 +266,9 @@ close and the inactivity backstop remain independent of it.
 
 Telnyx can clean the caller's audio before the media stream carries it to the
 realtime model. It is off by default; set `telnyx.noiseSuppression` to `true`
-to turn it on.
+to turn it on. This key first ships in OpenClaw 2026.12.18-beta.1. On
+2026.12.15, leave `telnyx.noiseSuppression` unset. That release rejects the
+key.
 
 ```json5
 {
