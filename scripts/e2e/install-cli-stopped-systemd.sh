@@ -250,6 +250,30 @@ const ordered = native && boots.length === 3 && startedBetween(starts[0], old, r
 const handoff = ordered && endpoints && triggered && doctor &&
   log.filter(line => /^(?:Started|Restarted) systemd service:/.test(line)).length === 1 &&
   !log.some(line => /Gateway daemon detected; restarting|Gateway restart failed|Could not confirm Gateway restoration/.test(line));
+if (lifecycle) {
+  const disk = `${expected}2026.11.34 build ${build}.`;
+  const diskTrigger = old.reason === `${disk}; restart (SIGUSR2: ${disk.slice(0, 200)})`;
+  const middleTerm = replacement.reason === 'stop (SIGTERM)';
+  const repair = ['Doctor: maintenance begin', markers[1], 'Doctor: maintenance finish',
+    markers[2], markers[3], 'Doctor: maintenance release'];
+  const doctorRepair = repair.every((line, i) => log.indexOf(line) > (i ? log.indexOf(repair[i-1]) : -1) &&
+    log.indexOf(line) === log.lastIndexOf(line));
+  const stopEvents = rows.slice(first + 1, second).filter(row => row._COMM === 'systemd' &&
+    ['de5b426a63be47a7b6ac3eaac82e2f6f', '9d1aaa27d60140bd96365438aad20286'].includes(row.MESSAGE_ID));
+  const [begin, end] = stopEvents;
+  const stopOwner = ordered && stopEvents.length === 2 &&
+    begin.MESSAGE_ID === 'de5b426a63be47a7b6ac3eaac82e2f6f' && end.MESSAGE_ID === '9d1aaa27d60140bd96365438aad20286' &&
+    stopEvents.every(row => row.USER_UNIT === unit && row._UID === uid && row.USER_INVOCATION_ID === invocations[0]);
+  const stopJob = stopOwner && typeof begin.JOB_ID === 'string' && /^[1-9][0-9]*$/.test(begin.JOB_ID) &&
+    begin.JOB_ID === end.JOB_ID && end.JOB_RESULT === 'done';
+  const managerStop = stopJob && rows.indexOf(begin) > middle &&
+    stopEvents.every(row => typeof row.__REALTIME_TIMESTAMP === 'string' && /^[0-9]+$/.test(row.__REALTIME_TIMESTAMP)) &&
+    Math.floor(Number(begin.__REALTIME_TIMESTAMP) / 1000) >= replacement.started_at_ms &&
+    Math.floor(Number(begin.__REALTIME_TIMESTAMP) / 1000) <= replacement.completed_at_ms &&
+    Math.floor(Number(end.__REALTIME_TIMESTAMP) / 1000) >= replacement.completed_at_ms &&
+    Number(end.__REALTIME_TIMESTAMP) <= Number(starts[1].__REALTIME_TIMESTAMP);
+  console.error(`Published-running: disk-trigger=${diskTrigger} middle-sigterm=${middleTerm} doctor-repair=${doctorRepair} stop-events=${stopEvents.length} stop-owner=${stopOwner} stop-job=${stopJob} manager-stop=${managerStop}`);
+}
 console.error(`Published-running: starts=${starts.length} boots=${boots.length} native=${native} endpoints=${endpoints} triggered=${triggered} ordered=${ordered} lifecycle=${lifecycle} lifecycle-failures=${failures.join(',') || 'none'} doctor=${doctor} replacement-correlated=${native && lifecycle && doctor} handoff-evidence=${handoff}`);
 if (!handoff) process.exitCode = 1;
 NODE
@@ -293,7 +317,7 @@ running() {
       return 1
     fi
     journalctl --user -u "$unit" --after-cursor "$cursor" --no-pager -o json \
-      --output-fields=__REALTIME_TIMESTAMP,_COMM,_UID,_PID,USER_UNIT,USER_INVOCATION_ID,_SYSTEMD_USER_UNIT,_SYSTEMD_INVOCATION_ID,MESSAGE_ID | \
+      --output-fields=__REALTIME_TIMESTAMP,_COMM,_UID,_PID,USER_UNIT,USER_INVOCATION_ID,_SYSTEMD_USER_UNIT,_SYSTEMD_INVOCATION_ID,MESSAGE_ID,JOB_ID,JOB_RESULT | \
       head -n 4097 > "$HOME/starts.json"
     test "$(wc -l < "$HOME/starts.json")" -le 4096
     starts="$(jq -s '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length' "$HOME/starts.json")"

@@ -159,6 +159,18 @@ it
   .each([
     "one",
     "supervisor-handoff",
+    "disk-exact",
+    "disk-prefix",
+    "disk-wrong-tail",
+    "disk-untruncated",
+    "disk-no-stop",
+    "disk-foreign-stop",
+    "disk-late-stop",
+    "disk-wrong-job",
+    "disk-failed-stop",
+    "disk-sigint",
+    "disk-no-verify",
+    "disk-duplicate-restore",
     "chunks-only",
     "wrong-trigger",
     "extra-suffix",
@@ -204,6 +216,11 @@ it
     "extra-start",
     "missing-doctor",
   ])("checks published-running systemd evidence: %s", (scenario) => {
+  const disk = scenario.startsWith("disk-");
+  const published = disk
+    ? `2026.11.33-release-${"p".repeat(12)}-2026-12-13T09-00-31.903Z`
+    : "published";
+  const candidate = disk ? `2026.11.34-${"c".repeat(12)}-2026-12-19T10-27-59.010Z` : "candidate";
   const f = fixture("published-running");
   const before = "a".repeat(32);
   const middle = "b".repeat(32);
@@ -228,10 +245,29 @@ it
   ];
   const intermediate =
     scenario === "missing-invocation" ? "" : scenario === "duplicate-invocation" ? after : middle;
+  const stop = {
+    _COMM: "systemd",
+    _UID: "1002",
+    USER_UNIT: unit,
+    USER_INVOCATION_ID: scenario === "disk-foreign-stop" ? after : middle,
+    JOB_ID: "7",
+  };
   const journal = [
     ...(scenario.startsWith("one")
       ? []
       : start(intermediate, scenario === "wrong-pid" ? "99" : "42")),
+    ...(disk && scenario !== "disk-no-stop"
+      ? [
+          { ...stop, MESSAGE_ID: "de5b426a63be47a7b6ac3eaac82e2f6f", __REALTIME_TIMESTAMP: "3500" },
+          {
+            ...stop,
+            MESSAGE_ID: "9d1aaa27d60140bd96365438aad20286",
+            __REALTIME_TIMESTAMP: scenario === "disk-late-stop" ? "5200" : "4200",
+            JOB_ID: scenario === "disk-wrong-job" ? "8" : stop.JOB_ID,
+            JOB_RESULT: scenario === "disk-failed-stop" ? "failed" : "done",
+          },
+        ]
+      : []),
     ...(scenario === "extra-start" ? start("d".repeat(32), "44") : []),
     ...start(after, "43"),
   ];
@@ -247,7 +283,7 @@ it
     journal.reverse();
   }
   f.file("journal", journal.map((row) => JSON.stringify(row)).join("\n") + "\n");
-  f.file("package/dist/build-info.json", JSON.stringify({ version, buildId: "candidate" }));
+  f.file("package/dist/build-info.json", JSON.stringify({ version, buildId: candidate }));
   f.file("native.sh", readFileSync("scripts/e2e/install-cli-stopped-systemd.sh", "utf8"));
   f.executable("id", [
     "#!/bin/bash",
@@ -277,12 +313,16 @@ it
     "install.sh",
     `touch installed
     cp package/dist/build-info.json "$HOME/.local/lib/node_modules/openclaw/dist/"
-    echo 'WARNING: The running Gateway restarted itself for the replaced installation during this stop; its service was inspected again and the restarted process is drained and stopped instead.'
+    ${disk ? "echo 'Could not check whether the Gateway was running; leaving it unchanged'" : ":"}
+    echo 'Doctor: maintenance begin'
+    ${disk ? ":" : "echo 'WARNING: The running Gateway restarted itself for the replaced installation during this stop; its service was inspected again and the restarted process is drained and stopped instead.'"}
     echo 'Stopped the managed Gateway for Doctor repair.'
+    echo 'Doctor: maintenance finish'
     echo 'Restarted systemd service: openclaw-gateway.service'
-    ${scenario === "duplicate-restore" ? "echo 'Restarted systemd service: openclaw-gateway.service'" : ":"}
-    ${scenario === "missing-doctor" ? "" : "echo 'Gateway restarted and verified after Doctor maintenance.'"}
-    echo 'Warning: Replaced stale Gateway PID 41 through its service manager; verified 2026.11.34 build candidate after Doctor maintenance.'
+    ${scenario.endsWith("duplicate-restore") ? "echo 'Restarted systemd service: openclaw-gateway.service'" : ":"}
+    ${scenario === "missing-doctor" || scenario === "disk-no-verify" ? ":" : "echo 'Gateway restarted and verified after Doctor maintenance.'"}
+    ${disk ? ":" : "echo 'Warning: Replaced stale Gateway PID 41 through its service manager; verified 2026.11.34 build candidate after Doctor maintenance.'"}
+    echo 'Doctor: maintenance release'
     ${scenario.endsWith("fallback") ? "echo 'Gateway daemon detected; restarting'" : ":"}`,
   );
   const reasonPrefix =
@@ -300,6 +340,14 @@ it
     "chunks-unavailable": chunks,
     "wrong-disk-build": `${reasonPrefix}2026.11.34 build other-private-build.`,
   };
+  const context = `gateway.installation_replaced: Installation replaced: running 2026.11.33 build ${published}; on-disk 2026.11.34 build ${candidate}.`;
+  if (disk) {
+    expect(context).toHaveLength(211);
+    reasons[scenario] = `${context}; restart (SIGUSR2: ${context.slice(0, 200)})`;
+    reasons["disk-prefix"] = context;
+    reasons["disk-wrong-tail"] = `${context}; restart (SIGUSR2: other)`;
+    reasons["disk-untruncated"] = `${context}; restart (SIGUSR2: ${context})`;
+  }
   const reason = Object.hasOwn(reasons, scenario) ? reasons[scenario] : handoff;
   const boots = [
     [
@@ -317,7 +365,9 @@ it
             3,
             scenario === "unfinished-middle" ? null : 4,
             scenario === "forced-middle" ? "forced_stop" : "clean_stop",
-            scenario === "other-stop" ? "stop (SIGINT)" : "stop (SIGTERM)",
+            scenario === "other-stop" || scenario === "disk-sigint"
+              ? "stop (SIGINT)"
+              : "stop (SIGTERM)",
           ],
         ]),
     ...(scenario === "extra-boot" ? [[44, 4, 5, "clean_stop", "stop (SIGTERM)"]] : []),
@@ -333,10 +383,10 @@ it
           ? "other"
           : scenario === "unknown-predecessor"
             ? "unknown"
-            : "published"
+            : published
         : scenario === "wrong-candidate"
           ? "other"
-          : "candidate";
+          : candidate;
     return JSON.stringify({
       service: {
         loaded: true,
@@ -361,7 +411,7 @@ it
   const result = f.run(
     `
     mkdir -p .local/bin .local/lib/node_modules/openclaw/dist
-    echo '{"version":"2026.11.33","buildId":"published"}' > .local/lib/node_modules/openclaw/dist/build-info.json
+    echo '{"version":"2026.11.33","buildId":"${published}"}' > .local/lib/node_modules/openclaw/dist/build-info.json
     tar -czf candidate.tgz package
     cat > .local/bin/openclaw <<'SH'
 #!/bin/bash
@@ -391,6 +441,21 @@ SH
   );
   expect(result.stderr.includes("supervisor-handoff=true")).toBe(scenario === "supervisor-handoff");
   expect(result.stderr).not.toContain(before.slice(0, 8));
+  if (disk) {
+    expect(result.stderr).toContain(
+      `disk-trigger=${!["disk-prefix", "disk-wrong-tail", "disk-untruncated"].includes(scenario)}`,
+    );
+    expect(result.stderr).toContain(
+      `manager-stop=${!["disk-no-stop", "disk-foreign-stop", "disk-late-stop", "disk-wrong-job", "disk-failed-stop"].includes(scenario)}`,
+    );
+    expect(result.stderr).toContain(
+      `doctor-repair=${!["disk-no-verify", "disk-duplicate-restore"].includes(scenario)}`,
+    );
+    expect(result.stderr).toContain(`middle-sigterm=${scenario !== "disk-sigint"}`);
+    expect(result.stderr).toContain("Expected one published-running systemd start, observed 2");
+    expect(result.stderr).not.toContain(published);
+    expect(result.stderr).not.toContain(candidate);
+  }
   const failures: Record<string, string> = {
     unexplained: "reason:unexpected",
     "missing-reason": "reason:missing",
