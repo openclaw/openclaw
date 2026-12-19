@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { loadStreamingMarkdown } from "../../components/markdown-live-loader.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
@@ -11,6 +12,7 @@ import {
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import {
   flushStoredChatOutbox,
   scheduleStoredChatOutboxDrain as scheduleOutboxDrain,
@@ -76,6 +78,40 @@ export async function sendQueuedChatMessage(
     return preparationStorageFailed ? "storage-failed" : "failed";
   }
   let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
+  if (queued.sendAttempts && queued.sendState === "waiting-reconnect") {
+    const requests = chatHistoryRequests(host);
+    const target = { sessionKey: retrySessionKey, agentId: retryAgentId };
+    const route = queued.routingSessionKey;
+    const visible = () =>
+      visibleDeliverySessionMatches(host, target, route, options?.routingSessionKey);
+    while (requests.subscriptionReady && visible()) {
+      const subscription = requests.subscriptionReady;
+      const signal = requests.subscriptionRetry?.signal;
+      const ready = await racePromiseWithAbortSignal(subscription, signal).catch(
+        (error: unknown) => {
+          if (signal?.aborted) {
+            return false;
+          }
+          throw error;
+        },
+      );
+      if (!connectionIsCurrent()) {
+        return "pending";
+      }
+      if (subscription !== requests.subscriptionReady) {
+        continue;
+      }
+      if (!ready && visible()) {
+        requests.resumeOutboxOnSubscription = () => {
+          if (connectionIsCurrent()) {
+            void scheduleOutboxDrain(host, target, chatOutboxDrainDependencies);
+          }
+        };
+        return "pending";
+      }
+      break;
+    }
+  }
   const history =
     queued.sendAttempts ||
     (queued.offlineTarget &&

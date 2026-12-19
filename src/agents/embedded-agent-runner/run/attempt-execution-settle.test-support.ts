@@ -161,7 +161,10 @@ export function createFixture(mocks: {
     },
     cacheTrace,
     contextGuards: {
-      observeRequestPressure: vi.fn(async () => 0),
+      observeRequestPressure: vi.fn(async () => ({
+        estimatedPromptTokens: 0,
+        source: "transcript_estimate",
+      })),
       getAfterTurnCheckpoint: vi.fn(() => 2),
     },
     preparedUserTurnMessage: {
