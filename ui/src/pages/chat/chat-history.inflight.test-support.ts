@@ -69,7 +69,11 @@ export function delayed(history: ChatHistoryResult) {
 }
 export const tail = (state: TestState) =>
   visibleCurrentAssistantStreamTail(state, isHiddenAssistantStreamText);
-export function buildStateItems(state: TestState, paneId = "steer-regression") {
+export function buildStateItems(
+  state: TestState,
+  paneId = "steer-regression",
+  options: Partial<Parameters<typeof buildChatItems>[0]> = {},
+) {
   return buildChatItems({
     paneId,
     sessionKey: state.sessionKey,
@@ -80,10 +84,11 @@ export function buildStateItems(state: TestState, paneId = "steer-regression") {
     stream: state.chatStream,
     streamStartedAt: state.chatStreamStartedAt,
     showToolCalls: true,
+    ...options,
   });
 }
-export function renderedText(state: TestState) {
-  return buildStateItems(state).flatMap((item) =>
+export function renderedText(state: TestState, options?: Parameters<typeof buildStateItems>[2]) {
+  return buildStateItems(state, undefined, options).flatMap((item) =>
     item.kind === "group"
       ? item.messages.map(({ message: entry }) => extractText(entry)?.trim())
       : item.kind === "stream"

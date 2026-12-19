@@ -66,7 +66,7 @@ import {
   displayChatHistory,
   hidesLiveReplyText,
   isHiddenChatCommentary,
-  withoutToolCallText,
+  withoutLiveRunNotes,
   type ChatItemsFacts,
 } from "./chat-thread-facts.ts";
 import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
@@ -96,7 +96,6 @@ import {
   optionalRunIdentity,
   resolveRunInsertionBounds,
   createCompactionRunLookup,
-  transcriptRunId,
 } from "./chat-thread-run-identity.ts";
 import {
   createRecordedToolKeyLookup,
@@ -151,11 +150,7 @@ export function buildChatItems(
   const savedHistory = facts?.history ?? displayChatHistory(props);
   const history =
     hideLiveText && activeCommentaryRunId
-      ? savedHistory.map((message) =>
-          transcriptRunId(message) === activeCommentaryRunId
-            ? withoutToolCallText(message)
-            : message,
-        )
+      ? withoutLiveRunNotes(savedHistory, activeCommentaryRunId)
       : savedHistory;
   if (facts) {
     facts.history = savedHistory;

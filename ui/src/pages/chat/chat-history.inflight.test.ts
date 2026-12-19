@@ -142,6 +142,62 @@ it("recovers a failure missed before the initial route subscription", async () =
   expect(state.chatMessages).toEqual(history.messages);
 });
 
+it.each([
+  ["live text saved by history catch-up", true],
+  ["imported text rows", false],
+] as const)("keeps %s hidden until the run ends when live text is off", async (_, live) => {
+  const runId = "run-live";
+  const note = "Checking the orders.";
+  const input = message("user", "Who ordered most?", { idempotencyKey: runId + ":user", seq: 1 });
+  const call = {
+    role: "assistant",
+    __openclaw: { id: "orders", seq: 3, ...(live ? { runId } : {}) },
+    content: [{ type: "toolCall", id: "orders", name: "read" }],
+  };
+  const text = message("assistant", note, { id: "note", seq: 2 });
+  const result = {
+    role: "toolResult",
+    toolCallId: "orders",
+    content: "Noodles 5, Cafe 3",
+    __openclaw: { id: "result", seq: 4, ...(live ? { runId } : {}) },
+  };
+  const history = activeSnapshot(runId, live ? note : "", [
+    input,
+    ...(live ? [] : [text]),
+    call,
+    result,
+  ]);
+  const start = toolEvent("orders");
+  start.data.textLengthBeforeTool = live ? note.length : 0;
+  history.inFlightRun!.events = [start];
+  const state = createState(history);
+  const shown = (options: Parameters<typeof renderedText>[1]) =>
+    renderedText(state, { persistCommentary: false, stream: null, ...options }).filter(Boolean);
+  vi.stubGlobal("window", globalThis);
+  try {
+    adoptStartedChatRun(state, runId, 1);
+    if (live) {
+      state.chatMessages = [input];
+      assistant(state, runId, note);
+      handleAgentEvent(state, start);
+    }
+    await loadChatHistory(state);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(shown({ runActive: true })).toEqual(["Who ordered most?", note]);
+  expect(shown({ runActive: true, showLiveText: false })).toEqual(["Who ordered most?"]);
+  // Nothing follows the answer, so it shows even while the session row lags.
+  state.chatMessages = [
+    ...state.chatMessages,
+    message("assistant", "Noodles.", { id: "end", seq: 5 }),
+  ];
+  expect(shown({ runActive: true, showLiveText: false })).toEqual([
+    "Who ordered most?",
+    "Noodles.",
+  ]);
+});
+
 it("restores cleared activity alongside an owned run's current text", async () => {
   const snapshot = activeSnapshot("run-live", "Restored.");
   snapshot.inFlightRun!.events = [toolEvent("call-reconnected")];

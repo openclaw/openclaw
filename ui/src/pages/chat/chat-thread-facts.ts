@@ -10,6 +10,8 @@ import {
   isKeyedAssistantStreamFallbackMessage,
   transcriptRunId,
 } from "./chat-thread-run-identity.ts";
+import { knownStreamCausalInterval } from "./stream-causal-boundary.ts";
+import { extractToolMessageRefs } from "./tool-stream-identity.ts";
 
 export type ChatItemsFacts = ReplyAttributionFacts & {
   hasContentBeforeProgress?: boolean;
@@ -24,12 +26,16 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
 };
 
 export function isHiddenChatCommentary(
-  props: { persistCommentary?: boolean },
+  props: { persistCommentary?: boolean; showLiveText?: boolean },
   message: unknown,
   activeCommentaryRunId?: string,
   hideLiveText = false,
 ): boolean {
-  if (!isKeyedAssistantStreamFallbackMessage(message)) {
+  // History catch-up saves text from before a tool call without an item identity.
+  const savedSegment =
+    props.showLiveText === false &&
+    asRecord(asRecord(message)?.openclawStreamFallback)?.source === "segment";
+  if (!savedSegment && !isKeyedAssistantStreamFallbackMessage(message)) {
     return false;
   }
   return activeCommentaryRunId !== undefined && transcriptRunId(message) === activeCommentaryRunId
@@ -51,23 +57,47 @@ export function hidesLiveReplyText(props: {
 
 const withoutText = new WeakMap<object, Record<string, unknown>>();
 
-/** Some providers save text in the same message as the tool call it precedes. */
-export function withoutToolCallText(message: unknown): unknown {
-  const record = asRecord(message);
-  if (
-    record?.role !== "assistant" ||
-    record.stopReason !== "toolUse" ||
-    !Array.isArray(record.content)
-  ) {
-    return message;
-  }
+function withoutMessageText(record: Record<string, unknown>): Record<string, unknown> {
   let hidden = withoutText.get(record);
   if (!hidden) {
-    const content = record.content.filter((block) => asRecord(block)?.type !== "text");
+    const content = Array.isArray(record.content)
+      ? record.content.filter((block) => asRecord(block)?.type !== "text")
+      : [];
     hidden = { ...record, content };
     withoutText.set(record, hidden);
   }
   return hidden;
+}
+
+/**
+ * Saved text that more work in the run follows is a note, whether the provider
+ * saves it beside the call or in its own row. Nothing follows the answer, so it
+ * stays even while the session row still reports the run. Imported rows carry no
+ * run identity; the run's known interval bounds them.
+ */
+export function withoutLiveRunNotes(messages: unknown[], runId: string): unknown[] {
+  const interval = knownStreamCausalInterval(messages, runId);
+  let workFollows = false;
+  return messages
+    .toReversed()
+    .map((message, reversedIndex) => {
+      const index = messages.length - 1 - reversedIndex;
+      const owner = transcriptRunId(message);
+      const inRun =
+        owner === runId ||
+        (owner === undefined &&
+          interval !== null &&
+          index >= interval.start &&
+          index < interval.end);
+      const record = asRecord(message);
+      if (!inRun || record?.role !== "assistant") {
+        return message;
+      }
+      const note = workFollows || record.stopReason === "toolUse";
+      workFollows ||= extractToolMessageRefs(message).length > 0;
+      return note ? withoutMessageText(record) : message;
+    })
+    .toReversed();
 }
 
 export function displayChatHistory(props: {
