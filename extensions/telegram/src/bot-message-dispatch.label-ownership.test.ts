@@ -341,9 +341,14 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
     });
   });
 
-  it.each(["reset", "reset and native edit"] as const)(
-    "settles a successful Telegram edit after %s without restoring old ownership",
-    async (change) => {
+  it.each([
+    ["reset", false],
+    ["reset", true],
+    ["reset and native edit", false],
+    ["reset and native edit", true],
+  ] as const)(
+    "settles a successful Telegram edit after %s (has label: %s) without restoring old ownership",
+    async (change, hasLabel) => {
       const base = createContext();
       const target = {
         agentId: "default",
@@ -357,7 +362,11 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
       await sdk.prepareSessionEntryPatch({
         ...target,
         fallbackEntry: { sessionId: "same-session", lifecycleRevision: "before", updatedAt: 1 },
-        prepare: () => ({ topicName: "QA Garden", displayName: "QA Garden" }),
+        prepare: () => ({
+          topicName: "QA Garden",
+          displayName: "QA Garden",
+          ...(hasLabel ? { label: "QA Garden" } : {}),
+        }),
         authority,
         requireWriteSuccess: true,
       });
@@ -366,6 +375,7 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
         lifecycleRevision: "before",
         topicName: "QA Garden",
         displayName: "QA Garden",
+        ...(hasLabel ? { label: "QA Garden" } : {}),
         systemSent: true,
       });
       const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
@@ -417,7 +427,7 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
       expect(settled?.sessionId).toBe("same-session");
       expect(settled?.lifecycleRevision).toBe("after");
       expect(settled?.topicName).toBe("QA Astronomy");
-      expect(settled?.label).toBeUndefined();
+      expect(settled?.label).toBe(hasLabel ? "QA Astronomy" : undefined);
       const observed = await getTopicLabelMetadata(123, 777, scope);
       expect(observed?.name).toBe(change === "reset" ? "QA Astronomy" : "Manual name");
       expect(observed?.isNameExplicit).toBe(change === "reset" ? undefined : true);
