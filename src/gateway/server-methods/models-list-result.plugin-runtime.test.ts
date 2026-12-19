@@ -277,6 +277,7 @@ describe("models.list plugin metadata handoff", () => {
           expectReply(respond, false, {
             code: "INVALID_REQUEST",
             message: expect.stringContaining('Unknown model catalog provider "missing"'),
+            details: { code: "UNKNOWN_MODEL_PROVIDER" },
           });
           expect(respond.mock.calls[0]?.[2]?.message).toContain("openclaw models list --all");
           expect(loadGatewayModelCatalogSnapshot).not.toHaveBeenCalled();
