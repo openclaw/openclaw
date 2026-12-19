@@ -120,7 +120,13 @@ const SessionsToolSchema = Type.Object(
     pinned: Type.Optional(
       Type.Boolean({
         description:
-          "Set the requesting person’s sidebar pin. Send separately from shared session settings. Only roots and Home-linked conversations can be pinned; rail-only shortcuts are independent.",
+          "Set the requesting person’s sidebar pin. Send separately from shared session settings. Only roots and Home-linked conversations can be pinned; promote a child first with sidebarRoot. Rail-only shortcuts are independent.",
+      }),
+    ),
+    sidebarRoot: Type.Optional(
+      Type.Boolean({
+        description:
+          "True promotes a child conversation to its own sidebar root, so it can be pinned; false returns it under its parent.",
       }),
     ),
     archived: Type.Optional(

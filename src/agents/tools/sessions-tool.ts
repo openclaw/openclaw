@@ -459,7 +459,7 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         readToolStringParam(params, "sessionKey"),
         gatewayRequest,
       );
-      const { archived, snoozedUntil } = values;
+      const { archived, snoozedUntil, sidebarRoot } = values;
       const requestedSessionId = readToolStringParam(params, "expectedSessionId");
       const renameSessionId = isRequesterSession
         ? normalizeOptionalString(opts.agentSessionId)
@@ -472,7 +472,9 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
       }
       const selfSnooze = isRequesterSession && typeof snoozedUntil === "number";
       const lifecycle =
-        typeof archived === "boolean" || (snoozedUntil !== undefined && !selfSnooze);
+        typeof archived === "boolean" ||
+        typeof sidebarRoot === "boolean" ||
+        (snoozedUntil !== undefined && !selfSnooze);
       const expectedSessionId = restrictedRename
         ? renameSessionId
         : (requestedSessionId ?? (lifecycle && isRequesterSession ? renameSessionId : undefined));
