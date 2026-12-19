@@ -6,6 +6,7 @@ import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-f
 import {
   type ContextHandoffRecord,
   mayUseSwitchView,
+  nextRequestView,
   resolveHandoffMaxBytes,
   selectNativeSwitchHistory,
   selectSwitchView as selectView,
@@ -221,6 +222,16 @@ it("keeps one bounded, byte-stable prefix on the switched model's later turns", 
   expect(later.switched).toBe(false);
   expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
   expect(later.messages.slice(first.messages.length)).toEqual(next.slice(history.length));
+  // Keep-warm reads this as another model's history, which it only pings.
+  expect(
+    nextRequestView({
+      messages: next,
+      route: B,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+    })?.kind,
+  ).toBe("switch");
 });
 
 it("keeps a fallback's pending turn and completed tool call verbatim and stable", () => {
@@ -624,6 +635,16 @@ describe("idle return", () => {
     ]);
     expect(mayUseSwitchView(next, A)).toBe(true);
     expect(mayUseSwitchView(history, A)).toBe(false);
+    // Keep-warm reads the continued view as this route's own, which its idle summary compacts.
+    expect(
+      nextRequestView({
+        messages: next,
+        route: A,
+        maxBytes: 20_000,
+        now: cold + MINUTE,
+        cacheLifetimeMs: lifetime,
+      })?.kind,
+    ).toBe("idle");
   });
 
   it("keeps the full history on a warm return", () => {

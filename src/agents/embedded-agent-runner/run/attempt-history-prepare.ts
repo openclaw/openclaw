@@ -307,9 +307,11 @@ export async function prepareEmbeddedAttemptHistory(
 
     // After a model switch (explicit or fallback), a large history becomes a bounded,
     // deterministic view; the transcript is unchanged. Context engines own their assembly.
-    // A prewarm rebuilds the same view under its source session, so it sends the prefix the
-    // session's own turns cached. Other forks, including an idle summary, read the history whole.
-    const cacheReadFork = attempt.sessionForkRequest?.cachePrewarm === true;
+    // A prewarm or an idle summary rebuilds the same view under its source session, so it sends
+    // the prefix the session's own turns and pings cached. Other forks read the history whole.
+    const cacheReadFork =
+      attempt.sessionForkRequest?.cachePrewarm === true ||
+      attempt.sessionForkRequest?.cachedReply === true;
     const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
     // A copied chat fork's own turns bypass the view, so its prewarm does too.
     const sourceEntry =

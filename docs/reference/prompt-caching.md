@@ -544,9 +544,16 @@ never pings (such as cron runs) keep the full history. `compaction.idle: false`
 or `compaction.enabled: false` stop new idle views; a view already open stays,
 like a switch view, until the next compaction or model switch.
 
+Once the latest prompt again reaches 150,000 tokens, an otherwise eligible
+session keeps its own idle view warm and writes its next idle summary from
+that view. Applying the summary on a later cold return ends the view. The
+summary newly quotes only your messages since the idle return, whose turns
+the view keeps whole. Earlier checkpoint quotes remain, and older messages
+are still available in the saved transcript.
+
 A session whose next request on its current model carries a bounded switch view
 (after a switch or a fallback) gets keep-warm pings but no idle summary: the
-pings warm that view, while a summary has to read the whole history. A history
+pings warm that view, but it is not this model’s idle view to compact. A history
 that fits the switch cap, or that the model returned to while its cache was
 warm, is replayed whole and keeps its idle summary. Keep-warm judges this from
 the same history window the next request reads, with silent and failed replies
