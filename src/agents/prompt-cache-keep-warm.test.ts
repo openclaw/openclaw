@@ -406,7 +406,9 @@ describe("keep-warm eligibility", () => {
             text:
               turn === 0 && params.firstAnswer
                 ? "x".repeat(params.firstAnswer.bytes)
-                : `earlier answer ${turn}. `.repeat(200),
+                : turn === 0 && params.idleView
+                  ? "x".repeat(200_000)
+                  : `earlier answer ${turn}. `.repeat(200),
           },
         ],
         api: target.api,
@@ -427,7 +429,7 @@ describe("keep-warm eligibility", () => {
         ...(turn === 1 && params.firstAnswer
           ? { __openclaw: { contextHandoff: { previousModel: "anthropic/gpt-5.6", omitted: 1 } } }
           : {}),
-        // A cold return of this route was served an idle view that left out the first turn.
+        // A cold return of this route was served an idle view that left out the large first turn.
         ...(turn === 1 && params.idleView
           ? { __openclaw: { contextHandoff: { omitted: 2, idle: true } } }
           : {}),
