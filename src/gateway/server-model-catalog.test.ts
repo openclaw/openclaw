@@ -81,7 +81,7 @@ function catalogLoaders(candidate: PublishedModelCatalogOwnerCandidate) {
 function rowFacts(
   entry: Parameters<typeof readSessionRowModelFacts>[0]["entry"],
   catalog: ReturnType<typeof createPreparedGatewayModelCatalog>,
-  extra: Partial<Parameters<typeof readSessionRowModelFacts>[0]> = {},
+  extra: Partial<Parameters<typeof readSessionRowModelFacts>[0]>,
 ) {
   return readSessionRowModelFacts({
     cfg: ownerConfig(),
