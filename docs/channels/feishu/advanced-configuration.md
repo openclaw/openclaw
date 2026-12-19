@@ -44,7 +44,14 @@ Everything under the original Advanced configuration heading: multiple accounts,
 ```
 
 `defaultAccount` controls which account is used when outbound APIs do not specify an `accountId`. Account entries inherit top-level settings; most top-level keys can be overridden per account.
-Group tool settings under `accounts.<id>.groups` take precedence over top-level group tool settings for that account. For topic and sender-scoped sessions, explicit topic or parent group entries are checked before the account wildcard. If the matching account group entry has no tool settings, Feishu checks the matching top-level group entry's tool settings. A matching group entry takes precedence over `"*"`. Only an account `allow` or `deny` list overrides a top-level tool policy; `tools: {}` does not.
+Within `accounts.<id>.groups`, explicit topic and parent entries are checked before `"*"`. A selected `tools.allow` or `tools.deny` list takes precedence over top-level group tool settings. Empty lists are still explicit policies and add no restriction by themselves.
+
+If the selected account entry has no tool lists, Feishu checks the matching top-level group entries. If none provides a tool policy, shared group fallback applies:
+
+- A matching account entry without a `tools` field (for example, one that only sets `requireMention`) can inherit the account wildcard's tool settings.
+- A matching account entry with `tools: {}` selects an empty policy instead of inheriting the account wildcard's tool settings. It adds no restriction of its own.
+
+Global and agent tool policies still apply.
 
 `accounts.<id>.tts` uses the same shape as `tts` and deep-merges over global TTS config, so multi-bot Feishu setups can keep shared provider credentials globally while overriding only voice, model, persona, or auto mode per account.
 
