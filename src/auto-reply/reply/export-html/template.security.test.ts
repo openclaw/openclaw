@@ -392,15 +392,12 @@ describe("export html security hardening", () => {
     expect(messages.querySelector("[onmouseover]")).toBeNull();
 
     const copyBtn = element(messages, ".copy-link-btn");
-    expect(copyBtn.hasAttribute("data-entry-id")).toBe(true);
     expect(copyBtn.hasAttribute("data-x")).toBe(false);
     expect(copyBtn.dataset.entryId).toBe(xssId);
 
     const userMsg = element(messages, ".user-message");
     expect(userMsg.getAttribute("data-x")).toBeNull();
     expect(document.getElementById(`entry-${xssId}`)).toBe(userMsg);
-    const elementId = userMsg.getAttribute("id") ?? "";
-    expect(elementId.startsWith("entry-")).toBe(true);
   });
 
   it("truncates tree node text without splitting surrogate pairs", async () => {

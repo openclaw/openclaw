@@ -24,9 +24,12 @@ import {
   shouldRemoveSubagentAttachments,
   GATEWAY_ADMISSION_RETRY_DELAY_MS,
   MIN_ANNOUNCE_RETRY_DELAY_MS,
+  resolveAnnounceRetryDelayMs,
 } from "./subagent-registry-helpers.js";
 import {
+  MAX_DETACHED_CLEANUP_RETRIES,
   retireSupersededCleanupIfNeeded,
+  runWithSubagentCleanupWorkAdmission,
   scheduleResumeSubagentRun,
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
@@ -282,6 +285,7 @@ export const finalizeResumedAnnounceGiveUp = async (
     cleanupGeneration?: number;
     completedAt?: number;
     stateContext?: OpenClawStateWorkerContext;
+    historyRetry?: boolean;
   },
 ) => {
   const params = context.options;
@@ -304,11 +308,59 @@ export const finalizeResumedAnnounceGiveUp = async (
   }
   const settled = await settleSubagentCompletionInHistory({ subagent: entry });
   entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
+  if (settled === "requesterBusy") {
+    // Retry only the history write: the announcement already ended and must not run again.
+    // A restart resumes the run through normal cleanup.
+    const runtimeKey = getSubagentRunRuntimeKey(entry);
+    const retry = (delayMs: number) => {
+      clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
+      const timer = setTimeout(() => {
+        if (context.scheduledResumeTimers.get(runtimeKey) === timer) {
+          context.scheduledResumeTimers.delete(runtimeKey);
+        }
+        void runWithSubagentCleanupWorkAdmission(() =>
+          finalizeResumedAnnounceGiveUp(context, {
+            ...giveUpParams,
+            entry,
+            stateContext,
+            historyRetry: true,
+          }),
+        ).catch((error: unknown) => {
+          params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+          // Same policy as detached cleanup: stop for a retired source or a replaced attempt,
+          // back off, and bound retries once the history write has committed.
+          try {
+            if (!isCurrent()) {
+              return;
+            }
+          } catch {
+            return;
+          }
+          if (entry.cleanupCompletedAt) {
+            return;
+          }
+          const failureCount = context.incrementCleanupFailureCount(entry);
+          if (entry.delivery?.status !== "pending" && failureCount > MAX_DETACHED_CLEANUP_RETRIES) {
+            return;
+          }
+          retry(resolveAnnounceRetryDelayMs(failureCount));
+        });
+      }, delayMs);
+      timer.unref();
+      context.scheduledResumeTimers.set(runtimeKey, timer);
+    };
+    retry(MIN_ANNOUNCE_RETRY_DELAY_MS);
+    return;
+  }
   if (!settled) {
-    if (entry.delivery?.status === "delivered") {
+    // A retry still holds this cleanup attempt. When an earlier retry committed the history
+    // write but failed before finishing cleanup, finish it now.
+    if (entry.delivery?.status !== "delivered") {
+      throw new Error(`subagent completion settlement lost its owner: ${entry.runId}`);
+    }
+    if (!giveUpParams.historyRetry) {
       return;
     }
-    throw new Error(`subagent completion settlement lost its owner: ${entry.runId}`);
   }
   await finishSubagentCleanup(context, {
     entry,
