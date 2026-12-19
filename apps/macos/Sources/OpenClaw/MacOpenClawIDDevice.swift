@@ -342,7 +342,7 @@ final class MacOpenClawIDDeviceStore {
                         await self.remove(device, origin: .elsewhere)
                         throw error
                     } catch OpenClawIDNodeEnrollmentError.discoveryRejected(401) {
-                        if let used { await self.sessionRefused(used) }
+                        if let used { _ = await self.renewal?.refused(used) }
                         throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
                     }
                 },
@@ -460,10 +460,10 @@ final class MacOpenClawIDDeviceStore {
         try await task.value
     }
 
-    /// Discovery refused `session`, for example after a sign-out at the issuer ended it: renew it
-    /// now, or delete it when it cannot be renewed, so the next verification sees the outcome.
-    func sessionRefused(_ session: OpenClawIDDiscoverySession) async {
-        _ = await self.renewal?.refused(session)
+    func renewalDeferred(afterRefusalOf session: OpenClawIDDiscoverySession) async -> Bool {
+        guard let renewal = self.renewal, await renewal.refused(session) == nil,
+              let saved = self.sessionStorage.load() else { return false }
+        return saved.token == session.token && saved.refreshToken != nil
     }
 
     private nonisolated static func readable(
@@ -514,20 +514,22 @@ final class MacOpenClawIDV2Route {
             session = nil
         }
         guard self.store.load() == self.device else { throw CancellationError() }
+        let discovery = OpenClawIDDiscoveryAccount(origin: self.device.discoveryOrigin, http: self.store.http)
+        let channel: OpenClawIDV2Channel
         do {
-            let channel = try await self.route.resolve(
-                session: session,
-                discovery: OpenClawIDDiscoveryAccount(origin: self.device.discoveryOrigin, http: self.store.http),
-                persist: persist)
-            guard self.store.load() == self.device else { throw CancellationError() }
-            return channel
+            channel = try await self.route.resolve(session: session, discovery: discovery, persist: persist)
         } catch OpenClawIDNodeEnrollmentError.discoveryRejected(401) {
-            if let session { await self.store.sessionRefused(session) }
-            throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
+            guard let session, await self.store.renewalDeferred(afterRefusalOf: session) else {
+                throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
+            }
+            try Task.checkCancellation()
+            channel = try await self.route.resolve(session: nil, discovery: discovery, persist: persist)
         } catch OpenClawIDNodeEnrollmentError.ownerReset {
             await self.store.remove(self.device, origin: .elsewhere)
             throw OpenClawIDNodeEnrollmentError.ownerReset
         }
+        guard self.store.load() == self.device else { throw CancellationError() }
+        return channel
     }
 
     private func persist(_ claw: OpenClawIDV2Claw) async throws {
