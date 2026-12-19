@@ -389,7 +389,7 @@ it.each([
   },
 );
 
-it("hides native tool commentary without changing either reply's text or UUID", async () => {
+it.each([false, true])("preserves native history (incomplete=%s)", async (incomplete) => {
   const { runParams, target, persist } = await transcriptFixture("native-commentary");
   const collector = collectCliNativeReplies(runParams, "fixture-model");
   const parser = createClaudeParser(collector.callbacks);
@@ -412,7 +412,9 @@ it("hides native tool commentary without changing either reply's text or UUID", 
           content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
         },
       },
-      snapshot("answer", "response-final", [{ type: "text", text: "The file says Blue." }]),
+      snapshot("answer", "response-final", [
+        { type: "text", text: incomplete ? "The file says Bl" : "The file says Blue." },
+      ]),
       { type: "result", subtype: "success", result: "The file says Blue." },
     ),
   );
@@ -430,6 +432,34 @@ it("hides native tool commentary without changing either reply's text or UUID", 
   await persist(rows);
   await persist(rows);
   const messages = await transcriptMessages(target);
+  if (incomplete) {
+    expect(rows).not.toHaveProperty("nativeIdentity");
+    expect(messages).toHaveLength(3);
+    expect(messages).toMatchObject([
+      {
+        content: [{ type: "text", text: "Reading the file." }],
+        phase: "commentary",
+        __openclaw: { importedFrom: "claude-cli", externalId: "note" },
+      },
+      {
+        content: [{ type: "text", text: "The file says Bl" }],
+        __openclaw: { importedFrom: "claude-cli", externalId: "answer" },
+      },
+      { content: [{ type: "text", text: "The file says Blue." }] },
+    ]);
+    expect(messages[2]).not.toHaveProperty("__openclaw.externalId");
+    expect(collector.replies.get("answer")).toMatchObject({
+      text: "The file says Bl",
+      phase: "final_answer",
+    });
+    const visible = projectChatDisplayMessagesWithState(messages, { activity: false }).messages;
+    expect(visible).toHaveLength(2);
+    expect(visible).toMatchObject([
+      { content: [{ type: "text", text: "The file says Bl" }] },
+      { content: [{ type: "text", text: "The file says Blue." }] },
+    ]);
+    return;
+  }
   expect(messages).toHaveLength(2);
   expect(messages).toMatchObject([
     {

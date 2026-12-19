@@ -466,15 +466,19 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const completedResponse = claudeStreamJson
         ? nativeReplies.complete(parsed, !result.errorText && !result.terminalFailure)
         : undefined;
-      if (
+      const representedFinalText =
         completedResponse?.messageId &&
         completedResponse.messageId === currentClaudeMessageId &&
         nativeSnapshotEnd > 0 &&
-        nativeSnapshotEnd === currentClaudeMessageText.length &&
+        nativeSnapshotEnd === currentClaudeMessageText.length
+          ? finalStreamedMessageText()
+          : undefined;
+      if (
+        representedFinalText !== undefined &&
         (!result.text ||
           result.text.trim() === currentClaudeMessageText.slice(nativeSnapshotStart).trim())
       ) {
-        result.text = finalStreamedMessageText();
+        result.text = representedFinalText;
       }
       const finalNativeReplyId = completedResponse?.finalNativeReplyId;
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
@@ -533,8 +537,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       }
       preToolText = undefined;
-      const finalMessageText = result.text || finalStreamedMessageText();
-      if (completedResponse && !finalNativeReplyId && params.onNativeReplyPhase) {
+      const finalMessageText = result.text || (representedFinalText ?? finalStreamedMessageText());
+      if (
+        completedResponse &&
+        params.onNativeReplyPhase &&
+        (!finalNativeReplyId ||
+          (representedFinalText !== undefined && finalMessageText.trim() !== representedFinalText))
+      ) {
         pendingNativeText = completedText ? finalMessageText : pendingBeforeResult;
       }
       const completedInterim = interim && completedText;
