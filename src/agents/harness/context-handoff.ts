@@ -34,6 +34,8 @@ export type ContextHandoffRecord = {
   omitted: number;
   /** The same model returned after its prompt cache expired, with no summary to apply. */
   idle?: true;
+  /** Prompt tokens of the last reply before the view, when it reported them. */
+  promptTokensBefore?: number;
 };
 
 function openclawMeta(message: object): Record<string, unknown> | undefined {
@@ -371,19 +373,6 @@ export function replaysWholeHistory(params: {
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */
-function previousHandoffModel(
-  messages: readonly AgentMessage[],
-  answers: (message: AgentMessage) => boolean,
-): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const route = messageRoute(messages[index]!);
-    if (route && answers(messages[index]!)) {
-      return route;
-    }
-  }
-  return undefined;
-}
-
 /** A view's copy of an earlier reply drops the usage it measured against another prefix. */
 function withoutContextUsage(message: AgentMessage): AgentMessage {
   if (message.role !== "assistant" || !message.usage?.contextUsage) {
@@ -1027,7 +1016,12 @@ export function selectSwitchView(params: {
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
-  const lastModel = previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers);
+  const isAnswer = (message: AgentMessage, index: number, end: number) =>
+    index < end && messageRoute(message) !== undefined && replayedAnswers(message);
+  const lastAnswer = messages.findLast(
+    (message, index) => index >= first && isAnswer(message, index, historyEnd),
+  );
+  const lastModel = lastAnswer && messageRoute(lastAnswer);
   const previousModel = lastModel === route ? undefined : lastModel;
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
   const pointerMessage = (text: string): AgentMessage => ({
@@ -1111,6 +1105,14 @@ export function selectSwitchView(params: {
       ? undefined
       : selection;
   };
+  // The prompt the view replaced: the latest reply before this route's first of the request.
+  const firstOwn = pendingReplies[0];
+  const end = firstOwn ? messages.indexOf(firstOwn) : messages.length;
+  const before = messages.findLast((message, index) => isAnswer(message, index, end));
+  const promptTokensBefore =
+    before?.role === "assistant" && before.timestamp > compactedAt
+      ? deriveContextPromptTokens({ lastCallUsage: normalizeUsage(before.usage) })
+      : undefined;
   const checkpoint = params.checkpoint?.();
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
@@ -1131,6 +1133,7 @@ export function selectSwitchView(params: {
             ...(previousModel ? { previousModel } : {}),
             omitted: selection.omitted,
             ...(idle ? { idle: true as const } : {}),
+            ...(promptTokensBefore !== undefined && { promptTokensBefore }),
           },
         }
       : {}),
