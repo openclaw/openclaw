@@ -163,6 +163,7 @@ it.each([
   { name: "remote", selected: "0.0.1", build: "resident-build", remote: true },
   { name: "app-owned", selected: "0.0.1", build: "resident-build" },
   { name: "app-owned same build", selected: VERSION, build: "cli-build" },
+  { name: "app-owned pending", selected: VERSION, build: "cli-build", phase: "pending" },
 ] as const)("separates CLI, selected release and observed Gateway: $name", async (variant) => {
   const fixture = { phase: undefined, remote: false, ...variant };
   const state = process.env.OPENCLAW_STATE_DIR!;
@@ -224,6 +225,9 @@ it.each([
     });
   }
   vi.stubEnv("OPENCLAW_PROFILE", "work");
+  if (fixture.name === "app-owned") {
+    vi.mocked(packageWriteAccess.canWriteUpdatePackage).mockResolvedValue(false);
+  }
 
   const result = await jsonStatus();
   expect(result.releaseStatus).toMatchObject({
@@ -245,10 +249,14 @@ it.each([
       `openclaw --profile work update --tag ${VERSION}`,
     );
     expectOutput("not downgraded");
+  } else if (fixture.name === "app-owned pending") {
+    expect(result.releaseStatus.notice ?? "").not.toContain("switch-to-npm");
+    expect(result.releaseStatus.releaseOwner).toBeUndefined();
   } else if (fixture.name.startsWith("app-owned")) {
     expect(result.releaseStatus.notice).toBe(
       "OpenClaw.app selected the active release, so this CLI cannot update it. To hand Gateway updates to this installation, follow https://docs.openclaw.ai/platforms/mac/switch-to-npm",
     );
+    expect(outputText()).not.toContain("sudo openclaw update");
   } else if (fixture.name === "newer npm" || fixture.name === "unknown build") {
     expect(result.releaseStatus.notice).toContain("openclaw --profile work update");
   }

@@ -24,7 +24,9 @@ terminal command. `<state>` below is `~/.openclaw`; for a named profile, use
    Removing the LaunchAgent drops its environment, so move any settings that
    exist only there into your config or `<state>/.env` first.
 
-2. **Quit OpenClaw.app, then remove its service.**
+2. **Let any app update finish, quit OpenClaw.app, then remove its service.**
+   If `openclaw update status` shows a release trial that is `pending`, `trial`
+   or `restoring`, keep the app running until it settles first.
 
    ```bash
    openclaw uninstall --service --yes --non-interactive

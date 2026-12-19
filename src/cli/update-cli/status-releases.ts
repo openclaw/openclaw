@@ -109,8 +109,10 @@ export async function inspectUpdateReleaseStatus({
             : olderCli
               ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
               : ` Run: ${formatCliCommand("openclaw update")}`;
-          const notice = releaseOwner
-            ? `${releaseOwner.displayName} selected the active release, so this CLI cannot update it. ${releaseOwner.owner === "macos-app" ? "To hand Gateway updates to this installation, follow https://docs.openclaw.ai/platforms/mac/switch-to-npm" : releaseOwner.updateHint}`
+          const handoffOwner =
+            trial && ["pending", "trial", "restoring"].includes(trial.phase) ? null : releaseOwner;
+          const notice = handoffOwner
+            ? `${handoffOwner.displayName} selected the active release, so this CLI cannot update it. ${handoffOwner.owner === "macos-app" ? "To hand Gateway updates to this installation, follow https://docs.openclaw.ai/platforms/mac/switch-to-npm" : handoffOwner.updateHint}`
             : split
               ? olderCli
                 ? `The selected resident release is newer than this CLI. It was not downgraded.${action}`
@@ -130,6 +132,7 @@ export async function inspectUpdateReleaseStatus({
             selectedRelease,
             trial,
             ...(trialCheckout ? { trialCheckout } : {}),
+            ...(handoffOwner ? { releaseOwner: handoffOwner } : {}),
             gateway,
             gatewayScope: localGateway ? "local" : "remote",
             split,
