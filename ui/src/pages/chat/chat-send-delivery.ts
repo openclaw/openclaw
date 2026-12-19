@@ -58,15 +58,14 @@ export async function sendQueuedChatMessage(
     queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? queued
       : undefined;
-  if (
-    reviewed &&
-    !visibleDeliverySessionMatches(
+  const onRetryRoute = () =>
+    visibleDeliverySessionMatches(
       host,
       { sessionKey: retrySessionKey, agentId: retryAgentId },
-      reviewed.routingSessionKey,
+      reviewed?.routingSessionKey,
       options?.routingSessionKey,
-    )
-  ) {
+    );
+  if (reviewed && !onRetryRoute()) {
     return "pending";
   }
   // The dispatch guard is boolean; carry its failed write back through the async delivery result.
@@ -89,7 +88,10 @@ export async function sendQueuedChatMessage(
     return false;
   };
   const retryOwnerIsCurrent = () => {
-    if (reviewed && (!host.connected || !connectionIsCurrent())) {
+    if (
+      reviewed &&
+      (!host.connected || !connectionIsCurrent() || (reviewed.sendAttempts && !onRetryRoute()))
+    ) {
       preparationFailure = "pending";
       return false;
     }

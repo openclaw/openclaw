@@ -3911,48 +3911,63 @@ describe("handleSendChat", () => {
     },
   );
 
-  it("keeps the unconfirmed submission key when settings settle during a pause", async () => {
-    const patch = createDeferred<boolean>();
-    const host = makeChatHost({
-      currentSessionId: "same-id",
-      pendingSettingsPatches: { "agent:main": patch.promise },
-      chatQueue: [
-        queuedMessage("retry", "Still pending", {
-          sessionKey: "agent:main",
-          sessionId: "same-id",
-          retryLifecycleRevision: "original",
-          sendRunId: "pending-key",
-          sendAttempts: 1,
-          sendState: "waiting-reconnect",
-        }),
-      ],
-      requestHandlers: {
-        "chat.startup": retryHistory("original", "Previous turn"),
-        "chat.history": retryHistory("original", "Next turn"),
-        "chat.send": (params: unknown) => sendAck(params, "retry after pause", "started"),
-      },
-    });
-    admitHostQueueItems(host);
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
-    await loadChatHistory(host, startupOptions);
-    const replay = resumeStoredChatOutboxes(host);
-    try {
-      await vi.dynamicImportSettled();
-      expect(await raceWithMacrotask(replay)).toBe("pending");
-      host.gatewayWorkPaused = true;
-    } finally {
-      patch.resolve(true);
-      await replay;
-    }
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-    expectItems(host.chatQueue, { sendState: "waiting-reconnect", sendRunId: "pending-key" });
-    host.gatewayWorkPaused = false;
-    await resumeStoredChatOutboxes(host);
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
-    expect(findRequestPayload(host.request, "chat.send", "resumed").idempotencyKey).toBe(
-      "pending-key",
-    );
-  });
+  it.each(["pause", "chat switch"])(
+    "keeps the unconfirmed submission key when settings settle during a %s",
+    async (change) => {
+      const patch = createDeferred<boolean>();
+      const host = makeChatHost({
+        currentSessionId: "same-id",
+        pendingSettingsPatches: { "agent:main": patch.promise },
+        chatQueue: [
+          queuedMessage("retry", "Still pending", {
+            sessionKey: "agent:main",
+            sessionId: "same-id",
+            retryLifecycleRevision: "original",
+            sendRunId: "pending-key",
+            sendAttempts: 1,
+            sendState: "waiting-reconnect",
+          }),
+        ],
+        requestHandlers: {
+          "chat.startup": retryHistory("original", "Previous turn"),
+          "chat.history": retryHistory("original", "Next turn"),
+          "chat.send": (params: unknown) => sendAck(params, "retry after pause", "started"),
+        },
+      });
+      admitHostQueueItems(host);
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      await loadChatHistory(host, startupOptions);
+      const replay = resumeStoredChatOutboxes(host);
+      try {
+        await vi.dynamicImportSettled();
+        expect(await raceWithMacrotask(replay)).toBe("pending");
+        if (change === "chat switch") {
+          host.sessionKey = "agent:main:other";
+          host.currentSessionId = "other-id";
+          chatOutboxOwner(host).syncHost(host);
+        } else {
+          host.gatewayWorkPaused = true;
+        }
+      } finally {
+        patch.resolve(true);
+        await replay;
+      }
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      if (change === "chat switch") {
+        expect(host.chatQueue).toEqual([]);
+        host.sessionKey = "agent:main";
+        host.currentSessionId = "same-id";
+        chatOutboxOwner(host).syncHost(host);
+      }
+      expectItems(host.chatQueue, { sendState: "waiting-reconnect", sendRunId: "pending-key" });
+      host.gatewayWorkPaused = false;
+      await resumeStoredChatOutboxes(host);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(findRequestPayload(host.request, "chat.send", "resumed").idempotencyKey).toBe(
+        "pending-key",
+      );
+    },
+  );
 
   it("retains an unconfirmed Retry through a second disconnect during attachment recovery", async () => {
     const { attachments } = createDeliveryAttachmentBatch();
