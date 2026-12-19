@@ -86,6 +86,7 @@ import type {
   ParentOwner,
   ParentRegistrationHandle,
   ParentState,
+  RecoveredCompletion,
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
 import { createCodexNativeSubagentNotificationRouter } from "./native-subagent-notification-routing.js";
@@ -583,6 +584,16 @@ class Monitor {
           this.submissions.restoreAssignment(state, assignment.submission, custody);
         }
         this.recordRecoveredChildTurn(state, child, recovery);
+        if (
+          assignment.submission &&
+          !assignment.recordedCompletion &&
+          !recovery.resumable &&
+          recovery.nativeTurnId &&
+          recovery.nativeTurnId !== assignment.nativeTurnId &&
+          recovery.interruptedTurnIds?.has(assignment.submission.submissionId)
+        ) {
+          this.submissions.transferResumed(state, assignment.submission);
+        }
         if (recovery.resumable) {
           this.settleResumableChild(state, child, recovery.nativeTurnId);
         } else if (recovery.threadState === "active") {
@@ -1663,14 +1674,10 @@ class Monitor {
       releaseNativeDirectChild(childState);
       releaseNativeModelExecution(childState);
     }
-    if (source === "history") {
-      await this.processRecoveredCompletion(
-        state,
-        childState,
-        history ?? {
-          completion: readTurnCompletion(turn, childState.childThreadId),
-        },
-      );
+    // Only an in-flight history lookup has already attempted reconciliation.
+    // Replay of a queued empty turn must still check for a final answer now.
+    if (history) {
+      await this.processRecoveredCompletion(state, childState, history);
       return;
     }
     const completion = readTurnCompletion(turn, childState.childThreadId, source);
@@ -1740,15 +1747,19 @@ class Monitor {
   private async processObservedCompletion(
     state: ParentState,
     childState: ChildState,
-    completion: CodexNativeSubagentCompletion,
+    completion: RecoveredCompletion,
   ): Promise<void> {
     if (!isNoFinalCompletion(completion)) {
-      await this.processCompletion(state, childState, completion);
+      await this.processCompletion(state, childState, completion, completion.completedAt);
       return;
     }
     if (!awaitsFinalMessage(childState)) {
       this.resumeChild(childState, { scheduleRecovery: false });
-      this.recovery.setRecoveryFallback(childState, completion, Date.now());
+      this.recovery.setRecoveryFallback(
+        childState,
+        completion,
+        completion.completedAt ?? Date.now(),
+      );
     }
     await this.recovery.reconcileRegisteredChild(childState).catch((error: unknown) => {
       logRecoveryFailure(childState.childThreadId, error);

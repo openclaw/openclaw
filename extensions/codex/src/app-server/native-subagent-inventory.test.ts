@@ -744,13 +744,11 @@ describe("native pending assignment inventory through registered monitor admissi
     const client = createClient();
     let attempts = 0;
     const unavailable = vi.fn(({ includeTurns }: { includeTurns?: boolean }) => {
-      if (includeTurns) {
-        attempts++;
-      }
-      if (!includeTurns || attempts < 3) {
+      if (!includeTurns && ++attempts < 3) {
         throw new Error("temporarily unavailable");
       }
-      return finalHistory("first-turn", "first", { childThreadId: "first" });
+      const history = finalHistory("first-turn", "first", { childThreadId: "first" });
+      return includeTurns ? history : { thread: { ...history.thread, turns: [] } };
     });
     const available = vi.fn(() =>
       finalHistory("second-turn", "second", { childThreadId: "second" }),
@@ -770,25 +768,14 @@ describe("native pending assignment inventory through registered monitor admissi
       await recovered.ready;
       expect(recovered.listPendingChildren()).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(unavailable.mock.calls.map(([q]) => q.includeTurns)).toEqual([
-        true,
-        false,
-        true,
-        false,
-      ]);
+      expect(unavailable.mock.calls.map(([q]) => q.includeTurns)).toEqual([false, false]);
       await vi.advanceTimersByTimeAsync(4_999);
-      expect(unavailable.mock.calls.map(([q]) => q.includeTurns)).toEqual([
-        true,
-        false,
-        true,
-        false,
-      ]);
+      expect(unavailable.mock.calls.map(([q]) => q.includeTurns)).toEqual([false, false]);
       await vi.advanceTimersByTimeAsync(1);
       expect(recovered.listPendingChildren()).toHaveLength(2);
       expect(unavailable.mock.calls.map(([q]) => q.includeTurns)).toEqual([
-        true,
         false,
-        true,
+        false,
         false,
         true,
       ]);
@@ -830,7 +817,7 @@ describe("native pending assignment inventory through registered monitor admissi
       onTestFinished(() => closeAssignment(parent, client));
       await parent.ready;
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(modes).toEqual([true, false]);
+      expect(modes).toEqual([false]);
       expect(wait).toHaveBeenCalledOnce();
       const [signal] = wait.mock.calls[0]!;
       expect(signal?.aborted).toBe(false);
@@ -846,7 +833,7 @@ describe("native pending assignment inventory through registered monitor admissi
         expect(wait).toHaveBeenCalledTimes(2);
         initial.reject(new Error("superseded admission"));
         await vi.advanceTimersByTimeAsync(0);
-        expect(modes).toEqual([true, false]);
+        expect(modes).toEqual([false]);
         expect(wait.mock.calls[1]?.[0]?.aborted).toBe(false);
         await peer.unregister();
       }
@@ -858,12 +845,12 @@ describe("native pending assignment inventory through registered monitor admissi
       }
       await vi.advanceTimersByTimeAsync(0);
       if (action === "reopen" || action === "refresh") {
-        expect(modes).toEqual([true, false, true, false]);
+        expect(modes).toEqual([false, false]);
         await vi.advanceTimersByTimeAsync(5_000);
-        expect(modes).toEqual([true, false, true, false, true, false]);
+        expect(modes).toEqual([false, false, false]);
       } else {
         await vi.advanceTimersByTimeAsync(5_000);
-        expect(modes).toEqual([true, false]);
+        expect(modes).toEqual([false]);
       }
       await parent.unregister();
       expect(source.live()).toEqual([]);
@@ -885,7 +872,7 @@ describe("native pending assignment inventory through registered monitor admissi
       const recovered = await f.register(client);
       try {
         await recovered.ready;
-        expect(modes).toEqual([true, false]);
+        expect(modes).toEqual([false]);
         if (reason === "closed") {
           client.close();
         } else if (reason === "retired") {
@@ -898,7 +885,7 @@ describe("native pending assignment inventory through registered monitor admissi
           await recovered.unregister();
         }
         await vi.advanceTimersByTimeAsync(7_000);
-        expect(modes).toEqual([true, false]);
+        expect(modes).toEqual([false]);
         expect(f.deliver).not.toHaveBeenCalled();
       } finally {
         await closeAssignment(recovered, client);
@@ -2713,34 +2700,31 @@ describe("native pending assignment inventory through registered monitor admissi
           rows.map((row) => row.runId),
         );
       }
+      const unavailable = state === "both unavailable" || state === "still unavailable";
       if (disconnected) {
         client.close();
         await vi.advanceTimersByTimeAsync(0);
         expect((await f.assignments())?.map((row) => row.runId)).toEqual(
           rows.map((row) => row.runId),
         );
-      } else {
+      } else if (!unavailable) {
         client.setThreadRead("child-thread", complete);
       }
+      // Keep the legacy full read as empty as the metadata until both assignments have registered.
       history.resolve(
-        state === "both unavailable" || state === "still unavailable"
-          ? emptyHistory()
-          : state === "active then partial"
-            ? next()
-            : complete,
+        unavailable ? emptyHistory() : state === "active then partial" ? next() : complete,
       );
       await parent.ready;
+      if (unavailable) {
+        client.setThreadRead("child-thread", complete);
+      }
       if (!missing) {
         assert(
           await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}),
         );
         await parent.unregister();
         await vi.advanceTimersByTimeAsync(0);
-        if (
-          state === "both unavailable" ||
-          state === "still unavailable" ||
-          state === "active then partial"
-        ) {
+        if (unavailable || state === "active then partial") {
           expect(f.deliver).toHaveBeenCalledOnce();
           expect(await f.assignments()).toEqual([pending]);
           if (state === "still unavailable") {
@@ -4945,14 +4929,16 @@ describe("native pending assignment inventory through registered monitor admissi
         const pendingReads = createDeferred<History>();
         let reads = 0;
         const hold = delay && attempt === 0;
-        next.setThreadReadFactory("child-thread", ({ includeTurns }) =>
-          hold &&
-          includeTurns !== false &&
-          ++reads <= receipts.length &&
-          (scenario === "delayed reads" || reads === (scenario === "delayed second" ? 2 : 1))
+        next.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+          if (!includeTurns) {
+            return emptyHistory();
+          }
+          return hold &&
+            ++reads <= receipts.length &&
+            (scenario === "delayed reads" || reads === (scenario === "delayed second" ? 2 : 1))
             ? pendingReads.promise
-            : full,
-        );
+            : full;
+        });
         try {
           await f.settle(next, owner);
           if (hold) {

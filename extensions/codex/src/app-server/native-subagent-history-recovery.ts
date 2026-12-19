@@ -109,7 +109,7 @@ export class CodexNativeSubagentHistoryRecovery {
           restoreParentThreadId &&
           readThreadParentThreadId(metadata) === restoreParentThreadId;
         if (
-          (needsIdentity && !saved) ||
+          (predecessorNativeTurnId && !saved) ||
           (!restoreParentThreadId && metadata.status?.type !== "systemError")
         ) {
           throw error;
@@ -160,24 +160,27 @@ export class CodexNativeSubagentHistoryRecovery {
       currentId && saved.some((row) => row.runId === known?.runId && row.recordedCompletion);
     const paginated = thread.historyMode === "paginated";
     const forkedFromId = readString(thread, "forkedFromId");
-    const savedTurnIds = saved.flatMap(({ nativeTurnId, submission }) =>
-      nativeTurnId
-        ? submission
-          ? [submission.predecessorNativeTurnId, nativeTurnId]
-          : [nativeTurnId]
-        : [],
-    );
-    // A missing submission may wait at its predecessor. A saved answer also
-    // needs the target page to rule out a reversed pair before delivery.
-    const lookup = [
-      predecessorNativeTurnId,
-      assignment.nativeTurnId,
-      currentId,
-      ...pendingTurnIds,
-      ...savedTurnIds,
-    ].filter(
-      (id) => !predecessorNativeTurnId || recordedCompletion || id !== assignment.nativeTurnId,
-    );
+    // Scan to the predecessor of each unconfirmed submission. Its successor
+    // cannot be older. A saved answer also needs its target page so we can
+    // reject a reversed pair before delivery.
+    const lookup = [predecessorNativeTurnId, currentId, ...pendingTurnIds];
+    if (!predecessorNativeTurnId || recordedCompletion) {
+      lookup.push(assignment.nativeTurnId);
+    }
+    const savedTurnIds = new Set<string>();
+    for (const row of saved) {
+      const prior = row.submission?.predecessorNativeTurnId;
+      if (prior) {
+        savedTurnIds.add(prior);
+        lookup.push(prior);
+      }
+      if (row.nativeTurnId) {
+        savedTurnIds.add(row.nativeTurnId);
+        if (!prior || row.recordedCompletion) {
+          lookup.push(row.nativeTurnId);
+        }
+      }
+    }
     const { turns: historyTurns, reachedStart } = await history.turns(thread, lookup, {
       needFirst:
         needFirst ||
@@ -435,7 +438,7 @@ export class CodexNativeSubagentHistoryRecovery {
       (pendingWait ||
         resumedInitial ||
         (needFirst &&
-          savedTurnIds.includes(initialTurnId) &&
+          savedTurnIds.has(initialTurnId) &&
           readString(selected, "id") === initialTurnId &&
           nativeTurnState))
     ) {

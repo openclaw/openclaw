@@ -1001,6 +1001,15 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
+  transferResumed(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
+    // Inventory and receipt reads can race after restart. Only hand off a
+    // stored receipt whose complete identity matches the resumed assignment.
+    const custody = this.savedCustody(state, receipt);
+    if (custody && this.isObserving(state, custody)) {
+      this.transferExecution(custody);
+    }
+  }
+
   private promote(
     state: ParentState,
     custody: SubmissionCustody,

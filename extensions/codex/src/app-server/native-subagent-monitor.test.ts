@@ -334,7 +334,7 @@ describe("CodexNativeSubagentMonitor", () => {
   });
 
   it.each(["interrupted", "completed"])(
-    "keeps polling the queued successor when the old page is %s",
+    "keeps polling the new turn when the old page is %s",
     async (status) => {
       vi.useFakeTimers();
       try {
@@ -351,7 +351,11 @@ describe("CodexNativeSubagentMonitor", () => {
           thread: { ...thread, historyMode: "paginated", turns: [] },
         });
         await registerDetachedChild(client, monitor);
-        await client.startTurn("old");
+        // A start after a bound turn queues behind it. Only an unbound
+        // lookup can be superseded by a start without ending the prior turn.
+        if (status === "interrupted") {
+          await client.startTurn("old");
+        }
         const reached = createDeferred<void>();
         const resume = createDeferred<void>();
         const request = client.request.getMockImplementation();
