@@ -24,6 +24,7 @@ import {
   LEGACY_PARTICIPANTS_SCHEMA,
 } from "./openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
+import { withoutAgentColdCleanupMarks } from "./openclaw-agent-session-transcript-archive-schema.js";
 import {
   collectSqliteSchemaShape,
   normalizeSqliteSchemaShapeSql,
@@ -497,7 +498,8 @@ describe("participant identity migration", () => {
           // the publisher runs, so compare the shape after it, as production does.
           ensureMemoryIndexSchema({ db: database, cacheEnabled: false, ftsEnabled: false });
           using expected = new DatabaseSync(":memory:");
-          expected.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+          // Upstream's cold-cleanup marks table is created on first use, never by a migration.
+          expected.exec(withoutAgentColdCleanupMarks(OPENCLAW_AGENT_SCHEMA_SQL));
           expected.exec("ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER");
           expect(normalizeSqliteSchemaShapeSql(collectSqliteSchemaShape(database))).toEqual(
             normalizeSqliteSchemaShapeSql(collectSqliteSchemaShape(expected)),
