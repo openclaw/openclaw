@@ -35,8 +35,13 @@ import { retireFileLogForStateRemoval } from "../logging/logger.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
-import { removeAgentSessionStores } from "./cleanup-session-stores.js";
+import { shortenHomeInString, shortenHomePath } from "../utils.js";
+import { existingPaths, isUnsafeRemovalTarget } from "./cleanup-path-dependencies.js";
+import {
+  assertSelectedCleanupEntryCurrent,
+  prepareResetCredentials,
+} from "./cleanup-reset-credentials.js";
+import { prepareAgentSessionCleanup, removeAgentSessionStores } from "./cleanup-session-stores.js";
 
 type RemovalResult = {
   ok: boolean;
@@ -165,22 +170,6 @@ export function buildCleanupPlan(params: {
   };
 }
 
-function isUnsafeRemovalTarget(target: string): boolean {
-  if (!target.trim()) {
-    return true;
-  }
-  const resolved = path.resolve(target);
-  const root = path.parse(resolved).root;
-  if (resolved === root) {
-    return true;
-  }
-  const home = resolveHomeDir();
-  return (
-    Boolean(home && resolved === path.resolve(home)) ||
-    isPathInside(resolved, path.resolve(process.cwd()))
-  );
-}
-
 /** Remove one path after rejecting empty/root/home targets and honoring dry-run mode. */
 export async function removePath(
   target: string,
@@ -188,26 +177,6 @@ export async function removePath(
   opts?: RemovalOptions,
 ): Promise<RemovalResult> {
   return removePathPreserving(target, [], runtime, opts);
-}
-
-async function existingPaths(paths: readonly string[]): Promise<string[]> {
-  const existing: string[] = [];
-  for (const target of paths) {
-    if (!target?.trim()) {
-      continue;
-    }
-    const resolved = path.resolve(target);
-    try {
-      await fs.lstat(resolved);
-      existing.push(resolved);
-    } catch (error) {
-      if (!isMissingPathError(error)) {
-        throw error;
-      }
-      // Missing workspaces do not need preservation during destructive cleanup.
-    }
-  }
-  return existing;
 }
 
 // Service-manager status is advisory; the state lock also covers externally supervised Gateways.
@@ -428,12 +397,16 @@ async function resolveLinkedCleanupPath(target: string, lockPaths: readonly stri
   }
   // Resolve parent aliases, but keep a final symlink lexical: removal only unlinks it.
   const entry = await resolveMoveToTrashSourcePath(path.resolve(target));
+  assertOutsideLocks(entry, target, lockPaths);
+  return entry;
+}
+
+function assertOutsideLocks(entry: string, target: string, lockPaths: readonly string[]) {
   if (lockPaths.some((lockPath) => isPathInside(entry, lockPath))) {
     throw new Error(
       `Cannot remove linked cleanup path ${shortenHomeInString(target)} because it contains an active state lock. Move the linked path outside the lock directory and retry.`,
     );
   }
-  return entry;
 }
 
 async function removeLinkedCleanupPaths(
@@ -723,32 +696,44 @@ export async function removeAgentSessions(
   cleanup: AgentSessionCleanup,
   runtime: RuntimeEnv,
 ): Promise<void> {
-  await withStateCleanupOwnership(cleanup, false, () =>
-    removeAgentSessionStores(cleanup.cfg, runtime, false),
-  );
+  await withStateCleanupOwnership(cleanup, false, async () => {
+    const sessions = await prepareAgentSessionCleanup(cleanup.cfg);
+    await removeAgentSessionStores(sessions, runtime, false);
+  });
 }
 
-/** Hold state ownership across all three removals, continuing after individual cleanup failures. */
 export async function removeConfigCredentialsAndSessions(
-  cleanup: AgentSessionCleanup & Pick<CleanupResolvedPaths, "oauthDir">,
+  cleanup: AgentSessionCleanup & { oauthDir: string; workspaceDirs: readonly string[] },
   runtime: RuntimeEnv,
   { dryRun }: { dryRun: boolean },
 ): Promise<boolean> {
   return withStateCleanupOwnership(cleanup, dryRun, async (lock) => {
     const lockPaths = lock ? await resolveStateCleanupLockPaths(lock) : [];
     let removed = true;
+    const { credentials, sessions } = await prepareResetCredentials(cleanup);
     try {
-      await removeAgentSessionStores(cleanup.cfg, runtime, dryRun);
+      const inventory = sessions ?? (await prepareAgentSessionCleanup(cleanup.cfg));
+      lock?.assertCurrent();
+      await removeAgentSessionStores(inventory, runtime, dryRun);
     } catch (error) {
       runtime.error(`Failed to reset session history: ${String(error)}`);
       removed = false;
     }
-    for (const target of [cleanup.configPath, cleanup.oauthDir]) {
+    for (const target of new Set([cleanup.configPath, cleanup.oauthDir])) {
       let entry = target;
       if (lock) {
         try {
-          // Keep an explicitly configured path from deleting the lock itself.
-          entry = (await resolveLinkedCleanupPath(target, lockPaths)) ?? target;
+          if (target === cleanup.oauthDir) {
+            if (!credentials?.stat) {
+              runtime.log(`Not found: ${shortenHomeInString(target)}`);
+              continue;
+            }
+            await assertSelectedCleanupEntryCurrent(credentials);
+            entry = credentials.entry;
+            assertOutsideLocks(entry, target, lockPaths);
+          } else {
+            entry = (await resolveLinkedCleanupPath(target, lockPaths)) ?? target;
+          }
         } catch (error) {
           runtime.error(`Failed to remove ${shortenHomeInString(target)}: ${String(error)}`);
           removed = false;

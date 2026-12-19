@@ -2,26 +2,31 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { shortenHomePath } from "../utils.js";
 
-export async function removeAgentSessionStores(
+export async function prepareAgentSessionCleanup(
   cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const { prepareSessionStoreTargetInventory } =
+    await import("../config/sessions/session-store-target-inventory.js");
+  const { listConfiguredSessionStoreAgentIds } =
+    await import("../config/sessions/targets-configured-agents.js");
+  return prepareSessionStoreTargetInventory(
+    cfg,
+    listConfiguredSessionStoreAgentIds(cfg),
+    env,
+    "recovery",
+  );
+}
+
+export async function removeAgentSessionStores(
+  request: Awaited<ReturnType<typeof prepareAgentSessionCleanup>>,
   runtime: RuntimeEnv,
   dryRun: boolean,
 ): Promise<void> {
   const { previewSessionStoreReset, resetSessionStore } =
     await import("../config/sessions/session-accessor.sqlite-reset.js");
-  const { prepareSessionStoreTargetInventory } =
-    await import("../config/sessions/session-store-target-inventory.js");
   const { prepareSessionStoreTargetInventoryRead } =
     await import("../config/sessions/session-store-target-runtime.js");
-  const { listConfiguredSessionStoreAgentIds } =
-    await import("../config/sessions/targets-configured-agents.js");
-  // Recovery discovery pairs each selected store with the physical owner resolved by the worker.
-  const request = prepareSessionStoreTargetInventory(
-    cfg,
-    listConfiguredSessionStoreAgentIds(cfg),
-    process.env,
-    "recovery",
-  );
   const targets = await prepareSessionStoreTargetInventoryRead(request).withRead(
     async ({ agents }) =>
       agents.flatMap(({ result, reads }) =>
