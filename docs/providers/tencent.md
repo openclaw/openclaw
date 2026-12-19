@@ -38,6 +38,12 @@ To use a different TokenHub endpoint, such as the global one:
 openclaw config set models.providers.tencent-tokenhub.baseUrl "https://your-endpoint/v1"
 ```
 
+To use a different TokenPlan endpoint, such as an enterprise one:
+
+```bash
+openclaw config set models.providers.tencent-tokenplan.baseUrl "https://your-endpoint/plan/v3"
+```
+
 ## Built-in catalog
 
 | Model ref                       | Name                    | Input       | Context   | Max output | Notes                                |

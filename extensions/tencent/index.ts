@@ -123,6 +123,7 @@ export default definePluginEntry({
           run: (ctx) =>
             buildOpenAICompatibleProviderCatalog({
               discoveryMode: "strict",
+              allowExplicitBaseUrl: true,
               ctx,
               providerId: provider.providerId,
               buildProvider: provider.buildProvider,
