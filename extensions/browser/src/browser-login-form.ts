@@ -177,12 +177,27 @@ function trackManualEntry(id: string) {
     if (!event.isTrusted || !(input instanceof HTMLInputElement)) {
       return;
     }
+    const form = input.form;
+    const password = form?.querySelector("input[type=password]");
+    const identity =
+      form &&
+      password &&
+      ["text", "email"].includes(input.type) &&
+      (input.matches('[name="email" i], [name="user" i], [name="login" i]') ||
+        (password.matches('[autocomplete~="current-password"]') &&
+          input.matches(':not([autocomplete]), [autocomplete="off"]') &&
+          Boolean(input.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+          Array.from(form.elements).filter(
+            (element) =>
+              element instanceof HTMLInputElement &&
+              ["email", "text"].includes(element.type) &&
+              element.checkVisibility(),
+          ).length === 1));
     if (
+      identity ||
       input.matches(
-        'input[type=password], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]',
-      ) ||
-      (input.form?.querySelector("input[type=password]") &&
-        (input.type === "email" || input.matches('[name="user" i], [name="login" i]')))
+        'input[type=password], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]:is([type=tel],[type=number],[inputmode=numeric])',
+      )
     ) {
       edited.add(input);
     }
@@ -248,14 +263,20 @@ export async function browserLoginForm(
       if (!login.clearInputs) {
         const script = await page.addInitScript(trackManualEntry, id);
         const clear = async () => {
-          await script.dispose();
           await Promise.all(
-            page.frames().map((frame) =>
-              frame.evaluate((key) => {
-                document.dispatchEvent(new Event(key));
-              }, id),
-            ),
+            page.frames().map(async (frame) => {
+              try {
+                await frame.evaluate((key) => {
+                  document.dispatchEvent(new Event(key));
+                }, id);
+              } catch (error) {
+                if (!frame.isDetached() && !page.isClosed()) {
+                  throw error;
+                }
+              }
+            }),
           );
+          await script.dispose();
         };
         try {
           await Promise.all(page.frames().map((frame) => frame.evaluate(trackManualEntry, id)));

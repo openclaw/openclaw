@@ -127,7 +127,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           await page.evaluate(() => {
             document.body.insertAdjacentHTML(
               "beforeend",
-              '<input name="username"><input type="tel" name="code"><input name="otp" inputmode="numeric"><input name="username" value="member"><input type="email" name="contact"><input type="email" name="delivery">',
+              '<input name="username"><input type="tel" name="code"><input name="otp" inputmode="numeric"><input name="username" value="member"><input type="email" name="contact"><input type="email" name="delivery"><form><input name="code" placeholder="Discount"></form>',
             );
           });
           await page.locator("[name=contact]").evaluate((input) => {
@@ -137,15 +137,23 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           });
           await page.locator("[name=username]").first().fill("unfinished");
           await page.locator("[name=delivery]").fill("delivery@example.test");
-          await page.locator("form").evaluate((loginForm) => {
-            loginForm.insertAdjacentHTML(
-              "beforeend",
-              '<input name="shipping" autocomplete="street-address">',
-            );
-          });
+          await page
+            .locator("form")
+            .first()
+            .evaluate((loginForm) => {
+              loginForm.insertAdjacentHTML(
+                "beforeend",
+                '<input name="shipping" autocomplete="street-address">',
+              );
+            });
           await page.locator("[name=shipping]").fill("Sample Street");
           await page.locator("[name=otp]").fill("987654");
-          await page.locator("[name=code]").fill("123456");
+          await page.locator("[type=tel]").fill("123456");
+          await page.getByPlaceholder("Discount").fill("discount");
+          await page
+            .locator("[name=user]")
+            .evaluate((input) => input.setAttribute("name", "email"));
+          await page.locator("[name=email]").fill("member@example.test");
           await page.locator("[name=pass]").fill("test-only");
           await state.browserLoginForSession(sessionKey)?.clearInputs?.();
           expect.soft(await page.locator("[name=username]").last().inputValue()).toBe("member");
@@ -155,12 +163,15 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect
             .soft(await page.locator("[name=delivery]").inputValue())
             .toBe("delivery@example.test");
-          expect.soft(await page.locator("[name=code]").inputValue()).toBe("");
+          expect.soft(await page.locator("[type=tel]").inputValue()).toBe("");
+          expect.soft(await page.getByPlaceholder("Discount").inputValue()).toBe("discount");
+          expect.soft(await page.locator("[name=email]").inputValue()).toBe("");
           expect.soft(await page.locator("[name=otp]").inputValue()).toBe("");
           expect.soft(await page.locator("[name=shipping]").inputValue()).toBe("Sample Street");
-          await page.locator("[name=shipping]").evaluate((input) => input.remove());
+
           expect(await page.locator("[name=username]").first().inputValue()).toBe("");
           expect(await page.locator("[name=pass]").inputValue()).toBe("");
+          await page.reload();
           expect(await request(await prepare())).toEqual({ submitted: true });
           expect(posts).toBe(2);
         },
