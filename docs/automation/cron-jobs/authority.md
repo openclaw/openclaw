@@ -48,11 +48,12 @@ Repair the automation yourself from the Control UI **Automations** page or the C
     ```
   </Step>
   <Step title="Enable it again if the cause is fixed">
-    If the cause was access, a role or a sign-in that is now restored, enable the automation again as the person who created it. Enabling saves that person's current authority with the job.
+    If the cause was access, a role or a sign-in that is now restored, enable the automation again as the person who created it. The next run checks the saved authority again and runs when it holds.
 
     ```bash
     openclaw automations enable <jobId>
     ```
+
   </Step>
   <Step title="Otherwise create it again">
     If the original person, device or grant is gone, or the definition changed, create the automation again from a signed-in owner or administrator. Remove the stopped job once the new one runs.
@@ -61,7 +62,7 @@ Repair the automation yourself from the Control UI **Automations** page or the C
 
 ## Changes that cannot keep authority
 
-Enabling an automation, or changing what it runs, saves the authority of the request that makes the change. If that request has no sign-in OpenClaw can save, the change fails with:
+Some changes save new authority from the request that makes them, for example enabling an automation whose authority came from a direct sign-in, or changing what it runs. If that request has no sign-in OpenClaw can save, the change fails with:
 
 ```text
 The original authenticated authority could not be retained for this automation.
