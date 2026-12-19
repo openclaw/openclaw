@@ -21,6 +21,8 @@ import { resolveSessionCreateInitialTurn } from "./session-create-initial-turn.j
 it.each(
   [
     undefined,
+    "data:;base64,",
+    "DATA:;rate=24000;BASE64,  ",
     "data:audio/wav;base64,  ",
     "data:audio/wav;codecs=pcm;base64,",
     "DATA:audio/wav;rate=16000;channels=1;BASE64, ",
@@ -67,14 +69,17 @@ const wav = Buffer.from(
   "hex",
 );
 
-it("accepts a nonempty recording data URL in an initial turn", () => {
-  const content = `data:audio/wav;base64,${wav.toString("base64")}`;
-  expect(
-    resolveSessionCreateInitialTurn({
-      attachments: [{ type: "native-audio", mimeType: "audio/wav", content }],
-    }),
-  ).toMatchObject({ hasInitialTurn: true, attachments: [{ content }] });
-});
+it.each(["audio/wav", "", ";rate=24000"])(
+  "accepts a nonempty recording data URL in an initial turn (%s)",
+  (type) => {
+    const content = `data:${type};base64,${wav.toString("base64")}`;
+    expect(
+      resolveSessionCreateInitialTurn({
+        attachments: [{ type: "native-audio", mimeType: "audio/wav", content }],
+      }),
+    ).toMatchObject({ hasInitialTurn: true, attachments: [{ content }] });
+  },
+);
 
 it("rejects a new recording before offload when Labs is off", async () => {
   await withOpenClawTestState({ label: "recording-disabled" }, async (state) => {

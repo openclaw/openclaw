@@ -25,7 +25,7 @@ export function recordingAdmissionError(
 
 export function normalizeAttachmentBase64(content: string): string {
   const base64 = content.trim();
-  const header = /^data:[^;,]+(?:;[^,]*)?;base64,/i.exec(base64);
+  const header = /^data:[^;,]*(?:;[^,]*)?;base64,/i.exec(base64);
   return header ? base64.slice(header[0].length) : base64;
 }
 
