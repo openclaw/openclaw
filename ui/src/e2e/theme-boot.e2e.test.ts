@@ -275,6 +275,7 @@ suite.define(() => {
       const palette = normalizeThemePalette(
         "dark",
         createThemePaletteFixture({ primary: "#7b36bb", "primary-foreground": "#ffffff" }),
+        undefined,
       );
       const customTheme = {
         sourceUrl: "https://example.test/theme",
@@ -358,6 +359,7 @@ suite.define(() => {
         const palette = normalizeThemePalette(
           "light",
           createThemePaletteFixture({ background: "#ffeecc" }),
+          undefined,
         );
         const customTheme = {
           sourceUrl: "https://example.test/theme",
@@ -382,7 +384,7 @@ suite.define(() => {
               `openclaw.control.bootRecord.v1:${gatewayUrl}`,
               JSON.stringify(makeBootRecord(gatewayUrl)),
             ],
-          ],
+          ] satisfies Array<[string, string]>,
         );
         const appAssets = new URL("assets/", suite.server.baseUrl);
         await page.route(

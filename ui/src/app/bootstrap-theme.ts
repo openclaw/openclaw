@@ -300,6 +300,9 @@ export function createApplicationTheme(
     const next = loadUiPreferences(gateway.connection.gatewayUrl);
     const changed = livePreferencesKey(next) !== livePreferencesKey(settings);
     const appearanceChanged = appearanceKey(next) !== appearanceKey(settings);
+    if (next.theme !== settings.theme) {
+      persistedCatalog = undefined;
+    }
     settings = next;
     if (changed) {
       void loadCatalog();

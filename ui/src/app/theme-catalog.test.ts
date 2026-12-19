@@ -277,6 +277,10 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
     expect(clients).toHaveLength(1);
     expect(current().stopped).toBe(0);
+    patchSettings({ theme: "claw" });
+    expect(document.documentElement.dataset.themeId).toBe("claw");
+    patchSettings({ theme: descriptor.id });
+    expect(document.documentElement.dataset.themeId).toBe(descriptor.id);
   } finally {
     applicationTheme.dispose();
     gateway.stop();
@@ -693,6 +697,7 @@ it("keeps the latest palette while self-profile fails and later resolves", async
   const palette = normalizeThemePalette(
     "dark",
     expectDefined(definition.dark, "fixture dark palette"),
+    undefined,
   );
   const applicationTheme = createApplicationTheme(loadSettings(), gateway, {
     profileId: "viewer",
@@ -728,7 +733,7 @@ it("keeps the latest palette while self-profile fails and later resolves", async
     expect(gateway.snapshot.selfUser).toBeUndefined();
     expect(document.documentElement.dataset.theme).toBe("custom");
     response = Promise.resolve(builtinCatalog());
-    applicationTheme.retryCatalog();
+    expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
     await vi.waitFor(() =>
       expect(current().request).toHaveBeenCalledWith("themes.get", { id: descriptor.id }),
     );
@@ -736,6 +741,7 @@ it("keeps the latest palette while self-profile fails and later resolves", async
       "--bg: #111122;",
     );
     live.resolve({
+      current: builtinCatalog().current,
       theme: descriptor,
       definition: { ...definition, dark: createThemePaletteFixture({ background: "#223344" }) },
     });
@@ -759,14 +765,14 @@ it("keeps the latest palette while self-profile fails and later resolves", async
     response = Promise.resolve(
       catalog({ ...definition, dark: createThemePaletteFixture({ background: "#334455" }) }),
     );
-    applicationTheme.retryCatalog();
+    expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
     await vi.waitFor(() =>
       expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
         "--bg: #334455;",
       ),
     );
     response = Promise.resolve(builtinCatalog([]));
-    applicationTheme.retryCatalog();
+    expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
     await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
     expect(applicationTheme.settings.theme).toBe(descriptor.id);
   } finally {

@@ -134,7 +134,11 @@ it.each([
 
 const scope = "wss://gateway.example";
 const settingsKey = `openclaw.control.settings.v1:${scope}`;
-const tokens = normalizeThemePalette("light", createThemePaletteFixture({ background: "#ffeecc" }));
+const tokens = normalizeThemePalette(
+  "light",
+  createThemePaletteFixture({ background: "#ffeecc" }),
+  undefined,
+);
 const localCustom = {
   sourceUrl: "https://tweakcn.com/editor/theme/local-custom",
   themeId: "local-custom",

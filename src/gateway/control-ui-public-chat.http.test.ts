@@ -135,6 +135,7 @@ describe("canonical anonymous HTTP entry", () => {
       const palette = normalizeThemePalette(
         "light",
         createThemePaletteFixture({ background: "#ffeecc" }),
+        undefined,
       );
       const scope = "wss://example.test/control";
       for (const condition of [
