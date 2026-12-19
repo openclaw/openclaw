@@ -5,7 +5,8 @@ export type GatewayToolCallerModelSource = Readonly<{
   sessionKey: string;
 }>;
 
-const key = Symbol("gatewayToolCaller");
+// Source-hosted Gateways and built plugins must consume the same admitted caller.
+const key = Symbol.for("openclaw.gatewayToolCaller");
 const source = new AsyncContext<GatewayToolCallerModelSource>(key);
 
 export function createGatewayToolCallerStorage<T extends GatewayToolCallerModelSource>() {
