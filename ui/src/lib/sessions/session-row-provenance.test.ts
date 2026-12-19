@@ -8,6 +8,29 @@ function row(fields: Partial<GatewaySessionRow>): GatewaySessionRow {
 }
 
 describe("session row provenance", () => {
+  it("reuses a row identity within one read and rebuilds it on the next", () => {
+    const provenance = createSessionRowProvenance();
+    let reads = 0;
+    const observed = {
+      ...row({}),
+      get sessionId() {
+        reads += 1;
+        return "preview";
+      },
+    };
+    provenance.observeReadRow(observed, 1);
+    const identity = provenance.identity(observed);
+    expect(identity).toBeTruthy();
+    reads = 0;
+    provenance.observeReadRow(observed, 1);
+    expect(provenance.identity(observed)).toBe(identity);
+    expect(reads).toBe(0);
+    provenance.observeReadRow(observed, 2);
+    expect(provenance.identity(observed)).toBe(identity);
+    expect(reads).toBeGreaterThan(0);
+    expect(provenance.rowRevision(observed)).toBe(2);
+  });
+
   it("checks only available values when filling a compact row", () => {
     const provenance = createSessionRowProvenance();
     const held = row({ snapshotAt: 10, derivedTitle: "Earlier", lastMessagePreview: "Preview" });
