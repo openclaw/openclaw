@@ -14,6 +14,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each([
+  { install: "npm-global/openclaw", nixMode: undefined, managed: false },
+  { install: "npm-global/openclaw", nixMode: "1", managed: true },
+  { install: "nix/store/abc-openclaw", nixMode: undefined, managed: true },
+])("checks Nix ownership in a Nix shell: $install $nixMode", async ({ install, ...nix }) => {
+  await withOpenClawTestState({ label: "update-preflight-nix" }, async ({ root }) => {
+    const runningRoot = path.join(root, install);
+    await fs.mkdir(runningRoot, { recursive: true });
+    const result = await preflight({
+      runningRoot,
+      prefix: root,
+      target: { kind: "package", spec: "openclaw@1", version: "1" },
+      env: { ...process.env, IN_NIX_SHELL: "impure", OPENCLAW_NIX_MODE: nix.nixMode },
+      statfs: async () => ({ bavail: 2_000_000_000, bsize: 1 }),
+    });
+    expect(result).toMatchObject(nix.managed ? { ok: false, reason: "nix-install" } : { ok: true });
+  });
+});
+
 it.each(["supported", "unsupported"] as const)(
   "checks Bun capabilities (%s), not the target's Node engine",
   async (status) => {

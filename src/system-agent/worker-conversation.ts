@@ -3,7 +3,7 @@ import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.j
 import { extractAgentRunTerminalError, extractAgentRunText } from "../agents/agent-run-result.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import {
-  sessionPlacementUsesWorkerInference,
+  prepareSessionPlacementSandbox,
   withRequiredSessionPlacement,
 } from "../agents/session-placement-admission.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
@@ -59,20 +59,26 @@ async function runWorkerTurn(
       route.agentHarnessRuntimeOverride !== "auto")
   ) {
     throw new Error(
-      "Configure an embedded OpenClaw model on the Gateway and the same model with native inference credentials on the required worker.",
-    );
-  }
-  if (route.authProfileId) {
-    throw new Error(
-      "The required worker uses its own credentials and cannot use the selected Gateway auth profile.",
+      "Configure an embedded OpenClaw model on the Gateway to use Ask OpenClaw with a required worker.",
     );
   }
   worker.assertCanStart();
   return await withRequiredSessionPlacement(worker.target, { config, signal }, async () => {
-    if (!(await sessionPlacementUsesWorkerInference(worker.target))) {
-      throw new Error(
-        "Ask OpenClaw requires worker-local inference on the selected worker profile.",
-      );
+    const workspaceDir = resolveAgentWorkspaceDir(config, worker.target.agentId);
+    {
+      // The Gateway runs this turn with its own inference; the required node must be its sandbox.
+      using placed = await prepareSessionPlacementSandbox({
+        agentId: worker.target.agentId,
+        config,
+        sessionId: worker.target.sessionId,
+        sessionKey: worker.target.sessionKey,
+        workspaceDir,
+      });
+      if (!placed.sandbox) {
+        throw new Error(
+          "Ask OpenClaw needs the required worker connected as this session's sandbox. Reconnect the worker, then retry.",
+        );
+      }
     }
     const runId = `ask-openclaw-worker-${randomUUID()}`;
     const admission = prepareSystemAgentRunAdmission(
@@ -91,7 +97,10 @@ async function runWorkerTurn(
         provider: route.provider,
         model: route.model,
         agentDir: route.agentDir,
-        workspaceDir: resolveAgentWorkspaceDir(config, worker.target.agentId),
+        ...(route.authProfileId
+          ? { authProfileId: route.authProfileId, authProfileIdSource: "user" as const }
+          : {}),
+        workspaceDir,
         agentHarnessRuntimeOverride: "openclaw",
         preparedRunAdmission: admission,
         abortSignal: signal,
@@ -119,7 +128,7 @@ async function runWorkerTurn(
       }
       const reply = extractAgentRunText(result);
       if (!reply) {
-        throw new Error("The required worker finished without an answer. Retry Ask OpenClaw.");
+        throw new Error("Ask OpenClaw finished without an answer. Retry Ask OpenClaw.");
       }
       return reply;
     } finally {

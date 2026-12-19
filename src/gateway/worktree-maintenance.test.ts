@@ -646,6 +646,36 @@ it.each(["checkout", "template", "orphan"])(
   },
 );
 
+it("keeps a running job's failure counts and details at the last checkpoint", async () => {
+  await using fixture = maintenanceFixture();
+  const owner = fixture.start();
+  const { jobId } = owner.request();
+  let published: ReturnType<typeof owner.request> | undefined;
+  vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
+    const progress = new WorktreeGcProgress();
+    progress.error("templates", new Error("template failed"));
+    await params.checkpoint!(progress.result);
+    progress.error("orphans", new Error("orphan failed"));
+    published = owner.request({ jobId });
+    return progress.result;
+  });
+
+  await fixture.run();
+
+  expect(published).toMatchObject({
+    state: "running",
+    failedCount: 1,
+    issueCount: 1,
+    issues: [{ stage: "templates" }],
+  });
+  expect(published?.failuresByStage).toEqual({ templates: 1 });
+  expect(owner.request({ jobId })).toMatchObject({
+    state: "completed",
+    failedCount: 2,
+    failuresByStage: { templates: 1, orphans: 1 },
+  });
+});
+
 it.each([
   { budget: "eight checkouts", batchSize: 8, elapsedMs: 0 },
   { budget: "five seconds", batchSize: 1, elapsedMs: 5_000 },
