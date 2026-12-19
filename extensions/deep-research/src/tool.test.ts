@@ -8,7 +8,11 @@ import type { ResearchRequest } from "./contract.js";
 import type { ResearchMemo } from "./jobs.js";
 import { executePortableResearch } from "./portable-tool.js";
 
-function fixture(direct = false, nativeWebSearch = false) {
+function fixture(
+  direct = false,
+  nativeWebSearch = false,
+  nativeUsage: { totalTokens?: number } = { totalTokens: 30 },
+) {
   const runtime = createPluginRuntimeMock();
   const complete = vi.mocked(runtime.llm.complete);
   const responses = [
@@ -42,7 +46,7 @@ function fixture(direct = false, nativeWebSearch = false) {
     provider: "example",
     model: "research-model",
     agentId: "main",
-    usage: { totalTokens: 30 },
+    usage: input.execution?.webSearch ? nativeUsage : { totalTokens: 30 },
     execution: direct
       ? { mode: "direct-provider", owner: { kind: "provider", id: "example" } }
       : { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "codex" } },
@@ -119,55 +123,85 @@ describe("deep research tool", () => {
     },
   );
 
-  it.each([false, true])("keeps search separate (native: %s)", async (nativeWebSearch) => {
-    const { tool, complete, request } = fixture(false, nativeWebSearch);
-    const output = await tool.execute("call-1", {
-      question: "How long is the river?",
-      budget: { durationMs: 60_000 },
-    });
-    expect(output).toMatchObject({
-      status: "completed",
-      route: {
-        model: "example/research-model",
-        runtime: "isolated-agent-runtime",
-        owner: { kind: "harness", id: "codex" },
-      },
-    });
-    expect(complete.mock.calls).toHaveLength(nativeWebSearch ? 4 : 3);
-    expect(complete.mock.calls.filter(([input]) => input.execution?.webSearch)).toHaveLength(
-      nativeWebSearch ? 1 : 0,
-    );
-    for (const [input] of complete.mock.calls) {
-      expect(input.execution).toEqual({
-        mode: "isolated-agent-runtime",
-        timeoutMs: 60_000,
-        ...(input.execution?.webSearch ? { webSearch: true } : {}),
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+  ])(
+    "keeps search separate (native: %s, missing search usage: %s)",
+    async (nativeWebSearch, missingSearchUsage) => {
+      const { tool, complete, request } = fixture(
+        false,
+        nativeWebSearch,
+        missingSearchUsage ? {} : undefined,
+      );
+      const output = await tool.execute("call-1", {
+        question: "How long is the river?",
+        budget: { durationMs: 60_000 },
       });
-    }
-    if (!nativeWebSearch) {
+      expect(output).toMatchObject({
+        status: "completed",
+        route: {
+          model: "example/research-model",
+          runtime: "isolated-agent-runtime",
+          owner: { kind: "harness", id: "codex" },
+        },
+      });
+      expect(output.usage).toEqual({
+        modelCalls: nativeWebSearch ? 4 : 3,
+        searches: 1,
+        fetches: 1,
+        reportedTokens: nativeWebSearch && !missingSearchUsage ? 120 : 90,
+        tokensComplete: !missingSearchUsage,
+      });
+      expect(complete.mock.calls).toHaveLength(nativeWebSearch ? 4 : 3);
+      expect(complete.mock.calls.filter(([input]) => input.execution?.webSearch)).toHaveLength(
+        nativeWebSearch ? 1 : 0,
+      );
+      for (const [input] of complete.mock.calls) {
+        expect(input.execution).toEqual({
+          mode: "isolated-agent-runtime",
+          timeoutMs: 60_000,
+          ...(input.execution?.webSearch ? { webSearch: true } : {}),
+        });
+      }
+      if (!nativeWebSearch) {
+        expect(request).toHaveBeenNthCalledWith(
+          1,
+          "tools.invoke",
+          {
+            name: "web_search",
+            args: { query: "river length", count: 5 },
+            sessionKey: "agent:main:research-fixture",
+            agentId: "main",
+          },
+          { signal: expect.any(AbortSignal) },
+        );
+      }
       expect(request).toHaveBeenNthCalledWith(
-        1,
+        nativeWebSearch ? 1 : 2,
         "tools.invoke",
         {
-          name: "web_search",
-          args: { query: "river length", count: 5 },
+          name: "web_fetch",
+          args: { url: "https://example.org/river", extractMode: "text", maxChars: 12_000 },
           sessionKey: "agent:main:research-fixture",
           agentId: "main",
         },
         { signal: expect.any(AbortSignal) },
       );
-    }
-    expect(request).toHaveBeenNthCalledWith(
-      nativeWebSearch ? 1 : 2,
-      "tools.invoke",
-      {
-        name: "web_fetch",
-        args: { url: "https://example.org/river", extractMode: "text", maxChars: 12_000 },
-        sessionKey: "agent:main:research-fixture",
-        agentId: "main",
-      },
-      { signal: expect.any(AbortSignal) },
-    );
+    },
+  );
+
+  it("counts native search against the model budget before another paid call", async () => {
+    const { tool, complete } = fixture(false, true);
+    const output = await tool.execute("budget", {
+      question: "How long is the river?",
+      budget: { modelCalls: 3 },
+    });
+    expect(output.status).toBe("partial");
+    expect(output.gaps).toContain("modelCalls budget exhausted");
+    expect(output.usage).toMatchObject({ modelCalls: 3, reportedTokens: 90 });
+    expect(complete).toHaveBeenCalledTimes(3);
   });
 
   it("preserves the explicit OAuth-only direct contract without a native billing fallback", async () => {

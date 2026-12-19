@@ -15,12 +15,18 @@ import {
 import { parseValue } from "./validation.js";
 import type { ResearchObservation } from "./view-contract.js";
 
+type ResearchModelCall = <T extends { tokens?: number }>(work: () => Promise<T>) => Promise<T>;
+
 export type ResearchIO = {
   complete: (
     prompt: string,
     signal: AbortSignal,
   ) => Promise<{ text: string; tokens?: number; model?: string; route?: ResearchResult["route"] }>;
-  search: (query: string, signal: AbortSignal) => Promise<Array<{ url: string; title: string }>>;
+  search: (
+    query: string,
+    signal: AbortSignal,
+    modelCall: ResearchModelCall,
+  ) => Promise<Array<{ url: string; title: string }>>;
   fetch: (
     url: string,
     signal: AbortSignal,
@@ -221,16 +227,25 @@ export async function runPortableResearch(
     usage[kind]++;
   };
   let retainedBytes = 0;
-  const model = async (prompt: string) => {
+  const modelCall = async <T extends { tokens?: number }>(work: () => Promise<T>): Promise<T> => {
     admit("modelCalls");
-    let result: Awaited<ReturnType<ResearchIO["complete"]>>;
+    let result: T;
     try {
-      result = await io.complete(prompt, signal);
+      result = await work();
     } catch {
       current();
       throw new ModelUnavailable("The model did not produce a complete response.");
     }
     current();
+    if (result.tokens === undefined) {
+      usage.tokensComplete = false;
+    } else {
+      usage.reportedTokens += result.tokens;
+    }
+    return result;
+  };
+  const model = async (prompt: string) => {
+    const result = await modelCall(() => io.complete(prompt, signal));
     if (result.route) {
       if (
         route.runtime !== "unobserved" &&
@@ -245,11 +260,6 @@ export async function runPortableResearch(
       route = result.route;
     } else if (result.model) {
       route = { model: result.model, runtime: "unobserved" };
-    }
-    if (result.tokens === undefined) {
-      usage.tokensComplete = false;
-    } else {
-      usage.reportedTokens += result.tokens;
     }
     try {
       return parseJson(result.text);
@@ -341,11 +351,14 @@ export async function runPortableResearch(
       seenQueries.add(query);
       admit("searches");
       try {
-        const hits = await io.search(query, signal);
+        const hits = await io.search(query, signal, modelCall);
         current();
         urls.push(...hits.map((hit) => hit.url));
-      } catch {
+      } catch (error) {
         current();
+        if (error instanceof BudgetReached) {
+          throw error;
+        }
         gaps.push(`Search unavailable: ${query}`);
       }
     }
