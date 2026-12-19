@@ -170,8 +170,16 @@ it("resumes archive registration after the per-pass limit", async () => {
     registeredThrough: 16_385,
     more: false,
   });
+  using files = vi.spyOn(logs, "trajectoryLogFiles");
   const page = await listTrajectoryArchiveRuns({ ...options, after: 16_384 });
   expect(page.runs.map((run) => run.runId)).toEqual(["16384"]);
+  expect(files).toHaveBeenCalled();
+  files.mockClear();
+  expect(await listTrajectoryArchiveRuns({ ...options, after: page.registeredThrough })).toEqual({
+    ...page,
+    runs: [],
+  });
+  expect(files).not.toHaveBeenCalled();
 });
 
 it("resumes bounded SQLite keyset backfill, breaks ties by session, and re-registers reopened runs ahead of the cursor", async () => {
@@ -541,6 +549,19 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   const log = vi.fn();
   try {
+    const listing = vi.fn();
+    await exportTrajectoriesCommand(
+      { agent: "main", raw: true, list: true, limitRuns: "1", json: true },
+      { log: listing, error: vi.fn(), exit: vi.fn() },
+    );
+    const listed = listing.mock.calls[0];
+    assert(listed);
+    expect(JSON.parse(listed[0])).toEqual({
+      agentId: "main",
+      acknowledgedThrough: 0,
+      registeredThrough: 1,
+      runs: [{ cursor: 1, sessionId: "a", runId: "worker-run", lastSeq: loaded?.run.lastSeq }],
+    });
     await exportTrajectoriesCommand(
       { agent: "main", outputDir: path.join(archiveDir, "archives"), raw: true, json: true },
       { log, error: vi.fn(), exit: vi.fn() },
@@ -566,4 +587,11 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
     expect.objectContaining({ acknowledgedThrough: 1 }),
   ]);
   await expect(readTrajectoryArchiveRun({ ...options, cursor: 1 })).resolves.toBeNull();
+  using files = vi.spyOn(logs, "trajectoryLogFiles");
+  expect(await listTrajectoryArchiveRuns(options)).toMatchObject({
+    acknowledgedThrough: 1,
+    registeredThrough: 1,
+    runs: [],
+  });
+  expect(files).not.toHaveBeenCalled();
 });

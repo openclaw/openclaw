@@ -222,12 +222,6 @@ it.each(["begin", "flush"] as const)(
       expect(readTranscriptEventRows(f.database, f.scope.sessionId)).toEqual(before.transcript);
       expect(readAgentToolUsageInDatabase(f.database.db, now)).toEqual(before.usage);
       expect(readAgentToolUsageLiveRunsInDatabase(f.database.db, now)).toEqual(before.runs);
-      const after = f.read();
-      expect(after.version.epoch).not.toBe(before.actor.version.epoch);
-      expect(after).toEqual({
-        ...before.actor,
-        version: after.version,
-        writeToken: after.writeToken,
-      });
+      expect(f.read()).toEqual(before.actor);
     }),
 );

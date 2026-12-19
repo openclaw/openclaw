@@ -675,6 +675,11 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let truncated: Bool?
         let tokensBefore: Double?
         let tokensAfter: Double?
+        struct TranscriptPosition: Codable, Hashable, Sendable {
+            let inherited: Bool?
+        }
+
+        var transcriptPosition: TranscriptPosition?
         var catalogSource: Bool?
         var catalogTruncated: Bool?
         var importedFrom: String?
@@ -729,6 +734,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     let sourceMetadata: SourceMetadata?
+    var isInheritedContext: Bool {
+        self.sourceMetadata?.transcriptPosition?.inherited == true
+    }
+
     var isCatalogTruncated: Bool {
         self.sourceMetadata?.catalogSource == true && self.sourceMetadata?.catalogTruncated == true
     }
@@ -1210,6 +1219,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     truncated: self.isTruncated ? true : nil,
                     tokensBefore: self.historyMarker?.tokensBefore,
                     tokensAfter: self.historyMarker?.tokensAfter,
+                    transcriptPosition: self.sourceMetadata?.transcriptPosition,
                     catalogSource: self.sourceMetadata?.catalogSource,
                     catalogTruncated: self.sourceMetadata?.catalogTruncated,
                     importedFrom: self.sourceMetadata?.importedFrom,
@@ -1276,6 +1286,7 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
         self.tokensBefore = try container.decodeIfPresent(Double.self, forKey: .tokensBefore)
         self.tokensAfter = try container.decodeIfPresent(Double.self, forKey: .tokensAfter)
+        self.transcriptPosition = try? container.decodeIfPresent(TranscriptPosition.self, forKey: .transcriptPosition)
         self.catalogSource = try? container.decodeIfPresent(Bool.self, forKey: .catalogSource)
         self.catalogTruncated = try? container.decodeIfPresent(Bool.self, forKey: .catalogTruncated)
         self.importedFrom = try? container.decodeIfPresent(String.self, forKey: .importedFrom)

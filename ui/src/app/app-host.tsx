@@ -43,6 +43,7 @@ import type { SolidReadinessShell } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness, ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import { createGatewayControlUiReloadOptions } from "./gateway-control-ui-reload.ts";
 import { gatewayPresentationScope } from "./gateway-presentation-scope.ts";
+import { usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { postNativeNavState, type NativeNavState } from "./native-nav-state.ts";
 import { isNativeEmbedHost } from "./native-web-chrome.ts";
 import { NAVIGATION_AUTO_COLLAPSE_IDLE } from "./navigation-auto-collapse.ts";
@@ -400,8 +401,6 @@ export class ShellOwner
 
   readonly closeNavDrawer = this.shellChrome.closeNavDrawer;
 
-  readonly resizeNavigation = this.shellChrome.resizeNavigation;
-
   readonly handleNativeNewSession = this.shellChrome.handleNativeNewSession;
   get pendingDebugOverlayMode() {
     return this.shellChrome.pendingDebugOverlayMode;
@@ -545,6 +544,9 @@ export class ShellOwner
   }
 
   private syncNavigationPresentation(state: ShellView): void {
+    this.context?.sessions.setNavigationRosterVisible(
+      !usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden,
+    );
     this.mobileGatewayStatus = state.mobileGatewayStatus;
     const shell = this.shellElement?.isConnected === true ? this.shellElement.classList : undefined;
     syncControlUiSystemChrome(false, {

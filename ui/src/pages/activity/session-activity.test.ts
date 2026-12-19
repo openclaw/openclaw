@@ -63,6 +63,43 @@ it("records the first Activity page without comparing rows", () => {
   expect([identity.mock.calls.length, clockReads]).toEqual([0, 0]);
 });
 
+it("builds each Activity identity once when matching fresh and retained rows", () => {
+  const provenance = createSessionRowProvenance();
+  const held = { ...active, derivedTitle: "Retained" };
+  const carried = { ...active, key: "agent:work:other" };
+  const previous = reconcileSessionActivityRead(listing([held, carried]), undefined, provenance, 1);
+  const fresh = { ...active, updatedAt: 200 };
+  const stringify = vi.spyOn(JSON, "stringify");
+  const read = reconcileSessionActivityRead(listing([fresh, carried]), previous, provenance, 2);
+  const identities = stringify.mock.calls.filter(
+    ([value]) => Array.isArray(value) && value[2] === active.sessionId,
+  );
+  stringify.mockRestore();
+
+  expect(read.sessions[0]).toEqual({ ...fresh, derivedTitle: "Retained" });
+  expect(read.sessions[1]).toBe(carried);
+  expect(provenance.rowRevision(read.sessions[0]!)).toBe(2);
+  expect(identities).toHaveLength(3);
+});
+
+it("does not merge rows across a second normalization of an overlong owner", () => {
+  const provenance = createSessionRowProvenance();
+  const row = { ...active, key: "main", agentId: `_${"a".repeat(62)}-extra` };
+  const held = { ...row, derivedTitle: "Private" };
+  const previous = reconcileSessionActivityRead(listing([held]), undefined, provenance, 1);
+  const read = reconcileSessionActivityRead(listing([row]), previous, provenance, 2);
+  expect(read.sessions[0]).toBe(row);
+});
+
+it("keeps a newer alias when a delayed read also carries the retained row", () => {
+  const provenance = createSessionRowProvenance();
+  const held = { ...active, agentId: "main", key: "agent:main:main", label: "Newer" };
+  const previous = reconcileSessionActivityRead(listing([held]), undefined, provenance, 2);
+  const alias = { ...held, key: "main", label: "Older" };
+  const read = reconcileSessionActivityRead(listing([alias, held]), previous, provenance, 1);
+  expect(read.sessions[0]).toBe(held);
+});
+
 it("keeps the last retained title when Activity aliases share a session", () => {
   const row = { ...active, agentId: "main", key: "main" };
   const canonical = { ...row, key: "agent:main:main", derivedTitle: "Latest" };
@@ -265,14 +302,14 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
     const first = {
       ...active,
       lastActivityAt: 200,
-      ...(summary === "primary" ? {} : { parentSessionKey: "agent:work:second" }),
+      parentSessionKey: "agent:work:second",
     };
     const second = {
       ...active,
       key: "agent:work:second",
       sessionId: "second-session",
       lastActivityAt: 100,
-      ...(summary === "primary" ? {} : { childSessions: [first.key] }),
+      childSessions: [first.key],
       activitySummary: { state: "current" as const, text: "The cached recap." },
     };
     request.mockResolvedValue(listing([first, second]));
@@ -288,15 +325,12 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
       return {
         agentId: active.agentId,
         reason: "patch",
-        session:
-          summary === "primary"
-            ? changed
-            : {
-                ...first,
-                updatedAt,
-                activitySummary: { state: "current", text: "The child's new recap." },
-              },
-        ancestorSessions: summary === "primary" ? [] : [changed],
+        session: {
+          ...first,
+          updatedAt,
+          activitySummary: { state: "current", text: "The child's new recap." },
+        },
+        ancestorSessions: [changed],
       };
     };
     controller.invalidate(event(300, 300));
@@ -382,8 +416,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
     vi.useFakeTimers();
     const { client, request, controller } = setup();
     const childKey = "agent:work:subagent:child";
-    const excluded =
-      coverage === "excluded" || coverage === "excluded-chain" || coverage === "scoped-out-parent";
+    const excluded = coverage === "excluded-chain";
     const parent = {
       ...active,
       key: coverage === "excluded-chain" ? "agent:work:subagent:parent" : "agent:work:parent",
@@ -402,7 +435,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
         sessionId: "child-session",
         updatedAt: 200,
         snapshotAt: 200,
-        ...(coverage === "excluded" ? {} : { spawnedBy: parent.key }),
+        spawnedBy: parent.key,
       },
       ...(coverage === "incomplete"
         ? {}

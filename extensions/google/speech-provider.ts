@@ -313,7 +313,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
 
 type GoogleTtsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Promise<Buffer> {
@@ -464,6 +464,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
               },
             },
         timeoutMs: params.timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         pinDns: false,
         allowPrivateNetwork,

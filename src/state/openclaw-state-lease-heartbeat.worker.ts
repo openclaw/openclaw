@@ -291,7 +291,9 @@ async function startHeartbeat(
             logger: {
               warn(message, meta) {
                 if (message === "slow SQLite transaction hold" && meta) {
-                  port.postMessage({ slowHold: meta } satisfies LeaseHeartbeatReply);
+                  port.postMessage({
+                    slowHold: { ...meta, leaseHeartbeatPhase: path },
+                  } satisfies LeaseHeartbeatReply);
                 }
               },
             },

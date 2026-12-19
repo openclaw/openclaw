@@ -114,6 +114,7 @@ final class StartupGate {
 final class GatewayProcessManager {
     static let shared = GatewayProcessManager()
     var nextStartupGate: StartupGate?
+    var bundledUpdateTask: Task<Void, Never>?
 
     func clearLastFailure() {}
     func stop() {}
