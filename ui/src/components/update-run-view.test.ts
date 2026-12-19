@@ -2,6 +2,7 @@
 
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { formatNodeSecurityWarning } from "../../../node-version.mjs";
 import type { UpdateRunRecord as Run } from "../../../src/infra/update-run-record.ts";
 import { projectUpdateRun } from "../app/update-run-projection.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
@@ -153,6 +154,67 @@ it("shows recorded serving health without treating absent checks as failures aft
   expect(diagnostics.open).toBe(true);
   expect(output()).toBe(startup);
   expect(element.querySelectorAll('[data-step="diagnostic:startup"]')).toHaveLength(0);
+});
+
+it("separates restart failure, verified recovery and advisories without losing startup output", () => {
+  const warning = `openclaw: SECURITY WARNING: ${formatNodeSecurityWarning("26.12.1")}`;
+  const stderrTail = [warning, "startup trace\n".repeat(350), "Unable to open database"].join("\n");
+  const attempt = run({
+    status: "failed",
+    phase: "finished",
+    reason: "new build failed to start",
+    verification: {
+      serviceRunning: true,
+      runningVersion: "2026.9.1",
+      rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
+    },
+    steps: [
+      makeStep("validating"),
+      {
+        ...makeStep("restarting", "failed"),
+        failureFacts: [{ check: "update", code: "update-failed" }],
+      },
+      { ...makeStep("diagnostic:startup", "completed", warning), stderrTail },
+      makeStep("warning:plugins", "completed", "Plugin update deferred"),
+    ],
+  });
+  const { find, update, output } = mount(attempt);
+  const report = find('[aria-label="Update report"]')!;
+  expect(report.querySelector("h4")?.textContent).toContain("Gateway restart failed");
+  expect(report.textContent).toContain("2026.9.1 is still running");
+  expect(report.textContent).not.toMatch(/Failing check|CVE-|startup trace/);
+  const advisories = report.querySelectorAll("aside");
+  expect(advisories[0]?.textContent).toContain("Node.js 26.12.1");
+  expect(advisories[0]?.textContent).toContain("26.15.1");
+  expect(advisories[1]?.textContent).toContain("Plugin update deferred");
+  expect(output()).toContain("Failing check update (update-failed)");
+  expect(output()).toContain(stderrTail);
+
+  update({
+    ...attempt,
+    steps: [
+      makeStep("validating"),
+      {
+        ...makeStep("restarting", "failed"),
+        failureFacts: [{ check: "node-runtime", code: "node-runtime-preflight" }],
+      },
+      makeStep("diagnostic:startup", "completed", warning),
+    ],
+  });
+  expect(report.textContent).toContain("Node.js security warning");
+  expect(report.textContent).not.toContain("didn’t block");
+  expect(output()).toContain("node-runtime-preflight");
+
+  update({
+    ...attempt,
+    verification: { ...attempt.verification, serviceRunning: false },
+    steps: [
+      makeStep("restarting", "failed"),
+      makeStep("diagnostic:startup", "completed", "Plugin: " + warning),
+    ],
+  });
+  expect(report.textContent).not.toMatch(/still running|Node.js security warning/);
+  expect(output()).toContain("Plugin: " + warning);
 });
 
 it("keeps machine Doctor receipts out of user-facing steps, details, and reports", () => {

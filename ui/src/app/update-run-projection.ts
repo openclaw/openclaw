@@ -1,14 +1,20 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readNodeSecurityWarning } from "../../../node-version.mjs";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
   formatDurationCompact,
   formatDurationPrecise,
 } from "../../../src/infra/format-time/format-duration.ts";
+import { formatUpdateFailureFact } from "../../../src/infra/update-failure-facts-format.ts";
 import {
   projectUpdateRunHistory,
   type UpdateRunServingIdentity,
 } from "../../../src/infra/update-run-history-projection.ts";
-import { renderUpdateRunSummary } from "../../../src/infra/update-run-notice.ts";
+import {
+  renderUpdateRunSummary,
+  UPDATE_RUN_HEADLINES,
+  updateFailureReportSteps,
+} from "../../../src/infra/update-run-notice.ts";
 import {
   formatUpdateOwedStep,
   listUpdateOwedSteps,
@@ -70,6 +76,51 @@ function isServingUpdateTarget(
         );
 }
 
+function projectStartupRollback(run: UpdateRunRecord) {
+  const { rollbackOutcome, runningVersion, serviceRunning } = run.verification;
+  if (
+    run.status !== "failed" ||
+    rollbackOutcome?.status !== "succeeded" ||
+    !run.steps.some((step) => step.step === "restarting" && step.status === "failed")
+  ) {
+    return null;
+  }
+  const startup = run.steps.findLast((step) => step.step === "diagnostic:startup");
+  if (!startup) {
+    return null;
+  }
+  const output = startup.stderrTail || startup.detail || "";
+  const node = readNodeSecurityWarning(output);
+  const failures = updateFailureReportSteps(run.steps).flatMap((step) => step.failureFacts ?? []);
+  const validated = run.steps.some(
+    (step) => step.step === "validating" && step.status === "completed",
+  );
+  return {
+    startup,
+    message:
+      serviceRunning && runningVersion
+        ? t("updates.run.restartRolledBack", { version: runningVersion })
+        : t("updates.run.restartRestored"),
+    details: [
+      run.reason || rollbackOutcome.reason,
+      ...failures.map(formatUpdateFailureFact),
+      output,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    advisory: node && {
+      title: t("updates.run.nodeSecurityWarning"),
+      message:
+        node.version && validated && !failures.some((fact) => fact.check === "node-runtime")
+          ? t("updates.run.nodeSecurityRecommendation", {
+              version: node.version,
+              recommended: node.recommended,
+            })
+          : t("updates.run.nodeSecurityDetails"),
+    },
+  };
+}
+
 export function projectUpdateRun(
   run: UpdateRunRecord,
   connected = true,
@@ -87,21 +138,31 @@ export function projectUpdateRun(
     historical && serving && isServingUpdateTarget(run, serving)
       ? t("updates.run.servingTarget")
       : null;
+  const rollback = historical ? null : projectStartupRollback(run);
   const summary = historical
     ? targetNote
       ? `${historical}\n\n${targetNote}`
       : historical
-    : renderUpdateRunSummary(run);
+    : rollback
+      ? [UPDATE_RUN_HEADLINES.get(run.status), rollback.message, run.origin.nextAction]
+          .filter(Boolean)
+          .join("\n")
+      : renderUpdateRunSummary(run);
   const [headline = summary, ...summaryLines] = summary.split("\n");
+  const warnings = historical ? [] : updateRunWarningMessages(visibleSteps);
   const report = {
-    headline,
+    startupRollback: Boolean(rollback),
+    headline: rollback ? `× ${t("updates.run.restartFailed")}` : headline,
     lines: [
       ...summaryLines.filter(Boolean),
-      ...(historical ? [] : updateRunWarningMessages(visibleSteps)),
       ...(historical ? [] : listUpdateOwedSteps(run).map(formatUpdateOwedStep)),
       ...(run.downtimeMs == null
         ? []
         : [`Gateway downtime: ${formatDurationPrecise(run.downtimeMs)}.`]),
+    ],
+    advisories: [
+      ...(rollback?.advisory ? [rollback.advisory] : []),
+      ...warnings.map((message) => ({ title: t("updates.run.warning"), message })),
     ],
     markdown: summary,
   };
@@ -147,6 +208,7 @@ export function projectUpdateRun(
       !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
   );
   const detailStep =
+    rollback?.startup ??
     steps.findLast((step) => step.status === "in_progress") ??
     visibleSteps.findLast((step) => step.status === "in_progress" && step.detail) ??
     visibleSteps.findLast((step) => step.detail);
@@ -166,7 +228,9 @@ export function projectUpdateRun(
       sliceUtf16Safe(lines.join("\n"), -4096).split(/\r?\n/u).slice(-80).join("\n"),
     ]),
   );
-  const details = detailStep ? (stepDetails.get(updateRunStepOwner(detailStep.step)) ?? "") : "";
+  const details =
+    rollback?.details ??
+    (detailStep ? (stepDetails.get(updateRunStepOwner(detailStep.step)) ?? "") : "");
   const facts = run.verification;
   const identityMismatch =
     Boolean(
@@ -215,7 +279,7 @@ export function projectUpdateRun(
       !terminal &&
       (run.phase === "activating" || run.phase === "restarting" || run.phase === "verifying")
         ? t("updates.run.restarting")
-        : report.headline,
+        : headline,
     compactLabel: managedByOcm
       ? ""
       : t("updates.run.progress", { completed: String(completed), total: String(total) }),

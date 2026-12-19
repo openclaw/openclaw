@@ -258,12 +258,31 @@ export function UpdateRunView(props: {
               </ul>
             </Show>
             <Show when={current().terminal}>
-              <section class="update-run-view__report" aria-label={t("updates.run.report")}>
+              <section
+                class={[
+                  "update-run-view__report",
+                  { "update-run-view__report--rollback": current().report.startupRollback },
+                ]}
+                aria-label={t("updates.run.report")}
+              >
                 <h4>
                   <ReportHeadline headline={current().report.headline} />
                 </h4>
                 <div class="update-run-view__report-body" tabindex={0}>
                   <For each={current().report.lines}>{(line) => <p>{line}</p>}</For>
+                  <For each={current().report.advisories}>
+                    {(advisory) => (
+                      <aside class="update-run-view__advisory" aria-label={advisory.title}>
+                        <h4>
+                          <span class="update-run-view__headline-mark" aria-hidden="true">
+                            ⚠️
+                          </span>
+                          {advisory.title}
+                        </h4>
+                        <p>{advisory.message}</p>
+                      </aside>
+                    )}
+                  </For>
                 </div>
               </section>
             </Show>

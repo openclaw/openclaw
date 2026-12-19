@@ -107,6 +107,26 @@ export function formatNodeSecurityWarning(value) {
   );
 }
 
+const securityWarningPrefix = "openclaw: SECURITY WARNING: ";
+
+export function readNodeSecurityWarning(output) {
+  const line = output
+    .split(/\r?\n/u)
+    .find((text) => text.startsWith(securityWarningPrefix + "Node.js "));
+  if (!line) {
+    return null;
+  }
+  const warning = line.slice(securityWarningPrefix.length);
+  const version = warning.split(" ", 2)[1];
+  const major = parseNodeReleaseVersion(version)?.major;
+  const floor = NODE_SECURITY_RELEASE_FLOORS.find((release) => release.major === major);
+  return floor &&
+    isSupportedOpenClawNodeVersion(version) &&
+    warning === formatNodeSecurityWarning(version)
+    ? { version, recommended: `${floor.major}.${floor.minor}.${floor.patch}` }
+    : { version: null, recommended: null };
+}
+
 // Bundled and package-root entry points share one warning in the admitted process.
 const securityWarningPrinted = Symbol.for("openclaw.nodeSecurityWarningPrinted");
 export function emitNodeSecurityWarning(
@@ -118,7 +138,7 @@ export function emitNodeSecurityWarning(
   const warning = formatNodeSecurityWarning(value);
   if (warning && !globalThis[securityWarningPrinted]) {
     globalThis[securityWarningPrinted] = true;
-    write(`openclaw: SECURITY WARNING: ${warning}`);
+    write(securityWarningPrefix + warning);
   }
 }
 
