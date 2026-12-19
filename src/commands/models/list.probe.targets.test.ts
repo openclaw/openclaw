@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles.js";
 import { createApiKeyCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveConfigForRead } from "../../config/io.read-helpers.js";
 import { setConfigResolutionFacts } from "../../config/resolution-facts.js";
@@ -10,6 +10,8 @@ import { withEnvAsync } from "../../test-utils/env.js";
 
 let mockStore: AuthProfileStore;
 let mockAgentStore: AuthProfileStore | undefined;
+let mockProbeCatalog: ModelCatalogEntry[] | undefined;
+let mockPublishedCatalog: ModelCatalogSnapshot | undefined;
 const loadModelCatalogMock = vi.fn<() => Promise<ModelCatalogEntry[]>>(async () => []);
 
 const resolveAuthProfileEligibilityMock = vi.fn<
@@ -23,7 +25,18 @@ type ProviderAuthInput = { cfg: OpenClawConfig; provider: string };
 
 vi.mock("../../agents/prepared-model-catalog.js", () => ({
   readPreparedModelCatalog: loadModelCatalogMock,
+  getPreparedModelCatalogSnapshot: () => mockPublishedCatalog,
 }));
+vi.mock("./list.probe.models.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./list.probe.models.js")>();
+  return {
+    ...actual,
+    loadProbeModelCatalog: (...params: Parameters<typeof actual.loadProbeModelCatalog>) =>
+      mockProbeCatalog === undefined
+        ? actual.loadProbeModelCatalog(...params)
+        : Promise.resolve(mockProbeCatalog),
+  };
+});
 vi.mock("../../agents/model-auth.js", () => ({
   hasSyntheticLocalProviderAuthConfig: ({ cfg, provider }: ProviderAuthInput) => {
     const configured = cfg.models?.providers?.[provider];
@@ -240,6 +253,8 @@ describe("buildProbeTargets", () => {
       order: { anthropic: ["anthropic:default"] },
     };
     mockAgentStore = undefined;
+    mockProbeCatalog = undefined;
+    mockPublishedCatalog = undefined;
     loadModelCatalogMock.mockReset().mockResolvedValue([]);
     resolveAuthProfileEligibilityMock.mockClear();
     resolveSecretRefStringMock.mockReset().mockResolvedValue("resolved-secret");
@@ -248,6 +263,55 @@ describe("buildProbeTargets", () => {
       reasonCode: "invalid_expires",
     });
   });
+
+  it.each([false, true])(
+    "keeps live-only routes in profile classification (direct=%s)",
+    async (direct) => {
+      const row: ModelCatalogEntry = {
+        provider: "groq",
+        id: "synthetic-live-only-chat",
+        name: "Live chat",
+        api: "openai-completions",
+        baseUrl: "https://api.groq.com/openai/v1",
+      };
+      mockStore = {
+        version: 1,
+        profiles: {
+          "groq:transcription": createApiKeyCredential("groq", "synthetic-private-key"),
+          "groq:chat": createApiKeyCredential("groq", "synthetic-chat-key"),
+        },
+        order: { groq: ["groq:chat", "groq:transcription"] },
+      };
+      mockProbeCatalog = [row];
+      mockPublishedCatalog = { entries: [row], routeVariants: [row] };
+      const cfg: OpenClawConfig = {
+        tools: {
+          media: {
+            models: [
+              {
+                provider: "groq",
+                profile: "groq:transcription",
+                capabilities: ["audio"],
+                baseUrl: "https://transcription.example.test/v1",
+              },
+            ],
+          },
+        },
+      };
+      const result = await plan({
+        cfg,
+        providers: ["groq"],
+        modelCandidates: direct ? [`groq/${row.id}`] : [],
+      });
+      expect(result.targets).toMatchObject([
+        { profileId: "groq:chat", model: { provider: "groq", model: row.id } },
+      ]);
+      expect(result.targets).toHaveLength(1);
+      expect(result.results).toMatchObject([
+        { profileId: "groq:transcription", status: "skipped", reasonCode: "media_endpoint" },
+      ]);
+    },
+  );
 
   it("uses runtime auth and the first eligible catalog model for automatic local probes", async () => {
     emptyStore();

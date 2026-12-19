@@ -39,6 +39,7 @@ import {
   resolveUsableCustomProviderApiKey,
 } from "../../agents/model-auth.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../../agents/model-selection.js";
+import { getPreparedModelCatalogSnapshot } from "../../agents/prepared-model-catalog.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { prepareLocalCapabilityAccountSecrets } from "../../cli/capability-cli/local-account-secrets.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
@@ -278,8 +279,22 @@ export async function buildProbeTargets(params: {
       modelCandidates: configuredProbeModelRefs(cfg, params.agentId ?? resolveDefaultAgentId(cfg)),
       workspaceDir,
     };
+    const knownCatalog = candidates.size
+      ? (getPreparedModelCatalogSnapshot({
+          config: cfg,
+          agentId: params.agentId,
+          agentDir,
+          workspaceDir,
+        })?.entries ?? [])
+      : [];
     for (const provider of requestedProviders) {
       const providerKey = normalizeProviderId(provider);
+      const model = candidates.get(providerKey);
+      const modelRoute = model
+        ? knownCatalog.find(
+            (row) => normalizeProviderId(row.provider) === providerKey && row.id === model,
+          )
+        : undefined;
       const binding = resolveProviderEntryApiKeyProfileReference({
         cfg,
         provider: providerKey,
@@ -296,7 +311,8 @@ export async function buildProbeTargets(params: {
             profileId,
             profile: store.profiles[profileId],
             configBound: binding.kind === "profile" && binding.profileId === profileId,
-            model: candidates.get(providerKey),
+            model,
+            modelRoute,
           })
         ) {
           const excluded = audioOnlyProfiles.get(providerKey) ?? new Set<string>();
@@ -495,6 +511,11 @@ export async function buildProbeTargets(params: {
               profile,
               configBound: isConfigBoundProfile,
               model: profileModel.model,
+              modelRoute: catalog.find(
+                (row) =>
+                  normalizeProviderId(row.provider) === providerKey &&
+                  row.id === profileModel.model,
+              ),
             })
           : audioOnlyProfiles.get(providerKey)?.has(profileId);
       if (mediaSkipped) {

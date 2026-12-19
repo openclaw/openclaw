@@ -78,6 +78,7 @@ export async function isAudioOnlyProbeProfile(params: {
   configBound: boolean;
   providerRegistry: MediaUnderstandingCapabilityRegistry;
   model?: string;
+  modelRoute?: Pick<ModelCatalogEntry, "api" | "baseUrl">;
   modelCandidates: string[];
   workspaceDir?: string;
 }): Promise<boolean> {
@@ -120,20 +121,24 @@ export async function isAudioOnlyProbeProfile(params: {
   let resolution = resolveRoutes({ modelId: params.model });
   let observedRoutes: Pick<ModelCatalogEntry, "api" | "baseUrl">[] = [];
   if (!surface?.resolveModelRoutes || resolution?.kind === "indeterminate") {
-    const { loadManifestModelCatalog, overlayConfiguredModelCatalog } =
-      await import("../../agents/model-catalog.js");
-    observedRoutes = overlayConfiguredModelCatalog({
-      catalog: loadManifestModelCatalog({ config: cfg, workspaceDir: params.workspaceDir }),
-      config: cfg,
-      workspaceDir: params.workspaceDir,
-    })
-      .filter(
-        (row) =>
-          normalizeProviderId(row.provider) === provider &&
-          row.inference?.chat !== false &&
-          (!params.model || surface?.resolveModelRoutes !== undefined || row.id === params.model),
-      )
-      .map(({ api, baseUrl }) => ({ api, baseUrl }));
+    if (params.modelRoute) {
+      observedRoutes = [{ api: params.modelRoute.api, baseUrl: params.modelRoute.baseUrl }];
+    } else {
+      const { loadManifestModelCatalog, overlayConfiguredModelCatalog } =
+        await import("../../agents/model-catalog.js");
+      observedRoutes = overlayConfiguredModelCatalog({
+        catalog: loadManifestModelCatalog({ config: cfg, workspaceDir: params.workspaceDir }),
+        config: cfg,
+        workspaceDir: params.workspaceDir,
+      })
+        .filter(
+          (row) =>
+            normalizeProviderId(row.provider) === provider &&
+            row.inference?.chat !== false &&
+            (!params.model || surface?.resolveModelRoutes !== undefined || row.id === params.model),
+        )
+        .map(({ api, baseUrl }) => ({ api, baseUrl }));
+    }
     resolution = resolveRoutes({ modelId: params.model, observedRoutes });
   }
   const routes =
