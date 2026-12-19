@@ -8,6 +8,7 @@ import {
   type AgentHarnessAttemptParamsV2,
   type AgentMessage,
   buildAgentRuntimePlan,
+  onAgentEvent as subscribeAgentEvent,
   type setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -1664,10 +1665,16 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "",
     },
     {
-      name: "visible segments",
-      events: [chunk("First."), tool, chunk("Second.")],
+      name: "visible segments across thought without tools",
+      events: [chunk("First."), thought, chunk("Second.")],
       text: "First.\n\nSecond.",
       visible: "First.\n\nSecond.",
+    },
+    {
+      name: "visible segments across a tool call",
+      events: [chunk("First."), tool, chunk("Second.")],
+      text: "Second.",
+      visible: "Second.",
     },
     {
       name: "literal repeated token",
@@ -1676,10 +1683,16 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "NO_REPLYNO_REPLY",
     },
     {
-      name: "punctuated token",
-      events: [chunk("NO_REPLY."), tool, chunk("Visible.")],
+      name: "punctuated token across thought",
+      events: [chunk("NO_REPLY."), thought, chunk("Visible.")],
       text: "NO_REPLY.\n\nVisible.",
       visible: "NO_REPLY.\n\nVisible.",
+    },
+    {
+      name: "punctuated token before a tool call",
+      events: [chunk("NO_REPLY."), tool, chunk("Visible.")],
+      text: "Visible.",
+      visible: "Visible.",
     },
     {
       name: "mixed text after a token",
@@ -1712,10 +1725,16 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "",
     },
     {
-      name: "partial token across anonymous tool updates",
-      events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
+      name: "partial token across thought",
+      events: [chunk("NO_"), thought, chunk("REPLY is literal.")],
       text: "NO_\n\nREPLY is literal.",
       visible: "NO_\n\nREPLY is literal.",
+    },
+    {
+      name: "partial token across anonymous tool updates",
+      events: [chunk("NO_"), tool, chunk("REPLY is literal.")],
+      text: "REPLY is literal.",
+      visible: "REPLY is literal.",
     },
     {
       name: "silent Antigravity wake-up replies after a response",
@@ -1804,14 +1823,352 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     const assistantEvents = onAgentEvent.mock.calls
       .map(([event]) => event)
       .filter((event) => event.stream === "assistant");
-    expect(assistantEvents.map((event) => event.data.delta).join("")).toBe(scenario.visible);
+    const streamedText = assistantEvents.reduce(
+      (current, event) =>
+        event.data.replace
+          ? String(event.data.text ?? "")
+          : current + String(event.data.delta ?? ""),
+      "",
+    );
+    expect(streamedText).toBe(scenario.visible);
     if (scenario.visible) {
+      expect(assistantEvents.length).toBeGreaterThan(0);
+      expect(
+        assistantEvents.every(
+          (event) =>
+            event.data.itemId === result.assistantTranscriptIdempotencyKey &&
+            event.data.replaceable === true,
+        ),
+      ).toBe(true);
       expect(onPartialReply.mock.calls.at(-1)?.[0].text).toBe(scenario.visible);
     } else {
       expect(assistantEvents).toEqual([]);
       expect(onPartialReply).not.toHaveBeenCalled();
     }
   });
+  it("keeps only the final post-tool answer when multiple pre-tool narration segments precede tools", async () => {
+    const toolEvent = (id: string, status: "in_progress" | "completed"): AcpRuntimeEvent => ({
+      type: "tool_call",
+      toolCallId: id,
+      status,
+      text: `${id} ${status}`,
+    });
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        for (const event of [
+          chunk("Checking the reminders skill..."),
+          toolEvent("t-1", "in_progress"),
+          toolEvent("t-1", "completed"),
+          chunk("Reading the reminders skill..."),
+          toolEvent("t-2", "in_progress"),
+          toolEvent("t-2", "completed"),
+          chunk("Checking the reminder helper..."),
+          toolEvent("t-3", "in_progress"),
+          toolEvent("t-3", "completed"),
+          chunk("Adding the 8:00 AM reminder..."),
+          toolEvent("t-4", "in_progress"),
+          toolEvent("t-4", "completed"),
+          chunk("Set for "),
+          chunk("today at 8:00 AM."),
+        ]) {
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onAgentEventSpy = vi.fn();
+    const onPartialReply = vi.fn();
+    const onAssistantMessageStart = vi.fn();
+    const publishedEvents: Array<{
+      stream: string;
+      data: Record<string, unknown>;
+      assistantProjection?: unknown;
+    }> = [];
+    const unsubscribe = subscribeAgentEvent((evt) => {
+      publishedEvents.push({
+        stream: evt.stream,
+        data: evt.data,
+        assistantProjection: (evt as { assistantProjection?: unknown }).assistantProjection,
+      });
+    });
+    let result: Awaited<ReturnType<typeof runAttempt>>;
+    try {
+      result = await runAttempt(
+        makeInput({ onAgentEvent: onAgentEventSpy, onPartialReply, onAssistantMessageStart }),
+      );
+    } finally {
+      unsubscribe();
+    }
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["Set for today at 8:00 AM."]);
+    expect(result.lastAssistant?.content).toEqual([
+      { type: "text", text: "Set for today at 8:00 AM." },
+    ]);
+    expect(onPartialReply.mock.calls.at(-1)?.[0].text).toBe("Set for today at 8:00 AM.");
+    expect(onAssistantMessageStart).toHaveBeenCalledTimes(5);
+    const assistantEvents = onAgentEventSpy.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.stream === "assistant");
+    expect(result.assistantTranscriptIdempotencyKey).toEqual(expect.any(String));
+    expect(
+      assistantEvents.every(
+        (event) =>
+          event.data.itemId === result.assistantTranscriptIdempotencyKey &&
+          event.data.replaceable === true,
+      ),
+    ).toBe(true);
+    const preambleEvents = publishedEvents.filter(
+      (event) => event.stream === "item" && event.data.kind === "preamble",
+    );
+    expect(preambleEvents.map((event) => event.data.progressText)).toEqual([
+      "Checking the reminders skill...",
+      "Reading the reminders skill...",
+      "Checking the reminder helper...",
+      "Adding the 8:00 AM reminder...",
+    ]);
+    expect(
+      preambleEvents.every(
+        (event) =>
+          event.data.phase === "end" &&
+          typeof event.data.itemId === "string" &&
+          event.data.itemId.includes(":acp:commentary:"),
+      ),
+    ).toBe(true);
+    expect(preambleEvents.map((event) => event.assistantProjection)).toEqual(
+      Array.from({ length: 4 }, () => ({
+        itemId: result.assistantTranscriptIdempotencyKey,
+        text: "",
+        replace: true,
+      })),
+    );
+    expect(assistantEvents.at(-2)?.data).toMatchObject({
+      itemId: result.assistantTranscriptIdempotencyKey,
+      text: "Set for ",
+      delta: "",
+      replace: true,
+      replaceable: true,
+    });
+    expect(assistantEvents.at(-1)?.data).toMatchObject({
+      itemId: result.assistantTranscriptIdempotencyKey,
+      text: "Set for today at 8:00 AM.",
+      delta: "today at 8:00 AM.",
+      replaceable: true,
+    });
+    expect(assistantEvents.at(-1)?.data).not.toHaveProperty("replace");
+  });
+  it("preserves the last pre-tool text when no post-tool text follows", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        await params.onOutputEvent?.(chunk("Checking status..."));
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "t-1",
+          status: "completed",
+          text: "Read done",
+        });
+        await params.onOutputEvent?.(chunk("Updated the reminder."));
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "t-2",
+          status: "completed",
+          text: "Write done",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput());
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["Updated the reminder."]);
+    expect(result.lastAssistant?.content).toEqual([
+      { type: "text", text: "Updated the reminder." },
+    ]);
+  });
+  it("keeps multi-segment post-tool answers without re-including pre-tool commentary", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        for (const event of [
+          chunk("Checking..."),
+          tool,
+          chunk("Paragraph one."),
+          thought,
+          chunk("Paragraph two."),
+        ]) {
+          await params.onOutputEvent?.(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput());
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["Paragraph one.\n\nParagraph two."]);
+  });
+  it("emits pre-tool commentary once per tool phase before tool start when onCommentaryText is enabled", async () => {
+    const order: string[] = [];
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        await params.onOutputEvent?.(chunk("Checking..."));
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "t-1",
+          status: "in_progress",
+          text: "Reading",
+        });
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "t-1",
+          status: "completed",
+          text: "Read done",
+        });
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "t-2",
+          status: "completed",
+          text: "Second read done",
+        });
+        await params.onOutputEvent?.(chunk("NO_REPLY"));
+        await params.onOutputEvent?.({
+          type: "tool_call",
+          toolCallId: "t-3",
+          status: "completed",
+          text: "Third tool done",
+        });
+        await params.onOutputEvent?.(chunk("All set."));
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onCommentaryText = vi.fn(async (payload: { itemId: string; text: string }) => {
+      order.push(`commentary:${payload.text}`);
+    });
+    const onAgentEvent = vi.fn(
+      (event: { stream: string; data: { phase?: string; toolCallId?: string } }) => {
+        if (event.stream === "tool" && event.data.phase === "start") {
+          order.push(`tool:${event.data.toolCallId}`);
+        }
+      },
+    );
+    const result = await runAttempt(makeInput({ onCommentaryText, onAgentEvent }));
+    expect(result.terminal.kind).toBe("ok");
+    expect(onCommentaryText).toHaveBeenCalledTimes(1);
+    expect(onCommentaryText).toHaveBeenCalledWith({
+      itemId: expect.stringContaining(":acp:commentary:1"),
+      text: "Checking...",
+    });
+    expect(order.slice(0, 2)).toEqual(["commentary:Checking...", "tool:t-1"]);
+    expect(result.assistantTexts).toEqual(["All set."]);
+  });
+  it("routes pre-tool commentary through block streaming or commentary payloads depending on flush callback", async () => {
+    const runWith = async (overrides: Record<string, unknown>) => {
+      streamMock.consume.mockImplementationOnce(
+        async (params: {
+          onPromptStarted?: () => void;
+          onOutputEvent?: (event: AcpRuntimeEvent) => Promise<void>;
+        }) => {
+          params.onPromptStarted?.();
+          await params.onOutputEvent?.(chunk("Working on it..."));
+          await params.onOutputEvent?.(tool);
+          await params.onOutputEvent?.(chunk("Done."));
+          return { sawOutput: true, terminalStatus: "completed" };
+        },
+      );
+      return await runAttempt(makeInput(overrides));
+    };
+
+    const blockReply = vi.fn();
+    const blockFlush = vi.fn();
+    const streamed = await runWith({ onBlockReply: blockReply, onBlockReplyFlush: blockFlush });
+    expect(blockReply).toHaveBeenCalledTimes(1);
+    expect(blockReply).toHaveBeenCalledWith({ text: "Working on it..." });
+    expect(blockFlush).toHaveBeenCalledWith({ reason: "tool_start", assistantMessageIndex: 0 });
+    expect(streamed.assistantTexts).toEqual(["Done."]);
+
+    const commentaryBlockReply = vi.fn();
+    const commentary = await runWith({ onBlockReply: commentaryBlockReply });
+    expect(commentaryBlockReply).toHaveBeenCalledTimes(1);
+    expect(commentaryBlockReply).toHaveBeenCalledWith({
+      text: "Working on it...",
+      isCommentary: true,
+    });
+    expect(commentary.assistantTexts).toEqual(["Done."]);
+
+    const silentCommentary = vi.fn();
+    const silentBlockReply = vi.fn();
+    await runWith({
+      silentExpected: true,
+      onCommentaryText: silentCommentary,
+      onBlockReply: silentBlockReply,
+    });
+    expect(silentCommentary).not.toHaveBeenCalled();
+    expect(silentBlockReply).not.toHaveBeenCalled();
+  });
+  it("does not glue pre-tool commentary onto a recovered Antigravity retry answer", async () => {
+    let prompts = 0;
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        prompts += 1;
+        await params.onPromptStarted?.({ authoritative: true });
+        if (prompts === 1) {
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "Checking reminders...",
+          });
+          await params.onOutputEvent?.({
+            type: "tool_call",
+            toolCallId: "read-1",
+            status: "completed",
+            text: "Read complete",
+          });
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+          });
+        } else {
+          await params.onOutputEvent?.({
+            type: "text_delta",
+            stream: "output",
+            text: "Set for 8:00 AM.",
+          });
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const onPartialReply = vi.fn();
+    const onCommentaryText = vi.fn();
+    const result = await runAttempt(
+      makeInput({ onPartialReply, onCommentaryText }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    expect(result.terminal.kind).toBe("ok");
+    expect(prompts).toBe(2);
+    expect(onCommentaryText).toHaveBeenCalledTimes(1);
+    expect(onCommentaryText).toHaveBeenCalledWith({
+      itemId: expect.stringContaining(":acp:commentary:1"),
+      text: "Checking reminders...",
+    });
+    expect(result.assistantTexts).toEqual(["Set for 8:00 AM."]);
+    expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("NOT_FOUND");
+  }, 10_000);
   it("does not flush a buffered prefix after Stop", async () => {
     const controller = new AbortController();
     const lateText: string[] = [];
