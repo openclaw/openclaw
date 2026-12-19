@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
-import { enqueueDelivery } from "./delivery-queue-storage.js";
+import { enqueueDelivery, enqueueDeliveryOnce } from "./delivery-queue-storage.js";
 import {
   loadPendingDeliveries,
   asDeliverFn,
   createRecoveryLog,
   installDeliveryQueueTmpDirHooks,
+  readQueueStatus,
   setQueuedEntryState,
 } from "./delivery-queue.test-helpers.js";
 
@@ -16,6 +17,47 @@ describe("outbound delivery recovery retry backoff", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each(["restart-sentinel-notice:agent:main:main:123", "update-run-finished:saved-update"])(
+    "exhausts the final offline attempt for a notice saved before upgrade (%s)",
+    async (noticeId) => {
+      const stateDir = tmpDir();
+      const { id } = await enqueueDeliveryOnce(
+        {
+          channel: "demo-channel-a",
+          to: "+1",
+          payloads: [{ text: "restart complete" }],
+          completionRetention: "permanent",
+          maxRetries: 45,
+        },
+        noticeId,
+        stateDir,
+      );
+      setQueuedEntryState(stateDir, id, {
+        retryCount: 44,
+        lastAttemptAt: Date.now() - 10_000_000,
+      });
+      const [saved] = await loadPendingDeliveries(stateDir);
+      expect(saved).not.toHaveProperty("countOfflineAttempts");
+      const deliver = vi.fn().mockRejectedValue(
+        new PlatformMessageNotDispatchedError("offline", {
+          cause: undefined,
+          retryable: "when_connected",
+        }),
+      );
+      const recover = () =>
+        recoverPendingDeliveries({ deliver, log: createRecoveryLog(), cfg: {}, stateDir });
+
+      expect(await recover()).toMatchObject({ failed: 1, deferredBackoff: 0 });
+      expect(await loadPendingDeliveries(stateDir)).toMatchObject([
+        { id, attemptCount: 45, retryCount: 45 },
+      ]);
+      expect(await recover()).toMatchObject({ skippedMaxRetries: 1 });
+      expect(await loadPendingDeliveries(stateDir)).toEqual([]);
+      expect(readQueueStatus(stateDir, id)).toBe("failed");
+      expect(deliver).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves the last attempt while disconnected and charges an ordinary failure", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });

@@ -113,7 +113,6 @@ export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceip
   >;
   legacyPreparedContentUnavailable?: true;
   maxRetries?: number;
-  countOfflineAttempts?: true;
 };
 
 export interface LegacyQueuedDelivery extends Omit<

@@ -908,7 +908,7 @@ async function drainQueuedEntry(
     const stopped = isOutboundDeliveryAdmissionClosedError(err);
     if (
       stopped ||
-      (!entry.countOfflineAttempts &&
+      (entry.completionRetention !== "permanent" &&
         !hasSendEvidence &&
         owner.custody === "held" &&
         isProvenBatchNotSent(err, payloadOutcomes, isDeliveryWaitingForConnection))

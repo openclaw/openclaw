@@ -123,7 +123,6 @@ function createQueuedDelivery(
     legacyUnknownSendReconciliation: params.legacyUnknownSendReconciliation,
     legacyPreparedContentUnavailable: params.legacyPreparedContentUnavailable,
     maxRetries: params.maxRetries,
-    countOfflineAttempts: params.countOfflineAttempts,
     retryCount: 0,
     attemptCount: 0,
   };

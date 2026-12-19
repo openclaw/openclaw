@@ -463,9 +463,10 @@ duplicate messages.
 For a channel that needs a connected listener, pass
 `{ cause: error, retryable: "when_connected" }` when the listener is unavailable
 before dispatch. Recovery restores the reserved attempt when all failures
-in the batch report this condition and there is no send evidence, unless the
-producer counts offline attempts toward its limit. Ordinary network failures
-still use retries.
+in the batch report this condition and there is no send evidence. Messages with
+permanent completion retention, such as gateway lifecycle notices, still count
+offline attempts toward their retry limit. Ordinary network failures still use
+retries.
 
 For a permanent local preflight rejection, such as an unresolved account owner,
 pass `{ cause: error, retryable: false }`. The delivery failed without dispatch;
