@@ -277,7 +277,10 @@ it("accepts only the bound loader popup, sending only the public key once", asyn
   const open = vi.spyOn(window, "open").mockReturnValue(source);
   await waitForSolid(() => expect(button(container, "Save recovery kit")).toBeDefined());
   button(container, "Save recovery kit")!.click();
-  expect(open).toHaveBeenCalledWith("/_loader/v2.html?member-kit", "_blank");
+  expect(open).toHaveBeenCalledWith(
+    new URL("/_loader/v2.html?member-kit", location.href).href,
+    "_blank",
+  );
   const recoveryKey = "A".repeat(3456);
   const data = {
     ...identity,

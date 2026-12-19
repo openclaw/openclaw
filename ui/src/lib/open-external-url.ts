@@ -75,3 +75,11 @@ export function openExternalUrlSafe(
   }
   return opened;
 }
+
+export function openSameOriginWindow(path: string): WindowProxy | null {
+  const url = URL.parse(path, window.location.href);
+  if (!url || url.origin !== window.location.origin) {
+    return null;
+  }
+  return window.open(url.href, "_blank");
+}
