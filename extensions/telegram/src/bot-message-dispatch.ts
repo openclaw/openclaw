@@ -611,17 +611,13 @@ export const dispatchTelegramMessage = async (
             throw err;
           }
         }
-        if (!isCurrentTopicBot()) {
-          logVerbose("auto-topic-label: account bot changed during rename");
-          return;
-        }
         try {
           const saved = await updateTopicMetadata(
             dispatchContext.chatId,
             topicThreadId,
             { name: label },
             topicNameScope,
-            { generatedFrom: observed },
+            { generatedFrom: observed, isCurrentBot: isCurrentTopicBot },
           );
           if (!saved) {
             logVerbose("auto-topic-label: cached title changed during rename");
