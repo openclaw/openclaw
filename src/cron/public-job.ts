@@ -3,6 +3,7 @@ import type { CronJob, CronStoredJob } from "./types.js";
 
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
+    openClawIdSuspension: _openClawIdSuspension,
     requiresOperatorSource,
     pluginCommand: _pluginCommand,
     operatorSource,

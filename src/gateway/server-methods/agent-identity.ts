@@ -2,10 +2,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { validateAgentIdentityParams } from "../../../packages/gateway-protocol/src/index.js";
 import { resolvePublicAgentAvatarSource } from "../../agents/identity-avatar.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveGatewayAssistantAvatar } from "../assistant-avatar.js";
 import { resolveAssistantIdentity } from "../assistant-identity.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import { invalidSessionRequest } from "../session-request-error.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -17,10 +18,15 @@ export const agentIdentityGetHandler: GatewayRequestHandlers["agent.identity.get
   if (!assertValidParams(params, validateAgentIdentityParams, "agent.identity.get", respond)) {
     return;
   }
-  const agentIdRaw = normalizeOptionalString(params.agentId) ?? "";
   const sessionKeyRaw = normalizeOptionalString(params.sessionKey) ?? "";
   const cfg = context.getRuntimeConfig();
-  let agentId = agentIdRaw ? normalizeAgentId(agentIdRaw) : undefined;
+  const selector =
+    params.agentId === undefined ? undefined : normalizeAgentIdSelectorStrict(params.agentId);
+  if (selector && !selector.ok) {
+    respond(false, undefined, invalidSessionRequest(`Unknown agent id "${params.agentId}"`).error);
+    return;
+  }
+  let agentId = selector?.value;
   if (sessionKeyRaw || !agentId) {
     const resolved = resolveRequestedSessionAgentId(cfg, sessionKeyRaw || "main", agentId);
     if (!resolved.ok) {

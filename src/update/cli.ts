@@ -391,7 +391,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let lastLine = "";
   const logProgress = (run: UpdateRunRecord) => {
     const step = run.steps.at(-1)?.step ?? run.phase;
-    const line = step.startsWith("notice:") ? run.phase : `${run.phase}: ${step}`;
+    const line =
+      step === run.phase || step.startsWith("notice:") ? run.phase : `${run.phase}: ${step}`;
     if (!opts.json && line !== lastLine) {
       defaultRuntime.log(line);
       lastLine = line;

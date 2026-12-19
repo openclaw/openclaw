@@ -1,4 +1,4 @@
-import type { NpmProjectInstallEnvOptions } from "./npm-install-env.js";
+import type { NpmConfigScope, NpmProjectInstallEnvOptions } from "./npm-install-env.js";
 import { createNpmProjectInstallEnv, findExplicitNpmConfigKeys } from "./npm-install-env.js";
 
 type SafeNpmInstallEnvOptions = NpmProjectInstallEnvOptions & {
@@ -40,14 +40,21 @@ export function createSafeNpmInstallEnv(
       npm_config_yes: "true",
     });
   }
-  const sourcePolicies = findExplicitNpmConfigKeys(nextEnv, ["allow-git", "allow-remote"], options);
+  applyNpmDependencySourceDefaults(nextEnv, options);
+  return nextEnv;
+}
+
+export function applyNpmDependencySourceDefaults(
+  env: NodeJS.ProcessEnv,
+  scope: NpmConfigScope = {},
+): void {
+  const sourcePolicies = findExplicitNpmConfigKeys(env, ["allow-git", "allow-remote"], scope);
   if (!sourcePolicies.has("allow-git")) {
-    nextEnv.npm_config_allow_git = "all";
+    env.npm_config_allow_git = "all";
   }
   if (!sourcePolicies.has("allow-remote")) {
-    nextEnv.npm_config_allow_remote = "all";
+    env.npm_config_allow_remote = "all";
   }
-  return nextEnv;
 }
 
 export function createSafeNpmInstallArgs(options: SafeNpmInstallArgsOptions = {}): string[] {

@@ -38,10 +38,15 @@ import {
   resolveProviderCreateTarget,
 } from "./session-catalog-provider-access.js";
 import { readAuthorizedSessionCatalog } from "./session-catalog-read.js";
-import { catalogError } from "./session-catalog-result.js";
+import { catalogError, respondMissingSessionCatalog } from "./session-catalog-result.js";
 import { resolveSessionCatalogRoute } from "./session-catalog-route.js";
 import { resolveSessionCatalogThreadVisibility } from "./session-catalog-visibility.js";
-import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  RespondFn,
+} from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 export function resolveSessionCatalogProvider(
@@ -75,12 +80,17 @@ export function resolveRegisteredCatalogCreateTarget(
     : resolved;
 }
 
-function registrationOrRespond(catalogId: string, respond: RespondFn) {
+function registrationOrRespond(
+  method: string,
+  catalogId: string,
+  respond: RespondFn,
+  context: Pick<GatewayRequestContext, "unavailableGatewayMethods">,
+) {
   const registration = catalogRegistrationSnapshot().registrations.find(
     (candidate) => candidate.provider.id === catalogId,
   );
   if (!registration) {
-    respondError(respond, ErrorCodes.INVALID_REQUEST, `unknown session catalog: ${catalogId}`);
+    respondMissingSessionCatalog({ method, catalogId, respond, context });
   }
   return registration;
 }
@@ -149,7 +159,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
     "sessions.catalog.resolve",
     validateSessionsCatalogContinueParams,
     async (options) => {
-      const provider = registrationOrRespond(options.params.catalogId, options.respond)?.provider;
+      const provider = registrationOrRespond(
+        "sessions.catalog.resolve",
+        options.params.catalogId,
+        options.respond,
+        options.context,
+      )?.provider;
       if (!provider) {
         return;
       }
@@ -187,7 +202,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
     validateSessionsCatalogReadParams,
     async (options) => {
       const { params: request, respond, context, client } = options;
-      const provider = registrationOrRespond(request.catalogId, respond)?.provider;
+      const provider = registrationOrRespond(
+        "sessions.catalog.read",
+        request.catalogId,
+        respond,
+        context,
+      )?.provider;
       if (!provider) {
         return;
       }
@@ -226,7 +246,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
         sessionMutationCommitGuard,
         signal,
       } = options;
-      const registration = registrationOrRespond(request.catalogId, respond);
+      const registration = registrationOrRespond(
+        "sessions.catalog.continue",
+        request.catalogId,
+        respond,
+        context,
+      );
       if (!registration) {
         return;
       }
@@ -447,7 +472,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
     validateSessionsCatalogImportParams,
     async (options) => {
       const { params: request, respond, client, context, sessionMutationCommitGuard } = options;
-      const provider = registrationOrRespond(request.catalogId, respond)?.provider;
+      const provider = registrationOrRespond(
+        "sessions.catalog.import",
+        request.catalogId,
+        respond,
+        context,
+      )?.provider;
       if (!provider) {
         return;
       }
@@ -505,7 +535,12 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
     validateSessionsCatalogArchiveParams,
     async (options) => {
       const { params: request, respond, context } = options;
-      const provider = registrationOrRespond(request.catalogId, respond)?.provider;
+      const provider = registrationOrRespond(
+        "sessions.catalog.archive",
+        request.catalogId,
+        respond,
+        context,
+      )?.provider;
       if (!provider) {
         return;
       }
