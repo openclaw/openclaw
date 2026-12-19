@@ -1138,7 +1138,10 @@ export function selectSwitchView(params: {
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
   const pointer = selection.pointer ? pointerMessage(selection.pointer) : undefined;
-  if ((idle && !pendingReplies.length) || (switched && anchor === turns.length)) {
+  if (
+    (idle && !pendingReplies.length) ||
+    (switched && anchor === turns.length && !pendingReplies.some(recordsContextHandoff))
+  ) {
     const replay = idle ? selectSwitchView({ ...params, idleReturn: undefined }) : undefined;
     const replayBytes = replay
       ? replay.messages

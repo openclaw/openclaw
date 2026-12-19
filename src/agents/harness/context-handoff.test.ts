@@ -193,7 +193,7 @@ it("replays a small history whole after a switch", () => {
   expect(viewOf([...exchange(A, 0), ...exchange(A, 1)], B)).toBeUndefined();
 });
 
-it("keeps full history when a cold switch would save less than 15%, including tool rounds", () => {
+it("keeps cold-switch decisions through tool rounds", () => {
   const history = [
     userTurn(
       `Review this repository overview: ${"installation and channel requirements. ".repeat(1_800)}`,
@@ -220,18 +220,29 @@ it("keeps full history when a cold switch would save less than 15%, including to
     reply(B, "Checking installation", "install"),
     toolResult("install", "Node.js is required"),
   ];
-  expect(
-    selectView({
-      messages: [...history, ...pending],
-      pendingStart: history.length,
-      route: B,
-      maxBytes: resolveHandoffMaxBytes({ contextTokens: 1_000_000 }),
-      now: clock,
-      cacheLifetimeMs: () => undefined,
-      pointer: () => ({ sessionKey: "agent:main:test", historyTool: true }),
-      entryId: () => undefined,
+  const params = {
+    pendingStart: history.length,
+    route: B,
+    maxBytes: resolveHandoffMaxBytes({ contextTokens: 1_000_000 }),
+    now: clock,
+    cacheLifetimeMs: () => undefined,
+    pointer: () => ({ sessionKey: "agent:main:test", historyTool: true }),
+    entryId: (message: AgentMessage) => String(Reflect.get(message, "timestamp")),
+  };
+  expect(selectView({ ...params, messages: [...history, ...pending] })).toBeUndefined();
+  const first = selectView({
+    ...params,
+    messages: [...history, pending[0]!],
+    checkpoint: () => ({
+      summary: "Review the repository installation and channel requirements.",
+      firstKeptEntryId: params.entryId(history[1]!),
+      tokensBefore: 20_000,
     }),
-  ).toBeUndefined();
+  })!;
+  const accepted = [pending[0]!, withContextHandoff(pending[1]!, first.record!), pending[2]!];
+  const retry = selectView({ ...params, messages: [...history, ...accepted] });
+  expect(retry?.record).toBeDefined();
+  expect(retry?.messages.slice(-accepted.length)).toEqual(accepted);
 });
 
 it("keeps one bounded, byte-stable prefix on the switched model's later turns", () => {
