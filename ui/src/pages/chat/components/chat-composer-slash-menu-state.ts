@@ -5,11 +5,14 @@ import {
   SLASH_COMMANDS,
   executesInlineImmediately,
   findInlineSlashCompletion,
+  getSkillDisplayName,
   getSlashCommandCompletions,
   getSlashCommandDescription,
   type InlineSlashCompletion,
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
+import { prepareComposerInput, readComposerEditor } from "../../../lib/composer-input.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 import {
   beginInlineFreeformSlashArguments,
@@ -48,6 +51,7 @@ export type SlashMenuState = {
   slashMenuArgItems: string[];
   slashMenuArgDraft: string | null;
   slashMenuCompletion: InlineSlashCompletion | null;
+  pendingSkillPick: AbortController | null;
 };
 
 export type SlashMenuHost = SkillMenuHost & {
@@ -94,7 +98,10 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
   if (!cmd) {
     return "";
   }
-  const command = `/${cmd.name}${cmd.args ? ` ${cmd.args}` : ""}`;
+  const command =
+    cmd.source === "skill"
+      ? getSkillDisplayName(cmd)
+      : `/${cmd.name}${cmd.args ? ` ${cmd.args}` : ""}`;
   return `${command} ${getSlashCommandDescription(cmd)}`;
 }
 
@@ -110,9 +117,16 @@ export function createSlashMenu() {
     slashMenuArgItems: [],
     slashMenuArgDraft: null,
     slashMenuCompletion: null,
+    pendingSkillPick: null,
   });
 
+  function cancelSkillPick(state: SlashMenuState): void {
+    state.pendingSkillPick?.abort();
+    state.pendingSkillPick = null;
+  }
+
   function resetSlashMenuState(state: SlashMenuState): void {
+    cancelSkillPick(state);
     state.slashMenuOpen = false;
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
@@ -140,6 +154,7 @@ export function createSlashMenu() {
     args: string[],
     draft: string,
   ) {
+    cancelSkillPick(state);
     const selectedArg =
       state.slashMenuMode === "args" && state.slashMenuArgDraft === draft
         ? state.slashMenuArgItems[state.slashMenuIndex]
@@ -188,6 +203,9 @@ export function createSlashMenu() {
     host: SlashMenuHost,
     opts: { skipSlashIntent?: boolean } = {},
   ): void {
+    if (state.pendingSkillPick) {
+      return;
+    }
     if (
       state.slashMenuMode === "freeform-args" &&
       state.slashMenuCompletion?.inline &&
@@ -282,6 +300,81 @@ export function createSlashMenu() {
     state.slashMenuArgDraft = null;
   }
 
+  function pickSkill(
+    name: string,
+    completion: InlineSlashCompletion,
+    state: SlashMenuState,
+    host: SlashMenuHost,
+  ): void {
+    const input = host.getTextarea();
+    const index = state.slashMenuItems.findIndex((item) => item.name === name);
+    if (!input || input.disabled || input.readOnly || index < 0) {
+      return;
+    }
+    const replacement = (completion.inline ? "$" : "/") + name;
+    const selected = { ...completion };
+    if (readComposerEditor(input)) {
+      resetSlashMenuState(state);
+      replaceSlashToken(replacement, selected, host);
+      return;
+    }
+    const prepared = prepareComposerInput(input);
+    if (!prepared) {
+      return;
+    }
+    const value = input.value;
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const pick = new AbortController();
+    state.slashMenuIndex = index;
+    state.pendingSkillPick = pick;
+    state.slashMenuOpen = false;
+    const cancel = () => setState(cancelSkillPick);
+    listen(input, "input", cancel, { signal: pick.signal });
+    listen(input, "compositionstart", cancel, { signal: pick.signal });
+    listen(
+      input,
+      "selectionchange",
+      () => {
+        if (input.selectionStart !== start || input.selectionEnd !== end) {
+          cancel();
+        }
+      },
+      { signal: pick.signal },
+    );
+    void prepared
+      .then((mount) => {
+        if (pick.signal.aborted) {
+          return;
+        }
+        if (
+          host.getTextarea() !== input ||
+          !input.isConnected ||
+          input.disabled ||
+          input.readOnly ||
+          input.value !== value ||
+          input.selectionStart !== start ||
+          input.selectionEnd !== end
+        ) {
+          cancel();
+          return;
+        }
+        cancel();
+        if (!mount()) {
+          return;
+        }
+        setState(resetSlashMenuState);
+        replaceSlashToken(replacement, selected, host);
+      })
+      .catch(() => {
+        if (!pick.signal.aborted) {
+          setState((draft) => {
+            draft.slashMenuOpen = true;
+          });
+        }
+      });
+  }
+
   function selectSlashCommand(
     cmd: SlashCommandDef,
     state: SlashMenuState,
@@ -289,6 +382,7 @@ export function createSlashMenu() {
     completeOnly = false,
   ): void {
     const completion = state.slashMenuCompletion;
+    cancelSkillPick(state);
     const leadingArgs =
       completion && !completion.inline ? host.getDraft().slice(completion.end).trim() : "";
     if (host.activateComposerMode?.(cmd, completion?.inline === true, leadingArgs || undefined)) {
@@ -303,6 +397,15 @@ export function createSlashMenu() {
       return;
     }
     const inlineReplacement = cmd.source === "skill" ? `$${cmd.name}` : `/${cmd.name}`;
+    if (
+      completion &&
+      cmd.source === "skill" &&
+      cmd.skillReferenceable === true &&
+      /^s_[a-z0-9_]{1,9}_[a-f0-9]{20}$/u.test(cmd.name)
+    ) {
+      pickSkill(cmd.name, completion, state, host);
+      return;
+    }
     if (
       state.slashMenuCompletion?.inline &&
       cmd.source !== "skill" &&
@@ -469,13 +572,26 @@ export function createSlashMenu() {
       return open;
     },
     reset: () => setState(resetSlashMenuState),
+    dismiss: (reason: "outside" | "escape") =>
+      setState((draft) => {
+        if (reason === "escape" || !draft.pendingSkillPick) {
+          resetSlashMenuState(draft);
+        }
+      }),
     dispose: () => {
       refreshGeneration += 1;
       refreshPending = false;
+      presentation.pendingSkillPick?.abort();
     },
     handleKeydown(event: KeyboardEvent, host: SlashMenuHost, sendShortcut?: ChatSendShortcut) {
       let handled = false;
       setState((draft) => {
+        if (draft.pendingSkillPick && event.key === "Escape") {
+          event.preventDefault();
+          resetSlashMenuState(draft);
+          handled = true;
+          return;
+        }
         handled =
           sendShortcut !== undefined &&
           handleInlineSlashArgKeydown(event, draft, host, sendShortcut);
@@ -518,7 +634,9 @@ export function createSlashMenu() {
       setState((draft) => selectSlashArg(arg, draft, host, true)),
     hover: (index: number) =>
       setState((draft) => {
-        draft.slashMenuIndex = index;
+        if (!draft.pendingSkillPick) {
+          draft.slashMenuIndex = index;
+        }
       }),
   };
 }

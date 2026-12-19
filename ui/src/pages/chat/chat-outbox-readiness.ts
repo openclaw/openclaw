@@ -3,12 +3,8 @@ import {
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import {
-  hasValidQueuedRoutingSessionKey,
-  sameQueuedDeliveryVersion,
-} from "../../lib/chat/outbox-store-codec.ts";
+import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import {
@@ -42,7 +38,7 @@ export type StoredChatOutboxReadiness =
   | "stop"
   | "blocked"
   | "continue"
-  | { status: "send"; item: ChatQueueItem };
+  | { status: "send"; item: ChatQueueItem; admission?: "described" | "guarded" };
 
 export async function reconcileStoredChatOutboxHead(
   host: ChatHost,
@@ -51,7 +47,8 @@ export async function reconcileStoredChatOutboxHead(
   client: NonNullable<ChatHost["client"]>,
   ownerIsCurrent: () => boolean,
   scheduleRetry: (delayMs: number) => void,
-  reconcileActiveRun = false,
+  ownsDelivery?: () => boolean,
+  description?: Promise<ChatHistoryResult["sessionInfo"]>,
 ): Promise<StoredChatOutboxReadiness> {
   const storageFailed = (): "stop" => {
     if (ownerIsCurrent()) {
@@ -68,14 +65,6 @@ export async function reconcileStoredChatOutboxHead(
   if (!ownerIsCurrent()) {
     return "stop";
   }
-  if (!hasValidQueuedRoutingSessionKey(item, outbox)) {
-    const held = updateQueuedMessage(host, item.id, (entry) => ({
-      ...entry,
-      sendState: "held",
-      sendError: t("chat.queue.destinationMismatch"),
-    }));
-    return !ownerIsCurrent() ? "stop" : held ? "blocked" : storageFailed();
-  }
   const route = item.routingSessionKey ?? outbox.sessionKey;
   const matches =
     item.routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
@@ -85,21 +74,6 @@ export async function reconcileStoredChatOutboxHead(
       : areUiSessionKeysEquivalent;
   const holdReason =
     item.routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
-  if (holdReason(host, route, false, outbox.agentId)) {
-    return "blocked";
-  }
-  if (item.sendAttempts || item.sendRequestStartedAtMs !== undefined || item.queueMode) {
-    return { status: "send", item };
-  }
-  if (!reconcileActiveRun) {
-    const row =
-      !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
-        ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
-        : undefined;
-    if (row && isSessionRunStateActive(row)) {
-      return "blocked";
-    }
-  }
   const runId = host.chatRunId;
   const runGeneration = host.chatRunLifecycleGeneration;
   const sessionId = host.currentSessionId;
@@ -125,7 +99,10 @@ export async function reconcileStoredChatOutboxHead(
       ? sessions.observeRow({ key: route, agentId: recoveryAgentId }, () => {})
       : undefined;
   const reconcile = observation?.captureReconcile();
-  const isCurrent = () => ownerIsCurrent() && !holdReason(host, route, false, outbox.agentId);
+  const isCurrent = () =>
+    ownerIsCurrent() &&
+    (ownsDelivery?.() ?? true) &&
+    !holdReason(host, route, false, outbox.agentId);
   const ownsRecovery = () =>
     isCurrent() &&
     host.sessions === sessions &&
@@ -133,17 +110,33 @@ export async function reconcileStoredChatOutboxHead(
     readRecoveryAgentId() === recoveryAgentId &&
     matches(host, route, outbox.agentId);
   try {
-    const history = await client.request<ChatHistoryResult>(
-      "chat.history",
-      {
-        sessionKey: route,
-        ...(isUiGlobalSessionKey(outbox.sessionKey) && outbox.agentId
-          ? { agentId: outbox.agentId }
-          : {}),
-        limit: 1,
-      },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-    );
+    const described = description && visible && !runId ? await description : undefined;
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
+    if (!isCurrent()) {
+      return "blocked";
+    }
+    const verified =
+      described?.sessionId &&
+      keysMatch(described.key, route) &&
+      (!outbox.agentId || !described.agentId || described.agentId === outbox.agentId) &&
+      typeof described.hasActiveRun === "boolean"
+        ? described
+        : undefined;
+    const history: Pick<ChatHistoryResult, "sessionInfo" | "sessionId"> = verified
+      ? { sessionInfo: verified, sessionId: verified.sessionId }
+      : await client.request<ChatHistoryResult>(
+          "chat.history",
+          {
+            sessionKey: route,
+            ...(isUiGlobalSessionKey(outbox.sessionKey) && outbox.agentId
+              ? { agentId: outbox.agentId }
+              : {}),
+            limit: 1,
+          },
+          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+        );
     if (!ownerIsCurrent()) {
       return "stop";
     }
@@ -155,7 +148,12 @@ export async function reconcileStoredChatOutboxHead(
       return "continue";
     }
     const row = history.sessionInfo;
-    if (item.sessionId && item.sessionId !== (row?.sessionId ?? history.sessionId)) {
+    // An offline anchor can vouch for the conversation only while this pane still shows it.
+    const targetSessionId =
+      row?.sessionId ??
+      history.sessionId ??
+      (item.offlineTarget && ownsRecovery() && keysMatch(row?.key, route) ? sessionId : undefined);
+    if (item.sessionId && item.sessionId !== targetSessionId) {
       const error = "The conversation changed. Review this message before retrying.";
       const retained = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
@@ -176,7 +174,6 @@ export async function reconcileStoredChatOutboxHead(
     if (!row || row.hasActiveRun === true || isSessionRunStateActive(row)) {
       return "blocked";
     }
-    const targetSessionId = row.sessionId ?? history.sessionId;
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
     let accepted = current;
     if (!item.sessionId && targetSessionId) {
@@ -234,7 +231,7 @@ export async function reconcileStoredChatOutboxHead(
     }
     return matches(host, route, outbox.agentId) && isChatBusy(host)
       ? "blocked"
-      : { status: "send", item: accepted };
+      : { status: "send", item: accepted, ...(verified ? { admission: "described" } : {}) };
   } catch (error) {
     if (!ownerIsCurrent()) {
       return "stop";

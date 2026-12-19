@@ -20,7 +20,7 @@ import type {
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
 import { isNoFinalCompletion } from "./native-subagent-notification.js";
-import type { CodexTurn, JsonObject } from "./protocol.js";
+import type { CodexServerNotification, CodexTurn, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
 
 const THREAD_READ_TIMEOUT_MS = 30_000;
@@ -30,6 +30,11 @@ export class CodexNativeSubagentHistoryRecovery {
     private readonly client: Pick<NativeSubagentMonitorClient, "request">,
     private readonly knownChildren: ReadonlyMap<string, KnownChild>,
     private readonly children: ReadonlyMap<string, ChildState>,
+    private readonly hasSubmission: (
+      childThreadId: string,
+      turnId: string | undefined,
+      interrupted: ReadonlySet<string> | undefined,
+    ) => boolean,
   ) {}
 
   private requestThreadRead(childThreadId: string, includeTurns: boolean) {
@@ -199,6 +204,7 @@ export class CodexNativeSubagentHistoryRecovery {
     let interruptedTurnIds: Set<string> | undefined;
     let priorInterruptions: string[] | undefined;
     let fallbackCompletion: RecoveredCompletion | undefined;
+    let interruptedSuccessorId: string | undefined;
     let threadState: ThreadRecovery["threadState"] =
       threadStatus === "active"
         ? "active"
@@ -228,6 +234,11 @@ export class CodexNativeSubagentHistoryRecovery {
         if (interrupted) {
           (interruptedTurnIds ??= new Set()).add(interrupted);
         }
+        if (
+          this.hasSubmission(childThreadId, readString(turns[index + 1], "id"), interruptedTurnIds)
+        ) {
+          break;
+        }
         index += 1;
       }
       const currentId = this.knownChildren.get(childThreadId)?.assignment.nativeTurnId;
@@ -240,6 +251,9 @@ export class CodexNativeSubagentHistoryRecovery {
       const turn = turns[index];
       const turnStatus = normalizeIdentifier(readString(turn, "status"));
       recovery = readTurnRecovery(turn, childThreadId);
+      if (recovery.resumable) {
+        interruptedSuccessorId = readString(turns[index + 1], "id");
+      }
       threadState = turnStatus === "inprogress" ? "active" : turnStatus ? "other" : "unavailable";
     } else if (threadStatus === "active") {
       const turn = rawTurns.at(-1);
@@ -346,6 +360,7 @@ export class CodexNativeSubagentHistoryRecovery {
       ...identity,
       nativeTurnId: recovery.nativeTurnId,
       nativeTurnState: recovery.nativeTurnState,
+      interruptedSuccessorId,
       observedPendingTurns,
       precedingTurnIds,
       initialTurnId,
@@ -398,6 +413,38 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
     statusLabel: "system_error",
     result: "Subagent runtime reported a system error.",
   };
+}
+
+export function awaitsFinalMessage(child: ChildState): boolean {
+  return Boolean(
+    child.nativeTurnId && child.fallbackCompletion && isNoFinalCompletion(child.fallbackCompletion),
+  );
+}
+
+export function retainTurnCompletion(
+  target: { completion?: CodexServerNotification; completionSource?: "history" },
+  notification: CodexServerNotification,
+  source?: "history",
+): boolean {
+  const previous = target.completion?.params;
+  if (isJsonObject(previous) && isJsonObject(previous.turn)) {
+    if (readNativeTurnEnd(previous.turn) !== "completed" || readLastAgentMessage(previous.turn)) {
+      return false;
+    }
+    const params = notification.params;
+    const turn = isJsonObject(params) && isJsonObject(params.turn) ? params.turn : undefined;
+    const end = readNativeTurnEnd(turn);
+    if (
+      !turn ||
+      turn.id !== previous.turn.id ||
+      (end !== "failed" && (end !== "completed" || !readLastAgentMessage(turn)))
+    ) {
+      return false;
+    }
+  }
+  target.completion = notification;
+  target.completionSource = source;
+  return true;
 }
 
 export function readTurnCompletion(

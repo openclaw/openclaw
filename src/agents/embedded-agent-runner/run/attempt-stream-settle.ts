@@ -1,5 +1,6 @@
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
+  type ProviderStreamOptions,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
   PROVIDER_STATE_SOURCE,
@@ -32,6 +33,7 @@ import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { SandboxContext } from "../../sandbox/types.js";
+import { agentSessionDeferredToolNames } from "../../sessions/agent-session-types.js";
 import type { AgentSession, SessionManager, SettingsManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
@@ -571,16 +573,24 @@ export async function prepareEmbeddedAttemptTransport(input: {
     : undefined;
   let deferredToolEntries: readonly { name: string }[] | undefined;
   let deferredToolNames: ReadonlySet<string> | undefined;
-  session.agent.streamFn = (model, context, options) => {
+  const readDeferredToolNames = () => {
     const entries = input.getDeferredToolEntries?.();
     if (entries !== deferredToolEntries) {
       deferredToolEntries = entries;
       deferredToolNames = entries && new Set(entries.map((entry) => entry.name));
     }
+    return deferredToolNames;
+  };
+  session[agentSessionDeferredToolNames] = readDeferredToolNames;
+  session.agent.streamFn = (model, context, options) => {
+    // A cold checkpoint pins the catalog it paired history against.
+    const names =
+      (options as ProviderStreamOptions | undefined)?.[PROVIDER_DEFERRED_TOOL_NAMES] ??
+      readDeferredToolNames();
     const providerOptions = {
       ...options,
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
-      ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
+      ...(names ? { [PROVIDER_DEFERRED_TOOL_NAMES]: names } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
       ...(attempt.sessionForkRequest?.pin?.sessionId
         ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
