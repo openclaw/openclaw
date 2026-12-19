@@ -24,7 +24,10 @@ import {
   disposeRoster,
   human,
 } from "./app-sidebar-freshness.test-support.ts";
-import { findActiveSidebarLineageRow } from "./app-sidebar-session-lookup.ts";
+import {
+  findActiveSidebarLineageRow,
+  findSidebarHovercardRow,
+} from "./app-sidebar-session-lookup.ts";
 import "./app-sidebar.tsx";
 
 const requireRecord = createRequireRecord("object", "expected-label");
@@ -64,6 +67,37 @@ it("resolves lineage once and skips child lists for selected and root hits", asy
   context.mockClear();
   expect(findActiveSidebarLineageRow(lookup, child.key)).toBe(child);
   expect(context).toHaveBeenCalledTimes(1);
+});
+
+it("skips lower-priority hovercard lookups after a match", async () => {
+  const row = sessionRow("agent:main:chat", "session", { label: "Navigation" });
+  const { sidebar, data } = await mountRoster(async () => sessionsResult([row], 10));
+  const navigation = { ...sidebar.getSessionNavigationState(), visibleSessionRows: [row] };
+  const projected = { ...navigation.toSidebarSession(row), label: "Projected" };
+  const children = vi.fn(() => ({ parent: [{ ...row, label: "Child" }] }));
+  const source = {
+    sessionData: {
+      context: data.context,
+      activeSessionLineageSelectedRow: null,
+      activeSessionLineageRoot: null,
+      get childSessionRowsByParent() {
+        return children();
+      },
+      sessionResultsByAgent: {},
+    },
+    getSessionNavigationState: vi.fn(() => navigation),
+    visibleSessionCatalogs: vi.fn(() => []),
+  };
+
+  expect(findSidebarHovercardRow(source, row.key, [projected])).toBe(projected);
+  expect(source.getSessionNavigationState).not.toHaveBeenCalled();
+  expect(findSidebarHovercardRow(source, row.key, [])?.label).toBe("Navigation");
+  expect(children).not.toHaveBeenCalled();
+
+  source.getSessionNavigationState.mockReturnValue({ ...navigation, visibleSessionRows: [] });
+  expect(findSidebarHovercardRow(source, row.key, [])?.label).toBe("Child");
+  expect(children).toHaveBeenCalledTimes(1);
+  expect(source.visibleSessionCatalogs).toHaveBeenCalledTimes(3);
 });
 
 it("keeps failures on the owning child hovercard, not its parent", async () => {

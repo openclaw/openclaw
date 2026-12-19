@@ -1,14 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
 import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/run/images.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { runAgentHarnessGatewayQuestion } from "../../agents/harness/gateway-question.js";
 import { withQuestionGateway } from "../../agents/harness/gateway-question.test-support.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
@@ -444,7 +441,7 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         const refusal = new Error("source canceled during projection");
         const source = new AbortController();
         let available = true;
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const resume = createDeferred();
         const operation = createReplyOperation({
           sessionKey,
@@ -518,10 +515,7 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           (error: unknown) => ({ error }),
         );
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(entered.promise, starting, "Projection did not await"),
-            signal,
-          );
+          await entered.waitBefore(starting, "Projection did not await", signal);
           expect(queueMessage).not.toHaveBeenCalled();
           if (change === "source canceled") {
             source.abort(refusal);

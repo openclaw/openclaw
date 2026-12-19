@@ -8,6 +8,7 @@ import type { BoundKeyRefusal } from "./tunnel-child/keyfile.js";
 type MemberDisplay = { displayName: string | null; email: string | null };
 
 export type OwnerAttention =
+  | { kind: "kit-used"; id: string }
   | {
       kind: "browser-request";
       id: string;
