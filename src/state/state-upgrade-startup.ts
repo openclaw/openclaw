@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { parseConfigJson5 } from "../config/io.read-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
@@ -40,12 +41,7 @@ export async function upgradeStateOnGatewayStart(
   if (!admits({ configExists: raw !== undefined, mode })) {
     return undefined;
   }
-  const releaseTrial =
-    getAgentDatabaseStartupAdmission()?.updateCanary ||
-    (await readTrial(resolvePrefix(env)).then(
-      (trial) => trial?.phase === "trial",
-      () => true,
-    ));
+  const updateCanary = getAgentDatabaseStartupAdmission()?.updateCanary === true;
   let lock: Awaited<ReturnType<typeof acquireGatewayLock>>;
   try {
     lock = await measureStateUpgradeStep("acquire", () =>
@@ -60,15 +56,29 @@ export async function upgradeStateOnGatewayStart(
     throw explainMachineFailure(error, resolveStateDir(env));
   }
   try {
+    const { runWithUpdateDoctorConfigCapture } =
+      await import("../infra/update-doctor-config-capture.js");
     const result = await lock?.run(() =>
-      withPluginGenerationSourceCustody(() =>
-        upgradeStateDirectory({
-          env,
-          log,
-          deferRecoveryCleanup,
-          skipCorruptAgentStores: !releaseTrial,
-          retainedRecoveryIntegrityCheck: "quick",
-        }),
+      runWithUpdateDoctorConfigCapture(
+        { path: path.resolve(configPath), hash: "unchanged", configChanges: [] },
+        async () => {
+          const trialRead = await readTrial(resolvePrefix(env)).then(
+            (trial) => ({ trial, releaseTrial: trial?.phase === "trial" }),
+            () => ({ trial: null, releaseTrial: true }),
+          );
+          const trial = trialRead.trial?.phase === "trial" ? trialRead.trial : undefined;
+          const upgradeResult = await withPluginGenerationSourceCustody(() =>
+            upgradeStateDirectory({
+              env,
+              log,
+              deferRecoveryCleanup,
+              skipCorruptAgentStores: !(updateCanary || trialRead.releaseTrial),
+              retainedRecoveryIntegrityCheck: "quick",
+              ...(trial ? { updateRunId: trial.runId } : {}),
+            }),
+          );
+          return upgradeResult;
+        },
       ),
     );
     if (result?.status === "refused") {

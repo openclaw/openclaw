@@ -34,6 +34,25 @@ export async function settleTrialHistory(
   }
   const outcome = trial.outcome;
   const succeeded = outcome.status === "succeeded";
+  if (!succeeded) {
+    const pending = record.steps.filter(
+      (step) =>
+        step.step.startsWith("doctor-config:gateway-startup:") &&
+        (step.status === "pending" || step.status === "in_progress"),
+    );
+    for (const step of pending) {
+      await recordUpdateRunStepAsync(
+        trial.runId,
+        {
+          ...step,
+          status: "failed",
+          endedAtMs: Date.now(),
+          detail: step.detail ?? "Startup config receipt was not committed because the update rolled back.",
+        },
+        { env },
+      ).catch(() => undefined);
+    }
+  }
   // Older Gateways record no restart fence; fall back to the launcher's measurement.
   const fenceAtMs = record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP)?.endedAtMs;
   const downtimeMs =

@@ -8,7 +8,10 @@ import {
 } from "../infra/deferred-plugin-migrations.js";
 import { isMissingPathError } from "../infra/errors.js";
 import { root as createFsRoot, type Root as FsSafeRoot } from "../infra/fs-safe.js";
-import { recordUpdateDoctorConfigFileWrite } from "../infra/update-doctor-config-capture.js";
+import {
+  recordUpdateDoctorConfigFileWrite,
+  recordUpdateDoctorConfigWriteIntent,
+} from "../infra/update-doctor-config-capture.js";
 import { isPathInside } from "../security/scan-paths.js";
 import { prepareConfigFileWrite } from "./backup-rotation.js";
 import {
@@ -17,6 +20,7 @@ import {
   resolveConfigIncludeWritePath,
 } from "./includes.js";
 import { hashConfigRaw } from "./io.read-helpers.js";
+import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import type { ConfigWriteOptions } from "./io.types.js";
 import { recoverConfigWriteFailure } from "./io.write-errors.js";
 import {
@@ -307,6 +311,20 @@ export async function writeRootBoundJsonFile(params: {
       durable: true,
     });
     await params.beforeCommit?.();
+    let previousValue: unknown = {};
+    if (currentRaw !== null) {
+      try {
+        previousValue = parseJsonWithJson5Fallback(currentRaw);
+      } catch {
+        previousValue = {};
+      }
+    }
+    await recordUpdateDoctorConfigWriteIntent(
+      params.configPath,
+      previousValue,
+      content,
+      params.includePath,
+    );
     preparePluginCohortConfigPublication(
       {
         rootConfigPath: params.configPath,

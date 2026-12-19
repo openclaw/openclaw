@@ -23,6 +23,11 @@ describe("update conversation notices", () => {
       message: "Saved a config migration stage; remaining repairs are still pending.",
     },
   };
+  const startupConfigKey = {
+    step: "doctor-config:gateway-startup:fixture",
+    status: "completed" as const,
+    configChange: { kind: "key" as const, key: "session" },
+  };
   const cases: [UpdateRunRecord["status"], string | null, string][] = [
     ["succeeded", null, "✅ OpenClaw updated."],
     [
@@ -64,6 +69,16 @@ describe("update conversation notices", () => {
         : []),
       "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
     ]);
+  });
+
+  it("includes startup config keys in the successful update summary", () => {
+    expect(
+      renderUpdateRunSummary({
+        status: "succeeded",
+        reason: null,
+        steps: [startupConfigKey],
+      }),
+    ).toContain("Settings changed:\n- Doctor changed config key: session.");
   });
 
   it.each([
