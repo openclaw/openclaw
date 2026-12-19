@@ -32,6 +32,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isConstrainedCiCheckHost, isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
 import { parsePositiveInt, readPositiveEnvInt } from "./lib/numeric-options.mjs";
+import { appendVitestFileFilters, getVitestSubcommand } from "./lib/vitest-cli-mode.mts";
 import { isCiLikeEnv, shouldContinueVitestFailures } from "./lib/vitest-local-scheduling.mts";
 import {
   VITEST_INFRASTRUCTURE_EXIT_CODE,
@@ -670,6 +671,9 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
       const { matchesVitestCliSelection } = await import("../test/vitest/vitest.pattern-file.ts");
       const uiSelections = [];
       for (const entry of plans) {
+        if (getVitestSubcommand(extraArgs(entry)) === "list") {
+          continue;
+        }
         const selection =
           entry.kind === "target" ? { includePatterns: [entry.target] } : entry.plan;
         const childEnv = { ...prepareChildEnv(entry, baseEnv), ...preparedBuildEnv };
@@ -833,6 +837,35 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
       return prepared;
     });
   }
+  const runtimeSelectionsFor = (entry: ShardPlan, vitestExtraArgs: string[]) =>
+    preparedRuntimeSelections.get(entry) ??
+    runtimeOwner?.resolveCiTestRuntimeSelections(
+      {
+        ...(entry.kind === "target" ? { targets: [entry.target] } : entry.plan),
+        env: prepareChildEnv(entry, baseEnv),
+        vitestArgs: vitestExtraArgs,
+      },
+      policy,
+    ) ?? [{ runtime: "node" as const }];
+  const listingInvocations: { config: string; args: string[] }[] = [];
+  for (const entry of admittedPlans) {
+    const vitestExtraArgs = extraArgs(entry);
+    if (getVitestSubcommand(vitestExtraArgs) !== "list") {
+      continue;
+    }
+    const selections = runtimeSelectionsFor(entry, vitestExtraArgs);
+    preparedRuntimeSelections.set(entry, selections);
+    for (const selection of selectRuntime(selections)) {
+      listingInvocations.push({
+        config: entry.name,
+        args: [...(selection.vitestArgs ?? []), ...vitestExtraArgs],
+      });
+    }
+  }
+  if (listingInvocations.length > 1) {
+    const { createVitestReportOwner } = await import("./lib/vitest-report-owner.mts");
+    await createVitestReportOwner(listingInvocations, process.cwd());
+  }
   const scratchDir = options.scratchDir ?? mkdtempSync(join(tmpdir(), "openclaw-node-shard-"));
   const persistentCacheRoot =
     baseEnv[FS_MODULE_CACHE_ROOT_ENV_KEY]?.trim() || baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim();
@@ -896,15 +929,7 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
           return;
         }
         const vitestExtraArgs = extraArgs(entry);
-        const selections = preparedRuntimeSelections.get(entry) ??
-          runtimeOwner?.resolveCiTestRuntimeSelections(
-            {
-              ...(entry.kind === "target" ? { targets: [entry.target] } : entry.plan),
-              env: prepareChildEnv(entry, baseEnv),
-              vitestArgs: vitestExtraArgs,
-            },
-            policy,
-          ) ?? [{ runtime: "node" as const }];
+        const selections = runtimeSelectionsFor(entry, vitestExtraArgs);
         for (const selection of selectRuntime(selections)) {
           if (interrupted || (exitCode !== 0 && exitCode !== 1)) {
             return;
@@ -928,9 +953,11 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
           const selectedVitestArgs = [...(selection.vitestArgs ?? []), ...vitestExtraArgs];
           let args = nativeBun
             ? ["--native-bun", ...selection.files.map((file) => `./${file}`)]
-            : selectedVitestArgs.length > 0
-              ? [...selectedArgs, "--", ...selectedVitestArgs]
-              : selectedArgs;
+            : getVitestSubcommand(selectedVitestArgs) === "list"
+              ? appendVitestFileFilters(selectedVitestArgs, selectedArgs)
+              : selectedVitestArgs.length > 0
+                ? [...selectedArgs, "--", ...selectedVitestArgs]
+                : selectedArgs;
           const childEnv = nativeBun
             ? prepareChildEnv(entry, { ...baseEnv, OPENCLAW_VITEST_RUNTIME: "bun" })
             : buildChildEnv(selectedEntry, baseEnv, scratchDir, index, {
