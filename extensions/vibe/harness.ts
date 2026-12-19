@@ -55,7 +55,12 @@ import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-run
 import vibePackage from "./package.json" with { type: "json" };
 import { projectVibeTurn } from "./src/history.js";
 import { ensureVibePluginRoot } from "./src/plugin-root.js";
-import { initializeChannel, VibeRpcError, VibeServer } from "./src/server.js";
+import {
+  createVibeServerPool,
+  initializeChannel,
+  VibeRpcError,
+  type VibeConnection,
+} from "./src/server.js";
 import { buildVibeToolSurface, type VibeToolSurface } from "./src/tools.js";
 import { readTurnUsage, tokenCount, usageCounters } from "./src/usage.js";
 
@@ -78,7 +83,7 @@ type AttemptHooks = {
   onNotification: (method: string, params: Record<string, unknown>) => void;
 };
 type OpenSession = {
-  server: VibeServer;
+  server: VibeConnection;
   vibeSessionId: string;
   counters: ReturnType<typeof usageCounters>;
   key: string;
@@ -214,8 +219,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
   const catalogAbort = new AbortController();
   let disposed = false;
 
-  function startServer(builtinRoot: string, cwd: string, signal?: AbortSignal, apiKey?: string) {
-    return VibeServer.start(
+  const acquire = createVibeServerPool(interruptGraceMs);
+  function startServer(builtinRoot: string, cwd: string, scope: string, apiKey?: string) {
+    return acquire(
       {
         binaryPath,
         pluginRoot: builtinRoot,
@@ -229,7 +235,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             : { VIBE_HOME: join(resolveStateDir(), "vibe", "login"), VIBE_TOKEN_STORE: "file" }),
         },
       },
-      signal,
+      scope,
     );
   }
 
@@ -239,7 +245,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     }
     const root = await ensureVibePluginRoot();
     signal.throwIfAborted();
-    const server = await startServer(root.builtinRoot, root.pluginRoot, signal);
+    const server = await startServer(root.builtinRoot, root.pluginRoot, "catalog");
     try {
       const init = await initializeChannel(server.channel, {
         version: vibePackage.version,
@@ -280,8 +286,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         ];
       });
     } finally {
-      server.kill();
-      await server.exited;
+      server.channel.shutdown();
+      await server.released;
     }
   }
 
@@ -291,7 +297,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       return;
     }
     clearTimeout(open.idle);
-    await open.server.dispose(interruptGraceMs);
+    open.server.channel.shutdown();
+    await open.server.released;
     if (sessions.get(sessionId) === open) {
       sessions.delete(sessionId);
     }
@@ -320,6 +327,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     sessionId: string;
     apiKey?: string;
     key: string;
+    scope: string;
     definitions: VibeToolSurface["definitions"];
     workspace: string;
     modelId: string;
@@ -337,7 +345,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     await release(input.sessionId);
     const root = await ensureVibePluginRoot();
     input.signal?.throwIfAborted();
-    const server = await startServer(root.builtinRoot, input.workspace, input.signal, input.apiKey);
+    const server = await startServer(root.builtinRoot, input.workspace, input.scope, input.apiKey);
     const { channel } = server;
     const holder: { open?: OpenSession } = {};
     channel.onNotification(({ method, params }) =>
@@ -437,15 +445,15 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       };
       holder.open = open;
       sessions.set(input.sessionId, open);
-      void server.exited.then(() => {
+      void server.released.then(() => {
         if (sessions.get(input.sessionId) === open) {
           sessions.delete(input.sessionId);
         }
       }, reportCleanupError);
       return { open, fresh };
     } catch (error) {
-      server.kill();
-      await server.exited;
+      server.channel.shutdown();
+      await server.released;
       throw error;
     }
   }
@@ -689,13 +697,13 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
         const session = open;
         abortPromise ??= (async () => {
-          const forceKill = setTimeout(() => session.server.kill(), interruptGraceMs);
-          forceKill.unref();
+          const forceClose = setTimeout(() => session.server.channel.shutdown(), interruptGraceMs);
+          forceClose.unref();
           void session.server.channel
             .request("turn/interrupt", { sessionId: session.vibeSessionId, expectedTurnId: turnId })
-            .catch(() => session.server.kill());
+            .catch(() => session.server.channel.shutdown());
           await Promise.race([ended, session.server.channel.closed]);
-          clearTimeout(forceKill);
+          clearTimeout(forceClose);
         })();
         await abortPromise;
       };
@@ -884,7 +892,18 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           identity,
           ...(guidance ? [sha256(guidance)] : []),
         ]);
-        const key = JSON.stringify([compatibility, sha256(JSON.stringify(tools.definitions))]);
+        const scope = JSON.stringify([
+          sessionAgentId,
+          params.agentDir,
+          params.authProfileId,
+          approvalPolicy,
+          readOnly,
+        ]);
+        const key = JSON.stringify([
+          scope,
+          compatibility,
+          sha256(JSON.stringify(tools.definitions)),
+        ]);
         const stored = await options.sessionStore.lookup(params.sessionId);
         const resumable =
           stored?.compatibility === compatibility && !params.initialReplayState?.replayInvalid;
@@ -937,6 +956,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           sessionId: params.sessionId,
           apiKey,
           key,
+          scope,
           definitions: tools.definitions,
           workspace,
           modelId: params.modelId,
@@ -1024,7 +1044,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         } else {
           failure ??= error;
         }
-        open?.server.kill();
+        open?.server.channel.shutdown();
         lifecycle.emitLifecycleTerminal({
           phase: failure ? "error" : "end",
           ...(failure ? { error: failure } : {}),
@@ -1060,13 +1080,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         texts: string[],
         nativeToolError: AgentHarnessAttemptResult["lastToolError"],
       ): AgentHarnessAttemptResult {
-        const failureMessage = failure
-          ? `Mistral Vibe: ${formatErrorMessage(failure)}${
-              open?.server.stderrTail.length
-                ? `\nRecent Vibe stderr:\n${open.server.stderrTail.slice(-5).join("\n")}`
-                : ""
-            }`
-          : undefined;
+        const failureMessage = failure ? `Mistral Vibe: ${formatErrorMessage(failure)}` : undefined;
         if (failureMessage) {
           options.logger?.warn(failureMessage);
         }
@@ -1194,6 +1208,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             apiKey,
             modelId: params.model,
             key: "compact",
+            scope: JSON.stringify(["compact", params.agentId, params.authProfileId]),
             resumeId: binding.sessionId,
             compactOnly: true,
             definitions: [],
@@ -1247,7 +1262,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         };
       } catch (error) {
         if (signal.aborted) {
-          open.server.kill();
+          open.server.channel.shutdown();
         }
         throw error;
       } finally {

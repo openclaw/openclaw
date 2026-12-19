@@ -1,7 +1,8 @@
 # Mistral Vibe agent runtime (OpenClaw plugin)
 
 External OpenClaw plugin that registers a `vibe` agent harness. It runs Mistral
-models through one `vibe-app-server` per active OpenClaw session.
+models through `vibe-app-server --multiplex`. Compatible chats share a process
+but keep separate sessions, tool calls and approvals.
 
 ## Install
 
@@ -20,4 +21,4 @@ approvals, sessions and limitations.
 
 - Plugin id: `vibe`
 - Package: `@openclaw/vibe`
-- Tested with Mistral Vibe 3.2.2 (app-server protocol 1)
+- Tested with Mistral Vibe 3.2.2 and 3.2.7 (app-server protocol 1)

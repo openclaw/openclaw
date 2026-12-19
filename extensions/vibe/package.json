@@ -1,7 +1,7 @@
 {
   "name": "@openclaw/vibe",
   "version": "2026.12.14",
-  "description": "Runs Mistral models through a dedicated Vibe process per chat.",
+  "description": "Runs Mistral models through Vibe with a separate session for each chat.",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

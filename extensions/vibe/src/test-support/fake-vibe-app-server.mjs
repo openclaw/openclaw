@@ -7,13 +7,9 @@ import { setTimeout as delay } from "node:timers/promises";
 const log = (entry) =>
   process.env.VIBE_FAKE_LOG &&
   appendFileSync(process.env.VIBE_FAKE_LOG, `${JSON.stringify(entry)}\n`);
-const connection = { nextRequest: 1000, pending: new Map() };
+const channels = new Map();
 let sessions = 0;
-let events = 0;
 let turns = 0;
-const retained = [];
-let fault;
-let batch;
 const leftFile = process.env.VIBE_FAKE_LOG && `${process.env.VIBE_FAKE_LOG}.left`;
 const conflicted = new Set();
 
@@ -39,35 +35,35 @@ function markLeft(sessionId, running) {
 }
 let frozen = false;
 
-function send(message) {
-  const line = `${JSON.stringify(message)}\n`;
-  if (batch) {
-    batch.push(line);
+function send(state, message) {
+  const line = `${JSON.stringify({ channelId: state.channelId, message })}\n`;
+  if (state.batch) {
+    state.batch.push(line);
   } else {
     process.stdout.write(line);
   }
 }
 
-function notify(method, params) {
-  const eventId = ++events;
+function notify(state, method, params) {
+  const eventId = ++state.events;
   const frame = { jsonrpc: "2.0", method, params: { eventId, ...params } };
-  retained.push(
+  state.retained.push(
     structuredClone({ eventId, sessionId: params.sessionId, method, params: frame.params }),
   );
   if (method === "history/entryUpdated" && params.patch[0].op === "append") {
-    if (fault && fault !== "duplicate") {
+    if (state.fault && state.fault !== "duplicate") {
       return;
     }
-    if (fault === "duplicate") {
-      send(frame);
+    if (state.fault === "duplicate") {
+      send(state, frame);
     }
   }
-  send(frame);
+  send(state, frame);
 }
 
 function call(state, method, params) {
   const id = state.nextRequest++;
-  send({ jsonrpc: "2.0", id, method, params });
+  send(state, { jsonrpc: "2.0", id, method, params });
   return new Promise((resolve) => {
     state.pending.set(id, resolve);
   });
@@ -81,7 +77,7 @@ async function runTurn(state, sessionId, turnId, text) {
   const turn = { id: turnId, sessionId, status: "in_progress" };
   state.turn = { turn, steers: [] };
   markLeft(sessionId, true);
-  notify("turn/started", { sessionId, turn });
+  notify(state, "turn/started", { sessionId, turn });
   if (text.includes("crash-with-child")) {
     const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 8000)"], {
       stdio: "ignore",
@@ -92,7 +88,7 @@ async function runTurn(state, sessionId, turnId, text) {
   if (text.includes("invalid-key")) {
     markLeft(sessionId, false);
     state.turn = undefined;
-    notify("turn/completed", {
+    notify(state, "turn/completed", {
       sessionId,
       turn: {
         ...turn,
@@ -105,7 +101,7 @@ async function runTurn(state, sessionId, turnId, text) {
   let reply = `echo: ${text.split("\n").at(-1)}`;
   if (text.includes("read-retry")) {
     for (const status of ["failed", "completed"]) {
-      notify("history/entryAdded", {
+      notify(state, "history/entryAdded", {
         sessionId,
         entry: historyEntry(sessionId, turnId, `read-${status}`, {
           type: "effect",
@@ -122,7 +118,7 @@ async function runTurn(state, sessionId, turnId, text) {
         ? Infinity
         : 1;
     const entryId = `prefix-${turnId}`;
-    notify("history/entryAdded", {
+    notify(state, "history/entryAdded", {
       sessionId,
       entry: historyEntry(sessionId, turnId, entryId, {
         type: "message",
@@ -136,7 +132,7 @@ async function runTurn(state, sessionId, turnId, text) {
     if (state.turn.cancelled) {
       return;
     }
-    notify("history/entryUpdated", {
+    notify(state, "history/entryUpdated", {
       sessionId,
       turnId,
       entryId,
@@ -150,8 +146,12 @@ async function runTurn(state, sessionId, turnId, text) {
   if (text.includes("delayed")) {
     await delay(1200);
   }
-  if (text.includes("hang")) {
+  if (text.includes("freeze-process")) {
     frozen = true;
+    return;
+  }
+  if (text.includes("hang")) {
+    state.hung = true;
     return;
   }
   if (text.includes("call-tool")) {
@@ -201,7 +201,7 @@ async function runTurn(state, sessionId, turnId, text) {
     return;
   }
   const messageId = `assistant-${turnId}`;
-  notify("history/entryAdded", {
+  notify(state, "history/entryAdded", {
     sessionId,
     entry: historyEntry(sessionId, turnId, messageId, {
       type: "message",
@@ -210,14 +210,14 @@ async function runTurn(state, sessionId, turnId, text) {
     }),
   });
   for (const piece of [reply.slice(0, 5), reply.slice(5)]) {
-    notify("history/entryUpdated", {
+    notify(state, "history/entryUpdated", {
       sessionId,
       turnId,
       entryId: messageId,
       patch: [{ op: "append", path: "/content/0/text", value: piece }],
     });
   }
-  notify("history/entryUpdated", {
+  notify(state, "history/entryUpdated", {
     sessionId,
     turnId,
     entryId: messageId,
@@ -230,7 +230,12 @@ async function runTurn(state, sessionId, turnId, text) {
       sessionCachedTokens: 0,
     });
     const report = () =>
-      notify("session/statsUpdated", { sessionId, turnId, contextWindow: 128000, stats: usage });
+      notify(state, "session/statsUpdated", {
+        sessionId,
+        turnId,
+        contextWindow: 128000,
+        stats: usage,
+      });
     report();
     for (const [prompt, completion, cached] of [
       [100, 12, 30],
@@ -247,14 +252,14 @@ async function runTurn(state, sessionId, turnId, text) {
   }
   state.turn = undefined;
   markLeft(sessionId, false);
-  notify("turn/completed", { sessionId, turn: { ...turn, status: "completed" } });
+  notify(state, "turn/completed", { sessionId, turn: { ...turn, status: "completed" } });
 }
 
 async function handle(state, message) {
   const { id, method, params = {} } = message;
-  log({ method, params });
-  const reply = (result) => send({ jsonrpc: "2.0", id, result });
-  const fail = (code, text) => send({ jsonrpc: "2.0", id, error: { code, message: text } });
+  log({ method, params, pid: process.pid });
+  const reply = (result) => send(state, { jsonrpc: "2.0", id, result });
+  const fail = (code, text) => send(state, { jsonrpc: "2.0", id, error: { code, message: text } });
   if (process.env.VIBE_FAKE_FREEZE === method) {
     frozen = true;
     log({ method: "frozen" });
@@ -297,13 +302,15 @@ async function handle(state, message) {
     case "initialized":
       return;
     case "session/start":
-      return reply({ state: { eventId: events, session: { id: `vibe-session-${++sessions}` } } });
+      return reply({
+        state: { eventId: state.events, session: { id: `vibe-session-${++sessions}` } },
+      });
     case "events/read": {
-      if (fault === "expired") {
+      if (state.fault === "expired") {
         return fail("stale_cursor", "event_gap");
       }
-      const missed = retained.filter((event) => event.eventId > params.afterEventId);
-      if (fault === "foreign") {
+      const missed = state.retained.filter((event) => event.eventId > params.afterEventId);
+      if (state.fault === "foreign") {
         missed[0].params.sessionId = "different-session";
       }
       return reply({ type: "events", events: missed.slice(0, 1), hasMore: missed.length > 1 });
@@ -321,20 +328,20 @@ async function handle(state, message) {
           conflicted.add(params.sessionId);
         }
       }
-      return reply({ state: { eventId: events, session: { id: params.sessionId } } });
+      return reply({ state: { eventId: state.events, session: { id: params.sessionId } } });
     case "turn/start": {
       if (conflicted.has(params.sessionId)) {
         return fail("conflict", "A turn is already running");
       }
       const turnId = `turn-${++turns}`;
       const text = params.message.map((part) => part.text).join("");
-      fault = text.match(/fault-(lost|expired|duplicate|foreign)/)?.[1];
-      batch = text.includes("instant") ? [] : undefined;
+      state.fault = text.match(/fault-(lost|expired|duplicate|foreign)/)?.[1];
+      state.batch = text.includes("instant") ? [] : undefined;
       reply({ turn: { id: turnId, status: "in_progress" } });
       void runTurn(state, params.sessionId, turnId, text);
-      if (batch) {
-        process.stdout.write(batch.join(""));
-        batch = undefined;
+      if (state.batch) {
+        process.stdout.write(state.batch.join(""));
+        state.batch = undefined;
       }
       return;
     }
@@ -345,12 +352,22 @@ async function handle(state, message) {
         state.release?.();
       }
       return;
+    case "session/stop": {
+      markLeft(params.sessionId, false);
+      reply({});
+      send(state, null);
+      channels.delete(state.channelId);
+      return;
+    }
     case "turn/interrupt":
+      if (state.hung) {
+        return;
+      }
       reply({});
       if (state.turn) {
         state.turn.cancelled = true;
         markLeft(params.sessionId, false);
-        notify("turn/completed", {
+        notify(state, "turn/completed", {
           sessionId: params.sessionId,
           turn: { ...state.turn.turn, status: "cancelled" },
         });
@@ -371,7 +388,23 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (frozen) {
     return;
   }
-  const message = JSON.parse(line);
+  const { channelId, message } = JSON.parse(line);
+  if (!process.argv.includes("--multiplex") || typeof channelId !== "string") {
+    throw new Error("missing multiplex frame");
+  }
+  const connection = channels.get(channelId) ?? {
+    channelId,
+    nextRequest: 1000,
+    pending: new Map(),
+    events: 0,
+    retained: [],
+  };
+  if (message === null) {
+    channels.delete(channelId);
+    send(connection, null);
+    return;
+  }
+  channels.set(channelId, connection);
   if (message.method === undefined && message.id !== undefined) {
     const resolve = connection.pending.get(message.id);
     connection.pending.delete(message.id);

@@ -406,7 +406,7 @@ Each entry lists the package, distribution route, and description.
 
 - **[vercel-ai-gateway](/plugins/reference/vercel-ai-gateway)** (`@openclaw/vercel-ai-gateway-provider`) - npm or ClawHub: `@openclaw/vercel-ai-gateway-provider`. Adds Vercel AI Gateway model provider support to OpenClaw.
 
-- **[vibe](/plugins/vibe)** (`@openclaw/vibe`) - npm or ClawHub: `@openclaw/vibe`. Runs Mistral models through a dedicated Vibe process per chat.
+- **[vibe](/plugins/vibe)** (`@openclaw/vibe`) - npm or ClawHub: `@openclaw/vibe`. Runs Mistral models through Vibe with a separate session for each chat.
 
 - **[voice-call](/plugins/voice-call)** (`@openclaw/voice-call`) - npm or ClawHub: `@openclaw/voice-call`. OpenClaw voice-call plugin for Twilio, Telnyx, and Plivo phone calls.
 

@@ -80,6 +80,17 @@ function lookupTool(
   return { tool, execute };
 }
 
+function chat(name: string) {
+  const sessionId = crypto.randomUUID();
+  const sessionKey = "agent:main:" + name;
+  return {
+    sessionId,
+    sessionKey,
+    sessionFile: join(workspace, sessionId + ".jsonl"),
+    sessionTarget: { sessionKey, sessionId, storePath: join(workspace, "sessions.json") },
+  };
+}
+
 function setup(
   options: { idleReleaseMs?: number; interruptGraceMs?: number; tools?: AnyAgentTool[] } = {},
 ) {
@@ -156,7 +167,10 @@ function setup(
     (await readFile(log, "utf8"))
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as { method: string; params: Record<string, unknown> });
+      .map(
+        (line) =>
+          JSON.parse(line) as { pid: number; method: string; params: Record<string, unknown> },
+      );
   return { harness, params, run, requests, events, bindings, requestApproval };
 }
 
@@ -315,6 +329,76 @@ describe("Vibe app-server harness", () => {
       false,
     );
     expect(supported({ endpointOverrides: "none" }, "auto")).toBe(false);
+  });
+
+  it("shares one process across ten concurrent chats, with distinct sessions and warm turns", async () => {
+    const { run, requests, bindings } = setup();
+    const chats = Array.from({ length: 10 }, (_, n) => chat("chat-" + n));
+    const replies = await Promise.all(
+      chats.map((input) => run({ ...input, prompt: input.sessionKey })),
+    );
+    expect(replies.map((r) => r.assistantTexts)).toEqual(
+      chats.map((c) => ["echo: " + c.sessionKey]),
+    );
+    expect(new Set((await requests()).map((r) => r.pid)).size).toBe(1);
+    expect(new Set([...bindings.values()].map((b) => b.sessionId)).size).toBe(10);
+    await Promise.all(chats.map((input) => run(input)));
+    expect((await requests()).filter((r) => r.method === "initialize")).toHaveLength(10);
+  }, 20000);
+
+  it("does not share across API keys, profiles or workspaces", async () => {
+    const { run, requests } = setup();
+    const other = await mkdtemp(join(workspace, "other-"));
+    await run({ ...chat("one"), resolvedApiKey: "a" });
+    await run({ ...chat("two"), resolvedApiKey: "b" });
+    await run({ ...chat("three"), resolvedApiKey: "b", authProfileId: "mistral:work" });
+    await run({ ...chat("four"), resolvedApiKey: "a", workspaceDir: other });
+    const starts = (await requests()).filter((r) => r.method === "session/start");
+    expect(new Set(starts.map((r) => r.pid)).size).toBe(4);
+  });
+
+  it("routes concurrent tools and approvals with matching RPC ids to the correct chat", async () => {
+    const { run, params, requests } = setup();
+    const invoke = (name: string, decision: "deny" | "allow-once", prompt: string) =>
+      run({
+        ...chat(name),
+        prompt,
+        hostCapabilities: {
+          ...params.hostCapabilities,
+          createToolSurfaceAsync: async () => [
+            lookupTool(
+              vi.fn(async () => ({
+                content: [{ type: "text" as const, text: name }],
+                details: {},
+              })),
+            ).tool,
+          ],
+          requestApproval: async () => ({ decision }),
+        },
+      });
+    const pair = (prompt: string) =>
+      Promise.all([invoke("one", "deny", prompt), invoke("two", "allow-once", prompt)]);
+    const [first, second] = await pair("call-tool");
+    expect(first.assistantTexts).toEqual(["tool said one"]);
+    expect(second.assistantTexts).toEqual(["tool said two"]);
+    const [a, b] = await pair("needs-approval");
+    expect(a.assistantTexts).toEqual(["approval deny"]);
+    expect(b.assistantTexts).toEqual(["approval approve"]);
+    expect(new Set((await requests()).map((r) => r.pid)).size).toBe(1);
+  });
+
+  it("retires a frozen process when session shutdown is not acknowledged and resumes on a fresh process", async () => {
+    const { run, requests } = setup({ interruptGraceMs: 80 });
+    const sibling = chat("sibling");
+    await run(sibling);
+    const stuck = await run({ prompt: "freeze-process", timeoutMs: 500 });
+    expect(terminal(stuck).kind).toBe("timeout");
+    expect((await run(sibling)).assistantTexts).toEqual(["echo: hello"]);
+    const starts = (await requests()).filter((r) => r.method === "initialize");
+    expect(starts).toHaveLength(3);
+    expect(starts[0].pid).toBe(starts[1].pid);
+    expect(starts[2].pid).not.toBe(starts[0].pid);
+    expect((await requests()).some((r) => r.method === "session/resume")).toBe(true);
   });
 
   it("streams the reply, records it, and reuses the open Vibe session on the next turn", async () => {

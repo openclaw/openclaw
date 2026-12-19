@@ -8,8 +8,8 @@ read_when:
 ---
 
 The external `@openclaw/vibe` plugin runs agent turns for `mistral/*` models
-through [Mistral Vibe](https://github.com/mistralai/mistral-vibe). It starts one
-`vibe-app-server` per chat. Replies in the same chat reuse that process.
+through [Mistral Vibe](https://github.com/mistralai/mistral-vibe). Each chat has its own
+Vibe session. Compatible chats share a `vibe-app-server` process.
 
 Vibe owns the agent loop: its shell and file tools, its model calls and its
 session history. OpenClaw still owns chat channels, model selection, approvals,
@@ -21,7 +21,7 @@ For the broader model/provider/runtime split, start with
 ## Requirements
 
 - Mistral Vibe installed on the Gateway host, with `vibe-app-server` on the
-  Gateway's `PATH` or set in `binaryPath`.
+  Gateway's `PATH` or set in `binaryPath`. The server must support `--multiplex`.
 - The Mistral provider plugin and either a Vibe browser sign-in or a Mistral API key.
 - If your config uses `plugins.allow`, allow `vibe` (the manifest id), not the
   npm package name.
@@ -73,8 +73,14 @@ OpenClaw runtime.
   while Vibe is replying to steer the running turn.
 - **Usage.** OpenClaw reports tokens used across the turn’s model calls,
   including cached input. Context usage reflects the latest call only.
-- **Sessions.** Each chat keeps its Vibe session. After two idle minutes,
-  the process stops. The next message starts a new process and resumes the session.
+- **Sessions.** Chats with the same agent, workspace, credentials, permissions
+  and launch settings can share one process. Each chat has a separate channel
+  for replies, tools and approvals. After two idle minutes the channel closes.
+  The process exits when the last channel closes. The next message resumes
+  the saved session.
+- **Stop.** Stopping a reply interrupts only that chat. If Vibe cannot confirm
+  session shutdown in time, OpenClaw terminates the shared process. Other
+  replies on that process can be interrupted too.
 - **Recovery.** If an update is missing, OpenClaw asks the running Vibe process
   for the missing events without repeating tool calls. If the events are no
   longer available, the turn fails. Check for changes the interrupted command
