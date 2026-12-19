@@ -69,7 +69,7 @@ function toolFixture(name: string, execute: AgentTool["execute"]): AgentTool {
 function executeExec(
   options: Parameters<typeof createExecTool>[0],
   callId: string,
-  params: unknown = {},
+  params: unknown,
 ) {
   return executeTool(createExecTool(options), callId, params);
 }
