@@ -273,7 +273,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
             continue;
           }
           report = (await memoryReport(host, session, id, history, true, runId)).result;
-          if (replayed && !report && (!Array.isArray(history.messages) || history.olderCursor)) {
+          if (!report && (!Array.isArray(history.messages) || history.olderCursor)) {
             throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
           }
         }

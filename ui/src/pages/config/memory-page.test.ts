@@ -5,6 +5,7 @@ import { settingsViews as memorySettingsViews } from "../../../../extensions/mem
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { configServerTransport } from "../../lib/config/config-suite.test-support.ts";
+import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -708,9 +709,43 @@ it.each([
     currentHash: "before",
     savedHash: "switched",
   },
+  {
+    scenario: "Knowledge saved by another tab",
+    config: { plugins: { slots: { memory: "knowledge" } } },
+    currentHash: "switched",
+    savedHash: "switched",
+    cachedConfig: {},
+    cachedHash: "before",
+    imports: true,
+  },
+  {
+    scenario: "Memory Core selected after the cached Knowledge snapshot",
+    config: {},
+    currentHash: "newer",
+    savedHash: "switched",
+    cachedConfig: { plugins: { slots: { memory: "knowledge" } } },
+    cachedHash: "switched",
+  },
+  {
+    scenario: "an unavailable refresh of the cached Knowledge snapshot",
+    config: {},
+    currentHash: "newer",
+    savedHash: "switched",
+    cachedConfig: { plugins: { slots: { memory: "knowledge" } } },
+    cachedHash: "switched",
+    refreshFails: true,
+  },
 ])(
   "does not replay a pending switch over $scenario",
-  async ({ config, currentHash, savedHash }) => {
+  async ({
+    config,
+    currentHash,
+    savedHash,
+    cachedConfig = config,
+    cachedHash = currentHash,
+    imports = false,
+    refreshFails = false,
+  }) => {
     const prepared = {
       id: "switch-resume",
       agentId: "ember",
@@ -719,13 +754,16 @@ it.each([
       hash: savedHash,
     };
     let pending: typeof prepared | null = prepared;
-    const run = vi.fn();
+    const read = Promise.withResolvers<ReturnType<typeof configSnapshot>>();
+    const run = vi.fn().mockResolvedValue(undefined);
+    const refresh = vi.fn(() => Promise.resolve());
     const page = buildPage({
-      configObject: config,
+      configObject: cachedConfig,
       routeData: memoryTabRoute("overview"),
       agents: [{ id: "ember" }],
       selectedAgentId: "ember",
       catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+      methods: ["config.get", "config.patch", "config.schema"],
       settingsRequest: async (method, params) => {
         if (method === "memory.knowledgeImport.state") {
           if ((params as { operation: string }).operation === "finish") {
@@ -733,23 +771,66 @@ it.each([
           }
           return { intent: pending };
         }
+        if (method === "config.get") {
+          return read.promise;
+        }
+        if (method === "config.schema") {
+          return { schema: { type: "object" }, uiHints: {}, version: "test" };
+        }
         throw new Error(method);
       },
     });
-    Object.assign(page.context.runtimeConfig, { canPatch: true });
-    page.context.runtimeConfig.state.configSnapshot = configSnapshot(config, currentHash);
-    Object.assign(page.context.plugins, { refresh: run });
-    onTestFinished(() => page.element.remove());
+    const runtimeConfig = createRuntimeConfigCapability(page.context.gateway);
+    runtimeConfig.state.configSnapshot = configSnapshot(cachedConfig, cachedHash);
+    Object.assign(page.context, { runtimeConfig });
+    const signal = new AbortController().signal;
+    Object.assign(page.context.plugins, {
+      refresh,
+      registrations: () => [
+        {
+          key: "knowledge/import-memory",
+          signal,
+          host: createInertViewHost(signal),
+          value: { placement: "memory", run },
+        },
+      ],
+    });
+    onTestFinished(() => {
+      page.element.remove();
+      runtimeConfig.dispose();
+      read.resolve(configSnapshot(config, currentHash));
+    });
     mountMemoryPage(page.element);
-    await waitForSolid(() =>
-      expect(
-        pending === null || page.request.mock.calls.some(([method]) => method === "config.patch"),
-      ).toBe(true),
-    );
+    await waitForSolid(() => expect(page.request).toHaveBeenCalledWith("config.get", {}));
+    await waitText(page.element, "Switching to Knowledge");
+    if (refreshFails) {
+      read.reject(new Error("Config refresh unavailable"));
+    } else {
+      read.resolve(configSnapshot(config, currentHash));
+    }
+    await waitText(page.element, "Switching to Knowledge", false);
+    if (refreshFails) {
+      expect(runtimeConfig.state.configReadFailed).toBe(true);
+      expect(runtimeConfig.state.configSnapshot?.hash).toBe(cachedHash);
+      expect(pending).toEqual(prepared);
+      await waitText(page.element, "Couldn’t confirm the switch");
+    } else {
+      expect(pending).toBeNull();
+      expect(runtimeConfig.state.configSnapshot).toMatchObject({ config, hash: currentHash });
+    }
+    expect(page.request.mock.calls.filter(([method]) => method === "config.get")).toHaveLength(1);
     expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
-    expect(pending).toBeNull();
-    await waitText(page.element, "Your newer settings were left unchanged.");
-    expect(run).not.toHaveBeenCalled();
+    if (imports) {
+      expect(run.mock.calls.map(([input]) => input.agentId)).toEqual(["ember"]);
+      expect(refresh).toHaveBeenCalledOnce();
+    } else {
+      expect(run.mock.calls.length).toBe(0);
+      expect(refresh).not.toHaveBeenCalled();
+    }
+    if (!imports && !refreshFails) {
+      await waitText(page.element, "Your newer settings were left unchanged.");
+    }
+    expect(page.context.navigate).not.toHaveBeenCalled();
   },
 );
 

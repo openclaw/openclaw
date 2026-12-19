@@ -239,6 +239,7 @@ function memoryImportFixture(
     birchReport: "needs attention" as string | undefined,
     historyState: "done" as "done" | "running" | "unknown",
     historyFailure: undefined as "initial" | "older" | undefined,
+    olderHistoryFailures: 0,
   };
   const request = async (method: string, params: Record<string, unknown>) => {
     if (method === "memory.knowledgeImport.state") {
@@ -290,6 +291,9 @@ function memoryImportFixture(
         !params.inputRunIds &&
         (state.historyFailure === "initial" || params.cursor)
       ) {
+        if (params.cursor) {
+          state.olderHistoryFailures += 1;
+        }
         throw new Error("Report history unavailable");
       }
       const active = recovering && state.historyState === "running";
@@ -362,6 +366,9 @@ function memoryImportFixture(
         state.disconnected = true;
         throw new Error("Connection closed");
       }
+      if (state.terminalLost) {
+        return { status: "ok" };
+      }
       if (state.recovery && String(params.runId).includes(`agent:${state.recoveryAgent}:`)) {
         state.recoveryWaits += 1;
         if (state.recoveryWaits === 1) {
@@ -374,9 +381,6 @@ function memoryImportFixture(
           throw new Error("Completed import waited again instead of reading its exact-run report.");
         }
         return state.liveWait.promise;
-      }
-      if (state.terminalLost) {
-        return { status: "ok" };
       }
       const report = String(params.runId).includes("agent:ember:") ? "done" : state.birchReport;
       return { status: "ok", terminalReply: { text: `Scribe status: ${report} — Files checked.` } };
@@ -499,7 +503,19 @@ it("recovers completed exact-run imports when native wait cannot restore the res
     await expect(invoke()).rejects.not.toMatchObject({ name: "MemoryImportError" });
     expect(state.recoveryWaits).toBe(1);
   }
+  state.terminalLost = true;
+  state.recoveryWaits = 0;
+  const olderHistoryFailures = state.olderHistoryFailures;
+  await expect(invoke()).rejects.not.toMatchObject({ name: "MemoryImportError" });
+  expect(state.olderHistoryFailures).toBe(olderHistoryFailures + 1);
+  expect(state.recoveryWaits).toBe(0);
   state.historyFailure = undefined;
+  for (const report of ["needs attention", undefined]) {
+    state.birchReport = report;
+    await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+  }
+  state.birchReport = "done";
+  state.terminalLost = false;
   state.recovery = "live";
   state.replayStatus = "ok";
   for (const historyState of ["running", "unknown"] as const) {

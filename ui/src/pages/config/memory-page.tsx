@@ -721,14 +721,11 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           }
           if (
             intent.rollback ||
+            intent.hash ||
+            snapshot.hash !== intent.baseHash ||
             selectedEngineId(resolveMemoryEngineSelection(config)) === "knowledge"
           ) {
             return { applied: true, rollback: intent.rollback };
-          }
-          if (intent.hash || snapshot.hash !== intent.baseHash) {
-            failure = t("memoryPage.upgrade.changed");
-            await finish();
-            return null;
           }
           let saved: Awaited<ReturnType<typeof patchSettings>>;
           try {
@@ -774,6 +771,22 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
       }
       if (!value) {
+        return;
+      }
+      if (refreshError) {
+        throw new Error(refreshError);
+      }
+      const refreshedSnapshot = application.runtimeConfig.state.configSnapshot;
+      const refreshedConfig = resolveEditableSnapshotConfig(refreshedSnapshot);
+      if (!refreshedConfig || !refreshedSnapshot?.hash) {
+        throw new Error(t("memoryPage.upgrade.failed"));
+      }
+      if (
+        !value.rollback &&
+        selectedEngineId(resolveMemoryEngineSelection(refreshedConfig)) !== "knowledge"
+      ) {
+        failure = t("memoryPage.upgrade.changed");
+        await finish();
         return;
       }
       let reason = value.rollback;
@@ -838,9 +851,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
         intent = rollback;
         const hash = rollback.hash;
-        if (refreshError) {
-          throw new Error(refreshError);
-        }
         const restored = await runPluginConfigMutation(
           application.runtimeConfig,
           connection.client,
