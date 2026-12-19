@@ -118,8 +118,12 @@ if (values.worker) {
       heapHighWaterBytes = Math.max(heapHighWaterBytes, sample.heapUsedBeforeBytes ?? 0);
     }
   });
+  const scan = () => {
+    const request = { ...input, startedAtMs: Date.now() };
+    return pool.run(request, { inputBytes: JSON.stringify(request).length });
+  };
   for (let i = 0; i < 3; i++) {
-    await pool.run(input, { inputBytes: JSON.stringify(input).length });
+    await scan();
   }
   await delay(1100);
   reclaimedBytes = gcMs = gcCount = maxPauseMs = heapHighWaterBytes = 0;
@@ -129,7 +133,7 @@ if (values.worker) {
   const start = performance.now();
   try {
     for (let i = 0; i < iterations; i++) {
-      const result = await pool.run(input, { inputBytes: JSON.stringify(input).length });
+      const result = await scan();
       assert.equal(result.kind, "scan");
       if (result.kind === "scan") {
         assert.equal(result.results[0]!.sources.entries.length, 1280);

@@ -423,7 +423,7 @@ for (const [name, relative] of Object.entries(entries)) {
                     asynchronous: false,
                   }
                 : name === "discovery"
-                  ? { kind: "scan", path: process.env.PATH, requests }
+                  ? { kind: "scan", startedAtMs: Date.now(), path: process.env.PATH, requests }
                   : {
                       kind: "exec",
                       source:
