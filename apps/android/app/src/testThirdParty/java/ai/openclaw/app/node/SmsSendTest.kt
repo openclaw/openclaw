@@ -90,6 +90,27 @@ class SmsSendTest {
     }
 
   @Test
+  fun jsonNullRecipientOrMessageIsRejectedBeforeCarrierSubmission() =
+    runTest {
+      val cases =
+        mapOf(
+          """{"to":"+15551234567","message":null}""" to "INVALID_REQUEST: 'message' text required",
+          """{"to":null,"message":"hello"}""" to "INVALID_REQUEST: 'to' phone number required",
+        )
+      for ((paramsJson, error) in cases) {
+        val result = SmsManager(context).send(paramsJson)
+
+        assertFalse(result.ok)
+        assertEquals(error, result.error)
+        assertNull(carrier.lastSentTextMessageParams)
+      }
+
+      // A real JSON string "null" is still ordinary message text.
+      assertTrue(SmsManager(context).send(params("null")).ok)
+      assertEquals("null", carrier.lastSentTextMessageParams.text)
+    }
+
+  @Test
   fun missingSmsPermissionStillPreventsSubmission() =
     runTest {
       shadowOf(context).denyPermissions(Manifest.permission.SEND_SMS)
