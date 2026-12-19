@@ -237,6 +237,7 @@ export function readLiveModelContextWindow(record: Record<string, unknown>): num
     asOptionalRecord(record.architecture),
     asOptionalRecord(record.top_provider),
     asOptionalRecord(record.model_info),
+    asOptionalRecord(record.meta),
   ];
   return readLiveModelPositiveIntegerFromRecords(records, [
     "context_window",
@@ -250,6 +251,7 @@ export function readLiveModelContextWindow(record: Record<string, unknown>): num
     "max_model_len",
     "max_input_tokens",
     "maxInputTokens",
+    "n_ctx_train",
   ]);
 }
 
@@ -351,7 +353,9 @@ export function selectLiveCatalogRows(
       source,
       id,
       chat: readLiveModelChatCapability(model),
-      servingTokens: asPositiveSafeInteger(model.max_model_len),
+      servingTokens:
+        asPositiveSafeInteger(model.max_model_len) ??
+        asPositiveSafeInteger(asOptionalRecord(model.meta)?.n_ctx),
     };
     const previous = selected.get(id);
     if (!previous) {
