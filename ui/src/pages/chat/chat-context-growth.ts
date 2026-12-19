@@ -4,7 +4,7 @@ import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
 
-export type ContextGrowthStep = { cards: ToolCard[]; tokens: number; latest: boolean };
+type ContextGrowthStep = { source: object; cards: ToolCard[]; tokens: number };
 type ContextGrowth = ReadonlyMap<string, { tokens: number; shared: boolean }>;
 const growthIndex = createTranscriptMemo<ContextGrowth>();
 
@@ -21,9 +21,10 @@ export function promptTokens(message: Record<string, unknown>): number | undefin
   return count("input") + count("cacheRead") + count("cacheWrite") || undefined;
 }
 
-export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthStep[] {
+export function contextGrowthSteps(messages: readonly unknown[]) {
   let steps: ContextGrowthStep[] = [];
-  let open: { cards: ToolCard[]; prompt: number } | undefined;
+  let latestStart = 0;
+  let open: { source: object; cards: ToolCard[]; prompt: number } | undefined;
   for (const message of messages) {
     const record = asNullableRecord(message);
     if (
@@ -31,12 +32,11 @@ export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthS
       isContextCompactionMessage(message)
     ) {
       steps = [];
+      latestStart = 0;
       open = undefined;
     } else if (record?.role === "user") {
       open = undefined;
-      for (const step of steps) {
-        step.latest = false;
-      }
+      latestStart = steps.length;
     } else if (record?.role === "assistant") {
       const prompt = promptTokens(record);
       if (prompt === undefined) {
@@ -44,13 +44,13 @@ export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthS
         continue;
       }
       if (open && prompt > open.prompt) {
-        steps.push({ cards: open.cards, tokens: prompt - open.prompt, latest: true });
+        steps.push({ source: open.source, cards: open.cards, tokens: prompt - open.prompt });
       }
       const cards = extractToolCardsCached(message).filter((card) => card.callId);
-      open = cards.length ? { cards, prompt } : undefined;
+      open = cards.length ? { source: record, cards, prompt } : undefined;
     }
   }
-  return steps;
+  return { steps, latestStart };
 }
 
 export function indexContextGrowth(messages: readonly unknown[]): ContextGrowth {
@@ -72,7 +72,7 @@ export function indexContextGrowth(messages: readonly unknown[]): ContextGrowth 
       }
     }
     const growth = new Map<string, { tokens: number; shared: boolean }>();
-    for (const step of contextGrowthSteps(messages)) {
+    for (const step of contextGrowthSteps(messages).steps) {
       for (const card of step.cards) {
         if (!reused.has(card.callId!)) {
           growth.set(card.callId!, { tokens: step.tokens, shared: step.cards.length > 1 });
