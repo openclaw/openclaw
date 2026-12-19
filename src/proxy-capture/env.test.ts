@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveEnvHttpProxyUrl } from "../infra/net/proxy-env.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import {
   applyDebugProxyEnv,
   readDebugProxyChildUpstreamEnv,
@@ -102,10 +103,7 @@ describe("resolveDebugProxySettings", () => {
 });
 
 describe("resolveEffectiveDebugProxyUrl", () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    vi.restoreAllMocks();
-  });
+  afterEach(unstubEnvsAndRestoreMocks);
 
   it("does not discover capture paths while disabled and retains configured URL precedence", () => {
     vi.stubEnv("OPENCLAW_TEST_FAST", "0");
