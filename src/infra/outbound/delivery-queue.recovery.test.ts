@@ -473,12 +473,17 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).not.toContainEqual(
         expect.objectContaining({ action: "message.outbound.finished" }),
       );
-      setQueuedEntryState(tmpDir(), deliveryId, {
-        retryCount: 1,
-        enqueuedAt: 0,
-        lastAttemptAt: 0,
-        availableAt: 0,
-      });
+      const saved = readQueuedEntry(tmpDir(), deliveryId);
+      const session = loadSessionEntry(finalSessionScope(completion));
+      assert(typeof saved.lastAttemptAt === "number");
+      const deadline = saved.lastAttemptAt + computeBackoffMs(1);
+      using clock = vi.spyOn(Date, "now").mockReturnValue(deadline - 1);
+      await expectDeferredOwner(deliveryId);
+      expect(loadSessionEntry(finalSessionScope(completion))).toEqual(session);
+      expect(auditEvents).not.toContainEqual(
+        expect.objectContaining({ action: "message.outbound.finished" }),
+      );
+      clock.mockReturnValue(deadline);
       const second = await recover({ deliver });
       unsubscribe();
       expect(second.result).toEqual(RECOVERY_SUMMARY.failed);
@@ -527,6 +532,68 @@ describe("delivery-queue recovery", () => {
       selectEntry: () => ({ match: true, bypassBackoff }),
     });
   }
+  async function expectDeferredOwner(id: string) {
+    const calls = deliver.mock.calls.length;
+    const queued = readQueuedEntry(tmpDir(), id);
+    expect((await recover({ deliver })).result).toEqual({
+      ...RECOVERY_SUMMARY.empty,
+      deferredBackoff: 1,
+    });
+    await drainForOwnerCheck();
+    expect(deliver).toHaveBeenCalledTimes(calls);
+    await closeConversationAgentDatabases();
+    await closeStateDatabaseForTest();
+    expect(readQueuedEntry(tmpDir(), id)).toEqual(queued);
+  }
+  it("leaves a prepared pending final untouched until replay", async () => {
+    const id = "pending-final-prepared";
+    const { completion } = await pendingFinal(id, true);
+    const scope = finalSessionScope(completion);
+    const saved = loadSessionEntry(scope);
+    const deadline = Date.now() + computeBackoffMs(1);
+    setQueuedEntryState(tmpDir(), id, { retryCount: 0, availableAt: deadline });
+    using clock = vi.spyOn(Date, "now").mockReturnValue(deadline - 1);
+    await expectDeferredOwner(id);
+    expect(loadSessionEntry(scope)).toEqual(saved);
+    clock.mockReturnValue(deadline);
+    deliver = vi.fn(async (params: SendParams) => {
+      expect(loadSessionEntry(scope)?.pendingFinalDelivery?.deliveries).toEqual([
+        { id, state: "queued" },
+      ]);
+      return suppressSend(id, params);
+    });
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.recovered);
+    expect(deliver).toHaveBeenCalledOnce();
+  });
+  it("leaves a created conversation operation untouched during backoff", async () => {
+    const id = "operation-created-backoff";
+    const scope = await conversation(id);
+    const saved = await getConversationDeliveryOperation(scope, id);
+    expect(saved?.status).toBe("created");
+    using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    setQueuedEntryState(tmpDir(), id, { retryCount: 1, lastAttemptAt: Date.now() });
+    await expectDeferredOwner(id);
+    expect(await getConversationDeliveryOperation(scope, id)).toEqual(saved);
+  });
+  it.each(["delivered", "suppressed"] as const)(
+    "acks a %s pending final during backoff without replay",
+    async (state) => {
+      const id = `pending-final-${state}`;
+      const { completion } = await pendingFinal(id, true);
+      await expect(
+        deliveryCompletion.settlePendingFinalDelivery(completion, state, ["prepared"], {
+          stateDir: tmpDir(),
+        }),
+      ).resolves.toEqual({ state });
+      setQueuedEntryState(tmpDir(), id, { retryCount: 0, availableAt: Date.now() + 60_000 });
+      await closeConversationAgentDatabases();
+      await closeStateDatabaseForTest();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.recovered);
+      await expectRemoved(id);
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      expect(deliver).not.toHaveBeenCalled();
+    },
+  );
   it("keeps the original retry deadline when owner lookup fails during startup and reconnect", async () => {
     const id = "operation-owner-backoff";
     const scope = await conversation(id);
@@ -542,7 +609,7 @@ describe("delivery-queue recovery", () => {
     const { auditEvents } = captureAuditEvents();
     const error = new Error("owner store unavailable");
     using lookup = vi
-      .spyOn(deliveryCompletion, "markDurableDeliveryQueued")
+      .spyOn(deliveryCompletion, "readDurableDeliveryOwner")
       .mockRejectedValueOnce(error)
       .mockRejectedValueOnce(error);
     const startup = await recover({ deliver });
@@ -581,7 +648,7 @@ describe("delivery-queue recovery", () => {
     });
     const saved = readQueuedEntry(tmpDir(), id);
     using lookup = vi
-      .spyOn(deliveryCompletion, "markDurableDeliveryQueued")
+      .spyOn(deliveryCompletion, "readDurableDeliveryOwner")
       .mockRejectedValueOnce(new Error("owner store unavailable"));
     expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
     expect(lookup).toHaveBeenCalledOnce();
