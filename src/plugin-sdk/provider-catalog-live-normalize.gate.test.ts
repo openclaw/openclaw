@@ -146,6 +146,15 @@ describe("live discovery unknown-model gate", () => {
     });
   });
 
+  it("honors an explicit chat exclusion over positive endpoint evidence", () => {
+    expect(
+      readLiveModelChatCapability({
+        inference: { chat: false },
+        supported_endpoints: ["/chat/completions"],
+      }),
+    ).toBe(false);
+  });
+
   it.each(["generate", "/images/generate", "/v1/completions"])(
     "keeps %s unknown without a model kind",
     (endpoint) => {

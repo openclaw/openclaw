@@ -166,6 +166,9 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   if (!record) {
     return undefined;
   }
+  if (asOptionalRecord(record.inference)?.chat === false) {
+    return false;
+  }
   const nestedRecords = [
     asOptionalRecord(record.capabilities),
     asOptionalRecord(record.architecture),
