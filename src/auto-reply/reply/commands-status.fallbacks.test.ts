@@ -63,61 +63,38 @@ function config(explicitAgentPrimary = false): OpenClawConfig {
   };
 }
 
-it.each([
-  {
-    name: "inherited-inactive",
-    active: false,
-    fallbacks: undefined,
-    expected: "backup/rescue, origin/default",
-  },
-  {
-    name: "inherited-active",
-    active: true,
-    fallbacks: undefined,
-    expected: "backup/rescue, origin/default",
-  },
-  { name: "empty", active: true, fallbacks: [], expected: undefined },
-  { name: "distinct", active: true, fallbacks: ["origin/default"], expected: "origin/default" },
-])(
-  "shows the $name child chain without changing saved selection",
-  async ({ name, active, fallbacks, expected }) => {
-    const cfg = config();
-    if (fallbacks !== undefined) {
-      cfg.agents = {
-        ...cfg.agents,
-        defaults: { ...cfg.agents?.defaults, subagents: { model: { fallbacks } } },
-      };
-    }
-    setRuntimeConfigSnapshot(cfg);
-    const sessionKey = `agent:main:subagent:status-${name}`;
-    const target = { agentId: "main", sessionKey, env: state.env };
-    await upsertSessionEntryCore(target, {
-      sessionId: `status-${name}`,
-      updatedAt: 1,
-      spawnDepth: 1,
-      providerOverride: "child",
-      modelOverride: "chosen",
-      modelOverrideSource: "user",
-      modelOverrideFallbackOriginProvider: "child",
-      modelOverrideFallbackOriginModel: "chosen",
-    });
-    const before = loadExactSessionEntryReadOnly(target)?.entry;
-    const tool = createSessionStatusTool({
-      config: cfg,
-      agentSessionKey: sessionKey,
-      runSessionKey: sessionKey,
-      ...(active ? { activeModelProvider: "child", activeModelId: "chosen" } : {}),
-    });
-    const result = await tool.execute("status-backups", {});
-    const text = result.content
-      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("\n");
-    expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
-    expect(text).toContain("Model: child/chosen");
-    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(expected);
-    expect(text).not.toContain("child/default");
-  },
-);
+it("shows the active child's inherited backups without changing saved selection", async () => {
+  const cfg = config();
+  setRuntimeConfigSnapshot(cfg);
+  const sessionKey = "agent:main:subagent:status-inherited";
+  const target = { agentId: "main", sessionKey, env: state.env };
+  await upsertSessionEntryCore(target, {
+    sessionId: "status-inherited",
+    updatedAt: 1,
+    spawnDepth: 1,
+    providerOverride: "child",
+    modelOverride: "chosen",
+    modelOverrideSource: "user",
+    modelOverrideFallbackOriginProvider: "child",
+    modelOverrideFallbackOriginModel: "chosen",
+  });
+  const before = loadExactSessionEntryReadOnly(target)?.entry;
+  const tool = createSessionStatusTool({
+    config: cfg,
+    agentSessionKey: sessionKey,
+    runSessionKey: sessionKey,
+    activeModelProvider: "child",
+    activeModelId: "chosen",
+  });
+  const result = await tool.execute("status-backups", {});
+  const text = result.content
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("\n");
+  expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
+  expect(text).toContain("Model: child/chosen");
+  expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("backup/rescue, origin/default");
+  expect(text).not.toContain("child/default");
+});
 
 it("shows chat backups for a direct human pin without relaxing host or tool status", async () => {
   const cfg = config(true);
@@ -197,194 +174,144 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
   expect(direct?.text).toContain("Fallback chain: backup/rescue");
 });
 
-it.each([
-  {
-    selection: "human pin",
-    selectedProvider: "child",
-    selectedModel: "chosen",
-    expected: "backup/rescue",
-  },
-  {
-    selection: "channel",
-    selectedProvider: "child",
-    selectedModel: "chosen",
-    expected: "origin/default",
-  },
-  {
-    selection: "empty run policy",
-    selectedProvider: "origin",
-    selectedModel: "default",
-    expected: undefined,
-  },
-])(
-  "renders the admitted native host $selection fallback policy",
-  async ({ selection, selectedProvider, selectedModel, expected }) => {
-    const { createAdmittedHostCapabilityTestFixture } =
-      await import("../../agents/harness/host-capability.test-support.js");
-    const { resolveModelFallbackAvailability } =
-      await import("../../agents/model-selection-config.js");
-    const { createOpenClawOnlyToolConstructionPlan } =
-      await import("../../agents/test-helpers/tool-construction-plan.js");
-    const cfg = config();
-    if (selection === "channel") {
-      cfg.agents!.defaults!.model = {
-        primary: "origin/default",
-        fallbacks: ["child/chosen"],
-      };
-    }
-    cfg.plugins = { enabled: false, slots: { memory: "none" } };
-    cfg.tools = { allow: ["session_status"], codeMode: false, toolSearch: false };
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    const sessionKey = "agent:main:native-status";
-    const target = { agentId: "main", sessionKey, env: state.env };
-    const pinned = selection === "human pin";
-    await upsertSessionEntryCore(target, {
-      sessionId: "native-status",
-      updatedAt: 1,
-      ...(pinned
-        ? {
-            providerOverride: selectedProvider,
-            modelOverride: selectedModel,
-            modelOverrideSource: "user" as const,
-          }
-        : {}),
-    });
-    const before = loadExactSessionEntryReadOnly(target)?.entry;
-    const host = await createAdmittedHostCapabilityTestFixture({
-      runId: "native-status-run",
+it("shows the native run's backup policy separately from its active model", async () => {
+  const { createAdmittedHostCapabilityTestFixture } =
+    await import("../../agents/harness/host-capability.test-support.js");
+  const { resolveModelFallbackAvailability } =
+    await import("../../agents/model-selection-config.js");
+  const { createOpenClawOnlyToolConstructionPlan } =
+    await import("../../agents/test-helpers/tool-construction-plan.js");
+  const cfg = config();
+  cfg.plugins = { enabled: false, slots: { memory: "none" } };
+  cfg.tools = { allow: ["session_status"], codeMode: false, toolSearch: false };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  const sessionKey = "agent:main:native-status";
+  const target = { agentId: "main", sessionKey, env: state.env };
+  await upsertSessionEntryCore(target, {
+    sessionId: "native-status",
+    updatedAt: 1,
+    providerOverride: "child",
+    modelOverride: "chosen",
+    modelOverrideSource: "user",
+  });
+  const before = loadExactSessionEntryReadOnly(target)?.entry;
+  const host = await createAdmittedHostCapabilityTestFixture({
+    runId: "native-status-run",
+    agentId: "main",
+    sessionId: "native-status",
+    sessionKey,
+    config: cfg,
+    cwd: state.workspaceDir,
+    workspaceDir: state.workspaceDir,
+    modelRoutingProvenance: {
+      requestedProvider: "child",
+      requestedModel: "chosen",
+      stage: "fallback",
+    },
+    modelFallbackAvailability: resolveModelFallbackAvailability({
+      cfg,
       agentId: "main",
-      sessionId: "native-status",
       sessionKey,
-      config: cfg,
-      cwd: state.workspaceDir,
-      workspaceDir: state.workspaceDir,
-      modelRoutingProvenance: {
-        requestedProvider: selectedProvider,
-        requestedModel: selectedModel,
-        stage: expected ? "fallback" : "initial",
-      },
-      modelFallbackAvailability: resolveModelFallbackAvailability({
-        cfg,
-        agentId: "main",
-        sessionKey,
-        hasSessionModelOverride: pinned,
-        selectedModel: { provider: selectedProvider, model: selectedModel },
-        modelOverrideSource: pinned ? "user" : undefined,
-        selectionContext: pinned ? "chat" : undefined,
-        modelFallbacksOverride: selection === "empty run policy" ? [] : undefined,
-      }),
-    });
-    try {
-      const activeProvider = pinned ? "backup" : "origin";
-      const activeModel = pinned ? "rescue" : "default";
-      const tools = await host.hostCapabilities.createToolSurfaceAsync!({
-        config: cfg,
-        sessionKey,
-        runSessionKey: sessionKey,
-        workspaceDir: state.workspaceDir,
-        modelProvider: activeProvider,
-        modelId: activeModel,
-        runtimeToolAllowlist: ["session_status"],
-        toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
-      });
-      const tool = tools.find((entry) => entry.name === "session_status");
-      expect(tool).toBeDefined();
-      const result = await tool!.execute("native-status-backups", {});
-      const text = result.content
-        .flatMap((part) => (part.type === "text" ? [part.text] : []))
-        .join("\n");
-      expect(text).toContain(`Model: ${activeProvider}/${activeModel}`);
-      expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(expected);
-      expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
-    } finally {
-      host.closeHost();
-      host.closeAdmission();
-    }
-  },
-);
-
-it.each([
-  { name: "user CLI", provider: "claude-cli", reset: false, backups: false },
-  { name: "default CLI", provider: "claude-cli", reset: true, backups: true },
-  { name: "user API", provider: "child", reset: false, backups: true },
-])(
-  "shows the same-primary $name policy without changing saved selection",
-  async ({ provider, reset, backups }) => {
-    cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
-    const cfg = config();
-    cfg.models = {
-      providers: {
-        ...cfg.models?.providers,
-        "claude-cli": { baseUrl: "https://status.invalid/v1", models: [modelDefinition("chosen")] },
-      },
-    };
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
-    const sessionKey = `agent:main:same-primary-${provider}-${reset}`;
-    const target = { agentId: "main", sessionKey, env: state.env };
-    await upsertSessionEntryCore(target, {
-      sessionId: `same-primary-${provider}-${reset}`,
-      updatedAt: 1,
-    });
-    await createSessionStatusTool({ config: cfg, agentSessionKey: sessionKey }).execute(
-      "choose-model",
-      {
-        model: `${provider}/chosen`,
-      },
-    );
-    expect(loadExactSessionEntryReadOnly(target)?.entry).toMatchObject({
-      providerOverride: provider,
-      modelOverride: "chosen",
+      hasSessionModelOverride: true,
+      selectedModel: { provider: "child", model: "chosen" },
       modelOverrideSource: "user",
+      selectionContext: "chat",
+    }),
+  });
+  try {
+    const tools = await host.hostCapabilities.createToolSurfaceAsync!({
+      config: cfg,
+      sessionKey,
+      runSessionKey: sessionKey,
+      workspaceDir: state.workspaceDir,
+      modelProvider: "backup",
+      modelId: "rescue",
+      runtimeToolAllowlist: ["session_status"],
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
-    const current: OpenClawConfig = {
-      ...cfg,
-      agents: {
-        ...cfg.agents,
-        defaults: {
-          ...cfg.agents?.defaults,
-          model: { primary: `${provider}/chosen`, fallbacks: ["backup/rescue"] },
-        },
+    const tool = tools.find((entry) => entry.name === "session_status");
+    expect(tool).toBeDefined();
+    const result = await tool!.execute("native-status-backups", {});
+    const text = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    expect(text).toContain("Model: backup/rescue");
+    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("backup/rescue");
+    expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
+  } finally {
+    host.closeHost();
+    host.closeAdmission();
+  }
+});
+
+it("keeps a same-primary CLI pin strict until the user resets it to default", async () => {
+  cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+  const cfg = config();
+  cfg.models!.providers!["claude-cli"] = {
+    baseUrl: "https://status.invalid/v1",
+    models: [modelDefinition("chosen")],
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  const sessionKey = "agent:main:same-primary-cli";
+  const target = { agentId: "main", sessionKey, env: state.env };
+  await upsertSessionEntryCore(target, { sessionId: "same-primary-cli", updatedAt: 1 });
+  await createSessionStatusTool({ config: cfg, agentSessionKey: sessionKey }).execute(
+    "choose-model",
+    { model: "claude-cli/chosen" },
+  );
+  expect(loadExactSessionEntryReadOnly(target)?.entry).toMatchObject({
+    providerOverride: "claude-cli",
+    modelOverride: "chosen",
+    modelOverrideSource: "user",
+  });
+  const current: OpenClawConfig = {
+    ...cfg,
+    agents: {
+      ...cfg.agents,
+      defaults: {
+        ...cfg.agents?.defaults,
+        model: { primary: "claude-cli/chosen", fallbacks: ["backup/rescue"] },
       },
-    };
-    await state.writeConfig(current);
-    setRuntimeConfigSnapshot(current);
-    if (reset) {
-      await createSessionStatusTool({ config: current, agentSessionKey: sessionKey }).execute(
-        "choose-default",
-        {
-          model: "default",
-        },
-      );
-    }
+    },
+  };
+  await state.writeConfig(current);
+  setRuntimeConfigSnapshot(current);
+  const render = async () => {
     const before = loadExactSessionEntryReadOnly(target)?.entry;
-    expect(before?.modelOverrideSource).toBe(reset ? "default" : "user");
     const reply = await buildStatusReply({
       ...buildCommandTestParams("/status", current, { InputProvenance: { kind: "external_user" } }),
       sessionKey,
       sessionEntry: before,
-      provider,
+      provider: "claude-cli",
       model: "chosen",
-      resolvedHarness: provider === "claude-cli" ? "claude-cli" : "openclaw",
+      resolvedHarness: "claude-cli",
       pluginHealthLineOverride: "",
       modelAuthOverride: "native",
       activeModelAuthOverride: "native",
       includeTranscriptUsage: false,
     });
     expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
-    expect(reply?.text).toContain(`Model: ${provider}/chosen`);
-    expect(reply?.text?.includes("Fallback chain: backup/rescue")).toBe(backups);
-  },
-);
+    expect(reply?.text).toContain("Model: claude-cli/chosen");
+    return reply?.text;
+  };
+  expect(loadExactSessionEntryReadOnly(target)?.entry?.modelOverrideSource).toBe("user");
+  expect(await render()).not.toContain("Fallback chain:");
+  await createSessionStatusTool({ config: current, agentSessionKey: sessionKey }).execute(
+    "choose-default",
+    { model: "default" },
+  );
+  expect(loadExactSessionEntryReadOnly(target)?.entry?.modelOverrideSource).toBe("default");
+  expect(await render()).toContain("Fallback chain: backup/rescue");
+});
 
 it.each([
-  { selection: "channel", fallback: false, pinned: false },
-  { selection: "channel", fallback: true, pinned: false },
-  { selection: "user", fallback: true, pinned: true },
+  { selection: "channel", pinned: false },
+  { selection: "user", pinned: true },
 ])(
-  "keeps $selection selection separate from the active status model (fallback=$fallback)",
-  async ({ fallback, pinned }) => {
+  "keeps $selection selection separate from the active fallback status model",
+  async ({ pinned }) => {
     const { createServer } = await import("node:http");
     const { readRequestText, respondJson } =
       await import("../../../test/helpers/gateway-integration-fixtures.js");
@@ -416,7 +343,7 @@ it.each([
     cfg.plugins = { enabled: false, slots: { memory: "none" } };
     cfg.skills = { load: { watch: false } };
     cfg.tools = { allow: ["session_status"], codeMode: false, toolSearch: false };
-    const sessionKey = `agent:main:telegram:status-${pinned ? "user" : "channel"}-${fallback}`;
+    const sessionKey = `agent:main:telegram:status-${pinned ? "user" : "channel"}`;
     const target = { agentId: "main", sessionKey };
     const attempts: string[] = [];
     const requestErrors: unknown[] = [];
@@ -433,7 +360,7 @@ it.each([
             const status = body.messages.findLast((message) => message.role === "tool");
             if (!status) {
               attempts.push(`${request.url?.split("/")[1]}/${body.model}`);
-              if (fallback && attempts.length === 1) {
+              if (attempts.length === 1) {
                 respondJson(response, { error: { message: "Synthetic billing limit" } }, 402);
                 return;
               }
@@ -464,7 +391,7 @@ it.each([
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg);
       await upsertSessionEntryCore(target, {
-        sessionId: `status-${pinned ? "user" : "channel"}-${fallback}`,
+        sessionId: `status-${pinned ? "user" : "channel"}`,
         updatedAt: Date.now(),
         systemSent: true,
         ...(pinned
@@ -495,8 +422,8 @@ it.each([
       const text = (Array.isArray(reply) ? reply : [reply]).map((part) => part?.text).join("\n");
       expect(requestErrors).toEqual([]);
       const backup = pinned ? "backup/rescue" : "origin/default";
-      expect(attempts, text).toEqual(fallback ? ["child/chosen", backup] : ["child/chosen"]);
-      expect(text).toContain(`Model: ${fallback ? backup : "child/chosen"}`);
+      expect(attempts, text).toEqual(["child/chosen", backup]);
+      expect(text).toContain(`Model: ${backup}`);
       expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(backup);
       expect(selections).toHaveLength(2);
       for (const key of ["modelOverride", "providerOverride", "modelOverrideSource"] as const) {

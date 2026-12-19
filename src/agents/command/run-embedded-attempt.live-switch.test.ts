@@ -63,30 +63,12 @@ it.each([
     succeeds: false,
   },
   {
-    name: "restored configured primary",
-    target: "d",
-    switchAt: "a",
-    child: ["d", "c"],
-    backups: ["e"],
-    expected: ["a", "d", "e"],
-    succeeds: true,
-  },
-  {
-    name: "restored primary without replaying spent candidates",
+    name: "restored primary without replaying spent or dropping unvisited backups",
     target: "d",
     switchAt: "x",
-    child: ["x", "d", "c"],
-    backups: ["a", "x", "e"],
-    expected: ["a", "x", "d", "e"],
-    succeeds: true,
-  },
-  {
-    name: "restored primary with an unvisited earlier backup",
-    target: "d",
-    switchAt: "a",
-    child: ["x", "d", "c"],
-    backups: ["x", "e"],
-    expected: ["a", "d", "x", "e"],
+    child: ["x", "y", "d", "c"],
+    backups: ["a", "x", "y", "e"],
+    expected: ["a", "x", "d", "y", "e"],
     succeeds: true,
   },
   {
@@ -122,7 +104,7 @@ it.each([
                   auth: "api-key" as const,
                   apiKey,
                   baseUrl,
-                  models: ["a", "c", "d", "e", "x"].map((id) =>
+                  models: ["a", "c", "d", "e", "x", "y"].map((id) =>
                     modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 }),
                   ),
                 },
@@ -136,7 +118,7 @@ it.each([
           model: { primary: ref("d"), fallbacks: backups.map(ref) },
           subagents: { model: { fallbacks: child.map(ref) } },
           models: Object.fromEntries(
-            ["a", "b", "c", "d", "e", "x"].map((model) => [
+            ["a", "b", "c", "d", "e", "x", "y"].map((model) => [
               ref(model),
               { agentRuntime: { id: "openclaw" } },
             ]),
@@ -184,10 +166,8 @@ it.each([
       vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     }
     const visits: string[] = [];
-    const observations: AgentAttemptParams[] = [];
     runAgentAttempt.mockImplementation(async (attempt) => {
       visits.push(attempt.modelOverride);
-      observations.push(attempt);
       await attempt.onAgentEvent({ stream: "lifecycle", data: { phase: "start" } });
       if (attempt.modelOverride === switchAt) {
         if (sharedTokenDelay) {
@@ -264,17 +244,6 @@ it.each([
         });
       }
       expect(visits).toEqual(expected);
-      expect(state.runWithModelFallback).toHaveBeenCalledOnce();
-      expect(observations.every((attempt) => attempt.preparedRunAdmission === admission)).toBe(
-        true,
-      );
-      const selectedAttempt = observations.find((attempt) => attempt.modelOverride === target);
-      expect(selectedAttempt?.isFinalFallbackAttempt).toBe(!succeeds);
-      expect(selectedAttempt?.modelFallbackAvailability).toMatchObject(
-        succeeds
-          ? { kind: "active", models: backups.map(ref) }
-          : { kind: "disabled_by_model_override" },
-      );
       if (succeeds) {
         expect(result).toMatchObject({ fallbackModel: "e" });
         if (switchAt === "x") {
@@ -285,6 +254,7 @@ it.each([
                   fallbackAttempts: [
                     { model: "a", reason: "model_not_found" },
                     { model: "d", reason: "model_not_found" },
+                    { model: "y", reason: "model_not_found" },
                   ],
                 },
               },

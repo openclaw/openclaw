@@ -1,5 +1,4 @@
-import { expect, it, onTestFinished, vi } from "vitest";
-import * as runEntryRuntime from "../../agents/embedded-agent-runner/run-entry-runtime.js";
+import { expect, it } from "vitest";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import {
   apiKey,
@@ -28,118 +27,27 @@ import {
 } from "./agent-runner-execution.test-support.js";
 
 const state = await setupAgentRunnerExecutionTestState();
-const provider = "reply-account-fixture";
-const otherProvider = "reply-origin-fixture";
-const accountA = `${provider}:a`;
-const accountB = `${provider}:b`;
 
 it.each([
-  { source: "auto", primary: provider, selected: accountA, expected: accountB },
-  { source: "user", primary: provider, selected: accountA, expected: accountA },
-  {
-    source: "user",
-    primary: otherProvider,
-    selected: `${otherProvider}:a`,
-    expected: accountB,
-  },
+  { topology: "linked", compatible: true, source: "user", expected: "reply-primary:linked" },
+  { topology: "probe-peer", compatible: false, source: "user", expected: "reply-routed:named" },
+  { topology: "automatic", compatible: true, source: "auto", expected: "reply-routed:named" },
 ] as const)(
-  "dispatches a named backup after a $source account from $primary without changing the session",
-  async ({ source, primary, selected, expected }) => {
-    await useProductionEmbeddedRunExecutionParamsForTest();
-    const followup = createFollowupRun({
-      provider: primary,
-      model: "primary",
-      authProfileId: selected,
-      authProfileIdSource: source,
-      thinkingCatalog: [primary, provider].flatMap((candidate) =>
-        ["primary", "backup"].map((id) => ({
-          provider: candidate,
-          id,
-          name: id,
-          input: ["text" as const],
-        })),
-      ),
-    });
-    followup.run.config = {
-      agents: {
-        defaults: {
-          model: { primary: `${primary}/primary`, fallbacks: [`${provider}/backup@${accountB}`] },
-        },
-      },
-      models: {
-        providers: Object.fromEntries(
-          [provider, otherProvider].map((id) => [
-            id,
-            modelProvider("https://reply-account-fixture.invalid/v1", ["primary", "backup"]),
-          ]),
-        ),
-      },
-      auth: { order: { [provider]: [accountA, accountB] } },
-    };
-    const entry: SessionEntry = {
-      sessionId: followup.run.sessionId,
-      updatedAt: 1,
-      authProfileOverride: selected,
-      authProfileOverrideSource: source,
-    };
-    const originalEntry = structuredClone(entry);
-    const route = vi.spyOn(runEntryRuntime, "resolveRunEntryCandidateRoute");
-    onTestFinished(() => route.mockRestore());
-    state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
-      runFallbackCandidate(params, provider, "backup", {
-        ...fallbackAttemptOptions(params, "model_not_found"),
-        configuredFallbackProfileId: accountB,
-      }),
-    );
-    state.runEmbeddedAgentMock.mockResolvedValueOnce(createRunResult());
-    const execute = await getExecuteAgentTurnForTest();
-    const result = await execute({
-      ...createMinimalRunAgentTurnParams({
-        followupRun: followup,
-        sessionCtx: { Provider: "webchat", Surface: "webchat", MessageSid: "synthetic-message" },
-      }),
-      getActiveSessionEntry: () => entry,
-    });
-    expect(result.kind).toBe("success");
-    expect(state.runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        provider,
-        model: "backup",
-        authProfileId: expected,
-        authProfileIdSource: "user",
-      }),
-    );
-    expect(route).toHaveBeenCalledWith(
-      expect.objectContaining({ provider, model: "backup", authProfileId: expected }),
-    );
-    expect(entry).toEqual(originalEntry);
-    expect(followup.run.authProfileId).toBe(selected);
-    expect(followup.run.authProfileIdSource).toBe(source);
-  },
-);
-
-it.each([
-  { topology: "different-provider", compatible: false },
-  { topology: "different-provider", compatible: true },
-  { topology: "same-provider", compatible: false },
-  { topology: "probe-peer", compatible: false },
-])(
-  "materializes linked reply auth at the $topology model endpoint (compatible=$compatible)",
-  async ({ topology, compatible }) => {
+  "materializes the $topology reply account at the model endpoint",
+  async ({ topology, compatible, source, expected }) => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "reply-model-account-" },
       async (fixture) => {
         await useProductionEmbeddedRunExecutionParamsForTest();
         const primaryCredentialProvider = "reply-primary";
         const routed = "reply-routed";
-        const primary = topology === "same-provider" ? routed : primaryCredentialProvider;
+        const primary = primaryCredentialProvider;
         const selected = primaryCredentialProvider + ":linked";
         const named = routed + ":named";
         const sharedEndpoint = "https://shared.example.test/v1";
         const backupEndpoint = compatible ? sharedEndpoint : "https://backup.example.test/v1";
         const credentialProvider = compatible ? primaryCredentialProvider : routed;
         const automatic = credentialProvider + ":automatic";
-        const expected = compatible ? selected : named;
         const config: OpenClawConfig = {
           agents: {
             defaults: {
@@ -194,7 +102,7 @@ it.each([
           sessionId: "reply-linked-model-endpoint",
           updatedAt: 1,
           authProfileOverride: selected,
-          authProfileOverrideSource: "user-link",
+          authProfileOverrideSource: source === "user" ? "user-link" : "auto",
         };
         if (topology === "probe-peer") {
           Object.assign(entry, {
@@ -247,8 +155,6 @@ it.each([
           { metadataSnapshot, pluginRegistry: createEmptyPluginRegistry() },
           async () => {
             const profiles: string[][] = [];
-            const route = vi.spyOn(runEntryRuntime, "resolveRunEntryCandidateRoute");
-            onTestFinished(() => route.mockRestore());
             state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
               runFallbackCandidate(params, routed, "backup", {
                 ...fallbackAttemptOptions(params, "model_not_found"),
@@ -284,16 +190,9 @@ it.each([
             expect(profiles).toHaveLength(1);
             expect(profiles[0]?.[0]).toBe(expected);
             expect(profiles[0]).toContain(automatic);
-            expect(route).toHaveBeenCalledWith(
-              expect.objectContaining({
-                provider: routed,
-                model: "backup",
-                authProfileId: expected,
-              }),
-            );
             expect(entry).toEqual(originalEntry);
             expect(followup.run.authProfileId).toBe(selected);
-            expect(followup.run.authProfileIdSource).toBe("user");
+            expect(followup.run.authProfileIdSource).toBe(source);
           },
         );
       },

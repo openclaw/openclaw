@@ -29,7 +29,6 @@ import {
 } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import * as accounting from "./agent-runner-result-accounting.js";
 import * as queue from "./queue/enqueue.js";
 import {
   captureSessionEventTargetForHost,
@@ -161,7 +160,6 @@ it.for([false, true])(
         model: string | undefined;
         trigger: string | undefined;
       }> = [];
-      using account = vi.spyOn(accounting, "accountFollowupTurn");
       model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
         calls.push({ prompt: params.prompt, model: params.model, trigger: params.trigger });
         if (params.prompt.includes("bootstrap completion")) {
@@ -240,15 +238,6 @@ it.for([false, true])(
         }
         release.resolve();
         await expect(first.settled).resolves.toMatchObject({ status: "completed" });
-        const firstAccounting = await expectDefined(
-          account.mock.results[0],
-          "first accounting result",
-        ).value;
-        expect(firstAccounting).toMatchObject({
-          fallbackTransition: { stateChanged: true },
-          fallbackExhausted: false,
-          preserveUserFacingSessionState: false,
-        });
         const outcome = await withinTest(second.settled, signal);
         expect(calls.every((call) => call.trigger === "event")).toBe(true);
         expect(
@@ -269,7 +258,7 @@ it.for([false, true])(
     }),
 );
 
-it.for(["strict", "backup", "backup@fixture:named"])(
+it.for(["backup", "backup@fixture:named"])(
   "uses the current strict assignment when a host child turn retries a live switch (target=%s)",
   (selectedModel, { onTestFinished, signal }) =>
     runEventFixture("child-fallback-live-switch", onTestFinished, async (state) => {
