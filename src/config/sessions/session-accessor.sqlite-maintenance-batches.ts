@@ -86,7 +86,7 @@ export function buildSessionMaintenanceBatches(params: {
     }
   }
 
-  const groupsByRoot = new Map<number, SessionMaintenanceBatch>();
+  const groupsByRoot = new Map<number, SessionMaintenanceGroup>();
   for (const [index, removal] of params.entryRemovals.entries()) {
     const root = find(index);
     const group = groupsByRoot.get(root) ?? {
@@ -100,7 +100,7 @@ export function buildSessionMaintenanceBatches(params: {
   }
 
   const plansBySessionId = groupRecords(params.stateDeletePlans, (plan) => plan.sessionId);
-  const standaloneGroups: SessionMaintenanceBatch[] = [];
+  const standaloneGroups: SessionMaintenanceGroup[] = [];
   for (const [sessionId, plans] of plansBySessionId) {
     const removalIndex = removalIndexBySessionId.get(sessionId);
     const removalGroup =
