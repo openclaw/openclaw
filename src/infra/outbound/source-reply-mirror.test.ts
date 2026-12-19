@@ -118,6 +118,20 @@ it.each([
   }
 });
 
+it("keeps a different reply anchor outside a thread-capable source conversation", () => {
+  channelPluginMocks.getChannelPlugin.mockReturnValue({
+    capabilities: { chatTypes: ["direct", "group"], threads: true },
+  });
+  expect(
+    isDeliveredCurrentSourceReply(
+      source("feishu", "oc_group", {
+        toolContext: { currentMessageId: "M1" },
+        deliveredPayload: { receipt: { replyToId: "M2" } },
+      }),
+    ),
+  ).toBe(false);
+});
+
 it("classifies replies starting a thread on the inbound message", () => {
   const params = source("slack", "C123", {
     action: "reply",
