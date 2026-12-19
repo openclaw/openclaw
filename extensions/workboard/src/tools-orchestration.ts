@@ -46,6 +46,12 @@ const toolSchemas = {
     description: Type.Optional(Type.String({ description: "Board description." })),
     icon: Type.Optional(Type.String({ description: "Short icon or label." })),
     color: Type.Optional(Type.String({ description: "Display color token." })),
+    clearAppearance: Type.Optional(
+      Type.Array(Type.Union([Type.Literal("icon"), Type.Literal("color")]), {
+        description:
+          "Reset the listed appearance fields to their defaults. Overrides supplied icon or color values; omitted or empty icon/color values preserve existing appearance.",
+      }),
+    ),
     automationJobId: Type.Optional(
       Type.Union([Type.String({ minLength: 1, maxLength: 128 }), Type.Null()], {
         description: "Owning automation job id, or null to unlink the board.",
