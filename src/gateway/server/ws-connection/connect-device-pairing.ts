@@ -194,14 +194,15 @@ export async function authorizeGatewayConnectDevice(
     return undefined;
   }
   const principal = authResult.openclawId;
-  if (principal?.kind === "owner" && principal.authority && "v" in principal.authority) {
+  if (principal && principal.kind !== "node" && principal.authority && "v" in principal.authority) {
     if (state.startupPending) {
       await rejectGatewayStartupConnect(context);
       return undefined;
     }
     if (
       role !== "operator" ||
-      !state.isControlUi ||
+      !(state.isControlUi || state.isNativeAppUi) ||
+      (principal.kind === "member" && !memberRoleScopes) ||
       authMethod !== "trusted-proxy" ||
       !device ||
       !devicePublicKey ||
@@ -212,7 +213,10 @@ export async function authorizeGatewayConnectDevice(
     }
     scopes = applyConnectionScopeCap({
       role,
-      scopes: intersectOperatorScopes(scopes, [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES]),
+      scopes:
+        principal.kind === "member"
+          ? scopes
+          : intersectOperatorScopes(scopes, [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES]),
       upgradeReq: context.handler.upgradeReq,
     });
     connectParams.scopes = scopes;
