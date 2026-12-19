@@ -1,5 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { dispatchInboundMessageWithProjectedDispatcher } from "../../auto-reply/dispatch.js";
@@ -20,6 +22,11 @@ import {
   bindReplySourcePreparationRetry,
 } from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
+import {
+  combineAgentRunTerminalOutcomes,
+  type AgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
+import { recordSessionInputCompletion } from "../../config/sessions/session-accessor.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import {
@@ -43,7 +50,10 @@ import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-ru
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
-import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
+import {
+  captureChatAbortRegistrationGuard,
+  waitForChatAbortTerminalPersistence,
+} from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
@@ -136,6 +146,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const titleTurn = createDeferredCore();
 
   let agentRunStarted = false;
+  let nativeTerminalOutcome: AgentRunTerminalOutcome | undefined;
+  const memoryImport = isMemoryScribeSelection(request.toolBindings?.knowledge_scribe);
+  const isInputCompletionCurrent = captureChatAbortRegistrationGuard([
+    { runId: clientRunId, entry: admission.sourceRef },
+  ]);
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
@@ -552,6 +567,16 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                       ? "followup"
                       : p.queueMode,
                   userTurnTranscriptRecorder: userTurnRecorder,
+                  ...(memoryImport
+                    ? {
+                        onAgentRunTerminalOutcome: (outcome: AgentRunTerminalOutcome) => {
+                          nativeTerminalOutcome = combineAgentRunTerminalOutcomes(
+                            nativeTerminalOutcome,
+                            outcome,
+                          );
+                        },
+                      }
+                    : {}),
                   ...injectionDisposition.replyOptions(Boolean(messageInjectionTarget)),
                   fastModeAutoOnSecondsOverride: p.fastAutoOnSeconds,
                   onAgentRunStart,
@@ -745,6 +770,29 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               : undefined;
           const hasTerminalAgentError = agentFailed || completionError !== undefined;
           const terminalErrorMessage = returnedAgentErrorMessage ?? completionError;
+          const inputReceipt = userTurnRecorder.getAdmissionReceipt?.();
+          if (
+            memoryImport &&
+            nativeTerminalOutcome === "completed" &&
+            runtimeClassification === "success" &&
+            injectionDisposition.runState.replyCompletion?.outcome !== "pending" &&
+            !hasTerminalAgentError &&
+            !runtimeCancelled &&
+            !context.chatRunState.hasAbortMarker(clientRunId) &&
+            inputReceipt
+          ) {
+            await recordSessionInputCompletion(
+              inputReceipt,
+              clientRunId,
+              admission.lifecycleGeneration,
+              runtimeOutcome ?? buildAgentRunTerminalOutcome({ status: "ok" }),
+              () => {
+                if (!isInputCompletionCurrent()) {
+                  throw new Error("Chat input was replaced before completion could be persisted");
+                }
+              },
+            );
+          }
           if (!context.chatRunState.hasAbortMarker(clientRunId)) {
             if (hasTerminalAgentError && !dispatchResult.collaborativeSteeringRefused) {
               await dispatchErrorLifecycle.recordUnstartedFailure({
