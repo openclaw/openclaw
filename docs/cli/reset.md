@@ -28,11 +28,11 @@ openclaw reset --scope full --yes --non-interactive
 
 ## Scopes
 
-| Scope                   | Removes                                                                                 | Stops gateway first |
-| ----------------------- | --------------------------------------------------------------------------------------- | ------------------- |
-| `config`                | config file only                                                                        | no                  |
-| `config+creds+sessions` | config file, OAuth/credentials dir, stored SQLite session history and its archive files | yes                 |
-| `full`                  | state dir (including the shared SQLite database) plus workspace directories             | yes                 |
+| Scope                   | Removes                                                                                                                                                        | Stops gateway first |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `config`                | config file only                                                                                                                                               | no                  |
+| `config+creds+sessions` | config file, OAuth/credentials dir, stored SQLite session history and its archive files                                                                        | yes                 |
+| `full`                  | state dir (including the shared SQLite database) plus workspace directories (no separate target for `<stateDir>.update-captures/`; kept in the default layout) | yes                 |
 
 `config+creds+sessions` and `full` stop a running managed gateway service before deleting state.
 
@@ -50,6 +50,7 @@ imports remain owned by Doctor; reset does not recursively delete session direct
 
 - Run `openclaw backup create` first for a restorable snapshot before removing local state.
 - A full reset shows progress in the terminal without recreating logs in the state directory. If `logging.file` points outside that directory, the CLI continues writing to it.
+- `--scope full` has no separate cleanup target for update recovery captures. In the default layout they stay in `<stateDir>.update-captures/`, beside the resolved state directory (by default `~/.openclaw.update-captures/`; after a state-directory move, older captures stay beside the old location). If a configured workspace directory contains that sibling path, `--scope full` still removes it as part of the workspace. Those captures can contain copies of original config files, database snapshots, plugin migration resources, and secrets from their sources. [`update cleanup`](/cli/update/repair-and-recovery#update-cleanup) retires older eligible captures while always retaining the newest sealed standalone Doctor capture; remove remaining captures manually only if you no longer need recovery. See [Secrets on disk](/gateway/security/secrets-and-storage#secrets-on-disk).
 - Both scopes that remove sessions require exclusive state ownership, except with `--dry-run`. If an unmanaged or externally supervised Gateway is still running, reset refuses before removing any selected data and asks you to stop it first.
 - Before stopping the managed gateway, `config+creds+sessions` warns that an older version may lead to a partial reset and offers **Continue** or **Cancel** (default). If you continue, it lists the databases it skips. Continue removes config, credentials, and compatible session history. If the shared state database is incompatible, all session history depends on it and is kept. Cancel changes nothing.
 - In non-interactive mode, a partial reset requires `--scope config+creds+sessions --yes --non-interactive --allow-partial`. Without explicit opt-in it exits nonzero before cleanup. An agreed skip is not an error: reset reports a partial reset and exits 0 if the remaining removals succeed. Unrelated removal failures still exit nonzero.
