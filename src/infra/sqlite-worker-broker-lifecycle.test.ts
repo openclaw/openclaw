@@ -206,12 +206,39 @@ it.each(["messageerror", "exit"] as const)(
     await slot.exit;
     const lines = await warnings();
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain(event === "exit" ? "exit code 7" : "messageerror");
+    expect(lines[0]).toContain(event === "exit" ? '"exitCode":7' : "messageerror");
     expect(lines[0]).toContain("other");
     expect(lines[0]).not.toContain("private request");
     expect(lines[0]).not.toContain("private exception");
   },
 );
+
+it.each([
+  { code: 1, oom: true, reason: "ERR_WORKER_OUT_OF_MEMORY" },
+  { code: 23, oom: false, reason: "error" },
+])("reports the shared host's $reason and exit code $code once", async ({ code, oom, reason }) => {
+  const warnings = captureDepartureWarnings();
+  sharedHost.claims = true;
+  try {
+    const slot = runtimeFixture().createSlot();
+    expect(sharedHost.endpoints.has(slot.worker)).toBe(true);
+    Object.assign(slot.worker, { isStopping: () => false, executionExitCode: code });
+    const cause = Object.assign(new Error("private exception"), {
+      code: oom ? "ERR_WORKER_OUT_OF_MEMORY" : "private code",
+    });
+    slot.worker.emit("error", new Error("private wrapper", { cause }));
+    slot.worker.emit("exit", code);
+    await slot.exit;
+    const lines = await warnings();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`"reason":"${reason}"`);
+    expect(lines[0]).toContain(`"exitCode":${code}`);
+    expect(lines[0]).not.toContain("private");
+  } finally {
+    sharedHost.claims = false;
+    sharedHost.endpoints.clear();
+  }
+});
 
 it("does not warn when the shared host requests endpoint shutdown", async () => {
   const warnings = captureDepartureWarnings();

@@ -5,7 +5,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { ensureSqliteLibrarySelected } from "./bun-sqlite-library.js";
-import { extractErrorCode } from "./errors.js";
+import { extractErrorCode, readErrorCause } from "./errors.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
 import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
@@ -268,27 +268,25 @@ export function createSqliteWorkerLifecycle({
       }
     });
     let departureReported = false;
-    const reportDeparture = (event: "error" | "messageerror" | number, error?: unknown) => {
-      if (
-        departureReported ||
-        slot.custody.retired ||
-        (isHostedWorkerEndpoint(worker) && worker.isStopping())
-      ) {
+    const reportDeparture = (event: "error" | "messageerror" | number, error?: Error) => {
+      const isEndpoint = isHostedWorkerEndpoint(worker);
+      if (departureReported || slot.custody.retired || (isEndpoint && worker.isStopping())) {
         return;
       }
       departureReported = true;
       try {
-        const reason =
-          typeof event === "number"
-            ? `exit code ${event}`
-            : event === "error" && extractErrorCode(error) === "ERR_WORKER_OUT_OF_MEMORY"
-              ? "ERR_WORKER_OUT_OF_MEMORY"
-              : event;
+        const oom =
+          event === "error" &&
+          (extractErrorCode(error) === "ERR_WORKER_OUT_OF_MEMORY" ||
+            (isEndpoint && extractErrorCode(readErrorCause(error)) === "ERR_WORKER_OUT_OF_MEMORY"));
+        const exitCode =
+          typeof event === "number" ? event : isEndpoint ? worker.executionExitCode : undefined;
         const observation = slot.current?.observation;
         getChildLogger({ subsystem: "infra/sqlite-worker" }).warn(
           "SQLite store worker left without a retirement request",
           {
-            reason,
+            reason: oom ? "ERR_WORKER_OUT_OF_MEMORY" : typeof event === "number" ? "exit" : event,
+            exitCode,
             requestClass: normalizeWorkerRequestClass(observation?.requestClass),
             threadId: observation?.threadId,
           },
