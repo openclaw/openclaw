@@ -37,10 +37,12 @@ import { renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessSessionSupersededError,
+  AgentHarnessToolPolicyError,
   isAgentHarnessPreflightError,
 } from "./harness/errors.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
+import { HARNESS_TOOL_POLICY_FAILOVER_LABEL } from "./model-fallback.types.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
@@ -543,6 +545,7 @@ export function describeFailoverError(err: unknown): {
   rateLimitResetAt?: number;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   reason?: FailoverReason;
+  reasonLabel?: string;
   status?: number;
   code?: string;
   provider?: string;
@@ -557,7 +560,12 @@ export function describeFailoverError(err: unknown): {
     return { message: localFailure.message };
   }
   if (isAgentHarnessPreflightError(err)) {
-    return { message: err.message };
+    return {
+      message: err.message,
+      ...(err instanceof AgentHarnessToolPolicyError
+        ? { reasonLabel: HARNESS_TOOL_POLICY_FAILOVER_LABEL }
+        : {}),
+    };
   }
   if (isFailoverError(err)) {
     return {

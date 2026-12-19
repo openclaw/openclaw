@@ -22,7 +22,7 @@ import { isLikelyContextOverflowError } from "./failover/classify.js";
 import { getFailoverErrorCode } from "./failover/error.js";
 import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
 import type { FailoverReason } from "./failover/signal.js";
-import { AgentHarnessPreflightError } from "./harness/errors.js";
+import { AgentHarnessPreflightError, AgentHarnessToolPolicyError } from "./harness/errors.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 
@@ -95,6 +95,20 @@ describe("failover-error", () => {
     expect(describeFailoverError(error)).toEqual({ message });
     expect(resolveModelFallbackError(error)).toEqual({ kind: "coordination", error });
     expect(error.cause).toBe(cause);
+  });
+
+  it("describes a harness tool-policy refusal with a bounded display label, not a provider reason", () => {
+    const message =
+      "OpenCode cannot block `exec`, which this chat's tool policy denies. synthetic-secret";
+    const error = new AgentHarnessToolPolicyError(message, "OpenCode");
+    const reasonLabel = "the harness cannot enforce this chat's tool restrictions";
+    expect(describeFailoverError(error)).toEqual({
+      message,
+      reasonLabel,
+    });
+    expectReason(error, null);
+    expect(coerceToFailoverError(error)).toBeNull();
+    expect(resolveModelFallbackError(error)).toEqual({ kind: "coordination", error });
   });
 
   it("finds structured CLI timeout context through aggregate wrappers", () => {
