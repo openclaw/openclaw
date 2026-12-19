@@ -207,7 +207,7 @@ model IDs do not change.
 `google/gemini-4-hydrogen` has a 1,048,576-token context window shared by input
 and output, and up to 65,536 output tokens by default. Google accepts text,
 image, video, audio, and PDF input. Thinking levels are low, medium, and high;
-xhigh currently sends high. Like Argon, it supports implicit context caching only.
+The bundled row sends `xhigh` as `high` unless explicitly opted in. Like Argon, it supports implicit context caching only.
 The catalog prices it at Google's paid-tier rates per million tokens: $1.50 input,
 $7.50 output (thinking tokens included), and $0.075 cached input. See
 [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
@@ -334,8 +334,11 @@ Google can choose the level; Gemini 2.5 sends Google's dynamic sentinel
 `thinkingBudget: -1`.
 
 Gemini Helium supports `minimal`, `low`, `medium`, `high` (Google's default),
-and `xhigh`; `off` sends `minimal`. On GenerateContent and Vertex AI requests,
-`xhigh` sends `high`.
+and `xhigh`; `off` sends `minimal`. Only rows with
+`thinkingLevelMap: { xhigh: "xhigh" }` offer `/think xhigh` and send
+`thinkingLevel: XHIGH` on GenerateContent and Vertex AI requests. The bundled
+Helium row opts in. Other rows send `HIGH` unless you opt in on a custom model
+row such as Vertex `gemini-4-hydrogen`.
 
 Gemini 4 Argon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
 `off` to `low`, because thinking cannot be fully disabled on this model.

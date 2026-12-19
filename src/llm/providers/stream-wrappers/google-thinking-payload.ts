@@ -1,6 +1,9 @@
 import { isGoogleThinkingLevelModel } from "@openclaw/ai/internal/google-model-family";
-import { googleModelSupportsMinimalThinking } from "@openclaw/ai/transports";
-import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
+import {
+  googleModelSupportsMinimalThinking,
+  googleSupportsXHighThinking,
+} from "@openclaw/ai/transports";
+import type { ModelThinkingLevel, ThinkingLevelMap } from "@openclaw/llm-core/types";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
@@ -137,7 +140,8 @@ export function sanitizeGoogleThinkingPayload(params: {
   payload: unknown;
   modelId?: string;
   thinkingLevel?: GoogleThinkingInputLevel;
-  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
+  /** Catalog row map; `xhigh: "xhigh"` keeps xhigh/max at Google's XHIGH. */
+  thinkingLevelMap?: ThinkingLevelMap | null;
 }): void {
   if (!params.payload || typeof params.payload !== "object") {
     return;
@@ -211,12 +215,16 @@ export function sanitizeGoogleThinkingPayload(params: {
       if (thinkingLevel === "adaptive") {
         delete thinkingConfigObj.thinkingLevel;
       } else {
-        const mappedLevel = resolveGoogleGemini3ThinkingLevel({
-          modelId,
-          thinkingLevel,
-          thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
-          thinkingLevelMap: params.thinkingLevelMap,
-        });
+        const mappedLevel =
+          (thinkingLevel === "xhigh" || thinkingLevel === "max") &&
+          googleSupportsXHighThinking(params)
+            ? "XHIGH"
+            : resolveGoogleGemini3ThinkingLevel({
+                modelId,
+                thinkingLevel,
+                thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
+                thinkingLevelMap: params.thinkingLevelMap,
+              });
         if (mappedLevel) {
           thinkingConfigObj.thinkingLevel = mappedLevel;
         }
