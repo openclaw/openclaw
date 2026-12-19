@@ -78,6 +78,7 @@ export function resolveCliAssistantRows(params: {
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: (CliNativeReply | CliPreToolText)[];
   sourceReplyCheckpointKey?: string;
+  unkeyedReply?: "aggregate" | "terminal";
 } {
   const { output } = params;
   let replies = output.yielded ? [] : [...params.nativeReplies];
@@ -109,6 +110,9 @@ export function resolveCliAssistantRows(params: {
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
+    ...(!terminal && !params.sourceReplyWasDelivered
+      ? { unkeyedReply: replies.length ? ("terminal" as const) : ("aggregate" as const) }
+      : {}),
     nativeReplies:
       terminal &&
       params.deliveryText &&

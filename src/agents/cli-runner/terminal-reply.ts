@@ -131,6 +131,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     completedFinalSource,
     text,
     textParts: text === output.text ? output.textParts : undefined,
+    sourcePartIndex: text !== output.text ? output.replySources?.currentPartIndex : undefined,
     finalMessageText,
     terminalReply:
       prepared.terminalReply.disposition === "visible"

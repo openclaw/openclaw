@@ -754,20 +754,52 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
   scope: ResolvedAssistantTranscriptScope;
   readSource?: CapturedSessionEntryReadSource;
 }): Promise<{ messageId: string } | null> {
-  const rewriteMessage = (message: Record<string, unknown>) => ({
-    ...buildAssistantDisplayRewrite({
-      message,
-      displayContent: params.content,
-      mediaBySource: params.mediaBySource,
-      responseUsageLine: params.responseUsageLine,
-      managedMediaUrls: params.mediaUrls,
-      retainOriginalText: true,
-    }),
-    content: message.content,
-  });
+  const mediaOnly =
+    !params.responseUsageLine &&
+    params.content.every((block) => {
+      if (block.type !== "text") {
+        return true;
+      }
+      for (const media of params.mediaBySource?.values() ?? []) {
+        if (media.includes(block)) {
+          return true;
+        }
+      }
+      return false;
+    });
+  const rewriteMessage = (message: Record<string, unknown>) => {
+    if (mediaOnly && Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD])) {
+      const previous = readAssistantDisplayContent(message);
+      const included = (block: AssistantDisplayContentBlock) =>
+        previous.some((retained) => isDeepStrictEqual(retained, block));
+      const additions = params.content.every(included)
+        ? []
+        : params.content.filter((block) => block.type === "text" || !included(block));
+      const replacement = {
+        ...message,
+        content: message.content,
+        [ASSISTANT_DISPLAY_CONTENT_FIELD]: [...previous, ...additions],
+      };
+      return recordAssistantManagedMediaUrls(replacement, [
+        ...filterStringEntries(transcriptEventRecord(message.openclawDelivery)?.mediaUrls),
+        ...params.mediaUrls,
+      ]);
+    }
+    return {
+      ...buildAssistantDisplayRewrite({
+        message,
+        displayContent: params.content,
+        mediaBySource: params.mediaBySource,
+        responseUsageLine: params.responseUsageLine,
+        managedMediaUrls: params.mediaUrls,
+        retainOriginalText: true,
+      }),
+      content: message.content,
+    };
+  };
   const source = params.source;
   if (source) {
-    return await rewritePreparedTranscriptMessageAtAnchor(
+    const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
       source.anchor,
       (value) => {
         const message = transcriptEventRecord(value);
@@ -778,21 +810,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         ) {
           return undefined;
         }
-        return Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD])
-          ? recordAssistantManagedMediaUrls(
-              {
-                ...message,
-                [ASSISTANT_DISPLAY_CONTENT_FIELD]: [
-                  ...readAssistantDisplayContent(message),
-                  ...params.content,
-                ],
-              },
-              [
-                ...filterStringEntries(transcriptEventRecord(message.openclawDelivery)?.mediaUrls),
-                ...params.mediaUrls,
-              ],
-            )
-          : rewriteMessage(message);
+        return rewriteMessage(message);
       },
       {
         active: "sequence",
@@ -800,6 +818,7 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         assertCurrent: captureOwnedTranscriptWriteAssertion(params.scope),
       },
     );
+    return rewritten ? { messageId: source.anchor.entryId } : null;
   }
   return await rewritePreparedAssistantTranscriptMessageForRun({
     scope: params.scope,

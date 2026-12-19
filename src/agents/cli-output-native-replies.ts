@@ -20,22 +20,22 @@ export function createClaudeNativeReplies(
   let rejectedAt: number | undefined;
   let hookEligible = false;
   const ids = new Set<string>();
-  const responseIds = callbacks.onNativeReplyPhase ? new Set<string>() : undefined;
+  const responseIds = new Set<string>();
   let responseStopReason: string | undefined;
   let responseHasTools = false;
   let responseHasText = false;
   let resultScopeAmbiguous = false;
   let responseAborted = false;
   let responsePhase: AssistantPhase | undefined;
-  const setPhase = (phase: AssistantPhase) => {
+  const setPhase = (phase: AssistantPhase, acceptedIds?: readonly string[]) => {
     if (responsePhase === phase) {
       return undefined;
     }
     responsePhase = phase;
-    if (!responseIds?.size) {
+    if (!responseIds.size) {
       return undefined;
     }
-    const externalIds = [...responseIds];
+    const externalIds = acceptedIds ?? [...responseIds];
     callbacks.onNativeReplyPhase?.(externalIds, phase);
     return externalIds.at(-1);
   };
@@ -45,7 +45,7 @@ export function createClaudeNativeReplies(
     textStart = textLength();
   };
   const resetResponse = () => {
-    responseIds?.clear();
+    responseIds.clear();
     responseStopReason = undefined;
     responseHasTools = false;
     responseHasText = false;
@@ -83,7 +83,7 @@ export function createClaudeNativeReplies(
       if (!responseAborted) {
         setPhase("commentary");
       }
-      responseIds?.clear();
+      responseIds.clear();
       responsePhase = undefined;
       startSegment();
     },
@@ -127,7 +127,9 @@ export function createClaudeNativeReplies(
       ) {
         return undefined;
       }
-      return { messageId, finalNativeReplyId: setPhase("final_answer") };
+      const nativeReplyIds = [...responseIds];
+      const finalNativeReplyId = setPhase("final_answer", nativeReplyIds);
+      return { messageId, nativeReplyIds, finalNativeReplyId };
     },
     record(
       record: Record<string, unknown>,
@@ -143,7 +145,7 @@ export function createClaudeNativeReplies(
           if (typeof id === "string") {
             callbacks.onNativeReplyRejected?.(id);
             ids.delete(id);
-            responseIds?.delete(id);
+            responseIds.delete(id);
           }
         }
       }
@@ -186,7 +188,7 @@ export function createClaudeNativeReplies(
           ...(typeof id === "string" && { messageId: id }),
         }),
       });
-      responseIds?.add(externalId);
+      responseIds.add(externalId);
       if (callbacks.onNativeReplyRejected) {
         ids.add(externalId);
       }

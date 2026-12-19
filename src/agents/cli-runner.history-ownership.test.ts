@@ -265,12 +265,23 @@ it.each([
       ? ["PARENT_DONE", "CHILD_DONE"]
       : ["PARENT_COMPLETE", "CHILD_COMPLETE"];
     expect(result.payloads?.map((payload) => payload.text)).toEqual(texts);
-    for (const payload of result.payloads ?? []) {
+    for (const [index, payload] of (result.payloads ?? []).entries()) {
       expect(getReplyPayloadMetadata(payload)).toMatchObject({
         assistantTranscriptOwned: true,
-        assistantTranscriptIdempotencyKey: "cli-assistant:held-answer-run",
+        assistantTranscriptIdempotencyKey:
+          index === 0
+            ? "cli-assistant:held-answer-run:interim:native-held:answer-0"
+            : "cli-assistant:held-answer-run",
+        assistantTranscriptSource: { committedMessageId: expect.any(String) },
       });
     }
+    expect(
+      new Set(
+        result.payloads?.map(
+          (payload) => getReplyPayloadMetadata(payload)?.assistantTranscriptSource?.committedMessageId,
+        ),
+      ).size,
+    ).toBe(2);
     const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
     expect(history).toHaveLength(2);
     for (const [i, text] of texts.entries()) {

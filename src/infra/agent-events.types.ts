@@ -51,6 +51,7 @@ export type AgentAssistantSourceReceipt = {
   itemId?: string;
   committedMessageSeq?: number | null;
   committedMessageId?: string;
+  committedMessageIds?: readonly string[];
   /** Native transcript rows confirmed after the corresponding assistant deltas. */
   nativeReplies?: Map<string, { key: string; end: number }>;
 };

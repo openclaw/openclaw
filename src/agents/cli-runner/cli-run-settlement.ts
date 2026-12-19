@@ -1,4 +1,5 @@
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -46,6 +47,7 @@ import { recordAgentCleanupFailure } from "../run-cleanup-timeout.js";
 import { CliAuthProfilePreparationError } from "./auth-profile-preparation-error.js";
 import { preserveCliRequiredCleanupStop, runCliCleanup } from "./cleanup.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
+import type { CliAssistantTranscriptSources } from "./cli-run-transcript.js";
 import { projectCliMessagingDeliveryEvidence } from "./delivery-evidence.js";
 import { hashCliReseedPrompt } from "./reseed-envelope.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./run-diagnostics.js";
@@ -492,6 +494,48 @@ export function buildCliDeliveredFailure(params: {
   };
 }
 
+function resolveCliPayloadTranscriptSource(
+  output: CliOutput,
+  prepared: ReturnType<typeof prepareCliRunTerminalReply>,
+  sources: CliAssistantTranscriptSources | undefined,
+  index: number,
+) {
+  if (!sources) {
+    return undefined;
+  }
+  const partIndex = prepared.sourcePartIndex ?? index;
+  const source = output.replySources?.parts[partIndex];
+  let rows: TranscriptEntryAnchor[] = [];
+  let primary: TranscriptEntryAnchor | undefined;
+  if (sources.unkeyed?.kind === "aggregate") {
+    primary = sources.unkeyed.anchor;
+    rows = [primary];
+  } else if (source && "nativeReplyIds" in source) {
+    rows = source.nativeReplyIds.flatMap((id) => sources.native.get(id) ?? []);
+    primary = sources.native.get(source.primaryNativeReplyId);
+  } else if (
+    source &&
+    "unkeyed" in source &&
+    sources.unkeyed?.kind === "terminal" &&
+    partIndex === output.replySources?.currentPartIndex
+  ) {
+    primary = sources.unkeyed.anchor;
+    rows = [primary];
+  }
+  if (!rows.length) {
+    return undefined;
+  }
+  return {
+    idempotencyKey: primary?.idempotencyKey,
+    source: {
+      ...(primary ? { committedMessageId: primary.entryId } : {}),
+      ...(rows.length > 1 || !primary
+        ? { committedMessageIds: rows.map((row) => row.entryId) }
+        : {}),
+    },
+  };
+}
+
 export function buildCliRunResult(params: {
   context: PreparedCliRunContext;
   output: CliOutput;
@@ -500,6 +544,7 @@ export function buildCliRunResult(params: {
   bindingFlushOk?: boolean;
   assistantTranscriptOwned?: boolean;
   assistantTranscriptIdempotencyKey?: string;
+  assistantTranscriptSources?: CliAssistantTranscriptSources;
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
@@ -508,6 +553,7 @@ export function buildCliRunResult(params: {
   const {
     assistantTranscriptOwned,
     assistantTranscriptIdempotencyKey,
+    assistantTranscriptSources,
     bindingFlushOk,
     context,
     effectiveCliSessionId,
@@ -544,22 +590,31 @@ export function buildCliRunResult(params: {
       : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
         : text
-          ? (preparedReply.textParts ?? [text]).flatMap((partText, assistantMessageIndex) =>
-              !partText
+          ? (preparedReply.textParts ?? [text]).flatMap((partText, assistantMessageIndex) => {
+              const transcript = resolveCliPayloadTranscriptSource(
+                output,
+                preparedReply,
+                assistantTranscriptSources,
+                assistantMessageIndex,
+              );
+              const key = transcript?.idempotencyKey ?? assistantTranscriptIdempotencyKey;
+              const partIndex = preparedReply.sourcePartIndex ?? assistantMessageIndex;
+              return !partText
                 ? []
-                : assistantTranscriptOwned || output.textParts
+                : assistantTranscriptOwned || output.textParts || transcript
                   ? setReplyPayloadMetadata(
                       { text: partText },
                       {
-                        ...(output.textParts ? { assistantMessageIndex } : {}),
-                        ...(assistantTranscriptOwned ? { assistantTranscriptOwned: true } : {}),
-                        ...(assistantTranscriptIdempotencyKey
-                          ? { assistantTranscriptIdempotencyKey }
+                        ...(output.textParts ? { assistantMessageIndex: partIndex } : {}),
+                        ...(assistantTranscriptOwned || transcript
+                          ? { assistantTranscriptOwned: true }
                           : {}),
+                        ...(key ? { assistantTranscriptIdempotencyKey: key } : {}),
+                        ...(transcript ? { assistantTranscriptSource: transcript.source } : {}),
                       },
                     )
-                  : { text: partText },
-            )
+                  : { text: partText };
+            })
           : undefined;
   const payloadsWithToolMedia = mergeAttemptToolMediaPayloads({
     payloads,

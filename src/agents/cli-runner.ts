@@ -715,6 +715,7 @@ async function runPreparedCliAgentOwned(
           bindingFlushOk,
           assistantTranscriptOwned: assistantTranscript.owned,
           assistantTranscriptIdempotencyKey: assistantTranscript.idempotencyKey,
+          assistantTranscriptSources: assistantTranscript.sources,
           usedHistoryPrompt,
           userTurnHandled,
         });

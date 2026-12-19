@@ -2,7 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
-import { copyReplyPayloadMetadata, getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
@@ -48,7 +48,7 @@ import {
 export async function finalizeAgentRunMedia(
   params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
     options: AgentCommandGatewayIngressOpts;
-    cliReplyIds: readonly string[];
+    hasCliReplies: boolean;
   },
   reply: NonNullable<
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
@@ -186,94 +186,42 @@ export async function finalizeAgentRunMedia(
         ),
       );
       prepared.assertCurrent();
-      const cli = await readCommittedCliReplyMediaOwners({
-        scope: {
-          ...scope,
-          agentId: prepared.readSource.agentId,
-          storePath: prepared.readSource.path,
-        },
-        payloads: plan.map(({ payload }) => payload),
-        entryIds: params.cliReplyIds,
-        runId,
-        abortSignal: params.abortSignal,
-        assertCurrent: prepared.assertCurrent,
-      });
-      const cliPlan = new Map(
-        (cli
-          ? plan.filter(({ payload }) =>
-              cli.keys.has(getReplyPayloadMetadata(payload)?.assistantTranscriptIdempotencyKey ?? ""),
-            )
-          : []
-        ).map(
-          (entry) =>
-            [
-              entry,
-              collectReplyMediaEntries(entry.payload, entry.parts.mediaUrls).map((media) => ({
-                ...media,
-                keys: [media.url, ...(media.sourceUrls ?? [])]
-                  .map(normalizeMediaReferenceForComparison)
-                  .filter(Boolean),
-              })),
-            ] as const,
-        ),
-      );
-      const selectedUrls = new Set(
-        [...cliPlan.values()].flatMap((entries) => entries.flatMap(({ keys }) => keys)),
-      );
-      const ownedUrls = new Set<string>();
-      type MediaGroup = {
-        plan: OutboundPayloadPlan[];
-        source?: NonNullable<typeof cli>["replies"][number];
-      };
-      const cliGroups: (MediaGroup & {
-        source: NonNullable<typeof cli>["replies"][number];
-        nativeMediaKeys: Set<string>;
-        mediaKeys: Set<string>;
-      })[] = [];
-      for (const source of cli?.replies ?? []) {
-        const { message } = source;
-        const authored = new Set(
-          filterStringEntries(asOptionalRecord(message.openclawDelivery)?.mediaUrls),
-        );
-        authored.forEach((url) => ownedUrls.add(normalizeMediaReferenceForComparison(url)));
-        const finalBlocks = readAssistantTextBlocksForPhase(message, "final_answer");
-        const blocks =
-          message.display === false
-            ? []
-            : finalBlocks.length
-              ? finalBlocks
-              : readAssistantTextBlocksForPhase(message);
-        const finalUrls = new Set<string>();
-        for (const { text } of blocks) {
-          for (const url of splitMediaFromOutput(text).mediaUrls ?? []) {
-            if (!authored.has(url)) {
-              continue;
-            }
-            const normalized = normalizeMediaReferenceForComparison(url);
-            if (selectedUrls.has(normalized)) {
-              finalUrls.add(normalized);
-            }
-          }
-        }
-        const decorated = Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD]);
-        cliGroups.push({
-          source,
-          nativeMediaKeys: decorated ? new Set() : finalUrls,
-          mediaKeys: decorated ? finalUrls : new Set(),
-          plan: [],
-        });
-      }
+      const cli = params.hasCliReplies
+        ? await readCommittedCliReplyMediaOwners({
+            scope: {
+              ...scope,
+              agentId: prepared.readSource.agentId,
+              storePath: prepared.readSource.path,
+            },
+            payloads: plan.map(({ payload }) => payload),
+            runId,
+            abortSignal: params.abortSignal,
+            assertCurrent: prepared.assertCurrent,
+          })
+        : undefined;
+      type Source = NonNullable<Parameters<typeof enrichAssistantTranscriptMediaForRun>[0]["source"]>;
+      type MediaGroup = { plan: OutboundPayloadPlan[]; source?: Source };
+      const cliGroups = new Map<
+        string,
+        MediaGroup & { source: Source; nativeMediaKeys: Set<string>; mediaKeys: Set<string> }
+      >();
       const uncommitted: OutboundPayloadPlan[] = [];
       for (const [index, entry] of plan.entries()) {
         if (committedSourceContent[index]) {
           continue;
         }
-        const media = cliPlan.get(entry);
-        if (!media) {
+        const owners = cli?.get(entry.payload);
+        if (!owners) {
           uncommitted.push(entry);
           continue;
         }
-        const terminalKey = getReplyPayloadMetadata(entry.payload)?.assistantTranscriptIdempotencyKey;
+        const media = collectReplyMediaEntries(entry.payload, entry.parts.mediaUrls).map((item) =>
+          Object.assign(item, {
+            keys: [item.url, ...(item.sourceUrls ?? [])]
+              .map(normalizeMediaReferenceForComparison)
+              .filter(Boolean),
+          }),
+        );
         const explicitUrls = new Set(
           collectReplyMediaEntries(reply.payloads[entry.sourceIndex] ?? {}).flatMap((item) =>
             [item.url, ...(item.sourceUrls ?? [])]
@@ -281,25 +229,9 @@ export async function finalizeAgentRunMedia(
               .filter(Boolean),
           ),
         );
-        for (const group of cliGroups) {
-          const terminal = group.source.anchor.idempotencyKey === terminalKey;
-          const selected = media.filter(({ keys }) => {
-            if (keys.some((key) => group.mediaKeys.has(key))) {
-              return false;
-            }
-            const native = keys.some((key) => group.nativeMediaKeys.has(key));
-            const residual =
-              terminal &&
-              (keys.some((key) => explicitUrls.has(key)) ||
-                keys.every((key) => !ownedUrls.has(key)));
-            if (!native && !residual) {
-              return false;
-            }
-            keys.forEach((key) => group.mediaKeys.add(key));
-            return true;
-          });
+        const addPlan = (target: OutboundPayloadPlan[], selected: typeof media) => {
           if (selected.length) {
-            group.plan.push(
+            target.push(
               ...createStructuredOutboundPayloadPlan([
                 copyReplyPayloadMetadata(entry.payload, {
                   ...entry.payload,
@@ -313,9 +245,62 @@ export async function finalizeAgentRunMedia(
               ]),
             );
           }
+        };
+        for (const source of owners.replies) {
+          const { anchor, message } = source;
+          let group = cliGroups.get(anchor.entryId);
+          if (!group) {
+            const authored = new Set(
+              filterStringEntries(asOptionalRecord(message.openclawDelivery)?.mediaUrls),
+            );
+            const finalBlocks = readAssistantTextBlocksForPhase(message, "final_answer");
+            const blocks =
+              message.display === false
+                ? []
+                : finalBlocks.length
+                  ? finalBlocks
+                  : readAssistantTextBlocksForPhase(message);
+            const finalUrls = new Set(
+              blocks.flatMap(({ text }) =>
+                (splitMediaFromOutput(text).mediaUrls ?? [])
+                  .filter((url) => authored.has(url))
+                  .map(normalizeMediaReferenceForComparison),
+              ),
+            );
+            const decorated = Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD]);
+            group = {
+              source,
+              nativeMediaKeys: decorated ? new Set() : finalUrls,
+              mediaKeys: decorated ? finalUrls : new Set(),
+              plan: [],
+            };
+            cliGroups.set(anchor.entryId, group);
+          }
+          const target = group;
+          const primary = owners.primary?.anchor.entryId === anchor.entryId;
+          addPlan(
+            target.plan,
+            media.filter(({ keys }) => {
+              if (
+                keys.some((key) => target.mediaKeys.has(key)) ||
+                (!keys.some((key) => target.nativeMediaKeys.has(key)) &&
+                  !(primary && keys.some((key) => explicitUrls.has(key))))
+              ) {
+                return false;
+              }
+              keys.forEach((key) => target.mediaKeys.add(key));
+              return true;
+            }),
+          );
+        }
+        if (!owners.primary) {
+          addPlan(
+            uncommitted,
+            media.filter(({ keys }) => keys.some((key) => explicitUrls.has(key))),
+          );
         }
       }
-      const groups: MediaGroup[] = [...cliGroups];
+      const groups: MediaGroup[] = [...cliGroups.values()];
       if (uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
         groups.push({ plan: uncommitted });
       }

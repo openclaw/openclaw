@@ -89,8 +89,8 @@ export function createAssistantCommentaryMediaCustody(
     get lastRewrite() {
       return lastRewrite;
     },
-    async getCliReplyIds(sessionId: string): Promise<string[]> {
-      return observer ? observer.getCliReplyIds(sessionId) : [];
+    async flushCliMedia(): Promise<boolean> {
+      return (await observer?.flushCliMedia()) ?? false;
     },
     async run<T>(this: void, operation: () => Promise<T>): Promise<T> {
       lastRewrite = undefined;
@@ -111,7 +111,7 @@ export function createAssistantCommentaryMediaCustody(
 function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyParams) {
   const { session } = params;
   const runId = params.getRunId();
-  const cliReplyIds = new Map<string, Set<string>>();
+  let hasCliReplies = false;
   const seen = new Set<string>();
   let pending = Promise.resolve();
   let uncertainRewrite = false;
@@ -140,9 +140,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       return;
     }
     if (message.api === "cli") {
-      const ids = cliReplyIds.get(target.sessionId) ?? new Set<string>();
-      ids.add(messageId);
-      cliReplyIds.set(target.sessionId, ids);
+      hasCliReplies = true;
     }
     if (
       !Array.isArray(message.content) ||
@@ -381,21 +379,16 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
     ).catch(reportPreparationFailure);
   });
   return {
-    async getCliReplyIds(sessionId: string) {
-      if (!cliReplyIds.has(sessionId)) {
-        return [];
+    async flushCliMedia() {
+      if (hasCliReplies) {
+        await pending;
       }
-      await pending;
-      return [...(cliReplyIds.get(sessionId) ?? [])];
+      return hasCliReplies;
     },
     async close() {
       unsubscribe();
-      try {
-        await pending;
-        return lastRewrite;
-      } finally {
-        cliReplyIds.clear();
-      }
+      await pending;
+      return lastRewrite;
     },
   };
 }

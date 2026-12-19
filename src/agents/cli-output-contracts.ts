@@ -49,10 +49,15 @@ export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timest
   offset: number;
 };
 
+export type CliReplySource =
+  | { nativeReplyIds: readonly string[]; primaryNativeReplyId: string }
+  | { unkeyed: true };
+
 export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
   textParts?: string[];
+  replySources?: { parts: readonly (CliReplySource | null)[]; currentPartIndex: number };
   answerTextParts?: number[];
   pendingNativeText?: string;
   rawText?: string;

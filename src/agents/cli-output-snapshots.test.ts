@@ -249,6 +249,13 @@ describe("Claude CLI assistant snapshots", () => {
             ]
           : []),
         { type: "result", subtype: "success", result: "Answer.", openclaw_interim_result: true },
+        "",
+      ),
+    );
+    const heldSource = parser.getOutput()?.replySources;
+    parser.push(
+      joinJsonlFrames(
+        { type: "result", subtype: "success", result: "", openclaw_interim_result: true },
         { type: "result", subtype: "success", result: "Answer." },
       ),
     );
@@ -267,10 +274,54 @@ describe("Claude CLI assistant snapshots", () => {
     expect(rows.nativeIdentity).toEqual(
       native ? { cliSessionId: "native", externalId: "answer" } : undefined,
     );
+    expect(output.replySources).toBe(heldSource);
+    expect(output.replySources).toEqual({
+      parts: [
+        native
+          ? { nativeReplyIds: ["answer"], primaryNativeReplyId: "answer" }
+          : { unkeyed: true },
+      ],
+      currentPartIndex: 0,
+    });
     expect(rows.nativeReplies).toMatchObject([
       { text: "Checking.", externalId: "note", phase: "commentary" },
       ...(native ? [{ text: "Answer.", externalId: "answer", phase: "final_answer" }] : []),
     ]);
+  });
+
+  it("retains distinct native owners when completed words repeat without live callbacks", () => {
+    const parser = createClaudeParser();
+    const snapshot = (id: string, uuid: string, text: string) => ({
+      ...claudePartialSnapshot(id, [{ type: "text", text }]),
+      session_id: "native",
+      uuid,
+    });
+    parser.push(
+      joinJsonlFrames(
+        snapshot("first", "first-a", "One"),
+        snapshot("first", "first-b", "Two"),
+        { type: "result", subtype: "success", result: "OneTwo", openclaw_interim_result: true },
+        "",
+      ),
+    );
+    const first = parser.getOutput();
+    expect(first?.replySources).toEqual({
+      parts: [{ nativeReplyIds: ["first-a", "first-b"], primaryNativeReplyId: "first-b" }],
+      currentPartIndex: 0,
+    });
+    parser.push(
+      joinJsonlFrames(
+        snapshot("second", "second", first!.text),
+        { type: "result", subtype: "success", result: first!.text, openclaw_interim_result: true },
+        { type: "result", subtype: "success", result: first!.text },
+      ),
+    );
+    parser.finish();
+    expect(parser.getOutput()?.text).toBe(first?.text);
+    expect(parser.getOutput()?.replySources).toEqual({
+      parts: [{ nativeReplyIds: ["first-a", "first-b", "second"], primaryNativeReplyId: "second" }],
+      currentPartIndex: 0,
+    });
   });
 
   it("preserves tool-split snapshots when commentary is disabled", () => {

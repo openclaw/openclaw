@@ -47,21 +47,32 @@ export async function readCommittedSourceReplyContent(params: {
 export async function readCommittedCliReplyMediaOwners(params: {
   scope: SessionTranscriptRuntimeTarget;
   payloads: readonly ReplyPayload[];
-  entryIds: readonly string[];
   runId: string;
   abortSignal?: AbortSignal;
   assertCurrent: () => void;
 }) {
-  const keys = new Set(
-    params.payloads.flatMap((payload) => {
-      const metadata = getReplyPayloadMetadata(payload);
-      return metadata?.assistantTranscriptOwned && metadata.assistantTranscriptIdempotencyKey
-        ? [metadata.assistantTranscriptIdempotencyKey]
-        : [];
-    }),
-  );
-  if (!keys.size || !params.entryIds.length) {
-    return undefined;
+  type Source = { anchor: TranscriptEntryAnchor; message: Record<string, unknown> };
+  const result = new Map<ReplyPayload, { replies: Source[]; primary?: Source }>();
+  const selections = params.payloads.flatMap((payload) => {
+    const metadata = getReplyPayloadMetadata(payload);
+    const source = metadata?.assistantTranscriptSource;
+    if (
+      !metadata?.assistantTranscriptOwned ||
+      !source ||
+      (!metadata.assistantTranscriptIdempotencyKey && !source.committedMessageIds?.length)
+    ) {
+      return [];
+    }
+    const ids = [
+      ...new Set([
+        ...(source.committedMessageIds ?? []),
+        ...(source.committedMessageId ? [source.committedMessageId] : []),
+      ]),
+    ];
+    return ids.length ? [{ payload, ids, primary: source.committedMessageId }] : [];
+  });
+  if (!selections.length) {
+    return result;
   }
   const reader = prepareSessionTranscriptHydration(params.scope, undefined, params.abortSignal);
   const { version } = await reader.readMaintenance({ operation: "version" });
@@ -69,9 +80,8 @@ export async function readCommittedCliReplyMediaOwners(params: {
   if (!version) {
     throw new Error("CLI final media transcript version is unavailable");
   }
-  const replies: { anchor: TranscriptEntryAnchor; message: Record<string, unknown> }[] = [];
-  const ownedKeys = new Set<string>();
-  for (const entryId of params.entryIds) {
+  const replies = new Map<string, Source>();
+  for (const entryId of new Set(selections.flatMap(({ ids }) => ids))) {
     const { anchor, event } = await reader.readCurrentTurnEntry({
       entryId,
       version,
@@ -86,11 +96,17 @@ export async function readCommittedCliReplyMediaOwners(params: {
       message.api === "cli" &&
       readSessionTranscriptRunId(message) === params.runId
     ) {
-      replies.push({ anchor, message });
-      if (anchor.idempotencyKey && keys.has(anchor.idempotencyKey)) {
-        ownedKeys.add(anchor.idempotencyKey);
-      }
+      replies.set(entryId, { anchor, message });
     }
   }
-  return ownedKeys.size ? { keys: ownedKeys, replies } : undefined;
+  for (const selected of selections) {
+    const owned = selected.ids.flatMap((id) => replies.get(id) ?? []);
+    if (owned.length) {
+      result.set(selected.payload, {
+        replies: owned,
+        primary: selected.primary ? replies.get(selected.primary) : undefined,
+      });
+    }
+  }
+  return result;
 }

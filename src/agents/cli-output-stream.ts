@@ -9,6 +9,7 @@ import type {
   CliJsonlStreamingParserOptions,
   CliOutput,
   CliPreToolText,
+  CliReplySource,
   CliUsage,
 } from "./cli-output-contracts.js";
 import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
@@ -190,6 +191,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
+    currentMessageStart = Math.max(currentMessageStart, segmentStart);
+    preserveFrom = Math.max(preserveFrom, segmentStart);
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
@@ -512,6 +515,51 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       ).trim();
       const { text, textParts, completedText } = appendCliResultText(output, nextText);
       const partIndex = textParts.length - 1;
+      let replySources = output?.replySources;
+      if (
+        claudeStreamJson &&
+        partIndex >= 0 &&
+        (completedResponse?.nativeReplyIds.length ||
+          replySources ||
+          params.onNativeReply ||
+          params.onNativeReplyPhase)
+      ) {
+        const previous = replySources?.parts[partIndex];
+        let source: CliReplySource | null = completedText
+          ? completedResponse
+            ? { unkeyed: true }
+            : null
+          : previous ?? null;
+        if (completedResponse?.finalNativeReplyId) {
+          const prior =
+            !completedText && previous && "nativeReplyIds" in previous ? previous : undefined;
+          const currentIds = completedResponse.nativeReplyIds;
+          const nativeReplyIds = prior
+            ? currentIds.every((id) => prior.nativeReplyIds.includes(id))
+              ? prior.nativeReplyIds
+              : [...new Set([...prior.nativeReplyIds, ...currentIds])]
+            : currentIds;
+          source =
+            prior &&
+            nativeReplyIds === prior.nativeReplyIds &&
+            completedResponse.finalNativeReplyId === prior.primaryNativeReplyId
+              ? prior
+              : { nativeReplyIds, primaryNativeReplyId: completedResponse.finalNativeReplyId };
+        }
+        if (
+          !replySources ||
+          source !== previous ||
+          replySources.currentPartIndex !== partIndex ||
+          replySources.parts.length < textParts.length
+        ) {
+          const parts = [...(replySources?.parts ?? [])];
+          while (parts.length < textParts.length) {
+            parts.push(null);
+          }
+          parts[partIndex] = source;
+          replySources = { parts, currentPartIndex: partIndex };
+        }
+      }
       let accepted = output?.preToolText;
       if (completedText && preToolText?.length) {
         accepted = [...(accepted ?? [])];
@@ -540,6 +588,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(finalNativeReplyId ? { finalNativeReplyId } : {}),
+        ...(replySources ? { replySources } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
       if (!stoppedTurn || nextText) {
