@@ -211,6 +211,12 @@ it describes that lookup's selected credential. Use it when choosing a vendor
 authentication scheme; a separate `resolveProviderAuth()` call may select a
 different profile. Omitted mode metadata does not change existing callback behavior.
 
+When the host loads one selected account's catalog, such as the account a
+`model@profile` pin or a session selection names, `ctx.selectedProfileId` holds
+that profile id and `ctx.resolveProviderAuth()` resolves only that profile. A
+hook that skips profiles it does not treat as provider credentials keeps the
+selected one.
+
 `ctx.resolveProviderAuth()` may set `preparationFailed: true` when OAuth
 preparation exhausted its candidates. Do not treat that flag as absent
 configuration or restart resolution of the same profiles. A hook may still

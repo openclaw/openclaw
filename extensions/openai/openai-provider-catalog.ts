@@ -1,3 +1,4 @@
+import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -31,6 +32,7 @@ import {
   resolveCodexModelInput,
   type OpenAILiveModelReaders,
 } from "./codex-model-rows.js";
+import { openaiMediaUnderstandingProvider } from "./media-understanding-provider.js";
 import {
   buildOpenAILiveProviderConfig,
   buildOpenAIStaticPlatformProviderConfig,
@@ -289,6 +291,55 @@ function resolveOpenAICatalogBaseUrl(ctx: {
   );
 }
 
+function isSameOpenAIEndpoint(left: string, right: string): boolean {
+  return (
+    (isOpenAIApiBaseUrl(left) && isOpenAIApiBaseUrl(right)) ||
+    left.replace(/\/+$/u, "") === right.replace(/\/+$/u, "")
+  );
+}
+
+function readChatModelProfileIds(ctx: ProviderCatalogContext) {
+  const agents = ctx.config.agents;
+  return [agents?.defaults, ...Object.values(agents?.entries ?? {})]
+    .flatMap((agent) => [agent?.model, agent?.utilityModel])
+    .flatMap((model) =>
+      typeof model === "string" ? [model] : [model?.primary].concat(model?.fallbacks ?? []),
+    )
+    .flatMap((ref) => (ref ? [splitTrailingAuthProfile(ref).profile] : []));
+}
+
+function resolveOtherEndpointProfileIds(ctx: ProviderCatalogContext, catalogBaseUrl: string) {
+  const media = ctx.config.tools?.media;
+  const elsewhere = new Set<string>();
+  const providerConfig = Object.entries(ctx.config.models?.providers ?? {}).find(
+    ([providerId]) => normalizeProviderId(providerId) === PROVIDER_ID,
+  )?.[1];
+  const here = new Set(
+    [
+      ctx.selectedProfileId,
+      typeof providerConfig?.apiKey === "string" ? providerConfig.apiKey : undefined,
+      ...readChatModelProfileIds(ctx),
+    ].flatMap((profileId) => normalizeOptionalString(profileId) ?? []),
+  );
+  for (const entry of media?.models ?? []) {
+    const profileId = normalizeOptionalString(entry.profile ?? entry.preferredProfile);
+    if (!profileId || normalizeProviderId(entry.provider ?? "") !== PROVIDER_ID) {
+      continue;
+    }
+    const capabilities = entry.capabilities?.length
+      ? entry.capabilities
+      : (openaiMediaUnderstandingProvider.capabilities ?? []);
+    for (const capability of capabilities) {
+      const baseUrl =
+        normalizeOptionalString(entry.baseUrl) ??
+        normalizeOptionalString(media?.[capability]?.baseUrl) ??
+        catalogBaseUrl;
+      (isSameOpenAIEndpoint(baseUrl, catalogBaseUrl) ? here : elsewhere).add(profileId);
+    }
+  }
+  return [...elsewhere].filter((profileId) => !here.has(profileId));
+}
+
 async function applyPlatformModelDefaults(
   provider: ModelProviderConfig,
   ctx: ProviderCatalogContext,
@@ -321,7 +372,14 @@ export function buildOpenAIProviderCatalog(): Pick<
         if (ctx.providerIds && !ctx.providerIds.includes(PROVIDER_ID)) {
           return null;
         }
-        const auth = ctx.resolveProviderAuth(PROVIDER_ID);
+        const excludeProfileIds = resolveOtherEndpointProfileIds(
+          ctx,
+          resolveOpenAICatalogBaseUrl(ctx),
+        );
+        const auth = ctx.resolveProviderAuth(
+          PROVIDER_ID,
+          excludeProfileIds.length > 0 ? { excludeProfileIds } : undefined,
+        );
         if (isSIWCAuthFlow(auth.authFlow)) {
           const { buildTokenSharingCatalog } = await import("./token-sharing-catalog.js");
           return await buildTokenSharingCatalog({

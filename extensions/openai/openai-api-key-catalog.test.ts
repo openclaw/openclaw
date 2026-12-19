@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -326,4 +327,103 @@ it.each([
     },
     outcomes: [{ status: "ready" }],
   });
+});
+
+const whisper = "https://whisper.example.invalid/v1";
+const audio = { provider: "openai", profile: "openai:audio" };
+type MediaSetup = NonNullable<OpenClawConfig["tools"]>["media"] & {
+  apiKey?: string;
+  agents?: OpenClawConfig["agents"];
+};
+it.each<[string, MediaSetup, string]>([
+  [
+    "an audio profile pinned to its own server",
+    { models: [{ ...audio, baseUrl: whisper }] },
+    "sk-main",
+  ],
+  [
+    "an audio profile whose media sections send it to its own server",
+    { models: [audio], image: { baseUrl: whisper }, audio: { baseUrl: whisper } },
+    "sk-main",
+  ],
+  [
+    "an audio profile also sent to OpenAI",
+    {
+      models: [
+        { ...audio, baseUrl: whisper },
+        { ...audio, capabilities: ["audio"] },
+      ],
+    },
+    "sk-audio",
+  ],
+  [
+    "an audio profile pinned to OpenAI",
+    { models: [{ ...audio, baseUrl: "https://api.openai.com/v1/" }] },
+    "sk-audio",
+  ],
+  [
+    "an audio profile bound as the OpenAI provider key",
+    { models: [{ ...audio, baseUrl: whisper }], apiKey: "openai:audio" },
+    "sk-audio",
+  ],
+  [
+    "an audio profile the default chat model selects",
+    {
+      models: [{ ...audio, baseUrl: whisper }],
+      agents: { defaults: { model: "openai/gpt-5.5@openai:audio" } },
+    },
+    "sk-audio",
+  ],
+  [
+    "an audio profile an agent's fallback utility model selects",
+    {
+      models: [{ ...audio, baseUrl: whisper }],
+      agents: {
+        entries: {
+          ops: {
+            utilityModel: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4@openai:audio"] },
+          },
+        },
+      },
+    },
+    "sk-audio",
+  ],
+])("sends discovery the OpenAI key for %s", async (_label, setup, key) => {
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(Response.json({ data: modelRows(["gpt-5.5"]) }));
+  const profiles = [
+    ["openai:audio", "sk-audio"],
+    ["openai:main", "sk-main"],
+  ] as const;
+  const { models = [], apiKey: boundKey, agents, ...sections } = setup;
+  await discoveryProvider.catalog?.run({
+    config: {
+      ...(agents ? { agents } : {}),
+      ...(boundKey
+        ? {
+            models: {
+              providers: {
+                openai: { baseUrl: "https://api.openai.com/v1", apiKey: boundKey, models: [] },
+              },
+            },
+          }
+        : {}),
+      tools: {
+        media: {
+          ...sections,
+          models,
+        },
+      },
+    },
+    env: {},
+    resolveProviderAuth: (_provider, options) => {
+      const [profileId, apiKey] =
+        profiles.find(([id]) => !options?.excludeProfileIds?.includes(id)) ?? [];
+      return { mode: "api_key", apiKey, discoveryApiKey: apiKey, profileId, source: "profile" };
+    },
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+  });
+  expect(fetch.mock.calls[0]?.[0]).toBe("https://api.openai.com/v1/models");
+  expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get("Authorization")).toBe(`Bearer ${key}`);
 });
