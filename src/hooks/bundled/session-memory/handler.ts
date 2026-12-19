@@ -19,9 +19,11 @@ import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { retainGatewayDeviceRevocation } from "../../../gateway/device-revocation.js";
 import { isVitestRuntimeEnv } from "../../../infra/env.js";
 import { publishSessionMemoryNote } from "../../../infra/fs-safe-filesystem-worker.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../../process/gateway-work-admission.js";
 import {
   isIncognitoSessionKey,
@@ -162,7 +164,6 @@ async function saveSessionMemoryNow(
       sessionKey: event.sessionKey,
     });
     const memoryDir = path.join(workspaceDir, "memory");
-    await fs.mkdir(memoryDir, { recursive: true });
 
     const now = new Date(event.timestamp);
     const userTimezone = resolveUserTimezone(cfg?.agents?.defaults?.userTimezone ?? process.env.TZ);
@@ -189,7 +190,13 @@ async function saveSessionMemoryNow(
       const allowLlmSlug = !isTestEnv && hookConfig?.llmSlug === true;
 
       if (transcript.status === "available" && transcript.content && cfg && allowLlmSlug) {
+        let releaseDevice: ReturnType<typeof retainGatewayDeviceRevocation>;
         try {
+          if (event.type === "command") {
+            releaseDevice = retainGatewayDeviceRevocation(
+              getPluginRuntimeGatewayRequestScope()?.hasCurrentClientAuthority,
+            );
+          }
           const helperWorkspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
           const agentDir = resolveAgentDir(cfg, agentId);
           const sessionId = `slug-generator-${randomUUID()}`;
@@ -266,6 +273,8 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
         } catch (err) {
           const message = err instanceof Error ? formatErrorStackWithMessage(err) : String(err);
           slugGeneratorLog.error(`Failed to generate slug: ${message}`);
+        } finally {
+          releaseDevice?.();
         }
       }
     }
@@ -302,6 +311,7 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
       );
     }
 
+    await fs.mkdir(memoryDir, { recursive: true });
     const memoryFilePath = await publishSessionMemoryNote({
       memoryDir,
       basename: `${dateStr}-${slug}`,
