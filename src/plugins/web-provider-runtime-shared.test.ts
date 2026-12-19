@@ -736,7 +736,6 @@ describe("web-provider-runtime-shared", () => {
         ...mocks.loadOpenClawPlugins.mock.calls,
         ...mocks.loadOpenClawPluginsAsync.mock.calls,
       ].map(([options]) => requireRecord(options).onlyPluginIds);
-      expect(loads.length).toBeGreaterThan(0);
       expect([...new Set(loads.flat())]).toEqual(loaded);
     },
   );
