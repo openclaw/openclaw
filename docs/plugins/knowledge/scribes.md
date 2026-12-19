@@ -33,14 +33,15 @@ available.
 
 ## Automatic weekly review
 
-When an administrator connects to the Control UI, Knowledge schedules
-**Knowledge Consolidation** for the default agent, on that administrator’s
-model account, Sundays at 3:45 a.m. in their time zone. The first run waits for
-the schedule; choose **Run now** to review sooner. Setup needs a writable store
-and the agent’s review tools. An existing consolidation schedule on another
-agent sharing the store is left in place, even when paused. A removed automation
-isn't recreated while the agent keeps the scribe session under its original
-title. If setup stopped before scheduling, choose **Turn on** next to
+In 2026.12.18-beta.1 or a later build, when an administrator connects to the
+Control UI, Knowledge schedules **Knowledge Consolidation** for the default
+agent, on that administrator’s model account, Sundays at 3:45 a.m. in their
+time zone. The first run waits for the schedule; choose **Run now** to review
+sooner. Setup needs a writable store and the agent’s review tools. An existing
+consolidation schedule on another agent sharing the store is left in place, even
+when paused. A removed automation isn't recreated while the agent keeps the
+scribe session under its original title. If setup stopped before scheduling,
+choose **Turn on** next to **Knowledge Consolidation**. On 2026.12.15, turn on
 **Knowledge Consolidation**. Other scribes start only when you choose them.
 
 ## The scribes
