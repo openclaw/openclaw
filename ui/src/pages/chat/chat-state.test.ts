@@ -55,6 +55,7 @@ import {
   emitGatewayEvent,
   renderedTranscript,
 } from "./chat-state.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { scheduleControlUiAfterPaint } from "./performance.ts";
@@ -591,16 +592,12 @@ describe("canonical session message recovery", () => {
       state,
       "steer-b",
       1,
-      {
-        role: "user",
-        content: "Steer A",
-        __openclaw: {
-          id: "steer-b",
-          idempotencyKey: "run-b:user",
-          seq: 1,
-          steerTargetRunId: "run-a",
-        },
-      },
+      untimedMessage("user", "Steer A", {
+        id: "steer-b",
+        idempotencyKey: "run-b:user",
+        seq: 1,
+        steerTargetRunId: "run-a",
+      }),
       { clientRunId: "run-b", hasActiveRun: true },
     );
 
