@@ -310,9 +310,17 @@ describe("OpenAI conversation input defaults", () => {
 
   beforeAll(async () => {
     vi.resetModules();
-    vi.doMock("./model-profiles/azure-realtime-conversation.generated.js", () => ({
-      OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS: { inputTranscriptionModel: "azure-transcribe" },
-    }));
+    vi.doMock(
+      "./model-profiles/azure-realtime-conversation.generated.js",
+      async (importOriginal) => ({
+        ...(await importOriginal<
+          typeof import("./model-profiles/azure-realtime-conversation.generated.js")
+        >()),
+        OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS: {
+          inputTranscriptionModel: "azure-transcribe",
+        },
+      }),
+    );
     vi.doMock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
       const actual =
         await importOriginal<

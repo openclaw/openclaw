@@ -200,13 +200,6 @@ Shows the channel, Git tag, branch, and SHA (source checkouts), update
 availability, and the active or most recent update report. While an update runs,
 it shows the phase instead of advertising another update.
 
-Successful updates and already-current maintenance show **Settings changed** when
-Doctor recorded applied migrations. The summary uses Doctor's explanations of the
-removed settings and their replacements. Retained diagnostics have size and count
-limits, so this is not a complete migration history. An already-running older CLI
-keeps its original output, so use the updated CLI's status command to see retained
-explanations.
-
 ```bash
 openclaw update status
 openclaw update status --json
@@ -221,6 +214,12 @@ openclaw update status --timeout 10
 When no update is active, the saved outcome is labeled `Last recorded update`
 with its start time. A past failure whose saved Gateway version or build differs
 from the live Gateway shows as history without recovery advice.
+
+Successful updates and already-current maintenance list **Settings changed** when
+Doctor recorded applied migrations, using Doctor's explanation of each change.
+Retained diagnostics have size and count limits, so this is not a complete
+migration history. An older CLI that was already running keeps its original
+output; run the updated CLI's `openclaw update status` to see the explanations.
 
 If local update history needs a frozen SQLite snapshot, status skips it when the
 database and its journals exceed 64 MiB. Use `openclaw gateway call update.status`
