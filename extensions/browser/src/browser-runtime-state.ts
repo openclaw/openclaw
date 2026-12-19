@@ -14,13 +14,12 @@ export type BrowserLoginRequest = {
   agentId: string;
   tab: { target: "host"; profile: string; targetId: string };
   expectedTarget: Awaited<ReturnType<PluginRuntime["system"]["captureSessionEventTarget"]>>;
-  sending?: boolean;
   origin: string;
+  sending?: boolean;
   submitting?: boolean;
   manual?: boolean;
-  clearInputs?: () => Promise<void>;
-  viewer?: AbortSignal;
   closed?: true;
+  timer?: ReturnType<typeof setTimeout>;
 };
 
 export type BrowserDashboardRegistration = {
@@ -62,14 +61,18 @@ const {
 
 export { getBrowserStateRuntime, getOptionalBrowserStateRuntime, setBrowserStateRuntime };
 
-export function createBrowserTabObservation(viewer?: AbortSignal) {
+export function createBrowserTabObservation(operatorUi = false) {
   const runtime = getOptionalBrowserStateRuntime();
   const controller = new AbortController();
+  const isBlocked = (targetId: string) => {
+    const login = runtime?.loginRequests?.get(targetId);
+    return Boolean(login && (!operatorUi || !login.manual || login.closed));
+  };
   return {
     signal: controller.signal,
+    isBlocked,
     select(targetId: string) {
-      const login = runtime?.loginRequests?.get(targetId);
-      if (login && (!viewer || viewer.aborted || login.viewer !== viewer || login.closed)) {
+      if (isBlocked(targetId)) {
         controller.abort();
       }
       controller.signal.throwIfAborted();
@@ -111,6 +114,10 @@ export function settleBrowserLogin(runtime: BrowserStateRuntime, login: BrowserL
   const requests = runtime.loginRequests;
   if (requests?.get(login.tab.targetId) !== login) {
     return;
+  }
+  if (login.timer) {
+    clearTimeout(login.timer);
+    login.timer = undefined;
   }
   stopBrowserTabObservations(runtime, login.tab.targetId);
   requests.delete(login.tab.targetId);

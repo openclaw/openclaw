@@ -13,11 +13,9 @@ import {
   type CurrentDocumentPolicy,
 } from "./cdp-page-session.js";
 import { PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS } from "./cdp-timeouts.js";
-import { CdpSocketError } from "./cdp-websocket.js";
 import {
   appendCdpPath,
   assertCdpEndpointAllowed,
-  type CdpSendFn,
   fetchJson,
   isWebSocketUrl,
   resolveCdpWebSocketDiscovery,
@@ -151,17 +149,23 @@ export async function captureScreenshot(
   );
 }
 
-type BrowserCdpOptions = {
+export async function createTargetViaCdp(opts: {
   cdpUrl: string;
+  url: string;
   cdpPolicy: SsrFPolicy;
+  ssrfPolicy?: SsrFPolicy;
   timeouts?: CdpActionTimeouts;
   signal?: AbortSignal;
-};
-
-async function withBrowserCdpSocket<T>(
-  opts: BrowserCdpOptions,
-  run: (send: CdpSendFn) => Promise<T>,
-): Promise<T> {
+  waitForNavigationResult?: boolean;
+  allowOperatorPages?: true;
+}): Promise<{ targetId: string; finalUrl?: string }> {
+  opts.signal?.throwIfAborted();
+  await assertBrowserNavigationAllowed({
+    url: opts.url,
+    ...withBrowserNavigationPolicy(opts.ssrfPolicy, {
+      allowOperatorPages: opts.allowOperatorPages,
+    }),
+  });
   const configuredCdpPin = await assertCdpEndpointAllowed(opts.cdpUrl, opts.cdpPolicy);
   const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.cdpPolicy);
 
@@ -199,11 +203,37 @@ async function withBrowserCdpSocket<T>(
               configuredUrl: opts.cdpUrl,
             });
       opts.signal?.throwIfAborted();
-      return await withCdpSocket(candidateWsUrl, run, {
-        commandTimeoutMs: opts.timeouts?.httpTimeoutMs ?? 5000,
-        handshakeTimeoutMs: opts.timeouts?.handshakeTimeoutMs,
-        lookup: candidateCdpPin?.lookup,
-      });
+      return await withCdpSocket(
+        candidateWsUrl,
+        async (send) => {
+          opts.signal?.throwIfAborted();
+          const params = { url: opts.url, background: true };
+          const created = (await send("Target.createTarget", params)) as { targetId?: string };
+          const targetId = created?.targetId?.trim() ?? "";
+          if (!targetId) {
+            throw new Error("CDP Target.createTarget returned no targetId");
+          }
+          try {
+            opts.signal?.throwIfAborted();
+            const finalUrl = await prepareCdpTargetSession(
+              send,
+              targetId,
+              opts.waitForNavigationResult ? opts.url : undefined,
+              opts.signal,
+            );
+            opts.signal?.throwIfAborted();
+            return finalUrl ? { targetId, finalUrl } : { targetId };
+          } catch (error) {
+            await send("Target.closeTarget", { targetId }).catch(() => {});
+            throw error;
+          }
+        },
+        {
+          commandTimeoutMs: opts.timeouts?.httpTimeoutMs ?? 5000,
+          handshakeTimeoutMs: opts.timeouts?.handshakeTimeoutMs,
+          lookup: candidateCdpPin?.lookup,
+        },
+      );
     } catch (err) {
       opts.signal?.throwIfAborted();
       lastError = err;
@@ -212,67 +242,7 @@ async function withBrowserCdpSocket<T>(
   if (lastError instanceof Error) {
     throw lastError;
   }
-  throw new Error("CDP browser request failed");
-}
-
-export async function isCdpTargetGone(
-  opts: BrowserCdpOptions & { targetId: string },
-): Promise<boolean> {
-  return await withBrowserCdpSocket(opts, async (send) => {
-    try {
-      await send("Target.getTargetInfo", { targetId: opts.targetId });
-      return false;
-    } catch (error) {
-      if (
-        error instanceof CdpSocketError &&
-        error.kind === "protocol" &&
-        error.message === "No target with given id found"
-      ) {
-        return true;
-      }
-      throw error;
-    }
-  });
-}
-
-export async function createTargetViaCdp(
-  opts: BrowserCdpOptions & {
-    url: string;
-    ssrfPolicy?: SsrFPolicy;
-    waitForNavigationResult?: boolean;
-    allowOperatorPages?: true;
-  },
-): Promise<{ targetId: string; finalUrl?: string }> {
-  opts.signal?.throwIfAborted();
-  await assertBrowserNavigationAllowed({
-    url: opts.url,
-    ...withBrowserNavigationPolicy(opts.ssrfPolicy, {
-      allowOperatorPages: opts.allowOperatorPages,
-    }),
-  });
-  return await withBrowserCdpSocket(opts, async (send) => {
-    opts.signal?.throwIfAborted();
-    const params = { url: opts.url, background: true };
-    const created = (await send("Target.createTarget", params)) as { targetId?: string };
-    const targetId = created?.targetId?.trim() ?? "";
-    if (!targetId) {
-      throw new Error("CDP Target.createTarget returned no targetId");
-    }
-    try {
-      opts.signal?.throwIfAborted();
-      const finalUrl = await prepareCdpTargetSession(
-        send,
-        targetId,
-        opts.waitForNavigationResult ? opts.url : undefined,
-        opts.signal,
-      );
-      opts.signal?.throwIfAborted();
-      return finalUrl ? { targetId, finalUrl } : { targetId };
-    } catch (error) {
-      await send("Target.closeTarget", { targetId }).catch(() => {});
-      throw error;
-    }
-  });
+  throw new Error("CDP Target.createTarget failed");
 }
 
 const AX_REF_PREFIX = "ax";

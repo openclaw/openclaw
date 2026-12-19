@@ -249,7 +249,6 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
     : [];
   return {
     running: result?.running === true,
-    loginPending: result?.loginPending === true,
     tabs,
     canAutoResizeViewport: result?.canAutoResizeViewport === true,
   };
@@ -261,7 +260,6 @@ type BrowserOperatorControl = {
   controlled: boolean;
   byYou: boolean;
   login?: BrowserLogin;
-  pendingCancellationId?: string;
 };
 
 export async function requestBrowserOperatorControl(
@@ -285,24 +283,16 @@ export async function requestBrowserOperatorControl(
   };
 }
 
-type BrowserLoginStatus = Pick<BrowserOperatorControl, "login" | "pendingCancellationId">;
+type BrowserLoginStatus = Pick<BrowserOperatorControl, "login">;
 function browserLoginStatus(result: Record<string, unknown>): BrowserLoginStatus {
   const login = asRecord(result.login);
   const tab = readBrowserTabTarget(login?.tab);
-  return {
-    ...(typeof result.pendingCancellationId === "string" && {
-      pendingCancellationId: result.pendingCancellationId,
-    }),
-    ...(tab && typeof login?.id === "string" && { login: { id: login.id, tab } }),
-  };
+  return tab && typeof login?.id === "string" ? { login: { id: login.id, tab } } : {};
 }
 
 export async function readBrowserLogin(client: BrowserRequestClient): Promise<BrowserLoginStatus> {
   const result = asRecord(await browserRequest(client, { method: "GET", path: "/login" }));
-  if (
-    !result ||
-    (!Object.hasOwn(result, "login") && !Object.hasOwn(result, "pendingCancellationId"))
-  ) {
+  if (!result || !Object.hasOwn(result, "login")) {
     throw new Error(t("browser.controlInvalidReply"));
   }
   return browserLoginStatus(result);

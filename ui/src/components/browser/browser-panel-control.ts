@@ -1,7 +1,6 @@
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
 import {
-  finishBrowserLogin,
   readBrowserLogin,
   requestBrowserOperatorControl,
   type BrowserRequestClient,
@@ -22,7 +21,7 @@ interface BrowserPanelControlHost extends BrowserPanelStateWriter<
   "controlling" | "controlAvailable" | "noticeText" | "login"
 > {
   readonly host: Pick<BrowserPanelHost, "sessionKey" | "dashboardTarget">;
-  showLogin(login?: BrowserLogin, reveal?: boolean): Promise<void>;
+  showLogin(login?: BrowserLogin, reveal?: boolean): void;
   readonly operations: Pick<BrowserPanelOperations, "route" | "captureClient">;
 }
 
@@ -31,9 +30,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
   let probed: Probe | undefined;
   let watch = 0;
   return {
-    probe(client: BrowserRequestClient, mode: "refresh" | "login" | "cached" = "cached"): void {
+    probe(client: BrowserRequestClient, refresh = false): void {
       const routeKey = browserRouteKey(host.operations.route);
-      if (mode === "cached" && probed?.client === client && probed.routeKey === routeKey) {
+      if (!refresh && probed?.client === client && probed.routeKey === routeKey) {
         return;
       }
       const reveal = !probed;
@@ -41,19 +40,16 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
       const probe: Probe = { client, routeKey, ended: new Set() };
       probed = probe;
       const current = () => probed === probe && host.operations.captureClient() === client;
-      const readLogin = async () => ({ ...(await readBrowserLogin(client)), available: undefined });
-      const statusRead =
-        mode === "login"
-          ? readLogin()
-          : requestBrowserOperatorControl(client, "read").catch((error: unknown) => {
-              if (!current() || !host.host.sessionKey || host.host.dashboardTarget) {
-                throw error;
-              }
-              return readLogin();
-            });
-      void statusRead
+      const readStatus = () =>
+        requestBrowserOperatorControl(client, "read").catch(async (error: unknown) => {
+          if (!current() || !host.host.sessionKey || host.host.dashboardTarget) {
+            throw error;
+          }
+          return { ...(await readBrowserLogin(client)), available: undefined, byYou: false };
+        });
+      void readStatus()
         .then(
-          async (status) => {
+          (status) => {
             if (!current()) {
               return;
             }
@@ -66,19 +62,8 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
                 }
               }
             }
-            const { login, pendingCancellationId } = status;
-            const ended = login && probe.ended?.has(login.id);
-            await host.showLogin(ended ? undefined : login, reveal);
-            if (!pendingCancellationId || !current() || probe.ended?.has(pendingCancellationId)) {
-              return;
-            }
-            try {
-              await finishBrowserLogin(client, pendingCancellationId, true);
-            } catch {
-              if (current() && !probe.ended?.has(pendingCancellationId)) {
-                probed = undefined;
-              }
-            }
+            const login = status.login;
+            host.showLogin(login && !probe.ended?.has(login.id) ? login : undefined, reveal);
           },
           () => {
             if (current()) {
@@ -123,14 +108,6 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             if (live() && !control.byYou) {
               host.setState("controlling", false);
               host.setState("noticeText", t("browser.controlReleased"));
-              if (
-                host.operations.captureClient() === client &&
-                host.host.sessionKey &&
-                !host.host.dashboardTarget &&
-                (control.login || host.login || control.pendingCancellationId)
-              ) {
-                this.probe(client, "login");
-              }
             }
           } catch {}
         }

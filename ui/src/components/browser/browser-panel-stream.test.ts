@@ -822,62 +822,6 @@ describe("Browser panel streaming", () => {
     expect(controller.controlAvailable).toBe(true);
   });
 
-  it("retries pending cancellation when a preferred browser is stopped", async () => {
-    const { controller, host, calls } = setup(async ({ path, method }) => {
-      if (path === "/tabs") {
-        return { running: false, tabs: [], loginPending: true };
-      }
-      if (path === "/login" && method === "GET") {
-        return { pendingCancellationId: "closed" };
-      }
-      if (path === "/login" && method === "DELETE") {
-        throw new Error("Cancellation already pending in chat");
-      }
-      return undefined;
-    });
-    host.sessionKey = "agent:main:chat";
-    await controller.selectTab(otherRoute.targetId, otherRoute, { focusBrowserTab: false });
-    await flush();
-    expect(calls("/login").map(([, request]) => request)).toMatchObject([
-      { method: "GET" },
-      { method: "DELETE", body: { id: "closed" } },
-    ]);
-    controller.handleGatewayEvent({ ...ended, payload: "closed" });
-    expect(controller.noticeText).toBeNull();
-    expect(calls("/start")).toHaveLength(0);
-    expect(calls("/control")).toHaveLength(0);
-  });
-
-  it.each([
-    { tab: signIn.tab, newTab: true },
-    { tab: { ...otherRoute, profile: "openclaw" }, newTab: false },
-    { tab: { ...otherRoute, targetId: "other-profile-tab" }, newTab: false },
-  ])(
-    "keeps the draft during sign-in on $tab.profile (new tab: $newTab)",
-    async ({ tab, newTab }) => {
-      const { controller, host } = setup();
-      host.sessionKey = "agent:main:chat";
-      if (newTab) {
-        controller.beginNewTab();
-      } else {
-        await start(controller);
-      }
-      controller.urlDraftEditing = true;
-      const request = { id: "request", tab };
-      controller.setState("urlDraft", "https://example.test/new");
-      await controller.showLogin(request, true);
-      expect(controller.login?.id).toBe("request");
-      expect(controller.loginUnavailable).toBe(false);
-      expect(controller.pendingNewTab).toBe(newTab);
-      expect(controller.login?.waitingFor).toBe("address");
-      expect(controller.urlDraft).toBe("https://example.test/new");
-      controller.urlDraftEditing = false;
-      await controller.showLogin(request);
-      expect(controller.pendingNewTab).toBe(false);
-      expect(controller.operations.route?.profile).toBe(tab.profile);
-    },
-  );
-
   it.each(["confirmed", "lost reply"])(
     "reconciles the sign-in after an alias close (%s)",
     async (outcome) => {

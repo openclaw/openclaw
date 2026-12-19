@@ -68,7 +68,6 @@ interface BrowserPanelSnapshotHost extends BrowserPanelStateWriter<
     | "acceptSnapshot"
     | "retainTabSnapshot"
   >;
-  checkLogin(): void;
   clearUnavailableView(): boolean;
   syncUrlDraft(url: string): void;
   reportError(error: unknown): void;
@@ -142,9 +141,6 @@ export function createBrowserPanelSnapshot(controller: BrowserPanelSnapshotHost)
           ),
         );
         controller.clearUnavailableView();
-        if (!snapshot.running && snapshot.loginPending) {
-          controller.checkLogin();
-        }
         return "accepted";
       }
       return "rejected";

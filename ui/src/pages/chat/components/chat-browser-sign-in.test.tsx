@@ -1,5 +1,4 @@
 /* @vitest-environment jsdom */
-import { webcrypto } from "node:crypto";
 import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import {
@@ -37,36 +36,34 @@ it("shows the sign-in request when the first status read after notification fail
   );
 });
 
-it("keeps a failed cancellation available to retry when chat reopens", async () => {
+it("submits credentials directly to /login/form, clears the fields, and dismisses the card", async () => {
   const request = vi
     .fn()
-    .mockResolvedValueOnce({ pendingCancellationId: "closed" })
-    .mockRejectedValueOnce(new Error("Could not deliver cancellation"))
+    .mockResolvedValueOnce({ pendingLoginId: "pending", site: "example.test", canSubmit: true })
     .mockResolvedValue({ ok: true });
   const { view, sessionKey } = mount(request);
-  await waitForSolid(() =>
-    expect(request).toHaveBeenCalledWith("browser.request", {
-      method: "DELETE",
-      path: "/login",
+  await waitForSolid(() => expect(view.getByText("Sign in to example.test")).toBeTruthy());
+  const username = view.getByLabelText("Username or email") as HTMLInputElement;
+  const password = view.getByLabelText("Password") as HTMLInputElement;
+  username.value = "member";
+  password.value = "test-only";
+  view.getByRole("button", { name: "Sign in" }).click();
+  await waitForSolid(() => expect(view.queryByLabelText("Password")).toBeNull());
+  expect(request.mock.calls[1]).toEqual([
+    "browser.request",
+    {
+      method: "POST",
+      path: "/login/form",
       tabScope: { sessionKey },
-      body: { id: "closed" },
-    }),
-  );
-  const retry = await waitForSolid(() => view.getByRole("button", { name: "Retry" }));
-  expect(view.queryByRole("button", { name: "Open in browser" })).toBeNull();
-  retry.click();
-  await waitForSolid(() => expect(view.queryByRole("button", { name: "Retry" })).toBeNull());
-  expect(request.mock.calls[2]).toEqual(request.mock.calls[1]);
+      body: { id: "pending", username: "member", password: "test-only" },
+    },
+  ]);
 });
 
-it("skips the request without sending anything typed into the card", async ({ onTestFinished }) => {
-  vi.stubGlobal("crypto", webcrypto);
-  onTestFinished(() => {
-    vi.unstubAllGlobals();
-  });
+it("skips the request without sending anything typed into the card", async () => {
   const request = vi
     .fn()
-    .mockResolvedValueOnce({ pendingLoginId: "pending", site: "example.test", publicKey: "unused" })
+    .mockResolvedValueOnce({ pendingLoginId: "pending", site: "example.test", canSubmit: true })
     .mockResolvedValue({ ok: true });
   const { view, sessionKey } = mount(request);
   await waitForSolid(() => expect(view.getByText("Sign in to example.test")).toBeTruthy());

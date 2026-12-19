@@ -27,13 +27,7 @@ export type BrowserPanelState = {
   evaluateUnavailable: boolean;
   screenshotUnavailable: boolean;
   controlling: boolean;
-  login:
-    | (BrowserLogin & {
-        sending?: boolean;
-        waitingFor?: "release" | "address";
-        releaseElsewhere?: true;
-      })
-    | null;
+  login: (BrowserLogin & { sending?: boolean; releaseElsewhere?: true }) | null;
   controlAvailable: boolean;
   urlDraft: string;
   pendingNewTab: boolean;

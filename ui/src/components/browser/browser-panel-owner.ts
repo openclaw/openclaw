@@ -7,7 +7,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import { createPageRequestDelay } from "../../lib/page-request.ts";
-import { showConfirmDialog } from "../confirm-dialog.ts";
 import type { BrowserLogin, BrowserRequestClient } from "./browser-client.ts";
 import {
   BrowserTextInsertionError,
@@ -77,11 +76,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return stream;
     },
     handleGatewayEvent: ({ event, payload }: GatewayEventFrame): void => {
-      if (
-        (event === "plugin.browser.login_requested" ||
-          event === "plugin.browser.login_view_changed") &&
-        payload === host.sessionKey
-      ) {
+      if (event === "plugin.browser.login_view_changed" && payload === host.sessionKey) {
         panel.setState("noticeText", null);
         panel.checkLogin(true);
         void panel.refreshAll();
@@ -296,11 +291,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
-        if (active || snapshot.loginPending || panel.login) {
-          control.probe(
-            client,
-            snapshot.loginPending ? "login" : panel.login ? "refresh" : "cached",
-          );
+        if (active || panel.login) {
+          control.probe(client, Boolean(panel.login));
         }
         panel.setState(
           "tabs",
@@ -513,9 +505,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         if (invocation.isCurrent()) {
           panel.setState("loading", false);
-          if (panel.login?.waitingFor === "address") {
-            panel.checkLogin();
-          }
         }
       }
     },
@@ -771,63 +760,30 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (reopen) {
           control.invalidateProbe();
         }
-        control.probe(client, panel.running === false ? "login" : "refresh");
+        control.probe(client, true);
       }
     },
 
-    async showLogin(request?: BrowserLogin, reveal = false): Promise<void> {
+    showLogin(request?: BrowserLogin, reveal = false): void {
       const login =
         request && host.fixedTab && browserTabKey(host.fixedTab) !== browserTabKey(request.tab)
           ? undefined
           : request;
-      const waitingFor = panel.login?.waitingFor;
-      const resume =
-        !panel.login?.sending &&
-        (reveal ||
-          (waitingFor === "release" && !panel.controlling) ||
-          (waitingFor === "address" && !panel.urlDraftEditing));
-      if ((!resume && panel.login?.id === login?.id) || !host.sessionKey || host.dashboardTarget) {
+      if (
+        (!reveal && panel.login?.id === login?.id) ||
+        panel.login?.sending ||
+        !host.sessionKey ||
+        host.dashboardTarget
+      ) {
         return;
       }
       if (login) {
         if (panel.mode !== "interact") {
           panel.exitCaptureModes();
         }
-        const listed = () => panel.tabs.find((tab) => tab.targetId === login.tab.targetId);
-        const holdingDefault = !operations.route && panel.controlling;
-        if (holdingDefault && !listed()) {
-          const client = operations.captureClient();
-          if (!client) {
-            return;
-          }
-          const epoch = operations.epoch;
-          panel.setState("login", login);
-          const live = () => panel.login === login && operations.isLive(epoch, client);
-          const outcome = await snapshots.refreshTabs(client, live);
-          if (!live()) {
-            return;
-          }
-          if (outcome !== "accepted") {
-            panel.setState("login", null);
-            control.invalidateProbe();
-            return;
-          }
-        }
-        const current = holdingDefault ? listed() : undefined;
-        if (
-          panel.controlling &&
-          !current &&
-          browserRouteKey(operations.route) !== browserRouteKey(login.tab)
-        ) {
-          panel.setState("login", { ...login, waitingFor: "release" });
-          return;
-        }
-        if (panel.urlDraftEditing) {
-          panel.setState("login", { ...login, waitingFor: "address" });
-          return;
-        }
         panel.setState("pendingNewTab", false);
-        void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
+        const listed = panel.tabs.find((tab) => tab.targetId === login.tab.targetId);
+        void panel.selectTab(listed?.id ?? login.tab.targetId, listed ? undefined : login.tab, {
           focusBrowserTab: false,
         });
       }
@@ -839,29 +795,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       return targetId ? panel.tabs.find((entry) => entry.targetId === targetId) : undefined;
     },
 
-    get loginUnavailable(): boolean {
-      const tab = panel.loginTab;
-      return Boolean(panel.login && !panel.login.waitingFor && (!tab || tab.urlUnavailableReason));
-    },
-
     async finishLogin(cancel: boolean): Promise<void> {
       const login = panel.login;
       const client = operations.captureClient();
       if (!client || !login || login.sending || (!cancel && panel.controlling)) {
         return;
-      }
-      if (cancel && panel.loginUnavailable) {
-        const current = () => panel.login === login && operations.captureClient() === client;
-        const confirmed = await showConfirmDialog({
-          title: t("browser.cancelSignInTitle"),
-          message: t("browser.signInUnavailable"),
-          cancelLabel: t("browser.keepSigningIn"),
-          confirmLabel: t("browser.cancelSignIn"),
-          canConfirm: current,
-        });
-        if (!confirmed || !current()) {
-          return;
-        }
       }
       const sending = { ...login, sending: true };
       panel.setState("login", sending);
@@ -896,8 +834,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("controlling", status.byYou);
         if (status.byYou) {
           control.watch();
-        } else if (panel.login?.waitingFor === "release") {
-          panel.checkLogin();
         }
       }, false);
     },

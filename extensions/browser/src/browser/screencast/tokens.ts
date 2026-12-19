@@ -29,7 +29,7 @@ export function mintBrowserScreencastToken(params: BrowserScreencastTokenParams)
   token: string;
   expiresAtMs: number;
 } {
-  const observer = createBrowserTabObservation(params.requesterSignal);
+  const observer = createBrowserTabObservation(Boolean(params.requesterSignal));
   observer.select(params.targetId);
   const signal = params.requesterSignal
     ? AbortSignal.any([params.requesterSignal, observer.signal])

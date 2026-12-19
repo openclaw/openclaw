@@ -413,7 +413,10 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     if (event.sessionKey && event.reason !== "compaction") {
       const login = browserLoginForSession(event.sessionKey, runtime);
       if (login) {
-        await login.clearInputs?.();
+        if (login.manual) {
+          const { clearLoginInputs } = await import("./src/browser-login-form.js");
+          await clearLoginInputs(login.tab);
+        }
         settleBrowserLogin(runtime, login);
       }
     }

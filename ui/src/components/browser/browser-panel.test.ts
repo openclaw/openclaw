@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import { findButton } from "../../test-helpers/dom-probe.ts";
-import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { stubResizeObserver } from "../../test-helpers/resize-observer.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -167,7 +165,7 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
-  it("requires release before handback and confirms cancellation if the tab disappears", async () => {
+  it("requires release before handback and cancels when the tab disappears", async () => {
     stubScreenshotMedia();
     const account = createBrowserPanelTestTab("account", "https://example.test/a", "Account");
     const other = createBrowserPanelTestTab("other", "https://example.test/b", "Other");
@@ -236,14 +234,6 @@ describe("Browser panel", () => {
     await waitForSolid(() => expect(button("Cancel")).toBeTruthy());
     expect(mounted.queryByRole("button", { name: "I’m done" })).toBeNull();
     button("Cancel").click();
-    await getRenderedModalDialog(document.body);
-    expect(pending).toBe(true);
-    findButton("Keep signing in").click();
-    await waitForSolid(() => expect(document.querySelector("openclaw-modal-dialog")).toBeNull());
-    expect(pending).toBe(true);
-    button("Cancel").click();
-    await getRenderedModalDialog(document.body);
-    findButton("Cancel sign-in").click();
     await waitForSolid(() => expect(pending).toBe(false));
   });
 

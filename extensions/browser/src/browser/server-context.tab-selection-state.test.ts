@@ -3,12 +3,11 @@ import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withBrowserFetchPreconnect } from "../../test-fetch.js";
-import { finishBrowserLogin } from "../browser-login.js";
+import { closeBrowserLogin, finishBrowserLogin } from "../browser-login.js";
 import { browserLoginForTab, createBrowserTabObservation } from "../browser-runtime-state.js";
 import "../test-support/browser-security.mock.js";
 import "./server-context.chrome-test-harness.js";
 import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
-import { CdpSocketError } from "./cdp-websocket.js";
 import * as cdpHelpers from "./cdp.helpers.js";
 import * as cdp from "./cdp.js";
 import { resolveProfile } from "./config.js";
@@ -159,16 +158,6 @@ function listOnly(tabs: () => ReturnType<typeof page>[]) {
 async function labeled() {
   const closed = new Set<string>();
   const hidden = new Set<string>();
-  const lookup = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-    if (method !== "Target.getTargetInfo" || typeof params?.targetId !== "string") {
-      throw new Error("Unexpected target check");
-    }
-    if (closed.has(params.targetId)) {
-      throw new CdpSocketError("protocol", "No target with given id found");
-    }
-    return { targetInfo: { targetId: params.targetId } };
-  });
-  vi.spyOn(cdpHelpers, "withCdpSocket").mockImplementation(async (_url, run) => await run(lookup));
   const harness = setup(async (url) => {
     if (url.includes("/json/list")) {
       return Response.json(
@@ -177,9 +166,6 @@ async function labeled() {
           page("ABC999", hidden.has("ABC999") ? "chrome://version/" : undefined),
         ].filter((tab) => !closed.has(tab.id)),
       );
-    }
-    if (url.includes("/json/version")) {
-      return Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1:18800/devtools/browser/TEST" });
     }
     if (url.includes("/json/close/")) {
       closed.add(url.split("/json/close/")[1] ?? "");
@@ -192,7 +178,7 @@ async function labeled() {
   });
   await harness.openclaw.labelTab("ABCDEF123456", "docs");
   await harness.openclaw.labelTab("ABC999", "app");
-  return { ...harness, closed, hidden, lookup };
+  return { ...harness, closed, hidden };
 }
 
 function closingTab(listsBeforeGone: number) {
@@ -812,8 +798,6 @@ it("keeps sign-in pending until the operator releases the browser profile", asyn
   if (!login) {
     throw new Error("Expected pending sign-in");
   }
-  const clearInputs = vi.fn(async () => {});
-  login.clearInputs = clearInputs;
   takeBrowserOperatorControl(state, resolveProfile(state.resolved, "openclaw")!, {
     connId: "other-window",
     signal: controller.signal,
@@ -823,7 +807,6 @@ it("keeps sign-in pending until the operator releases the browser profile", asyn
     await finishBrowserLogin(sessionKey, "request", false);
     expect(enqueueSessionEvent).not.toHaveBeenCalled();
     expect(browserLoginForTab("held")?.id).toBe("request");
-    expect.soft(clearInputs).not.toHaveBeenCalled();
   } finally {
     controller.abort();
   }
@@ -835,42 +818,46 @@ it("keeps sign-in pending until the operator releases the browser profile", asyn
   });
   await expect(finishBrowserLogin(sessionKey, "request", false)).rejects.toThrow("unavailable");
   expect(browserLoginForTab("held")).toBe(login);
-  expect.soft(clearInputs).not.toHaveBeenCalled();
   await finishBrowserLogin(sessionKey, "request", false);
-  expect(clearInputs).toHaveBeenCalledOnce();
+  expect(browserLoginForTab("held")).toBeUndefined();
   expect(enqueueSessionEvent).toHaveBeenCalledTimes(2);
 });
 
-it("acknowledges closing the sign-in tab in the window that owns it", async () => {
+it("acknowledges closing a manual sign-in tab and settles even if notification fails", async () => {
   const { openclaw } = await labeled();
   const { tab, enqueueSessionEvent } = await signInRequest("ABC999");
   const login = browserLoginForTab(tab.targetId);
   if (!login) {
     throw new Error("Expected pending sign-in");
   }
-  login.viewer = new AbortController().signal;
-  const toolTab = createBrowserTabObservation(login.viewer);
+  login.manual = true;
+  const toolTab = createBrowserTabObservation(true);
   const closed = await withBrowserRequestScope({ toolTab }, () => openclaw.closeTab("app"));
   expect(closed).toBe(tab.targetId);
   expect(toolTab.signal.aborted).toBe(false);
   expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+
+  const { tab: second, enqueueSessionEvent: failNotify } = await signInRequest("ABCDEF123456");
+  failNotify.mockReturnValueOnce({
+    id: "failed",
+    cancel: () => false,
+    accepted: Promise.resolve({ ok: false, error: "gone" }),
+    settled: Promise.resolve({ status: "failed", executionStarted: false, delivered: false }),
+  });
+  await closeBrowserLogin(second.targetId);
+  expect(browserLoginForTab(second.targetId)).toBeUndefined();
 });
 
-it("keeps the reservation on an uncertain close and cancels once Chromium confirms it", async () => {
-  const { openclaw, runtime, lookup } = await labeled();
-  const { tab, enqueueSessionEvent } = await signInRequest("ABC999");
-  runtime.lastTargetId = tab.targetId;
-  lookup.mockRejectedValueOnce(new CdpSocketError("timeout", "Target lookup timed out"));
-  await expect(openclaw.closeTab("app")).rejects.toThrow("Couldn’t confirm");
-  expect(runtime.lastTargetId).toBe(tab.targetId);
-  expect(browserLoginForTab(tab.targetId)?.id).toBe("request");
-  expect(enqueueSessionEvent).not.toHaveBeenCalled();
-  await openclaw.listTabs();
-  expect(browserLoginForTab(tab.targetId)).toBeUndefined();
-  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining("cancelled"),
-    expect.objectContaining({ idempotencyKey: "request" }),
+it("skips a reserved sign-in tab during default tab selection so other tabs stay usable", async () => {
+  const { openclaw, runtime } = await labeled();
+  await signInRequest("ABC999");
+  runtime.lastTargetId = "ABC999";
+  const toolTab = createBrowserTabObservation(false);
+  const selected = await withBrowserRequestScope({ toolTab }, () =>
+    openclaw.ensureTabAvailable(undefined),
   );
+  expect(selected.targetId).toBe("ABCDEF123456");
+  expect(toolTab.signal.aborted).toBe(false);
 });
 
 async function signInRequest(

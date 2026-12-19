@@ -1,11 +1,10 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { closeBrowserLogin } from "../browser-login.js";
-import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import { assertChromeMcpCdpTransportAllowed } from "./cdp-reachability-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";
 import { fetchOk, normalizeCdpHttpBaseForJsonEndpoints } from "./cdp.helpers.js";
-import { appendCdpPath, isCdpTargetGone } from "./cdp.js";
+import { appendCdpPath } from "./cdp.js";
 import { getChromeMcpModule } from "./chrome-mcp.runtime.js";
 import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
@@ -170,17 +169,25 @@ export function createProfileSelectionOps({
         : new Error(formatErrorMessage(lastListError));
     }
 
-    const stickyTargetId = runtime.lastTargetId ?? undefined;
+    const toolTab = getBrowserRequestScope()?.toolTab;
+    const usable = (tab: BrowserTab) => !toolTab?.isBlocked(tab.targetId);
+    const stickyTargetId =
+      runtime.lastTargetId && !toolTab?.isBlocked(runtime.lastTargetId)
+        ? runtime.lastTargetId
+        : undefined;
     const chosen = targetId
       ? resolveBrowserTabOrThrow(targetId, candidates)
       : stickyTargetId
         ? candidates.find((tab) => tab.targetId === stickyTargetId)
-        : (candidates.find((tab) => (tab.type ?? "page") === "page") ?? candidates.at(0));
+        : (candidates.find((tab) => usable(tab) && (tab.type ?? "page") === "page") ??
+          candidates.find(usable) ??
+          candidates.find((tab) => (tab.type ?? "page") === "page") ??
+          candidates.at(0));
 
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
-    getBrowserRequestScope()?.toolTab?.select(chosen.targetId);
+    toolTab?.select(chosen.targetId);
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
@@ -204,25 +211,10 @@ export function createProfileSelectionOps({
     const deadline = performance.now() + CLOSE_TAB_VERIFY_WINDOW_MS;
     for (;;) {
       let stillOpen: boolean;
-      const reserved = getOptionalBrowserStateRuntime()?.loginRequests?.has(targetId);
       try {
-        stillOpen = reserved
-          ? !(await isCdpTargetGone({
-              cdpUrl: profile.cdpUrl,
-              cdpPolicy: getCdpControlPolicy(),
-              targetId,
-              signal: options?.signal,
-            }))
-          : (await listTabs(options)).some((tab) => tab.targetId === targetId);
+        stillOpen = (await listTabs(options)).some((tab) => tab.targetId === targetId);
       } catch (error) {
         options?.signal?.throwIfAborted();
-        if (reserved) {
-          throw new BrowserError(
-            "Couldn’t confirm whether the sign-in tab closed. Check the browser before trying again.",
-            500,
-            { cause: error },
-          );
-        }
         throw new BrowserError(
           `Close was requested but tab ${targetId} may still be open: ` +
             `the tab list could not be read (${formatErrorMessage(error)}). ` +
@@ -309,12 +301,12 @@ export function createProfileSelectionOps({
     const resolvedTargetId = (await resolveTabOrThrow(targetId, options)).targetId;
     const close = await prepareTabOperation("close", resolvedTargetId, options);
     options?.signal?.throwIfAborted();
+    getBrowserRequestScope()?.toolTab?.release();
     await dispatchBrowserTabClose(resolvedTargetId, profile.name, () => {
       options?.signal?.throwIfAborted();
       return close();
     });
 
-    getBrowserRequestScope()?.toolTab?.release();
     await closeBrowserLogin(resolvedTargetId);
     if (runtime.lastTargetId === resolvedTargetId) {
       runtime.lastTargetId = null;

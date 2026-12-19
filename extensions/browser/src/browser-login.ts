@@ -23,9 +23,20 @@ import {
 import { resolveTargetIdFromTabs } from "./browser/target-id.js";
 
 const logger = createSubsystemLogger("browser");
+const LOGIN_REQUEST_TTL_MS = 15 * 60_000;
 
 export function resolveBrowserPanelSessionKey(key?: string) {
   return key && key.trim().length <= 512 ? resolveBrowserSessionKey(key) : undefined;
+}
+
+export function refreshBrowserLoginTimeout(login: BrowserLoginRequest) {
+  if (login.timer) {
+    clearTimeout(login.timer);
+  }
+  login.timer = setTimeout(() => {
+    void closeBrowserLogin(login.tab.targetId);
+  }, LOGIN_REQUEST_TTL_MS);
+  login.timer.unref?.();
 }
 
 export async function requestBrowserLogin(params: {
@@ -91,7 +102,11 @@ export async function requestBrowserLogin(params: {
     throw new Error("The browser restarted. Request sign-in again.");
   }
   const requests = (runtime.loginRequests ??= new Map<string, BrowserLoginRequest>());
-  const pending = browserLoginForSession(sessionKey, runtime);
+  let pending = browserLoginForSession(sessionKey, runtime);
+  if (pending?.closed && !pending.sending && !pending.submitting) {
+    settleBrowserLogin(runtime, pending);
+    pending = undefined;
+  }
   if (
     pending &&
     (pending.closed ||
@@ -117,6 +132,7 @@ export async function requestBrowserLogin(params: {
   };
   if (!pending) {
     requests.set(tab.targetId, login);
+    refreshBrowserLoginTimeout(login);
     stopBrowserTabObservations(runtime, tab.targetId);
     try {
       runtime.gatewayEvents?.emit("login_requested", sessionKey, { scope: "operator.admin" });
@@ -184,8 +200,9 @@ export async function finishBrowserLogin(
     if (!accepted.ok) {
       throw new Error(accepted.error);
     }
-    if (!login.closed) {
-      await login.clearInputs?.();
+    if (!login.closed && login.manual) {
+      const { clearLoginInputs } = await import("./browser-login-form.js");
+      await clearLoginInputs(login.tab);
     }
     settleBrowserLogin(runtime, login);
     void receipt.settled.then((outcome) => {
@@ -196,6 +213,9 @@ export async function finishBrowserLogin(
     return true;
   } finally {
     login.sending = false;
+    if (login.closed && browserLoginForTab(login.tab.targetId, runtime) === login) {
+      await closeBrowserLogin(login.tab.targetId);
+    }
   }
 }
 
@@ -208,16 +228,19 @@ export function cancelStoppedBrowserLogins(profile: string) {
 }
 
 export async function closeBrowserLogin(targetId: string) {
-  const login = browserLoginForTab(targetId);
-  if (login) {
-    login.closed = true;
-    if (login.sending || login.submitting) {
-      return;
-    }
-    try {
-      await finishBrowserLogin(login.sessionKey, login.id, true);
-    } catch {
-      logger.warn("Could not notify the agent that the sign-in tab closed.");
-    }
+  const runtime = getOptionalBrowserStateRuntime();
+  const login = browserLoginForTab(targetId, runtime);
+  if (!login || !runtime) {
+    return;
+  }
+  login.closed = true;
+  if (login.sending || login.submitting) {
+    return;
+  }
+  try {
+    await finishBrowserLogin(login.sessionKey, login.id, true);
+  } catch {
+    logger.warn("Could not notify the agent that the sign-in tab closed.");
+    settleBrowserLogin(runtime, login);
   }
 }

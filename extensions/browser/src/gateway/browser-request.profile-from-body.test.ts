@@ -463,7 +463,7 @@ describe("session tab scope", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows the paired panel its sign-in tab before the first session reference", async () => {
+  it("shows the paired panel its sign-in tab and allows manual completion across reconnects", async () => {
     const targetId = "reserved";
     const tab = { targetId, tabId: "t1" };
     const client = {
@@ -471,12 +471,11 @@ describe("session tab scope", () => {
       internal: { authenticatedControlUi: true as const },
     };
     const capture = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
-    const login = {
+    const login: browserState.BrowserLoginRequest = {
       id: "request",
       origin: "https://example.test",
       sessionKey,
       agentId: "main",
-      viewer: client.connectionSignal,
       tab: { target: "host" as const, profile: profile.name, targetId },
       expectedTarget: await capture("main", sessionKey),
     };
@@ -499,18 +498,11 @@ describe("session tab scope", () => {
     };
     expect(await list(otherSessionKey)).toEqual([true, { running: true, tabs: [] }]);
     expect(await list(sessionKey)).toEqual([true, { running: true, tabs: [tab] }]);
-    hostResponse({ running: false, tabs: [] });
-    expect(await list(sessionKey)).toEqual([
-      true,
-      { running: false, tabs: [], loginPending: true },
-    ]);
-    expect(await list(otherSessionKey)).toEqual([true, { running: false, tabs: [] }]);
+
     policy("manual", "disconnected");
-    const { respond } = await runRequest("/login", { tabScope }, undefined, [], { client });
-    expect(reply(respond)).toEqual([true, { login: { id: "request", tab: login.tab } }]);
-    const peer = { ...client, connectionSignal: new AbortController().signal };
-    const pending = await runRequest("/login", { tabScope }, undefined, [], { client: peer });
+    const pending = await runRequest("/login", { tabScope }, undefined, [], { client });
     expect(reply(pending.respond)).toEqual([true, { login: null, pendingLoginId: login.id }]);
+
     m.runtime.mockReturnValueOnce({ loginRequests: new Map([[targetId, login]]) });
     const form = vi
       .spyOn(forms, "browserLoginForm")
@@ -519,10 +511,10 @@ describe("session tab scope", () => {
     const finish = vi.spyOn(signIn, "finishBrowserLogin").mockResolvedValue(true);
     const submit = await runRequest(
       "/login/form",
-      { method: "POST", tabScope, body: { id: login.id } },
+      { method: "POST", tabScope, body: { id: login.id, username: "u", password: "p" } },
       undefined,
       [],
-      { client: peer },
+      { client },
     );
     expect(reply(submit.respond)).toEqual([true, { ok: true }]);
     expect(finish).toHaveBeenCalledExactlyOnceWith(
@@ -532,25 +524,29 @@ describe("session tab scope", () => {
       expect.any(Function),
     );
     expect(form).toHaveBeenCalledOnce();
-    expect(login.viewer).toBe(client.connectionSignal);
     finish.mockClear();
+
     m.runtime.mockReturnValueOnce({ loginRequests: new Map([[targetId, login]]) });
     const view = await runRequest(
       "/login/view",
       { method: "POST", tabScope, body: { id: login.id } },
       undefined,
       [],
-      { client: peer },
+      { client },
     );
     expect(reply(view.respond)).toEqual([true, { ok: true }]);
     expect(finish).not.toHaveBeenCalled();
-    expect(login.viewer).toBe(peer.connectionSignal);
+    expect(login.manual).toBe(true);
+
+    const reconnected = { ...client, connectionSignal: new AbortController().signal };
+    const status = await runRequest("/login", { tabScope }, undefined, [], { client: reconnected });
+    expect(reply(status.respond)).toEqual([true, { login: { id: "request", tab: login.tab } }]);
     const done = await runRequest(
       "/login",
       { method: "POST", tabScope, body: { id: login.id } },
       undefined,
       [],
-      { client: peer },
+      { client: reconnected },
     );
     expect(reply(done.respond)).toEqual([true, { ok: true }]);
     expect(finish).toHaveBeenCalledExactlyOnceWith(
