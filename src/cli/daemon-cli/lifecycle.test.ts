@@ -390,6 +390,9 @@ describe("runDaemonRestart health checks", () => {
     [{ safe: true, wait: "5s" }, "--safe cannot be combined with --wait"],
     [{ force: true, wait: "5s" }, "--force cannot be combined with --wait"],
     [{ safe: true, preserveDefinition: true }, "--preserve-definition requires"],
+    [{ wait: "10sec" }, 'Invalid duration: "10sec"'],
+    [{ wait: "" }, "Invalid duration (empty)"],
+    [{ wait: "-5s" }, 'Invalid duration (each composite segment needs a unit): "-5s"'],
   ])("rejects restart flag conflict %o as an expected CLI error", async (opts, message) => {
     const error = await runDaemonRestart({ json: true, ...opts }).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(ExpectedCliError);
@@ -992,6 +995,17 @@ describe("runDaemonRestart health checks", () => {
         writeGatewayRestartIntentSync,
         signalVerifiedGatewayPidSync,
       );
+    });
+    it.each([
+      [{ safe: true, force: true }, "--safe cannot be combined with --force"],
+      [{ safe: true, wait: "5s" }, "--safe cannot be combined with --wait"],
+      [{ safe: true, wait: "10sec" }, "--safe cannot be combined with --wait"],
+      [{ wait: "10sec" }, 'Invalid duration: "10sec"'],
+    ])("rejects invalid restart flags %o before reading locks", async (opts, message) => {
+      const error = await runDaemonRestart({ json: true, ...opts }).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(ExpectedCliError);
+      expect((error as ExpectedCliError).machineOutput).toContain(message);
+      expectNoCalls(readActiveGatewayLockIdentity, callGatewayCli, runServiceRestart);
     });
   });
   describe("fallback inspection", () => {
