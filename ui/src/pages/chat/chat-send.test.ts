@@ -3826,9 +3826,13 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
 
-  it.each([false, true])(
-    "rechecks the reviewed chat after a model setting is repaired (reset: %s)",
-    async (reset) => {
+  it.each([
+    { reset: false, replay: false },
+    { reset: true, replay: false },
+    { reset: true, replay: true },
+  ])(
+    "rechecks the reviewed chat after a model setting is repaired %j",
+    async ({ reset, replay }) => {
       const opened = retryHistory("original", "Previous turn");
       const session = {
         ...opened.sessionInfo,
@@ -3846,7 +3850,10 @@ describe("handleSendChat", () => {
           queuedMessage("retry", "Keep the target", {
             sessionKey: "agent:main",
             sendRunId: "original",
-            sendState: "failed",
+            sendState: replay ? "waiting-reconnect" : "failed",
+            ...(replay
+              ? { sessionId: "same-id", retryLifecycleRevision: "original", sendAttempts: 1 }
+              : {}),
           }),
         ],
         requestHandlers: {
@@ -3874,7 +3881,9 @@ describe("handleSendChat", () => {
           cyberAccessProgramDefault: "daybreak_blue",
         },
       ];
-      const retry = retryQueuedChatMessage(host, "retry", { source: "user" });
+      const retry = replay
+        ? resumeStoredChatOutboxes(host)
+        : retryQueuedChatMessage(host, "retry", { source: "user" });
       try {
         await awaitGateBeforeSettlement(started.promise, retry, "No settings repair was requested");
         if (reset) {
@@ -3886,7 +3895,11 @@ describe("handleSendChat", () => {
       }
       expect(requestCalls(host.request, "chat.send")).toHaveLength(reset ? 0 : 1);
       if (reset) {
-        expectItems(host.chatQueue, { sendState: "failed", text: "Keep the target" });
+        expectItems(host.chatQueue, {
+          sendState: replay ? "held" : "failed",
+          text: "Keep the target",
+          ...(replay ? { sendRunId: "original" } : {}),
+        });
       }
     },
   );
@@ -3979,7 +3992,7 @@ describe("handleSendChat", () => {
     expect(send.mock.calls[2]?.[0]).toMatchObject({ idempotencyKey: key });
   });
 
-  it.each(["foreground history", "background attachment"] as const)(
+  it.each(["foreground history", "history disconnect", "background attachment"] as const)(
     "confirms a lost-ack Retry after the last pending read (%s)",
     async (waiting) => {
       const background = waiting === "background attachment";
@@ -4038,9 +4051,20 @@ describe("handleSendChat", () => {
           expect(await raceWithMacrotask(replay)).toBe("pending");
           expect(send).toHaveBeenCalledTimes(2);
           expectItems(host.chatQueue, { sendState: "waiting-reconnect", sendRunId: key });
+          if (waiting === "history disconnect") {
+            host.connected = false;
+            host.connectionEpoch++;
+            markQueuedChatSendsWaitingForReconnect(host);
+          }
         } finally {
           history.resolve(retryHistory("original", "Next turn"));
           await Promise.all([refresh, replay]);
+        }
+        if (waiting === "history disconnect") {
+          expectItems(host.chatQueue, { sendState: "waiting-reconnect", sendRunId: key });
+          host.connected = true;
+          await loadChatHistory(host, { deferBranches: true });
+          await resumeStoredChatOutboxes(host);
         }
         expect(send).toHaveBeenCalledTimes(3);
         expect(send.mock.calls[2]?.[0]).toMatchObject({

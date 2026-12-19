@@ -86,6 +86,9 @@ export async function sendQueuedChatMessage(
     return false;
   };
   const retryOwnerIsCurrent = () => {
+    if (reviewed && (!host.connected || !connectionIsCurrent())) {
+      return false;
+    }
     if (reviewed && !reviewedChatRetryMatches(host, reviewed)) {
       return failPreparation(
         t("chat.sendErrors.activeLeafChanged"),

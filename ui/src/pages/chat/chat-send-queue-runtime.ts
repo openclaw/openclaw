@@ -62,6 +62,8 @@ export function settleQueuedChatSendFailure(
   const restoreComposer = () => isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
   const setState = deliveryStateWriter(host, storageMode, id, queued);
+  const rejectionState =
+    queued.retryLifecycleRevision !== undefined && queued.sendAttempts ? "held" : "failed";
   const activeLeafChanged = isActiveLeafChangedError(err);
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
@@ -86,7 +88,7 @@ export function settleQueuedChatSendFailure(
   }
   if (err instanceof GatewayPayloadLimitError) {
     if (!restoreComposer()) {
-      if (!setState("failed", error)) {
+      if (!setState(rejectionState, error)) {
         return storageFailed();
       }
     }
@@ -183,7 +185,7 @@ export function settleQueuedChatSendFailure(
   finishSending();
   const restoreCommand = options?.restoreOnTerminalFailure === true && restoreComposer();
   if (!restoreCommand) {
-    if (!setState("failed", error)) {
+    if (!setState(rejectionState, error)) {
       return storageFailed();
     }
   }
