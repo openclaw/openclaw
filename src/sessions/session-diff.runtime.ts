@@ -35,6 +35,7 @@ const MAX_BASELINE_GIT_OUTPUT_BYTES = 512_000;
 const MAX_BASELINE_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_BASELINE_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_CHANGED_LINES = 100_000;
+const RAW_DIFF_ARGS = ["--raw", "--no-abbrev", "--no-color", "--no-ext-diff", "--no-textconv"];
 const PATCH_DIFF_ARGS = [
   "--patch",
   "--no-color",
@@ -271,21 +272,24 @@ async function collectUntrackedFiles(
   return { files, truncated };
 }
 
+type TrackedFiles = {
+  files: SessionDiffFile[];
+  truncated: boolean;
+  removedObjects?: Map<string, string>;
+};
+
 async function collectTrackedFiles(
   root: string,
   revisions: readonly [base: string] | readonly [base: string, target: string],
   budget: PatchBudget,
   summaryOnly: boolean,
-): Promise<{ files: SessionDiffFile[]; truncated: boolean }> {
+): Promise<TrackedFiles> {
   const diffArgs = (options: string[]) => ["diff", "-M", ...options, ...revisions, "--"];
-  const inventoryText = await gitOut(
-    root,
-    diffArgs(["--raw", "--numstat", "--no-color", "--no-ext-diff", "--no-textconv", "-z"]),
-  );
+  const inventoryText = await gitOut(root, diffArgs([...RAW_DIFF_ARGS, "--numstat", "-z"]));
   if (inventoryText === null) {
     throw new Error("Unable to read tracked Git changes");
   }
-  const { entries, numstat } = parseDiffInventoryZ(inventoryText);
+  const { entries, numstat, removedObjects } = parseDiffInventoryZ(inventoryText);
   if (entries.length === 0) {
     return { files: [], truncated: false };
   }
@@ -333,7 +337,7 @@ async function collectTrackedFiles(
     Object.assign(file, takePatch(chunk, budget));
     files.push(file);
   }
-  return { files, truncated };
+  return { files, truncated, removedObjects };
 }
 
 type CheckoutDiffResult = GitReadOperations["checkout.diff"]["output"];
@@ -381,7 +385,7 @@ export async function collectCheckoutDiff(
   const collectFiles = async (
     revisions: readonly [string] | readonly [string, string] | undefined,
   ): Promise<{
-    tracked: { files: SessionDiffFile[]; truncated: boolean };
+    tracked: TrackedFiles;
     untracked: { files: SessionDiffFile[]; truncated: boolean };
   }> => {
     const budget: PatchBudget = { remaining: MAX_TOTAL_PATCH_BYTES };
@@ -407,12 +411,7 @@ export async function collectCheckoutDiff(
   let branchBase: { base: string; baseRef?: string } | null;
   let metadata: Awaited<ReturnType<typeof loadSessionDiffBranchMetadata>>;
   let revisions: readonly [string] | readonly [string, string] | undefined;
-  let collected:
-    | {
-        tracked: { files: SessionDiffFile[]; truncated: boolean };
-        untracked: { files: SessionDiffFile[]; truncated: boolean };
-      }
-    | undefined;
+  let collected: Awaited<ReturnType<typeof collectFiles>>;
 
   if (scope === "uncommitted" && head) {
     revisions = [head];
@@ -501,18 +500,20 @@ export async function collectCheckoutDiff(
         checkout,
         branchBase,
         diff,
+        removedObjects: tracked.removedObjects,
         scope,
         sessionId: params.sessionId,
       })
     : diff;
 }
 
-type BaselineCandidate = Pick<SessionDiffFile, "oldPath" | "path" | "status" | "untracked">;
+type BaselineCandidate = Pick<SessionDiffFile, "oldPath" | "path" | "status" | "untracked"> & {
+  removedObject?: string;
+};
 
 type BaselineHashBudget = { remaining: number };
 
 type BaselineContent = { content: string; bytes?: Buffer };
-const deletedContent: BaselineContent = { content: "deleted" };
 
 function hashBaselineDescriptor(
   candidate: BaselineCandidate,
@@ -533,6 +534,11 @@ function hashBaselineDescriptor(
     .digest("hex");
 }
 
+function deletionFingerprint(path: string, object: string, branchOnly = false) {
+  const content = branchOnly ? `base\0${object}` : object;
+  return hashBaselineDescriptor({ path, status: "deleted" }, { content });
+}
+
 async function createBaselineReader(root: string) {
   const directory = await openFsRoot(root, {
     hardlinks: "reject",
@@ -550,9 +556,6 @@ async function readBaselineContent(params: {
   root: string;
 }): Promise<BaselineContent | undefined> {
   const { candidate } = params;
-  if (candidate.status === "deleted") {
-    return deletedContent;
-  }
   const absolutePath = nodePath.resolve(params.root, candidate.path);
   const relativePath = nodePath.relative(params.root, absolutePath);
   if (
@@ -610,12 +613,30 @@ function differsFromHead(base: string | undefined, head: string | undefined) {
   return base !== undefined && head !== undefined && base !== "HEAD" && base !== head;
 }
 
-async function readTrackedBaseline(root: string, base: string | undefined) {
+async function readTrackedBaseline(
+  root: string,
+  base: string | undefined,
+  includeObjects = false,
+): Promise<BaselineCandidate[] | null> {
   if (!base) {
     return [];
   }
-  const text = await gitOutForBaseline(root, ["diff", "-M", base, "--name-status", "-z"]);
-  return text === null ? null : parseNameStatusZ(text).slice(0, MAX_FILES + 1);
+  const format = includeObjects ? RAW_DIFF_ARGS : ["--name-status"];
+  const text = await gitOutForBaseline(root, ["diff", "-M", base, ...format, "-z"]);
+  if (text === null) {
+    return null;
+  }
+  if (!includeObjects) {
+    return parseNameStatusZ(text).slice(0, MAX_FILES + 1);
+  }
+  const { entries, removedObjects } = parseDiffInventoryZ(text);
+  return entries
+    .slice(0, MAX_FILES + 1)
+    .map((file) =>
+      file.status === "deleted"
+        ? { path: file.path, status: file.status, removedObject: removedObjects.get(file.path) }
+        : file,
+    );
 }
 
 function indexTracked(files: BaselineCandidate[] | null) {
@@ -632,9 +653,10 @@ export async function collectCheckoutDiffBaseline(
   }
   const { root, head } = checkout;
   const base = (await resolveCheckoutBase(checkout))?.base;
+  const compareHead = differsFromHead(base, head);
   const [tracked, working, listing] = await Promise.all([
-    readTrackedBaseline(root, base),
-    differsFromHead(base, head) ? readTrackedBaseline(root, head) : [],
+    readTrackedBaseline(root, base, true),
+    compareHead ? readTrackedBaseline(root, head, true) : [],
     gitOutForBaseline(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
   ]);
   if (!tracked || listing === null) {
@@ -658,14 +680,27 @@ export async function collectCheckoutDiffBaseline(
   const files: SessionDiffBaseline["files"] = [];
   let truncated = !working || tracked.length > MAX_FILES || untracked.length > MAX_UNTRACKED_FILES;
   for (const candidate of candidates) {
+    const { path, removedObject } = candidate;
+    const other = candidate.untracked ? undefined : byHead.get(path);
+    if (candidate.status === "deleted") {
+      const headObject = compareHead ? other?.removedObject : removedObject;
+      if (!removedObject || (other?.status === "deleted" && !headObject)) {
+        truncated = true;
+      }
+      if (removedObject && removedObject !== headObject) {
+        files.push({ path, fingerprint: deletionFingerprint(path, removedObject, true) });
+      }
+      if (headObject) {
+        files.push({ path, fingerprint: deletionFingerprint(path, headObject) });
+      }
+      continue;
+    }
     const data = await read(candidate);
     if (!data) {
       truncated = true;
       continue;
     }
-    const { path } = candidate;
     files.push({ path, fingerprint: hashBaselineDescriptor(candidate, data) });
-    const other = !candidate.untracked && byHead.get(path);
     if (other && (candidate.status !== other.status || candidate.oldPath !== other.oldPath)) {
       files.push({ path, fingerprint: hashBaselineDescriptor(other, data) });
     }
@@ -761,6 +796,7 @@ async function applySessionDiffBaseline(params: {
   checkout: CheckoutRevision;
   branchBase: { base: string } | null;
   diff: CheckoutDiffResult;
+  removedObjects: Map<string, string> | undefined;
   scope: NonNullable<GitCheckoutDiffInput["scope"]>;
   sessionId: string;
 }): Promise<CheckoutDiffResult> {
@@ -792,6 +828,16 @@ async function applySessionDiffBaseline(params: {
   const allFromBranch = params.scope === "all" && differentBase;
   const compareHead = allFromBranch && params.checkout.baseCommit && deletions.size > 0;
   const unchanged = new Set<SessionDiffFile>();
+  const savedDeletion = (path: string) => {
+    const object = params.removedObjects?.get(path);
+    const saved = fingerprints.get(path);
+    return (
+      object &&
+      saved &&
+      (saved.has(deletionFingerprint(path, object)) ||
+        (params.scope !== "uncommitted" && saved.has(deletionFingerprint(path, object, true))))
+    );
+  };
   const pending: PendingBaselineFiles = new Map();
   let working: ReturnType<typeof indexTracked> | undefined;
   const headComparison = async () => {
@@ -812,13 +858,19 @@ async function applySessionDiffBaseline(params: {
     if (!saved) {
       continue;
     }
+    if (file.status === "deleted") {
+      if (savedDeletion(file.path)) {
+        unchanged.add(file);
+      }
+      continue;
+    }
     const data = await read(file);
     if (!data) {
       continue;
     }
     if (saved.has(hashBaselineDescriptor(file, data))) {
       unchanged.add(file);
-      if (!compareHead || saved.size === 1 || file.untracked || file.status === "deleted") {
+      if (!compareHead || saved.size === 1 || file.untracked) {
         continue;
       }
       if (await hideHeadSource(file.path, data, saved)) {
@@ -827,7 +879,6 @@ async function applySessionDiffBaseline(params: {
     }
     if (
       !file.untracked &&
-      file.status !== "deleted" &&
       (compareBranch || params.checkout.baseCommit || (allFromBranch && file.oldPath))
     ) {
       pending.set(file.path, { file, data, saved });
@@ -844,12 +895,8 @@ async function applySessionDiffBaseline(params: {
   for (const { file, data, saved } of pending.values()) {
     const exact = unchanged.has(file);
     const source = exact ? undefined : file.oldPath;
-    const savedDeletion =
-      source &&
-      fingerprints
-        .get(source)
-        ?.has(hashBaselineDescriptor({ path: source, status: "deleted" }, deletedContent));
-    const missingSource = source && !savedDeletion;
+    const deleted = source && savedDeletion(source);
+    const missingSource = source && !deleted;
     const keepSource = missingSource && (baseline.truncated || saved.size > 1);
     if (keepSource && !deletions.size) {
       continue;
@@ -863,7 +910,7 @@ async function applySessionDiffBaseline(params: {
       previous ??= await compareDefaultBase(params.checkout, pending, branch);
       match ??= previous.matches.get(file.path);
     }
-    if (!match && allFromBranch && savedDeletion) {
+    if (!match && allFromBranch && deleted) {
       const other = (await headComparison()).get(file.path);
       if (other?.status === "renamed" && saved.has(hashBaselineDescriptor(other, data))) {
         match = other;

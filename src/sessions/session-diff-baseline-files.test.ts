@@ -147,7 +147,7 @@ it("retains unchanged content when modification time changes during the display 
 });
 
 it.skipIf(process.platform === "win32")(
-  "preserves stored rename, deletion, symlink and literal-name fingerprints",
+  "preserves legacy matches while requiring object evidence for deletions",
   async () => {
     const root = repository();
     await fs.writeFile(path.join(root, "old.txt"), "tracked bytes\n");
@@ -161,13 +161,13 @@ it.skipIf(process.platform === "win32")(
     await fs.symlink("~/draft.txt", path.join(root, "link"));
     const renamed = await fs.stat(path.join(root, "renamed.txt"));
     const literal = await fs.stat(path.join(root, "~", "draft.txt"));
+    const object = execFileSync("git", ["-C", root, "rev-parse", "HEAD:deleted.txt"], {
+      encoding: "utf8",
+    }).trim();
 
     const baseline = await collectCheckoutDiffBaseline({ cwd: root });
 
-    expect(
-      Object.fromEntries(baseline?.files.map((entry) => [entry.path, entry.fingerprint]) ?? []),
-    ).toEqual({
-      "deleted.txt": storedFingerprint("deleted.txt", "deleted", undefined, "deleted", "", false),
+    const unchanged = {
       link: storedFingerprint("link", "symlink:~/draft.txt"),
       "renamed.txt": storedFingerprint(
         "renamed.txt",
@@ -178,8 +178,32 @@ it.skipIf(process.platform === "win32")(
         false,
       ),
       "~/draft.txt": storedFingerprint("~/draft.txt", `${literal.mode}\0${literal.size}`, bytes),
+    };
+    const deletion = (content: string) =>
+      storedFingerprint("deleted.txt", content, undefined, "deleted", "", false);
+    expect(
+      Object.fromEntries(baseline?.files.map((entry) => [entry.path, entry.fingerprint]) ?? []),
+    ).toEqual({
+      ...unchanged,
+      "deleted.txt": deletion(`100644\0${object}`),
     });
     expect(baseline?.truncated).toBeUndefined();
+    const legacy = { ...unchanged, "deleted.txt": deletion("deleted") };
+    const diff = await collectCheckoutDiff({
+      cwd: root,
+      sessionId: "s1",
+      baseline: {
+        version: 1,
+        root,
+        sessionId: "s1",
+        files: Object.entries(legacy).map(([name, fingerprint]) => ({ path: name, fingerprint })),
+      },
+    });
+    expect(diff).toMatchObject({
+      files: [{ path: "deleted.txt", status: "deleted" }],
+      additions: 0,
+      deletions: 1,
+    });
   },
 );
 

@@ -72,6 +72,7 @@ function parseNumstatTokens(tokens: readonly string[], start: number): Map<strin
 export function parseDiffInventoryZ(text: string) {
   const tokens = text.split("\0");
   const nameStatus: string[] = [];
+  const removedObjects = new Map<string, string>();
   let index = 0;
   while (index < tokens.length) {
     const header = tokens[index];
@@ -80,12 +81,29 @@ export function parseDiffInventoryZ(text: string) {
     }
     const code = header.slice(header.lastIndexOf(" ") + 1);
     const pathCount = code[0] === "R" || code[0] === "C" ? 2 : 1;
+    const source = tokens[index + 1];
+    if (source && (code === "D" || code[0] === "R")) {
+      const [, mode, object, target] =
+        /^:([0-7]{6}) [0-7]{6} ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]+) (?:D|R\d+)$/.exec(
+          header,
+        ) ?? [];
+      if (
+        mode &&
+        mode !== "000000" &&
+        object &&
+        target?.length === object.length &&
+        !/^0+$/.test(object)
+      ) {
+        removedObjects.set(source, `${mode}\0${object}`);
+      }
+    }
     nameStatus.push(code, ...tokens.slice(index + 1, index + pathCount + 1));
     index += pathCount + 1;
   }
   return {
     entries: parseNameStatusTokens(nameStatus),
     numstat: parseNumstatTokens(tokens, index),
+    removedObjects,
   };
 }
 

@@ -643,6 +643,47 @@ describe("loadSessionDiff", () => {
     },
   );
 
+  it("matches pre-session deletions to the removed object for each comparison", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    seedRepo({ "old.txt": "base\n", "same.txt": "unchanged\n" }, "base", "sha256");
+    repoGit("update-ref", "refs/remotes/origin/main", revision());
+    repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    repoGit("checkout", "-qb", "task");
+    write("old.txt", "first\n");
+    write("task.txt", "second\n");
+    commitFiles("topic");
+    const remove = () => repoGit("rm", "-q", "old.txt", "same.txt", "task.txt");
+    remove();
+    const saved = await baseline();
+    expect.soft(filePaths(saved)).toEqual(["old.txt", "old.txt", "same.txt", "task.txt"]);
+    const check = async (sessionDiffBaseline: typeof saved, replaced: boolean) => {
+      mockSession(repoRoot, { sessionDiffBaseline });
+      for (const summaryOnly of [false, true]) {
+        expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
+          files: [],
+          additions: 0,
+          deletions: 0,
+        });
+        expect.soft(await readDiff({ scope: "uncommitted", summaryOnly })).toMatchObject({
+          files: replaced
+            ? [changedFile("old.txt", "deleted", 0, 1), changedFile("task.txt", "deleted", 0, 2)]
+            : [],
+          additions: 0,
+          deletions: replaced ? 3 : 0,
+        });
+      }
+    };
+    await check(saved, false);
+    repoGit("restore", "--source=HEAD", "--staged", "--worktree", "same.txt");
+    write("old.txt", "base\n");
+    write("task.txt", "two\nlines\n");
+    commitFiles("replace both objects");
+    remove();
+    await check(saved, true);
+    await check(await baseline(), false);
+  });
+
   it("keeps later index and replacement removals separate from saved files", async () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
@@ -836,14 +877,19 @@ describe("loadSessionDiff", () => {
       const baseCommit = revision();
       repoGit("branch", "accepted");
       repoGit("checkout", "-qb", "task");
-      write("b.txt", lines(10));
-      commitFiles("restore source");
+      repoGit("rm", "-q", "b.txt");
       write("c.txt", lines(9));
       write("d.txt", lines(6));
+      repoGit("add", "c.txt", "d.txt");
+      const beforeReplacement = await captureAt(baseCommit);
+      repoGit("restore", "--source=HEAD", "--staged", "b.txt", "c.txt", "d.txt");
+      write("b.txt", lines(10));
+      commitFiles("restore source", "b.txt");
       repoGit("add", "c.txt", "d.txt");
       const copies = await captureComparisons(baseCommit);
       repoGit("rm", "-q", "b.txt");
       const moves = await captureComparisons(baseCommit);
+      expect(moves.accepted).toEqual(beforeReplacement);
       expect(copies.original).not.toEqual(moves.original);
       const managed = { id: randomUUID(), repoRoot, branch: "task" };
       await seedManagedReview(
@@ -875,7 +921,8 @@ describe("loadSessionDiff", () => {
             : [captured.original, captured.fresh]) {
             mockSession(repoRoot, { worktree, sessionDiffBaseline });
             await check("all", captured === copies ? removal : undefined);
-            await check("uncommitted", captured === copies ? rename : undefined);
+            const later = captured === copies || sessionDiffBaseline === moves.accepted;
+            await check("uncommitted", later ? rename : undefined);
           }
         }
       }
@@ -1227,13 +1274,23 @@ describe("loadSessionDiff", () => {
         const baseCommit = revision();
         repoGit("branch", "accepted");
         repoGit("checkout", "-qb", "task");
+        const changedSource = rewritten || history === "replaced";
+        const content = rewritten ? "rewritten\n" : "original\n";
+        let beforeReplacement: Awaited<ReturnType<typeof baseline>>;
+        if (changedSource) {
+          repoGit("rm", "-q", source);
+          write(destination, content);
+          repoGit("add", destination);
+          beforeReplacement = await captureAt(baseCommit);
+          repoGit("restore", "--source=HEAD", "--staged", "--worktree", source, destination);
+        }
         if (existingDestination) {
           repoGit("rm", "-q", destination);
         }
         if (history === "copies") {
           repoGit("rm", "-q", "first.txt");
         } else {
-          write(source, rewritten ? "rewritten\n" : "original\n");
+          write(source, content);
         }
         commitFiles("task head");
         fs.copyFileSync(path.join(repoRoot, source), path.join(repoRoot, destination));
@@ -1245,6 +1302,9 @@ describe("loadSessionDiff", () => {
         const ambiguousOriginal = history === "copies" || rewritten;
         expect(moves.original).toBeDefined();
         expect(moves.accepted).toBeDefined();
+        if (changedSource) {
+          expect(moves.accepted).toEqual(beforeReplacement);
+        }
         if (ambiguousOriginal) {
           expect(moves.original).toEqual(priorCopy);
         } else if (history === "replaced") {
@@ -1259,7 +1319,11 @@ describe("loadSessionDiff", () => {
           stateRoot,
           baseCommit,
         );
-        const check = async (sessionDiffBaseline: typeof moves.original, later: boolean) => {
+        const check = async (
+          sessionDiffBaseline: typeof moves.original,
+          later: boolean,
+          showRename = later,
+        ) => {
           mockSession(repoRoot, { worktree, sessionDiffBaseline });
           for (const summaryOnly of [false, true]) {
             expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
@@ -1268,7 +1332,7 @@ describe("loadSessionDiff", () => {
               deletions: later && !restored ? 1 : 0,
             });
             expect.soft(await readDiff({ scope: "uncommitted", summaryOnly })).toMatchObject({
-              files: later ? [{ path: destination, status: "renamed", oldPath: source }] : [],
+              files: showRename ? [{ path: destination, status: "renamed", oldPath: source }] : [],
               additions: 0,
               deletions: 0,
             });
@@ -1278,7 +1342,7 @@ describe("loadSessionDiff", () => {
           await check(copied, true);
         }
         await check(moves.original, ambiguousOriginal || history === "replaced");
-        await check(moves.accepted, restored);
+        await check(moves.accepted, restored, restored || changedSource);
         await check(moves.fresh, false);
         await check(moves.managed, false);
       } finally {
