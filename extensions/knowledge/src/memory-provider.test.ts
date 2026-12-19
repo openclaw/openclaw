@@ -637,7 +637,9 @@ it("advertises storeFields and stores excerpt-backed claims through providerRunt
     reference: { providerId: "knowledge", id: expect.any(String) },
   });
   const search = await provider.search({ query: "concise replies" });
-  expect(search.hits.some((hit) => hit.excerpt.includes("Prefer concise replies"))).toBe(true);
+  expect(
+    search.hits.some((hit: { excerpt: string }) => hit.excerpt.includes("Prefer concise replies")),
+  ).toBe(true);
 });
 
 it("omits store capability when writesEnabled is false", async () => {
