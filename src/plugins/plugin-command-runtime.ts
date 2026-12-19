@@ -86,7 +86,9 @@ export function isActiveRunSafePluginCommand(
   commandBody: string,
   options: { channel: string; provider?: string },
 ): boolean {
-  const registry = getPluginRegistryForContext();
+  const scoped = getPluginRegistryForContext();
+  const registry =
+    scoped && isPluginRegistryRetired(scoped) ? resolveLiveRegistry(scoped, false) : scoped;
   if (!registry || isPluginRegistryRetired(registry)) {
     return false;
   }
@@ -120,7 +122,7 @@ type PluginCommandInvocationMatch = Readonly<{
 
 export type PluginCommandRuntime = Readonly<{
   listNativeCandidates: (provider: string) => readonly PluginCommandNativeCandidate[];
-  /** @deprecated Accounts reload automatically; retained for v2026.9.1 callers until the next breaking SDK. */
+  /** @deprecated */
   retainNativeCatalog: (provider: string) => void;
 }>;
 

@@ -124,8 +124,7 @@ export function createPluginReloadChannels({
     const nextSkills = skillSignatures(nextRegistry, nextManifests);
     const skillsChanged =
       prevSkills.size !== nextSkills.size ||
-      [...prevSkills].some(([id, sig]) => changedPluginIds.has(id) || nextSkills.get(id) !== sig) ||
-      [...nextSkills.keys()].some((id) => changedPluginIds.has(id));
+      [...prevSkills].some(([id, sig]) => nextSkills.get(id) !== sig);
     return [...previousRegistry.channels, ...nextRegistry.channels]
       .filter(
         ({ plugin, pluginId }) =>
