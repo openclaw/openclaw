@@ -81,6 +81,9 @@ it.each([
   ],
   ["unterminated final line deletion", "first\nlast", "@@\n first\n-last", "first\n"],
   ["context insertion", "a\nanchor  \nz\n", "@@ anchor\n+inserted", "a\nanchor  \ninserted\nz\n"],
+  ["implicit blank context", "a\n\nz\n", " \n+inserted", "a\n\ninserted\nz\n"],
+  ["implicit whitespace context", "a\n  \nz\n", "   \n+inserted", "a\n  \ninserted\nz\n"],
+  ["separator before explicit hunk", "a\nz\n", " \n@@\n a\n+inserted", "a\ninserted\nz\n"],
   ["source-coordinate insertions", "a\nb\nc\n", "@@ a\n+x\n@@ b\n+y", "a\nx\nb\ny\nc\n"],
   ["EOF insertion", "line1\n", "@@\n+line2\n*** End of File", "line1\nline2\n"],
   ["unterminated EOF insertion", "line1", "@@\n+line2\n*** End of File", "line1\nline2"],
@@ -99,6 +102,12 @@ it.each([
   ],
 ])("preserves update bytes: %s", async (_case, initial, changes, expected) => {
   expect(await runUpdate(initial, changes)).toBe(expected);
+});
+
+it("rejects an implicit insertion when its blank context is missing", async () => {
+  await expect(runUpdate("a\nz\n", " \n+inserted")).rejects.toThrow(
+    /Failed to find expected lines/,
+  );
 });
 
 it("changes only the requested typography in a hunk with mixed context spellings", async () => {

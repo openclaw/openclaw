@@ -107,15 +107,23 @@ function parseOneHunk(lines: string[], lineNumber: number): { hunk: Hunk; consum
     }
 
     const chunks: UpdateFileChunk[] = [];
+    let blankContextStart: number | undefined;
     while (consumed < lines.length) {
       const firstRemaining = lines[consumed]!;
       if (firstRemaining.trim() === "") {
+        if (chunks.length === 0 && firstRemaining.startsWith(" ")) {
+          blankContextStart ??= consumed;
+        }
         consumed += 1;
         continue;
       }
       if (firstRemaining.startsWith("***")) {
         break;
       }
+      if (blankContextStart !== undefined && !firstRemaining.startsWith("@@")) {
+        consumed = blankContextStart;
+      }
+      blankContextStart = undefined;
       const { chunk, consumed: chunkLines } = parseUpdateFileChunk(
         lines.slice(consumed),
         lineNumber + consumed,
