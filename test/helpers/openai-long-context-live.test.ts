@@ -5,6 +5,7 @@ import {
   assertOpenAILongContextConfig,
   buildOpenAILongContextConfig,
   buildToolOutputFixture,
+  markerDiagnostic,
   observeOpenAICompactionEntries,
   readToolOutputEvidence,
   resolveOpenAILongContextLiveSettings,
@@ -114,4 +115,29 @@ it("creates exact bounded fixture bytes and validates redacted read evidence", (
   expect(evidence.originalBytes).toBe(512_000);
   expect(JSON.stringify(evidence)).not.toContain("PRIVATE-TOOL-CONTENT");
   expect(JSON.stringify(evidence)).not.toContain("call-secret");
+});
+
+it("distinguishes assistant recall from an error payload without publishing turn contents", () => {
+  const markers = { begin: "private-A", middle: "private-B", end: "private-C" };
+  const diagnostic = markerDiagnostic(
+    {
+      text: "private-error",
+      stopReason: "private-unrecognized",
+      errorPayload: true,
+      metaError: false,
+      events: [
+        { stream: "tool", data: { text: "private-B" } },
+        { stream: "assistant", data: { text: "private-A" } },
+      ],
+    },
+    markers,
+  );
+  expect(diagnostic).toMatchObject({
+    errorPayload: true,
+    metaError: false,
+    stopReason: "other",
+    assistantTextMarkers: { begin: true, middle: false, end: false },
+    caseInsensitive: { begin: false, middle: false, end: false },
+  });
+  expect(JSON.stringify(diagnostic)).not.toContain("private");
 });

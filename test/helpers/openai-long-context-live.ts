@@ -487,6 +487,52 @@ export function readOpenAITransportReplayEvidence(
 
 export type LongOutputMarkers = { begin: string; middle: string; end: string };
 
+export function markerStatus(text: string, markers: LongOutputMarkers): Record<string, boolean> {
+  return {
+    begin: text.includes(markers.begin),
+    middle: text.includes(markers.middle),
+    end: text.includes(markers.end),
+  };
+}
+
+// Only publish bounded facts. Assistant text snapshots are independent of final payload extraction.
+export function markerDiagnostic(
+  turn: {
+    text: string;
+    events: readonly OpenAILongContextAgentEvent[];
+    stopReason?: string;
+    errorPayload: boolean;
+    metaError: boolean;
+    agentMeta?: { lastCallUsage?: { output?: number }; promptTokens?: number };
+  },
+  markers: LongOutputMarkers,
+) {
+  const { text, stopReason } = turn;
+  const snapshot = turn.events.findLast(
+    (event) => event.stream === "assistant" && typeof event.data?.text === "string",
+  )?.data?.text;
+  return {
+    errorPayload: turn.errorPayload,
+    metaError: turn.metaError,
+    stopReason:
+      stopReason === undefined
+        ? null
+        : ["stop", "end_turn", "error", "aborted", "length", "toolUse"].includes(stopReason)
+          ? stopReason
+          : "other",
+    promptTokens: finite(turn.agentMeta?.promptTokens),
+    lastOutputTokens: finite(turn.agentMeta?.lastCallUsage?.output),
+    assistantTextMarkers: typeof snapshot === "string" ? markerStatus(snapshot, markers) : null,
+    responseChars: text.length,
+    responseHash: createHash("sha256").update(text).digest("hex"),
+    caseInsensitive: markerStatus(text.toLowerCase(), {
+      begin: markers.begin.toLowerCase(),
+      middle: markers.middle.toLowerCase(),
+      end: markers.end.toLowerCase(),
+    }),
+  };
+}
+
 function expectedOutputLine(index: number, total: number, markers: LongOutputMarkers): string {
   const number = String(index).padStart(4, "0");
   if (index === 1) {

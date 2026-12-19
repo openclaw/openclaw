@@ -13,6 +13,8 @@ import {
   buildLongOutputPrompt,
   buildOpenAILongContextConfig,
   buildToolOutputFixture,
+  markerDiagnostic,
+  markerStatus,
   observeOpenAICompactionState,
   readOpenAITransportReplayEvidence,
   readToolOutputEvidence,
@@ -64,12 +66,15 @@ type Usage = {
 type GatewayAgentResult = {
   meta?: {
     stopReason?: string;
+    error?: unknown;
     agentMeta?: AgentMeta;
   };
-  payloads?: Array<{ text?: string }>;
+  payloads?: Array<{ text?: string; isError?: boolean }>;
 };
 
 type TurnResult = {
+  errorPayload: boolean;
+  metaError: boolean;
   text: string;
   events: OpenAILongContextAgentEvent[];
   elapsedMs: number;
@@ -308,6 +313,8 @@ async function requestTurn(params: {
   }
   const result: TurnResult = {
     text: extractResultText(response.result),
+    errorPayload: response.result.payloads?.some((payload) => payload.isError === true) ?? false,
+    metaError: response.result.meta?.error != null,
     events,
     elapsedMs,
     ...(ttfaMs !== undefined ? { ttfaMs } : {}),
@@ -361,26 +368,10 @@ async function assertSessionIdentity(
   expect(row.effectiveFastModeSource).toBe("config");
 }
 
-function markerStatus(text: string, markers: LongOutputMarkers): Record<string, boolean> {
-  return {
-    begin: text.includes(markers.begin),
-    middle: text.includes(markers.middle),
-    end: text.includes(markers.end),
-  };
-}
-
-function expectAllMarkers(text: string, markers: LongOutputMarkers): void {
+function expectAllMarkers(result: TurnResult, markers: LongOutputMarkers): void {
   // Diagnose recall failures without retaining provider text or marker values.
-  const diagnostic = {
-    responseChars: text.length,
-    responseHash: createHash("sha256").update(text).digest("hex"),
-    caseInsensitive: markerStatus(text.toLowerCase(), {
-      begin: markers.begin.toLowerCase(),
-      middle: markers.middle.toLowerCase(),
-      end: markers.end.toLowerCase(),
-    }),
-  };
-  expect(markerStatus(text, markers), JSON.stringify(diagnostic)).toEqual({
+  const diagnostic = markerDiagnostic(result, markers);
+  expect(markerStatus(result.text, markers), JSON.stringify(diagnostic)).toEqual({
     begin: true,
     middle: true,
     end: true,
@@ -526,7 +517,7 @@ describeLive("Gateway OpenAI long-context compaction (live)", () => {
         sessionId,
         markers,
       });
-      expectAllMarkers(seeded.text, markers);
+      expectAllMarkers(seeded, markers);
 
       let peakPromptTokens = 0;
       let peakInputItems = 0;
@@ -591,7 +582,7 @@ describeLive("Gateway OpenAI long-context compaction (live)", () => {
         markers,
       });
       assertReplayEgress(beforeReplay, replayed.transport);
-      expectAllMarkers(replayed.text, markers);
+      expectAllMarkers(replayed, markers);
       const replayPromptTokens = promptTokens(replayed);
       if (replayPromptTokens === undefined || peakPromptTokens === 0 || peakInputItems === 0) {
         throw new Error("provider prompt/context pressure was unavailable after compaction");
@@ -681,7 +672,7 @@ describeLive("Gateway OpenAI long-context compaction (live)", () => {
         sessionId,
         markers,
       });
-      expectAllMarkers(recalled.text, markers);
+      expectAllMarkers(recalled, markers);
 
       const beforeRestart = observeOpenAICompactionState({
         agentId: AGENT_ID,
@@ -735,7 +726,7 @@ describeLive("Gateway OpenAI long-context compaction (live)", () => {
         markers,
       });
       assertReplayEgress(afterRestart, postRestart.transport);
-      expectAllMarkers(postRestart.text, markers);
+      expectAllMarkers(postRestart, markers);
       expect(postRestart.agentMeta.provider).toBe("openai");
       expect(postRestart.agentMeta.model).toBe(profile.modelId);
     },
