@@ -25,6 +25,7 @@ import {
   captureLaunchAgentInstallFiles,
   readExistingLaunchAgentPlist,
   removeBootedOutLaunchAgentPlist,
+  removeLaunchAgentEnvironmentFiles,
   resolveLaunchAgentPlistPath,
   writeLaunchAgentPlist,
 } from "./launchd-service-files.js";
@@ -98,6 +99,7 @@ export async function uninstallLaunchAgent(
   kind: "gateway" | "node" = "gateway",
 ): Promise<void> {
   await removeLaunchAgent(args, kind);
+  await removeLaunchAgentEnvironmentFiles(args.env);
   await clearLaunchAgentOperatorDisable(args.env);
 }
 

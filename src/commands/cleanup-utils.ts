@@ -733,12 +733,13 @@ function isDefaultWorkspaceName(name: string): boolean {
   );
 }
 
-async function resolveStateCleanupWorkspaces(
+async function resolveStateCleanupPreservedPaths(
   targets: readonly string[],
   stateDir: string,
   requestedStateDir: string,
   preserveDefaultWorkspaces: boolean,
   dryRun: boolean,
+  env: NodeJS.ProcessEnv | undefined,
 ) {
   const configuredTargets = new Set(targets.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
@@ -791,7 +792,16 @@ async function resolveStateCleanupWorkspaces(
       }
     }
   }
-  const paths = [...workspaceTargets.keys()];
+  const servicePaths =
+    process.platform === "darwin"
+      ? await (
+          await import("../daemon/launchd-service-files.js")
+        ).resolveRetainedLaunchAgentEnvironmentPaths({
+          ...(env ?? process.env),
+          OPENCLAW_STATE_DIR: stateDir,
+        })
+      : [];
+  const paths = [...workspaceTargets.keys(), ...servicePaths];
   const present = dryRun ? paths : await existingPaths(paths);
   const dependencies = await collectCleanupPathDependencies(present);
   const inputSubtrees = (input: (typeof dependencies.inputs)[number]) => {
@@ -872,7 +882,7 @@ function stateCleanupRemovalFootprints(
 }
 
 async function assertWorkspaceDependencies(
-  workspaces: Awaited<ReturnType<typeof resolveStateCleanupWorkspaces>>,
+  workspaces: Awaited<ReturnType<typeof resolveStateCleanupPreservedPaths>>,
   removals: ReturnType<typeof stateCleanupRemovalFootprints>,
   selected: Awaited<ReturnType<typeof resolveSelectedStateEntries>>,
 ) {
@@ -944,12 +954,13 @@ export async function removeStateAndLinkedPaths(
   if (opts?.dryRun) {
     const stateDir = resolveIdentityPathViaExistingAncestorSync(requestedStateDir);
     const stateEntry = await captureCleanupPath(stateDir);
-    const workspaces = await resolveStateCleanupWorkspaces(
+    const workspaces = await resolveStateCleanupPreservedPaths(
       requestedPreservePaths,
       stateDir,
       requestedStateDir,
       preserveDefaultWorkspaces,
       true,
+      cleanup.env,
     );
     const preservePaths = workspaces.subtrees.filter((entry) =>
       isCleanupEntryInside(stateDir, entry),
@@ -1048,12 +1059,13 @@ export async function removeStateAndLinkedPaths(
       prepareOpenClawStateDatabaseRemoval(databasePath, lock.assertCurrent),
     );
     removalAdmission = admission;
-    const workspaces = await resolveStateCleanupWorkspaces(
+    const workspaces = await resolveStateCleanupPreservedPaths(
       requestedPreservePaths,
       stateDir,
       requestedStateDir,
       preserveDefaultWorkspaces,
       false,
+      cleanup.env,
     );
     const preservePaths = workspaces.subtrees.filter((entry) =>
       isCleanupEntryInside(stateDir, entry),

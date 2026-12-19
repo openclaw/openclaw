@@ -8,18 +8,21 @@ import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
+import { removeStateAndLinkedPaths } from "../commands/cleanup-utils.js";
 import { buildGatewayInstallPlan } from "../commands/daemon-install-helpers.js";
 import { MACOS_APP_INSTALL_OWNER_MARKER } from "../commands/test-runtime-config-helpers.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import * as exitCleanup from "../infra/process-exit-cleanup.js";
 import * as exec from "../process/exec.js";
+import { createNonExitingRuntime } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { isNodeOnlyUpdateInstallation } from "../update/installation-identity.js";
 import { writeLauncher } from "../update/launcher.js";
 import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import * as gatewayEntrypoint from "./gateway-entrypoint.js";
-import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
+import * as currentService from "./launchd-current-service.js";
+import { installLaunchAgent, stageLaunchAgent, uninstallLaunchAgent } from "./launchd-install.js";
 import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import {
   buildLaunchAgentPlist,
@@ -131,6 +134,44 @@ it("routes a node-only LaunchAgent install to its package installer", async () =
   await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(true);
   await writePlist(plistPath, { label: env.OPENCLAW_LAUNCHD_LABEL });
   await expect(isNodeOnlyUpdateInstallation(env)).resolves.toBe(false);
+});
+
+it("removes a LaunchAgent after state-only cleanup without losing its ownership evidence", async () => {
+  mockProcessPlatform("darwin");
+  mockPlutil();
+  vi.spyOn(currentService, "isCurrentProcessInsideLaunchdService").mockResolvedValue(false);
+  const home = dirs.make("launchd-state-uninstall-");
+  const stateDir = path.join(home, ".openclaw");
+  const env = { HOME: home, OPENCLAW_STATE_DIR: stateDir };
+  const runtime = createNonExitingRuntime();
+  vi.spyOn(runtime, "log").mockImplementation(() => {});
+  const { plistPath } = await stageLaunchAgent({
+    env,
+    stdout: new PassThrough(),
+    programArguments: [process.execPath, path.resolve("openclaw.mjs"), "gateway"],
+    environment: env,
+  });
+  const configPath = path.join(stateDir, "openclaw.json");
+  await fs.writeFile(configPath, "{}\n");
+  const cleanup = {
+    stateDir,
+    configPath,
+    oauthDir: path.join(stateDir, "credentials"),
+    configInsideState: true,
+    oauthInsideState: true,
+    env,
+  };
+  await expect(removeStateAndLinkedPaths(cleanup, runtime)).resolves.toBe(true);
+  await expect(fs.access(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.access(plistPath)).resolves.toBeUndefined();
+  await expect(uninstallLaunchAgent({ env, stdout: new PassThrough() })).resolves.toBeUndefined();
+  for (const file of [
+    plistPath,
+    serviceFiles.resolveLaunchAgentEnvWrapperPath(env, "ai.openclaw.gateway"),
+    serviceFiles.resolveLaunchAgentEnvFilePath(env, "ai.openclaw.gateway"),
+  ]) {
+    await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
+  }
 });
 
 describe("LaunchAgent plist", () => {

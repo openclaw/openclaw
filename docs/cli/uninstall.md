@@ -39,6 +39,11 @@ openclaw uninstall --all --yes
 openclaw uninstall --dry-run
 ```
 
+On macOS, `--state` keeps the launch files and saved environment of services that
+are still installed. `--service` removes the Gateway’s generated launch files with
+the service, so you can remove state and the service in either order. To remove
+both at once, use `--service --state --yes`.
+
 ## Partial state cleanup
 
 A `Retained config` message means configuration and its required included files
