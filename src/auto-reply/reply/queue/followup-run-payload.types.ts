@@ -80,6 +80,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   abortSignal?: AbortSignal;
   queueAbortSignal?: AbortSignal;
   deliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
+  createQueuedToolProgress?: GetReplyOptions["createQueuedToolProgress"];
   prepareQueuedOriginReply?: GetReplyOptions["prepareQueuedOriginReply"];
   queuedOriginReply?: GetReplyOptions["queuedOriginReply"];
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;

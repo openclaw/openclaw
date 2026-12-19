@@ -49,6 +49,7 @@ import {
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
 import { deliverBlockReply } from "./block-reply-delivery.js";
+import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import {
   createFollowupPayloadPreparer,
   resolveFollowupPayloadContext,
@@ -635,12 +636,23 @@ export async function deliverFollowupDecision(params: {
         logVerbose("followup queue: origin reply suppressed by source policy");
         continue;
       }
+      const grouped =
+        kind === "tool" &&
+        turn.queuedToolProgress &&
+        payload.channelData?.openclawToolProgressId &&
+        !requiresDurableToolResultDelivery(payload)
+          ? await turn.queuedToolProgress.render(payload)
+          : undefined;
+      if (grouped === "suppressed") {
+        continue;
+      }
       const progressContinuation =
         kind === "final" ? getReplyPayloadMetadata(payload)?.progressContinuation : undefined;
       if (
-        progressContinuation &&
-        adoptQueuedProgressDraft &&
-        (await adoptQueuedProgressDraft(payload, progressContinuation.adopt))
+        grouped === "delivered" ||
+        (progressContinuation &&
+          adoptQueuedProgressDraft &&
+          (await adoptQueuedProgressDraft(payload, progressContinuation.adopt)))
       ) {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);

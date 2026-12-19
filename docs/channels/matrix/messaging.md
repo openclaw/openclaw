@@ -112,6 +112,7 @@ Notes:
 - If a preview grows past Matrix's per-event size limit, OpenClaw stops preview streaming and falls back to final-only delivery.
 - Media replies always send attachments normally. If a visible preview cannot be reused safely, OpenClaw keeps it until the complete replacement is confirmed and then redacts it. If replacement delivery fails, is partial, or produces no visible event, the preview remains visible.
 - Tool-progress preview updates are on by default when preview streaming is active. Set `streaming.preview.toolProgress: false` to keep preview edits for answer text but leave tool progress on the normal delivery path.
+- In Codex DMs with partial previews, tool progress, explicit message-tool replies and verbose summaries enabled, consecutive calls to the same tool share a quiet notice (for example, `🛠️ Bash × 3 · 2 done · 1 failed`). Text or a different tool starts a new group. Late results update the original notice rather than adding another line below the answer. Full diagnostic output stays separate. Rooms, sending hooks and automatic replies keep their existing behavior.
 - Preview edits cost extra Matrix API calls. Leave `streaming.mode: "off"` for the most conservative rate-limit profile.
 - Legacy scalar/boolean `streaming` values and the flat `blockStreaming` / `chunkMode` keys are rewritten to this nested shape by `openclaw doctor --fix`.
 

@@ -16,6 +16,38 @@ const preamble = (itemId: string, progressText: string, phase?: "update" | "end"
   ...(phase ? { phase } : {}),
 });
 
+it.each(["message_tool_only", "automatic"] as const)(
+  "uses plain commentary only for explicit grouped replies (%s)",
+  async (sourceReplyDeliveryMode) => {
+    fixture.sessionStoreMocks.currentEntry = { verboseLevel: "on" };
+    const dispatcher = fixture.createDispatcher();
+    const visible: string[] = [];
+    dispatcher.appendBeforeDeliver?.((payload, info) => {
+      if (info.kind === "tool" && payload.text) {
+        visible.push(payload.text);
+      }
+      return payload;
+    });
+    await dispatch.dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "matrix",
+        Surface: "matrix",
+        SessionKey: "agent:main:matrix:direct:U1",
+      }),
+      cfg: fixture.emptyConfig,
+      dispatcher,
+      replyOptions: { groupedToolProgress: true, sourceReplyDeliveryMode },
+      replyResolver: async (_ctx, options) => {
+        await options?.onItemEvent?.(preamble("first", "Checking the status.", "end"));
+        await options?.onItemEvent?.(preamble("second", "💬 An intentional icon.", "end"));
+        return { text: "Done." };
+      },
+    });
+    const prefix = sourceReplyDeliveryMode === "message_tool_only" ? "" : "💬 ";
+    expect(visible).toEqual([prefix + "Checking the status.", prefix + "💬 An intentional icon."]);
+  },
+);
+
 it.each([
   { surface: "webchat", verbose: "off" },
   { surface: "telegram", verbose: "on" },

@@ -29,6 +29,16 @@ md.enable("strikethrough");
 
 const { escapeHtml } = md.utils;
 
+export function formatMatrixToolNotice(text: string) {
+  const body = `\u2003\u2003${text}`;
+  return {
+    body,
+    format: "org.matrix.custom.html",
+    formatted_body: `<span data-mx-color="#828a94">${escapeHtml(body)}</span>`,
+    "m.mentions": {},
+  };
+}
+
 export type MatrixMentions = {
   room?: boolean;
   user_ids?: string[];

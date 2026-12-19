@@ -270,6 +270,30 @@ async function withLocalSource(
   );
 }
 
+it("holds a turn's progress slot through acceptance and releases it on failed final sends", async () => {
+  await withLocalSource("message_tool_only", async ({ tool, handleAction }) => {
+    const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
+    operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+    const released: boolean[] = [];
+    operation.acquireSourceReplySendSlot = async () => (accepted) => {
+      expect(accepted).toBe(operation.sourceReplyDelivered);
+      released.push(accepted);
+    };
+    try {
+      await tool.execute("progress", { action: "send", message: "Working.", final: false });
+      expect(released).toEqual([]);
+      handleAction.mockRejectedValueOnce(new Error("test send rejected"));
+      await expect(
+        tool.execute("failed", { action: "send", message: "No receipt.", final: true }),
+      ).rejects.toThrow("test send rejected");
+      await tool.execute("final", { action: "send", message: "Done.", final: true });
+      expect(released).toEqual([false, true]);
+    } finally {
+      operation.complete();
+    }
+  });
+});
+
 it.each(["automatic", "message_tool_only"] as const)(
   "persists and captures a local final source answer once in %s mode",
   async (mode) => {
