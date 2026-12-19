@@ -112,6 +112,121 @@ function resolveDocumentBase(document: Document, pageUrl: string): void {
   }
 }
 
+const HEADING_SELECTOR = "h1, h2, h3, h4, h5, h6";
+const LISTING_MIN_ENTRIES = 3;
+const LISTING_MAX_ENTRY_DEPTH = 4;
+const LISTING_MIN_PLAIN_TEXT_CHARS = 3;
+
+const LINK_DENSITY_METHOD = "_getLinkDensity";
+
+function normalizedTextLength(node: Node): number {
+  return (node.textContent ?? "").replace(/\s+/g, " ").trim().length;
+}
+
+function linkedTextLength(node: Element): number {
+  let total = 0;
+  for (const anchor of node.querySelectorAll("a")) {
+    total += normalizedTextLength(anchor);
+  }
+  return total;
+}
+
+function isFullyLinkedHeading(heading: Element): boolean {
+  const headingText = normalizedTextLength(heading);
+  const linked = heading.closest("a") ? headingText : linkedTextLength(heading);
+  return headingText > 0 && linked >= headingText;
+}
+
+function hasPlainText(element: Element): boolean {
+  const plain = normalizedTextLength(element) - linkedTextLength(element);
+  return plain >= LISTING_MIN_PLAIN_TEXT_CHARS;
+}
+
+// Readability counts a link whose href is only a fragment at this weight (its REGEXPS.hashUrl).
+const HASH_LINK_PATTERN = /^#.+/;
+const HASH_LINK_WEIGHT = 0.3;
+
+// The rows of a listing: 3+ same-shape siblings that each carry plain text and a fully linked heading.
+function findListingRows(document: Document): Set<Element> {
+  const entriesByContainer = new Map<Element, Map<string, Set<Element>>>();
+  for (const heading of document.querySelectorAll(HEADING_SELECTOR)) {
+    if (!isFullyLinkedHeading(heading)) {
+      continue;
+    }
+    let entry = heading.parentElement;
+    for (let depth = 0; entry && depth < LISTING_MAX_ENTRY_DEPTH; depth += 1) {
+      const container = entry.parentElement;
+      const tag = entry.tagName.toLowerCase();
+      if (!container || tag === "body" || tag === "html") {
+        break;
+      }
+      if (hasPlainText(entry)) {
+        const shape = `${entry.tagName}.${entry.getAttribute("class") ?? ""}`;
+        const byShape = entriesByContainer.get(container) ?? new Map<string, Set<Element>>();
+        const entries = byShape.get(shape) ?? new Set<Element>();
+        entries.add(entry);
+        byShape.set(shape, entries);
+        entriesByContainer.set(container, byShape);
+      }
+      entry = container;
+    }
+  }
+  const rows = new Set<Element>();
+  for (const byShape of entriesByContainer.values()) {
+    for (const entries of byShape.values()) {
+      if (entries.size >= LISTING_MIN_ENTRIES) {
+        for (const entry of entries) {
+          rows.add(entry);
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+function isInsideRow(element: Element, rows: Set<Element>): boolean {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (rows.has(node)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The rows' own links stop counting toward link density wherever readability measures them: a row
+// and everything in it read as unlinked, and an element around rows is judged on its other links
+// only, so a linked promo card beside the rows, even under the same parent, is still cleaned up.
+function ignoreListingRowLinks(reader: object, rows: Set<Element>): void {
+  const getLinkDensity = Reflect.get(reader, LINK_DENSITY_METHOD);
+  if (typeof getLinkDensity !== "function") {
+    return;
+  }
+  const rowLinks = new Set<Element>();
+  for (const row of rows) {
+    for (const anchor of row.querySelectorAll("a")) {
+      rowLinks.add(anchor);
+    }
+  }
+  Reflect.set(reader, LINK_DENSITY_METHOD, (element: Element): number => {
+    if (isInsideRow(element, rows)) {
+      return 0;
+    }
+    const density = getLinkDensity.call(reader, element) as number;
+    let rowLinkLength = 0;
+    for (const anchor of element.querySelectorAll("a")) {
+      if (rowLinks.has(anchor)) {
+        const href = anchor.getAttribute("href");
+        const weight = href && HASH_LINK_PATTERN.test(href) ? HASH_LINK_WEIGHT : 1;
+        rowLinkLength += normalizedTextLength(anchor) * weight;
+      }
+    }
+    const textLength = normalizedTextLength(element);
+    return rowLinkLength > 0 && textLength > 0
+      ? Math.max(0, density - rowLinkLength / textLength)
+      : density;
+  });
+}
+
 export async function extractReadabilityContent(
   request: WebContentExtractionRequest,
 ): Promise<WebContentExtractionResult | null> {
@@ -127,6 +242,10 @@ export async function extractReadabilityContent(
     const { document } = parseHTML(cleanHtml, { location: { href: request.url } });
     resolveDocumentBase(document, request.url);
     const reader = new Readability(document);
+    const listingRows = findListingRows(document);
+    if (listingRows.size > 0) {
+      ignoreListingRowLinks(reader, listingRows);
+    }
     const parsed = reader.parse();
     if (!parsed) {
       return null;
