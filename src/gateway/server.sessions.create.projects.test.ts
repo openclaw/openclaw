@@ -1135,19 +1135,29 @@ test("principal-bound requests keep worker setup separate from direct and fallba
   );
 });
 
-test.each([
-  { source: "fresh", scope: "operator.admin", allowed: true },
-  { source: "checkpoint", scope: "operator.admin", allowed: true },
-  { source: "checkpoint", scope: "operator.write", allowed: false },
-  { source: "fresh", scope: "operator.write", allowed: false },
-  { source: "parent denied", scope: "operator.admin", allowed: false },
-  { source: "unadmitted", scope: "operator.admin", allowed: false },
-  { source: "restricted", scope: "operator.admin", allowed: false },
-  { source: "other caller", scope: "operator.admin", allowed: false },
-  { source: "required profile", scope: "operator.admin", allowed: false },
-])(
-  "repository children inherit independent sources ($source, $scope)",
-  async ({ source, scope, allowed }) => {
+test.each(
+  [
+    { source: "fresh", scope: "operator.admin", allowed: true },
+    { source: "checkpoint", scope: "operator.admin", allowed: true },
+    { source: "checkpoint", scope: "operator.write", allowed: false },
+    { source: "fresh", scope: "operator.write", allowed: false },
+    { source: "parent denied", scope: "operator.admin", allowed: false },
+    { source: "unadmitted", scope: "operator.admin", allowed: false },
+    { source: "restricted", scope: "operator.admin", allowed: false },
+    { source: "other caller", scope: "operator.admin", allowed: false },
+    { source: "required profile", scope: "operator.admin", allowed: false },
+  ].flatMap((row) => {
+    const inherited = { ...row, explicit: false };
+    return row.source === "checkpoint"
+      ? [inherited]
+      : [
+          inherited,
+          { ...row, explicit: true, allowed: row.allowed || row.source === "parent denied" },
+        ];
+  }),
+)(
+  "worker repository children ($source, $scope, explicit URL: $explicit)",
+  async ({ source, scope, allowed, explicit }) => {
     const initialized = source === "checkpoint";
     await withSessionTestState(
       { layout: "state-only", prefix: "openclaw-repository-child-" },
@@ -1193,11 +1203,16 @@ test.each([
           sessionKey: source === "other caller" ? "agent:main:dashboard:other" : parentKey,
           assertCurrent: vi.fn(),
         };
+        const repository = explicit
+          ? { url: "https://github.com/example/selected.git", ref: "feature" }
+          : undefined;
         const selection = {
           parentSessionKey: parentKey,
           spawnDepth: 1,
-          worktree: true,
           label: "Repository child",
+          ...(repository
+            ? { repository, titleSource: "Inspect selected repository" }
+            : { worktree: true }),
         };
         const { client } = await withGatewayToolCallerIdentity(
           { ...caller, operatorAuthority: admitted.authority },
@@ -1252,8 +1267,8 @@ test.each([
         expect(childWorkspace).toMatchObject({
           agentId: "main",
           sessionKey: child.key,
-          url: original.url,
-          requestedRef: original.requestedRef,
+          url: repository?.url ?? original.url,
+          requestedRef: repository?.ref ?? original.requestedRef,
           baseCommit: original.baseCommit,
           checkpointRef: initialized ? expect.any(String) : null,
           runSetupScript: allowed,
@@ -1263,6 +1278,43 @@ test.each([
         expect(checkout).not.toHaveBeenCalled();
         expect(await store.get(original.workspaceId)).toEqual(original);
         expect(projectCloneMocks.materialize).not.toHaveBeenCalled();
+        if (repository) {
+          if (source === "fresh" && allowed) {
+            const direct = await createSession(
+              { repository },
+              {
+                client: {
+                  ...client,
+                  internal: {
+                    ...client.internal,
+                    sessionCreation: undefined,
+                    agentToolCaller: undefined,
+                  },
+                },
+              },
+            );
+            expect((await store.get(direct.entry.repositoryWorkspaceId!))?.runSetupScript).toBe(
+              false,
+            );
+            const key = "agent:main:dashboard:revoked-repository";
+            caller.assertCurrent.mockImplementation(() => {
+              throw new Error("Spawn requester revoked");
+            });
+            const denied = await directSessionReq(
+              "sessions.create",
+              { ...selection, key },
+              { client },
+            ).catch((error: unknown) => ({ ok: false, error }));
+            expect(denied).toMatchObject({
+              ok: false,
+              error: { message: "Spawn requester revoked" },
+            });
+            expect(readEntry(storePath, key)).toBeUndefined();
+            expect(await store.find({ agentId: "main", sessionKey: key })).toBeUndefined();
+            expect(checkout).not.toHaveBeenCalled();
+          }
+          return;
+        }
         for (const options of [
           { worktreeName: "override" },
           { worktreeBaseRef: "main" },
