@@ -226,6 +226,22 @@ it("keeps a bare fallback separate from a real alternate model", async () => {
     expect(props.onChange).toHaveBeenCalledExactlyOnceWith([existing, alternate]),
   );
 });
+it("keeps the open option through a refresh but honors its new disabled state", async () => {
+  const { element, props, update } = await createFixture([["one", "One"]]);
+  await userEvent.click(input(element));
+  const option = element.querySelector<HTMLElement>(".multi-select__option")!;
+  update({ options: fixtureOptions(["one", "Renamed", true]) });
+  flush();
+  expect(option.isConnected).toBe(true);
+  expect(option.textContent).toContain("Renamed");
+  expect(document.activeElement).toBe(input(element));
+  option.click();
+  expect(props.onChange).not.toHaveBeenCalled();
+  update({ options: fixtureOptions(["two", "Two"]) });
+  flush();
+  expect(option.isConnected).toBe(false);
+});
+
 it("selects the visible highlight when a catalog refresh shortens the open list", async () => {
   const { element, props, update } = await createMultiSelect();
   await pressKey(element, "ArrowDown");

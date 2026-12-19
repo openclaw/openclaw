@@ -1,5 +1,13 @@
 import type { Question } from "@openclaw/gateway-protocol";
-import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd } from "../../../components/solid/kbd.tsx";
 import { RadioMark } from "../../../components/solid/radio.tsx";
@@ -41,15 +49,15 @@ export function QuestionOptions(props: {
   const hasThumbnails = createMemo(() => options().some((option) => option.thumbnail));
   return (
     <>
-      {props.question.options.length > 0 && (
+      <Show when={props.question.options.length > 0 && props.question.questionId} keyed>
         <div
           class="chat-question-panel__options"
           role={props.question.multiSelect ? "group" : "radiogroup"}
           aria-label={props.question.header}
         >
-          <For each={options()}>
+          <For each={options()} keyed={(option) => option.value ?? option.label}>
             {(option, index) => {
-              const value = () => option.value ?? option.label;
+              const value = () => option().value ?? option().label;
               const selected = () => props.selected.has(value());
               let releaseOption: (() => void) | undefined;
               onSettled(() => () => releaseOption?.());
@@ -68,7 +76,7 @@ export function QuestionOptions(props: {
                     aria-checked={implicit() ? undefined : selected() ? "true" : "false"}
                     aria-label={
                       implicit()
-                        ? t("common.multiSelect.remove", { value: option.label })
+                        ? t("common.multiSelect.remove", { value: option().label })
                         : undefined
                     }
                     tabindex={
@@ -92,9 +100,9 @@ export function QuestionOptions(props: {
                     )}
                     {hasThumbnails() && (
                       <span class="chat-question-panel__thumbnail" aria-hidden="true">
-                        {option.thumbnail?.startsWith("data:") ? (
+                        {option().thumbnail?.startsWith("data:") ? (
                           <img
-                            src={option.thumbnail}
+                            src={option().thumbnail}
                             alt=""
                             loading="lazy"
                             referrerpolicy="no-referrer"
@@ -105,28 +113,30 @@ export function QuestionOptions(props: {
                       </span>
                     )}
                     <span class="chat-question-panel__option-copy">
-                      <strong class="chat-question-panel__option-label">{option.label}</strong>
-                      {option.description && <small>{option.description}</small>}
+                      <strong class="chat-question-panel__option-label">{option().label}</strong>
+                      {option().description && <small>{option().description}</small>}
                     </span>
                     {index() < 9 && <Kbd keys={index() + 1} />}
                   </button>
-                  {option.thumbnail && !option.thumbnail?.startsWith("data:") && (
-                    <a
-                      class="chat-question-panel__external-image"
-                      href={option.thumbnail}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                    >
-                      {t("chat.externalImage.notLoaded")}: {option.label} —{" "}
-                      {t("chat.externalImage.open")}
-                    </a>
-                  )}
+                  <Show when={!option().thumbnail?.startsWith("data:") && option().thumbnail} keyed>
+                    {(url) => (
+                      <a
+                        class="chat-question-panel__external-image"
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                      >
+                        {t("chat.externalImage.notLoaded")}: {option().label} —{" "}
+                        {t("chat.externalImage.open")}
+                      </a>
+                    )}
+                  </Show>
                 </>
               );
             }}
           </For>
         </div>
-      )}
+      </Show>
     </>
   );
 }

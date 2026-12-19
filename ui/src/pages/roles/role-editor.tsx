@@ -310,24 +310,21 @@ export function RoleEditor(props: {
                 />
                 {t("rolesPage.allAgents")}
               </label>
-              <For each={agentRows()}>
+              <For each={agentRows()} keyed={(agent) => agent.id}>
                 {(agent) => (
                   <label class="roles-check">
                     <Checkbox
-                      checked={explicitAgents()?.has(agent.id) ?? true}
+                      checked={explicitAgents()?.has(agent().id) ?? true}
                       disabled={!editable() || view().agents === "*"}
                       onChange={(event) => {
                         const on = event.currentTarget.checked;
+                        const id = agent().id;
                         edit((role) => {
-                          role.agents = toggle(
-                            role.agents === "*" ? [] : role.agents,
-                            agent.id,
-                            on,
-                          );
+                          role.agents = toggle(role.agents === "*" ? [] : role.agents, id, on);
                         });
                       }}
                     />
-                    {agentName(agent.id)}
+                    {agentName(agent().id)}
                   </label>
                 )}
               </For>

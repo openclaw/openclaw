@@ -139,6 +139,30 @@ suite.define(() => {
     });
   });
 
+  it("opens the pressed role once when configuration refreshes before release", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await openRoles(page);
+      const role = page.locator(".settings-row--nav").filter({ hasText: "reviewer" });
+      const config = rolesConfig();
+      config.gateway.roles.default = "reviewer";
+      await role.hover();
+      await page.mouse.down();
+      try {
+        await gateway.setMethodResponse("config.get", {
+          ...configSnapshot(config, "roles-hash-2"),
+          appliedConfigHash: "roles-hash-2",
+          sourceConfig: config,
+        });
+        await gateway.emitGatewayEvent("config.changed", {});
+        await role.locator(".roles-chip").waitFor();
+        expect(new URL(page.url()).searchParams.has("role")).toBe(false);
+      } finally {
+        await page.mouse.up();
+      }
+      await expect.poll(() => new URL(page.url()).searchParams.get("role")).toBe("reviewer");
+    });
+  });
+
   it("saves an edited role with the loaded hash and confirmed array replacements", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const gateway = await openRoles(page, undefined, "?role=collaborator");
