@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { loadStreamingMarkdown } from "../../components/markdown-live-loader.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -12,7 +13,11 @@ import {
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { getChatHistoryLoadState, reviewedChatRetryMatches } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  getChatHistoryLoadState,
+  reviewedChatRetryMatches,
+} from "./chat-history-state.ts";
 import {
   flushStoredChatOutbox,
   scheduleStoredChatOutboxDrain as scheduleOutboxDrain,
@@ -58,13 +63,10 @@ export async function sendQueuedChatMessage(
     queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? queued
       : undefined;
+  const target = { sessionKey: retrySessionKey, agentId: retryAgentId };
+  const route = queued.routingSessionKey;
   const onRetryRoute = () =>
-    visibleDeliverySessionMatches(
-      host,
-      { sessionKey: retrySessionKey, agentId: retryAgentId },
-      reviewed?.routingSessionKey,
-      options?.routingSessionKey,
-    );
+    visibleDeliverySessionMatches(host, target, route, options?.routingSessionKey);
   if (reviewed && !onRetryRoute()) {
     return "pending";
   }
@@ -116,6 +118,36 @@ export async function sendQueuedChatMessage(
     return preparationFailure ?? "failed";
   }
   let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
+  if (queued.sendAttempts && queued.sendState === "waiting-reconnect") {
+    const requests = chatHistoryRequests(host);
+    while (requests.subscriptionReady && onRetryRoute()) {
+      const subscription = requests.subscriptionReady;
+      const signal = requests.subscriptionRetry?.signal;
+      const ready = await racePromiseWithAbortSignal(subscription, signal).catch(
+        (error: unknown) => {
+          if (signal?.aborted) {
+            return false;
+          }
+          throw error;
+        },
+      );
+      if (!connectionIsCurrent()) {
+        return "pending";
+      }
+      if (subscription !== requests.subscriptionReady) {
+        continue;
+      }
+      if (!ready && onRetryRoute()) {
+        requests.resumeOutboxOnSubscription = () => {
+          if (connectionIsCurrent()) {
+            void scheduleOutboxDrain(host, target, chatOutboxDrainDependencies);
+          }
+        };
+        return "pending";
+      }
+      break;
+    }
+  }
   const needsHistory =
     reviewed ||
     (!queued.sendAttempts &&

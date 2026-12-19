@@ -321,6 +321,95 @@ it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s",
   });
 });
 
+it
+  .skipIf(process.platform === "win32")
+  .each([
+    "clone",
+    "ENOTSUP",
+    "EPERM",
+    "EDQUOT",
+    "symlink",
+    "cancelled",
+    "earlier removal",
+  ] as const)("keeps a guarded run intact while rolling the next run (%s)", async (scenario) => {
+  await withTrajectoryState("guarded-roll", async ({ target }) => {
+    const { sessionId, storePath, agentId } = target;
+    const file = logs.trajectoryLogPath(storePath, sessionId);
+    const event = (runId: string, seq: number, type = "tool.result") => {
+      const row = createTrajectoryEvent({ sessionId, runId, seq, type });
+      return { ...row, line: JSON.stringify(row) };
+    };
+    const history = await Promise.all(
+      [0, 1, 2].map((index) => logs.encodeLogRecord(event("previous", index), index, 1)),
+    );
+    const displaced = scenario === "earlier removal";
+    if (displaced) {
+      history[0]!.runId = null;
+    }
+    await logs.publishTrajectoryLog(file, { sessionId, records: history }, () => {});
+    const prefix = fs.readFileSync(file);
+    const active = await logs.encodeLogRecord(event("active", 3, "session.ended"), 3, 1);
+    await logs.appendLogBatch(file, [active], () => {});
+    const before = fs.readFileSync(file);
+    const linked = scenario === "symlink";
+    const original = file + ".original";
+    if (linked) {
+      fs.renameSync(file, original);
+      fs.symlinkSync(original, file);
+    }
+    const copy = fs.promises.copyFile;
+    // Exercise the real truncate, append and rename even on hosts without reflinks.
+    using clone = vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (from, to) => {
+      if (scenario === "ENOTSUP" || scenario === "EPERM" || scenario === "EDQUOT") {
+        throw Object.assign(new Error("Reflinks unavailable"), { code: scenario });
+      }
+      await copy(from, to, fs.constants.COPYFILE_EXCL);
+    });
+    const next = event("active", 4);
+    const append = appendTrajectoryLog(
+      { agentId, path: storePath },
+      { sessionId, maxRuntimeBytes: Buffer.byteLength(next.line) + 1, events: [next] },
+      () => ({ trajectoryArchiveGuard: true }),
+      () => {
+        if (scenario === "cancelled") {
+          throw new Error("Session retired");
+        }
+      },
+    );
+    if (scenario === "cancelled") {
+      await expect(append).rejects.toThrow("Session retired");
+      expect(fs.readFileSync(file)).toEqual(before);
+    } else {
+      expect((await append).nextSeq).toBe(5);
+      const after = await logs.readTrajectoryLog(file);
+      expect(after?.records.slice(0, -1)).toEqual(displaced ? history.slice(1) : history);
+      expect(after?.records.at(-1)).toMatchObject({
+        seq: 4,
+        runId: "active",
+        completedAtMs: active.at,
+        payload: next.line,
+      });
+      if (scenario === "clone") {
+        expect(fs.readFileSync(file).subarray(0, prefix.length)).toEqual(prefix);
+      }
+    }
+    expect(fs.existsSync(file + ".tmp")).toBe(false);
+    if (linked) {
+      expect(fs.lstatSync(file).isFile()).toBe(true);
+      expect(fs.readFileSync(original)).toEqual(before);
+    }
+    if (displaced || linked) {
+      expect(clone).not.toHaveBeenCalled();
+    } else {
+      expect(clone).toHaveBeenCalledExactlyOnceWith(
+        file,
+        file + ".tmp",
+        fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE,
+      );
+    }
+  });
+});
+
 it("trims only acknowledged log runs on the next write", async () => {
   await withTrajectoryState("current", async ({ target, state }) => {
     const history = { ...target, sessionId: "history", sessionKey: "agent:main:history" };
