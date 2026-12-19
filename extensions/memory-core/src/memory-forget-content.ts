@@ -23,6 +23,18 @@ export function referencesSession(
 
 export const PROMOTION_MARKER = /^\s*<!--\s*openclaw-memory-promotion:([^\n]*?)\s*-->\s*$/u;
 const LINEAGE_MARKER = /^\s*<!--\s*openclaw-memory-lineage:[^\n]*?-->\s*$/u;
+const MARKDOWN_THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})\r?$/u;
+const TOP_LEVEL_LIST_ITEM = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$)/u;
+
+function endsPlainSessionBlock(line: string) {
+  return (
+    !/\S/u.test(line) ||
+    MARKDOWN_THEMATIC_BREAK.test(line) ||
+    TOP_LEVEL_LIST_ITEM.test(line) ||
+    LINEAGE_MARKER.test(line) ||
+    PROMOTION_MARKER.test(line)
+  );
+}
 
 export function scrubMemoryContent(params: {
   content: string;
@@ -65,23 +77,16 @@ export function scrubMemoryContent(params: {
     if (!heading && !/\bSession ID:/iu.test(lines[index] ?? "")) {
       continue;
     }
+    const isPlainSessionBlock = !heading && rowIndent === undefined;
     let end = index + 1;
     while (end < lines.length) {
-      const next = lines[end] ?? "";
-      if (!heading && rowIndent === undefined) {
-        const separator = next.trimEnd();
-        if (
-          !separator ||
-          /^ {0,3}(?:-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|\*(?:[ \t]*\*){2,})$/u.test(separator)
-        ) {
-          break;
-        }
-      }
-      const nextHeading = /^(#{1,6})\s/u.exec(next);
+      const nextLine = lines[end] ?? "";
+      const nextHeading = /^(#{1,6})\s/u.exec(nextLine);
       if (
-        (rowIndent !== undefined && next.search(/\S/u) <= rowIndent) ||
+        (rowIndent !== undefined && nextLine.search(/\S/u) <= rowIndent) ||
+        (isPlainSessionBlock && endsPlainSessionBlock(nextLine)) ||
         (nextHeading && (!heading || nextHeading[1]!.length <= heading[1]!.length)) ||
-        /\bSession ID:/iu.test(next)
+        /\bSession ID:/iu.test(nextLine)
       ) {
         break;
       }
