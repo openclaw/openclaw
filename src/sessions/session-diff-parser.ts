@@ -19,24 +19,6 @@ function nameStatusEntry(code: string, source: string, path: string): NameStatus
   return { path, status };
 }
 
-export function parseNameStatusZ(text: string): NameStatusEntry[] {
-  const tokens = text.split("\0");
-  const entries: NameStatusEntry[] = [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const code = tokens[index];
-    if (!code) {
-      continue;
-    }
-    const source = tokens[index + 1];
-    index += pathCount(code);
-    const path = tokens[index];
-    if (source !== undefined && path) {
-      entries.push(nameStatusEntry(code, source, path));
-    }
-  }
-  return entries;
-}
-
 function parseNumstatTokens(tokens: readonly string[], start: number): Map<string, NumstatEntry> {
   const byPath = new Map<string, NumstatEntry>();
   for (let i = start; i < tokens.length; i += 1) {
