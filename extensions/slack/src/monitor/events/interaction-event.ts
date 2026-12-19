@@ -273,6 +273,7 @@ async function captureSlackInteractionEventRoute(
     senderId: string;
     senderAuthentication: "verified" | "asserted";
     sessionOnly?: boolean;
+    hasPrivateResponse?: boolean;
     onNotStarted?: ReportRefusal;
     deferCaptureRefusal?: (report: ReportRefusal) => void;
     channelId?: string;
@@ -294,11 +295,12 @@ async function captureSlackInteractionEventRoute(
   const ingressChannelType = channelType ?? "channel";
   const chatType = resolveSlackChatType(ingressChannelType);
   const conversationId = channelId ?? senderId;
-  let profileRefused = false;
-  const reauthorize: Interaction["reauthorize"] = async () => {
-    if (profileRefused) {
-      return false;
-    }
+  let profileRefusal: "missing-profile-scope" | "denied" | undefined = missingProfileScope
+    ? "missing-profile-scope"
+    : undefined;
+  const checkAccess = async (
+    refreshSender: true | "missing-profile-scope",
+  ): ReturnType<Interaction["reauthorize"]> => {
     const current = await readCurrent(installationIdentity);
     if (!current) {
       return false;
@@ -311,10 +313,14 @@ async function captureSlackInteractionEventRoute(
       channelType,
       expectedSenderId: senderId,
       interactiveEvent: true,
-      refreshSender: missingProfileScope ? "missing-profile-scope" : true,
+      refreshSender,
     });
     if (!auth.allowed) {
-      profileRefused = auth.reason === "sender-lookup-failed" || auth.reason === "inactive-sender";
+      if (auth.reason === "missing-profile-scope") {
+        profileRefusal = auth.reason;
+      } else if (auth.reason === "sender-lookup-failed" || auth.reason === "inactive-sender") {
+        profileRefusal = "denied";
+      }
       return false;
     }
     if (
@@ -360,13 +366,23 @@ async function captureSlackInteractionEventRoute(
     }
     return { senderName: auth.senderName, bindingPluginId };
   };
+  const reauthorize: Interaction["reauthorize"] = async () => !profileRefusal && checkAccess(true);
   const notify = source.onNotStarted;
   const reportRefusal = async (requireProfile = false) => {
     if (!notify) {
       return;
     }
     try {
-      const current = await reauthorize();
+      let current = await reauthorize();
+      if (
+        !current &&
+        profileRefusal === "missing-profile-scope" &&
+        source.senderAuthentication === "verified" &&
+        source.hasPrivateResponse &&
+        binding?.canReport
+      ) {
+        current = await checkAccess(profileRefusal);
+      }
       if (
         !current ||
         current.bindingPluginId !== route.bindingPluginId ||

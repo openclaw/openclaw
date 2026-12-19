@@ -89,7 +89,7 @@ export function registerSlackInteractionEvents(params: {
       responseUrl: messageBody?.response_url,
     };
     const replyPrivately =
-      messageBody?.response_url && respond
+      normalizeOptionalString(messageBody?.response_url) && respond
         ? async () => {
             await respond({
               text: "This shortcut didn't reach the agent. Send your request as a message.",
@@ -115,6 +115,7 @@ export function registerSlackInteractionEvents(params: {
       senderAuthentication,
       channelId,
       threadTs,
+      hasPrivateResponse: replyPrivately !== undefined,
       onNotStarted: replyPrivately,
     });
     if (!route || !runtimeContext.isRuntimePolicyCurrent()) {

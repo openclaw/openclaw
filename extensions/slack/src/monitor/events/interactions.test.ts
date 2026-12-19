@@ -797,6 +797,53 @@ describe("registerSlackInteractionEvents", () => {
     },
   );
 
+  it.each(["queued", "full"])(
+    "keeps shortcut execution denied after a missing scope refresh (%s)",
+    async (queue) => {
+      await verifyInteractionSender();
+      const { monitor, info, getShortcutHandler, resolveSessionKey } =
+        setupProfileLookup(missingScope);
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+      info.mockResolvedValueOnce(profile);
+      const settled = createDeferred<Awaited<ReturnType<typeof enqueueEvent>["settled"]>>();
+      enqueueEvent.mockImplementationOnce(() => {
+        if (queue === "full") {
+          throw Object.assign(new Error("Queue saturated"), { name: "SystemEventQueueFullError" });
+        }
+        return {
+          id: "shortcut",
+          cancel: () => false,
+          accepted: Promise.resolve({ ok: true }),
+          settled: settled.promise,
+        };
+      });
+      await getShortcutHandler()({ ack, body: messageShortcutBody(), respond });
+      expect(enqueueEvent).toHaveBeenCalledOnce();
+      const source = captureInteraction.mock.lastCall?.[2];
+      if (queue === "queued") {
+        await expect(source?.reauthorize()).resolves.toBe(false);
+        expect(respond).not.toHaveBeenCalled();
+        settled.resolve({
+          status: "failed",
+          executionStarted: false,
+          delivered: false,
+          error: "Refused",
+        });
+        await nextTurn();
+      }
+      await expect(source?.reauthorize()).resolves.toBe(false);
+      expect(info).toHaveBeenCalledTimes(2);
+      expect(warning).toHaveBeenCalledOnce();
+      expect(respond).toHaveBeenCalledExactlyOnceWith({
+        ...PRIVATE_REPLY,
+        text: "This shortcut didn't reach the agent. Send your request as a message.",
+      });
+      expect(resolveSessionKey).toHaveBeenLastCalledWith(
+        expect.objectContaining({ interaction: "revalidate" }),
+      );
+    },
+  );
+
   it.each(["full", "revoked", "reassigned", "duplicate", "no response URL"])(
     "limits private shortcut feedback before a receipt to queue saturation (%s)",
     async (state) => {

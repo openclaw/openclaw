@@ -406,7 +406,12 @@ export async function authorizeSlackSystemEventSender(params: {
     return { allowed: false, reason: "inactive-sender", channelType, channelName };
   }
   if (params.refreshSender && senderInfo?.error && !isTransientSlackApiError(senderInfo.error)) {
-    return { allowed: false, reason: "sender-lookup-failed", channelType, channelName };
+    return {
+      allowed: false,
+      reason: senderInfo.missingProfileScope ? "missing-profile-scope" : "sender-lookup-failed",
+      channelType,
+      channelName,
+    };
   }
   const ingressChannelType = channelType ?? "channel";
 

@@ -37,6 +37,7 @@ const {
   ack,
   captureChannelInteractionTargetMock: captureInteraction,
   captureSessionEventTargetMock: capturePublicTarget,
+  canReportRefusal,
   dispatchPluginInteractiveHandlerMock,
   enqueueSessionEventMock,
   respond,
@@ -818,9 +819,14 @@ describe("Slack interaction lifecycle", () => {
   const unavailable = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");
   const platformError = (error: string) => new WebAPIPlatformError({ ok: false, error });
   const activeProfile = { ok: true, user: { id: "U123", name: "Ada" } };
-  it.each([false, true])(
-    "warns operators once for missing profile access and never retries the denial (initial outage %s)",
-    async (initialOutage) => {
+  it.each([
+    { initialOutage: false, privateReply: false },
+    { initialOutage: true, privateReply: false },
+    { initialOutage: false, privateReply: true },
+    { initialOutage: true, privateReply: true },
+  ])(
+    "warns once and refuses every start after a missing scope refresh (outage $initialOutage, private reply $privateReply)",
+    async ({ initialOutage, privateReply }) => {
       await verifyInteractionSender();
       const monitor = createMonitorTestContext();
       using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
@@ -844,10 +850,16 @@ describe("Slack interaction lifecycle", () => {
           accepted: Promise.resolve({ ok: false, error: "Access ended" }),
           settled: settled.promise,
         });
-        await getHandler()({ ...interaction(), respond });
+        const tap = interaction();
+        if (privateReply) {
+          tap.body.response_url = "https://hooks.slack.test/response";
+        }
+        await getHandler()({ ...tap, respond });
         expect(captureInteraction).toHaveBeenCalledTimes(attempt);
         const source = captureInteraction.mock.lastCall?.[2];
         await expect(source?.reauthorize()).resolves.toBe(false);
+        await expect(source?.reauthorize()).resolves.toBe(false);
+        expect(respond).toHaveBeenCalledTimes(privateReply ? attempt - 1 : 0);
         settled.resolve({
           status: "failed",
           executionStarted: false,
@@ -855,15 +867,139 @@ describe("Slack interaction lifecycle", () => {
           error: "Access ended",
         });
         await nextTurn();
+        await expect(source?.reauthorize()).resolves.toBe(false);
         expect.soft(info).toHaveBeenCalledTimes(1 + attempt + Number(initialOutage));
+        expect(respond).toHaveBeenCalledTimes(privateReply ? attempt : 0);
+        if (privateReply) {
+          expect(respond).toHaveBeenLastCalledWith({
+            text: "This action didn't reach the agent. Send your request as a message.",
+            response_type: "ephemeral",
+            replace_original: false,
+          });
+        }
       }
       expect(app.client.chat.update).not.toHaveBeenCalled();
-      expect(respond).not.toHaveBeenCalled();
       expect(warning).toHaveBeenCalledExactlyOnceWith(
         "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
       );
     },
   );
+
+  it.each([
+    "unclaimed",
+    "revoked",
+    "inactive",
+    "unconfirmed",
+    "asserted",
+    "wildcard",
+    "removed ID",
+    "renamed",
+    "unavailable",
+    "claimed",
+    "retired",
+    "unsupported",
+    "started",
+    "completed",
+    "committed",
+  ])("rechecks access for a private notice after a refused profile refresh (%s)", async (state) => {
+    if (state !== "asserted") {
+      await verifyInteractionSender();
+    }
+    const monitor = createMonitorTestContext();
+    using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+    const info = vi.fn().mockResolvedValueOnce(activeProfile);
+    if (state === "inactive") {
+      info.mockResolvedValue({ ok: true, user: { ...activeProfile.user, deleted: true } });
+    } else {
+      info.mockRejectedValue(
+        state === "unconfirmed" ? new Error("missing_scope") : platformError("missing_scope"),
+      );
+    }
+    Object.assign(monitor.app.client, { users: { info } });
+    let room = "general";
+    const resolveChannelName = vi.fn(async () => ({ name: room, type: "channel" as const }));
+    const users = [state === "wildcard" ? "*" : "U123"];
+    const { getHandler, ctx, app, resolveSessionKey } = setupInteractions(
+      {
+        channelsConfig: {
+          "*": { users },
+          "#restricted": { users: ["U999"] },
+        },
+        allowFrom: [],
+        allowNameMatching: true,
+        resolveChannelName,
+        resolveUserName: monitor.resolveUserName,
+      },
+      () => {
+        if (state === "unsupported") {
+          Reflect.deleteProperty(getSlackRuntime().system, "canReportChannelInteractionRefusalV1");
+        }
+      },
+    );
+    resolveSessionKey.mockResolvedValue({
+      agentId: "ops",
+      sessionKey: "agent:ops:slack:channel:C1",
+      bindingPluginId: "room-owner",
+    });
+    const settled = createDeferred<Awaited<SessionEvent["settled"]>>();
+    enqueueSessionEventMock.mockReturnValueOnce({
+      id: "button",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: false, error: "Refused" }),
+      settled: settled.promise,
+    });
+    const tap = interaction();
+    tap.body.response_url = "https://hooks.slack.test/response";
+    await getHandler()({ ...tap, respond });
+    expect(captureInteraction).toHaveBeenCalledOnce();
+    const source = captureInteraction.mock.lastCall?.[2];
+    await expect(source?.reauthorize()).resolves.toBe(false);
+    ctx.isChannelAllowed = () => state !== "revoked";
+    if (state === "removed ID") {
+      users[0] = "U999";
+    }
+    if (state === "renamed") {
+      room = "new-room";
+    }
+    if (state === "unavailable") {
+      resolveSessionKey.mockRejectedValue(new Error("No destination"));
+    }
+    if (state === "retired") {
+      canReportRefusal.mockImplementation(() => {
+        throw new Error("Retired");
+      });
+    } else {
+      canReportRefusal.mockReturnValue(state !== "claimed");
+    }
+    settled.resolve(
+      state === "completed"
+        ? {
+            status: "completed",
+            executionStarted: true,
+            delivered: true,
+          }
+        : {
+            status: "failed",
+            executionStarted: state === "started",
+            delivered: false,
+            previouslyCommitted: state === "committed" ? true : undefined,
+            error: "Refused",
+          },
+    );
+    await nextTurn();
+    await expect(source?.reauthorize()).resolves.toBe(false);
+    expect(warning).toHaveBeenCalledTimes(state === "inactive" || state === "unconfirmed" ? 0 : 1);
+    expect(info).toHaveBeenCalledTimes(2);
+    if (state === "unclaimed" || state === "claimed" || state === "retired") {
+      expect(resolveChannelName).toHaveBeenCalledTimes(3);
+      expect(resolveChannelName).toHaveBeenLastCalledWith("C1", undefined, "fresh");
+      expect(canReportRefusal).toHaveBeenCalledExactlyOnceWith({ bindingPluginId: "room-owner" });
+    } else {
+      expect(canReportRefusal).not.toHaveBeenCalled();
+    }
+    expect(respond).toHaveBeenCalledTimes(state === "unclaimed" ? 1 : 0);
+    expect(app.client.chat.update).not.toHaveBeenCalled();
+  });
 
   it.each([
     { failure: "token_revoked", error: platformError("token_revoked") },
