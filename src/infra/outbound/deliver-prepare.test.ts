@@ -7,6 +7,7 @@ import type { ReplyPayload } from "../../auto-reply/types.js";
 import { createHookRunner } from "../../plugins/hooks.js";
 import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
 import { prepareOutboundPayloadBatch } from "./deliver-prepare.js";
@@ -75,5 +76,49 @@ describe("outbound preparation metadata", () => {
     expect(normalizeEmptyPayloadForDelivery(input)).toBeNull();
     expect(input.text).toBe(" \n ");
     expect(getReplyPayloadMetadata(input)).toEqual(metadata);
+  });
+});
+
+describe("outbound message hook failures", () => {
+  it.each(["throw", "timeout"])("respects the runner policy on %s", async (failure) => {
+    const plugin = createOutboundTestPlugin({
+      id: "hook-policy",
+      outbound: { deliveryMode: "direct", sendText: vi.fn() },
+    });
+    const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+    const pending = createDeferredCore();
+    addTestHook({
+      registry,
+      pluginId: plugin.id,
+      hookName: "message_sending",
+      timeoutMs: 10,
+      handler: () => {
+        if (failure === "timeout") {
+          return pending.promise;
+        }
+        throw new Error("modifier unavailable");
+      },
+    });
+    const prepare = (policy?: "fail-closed") =>
+      withPluginRuntimeRegistryScope(registry, () =>
+        prepareOutboundPayloadBatch(
+          { cfg: {}, channel: plugin.id, to: "test-recipient", payloads: [{ text: "hello" }] },
+          {
+            hookRunner: createHookRunner(registry, {
+              failurePolicyByHook: policy ? { message_sending: policy } : undefined,
+            }),
+          },
+        ),
+      );
+    try {
+      await expect(prepare("fail-closed")).rejects.toMatchObject({
+        name: "OutboundPayloadPreparationError",
+      });
+      expect((await prepare()).entries).toMatchObject([
+        { status: "accepted", payload: { text: "hello" } },
+      ]);
+    } finally {
+      pending.resolve();
+    }
   });
 });

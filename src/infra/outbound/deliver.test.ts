@@ -1367,32 +1367,39 @@ describe("deliverOutboundPayloads", () => {
     expect(queueMocks.failDelivery).not.toHaveBeenCalled();
   });
 
-  it("emits one message_sent failure per payload when batch preparation fails", async () => {
-    hookMocks.runner.hasHooks.mockImplementation(
-      (hookName?: string) => hookName === "message_sent" || hookName === "reply_payload_sending",
-    );
-    hookMocks.runner.runReplyPayloadSending.mockRejectedValueOnce(new Error("modifier exploded"));
-    const sendMatrix = vi.fn();
+  it.each(["message_sending", "reply_payload_sending"] as const)(
+    "emits one message_sent failure per payload when %s rejects preparation",
+    async (modifier) => {
+      hookMocks.runner.hasHooks.mockImplementation(
+        (hookName?: string) => hookName === "message_sent" || hookName === modifier,
+      );
+      const runModifier =
+        modifier === "message_sending"
+          ? hookMocks.runner.runMessageSending
+          : hookMocks.runner.runReplyPayloadSending;
+      runModifier.mockRejectedValueOnce(new Error("modifier exploded"));
+      const sendMatrix = vi.fn();
 
-    await expect(
-      deliverMatrix({
-        payloads: [{ text: "first payload" }, { text: "second payload" }],
-        deps: { matrix: sendMatrix },
-        replyPayloadSendingHook: {
-          kind: "final",
-          channel: "matrix",
-          context: { channelId: "matrix", conversationId: "!room:example" },
-        },
-      }),
-    ).rejects.toThrow("modifier exploded");
+      await expect(
+        deliverMatrix({
+          payloads: [{ text: "first payload" }, { text: "second payload" }],
+          deps: { matrix: sendMatrix },
+          replyPayloadSendingHook: {
+            kind: "final",
+            channel: "matrix",
+            context: { channelId: "matrix", conversationId: "!room:example" },
+          },
+        }),
+      ).rejects.toThrow("modifier exploded");
 
-    expect(sendMatrix).not.toHaveBeenCalled();
-    expect(hookMocks.runner.runMessageSent).toHaveBeenCalledTimes(2);
-    const contents = hookMocks.runner.runMessageSent.mock.calls.map(
-      (call) => (call[0] as { content?: string }).content,
-    );
-    expect(contents).toEqual(["first payload", "second payload"]);
-  });
+      expect(sendMatrix).not.toHaveBeenCalled();
+      expect(hookMocks.runner.runMessageSent).toHaveBeenCalledTimes(2);
+      const contents = hookMocks.runner.runMessageSent.mock.calls.map(
+        (call) => (call[0] as { content?: string }).content,
+      );
+      expect(contents).toEqual(["first payload", "second payload"]);
+    },
+  );
 
   it("retains custody when caller-owned retirement fails", async () => {
     queueMocks.moveToFailed.mockRejectedValueOnce(new Error("claim was replaced"));
