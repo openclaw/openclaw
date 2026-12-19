@@ -232,9 +232,10 @@
         ]
       }
     },
+    "configuredEndpointDiscovery": ["tencent-tokenhub", "tencent-tokenplan"],
     "discovery": {
-      "tencent-tokenhub": "refreshable",
-      "tencent-tokenplan": "refreshable"
+      "tencent-tokenhub": "runtime",
+      "tencent-tokenplan": "runtime"
     }
   },
   "setup": {
