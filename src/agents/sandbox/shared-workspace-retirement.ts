@@ -2,10 +2,7 @@ import { createHash } from "node:crypto";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { BROWSER_BRIDGES } from "./browser-bridges.js";
-import {
-  type SandboxContainerEngine,
-  type SandboxContainerEngineTarget,
-} from "./container-engine.js";
+import type { SandboxContainerEngine, SandboxContainerEngineTarget } from "./container-engine.js";
 import { containerState } from "./container-inspect.js";
 import { waitForSandboxContainerUsage } from "./container-usage.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
