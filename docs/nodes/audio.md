@@ -263,6 +263,7 @@ provider-wide rather than scoped to the audio model entry.
       audio: {
         enabled: true,
         echoTranscript: true,
+        echoSilent: true, // optional: deliver the echo without notification sound
         echoFormat: '📝 "{transcript}"',
       },
     },
@@ -285,6 +286,7 @@ provider-wide rather than scoped to the audio model entry.
 - OpenAI auto-detect default is `gpt-transcribe`; set `model: "gpt-4o-mini-transcribe"` for a cheaper/faster option.
 - Transcript is available to templates as `{{Transcript}}`.
 - `tools.media.audio.echoTranscript` is off by default; `echoFormat` accepts a `{transcript}` placeholder.
+- `tools.media.audio.echoSilent` (default `false`) delivers the echo without a notification sound on supported channels, including Telegram. Agent replies keep their normal notification behavior.
 - Telegram suppresses duplicate echoes for the same source message for 24 hours.
 - For deliverable channels (Telegram, Discord, WhatsApp, …) the echo is sent as an outbound message before agent processing. In WebChat/Control UI and the mobile apps, the formatted transcript is saved as part of the user's own turn, so it stays visible in `chat.history` after reload. An empty `echoFormat` or one without `{transcript}` adds no transcript text.
 - CLI stdout is capped at 5MB; keep CLI output concise.
