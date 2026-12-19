@@ -45,6 +45,12 @@ a delayed renewal, release or write from an earlier run cannot displace a later 
 Starting a second copy never evicts a live holder. Report that the claw is already active
 elsewhere, not that the second installation is local-only.
 
+The production registration lasts 300 seconds. Discovery reports a conservative 299-second
+window to allow for whole-second timestamps. The Gateway schedules renewal one third of
+the way through that window (about 100 seconds), measured from when it sent the request.
+Tests can use shorter grants. A clean shutdown releases the lease;
+if a copy stops without releasing it, the lease can block another copy for up to 5 minutes.
+
 After release or expiry, a contender may register only after proving the current binding
 and reconciling the current generation, membership revision and grant commitment with
 independently verified state. Check live grants and revocations before serving clients.

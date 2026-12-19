@@ -149,6 +149,8 @@ suite.define(() => {
         // Hold silence-probe replies so the next inbound frame aborts the probe, as in production.
         let holdProbes = false;
         const heldProbes = new Set<string>();
+        let sendId: string | undefined;
+        const sendAck = Promise.withResolvers<() => void>();
         await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
           const server = socket.connectToServer();
           socket.onMessage((payload) => {
@@ -156,11 +158,16 @@ suite.define(() => {
             if (holdProbes && frame.method === "health" && frame.id) {
               heldProbes.add(frame.id);
             }
+            if (holdProbes && frame.method === "chat.send") {
+              sendId = frame.id;
+            }
             server.send(payload);
           });
           server.onMessage((payload) => {
             const { id } = JSON.parse(payload.toString()) as { id?: string };
-            if (id && heldProbes.has(id)) {
+            if (id && id === sendId) {
+              sendAck.resolve(() => socket.send(payload));
+            } else if (id && heldProbes.has(id)) {
               setTimeout(() => socket.send(payload), 3_000);
             } else {
               socket.send(payload);
@@ -180,19 +187,24 @@ suite.define(() => {
         await expect.poll(() => heldProbes.size).toBeGreaterThan(0);
         await composer.fill(prompt);
         await composer.press("Enter");
-        await page.evaluate(
-          ({ message, busyMs }) => {
-            setTimeout(() => {
-              const until = performance.now() + busyMs;
-              let now = performance.now();
-              while (now < until) {
-                now = performance.now();
-              }
-              throw new Error(message);
-            }, 50);
-          },
-          { message: errorMarker, busyMs: longTaskMs },
-        );
+        const releaseSendAck = await sendAck.promise;
+        await Promise.all([
+          page.waitForEvent("pageerror"),
+          page.evaluate(
+            ({ message, busyMs }) => {
+              setTimeout(() => {
+                const until = performance.now() + busyMs;
+                let now = performance.now();
+                while (now < until) {
+                  now = performance.now();
+                }
+                throw new Error(message);
+              }, 0);
+            },
+            { message: errorMarker, busyMs: longTaskMs },
+          ),
+        ]);
+        releaseSendAck();
         await replies.nth(1).waitFor({ timeout: 60_000 });
         holdProbes = false;
 
