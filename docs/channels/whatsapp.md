@@ -528,7 +528,7 @@ WhatsApp sends a `composing` presence update while an automatic turn runs, unles
   </Accordion>
 
   <Accordion title="Logout behavior">
-    `openclaw channels logout --channel whatsapp [--account <id>]` stops the account's live listener and clears its auth state. `openclaw channels remove --channel whatsapp` also stops the listener before disabling or deleting config. Credential directories outside the managed account tree are left in place.
+    `openclaw channels logout --channel whatsapp [--account <id>]` stops the account's live listener and clears its auth state. If `--account` matches no configured account and is not a valid account ID, such as a display name written only in non-Latin characters, logout clears nothing instead of falling back to the `default` session. `openclaw channels remove --channel whatsapp` also stops the listener before disabling or deleting config. Credential directories outside the managed account tree are left in place.
 
   </Accordion>
 </AccordionGroup>

@@ -2,7 +2,8 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 
 const runtime = createRuntimeSpies();
@@ -93,5 +94,80 @@ describe("web logout", () => {
       "creds.json",
       "notes.txt",
     ]);
+  });
+});
+
+describe("whatsapp plugin logout", () => {
+  let oauthDir = "";
+  let whatsappPlugin: typeof import("./channel.js").whatsappPlugin;
+
+  beforeAll(async () => {
+    ({ whatsappPlugin } = await import("./channel.js"));
+    await (await import("./channel-runtime-loader.js")).loadWhatsAppChannelRuntime();
+  }, 60_000);
+
+  beforeEach(async () => {
+    oauthDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "openclaw-test-wa-plugin-logout-"));
+    vi.stubEnv("OPENCLAW_OAUTH_DIR", oauthDir);
+    for (const dir of ["default", "work", "gongzuo"]) {
+      await fsPromises.mkdir(path.join(oauthDir, "whatsapp", dir), { recursive: true });
+      await fsPromises.writeFile(path.join(oauthDir, "whatsapp", dir, "creds.json"), "{}");
+    }
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await fsPromises.rm(oauthDir, { recursive: true, force: true });
+  });
+
+  async function logout(accountId: string, listDefault = true) {
+    const cfg = {
+      channels: {
+        whatsapp: {
+          accounts: {
+            ...(listDefault ? { default: {} } : {}),
+            work: {},
+            工作: { authDir: path.join(oauthDir, "whatsapp", "gongzuo") },
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const account = whatsappPlugin.config.resolveAccount(cfg, accountId);
+    const result = await whatsappPlugin.gateway!.logoutAccount!({
+      cfg,
+      accountId,
+      account,
+      runtime,
+    });
+    const remaining = ["default", "work", "gongzuo"].filter((dir) =>
+      fs.existsSync(path.join(oauthDir, "whatsapp", dir, "creds.json")),
+    );
+    return { result, remaining };
+  }
+
+  it.each([
+    ["客服", true],
+    ["!!!", true],
+    ["__proto__", true],
+    ["客服", false],
+  ])(
+    "keeps the default account's credentials for unlisted account %j (default listed: %s)",
+    async (accountId, listDefault) => {
+      expect(await logout(accountId, listDefault)).toEqual({
+        result: { cleared: false, loggedOut: false },
+        remaining: ["default", "work", "gongzuo"],
+      });
+    },
+  );
+
+  it.each([
+    ["工作", ["default", "work"]],
+    ["Work", ["default", "gongzuo"]],
+    ["default", ["work", "gongzuo"]],
+  ])("clears only account %j", async (accountId, remaining) => {
+    expect(await logout(accountId)).toEqual({
+      result: { cleared: true, loggedOut: true },
+      remaining,
+    });
   });
 });

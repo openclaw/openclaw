@@ -149,9 +149,13 @@ it.each(["ordinary", "changed config", "probe"])(
   },
 );
 
-async function runLogout(logoutAccount: ReturnType<typeof vi.fn>, stopChannel = vi.fn()) {
+async function runLogout(
+  logoutAccount: ReturnType<typeof vi.fn>,
+  stopChannel = vi.fn(),
+  params?: Record<string, unknown>,
+) {
   mocks.getChannelPlugin.mockReturnValue({ ...pluginBase, gateway: { logoutAccount } });
-  const options = createOptions(undefined, { stopChannel, isConfigReloadSettled: () => true });
+  const options = createOptions(params, { stopChannel, isConfigReloadSettled: () => true });
   await invoke("logout", options);
   return { ...options, stopChannel, markChannelLoggedOut: options.context.markChannelLoggedOut };
 }
@@ -323,6 +327,30 @@ describe("channelsHandlers channels.logout", () => {
       loggedOut: true,
     });
   });
+
+  it.each(["", "   "])(
+    "rejects blank account ID %j before stopping or clearing the default account",
+    async (accountId) => {
+      const stopChannel = vi.fn();
+      const logoutAccount = vi.fn(async () => ({ cleared: true, loggedOut: true }));
+      const { respond } = await runLogout(logoutAccount, stopChannel, {
+        channel: "whatsapp",
+        accountId,
+      });
+
+      expect(stopChannel).not.toHaveBeenCalled();
+      expect(logoutAccount).not.toHaveBeenCalled();
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message:
+            "channels.logout accountId must not be blank; omit it to log out the default account",
+        }),
+      );
+    },
+  );
 
   it("does not clear channel auth when runtime teardown fails", async () => {
     const stopChannel = vi.fn(async () => {

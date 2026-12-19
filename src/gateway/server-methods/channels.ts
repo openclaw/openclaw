@@ -594,6 +594,14 @@ export const channelsHandlers: GatewayRequestHandlers = {
     }
     const { params: parsedParams, channelId, plugin } = resolved;
     const accountId = parsedParams.accountId;
+    if (typeof accountId === "string" && !accountId.trim()) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "channels.logout accountId must not be blank; omit it to log out the default account",
+      );
+      return;
+    }
     const methodRegistry = context.getGatewayMethodRegistry?.();
     const requestAuthority = readGatewayRequestMutationAuthority(invocation);
     const snapshot = await readConfigFileSnapshot();
