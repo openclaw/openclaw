@@ -246,15 +246,22 @@ function setupGitUrl(value: string | undefined) {
 
 type SetupCheckout = ResolvedRepository & { worktreePath: string };
 
+export const SESSION_SETUP_SKIPPED =
+  "Repository setup was skipped because OpenClaw could not verify the selected repository. Check the repository and its Git origin before requesting a new worktree.";
+const SESSION_SETUP_PENDING =
+  "Repository setup is unconfirmed. Check the new worktree for the expected setup results before using it. If you disconnect, you may miss a warning.";
+
 export async function captureSessionSetupRepository(
   workspace: string,
   clone?: { gitUrl?: string; project: ProjectRegistryRecord },
   checkout?: SetupCheckout,
+  onSource?: (root: string) => void,
 ) {
   try {
     const directory = await fs.realpath(workspace);
     const repository = await resolveRepositoryFromRealPath(directory, workspace);
     const { sourceRoot, repoRoot, commonDir, originUrl } = repository;
+    onSource?.(sourceRoot);
     if (
       checkout &&
       (checkout.sourceRoot !== sourceRoot ||
@@ -330,9 +337,14 @@ export async function captureSessionSetupRepository(
 export async function requestedSetupRepository(
   cfg: OpenClawConfig,
   workspace: string,
-  selection: { projectId?: string; projectGitUrl?: string; checkout?: SetupCheckout },
+  selection: {
+    projectId?: string;
+    projectGitUrl?: string;
+    checkout?: SetupCheckout;
+    onSource?: (root: string) => void;
+  },
 ) {
-  const { projectId, projectGitUrl, checkout } = selection;
+  const { projectId, projectGitUrl, checkout, onSource } = selection;
   if (!projectGitUrl) {
     if (projectId) {
       const project = await resolveProjectRegistry(cfg, projectId).catch(() => undefined);
@@ -340,10 +352,10 @@ export async function requestedSetupRepository(
         return undefined;
       }
       if (project.source === "cloned") {
-        return captureSessionSetupRepository(workspace, { project }, checkout);
+        return captureSessionSetupRepository(workspace, { project }, checkout, onSource);
       }
     }
-    return captureSessionSetupRepository(workspace, undefined, checkout);
+    return captureSessionSetupRepository(workspace, undefined, checkout, onSource);
   }
   const gitUrl = setupGitUrl(projectGitUrl);
   if (!gitUrl) {
@@ -360,6 +372,7 @@ export async function requestedSetupRepository(
       checkout ? workspace : project.repoRoot,
       { gitUrl, project },
       checkout,
+      onSource,
     )
   );
 }
@@ -378,7 +391,20 @@ export function sessionWorktreeSetupRequest(params: SessionSetupCaller) {
   if (!source) {
     return false;
   }
+  let sourceRoot: string | undefined;
   return {
+    onSource: (root: string) => {
+      sourceRoot = root;
+    },
+    async hasPossibleSetup() {
+      if (!sourceRoot) {
+        return true;
+      }
+      const script = await fs
+        .stat(path.join(sourceRoot, ".openclaw", "worktree-setup.sh"))
+        .catch(() => undefined);
+      return script?.isFile() === true && (script.mode & 0o111) !== 0;
+    },
     sourceFor(target: { agentId: string; sessionKey: string }, repository: string | undefined) {
       return (
         repository &&
@@ -412,6 +438,7 @@ export async function prepareSessionWorktree(params: {
         repository: string;
         projectGitUrl?: string;
         allows: () => boolean;
+        onRepositoryMismatch?: () => void;
       };
   signal?: AbortSignal;
   commitGuard?: () => void;
@@ -614,13 +641,18 @@ export async function prepareSessionWorktree(params: {
           runSetupScript: setup && setup.allows(),
           canStartSetup: setup
             ? {
-                matchesRepository: async (checkout, worktreePath) =>
-                  setup.repository ===
-                  (await requestedSetupRepository(params.cfg, workspace, {
+                matchesRepository: async (checkout, worktreePath) => {
+                  const current = await requestedSetupRepository(params.cfg, workspace, {
                     projectId: target.projectId,
                     projectGitUrl: setup.projectGitUrl,
                     checkout: { ...checkout, worktreePath },
-                  })),
+                  });
+                  if (current !== setup.repository) {
+                    setup.onRepositoryMismatch?.();
+                    return false;
+                  }
+                  return true;
+                },
                 allows: setup.allows,
               }
             : undefined,
@@ -750,6 +782,7 @@ export async function prepareSessionWorktreeCreation(params: {
   currentUserMessage?: string;
   useRequestedTitleSelection: boolean;
   runSetupScript: SessionWorktreeSetupRequest;
+  onSetupWarning?: (warning: string) => void;
   signal?: AbortSignal;
   commitGuard: () => void;
   onTitleError: (error: unknown) => void;
@@ -901,8 +934,18 @@ export async function prepareSessionWorktreeCreation(params: {
       ? await requestedSetupRepository(cfg, workspace, {
           projectId: lifecycleTarget.projectId,
           projectGitUrl: params.projectGitUrl,
+          onSource: setup.onSource,
         })
       : undefined;
+  if (
+    setup &&
+    typeof workspace === "string" &&
+    (!repository || params.deferWorktree) &&
+    (await setup.hasPossibleSetup()) &&
+    setup.allows(lifecycleTarget)
+  ) {
+    params.onSetupWarning?.(repository ? SESSION_SETUP_PENDING : SESSION_SETUP_SKIPPED);
+  }
   commitGuard();
   const resolvedBase =
     typeof workspace === "string" &&
@@ -983,7 +1026,15 @@ export async function prepareSessionWorktreeCreation(params: {
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
     runSetupScript:
       setup && repository && !params.projectGitUrl
-        ? { repository, allows: () => setup.allows(lifecycleTarget) }
+        ? {
+            repository,
+            allows: () => setup.allows(lifecycleTarget),
+            onRepositoryMismatch: () => {
+              if (setup.allows(lifecycleTarget)) {
+                params.onSetupWarning?.(SESSION_SETUP_SKIPPED);
+              }
+            },
+          }
         : false,
     signal,
     commitGuard,

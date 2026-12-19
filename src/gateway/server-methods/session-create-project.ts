@@ -63,6 +63,7 @@ import {
   captureSessionSetupRepository,
   prepareSessionWorktree,
   requestedSetupRepository,
+  SESSION_SETUP_SKIPPED,
   sessionWorktreeSetupRequest,
   type SessionWorktreeSetupRequest,
   resolveSessionWorktreeBase,
@@ -266,6 +267,7 @@ export function prepareSessionWorkspace(params: {
   const promptReady = createDeferredCore();
   let preparationFailure: Error | undefined;
   let workspaceReady = false;
+  const connId = client?.connId;
   const preparation = prepareSessionWorkspaceForRun({
     ...session,
     entry,
@@ -281,6 +283,37 @@ export function prepareSessionWorkspace(params: {
         authority: admission.operatorAuthority,
         getCurrentConfig: context.getRuntimeConfig,
       }),
+    onSetupSkipped:
+      admission.commitInitialInput && client && connId
+        ? () => {
+            const connected = context.getClientConnIds?.(
+              (current) =>
+                current.connId === connId &&
+                current.connect === client.connect &&
+                !current.invalidated &&
+                !current.connectionSignal?.aborted,
+            );
+            if (!connected?.has(connId)) {
+              return;
+            }
+            assertRunOwnership();
+            context.broadcastToConnIds(
+              "agent",
+              {
+                runId: clientRunId,
+                sessionKey,
+                sessionId: entry.sessionId,
+                agentId: session.agentId,
+                seq: 0,
+                ts: Date.now(),
+                stream: "notice",
+                data: { phase: "warning", message: SESSION_SETUP_SKIPPED },
+              },
+              new Set([connId]),
+              { sessionKeys: [sessionKey], agentId: session.agentId },
+            );
+          }
+        : undefined,
     onPromptReady: session.cfg.cloudWorkers?.requiredProfile
       ? undefined
       : () => promptReady.resolve(),
@@ -409,6 +442,7 @@ export async function prepareSessionWorkspaceForRun(params: {
   signal: AbortSignal;
   assertCurrent: SessionSourceAssertion;
   setup?: SessionWorktreeSetupRequest;
+  onSetupSkipped?: () => void;
   onPromptReady?: () => void;
 }): Promise<void> {
   const {
@@ -604,8 +638,16 @@ export async function prepareSessionWorkspaceForRun(params: {
       };
       const repository = request
         ? project && gitUrl
-          ? await captureSessionSetupRepository(directory, { gitUrl, project })
-          : await requestedSetupRepository(cfg, directory, { projectId: saved.projectId })
+          ? await captureSessionSetupRepository(
+              directory,
+              { gitUrl, project },
+              undefined,
+              request.onSource,
+            )
+          : await requestedSetupRepository(cfg, directory, {
+              projectId: saved.projectId,
+              onSource: request.onSource,
+            })
         : undefined;
       const setupSource = request?.sourceFor(target, repository);
       assertProjectCurrent();
@@ -661,6 +703,9 @@ export async function prepareSessionWorkspaceForRun(params: {
         projectId: project?.id ?? saved.projectId,
         sandboxRequired: saved.sandbox === "required",
       };
+      let setupSkipped = Boolean(
+        request && !setup && params.onSetupSkipped && (await request.hasPossibleSetup()),
+      );
       const result = await prepareSessionWorktree({
         cfg,
         target: worktreeTarget,
@@ -674,6 +719,9 @@ export async function prepareSessionWorkspaceForRun(params: {
             ? {
                 repository,
                 projectGitUrl: gitUrl,
+                onRepositoryMismatch: () => {
+                  setupSkipped = true;
+                },
                 allows: () => {
                   assertRunOwnership();
                   projectIdentity?.assertSelected();
@@ -732,6 +780,9 @@ export async function prepareSessionWorkspaceForRun(params: {
       delete entry.pendingProjectGitUrl;
       delete entry.pendingWorktree;
       assertRunOwnership();
+      if (setupSkipped && request?.allows(worktreeTarget)) {
+        params.onSetupSkipped?.();
+      }
       emitSessionsChanged(context, { sessionKey, agentId, reason: "project" });
     });
   const handled = await withSessionActorStorage(

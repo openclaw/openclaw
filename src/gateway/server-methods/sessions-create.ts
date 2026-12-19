@@ -409,6 +409,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       sessionKey ??= buildDashboardSessionKey(sessionAgentId, { incognito: p.incognito });
     }
     let preparedWorktree: PreparedGatewaySessionLifecycle | undefined;
+    let readSetupWarning: (() => string | undefined) | undefined;
     const sessionExecCwd = requestedExecNode ? requestedCwd : undefined;
     let sessionCwd = requestedExecNode ? undefined : (projectRoot ?? requestedCwd);
     let prepareLifecycle: Parameters<typeof createGatewaySession>[0]["prepareLifecycle"];
@@ -496,6 +497,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         normalizeAgentId(sessionCreation.actor.id) === agentId;
       prepareLifecycle = async (lifecycleTarget) => {
         const caller = creationParams.worktree === true && (await setupCaller());
+        const setup = caller && sessionWorktreeSetupRequest(caller);
         const prepared = await prepareSessionWorktreeCreation({
           cfg,
           target: lifecycleTarget,
@@ -512,7 +514,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           titleSource: initialTitleSource,
           currentUserMessage: message,
           useRequestedTitleSelection: Boolean(requestedModel && !personalModelSelection),
-          runSetupScript: caller && sessionWorktreeSetupRequest(caller),
+          runSetupScript: setup,
+          onSetupWarning: (warning) => {
+            readSetupWarning = () => (setup && setup.allows(lifecycleTarget) ? warning : undefined);
+          },
           signal,
           commitGuard,
           onTitleError: (error) =>
@@ -785,6 +790,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
 
     diagnostics?.mark("response");
+    const setupWarning = readSetupWarning?.();
     respond(true, {
       ok: true,
       key: created.key,
@@ -796,6 +802,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(freshSession && runError ? { runError } : {}),
       resolved: created.resolved,
       ...(createdWorktree ? { worktree: createdWorktree } : {}),
+      ...(setupWarning ? { warnings: [setupWarning] } : {}),
     });
     diagnostics?.mark("handlerExit");
     for (const reason of [freshSession ? "create" : "new", ...(runStarted ? ["send"] : [])]) {

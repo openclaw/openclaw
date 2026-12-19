@@ -108,6 +108,7 @@ it(
           projectId: project.id,
           ...(explicit ? { worktree: true } : {}),
         });
+        expect(session).not.toHaveProperty("warnings");
         expect(checkout).toHaveBeenCalledWith(
           expect.objectContaining({
             ownerId: session.key,
@@ -475,8 +476,12 @@ it.for(
         });
         const context = createContext([], () => cfg);
         context.resolveGatewayContext = () => context;
+        context.broadcastToConnIds = vi.fn();
+        context.getClientConnIds = vi.fn(() => new Set(["reconnected-viewer"]));
         discovery.mockClear();
         await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
+        expect(context.getClientConnIds).not.toHaveBeenCalled();
+        expect(context.broadcastToConnIds).not.toHaveBeenCalled();
         return discovery.mock.calls.length;
       };
       await resume("opening");

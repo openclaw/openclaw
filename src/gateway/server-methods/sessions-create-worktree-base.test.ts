@@ -45,11 +45,12 @@ const execFileAsync = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => execFileAsync("git", ["-C", cwd, ...args]);
 const readSession = (storePath: string, sessionKey: string) =>
   loadSessionEntry({ agentId: "main", sessionKey, storePath });
+type CreatedSession = { key: string; runId: string; sessionId: string; warnings?: string[] };
 const createRun = (
   params: Record<string, unknown>,
-  options: Parameters<typeof directSessionReq<{ key: string; runId: string }>>[2],
+  options: Parameters<typeof directSessionReq<CreatedSession>>[2],
 ) =>
-  requestOk<{ key: string; runId: string }>(
+  requestOk<CreatedSession>(
     "sessions.create",
     { agentId: "main", worktree: true, ...params },
     options,
@@ -63,6 +64,10 @@ const sendRun = (
 const gitUrl = "https://github.com/openclaw/openclaw.git";
 const alternatePort = "https://github.com:8443/openclaw/openclaw.git";
 const otherOrigin = "https://github.com/example/other.git";
+const skippedWarning =
+  "Repository setup was skipped because OpenClaw could not verify the selected repository. Check the repository and its Git origin before requesting a new worktree.";
+const pendingWarning =
+  "Repository setup is unconfirmed. Check the new worktree for the expected setup results before using it. If you disconnect, you may miss a warning.";
 const projectCloneMocks = vi.hoisted(() => ({ materialize: vi.fn() }));
 
 function operatorClient(scopes = ["operator.admin"]): GatewayClient {
@@ -215,7 +220,7 @@ test.each([
     const key = "agent:main:dashboard:shared-clone";
     using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
     try {
-      await requestOk(
+      const created = await requestOk(
         "sessions.create",
         {
           agentId: "main",
@@ -229,6 +234,7 @@ test.each([
             : operatorClient(),
         },
       );
+      expect(created).not.toHaveProperty("warnings");
       expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
       const entry = readSession(storePath, key);
       expect(entry?.worktree?.id).toBeDefined();
@@ -271,6 +277,45 @@ function runContext() {
     counts: { block: 0, final: 0, tool: 0 },
   });
   return { broadcast: vi.fn() };
+}
+
+function setupNoticeContext(client: GatewayClient) {
+  const other = { ...operatorClient(), connId: "other-viewer" };
+  const broadcastToConnIds = vi.fn();
+  const context = {
+    ...runContext(),
+    broadcastToConnIds,
+    getClientConnIds: (filter: (candidate: GatewayClient) => boolean) =>
+      new Set([client, other].filter(filter).map((candidate) => candidate.connId)),
+  };
+  return {
+    context,
+    expectNotice: (created: CreatedSession, expected: boolean) => {
+      const isNotice = ([event, payload]: unknown[]) =>
+        event === "agent" &&
+        typeof payload === "object" &&
+        payload &&
+        "stream" in payload &&
+        payload.stream === "notice";
+      expect(context.broadcast.mock.calls.filter(isNotice)).toHaveLength(0);
+      const notices = broadcastToConnIds.mock.calls.filter(isNotice);
+      expect(notices).toHaveLength(expected ? 1 : 0);
+      if (expected) {
+        expect(notices[0]).toEqual([
+          "agent",
+          expect.objectContaining({
+            agentId: "main",
+            sessionKey: created.key,
+            sessionId: created.sessionId,
+            runId: created.runId,
+            data: { phase: "warning", message: skippedWarning },
+          }),
+          new Set(["worktree-operator"]),
+          { sessionKeys: [created.key], agentId: "main" },
+        ]);
+      }
+    },
+  };
 }
 
 async function cleanupRun(
@@ -432,6 +477,10 @@ test.each([
   { project: "recorded port", deferred: true, allowed: false },
   { project: "multiple origins", deferred: false, allowed: false },
   { project: "rewrite at launch", deferred: true, allowed: false },
+  { project: "rewrite and disconnect", deferred: true, allowed: false },
+  { project: "rewrite and revoke", deferred: true, allowed: false },
+  { project: "no script", deferred: true, allowed: false },
+  { project: "no script", deferred: false, allowed: false },
 ] as const)(
   "project ID setup checks the selected checkout ($project, deferred: $deferred)",
   async ({ project, deferred, allowed }) => {
@@ -444,7 +493,8 @@ test.each([
     } else {
       await git(repo, "config", "protocol.https.allow", "never");
       const origin = project === "nondefault port" ? alternatePort : gitUrl;
-      const other = project === "other origin" || project === "multiple origins";
+      const other =
+        project === "other origin" || project === "multiple origins" || project === "no script";
       await git(repo, "remote", "set-url", "origin", other ? otherOrigin : origin);
       if (project === "multiple origins") {
         await git(repo, "remote", "set-url", "--add", "origin", gitUrl);
@@ -463,22 +513,36 @@ test.each([
             originUrl: project === "recorded port" ? alternatePort : gitUrl,
           });
     const key = "agent:main:dashboard:project-identity";
-    const context = runContext();
+    const client = operatorClient();
+    const connection = new AbortController();
+    client.connectionSignal = connection.signal;
+    const { context, expectNotice } = setupNoticeContext(client);
+    const onResponse = vi.fn();
     using setup = await observeSetup(repo, true);
+    if (project === "no script") {
+      await fs.unlink(path.join(repo, ".openclaw", "worktree-setup.sh"));
+    }
     const complete = repositorySetup.completeRepositoryWorktreeSetup;
     using preparation = vi.spyOn(repositorySetup, "completeRepositoryWorktreeSetup");
-    if (project === "removed" || project === "rewrite at launch") {
+    const rewrite = project.startsWith("rewrite");
+    if (project === "removed" || rewrite) {
       preparation.mockImplementationOnce(async (...args) => {
         if (project === "removed") {
           expect(await removeProjectRegistry(selected)).toBe(true);
         } else {
           await git(repo, "config", `url.${otherOrigin}.insteadOf`, gitUrl);
         }
-        return complete(...args);
+        const result = await complete(...args);
+        if (project === "rewrite and disconnect") {
+          connection.abort();
+        } else if (project === "rewrite and revoke") {
+          client.connect.scopes = ["operator.write"];
+        }
+        return result;
       });
     }
     try {
-      await createRun(
+      const created = await createRun(
         {
           key,
           projectId: selected.id,
@@ -486,7 +550,7 @@ test.each([
           worktreeBaseRef: "base",
           ...(deferred ? { message: "start" } : {}),
         },
-        { client: operatorClient(), context },
+        { client, context, onResponse },
       );
       if (deferred) {
         await settleWorkspaceRuns(context, storePath, key);
@@ -495,10 +559,20 @@ test.each([
         projectId: selected.id,
         worktree: { repoRoot: repo },
       });
-      if (project === "removed" || project === "rewrite at launch") {
+      if (project === "removed" || rewrite) {
         expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
       }
       expect(setup.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(onResponse).toHaveBeenCalledTimes(1);
+      if (deferred) {
+        expect(onResponse).toHaveBeenCalledBefore(preparation);
+      }
+      if (project === "no script") {
+        expect(created.warnings).toBeUndefined();
+      } else {
+        expect(created.warnings).toEqual([allowed || rewrite ? pendingWarning : skippedWarning]);
+      }
+      expectNotice(created, project === "rewrite at launch");
     } finally {
       await cleanupRun(context, storePath, key);
     }
@@ -539,11 +613,12 @@ test.each([
       name: "Selected",
       originUrl: gitUrl,
     });
-    const context = runContext();
+    const client = operatorClient();
+    const { context, expectNotice } = setupNoticeContext(client);
     const key = "agent:main:dashboard:setup-transport";
     using launch = await observeSetup(repo, true);
     try {
-      await createRun(
+      const created = await createRun(
         {
           key,
           projectId: selected.id,
@@ -551,7 +626,7 @@ test.each([
           worktreeBaseRef: "base",
           ...(branchRewrite ? { message: "start" } : {}),
         },
-        { client: operatorClient(), context },
+        { client, context },
       );
       if (branchRewrite) {
         await settleWorkspaceRuns(context, storePath, key);
@@ -563,6 +638,10 @@ test.each([
         branchRewrite ? otherOrigin : origin,
       );
       expect(launch.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(created.warnings).toEqual(
+        allowed ? undefined : [branchRewrite ? pendingWarning : skippedWarning],
+      );
+      expectNotice(created, branchRewrite);
     } finally {
       await cleanupRun(context, storePath, key);
     }
@@ -834,8 +913,9 @@ test.each(["fresh", "late reuse", "wrong origin", "requested port"] as const)(
   async (kind) => {
     const { workspace, storePath } = await workspaceFixture("deferred-clone");
     const key = "agent:main:dashboard:deferred-clone";
-    const context = runContext();
-    const options = { client: operatorClient(), context };
+    const client = operatorClient();
+    const { context, expectNotice } = setupNoticeContext(client);
+    const options = { client, context };
     await git(workspace, "branch", "base");
     await git(workspace, "config", "protocol.https.allow", "never");
     if (kind !== "wrong origin") {
@@ -868,7 +948,7 @@ test.each(["fresh", "late reuse", "wrong origin", "requested port"] as const)(
       },
     );
     try {
-      await createRun(
+      const created = await createRun(
         {
           key,
           projectGitUrl: kind === "requested port" ? alternatePort : gitUrl,
@@ -890,6 +970,10 @@ test.each(["fresh", "late reuse", "wrong origin", "requested port"] as const)(
       }
       expect(readSession(storePath, key)?.worktree).toBeDefined();
       expect(setup.start).toHaveBeenCalledTimes(kind === "fresh" ? 1 : 0);
+      expect(created.warnings).toEqual([
+        kind === "wrong origin" || kind === "requested port" ? skippedWarning : pendingWarning,
+      ]);
+      expectNotice(created, kind === "late reuse");
     } finally {
       await cleanupRun(context, storePath, key);
     }

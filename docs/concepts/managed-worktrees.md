@@ -230,6 +230,8 @@ Directly connected administrators (`operator.admin`) can request host setup for 
 
 OpenClaw rechecks permission before setup. Only the original request can resume setup after restart for that session and repository. Later messages can retry checkout only.
 
+Check `sessions.create` warnings. If verification fails, OpenClaw skips setup but keeps your worktree. Check the repository and Git origin before retrying. While verification is pending, confirm setup before use. Only the requester receives later warnings. Disconnects or restarts can prevent delivery.
+
 When allowed, OpenClaw runs the source repository’s executable `.openclaw/worktree-setup.sh` in the new worktree with these variables.
 
 ```text
