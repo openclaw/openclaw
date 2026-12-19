@@ -78,7 +78,7 @@ For the full key index and the other top-level config domains, see [Configuratio
 - `ssrfPolicy.dangerouslyAllowPrivateNetwork` is disabled when unset, so browser navigation stays strict by default.
 - Set `ssrfPolicy.dangerouslyAllowPrivateNetwork: true` only when you intentionally trust private-network browser navigation.
 - In strict mode, remote CDP profile endpoints (`profiles.*.cdpUrl`) are subject to the same private-network blocking during reachability/discovery checks.
-- `ssrfPolicy.allowPrivateNetwork` is retired and no longer honored; use `ssrfPolicy.dangerouslyAllowPrivateNetwork` instead.
+- `ssrfPolicy.allowPrivateNetwork` is retired and invalid; rename it to `ssrfPolicy.dangerouslyAllowPrivateNetwork`. Current Doctor reports the old key but cannot rewrite it; see [retired inputs](/gateway/doctor/config-migrations#retired-inputs).
 - In strict mode, use the wildcard-aware `ssrfPolicy.allowedHostnames` for exact-host and pattern exceptions.
 - `ssrfPolicy.blockedHostnames` denies exact hosts and `*.example.com` subdomains before DNS and allow rules, including private-network exceptions. Wildcards exclude the apex; add `example.com` separately to block it. Empty or unset adds no denials.
 - Remote profiles are attach-only (start/stop/reset disabled).
