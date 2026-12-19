@@ -715,6 +715,8 @@ it("packs small optional dictionaries without installing their siblings", async 
     chat: { title: "Chat" },
     activity: { title: "Activity ".repeat(500) },
     usage: { title: "Usage ".repeat(950) },
+    agents: { title: "Agents ".repeat(8000) },
+    channels: { title: "Channels ".repeat(6300) },
     skillGroups: { title: "Groups ".repeat(300) },
     skillStatus: { title: "Status ".repeat(300) },
     nativeLinkMenu: { title: "Links ".repeat(400) },
@@ -740,12 +742,18 @@ it("packs small optional dictionaries without installing their siblings", async 
       if (typeof result !== "string") {
         throw new Error("Expected generated locale source");
       }
-      expect(assets.size).toBe(4);
+      expect(assets.size).toBe(5);
       let executable = result;
       for (const [ref, asset] of assets) {
         if (asset.fileName.includes("-group-")) {
           const medium = asset.source.includes("export const activity =");
-          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual((medium ? 32 : 8) * 1024);
+          const large = asset.source.includes("export const agents =");
+          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(
+            (large ? 120 : medium ? 32 : 8) * 1024,
+          );
+          if (large) {
+            expect(asset.source).toContain("export const channels =");
+          }
           if (medium) {
             expect(asset.source).toContain("export const usage =");
           }
@@ -765,6 +773,9 @@ it("packs small optional dictionaries without installing their siblings", async 
       await loadNamespace("activity");
       expect(catalog.activity).toEqual(source.activity);
       expect(catalog.usage).toBeUndefined();
+      await loadNamespace("agents");
+      expect(catalog.agents).toEqual(source.agents);
+      expect(catalog.channels).toBeUndefined();
       await loadAll();
       expect(catalog).toEqual(source);
     },
