@@ -1,4 +1,5 @@
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { isPromptCachePrewarmRefusal } from "@openclaw/ai/transports";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
@@ -138,6 +139,9 @@ export async function handleEmbeddedAssistantFailure(input: {
   }
   if (isSessionTranscriptTurnMismatchErrorMessage(transcriptError)) {
     throw new Error(transcriptError);
+  }
+  if (isPromptCachePrewarmRefusal(transcriptError ?? "")) {
+    return buildOutcome(input, { action: "proceed", assistantProfileFailureReason: null });
   }
   if (classifyGatewayStorageFailure(failedAssistant)) {
     return buildOutcome(input, { action: "proceed", assistantProfileFailureReason: null });

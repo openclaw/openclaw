@@ -16,6 +16,7 @@ import {
 } from "../utils/diagnostics.js";
 import { createAssistantMessageEventStream } from "../utils/event-stream.js";
 import { shortHash } from "../utils/hash.js";
+import { isPromptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import { headersToRecord } from "../utils/headers.js";
 import { repairJson } from "../utils/json-parse.js";
 import {
@@ -614,7 +615,11 @@ export function assignTransportErrorDetails(
 ): ProviderErrorProjection {
   try {
     const host = getAiTransportHost();
-    if (!signal?.aborted && host.isLogEnabled?.("provider-error", "warn") !== false) {
+    if (
+      !signal?.aborted &&
+      !isPromptCachePrewarmRefusal(error) &&
+      host.isLogEnabled?.("provider-error", "warn") !== false
+    ) {
       const record = asOptionalRecord(error);
       const response = asOptionalRecord(record?.response);
       const cause = asOptionalRecord(record?.cause);

@@ -883,6 +883,26 @@ describe("handleEmbeddedAssistantFailure", () => {
     },
   );
 
+  it("does not retry or fail over a local prompt-cache prewarm refusal", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "anthropic",
+      model: "mock-1",
+      stopReason: "error",
+      errorMessage: "Cache prewarm is not available with budget thinking.",
+      content: [],
+    });
+    setAttempt(fixture.input, assistant);
+    fixture.input.emptyErrorRetries = 0;
+
+    await expect(handleEmbeddedAssistantFailure(fixture.input)).resolves.toMatchObject({
+      action: "proceed",
+      emptyErrorRetries: 0,
+      assistantProfileFailureReason: null,
+    });
+    expectNoRecovery(fixture);
+  });
+
   it("retries a replay-safe reasoning-only assistant error before failover", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     const assistant = buildEmbeddedRunnerAssistant({
