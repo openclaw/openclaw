@@ -462,7 +462,7 @@ describe("request body too large (#194854)", () => {
   });
 
   it.each(["stop", "error"] as const)(
-    "leaves an earlier turn's images alone when a later user message is rejected (%s)",
+    "compacts instead of dropping an earlier turn's images when a later user message is rejected (%s)",
     async (stopReason) => {
       const manager = SessionManager.inMemory("/tmp/workspace");
       await seedViewImage(manager, 2);
@@ -474,14 +474,22 @@ describe("request body too large (#194854)", () => {
       );
       await manager.appendMessageAsync(makeUserMessage("here is a big attachment", 5));
       await withRecovery(manager, "run-413-later-turn", async (input) => {
+        const compact = vi.fn(async () => ({
+          ok: true,
+          compacted: true,
+          result: { summary: "done", tokensBefore: 20_000, tokensAfter: 2_000 },
+        }));
+        input.contextEngine.compact = compact;
         await expect(
           recoverEmbeddedRunOverflow({
             ...input,
             promptError: new Error("413 request entity too large"),
             attempt: makeAttemptResult({ replayMetadata: replaySafe }),
             requestModel: visionModel,
+            prepareCompactedTranscriptRetry: vi.fn(async () => {}),
           }),
-        ).resolves.toEqual({ action: "none" });
+        ).resolves.toEqual({ action: "retry" });
+        expect(compact).toHaveBeenCalledOnce();
         expect(JSON.stringify(sentToolResults(manager)[0])).toContain('"type":"image"');
       });
     },
@@ -588,9 +596,7 @@ describe("request body too large (#194854)", () => {
       input.contextEngine.compact = compact;
       const recovery = {
         ...input,
-        promptError: new Error(
-          '413 {"error":{"type":"invalid_request_error","message":"Request entity too large"}}',
-        ),
+        promptError: new Error("413 request entity too large"),
         attempt: makeAttemptResult({ replayMetadata: replaySafe }),
         requestModel: visionModel,
       };
