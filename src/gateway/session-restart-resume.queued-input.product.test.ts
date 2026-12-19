@@ -4,7 +4,9 @@ import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
@@ -22,6 +24,16 @@ it(
       const human = "OWNER_QUEUED";
       const reached = createDeferred();
       let restarted = false;
+      let wakeAttempts = 0;
+      const prepareEventTarget = sessionEventTarget.prepareSessionEventTargetForHost;
+      using _ = vi
+        .spyOn(sessionEventTarget, "prepareSessionEventTargetForHost")
+        .mockImplementation(async (eventTarget, options) => {
+          if (restarted && eventTarget.retainedScriptWake && ++wakeAttempts === 1) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+          return prepareEventTarget(eventTarget, options);
+        });
       const fixture = createChatFixture("queued-input-restart", {
         caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
         configure: (cfg) => ({
@@ -84,6 +96,13 @@ it(
           const before = fixture.requests.length;
           restarted = true;
           await fixture.restart();
+          await vi.waitFor(() => expect(wakeAttempts).toBe(1), { timeout: 15_000 });
+          await fixture.client.request("chat.send", {
+            ...target,
+            message: "OWNER_AFTER_RESTART",
+            queueMode: "followup",
+            idempotencyKey: "owner-after-restart",
+          });
           await vi.waitFor(
             async () =>
               expect(
@@ -94,6 +113,7 @@ it(
               ).toMatchObject({ status: "ok" }),
             { timeout: 30_000 },
           );
+          expect(wakeAttempts).toBe(2);
           const history = await fixture.client.request<{ messages: unknown[] }>(
             "chat.history",
             target,

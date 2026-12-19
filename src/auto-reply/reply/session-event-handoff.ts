@@ -594,10 +594,13 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
-    const scriptOrigin: ScriptWakeOrigin | undefined = scriptWake && {
+    const requester = scriptWake && readSessionEventTargetScheduledRequester(target);
+    const recordableWake =
+      requester && requester.gatewayAccessGrant === undefined ? undefined : scriptWake;
+    const scriptOrigin: ScriptWakeOrigin | undefined = recordableWake && {
       kind: "script-wake",
-      jobId: scriptWake.jobId,
-      jobRevision: scriptWake.jobRevision,
+      jobId: recordableWake.jobId,
+      jobRevision: recordableWake.jobRevision,
       policy: sha256Base64Url(
         stableStringify({
           lifecycleRevision: target.lifecycleRevision,
@@ -606,8 +609,8 @@ export function enqueueSessionEventForHost(
           deliver: options.deliver === false || target.deliver === false,
           settings,
           toolsAllow,
-          grant:
-            operatorAuthority?.grant ?? readSessionEventTargetScheduledRequester(target)?.grant,
+          grant: operatorAuthority?.grant ?? requester?.grant,
+          ...(requester ? { gatewayAccessGrant: requester.gatewayAccessGrant } : {}),
           scopes: operatorAuthority?.scopes.toSorted(),
           rolePolicy: operatorAuthority?.rolePolicy,
           hasCaller: hasSessionEventOriginatingCaller(target),

@@ -836,7 +836,14 @@ export async function admitScheduledRequesterGrant(
   requester:
     | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
     | { kind: "profile"; profileId: string },
-): Promise<{ grant: TurnGrant; ceiling?: ScheduledRequesterCeiling } | undefined> {
+): Promise<
+  | {
+      grant: TurnGrant;
+      gatewayAccessGrant: Exclude<AdmittedRunOperatorAuthority["gatewayAccessGrant"], undefined>;
+      ceiling?: ScheduledRequesterCeiling;
+    }
+  | undefined
+> {
   let enforced = false;
   try {
     let facts: Extract<Facts, { kind: "person" | "recorded" }>;
@@ -845,7 +852,7 @@ export async function admitScheduledRequesterGrant(
       const sender = { channelId: channel, accountId, senderId };
       const owner = decideChannelOwnerPrincipal(config, sender);
       if (owner) {
-        return { grant: decideTurnGrant(owner.scopes) };
+        return { grant: decideTurnGrant(owner.scopes), gatewayAccessGrant: null };
       }
       enforced = true;
       const profileId =
@@ -875,7 +882,7 @@ export async function admitScheduledRequesterGrant(
       );
       enforced = isOperatorRoleEnforcedFor(config, subject);
       if (!enforced) {
-        return { grant: decideTurnGrant(["operator.admin"]) };
+        return { grant: decideTurnGrant(["operator.admin"]), gatewayAccessGrant: null };
       }
       facts = { kind: "person", snapshot: { profileId }, agentId };
     }
@@ -884,17 +891,18 @@ export async function admitScheduledRequesterGrant(
       await prepareOperatorAdmission(facts, { getRuntimeConfig: () => config }),
     );
     admitted.release();
-    const { grant, scopes, profileId } = admitted.authority;
+    const { grant, scopes, profileId, gatewayAccessGrant } = admitted.authority;
+    const access = { grant, gatewayAccessGrant: gatewayAccessGrant ?? null };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
     if (grant.owner) {
-      return { grant };
+      return access;
     }
     const role = {
       sessions: policy?.sessions ?? { others: "write" as const },
       agents: "*" as const,
       scopes: policy?.scopes ?? scopes.filter(isOperatorScope),
     };
-    return { grant, ceiling: { profileId, scopes, role } };
+    return { ...access, ceiling: { profileId, scopes, role } };
   } catch (error) {
     if (requester.kind === "profile") {
       throw error;

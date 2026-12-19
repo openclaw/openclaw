@@ -487,16 +487,16 @@ export async function prepareSessionEventTargetForHost(
       scope.operatorAuthority = restored.authority;
     }
     if (scope?.scheduledRequester) {
+      const { requester } = scope.scheduledRequester;
+      const admission = await admitScheduledRequesterGrant(
+        getSessionEventRuntimeConfig(),
+        target.agentId,
+        requester,
+      ).catch(() => undefined);
       scope.scheduledRequester = {
-        requester: scope.scheduledRequester.requester,
-        grant: await admitScheduledRequesterGrant(
-          getSessionEventRuntimeConfig(),
-          target.agentId,
-          scope.scheduledRequester.requester,
-        ).then(
-          (admission) => admission?.grant,
-          () => undefined,
-        ),
+        requester,
+        grant: admission?.grant,
+        gatewayAccessGrant: admission?.gatewayAccessGrant,
       };
     }
     if (scope?.commandOwner) {
@@ -638,6 +638,7 @@ export function readSessionEventTargetRuntimePolicySessionKey(
 export type SessionEventScheduledRequester = Readonly<{
   requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
   grant?: TurnGrant;
+  gatewayAccessGrant?: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
 }>;
 
 export function readSessionEventTargetScheduledRequester(
