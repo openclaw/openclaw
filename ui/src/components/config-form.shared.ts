@@ -21,6 +21,7 @@ export type ConfigFormProps = {
   searchQuery?: string;
   activeSection?: string | null;
   activeSubsection?: string | null;
+  alphabeticalSections?: boolean;
   showAdvanced?: boolean;
   forceAdvancedSection?: string | null;
   onShowAdvanced: () => void;
