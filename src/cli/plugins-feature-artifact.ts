@@ -5,7 +5,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { create as createArchive } from "tar/raw";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { root } from "../infra/fs-safe.js";
+import { root, type Root } from "../infra/fs-safe.js";
 import { readPluginControlUiAssets } from "../plugins/control-ui-assets.js";
 import { safePluginInstallFileName } from "../plugins/install-paths.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
@@ -23,6 +23,27 @@ import { collectPluginsValidationResult } from "./plugins-authoring-command.js";
 import { buildPluginBundle } from "./plugins-build-bundle.js";
 
 export type PluginsPackOptions = { root?: string; out?: string; json?: boolean };
+
+function throwSkillArtifactConflict(relativePath: string): never {
+  throwExpectedCliError(
+    `Skill path ${JSON.stringify(relativePath)} conflicts with generated plugin files. Move the skill resources to a separate directory or use the regular package-install flow.`,
+  );
+}
+
+async function readSkillPackageType(source: Root, directory: string) {
+  for (let current = directory; ; current = path.dirname(current)) {
+    const manifestPath = path.join(current, "package.json");
+    if (await source.exists(manifestPath)) {
+      const manifest = await source.readJson(manifestPath);
+      return isRecord(manifest) && (manifest.type === "module" || manifest.type === "commonjs")
+        ? manifest.type
+        : undefined;
+    }
+    if (current === ".") {
+      return undefined;
+    }
+  }
+}
 
 async function packFeaturePlugin(opts: PluginsPackOptions) {
   const rootDir = await fs.realpath(path.resolve(opts.root ?? process.cwd()));
@@ -150,15 +171,30 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         await destination.create(icon.path, icon.body);
       }
     }
-    const skillDirectories = new Set(
+    const skillRoots = new Set(
       (loaded.manifest.skills ?? []).map((directory) =>
         path.relative(rootDir, path.resolve(rootDir, directory)),
       ),
     );
+    const skillDirectories = new Set(skillRoots);
     for (const directory of skillDirectories) {
-      if (directory) {
-        await destination.mkdir(directory);
+      if (!directory) {
+        throwExpectedCliError(
+          "Plugin artifact skills must be in a dedicated directory, not the package root. Move the skills or use the regular package-install flow.",
+        );
       }
+      if (!directory.split(path.sep).every(shouldSyncSkillPath)) {
+        throwExpectedCliError(
+          `Skill directory ${JSON.stringify(directory)} is inside excluded .git or node_modules content. Move the skills to a dedicated directory.`,
+        );
+      }
+      if (
+        (await destination.exists(directory)) &&
+        !(await destination.stat(directory)).isDirectory
+      ) {
+        throwSkillArtifactConflict(directory);
+      }
+      await destination.mkdir(directory);
       for await (const skillEntry of source.entries(directory)) {
         const relativePath = path.join(directory, skillEntry.name);
         if (!shouldSyncSkillPath(relativePath)) {
@@ -166,11 +202,41 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         }
         if (skillEntry.isDirectory) {
           skillDirectories.add(relativePath);
-        } else if (!(await destination.exists(relativePath))) {
+        } else if (await destination.exists(relativePath)) {
+          const staged = await destination.stat(relativePath);
+          if (
+            !staged.isFile ||
+            !(await source.readBytes(relativePath)).equals(
+              await destination.readBytes(relativePath),
+            ) ||
+            (skillEntry.mode & 0o111) !== (staged.mode & 0o111)
+          ) {
+            throwSkillArtifactConflict(relativePath);
+          }
+        } else {
           await destination.copyIn(
             relativePath,
             { root: source, relativePath },
             { overwrite: false, preserveSourceMode: true },
+          );
+        }
+      }
+    }
+    for (const directory of skillRoots) {
+      const sourceType = await readSkillPackageType(source, directory);
+      if (sourceType !== (await readSkillPackageType(destination, directory))) {
+        await destination.create(
+          path.join(directory, "package.json"),
+          `${JSON.stringify({ type: sourceType })}\n`,
+        );
+      }
+    }
+    if (skillRoots.size > 0) {
+      for (const file of files) {
+        const directory = path.dirname(path.relative(rootDir, file.path));
+        if ((await readSkillPackageType(destination, directory)) !== "module") {
+          throwExpectedCliError(
+            "Skill package metadata conflicts with the bundled backend module format. Move the skills to a separate directory or use the regular package-install flow.",
           );
         }
       }

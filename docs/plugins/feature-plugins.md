@@ -1022,7 +1022,7 @@ openclaw plugins pack --root . --out ./draft-review.tgz --json
 
 The receipt contains the absolute archive path, SHA-256 digest, plugin id, and
 `plugin_activate_artifact` request. Packing includes bundled backend dependencies,
-compiled UI, the manifest, and declared skills. Host `openclaw` imports stay external.
+compiled UI, the manifest, and [declared skills](/cli/plugins/authoring#feature-scaffold-and-artifacts). Host `openclaw` imports stay external.
 There are no install scripts or runtime package dependencies. One backend entry
 is required; separate backend runtime files need the normal reviewed package-install
 flow. Packing rejects backend references to
