@@ -1,0 +1,282 @@
+import {
+  isIrohEndpointKey,
+  type ClientRecoveryRequest,
+  type BrowserDeviceKeys,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { CeremonyRelay } from "./reset-relay.js";
+
+export type EnrollRelay = {
+  listEnrollments(
+    clawId: string,
+    holder: string,
+    signal: AbortSignal,
+  ): Promise<
+    Array<
+      { requestId: string; accountId: string; keys: BrowserDeviceKeys } & Pick<
+        ClientRecoveryRequest,
+        "peerKey" | "method"
+      >
+    >
+  >;
+  postChallenge(
+    clawId: string,
+    holder: string,
+    requestId: string,
+    request: ClientRecoveryRequest,
+    gatewaySignature: string,
+    signal: AbortSignal,
+  ): Promise<void>;
+  readProof(
+    clawId: string,
+    holder: string,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<unknown>;
+  postResult(
+    clawId: string,
+    holder: string,
+    requestId: string,
+    result: { ok: boolean; route?: string },
+    signal: AbortSignal,
+  ): Promise<void>;
+};
+
+const HOLDER_HEADER = "x-openclaw-registration-holder";
+
+/** Discovery's v2 ceremony routes over fetch. Responses are parsed, never trusted beyond shape. */
+export function createCeremonyRelay(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): CeremonyRelay & EnrollRelay {
+  const url = (path: string) => new URL(path, baseUrl).href;
+  const claw = (clawId: string) => `/v2/claws/${encodeURIComponent(clawId)}`;
+  async function call(
+    method: string,
+    path: string,
+    signal: AbortSignal,
+    holder?: string,
+    body?: unknown,
+  ) {
+    const headers: Record<string, string> = {};
+    if (holder) {
+      headers[HOLDER_HEADER] = holder;
+    }
+    if (body !== undefined) {
+      headers["content-type"] = "application/json";
+    }
+    const response = await fetchImpl(url(path), {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+    const text = await response.text();
+    return { status: response.status, json: text ? (JSON.parse(text) as unknown) : null };
+  }
+  function expect(result: { status: number; json: unknown }, ok: number[], what: string) {
+    if (!ok.includes(result.status)) {
+      throw new Error(`Discovery ${what} failed: ${result.status}`);
+    }
+    return result.json;
+  }
+  const record = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {};
+
+  return {
+    async createReset(clawId, holder, body, signal) {
+      const {
+        members,
+        ownerDevices,
+        memberDevices,
+        nodes,
+        openInvites,
+        pendingApprovals,
+        scheduledWork,
+      } = body.impact;
+      const impact = {
+        members,
+        ownerDevices,
+        memberDevices,
+        nodes,
+        openInvites,
+        pendingApprovals,
+        scheduledWork,
+      };
+      const json = record(
+        expect(
+          await call("POST", `${claw(clawId)}/reset-requests`, signal, holder, { ...body, impact }),
+          [201],
+          "reset request",
+        ),
+      );
+      if (typeof json.requestId !== "string" || typeof json.code !== "string") {
+        throw new Error("Discovery returned an invalid reset request");
+      }
+      return { requestId: json.requestId, code: json.code };
+    },
+    async readReset(clawId, holder, requestId, signal) {
+      const json = record(
+        expect(
+          await call(
+            "GET",
+            `${claw(clawId)}/reset-requests/${encodeURIComponent(requestId)}`,
+            signal,
+            holder,
+          ),
+          [200],
+          "reset read",
+        ),
+      );
+      if (typeof json.state !== "string") {
+        throw new Error("Discovery returned an invalid reset state");
+      }
+      const keys = record(json.keys);
+      const acknowledged = record(keys.acknowledged);
+      const approval = record(json.approval);
+      return {
+        state: json.state,
+        ...(typeof keys.ownerKey === "string" &&
+        typeof keys.rootPin === "string" &&
+        typeof keys.recoveryKey === "string" &&
+        typeof keys.generation === "string"
+          ? {
+              keys: {
+                generation: keys.generation,
+                ownerKey: keys.ownerKey,
+                rootPin: keys.rootPin,
+                recoveryKey: keys.recoveryKey,
+                acknowledged: {
+                  impact: acknowledged.impact === true,
+                  savedKit: acknowledged.savedKit === true,
+                },
+              },
+            }
+          : {}),
+        ...(typeof approval.operationId === "string" &&
+        typeof approval.resetDigest === "string" &&
+        typeof approval.owner === "string"
+          ? {
+              approval: {
+                operationId: approval.operationId,
+                resetDigest: approval.resetDigest,
+                owner: approval.owner,
+              },
+            }
+          : {}),
+      };
+    },
+    async postPlan(clawId, holder, requestId, body, signal) {
+      expect(
+        await call(
+          "POST",
+          `${claw(clawId)}/reset-requests/${encodeURIComponent(requestId)}/plan`,
+          signal,
+          holder,
+          body,
+        ),
+        [204],
+        "reset plan",
+      );
+    },
+    async publish(clawId, holder, requestId, body, signal) {
+      expect(
+        await call(
+          "POST",
+          `${claw(clawId)}/reset-requests/${encodeURIComponent(requestId)}/publish`,
+          signal,
+          holder,
+          body,
+        ),
+        [201],
+        "reset publication",
+      );
+    },
+    async readOutcome(operationId, signal) {
+      const result = await call(
+        "GET",
+        `/v2/reset-outcomes/${encodeURIComponent(operationId)}`,
+        signal,
+      );
+      if (result.status === 404) {
+        return null;
+      }
+      const json = record(expect(result, [200], "reset outcome"));
+      const checkpoints = record(json.checkpoints);
+      if (typeof json.resetDigest !== "string" || !checkpoints.projection || !checkpoints.route) {
+        throw new Error("Discovery returned an invalid reset outcome");
+      }
+      return {
+        resetDigest: json.resetDigest,
+        checkpoints: { projection: checkpoints.projection, route: checkpoints.route },
+      };
+    },
+    async listEnrollments(clawId, holder, signal) {
+      const json = expect(
+        await call("GET", `${claw(clawId)}/enroll-requests`, signal, holder),
+        [200],
+        "enrollment list",
+      );
+      return (Array.isArray(json) ? json : []).flatMap((entry) => {
+        const item = record(entry);
+        const keys = record(item.keys);
+        return typeof item.requestId === "string" &&
+          typeof item.accountId === "string" &&
+          isIrohEndpointKey(item.peerKey) &&
+          (item.method === "kit" || item.method === "approval") &&
+          typeof keys.ed25519 === "string" &&
+          typeof keys.mlDsa87 === "string"
+          ? [
+              {
+                requestId: item.requestId,
+                peerKey: item.peerKey,
+                method: item.method,
+                accountId: item.accountId,
+                keys: { ed25519: keys.ed25519, mlDsa87: keys.mlDsa87 },
+              },
+            ]
+          : [];
+      });
+    },
+    async postChallenge(clawId, holder, requestId, request, gatewaySignature, signal) {
+      expect(
+        await call(
+          "POST",
+          `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}/challenge`,
+          signal,
+          holder,
+          { request, gatewaySignature },
+        ),
+        [204],
+        "enrollment challenge",
+      );
+    },
+    async readProof(clawId, holder, requestId, signal) {
+      const json = record(
+        expect(
+          await call(
+            "GET",
+            `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}`,
+            signal,
+            holder,
+          ),
+          [200],
+          "enrollment read",
+        ),
+      );
+      return json.proof ?? null;
+    },
+    async postResult(clawId, holder, requestId, result, signal) {
+      expect(
+        await call(
+          "POST",
+          `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}/result`,
+          signal,
+          holder,
+          result,
+        ),
+        [204],
+        "enrollment result",
+      );
+    },
+  };
+}

@@ -61,6 +61,7 @@ export const GATEWAY_SERVER_CAPS = {
   SESSION_ABORT_KEEPS_QUEUE,
   SESSION_APPROVAL_RECIPIENTS,
   SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
+  SESSION_SIDE_CHAT: "session-side-chat-v1",
   SESSION_SCOPED_CHAT_METADATA: "session-scoped-chat-metadata",
   SESSION_SCOPED_MODEL_CATALOG: "session-scoped-model-catalog",
   PERSONAL_SESSION_PINS: "personal-session-pins",

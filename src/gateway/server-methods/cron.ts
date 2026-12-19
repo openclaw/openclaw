@@ -96,6 +96,7 @@ import {
   scopedCronJobHandler,
 } from "./cron-job-access.js";
 import { cronListHandler } from "./cron-list.js";
+import { cronListSuspendedHandler, cronReauthorizeHandler } from "./cron-reauthorize.js";
 import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
 import { cronRunHandler } from "./cron-run.js";
 import { cronRunsHandler } from "./cron-runs.js";
@@ -110,6 +111,8 @@ import { assertValidParams } from "./validation.js";
 export const cronHandlers: GatewayRequestHandlers = {
   wake: cronWakeHandler,
   "cron.list": cronListHandler,
+  "cron.listSuspended": cronListSuspendedHandler,
+  "cron.reauthorize": cronReauthorizeHandler,
   "cron.status": async ({ params, respond, context }) => {
     if (!assertValidParams(params, validateCronStatusParams, "cron.status", respond)) {
       return;
@@ -208,6 +211,14 @@ export const cronHandlers: GatewayRequestHandlers = {
         : undefined;
     if (!human.canManage(currentJob, acceptingOwner)) {
       respondCronJobNotFound(respond, jobId);
+      return;
+    }
+    if (currentJob.openClawIdSuspension) {
+      respondInvalidCronParams(
+        respond,
+        "cron.update",
+        "Reauthorize the suspended automation from the OpenClaw ID reset review.",
+      );
       return;
     }
     const accountModel =

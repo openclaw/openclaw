@@ -471,9 +471,14 @@ event subscriptions are unchanged, and no reconnect is required.
 
 Session and agent `refresh()` operations fetch new snapshots and reject on failure, so a plugin
 can display an error and offer Retry. `host.sessions.rows` is the current
-filtered, paginated session list. `host.sessions.refresh()` preserves that
-list's filters. Use `host.sessions.observe(query, onChange)` to maintain an
-independent session query without replacing it. The query accepts `agentId`,
+filtered, paginated session list. On mobile, it can stay empty until the user
+opens the navigation drawer, even when a chat is open. A missing row does not
+mean the session is unavailable. `host.sessions.refresh()` preserves the list's
+filters.
+
+If your view needs session data, use `host.sessions.observe(query, onChange)`
+to maintain an independent query without replacing the navigation list.
+The query accepts `agentId`,
 `search`, `archived` (`true`, `false`, or `"all"`), `limit`, `configuredAgentsOnly`,
 `includeGlobal`, `includeUnknown`, `excludeDock`, `includeDerivedTitles`, and
 `includeLastMessage`. The callback receives `{ result, loading, error }`,

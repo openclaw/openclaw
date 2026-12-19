@@ -103,6 +103,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   };
   return {
     ...page.actions,
+    attached: page.attached(),
     sharedOwnerVerificationUnavailable: page.sharedOwnerVerificationUnavailable,
     gateway: page.context().gateway,
     sessions: page.context().sessions,

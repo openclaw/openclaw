@@ -46,7 +46,8 @@ const SOURCE_CREDENTIAL_PREFIX = "qa-worker-source";
 const GENERATION_A_REPLY = "WORKER-GENERATION-A-OK";
 const GENERATION_B_REPLY = "WORKER-GENERATION-B-OK";
 const GENERATION_C_REPLY = "WORKER-GENERATION-C-OK";
-const OWNERSHIP_STAGES = ["factory", "policy", "wrapper", "execution"] as const;
+// Stream setup resolves policy before the factory; post-attempt fallback reporting reads it again.
+const OWNERSHIP_STAGES = ["policy", "factory", "wrapper", "execution", "policy"] as const;
 
 type Generation = "A" | "B" | "C" | "D";
 type ProducerOptions = Readonly<{ artifactBase: string; repoRoot: string }>;
@@ -420,13 +421,11 @@ function requireGenerationOwnership(params: {
   ) {
     throw new Error(`worker inference crossed provider generations: ${JSON.stringify(stages)}`);
   }
-  const [factory, policy, wrapper, execution] = stages;
+  const wrapper = stages[2];
+  const execution = stages[3];
   if (
-    factory?.modelGenerationMatches !== true ||
-    policy?.modelGenerationMatches !== true ||
-    wrapper?.modelGenerationMatches !== true ||
+    stages.some((stage) => stage.modelGenerationMatches !== true) ||
     wrapper?.streamPresent !== true ||
-    execution?.modelGenerationMatches !== true ||
     execution?.authPresent !== true ||
     execution?.baseUrlMatchesGeneration !== true
   ) {

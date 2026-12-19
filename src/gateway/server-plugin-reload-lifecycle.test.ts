@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import type { DiagnosticEventPayload } from "../infra/diagnostic-events.js";
+import {
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import { createDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import {
   PluginRuntimeApplicationError,
   projectPluginRuntimeFailure,
 } from "../plugins/lifecycle.js";
+import { capturePluginForcedRetirementObserver } from "../plugins/plugin-forced-retirement-observer.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -377,3 +384,61 @@ it.each([false, true])(
     });
   },
 );
+
+it("traces one reload root and links each call force-retired by it", async () => {
+  const events: Extract<DiagnosticEventPayload, { type: "diagnostic.phase.completed" }>[] = [];
+  const stop = onInternalDiagnosticEvent((event) => {
+    if (event.type === "diagnostic.phase.completed") {
+      events.push(event);
+    }
+  });
+  try {
+    const f = fixture();
+    const lifecycle = createPluginReloadLifecycle("operation", "reload");
+    const call = createDiagnosticTraceContext();
+    await lifecycle.run(f.ports, async (facts) => {
+      facts.phase = "dispose";
+      facts.committed = true;
+      const observe = capturePluginForcedRetirementObserver();
+      observe?.("plugin", call);
+      observe?.("other", call);
+    });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    stop();
+  }
+  const [root, interrupted, other] = events;
+  expect(events).toHaveLength(3);
+  expect(root).toMatchObject({
+    name: "gateway.plugin_reload",
+    details: {
+      root: true,
+      trigger: "reload",
+      outcome: "applied",
+      pluginIds: "plugin",
+      interruptedCalls: 2,
+    },
+  });
+  expect(interrupted).toMatchObject({
+    name: "gateway.plugin_reload.interrupted_call",
+    details: {
+      pluginId: "plugin",
+      linkTraceId: root?.trace?.traceId,
+      linkSpanId: root?.trace?.spanId,
+    },
+  });
+  expect(other).toMatchObject({ details: { pluginId: "other" } });
+  expect(interrupted?.trace?.traceId).not.toBe(root?.trace?.traceId);
+});
+
+it("does no reload tracing work when nothing consumes diagnostic phases", async () => {
+  const f = fixture();
+  const lifecycle = createPluginReloadLifecycle("operation", "reload");
+  let observer: ReturnType<typeof capturePluginForcedRetirementObserver> | null = null;
+  await lifecycle.run(f.ports, async (facts) => {
+    facts.phase = "dispose";
+    facts.committed = true;
+    observer = capturePluginForcedRetirementObserver();
+  });
+  expect(observer).toBeUndefined();
+});
