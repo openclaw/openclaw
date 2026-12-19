@@ -55,7 +55,7 @@ import {
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
 import { preparePersistentResponsesWire } from "./openai-responses-persistent-turn.js";
-import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
+import { createResponsesPromptEgressObserver as observeEgress } from "./openai-responses-prompt-observer-internal.js";
 import {
   recordResponsesReasoningState,
   restoreResponsesReasoningState,
@@ -337,7 +337,7 @@ function createResponsesTransportExecutor(config: {
           // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
           params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
         }
-        const observePrompt = createResponsesPromptEgressObserver(responsesOptions, context);
+        const observePrompt = observeEgress(responsesOptions, context, params);
         const requestStartedAt = Date.now();
         let started = false;
         const startStream = () => {

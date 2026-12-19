@@ -202,6 +202,13 @@ export type ResponsesPromptObservation = {
   expectedChars: number;
   observedChars: number;
   matchesAssembledPrompt: boolean;
+  checkpoint?: {
+    matches: boolean;
+    missing: boolean;
+    duplicate: boolean;
+    first: boolean;
+    count: number;
+  };
 };
 type ResponsesPromptObserver = (observation: ResponsesPromptObservation) => void;
 

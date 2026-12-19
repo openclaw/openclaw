@@ -3,10 +3,12 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import {
+  OPENAI_LONG_CONTEXT_LIVE_ENV,
   aggregateOpenAILongContextMetric,
   assertOpenAILongContextConfig,
   buildDenseContext,
@@ -290,6 +292,23 @@ async function requestTurn(params: {
     });
     expect(observation.data?.expectedChars).toBeGreaterThan(0);
     expect(observation.data?.observedChars).toBe(observation.data?.expectedChars);
+    if (params.phase === "first-replay" || params.phase === "post-restart") {
+      const fact = observation.data?.checkpoint;
+      if (!isRecord(fact)) {
+        throw new Error("Missing routed checkpoint observation");
+      }
+      const evidence = {
+        matches: fact.matches === true,
+        missing: fact.missing === true,
+        duplicate: fact.duplicate === true,
+        first: fact.first === true,
+        count:
+          typeof fact.count === "number" && Number.isSafeInteger(fact.count) && fact.count >= 0
+            ? fact.count
+            : null,
+      };
+      console.error(`[gateway-checkpoint] ${JSON.stringify(evidence)}`);
+    }
     // Both rejected continuation and stripped compaction can rebuild full history.
     expect(["initial", "reasoning-stripped"]).toContain(observation.data?.payloadVariant);
   }
@@ -425,6 +444,7 @@ describeLive("Gateway OpenAI long-context compaction (live)", () => {
         name: `gateway-openai-long-context-${profile.name}`,
         env: {
           OPENAI_API_KEY: settings.apiKey,
+          [OPENAI_LONG_CONTEXT_LIVE_ENV]: "1",
           OPENAI_BASE_URL: undefined,
           OPENAI_API_BASE: undefined,
           OPENCLAW_SKIP_PROVIDERS: undefined,
