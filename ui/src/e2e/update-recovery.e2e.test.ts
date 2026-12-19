@@ -81,6 +81,17 @@ suite.define(() => {
           const repair = surface.getByRole("button", { name: "Repair", exact: true });
           expect(await investigate.count()).toBe(1);
           expect(await repair.count()).toBe(1);
+          if (!dialog) {
+            for (const width of [1280, 820, 400]) {
+              await page.setViewportSize({ width, height: 960 });
+              const column = surface.locator(".updates-event__main");
+              const right = await column.evaluate((el) => el.getBoundingClientRect().right);
+              for (const button of [investigate, repair]) {
+                const edge = await button.evaluate((el) => el.getBoundingClientRect().right);
+                expect(Math.abs(edge - right)).toBeLessThan(1);
+              }
+            }
+          }
           await (dialog ? investigate : repair).click();
           await gateway.waitForRequest("sessions.create");
           const composer = page.locator(".agent-chat__input textarea:visible");
