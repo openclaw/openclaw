@@ -23,6 +23,7 @@ import { loadTelegramSendModule } from "./send-runtime.js";
 import { isNumericTelegramChatId } from "./targets.js";
 import {
   loadBindingsFromStore,
+  lookupLegacyForumBinding,
   persistBindingMutation,
   removeStoredBindingIfUnchanged,
   selectStoredTelegramBindings,
@@ -593,6 +594,13 @@ async function initializeThreadBindingManager(
             }
           };
           assertBindingCurrent();
+          // A receipt failure can keep a legacy forum out of the live inventory.
+          // Consume its exact revision with the new binding so detach cannot revive it.
+          const replaceLegacy =
+            !existing && topic?.scope === "forum" && persist
+              ? await lookupLegacyForumBinding(runtime, accountId, record.conversationId)
+              : legacy?.previous;
+          assertBindingCurrent();
           // A synchronous SDK touch can see the committed deletion before the worker
           // responds. Mark both keys pending so it cannot recreate the retired route.
           legacy?.prepare(null);
@@ -604,7 +612,7 @@ async function initializeThreadBindingManager(
               accountId,
               persist: true,
               binding: record,
-              replaceLegacy: legacy?.previous,
+              replaceLegacy,
               reason: "bind",
               throwOnError: true,
               assertCurrent: assertBindingCurrent,
@@ -831,7 +839,7 @@ async function updateTelegramBindingsBySessionKey(params: {
     const hidden = await selectStoredTelegramBindings(
       params.runtime,
       params.manager.accountId,
-      (entry) => Boolean(entry.topicEndpoint) && entry.targetSessionKey === targetSessionKey,
+      (entry) => entry.targetSessionKey === targetSessionKey,
     );
     for (const binding of hidden) {
       if (await removeStoredBindingIfUnchanged(params.runtime, binding)) {

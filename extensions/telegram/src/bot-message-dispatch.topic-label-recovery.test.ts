@@ -2,8 +2,12 @@ import { createHash } from "node:crypto";
 import { GrammyError } from "grammy";
 import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   appendAssistantMirrorMessageByIdentity,
   createBot,
@@ -73,32 +77,44 @@ describeTelegramDispatch("DM topic label recovery", () => {
   });
   afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
-  it.each(["generation", "edit", "renewal"])(
+  it.each(["admission", "generation", "endpoint", "edit", "shutdown", "renewal"])(
     "keeps automatic topic names with the receiving bot during %s",
     async (phase) => {
       const telegram = { botToken: "123456:original" };
       const context = topicContext("Review invoice", "New Thread");
       context.botUserId = 123456;
+      context.botApiEndpointId = "telegram";
       const cfg = { channels: { telegram }, session: { store: context.turn.storePath } };
+      const publish = (botToken: string, apiRoot?: string) =>
+        setRuntimeConfigSnapshot({ ...cfg, channels: { telegram: { botToken, apiRoot } } });
+      setRuntimeConfigSnapshot(cfg);
+      onTestFinished(clearRuntimeConfigSnapshot);
+      if (phase === "admission") {
+        publish("654321:replacement");
+      }
       const bot = createBot();
       const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
         if (phase === "edit") {
-          telegram.botToken = "654321:replacement";
+          publish("654321:replacement");
         }
         return true as const;
       });
       replyWith("Done");
       generateTopicLabel.mockImplementationOnce(async () => {
         if (phase === "generation") {
-          telegram.botToken = "654321:replacement";
+          publish("654321:replacement");
+        } else if (phase === "endpoint") {
+          publish(telegram.botToken, "https://example.org/test");
+        } else if (phase === "shutdown") {
+          clearRuntimeConfigSnapshot();
         } else if (phase === "renewal") {
-          telegram.botToken = "123456:renewed";
+          publish("123456:renewed");
         }
         return "Invoice review";
       });
       await dispatchAndSettle({ context, bot, cfg, streamMode: "off" });
-      expect(generateTopicLabel).toHaveBeenCalledOnce();
-      expect(edit).toHaveBeenCalledTimes(phase === "generation" ? 0 : 1);
+      expect(generateTopicLabel).toHaveBeenCalledTimes(phase === "admission" ? 0 : 1);
+      expect(edit).toHaveBeenCalledTimes(phase === "edit" || phase === "renewal" ? 1 : 0);
       const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
       const cached = await getTopicMetadata(123, 777, scope);
       if (phase === "renewal") {
