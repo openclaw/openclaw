@@ -328,7 +328,11 @@ process.exit(result.status ?? 1);
     "keeps only whole lines at the tail cut (header=$header, pad=$pad)",
     async ({ header, pad }) => {
       const output = `${header}${"x\\n".repeat(550)}src/broken.ts:1:30 bad${"!".repeat(pad)}\\n`;
-      const { checkout } = await repository(`process.stderr.write('${output}'); process.exit(42);`);
+      const { checkout } = await repository(
+        `process.stderr.write('${output}'); process.exit(42);`,
+        ">=1",
+        true,
+      );
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       vi.stubEnv("GIT_COMMIT", "");
       vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
