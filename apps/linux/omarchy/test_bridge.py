@@ -11,7 +11,24 @@ import threading
 import time
 import unittest
 
+from bridge import project
+
 FIXTURE = Path(__file__).with_name('fixture_bridge.py').resolve()
+
+
+class SessionProjectionTests(unittest.TestCase):
+    def test_snapshot_keeps_legacy_and_explicit_session_owners_distinct(self):
+        key = 'agent:builder:review:today'
+        recent = {'sessions': [
+            {'key': key}, {'key': key, 'agentId': 'research'}, {'key': 'shared:review'},
+        ]}
+        sessions = project({}, recent, {})['sessions']
+        self.assertCountEqual(
+            [(row['agentId'], row['key']) for row in sessions],
+            [('builder', key), ('research', key), ('', 'shared:review')],
+        )
+        for row in sessions:
+            self.assertEqual(json.loads(row['id']), [row['agentId'], row['key']])
 
 
 class BridgeContract(unittest.TestCase):
@@ -210,7 +227,6 @@ class BridgeContract(unittest.TestCase):
         self.assertTrue(result['uncertain'])
         self.assertEqual(result['sessionKey'], 'agent:builder:review')
         self.assertNotIn('private connection detail', json.dumps(result))
-        # A follow-up read is a protocol barrier after the failed send.
         self.assertTrue(self.request('snapshot')['ok'])
         self.assertEqual(len(self.calls(method='chat.send')), 1)
 
