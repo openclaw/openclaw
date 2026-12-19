@@ -312,6 +312,8 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       .spyOn(bashProcessDurable, "canStartDurableExecProcess")
       .mockResolvedValue(true);
     const active = {
+      channel: "stable",
+      autoEnabled: true,
       campaign: {
         id: "camp-h",
         state: "countdown",
@@ -320,7 +322,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
         forceAtMs: now + 900_000,
         updatedAtMs: now,
       },
-    } as NonNullable<ReturnType<typeof updateStatusState.getUpdateSchedule>>;
+    } satisfies NonNullable<ReturnType<typeof updateStatusState.getUpdateSchedule>>;
     const ctx = { agentId: "main", sessionKey: "agent:main:main", config: {} };
     const toolNames = () => ["exec", "process"];
     try {
