@@ -224,7 +224,6 @@ run_gateway_up() {
   if ! docker compose "${compose_args[@]}" "${up_args[@]}" openclaw-host-locality; then
     echo "WARNING: Local HTTP sign-in helper could not start. Gateway startup will continue." >&2
     echo "  Use HTTPS for browser sign-in: https://docs.openclaw.ai/gateway/stable-https-url" >&2
-    echo "  Or use the terminal: ${COMPOSE_HINT} run --rm openclaw-cli tui" >&2
   fi
 }
 
