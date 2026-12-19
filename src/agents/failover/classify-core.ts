@@ -360,7 +360,14 @@ export function classifyFailoverSignalCore(
   }
   const codeReason =
     classifyFailoverReasonFromCode(signal.code) ??
-    classifyFailoverReasonFromCode(parseApiErrorInfo(signal.message)?.code);
+    classifyFailoverReasonFromCode(parseApiErrorInfo(signal.message)?.code) ??
+    // A validation code in a provider body keeps the request terminal, even when outage
+    // evidence lifts the generic invalid-request type.
+    (signal.details?.some(
+      (detail) => classifyFailoverReasonFromCode(parseApiErrorInfo(detail)?.code) === "format",
+    )
+      ? "format"
+      : null);
   const effectiveMessageClassification = providerPluginReason
     ? toPluginClassification(providerPluginReason)
     : codeReason === "format"

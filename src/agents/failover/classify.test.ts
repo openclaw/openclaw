@@ -127,6 +127,19 @@ describe("failover classification", () => {
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
   });
 
+  it("keeps a 5xx validation code carried only in a detail body terminal", () => {
+    const signal = {
+      status: 502,
+      retryAfterMs: 15_000,
+      errorType: validation.errorType,
+      message: `502 ${rejected.message}; Retry-After: 15 seconds`,
+      details: [JSON.stringify({ error: { ...validationError, message: rejected.message } })],
+    };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+  });
+
   it.each([400, 429, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };
     const classification = classifyFailoverSignal(signal, {
