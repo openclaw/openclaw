@@ -23,6 +23,7 @@ const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
 const offerCompact = process.argv.slice(3).includes("--offer-compact");
+const steering = process.argv.includes("--steering");
 const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
@@ -116,10 +117,13 @@ async function holdControl(name, value) {
 agent()
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
+    ...(steering ? { _meta: { steering: { supported: true } } } : {}),
     agentCapabilities: {
       loadSession,
       sessionCapabilities: { close: {} },
-      ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
+      ...(imagePrompts || process.argv.includes("--no-image-prompts")
+        ? { promptCapabilities: { image: imagePrompts } }
+        : {}),
       ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
       ...(antigravity ? { _meta: { antigravity: { tier: true } } } : {}),
     },
@@ -193,6 +197,43 @@ agent()
       }
       await save(sessionId);
       return { configOptions: configOptions(state) };
+    },
+  )
+  .onRequest(
+    "_session/steering",
+    (params) => params,
+    async ({ params: { sessionId, prompt } }) => {
+      const state = sessions.get(sessionId);
+      if (!steering || !state?.holding) {
+        return { outcome: "promptRequired" };
+      }
+      const text = prompt
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+      const files = imagePrompts ? [] : JSON.parse(text.split("\n").at(-1));
+      const images = prompt.filter((part) => part.type === "image");
+      const buffers = images.map((part) => Buffer.from(part.data, "base64"));
+      for (const { path: filePath } of files) {
+        buffers.push(await fs.readFile(filePath));
+      }
+      const { default: photon } = await import("@silvia-odwyer/photon-node");
+      const pixels = buffers.map((bytes) => {
+        const image = photon.PhotonImage.new_from_byteslice(bytes);
+        try {
+          return Buffer.from(image.get_raw_pixels().subarray(0, 3)).toString("hex");
+        } finally {
+          image.free();
+        }
+      });
+      (state.steers ??= []).push({
+        text,
+        files,
+        native: images.map((part) => part.mimeType),
+        pixels,
+      });
+      await save(sessionId);
+      return { outcome: "injected" };
     },
   )
   .onRequest(methods.agent.session.prompt, async ({ client, params: { sessionId, prompt } }) => {
@@ -272,7 +313,9 @@ agent()
       });
     }
     if (holdPromptReply) {
+      state.holding = true;
       await holdControl("prompt-reply", sessionId);
+      state.holding = false;
       await client.notify(methods.client.session.update, {
         sessionId,
         update: {

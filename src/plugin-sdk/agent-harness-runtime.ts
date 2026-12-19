@@ -483,8 +483,16 @@ export type {
 } from "../agents/codex-mcp-config.types.js";
 export { normalizeProviderToolSchemas } from "../agents/embedded-agent-runner/tool-schema-runtime.js";
 
-export async function detectAndLoadAgentHarnessPromptImages(params: {
+type SteerImageFileParams = {
+  delivery: "steer-files";
+  options: EmbeddedAgentQueueMessageOptions;
+  signal?: AbortSignal;
+};
+
+type HarnessPromptImageParams = {
   prompt: string;
+  delivery?: "steer";
+  signal?: AbortSignal;
   userTurnTranscriptRecorder?: EmbeddedAgentQueueMessageOptions["userTurnTranscriptRecorder"];
   workspaceDir: string;
   agentWorkspaceDir?: string;
@@ -497,14 +505,31 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
   workspaceOnly?: boolean;
   localRoots?: readonly string[];
   sandbox?: { root: string; bridge: SandboxFsBridge };
-}): Promise<{
+};
+
+export function detectAndLoadAgentHarnessPromptImages(
+  params: SteerImageFileParams,
+): Promise<Array<{ reference: string; physicalPath: string }> | undefined>;
+export function detectAndLoadAgentHarnessPromptImages(params: HarnessPromptImageParams): Promise<{
   images: ImageContent[];
   imageFactIndexes: Array<number | null>;
   detectedRefs: Array<{ raw: string; resolved: string; type: "path" | "media-uri" }>;
   loadedCount: number;
   skippedCount: number;
   failedMediaCount: number;
-}> {
+}>;
+export async function detectAndLoadAgentHarnessPromptImages(
+  params: SteerImageFileParams | HarnessPromptImageParams,
+) {
+  if (params.delivery === "steer-files") {
+    const { resolveInboundPromptImageFiles } =
+      await import("../agents/embedded-agent-runner/run/images.js");
+    const { images, imageOrder, media, userTurnTranscriptRecorder } = params.options;
+    return resolveInboundPromptImageFiles(
+      { delivery: "steer", existingImages: images, imageOrder, media, userTurnTranscriptRecorder },
+      params.signal,
+    );
+  }
   const [
     { resolveImageSanitizationLimits },
     { detectAndLoadPromptImages },
@@ -517,30 +542,34 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
     import("../media/session-media-local-roots.js"),
   ]);
 
-  return detectAndLoadPromptImages({
-    prompt: params.prompt,
-    workspaceDir: params.workspaceDir,
-    agentWorkspaceDir: params.agentWorkspaceDir,
-    model: params.model,
-    existingImages: params.existingImages,
-    imageOrder: params.imageOrder,
-    media: params.media,
-    userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
-    maxBytes: MAX_IMAGE_BYTES,
-    maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
-    workspaceOnly: params.workspaceOnly,
-    localRoots:
-      params.localRoots ??
-      (params.agentId && !params.workspaceOnly
-        ? sessionMediaLocalRoots({
-            cfg: params.config,
-            agentId: params.agentId,
-            sessionWorkspaceDir: params.workspaceDir,
-            sessionOnly: true,
-          })
-        : undefined),
-    sandbox: params.sandbox,
-  });
+  return detectAndLoadPromptImages(
+    {
+      prompt: params.prompt,
+      delivery: params.delivery,
+      workspaceDir: params.workspaceDir,
+      agentWorkspaceDir: params.agentWorkspaceDir,
+      model: params.model,
+      existingImages: params.existingImages,
+      imageOrder: params.imageOrder,
+      media: params.media,
+      userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+      maxBytes: MAX_IMAGE_BYTES,
+      maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
+      workspaceOnly: params.workspaceOnly,
+      localRoots:
+        params.localRoots ??
+        (params.agentId && !params.workspaceOnly
+          ? sessionMediaLocalRoots({
+              cfg: params.config,
+              agentId: params.agentId,
+              sessionWorkspaceDir: params.workspaceDir,
+              sessionOnly: true,
+            })
+          : undefined),
+      sandbox: params.sandbox,
+    },
+    params.signal,
+  );
 }
 
 export async function loadAgentHarnessMcpConfig(

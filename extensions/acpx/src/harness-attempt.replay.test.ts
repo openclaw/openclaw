@@ -146,7 +146,7 @@ async function resumeAfterInterruptedRequest(
   }
   const current = ids.get("current") ?? "";
   const runtime = {
-    advertisesAntigravity: vi.fn(async () => false),
+    getAgentCapabilities: vi.fn(async () => ({})),
     advertisesHttpMcp: vi.fn(async () => false),
     advertisesSystemPromptAppend: vi.fn(async () => false),
     getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),

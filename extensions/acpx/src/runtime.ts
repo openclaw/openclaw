@@ -1517,10 +1517,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     );
   }
 
-  async advertisesAntigravity(input: { handle: OpenClawRuntimeHandle }): Promise<boolean> {
+  async getAgentCapabilities(input: { handle: OpenClawRuntimeHandle }) {
     return await this.runWithOperationSnapshot(
       input.handle,
-      async ({ record }) => record?.agentCapabilities?._meta?.antigravity != null,
+      async ({ record }) => record?.agentCapabilities,
     );
   }
 

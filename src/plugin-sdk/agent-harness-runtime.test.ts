@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, assert, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { log as runnerLog } from "../agents/embedded-agent-runner/logger.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../agents/embedded-agent-runner/run-state.js";
@@ -17,6 +18,8 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import * as diagnosticActivity from "../logging/diagnostic-run-activity.js";
+import { saveMediaBuffer } from "../media/store.js";
+import * as webMedia from "../media/web-media.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
@@ -39,6 +42,7 @@ import {
   clearActiveEmbeddedRun as clear,
   compactCatalogForSkillRead,
   deliverAgentHarnessUserInputPrompt as deliverPrompt,
+  detectAndLoadAgentHarnessPromptImages,
   formatAgentHarnessUserInputPrompt as formatPrompt,
   queueAgentHarnessMessage as queue,
   setActiveEmbeddedRun as register,
@@ -223,6 +227,33 @@ it.each([
 });
 
 describe("agent harness runtime SDK facade", () => {
+  it("loads inbound image bytes for native steering but not file references", async () => {
+    await withOpenClawTestState({ label: "sdk-steer-files", applyEnv: true }, async (state) => {
+      const upload = await saveMediaBuffer(
+        createSolidPngBuffer(2, 2, { r: 1, g: 2, b: 3 }),
+        "image/png",
+      );
+      const reference = `media://inbound/${upload.id}`;
+      const media = [{ kind: "image" as const, url: reference }];
+      using hydrate = vi.spyOn(webMedia, "loadWebMediaRaw");
+      const files = await detectAndLoadAgentHarnessPromptImages({
+        delivery: "steer-files",
+        options: { media },
+      });
+      expect(files).toEqual([{ reference, physicalPath: upload.path }]);
+      expect(hydrate).not.toHaveBeenCalled();
+      const native = await detectAndLoadAgentHarnessPromptImages({
+        delivery: "steer",
+        prompt: "",
+        workspaceDir: state.workspaceDir,
+        model: { input: ["image"] },
+        media,
+      });
+      expect(native.images).toHaveLength(1);
+      expect(hydrate).toHaveBeenCalledOnce();
+    });
+  });
+
   it("keeps skill descriptions by default for SDK callers", () => {
     const catalog = `<available_skills>
   <skill>

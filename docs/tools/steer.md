@@ -100,7 +100,10 @@ like any other run when the agent supports it: a message sent while the turn is
 running or still starting joins that turn, in the order it was sent. Antigravity
 1.5.0 and later, and agents that advertise ACP steering, support it. With other
 agents, or when the turn has already ended, the message runs as a follow-up turn.
-Images always run as a follow-up turn.
+Once the turn is running, agents that accept image prompts receive the images
+inline. Other steerable agents receive file references and local paths instead.
+If startup fails or an attachment cannot be prepared, the message and its images
+stay together for the next turn.
 
 Use `/acp steer` when the target is an ACP harness session:
 
