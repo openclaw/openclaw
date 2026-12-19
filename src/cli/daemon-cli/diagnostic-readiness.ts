@@ -160,7 +160,12 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
                   ? { status: "unknown", missingUnit: true }
                   : readNativeRuntime();
               }
-              return readNativeRuntime();
+              const runtime = await readNativeRuntime();
+              // A resident service wrapper leaves the Gateway more than one level below
+              // the service process; the live lease names the Gateway process itself.
+              return runtime.status === "running" && owner?.state === "live"
+                ? { ...runtime, pid: owner.pid }
+                : runtime;
             },
           },
         }),
