@@ -1405,12 +1405,23 @@ function sourceCommits(base, target, mainRef, releaseProvenance, githubNodes) {
       canonicalMainCommitsByReleaseCommit.set(commit.hash, []);
       continue;
     }
-    const explicit = [
-      ...cherryPickOrigins(commit.body)
-        .map((origin) => mainCommitsByHash.get(origin))
-        .filter(Boolean),
-      ...(mainCommitsByOrigin.get(commit.hash) ?? []),
-    ];
+    const origins = cherryPickOrigins(commit.body)
+      .map((origin) => mainCommitsByHash.get(origin))
+      .filter(Boolean);
+    const explicit = [];
+    for (const origin of origins) {
+      if (
+        originsBeforeMainRange.has(origin.hash) &&
+        origins.some((source) => cherryPickOrigins(source.body).includes(origin.hash)) &&
+        !pathsOverlap(withChangedPaths(commit).changedPaths, withChangedPaths(origin).changedPaths)
+      ) {
+        const historicalPr = mergeTitlePullRequest(origin.subject);
+        commit.references = commit.references.filter((number) => number !== historicalPr);
+        continue;
+      }
+      explicit.push(origin);
+    }
+    explicit.push(...(mainCommitsByOrigin.get(commit.hash) ?? []));
     if (explicit.length > 0) {
       const matches = [...new Set(explicit.map((candidate) => candidate.hash))];
       canonicalMainCommitsByReleaseCommit.set(commit.hash, matches);

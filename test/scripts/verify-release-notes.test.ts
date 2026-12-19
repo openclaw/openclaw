@@ -759,7 +759,9 @@ console.log(JSON.stringify({ data }));
   );
 
   it("batches merge metadata, skips carrier lookups, and replays a warm snapshot", () => {
-    const { cwd, base } = seedRepository("openclaw-release-notes-batched-", "main");
+    const { cwd } = seedRepository("openclaw-release-notes-batched-", "main");
+    writeFileSync(join(cwd, "fixture.txt"), "historical\n");
+    const base = commitAll(cwd, "test: historical fixture (#1999)");
     const count = 237;
     importLinearCommits(
       cwd,
@@ -773,7 +775,7 @@ console.log(JSON.stringify({ data }));
     writeFileSync(join(cwd, "playback.txt"), "fixed\n");
     const original = commitAll(
       cwd,
-      "fix: original playback (#2000)\n\nCo-authored-by: Original Helper <helper@example.invalid>",
+      `fix: original playback (#2000)\n\n* test: historical fixture (#1999)\n(cherry picked from commit ${base})\nCo-authored-by: Original Helper <helper@example.invalid>`,
     );
     const merges = Object.fromEntries(
       git(cwd, ["log", "--format=%H %s", base + ".." + original])
@@ -782,13 +784,14 @@ console.log(JSON.stringify({ data }));
     );
     git(cwd, ["checkout", "-q", "release"]);
     const legacy = commitAll(cwd, "chore: older merge with a contextual issue (#3000)");
+    merges[1999] = base;
     merges[4000] = legacy;
     git(cwd, ["cherry-pick", "-x", original]);
     git(cwd, [
       "commit",
       "--amend",
       "-qm",
-      "fix: carry playback\n\n(cherry picked from commit " +
+      `fix: carry playback\n\n* test: historical fixture (#1999)\n(cherry picked from commit ${base})\n(cherry picked from commit ` +
         original +
         ")\nCo-authored-by: Release Helper <carrier@example.invalid>",
     ]);
@@ -843,6 +846,7 @@ console.log(JSON.stringify({ data }));
     ]);
     const manifest = readManifest(cwd);
     expect(manifest.schemaVersion).toBe(3);
+    expect(manifest.pullRequests).not.toContainEqual(expect.objectContaining({ number: 1999 }));
     expect(manifest.pullRequests).toHaveLength(count + 2);
     expect(manifest.pullRequests).toEqual(
       expect.arrayContaining([expect.objectContaining({ number: 4000 })]),
