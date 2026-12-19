@@ -159,7 +159,7 @@ export async function prepareJointBinding(
     source.binding === local &&
     isDeepStrictEqual(local.inputs(), input) &&
     (!trust || (registered?.() === true && matchesInventory(trust, inventory, source))) &&
-    local.hasSigningKeyCustody(structuredClone(approval)) === true;
+    local.hasSigningKeyCustody(structuredClone(approval));
   if (!valid()) {
     return null;
   }
@@ -186,7 +186,7 @@ export async function prepareJointBinding(
             : [],
         ),
     assertApproved() {
-      if (!valid() || local.approves(structuredClone(approval)) !== true) {
+      if (!valid() || !local.approves(structuredClone(approval))) {
         throw new Error("OpenClaw ID binding approval expired or changed");
       }
     },

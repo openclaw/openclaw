@@ -152,7 +152,7 @@ export async function createLiveAuthority(
       equal(approval, candidate.approval) &&
       inputs.approvesSetup(candidate.connection, structuredClone(approval), {
         ...candidate.keys,
-      }) === true
+      })
     );
   }
   function subjectFor(binding: ClientTrust["binding"]) {
@@ -551,12 +551,12 @@ export async function createLiveAuthority(
       }
       return null;
     },
-    async answerBrowserChannel({
+    answerBrowserChannel: async ({
       clientKey,
       serverKey,
       channelBinding,
       hello,
-    }: BrowserChannelStart) {
+    }: BrowserChannelStart) => {
       if (
         !(hello instanceof Uint8Array) ||
         hello.length !== 32 ||
@@ -741,7 +741,7 @@ export async function createLiveAuthority(
         }
       }
     },
-    prepareDevice: recovery.prepare,
+    prepareDevice: recovery.prepare.bind(recovery),
     async commitDevice(connection: object, operationId: string, proof: unknown) {
       const ok = await recovery.complete(connection, operationId, proof);
       if (ok) {
@@ -785,7 +785,7 @@ export async function createLiveAuthority(
       },
       status: () => registration.status(),
     },
-    status: recovery.status,
+    status: recovery.status.bind(recovery),
   };
   return { authority, api };
 }

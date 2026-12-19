@@ -71,7 +71,8 @@ async function serve(
   start: TunnelStartMessage,
   takeOver: (handle: (message: GatewayToTunnelMessage) => void) => void,
 ) {
-  if (start.browserChannel !== undefined && start.browserChannel !== true) {
+  const browserChannel: unknown = start.browserChannel;
+  if (browserChannel !== undefined && browserChannel !== true) {
     throw new Error("Invalid browser channel mode");
   }
   const bridge = start.browserChannel

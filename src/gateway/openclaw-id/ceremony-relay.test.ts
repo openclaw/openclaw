@@ -15,7 +15,10 @@ it.each([null, { suspended: 2, retained: 0 }])(
     };
     let body: unknown;
     const relay = createCeremonyRelay("https://discovery.example.test", async (_, init) => {
-      body = JSON.parse(String(init?.body));
+      if (typeof init?.body !== "string") {
+        throw new Error("expected a JSON request body");
+      }
+      body = JSON.parse(init.body);
       return Response.json({ requestId: "request", code: "ABCD2345" }, { status: 201 });
     });
     await relay.createReset(

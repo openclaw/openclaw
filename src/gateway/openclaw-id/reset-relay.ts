@@ -60,7 +60,7 @@ export type CeremonyRelay = {
     signal: AbortSignal,
   ): Promise<{
     resetDigest: string;
-    checkpoints: { projection: Head["checkpoint"]; route: Head["route"] };
+    checkpoints: { projection: unknown; route: unknown };
   } | null>;
 };
 

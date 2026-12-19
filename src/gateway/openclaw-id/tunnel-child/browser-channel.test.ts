@@ -113,7 +113,7 @@ async function setup(answer: AnswerBrowserChannel) {
   const socketPath = join(tmpdir(), `channel-${randomUUID()}.sock`);
   const seen: string[] = [];
   const upstream = createServer((req, res) => {
-    seen.push(`${req.url}:${req.headers["x-openclaw-id-channel-id"]}`);
+    seen.push(`${req.url}:${String(req.headers["x-openclaw-id-channel-id"])}`);
     res.end("ok");
   });
   upstream.listen(socketPath);
@@ -155,7 +155,8 @@ describe.skipIf(!binding)("browser admission over native loopback", () => {
       kind: "setup",
       initial: { ...r.initial, role: "owner" },
     });
-    const { sign } = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(1));
+    const derived = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(1));
+    const sign = derived.sign.bind(derived);
     const { signer } = await createBrowserDevice(nativeMlDsa87);
     const state = { binding: plan.binding, bindingDigest: plan.bindingDigest, previous: null };
     const scopeDigest = bytesToBase64url(randomBytes(32));
@@ -202,7 +203,7 @@ describe.skipIf(!binding)("browser admission over native loopback", () => {
           channelBinding: new Uint8Array(conn.tlsExporterBinding()),
         },
         nativeMlDsa87,
-        signer.sign,
+        signer.sign.bind(signer),
       );
       await writeFrame(send, browser.hello);
       const challenge = await reader.next(4659);

@@ -1,7 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type {
-  AuthorityState,
-  SignedStatement,
+import {
+  sameGeneration,
+  type AuthorityState,
+  type SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { prepareCorePluginStateReplacement } from "../../plugin-state/plugin-state-store.js";
 import type { ClientTrust } from "./client-trust.js";
@@ -255,8 +256,8 @@ export async function readStoredClaw(): Promise<StoredClaw | undefined> {
         !generationLineageSchema.safeParse(lineage).success ||
         lineage.clawId !== record.claw_id ||
         lineage.clawId !== predecessor.clawId ||
-        lineage.generation !== predecessor.generation ||
-        lineage.generation === header.binding.generation
+        !sameGeneration(lineage, predecessor) ||
+        sameGeneration(lineage, header.binding)
       ) {
         throw new Error("Invalid retiring OpenClaw ID generation; reconcile the pending reset");
       }

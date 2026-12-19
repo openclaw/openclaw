@@ -19,7 +19,11 @@ async function deriveSigner(seed: Buffer) {
   try {
     const signer = await nativeRecoveryMlDsa87.derive(bytes);
     const gatewayKey = bytesToBase64url(signer.publicKey);
-    return { gatewayKey, gatewayKeyId: await gatewayKeyId(gatewayKey), sign: signer.sign };
+    return {
+      gatewayKey,
+      gatewayKeyId: await gatewayKeyId(gatewayKey),
+      sign: signer.sign.bind(signer),
+    };
   } finally {
     bytes.fill(0);
   }

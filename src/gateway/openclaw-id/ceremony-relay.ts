@@ -31,7 +31,7 @@ export type EnrollRelay = {
     holder: string,
     requestId: string,
     signal: AbortSignal,
-  ): Promise<unknown | null>;
+  ): Promise<unknown>;
   postResult(
     clawId: string,
     holder: string,
@@ -207,10 +207,7 @@ export function createCeremonyRelay(
       }
       return {
         resetDigest: json.resetDigest,
-        checkpoints: structuredClone(json.checkpoints) as {
-          projection: never;
-          route: never;
-        },
+        checkpoints: { projection: checkpoints.projection, route: checkpoints.route },
       };
     },
     async listEnrollments(clawId, holder, signal) {

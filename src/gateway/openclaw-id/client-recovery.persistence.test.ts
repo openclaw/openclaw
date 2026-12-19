@@ -566,7 +566,7 @@ it("keeps a committed reset closed across restart until exact successor publicat
     } finally {
       await service.stop();
     }
-    cron = resetCron(state.stateDir, scheduler, api.resumeSuspension);
+    cron = resetCron(state.stateDir, scheduler, () => api.resumeSuspension());
     await cron.start();
     expect(api.status()).toMatchObject({
       generation: "g2",
@@ -746,7 +746,7 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
     cron = resetCron(
       state.stateDir,
       scheduler,
-      recovery.resumeSuspension,
+      () => recovery.resumeSuspension(),
       executed,
       () => authority.current()?.client_trust?.pendingReset?.lineage,
     );
@@ -791,7 +791,7 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
     await cron.waitForIdle();
     await closeOpenClawStateDatabaseAsync();
     const reopened = (await open()).clientRecovery;
-    cron = resetCron(state.stateDir, scheduler, reopened.resumeSuspension);
+    cron = resetCron(state.stateDir, scheduler, () => reopened.resumeSuspension());
     await expect(cron.start()).rejects.toThrow(/suspension pending/);
     await expect(cron.run(remote.id, "force")).rejects.toThrow(/suspension pending/);
     installed = true;
@@ -1037,7 +1037,6 @@ it("retains a scheduled grant across a jointly signed key change", async ({ stat
   const scheduler = createTestGatewayScheduler();
   let cron = resetCron(state.stateDir, scheduler);
   const {
-    source,
     owner,
     member,
     authority,
@@ -1080,7 +1079,7 @@ it("retains a scheduled grant across a jointly signed key change", async ({ stat
         snapshot: fixture.snapshot,
       },
     });
-    const stream = await cron.add(
+    await cron.add(
       { ...timer, enabled: false, schedule: { kind: "stream", command: ["echo"] } },
       { streamOperatorSource: fixture.snapshot },
     );
@@ -1323,7 +1322,7 @@ it("rejects an upgrade after the current registration is superseded and restores
     dispatch.mockRestore();
   }
   const registrationOwner = source.exclusiveRegistration!;
-  const current = registrationOwner.current;
+  const current = registrationOwner.current.bind(registrationOwner);
   registrationOwner.current = (binding) => current({ ...binding, bindingDigest: digest(88) });
   expect(await recovery.prepareBinding()).toBeNull();
   registrationOwner.current = (binding) => ({ ...current(binding)!, run: Symbol("another run") });
@@ -1429,6 +1428,7 @@ type RuntimeStart = Parameters<typeof import("./tunnel-runtime.js").startTunnelR
   ) => Promise<{ challenge: Bytes; finish(frame: Bytes): Promise<BrowserChannelAdmission> } | null>;
 };
 const tunnel = vi.hoisted(() => ({ push: vi.fn(), start: vi.fn<(input: RuntimeStart) => void>() }));
+// mock-isolation: The tunnel child is external transport; tests observe its start input and membership pushes.
 vi.mock("./tunnel-runtime.js", () => ({
   startTunnelRuntime: async (input: RuntimeStart) => {
     tunnel.start(input);
@@ -1824,7 +1824,7 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     installed = true;
     const reopened = (await open()).clientRecovery;
     expect(reopened.status()?.revision).toBe(1);
-    cron = resetCron(state.stateDir, scheduler, reopened.resumeSuspension);
+    cron = resetCron(state.stateDir, scheduler, () => reopened.resumeSuspension());
     await cron.start();
     expect((await cron.readJob(other.id))?.enabled).toBe(false);
     expect((await cron.readJob(local.id))?.enabled).toBe(true);
@@ -2591,7 +2591,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
           scopeDigest: request.scopeDigest,
         },
         nativeMlDsa87,
-        signer.sign,
+        signer.sign.bind(signer),
       );
     expect(await live.answerBrowserChannel({ ...probe, serverKey: peer(22) })).toBeNull();
     expect(await live.answerBrowserChannel({ ...probe, clientKey: peer(20) })).toBeNull();

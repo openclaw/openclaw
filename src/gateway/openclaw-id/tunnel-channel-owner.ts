@@ -19,7 +19,7 @@ export type BrowserChannelAdmission = {
     grantId: string;
     scopeDigest: string;
   }>;
-  isCurrent(): boolean;
+  isCurrent: () => boolean;
 };
 type Challenge = { challenge: Bytes; finish(response: Bytes): Promise<BrowserChannelAdmission> };
 export type BrowserChannelOwner = (start: BrowserChannelStart) => Promise<Challenge | null>;

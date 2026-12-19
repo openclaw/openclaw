@@ -31,10 +31,9 @@ export async function handleOpenClawIdReset(opts: GatewayRequestHandlerOptions):
     refuse(opts, "not_available", "Reset remote access needs OpenClaw ID v2 with Discovery");
     return;
   }
-  const params =
-    opts.params && typeof opts.params === "object" ? (opts.params as Record<string, unknown>) : {};
+  const { action } = opts.params;
   try {
-    switch (params.action) {
+    switch (action) {
       case "preview": {
         const impact = await service.resetImpact("local_operator");
         if ("ok" in impact && !impact.ok) {
@@ -63,7 +62,7 @@ export async function handleOpenClawIdReset(opts: GatewayRequestHandlerOptions):
         opts.respond(true, { cancelled: live.reset.cancel() });
         return;
       default:
-        refuse(opts, "malformed", `unknown action ${String(params.action)}`);
+        refuse(opts, "malformed", `unknown action ${String(action)}`);
     }
   } catch (error) {
     refuse(opts, "failed", error instanceof Error ? error.message : String(error));

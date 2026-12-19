@@ -8,6 +8,7 @@ import {
   type BrowserDeviceKeys,
   type ClientRecoveryRequest,
   isIrohEndpointKey,
+  sameGeneration,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import {
@@ -304,7 +305,7 @@ export function createClientRecoveryOperations(owner: {
           const current = await load();
           const trust = current?.client_trust;
           if (!current || !trust?.delivery || trust.pendingReset || !trust.publicBinding) {
-            return;
+            return undefined;
           }
           if (replace && trust.delivery !== replace) {
             throw new Error("OpenClaw ID publication superseded");
@@ -330,12 +331,12 @@ export function createClientRecoveryOperations(owner: {
         });
       const original = await stage();
       if (!original) {
-        return;
+        return undefined;
       }
       const result = await deliver(original.trust, source, signal, original.guard);
       const staged = result ? original : await stage(original.trust.delivery);
       if (!staged?.trust.publicBinding) {
-        return;
+        return undefined;
       }
       const accepted = result ?? (await deliver(staged.trust, source, signal, staged.guard));
       if (!accepted) {
@@ -710,7 +711,7 @@ export function createClientRecoveryOperations(owner: {
           successor.role !== "owner" ||
           successor.accountId !== previous.accountId ||
           binding.clawId !== current.claw_id ||
-          binding.generation === trust.binding.generation ||
+          sameGeneration(binding, trust.binding) ||
           binding.rootPin === trust.binding.rootPin ||
           binding.bindingDigest === trust.binding.bindingDigest ||
           successor.grantId === previous.grantId ||

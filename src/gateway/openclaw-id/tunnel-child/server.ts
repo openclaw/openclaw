@@ -174,7 +174,11 @@ export class IngressServer {
           signal,
         }),
         new Promise<never>((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("Browser channel admission stopped", { cause: signal.reason })),
+            { once: true },
+          );
         }),
       ]);
       if (signal.aborted || performance.now() >= deadline) {
