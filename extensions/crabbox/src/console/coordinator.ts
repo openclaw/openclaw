@@ -25,6 +25,13 @@ const COORDINATOR_CONFIG_MAX_BYTES = 256 * 1024;
 const MAX_DURATION_SECONDS = 86400 * 365;
 const YAML_REJECTED_SCALAR_PREFIX = /^[|>*&!]/u;
 const SAFE_SSH_USER_RE = /^[a-z_][a-z0-9._-]{0,31}$/u;
+const CLI_OVERRIDE_ENV_PREFIXES = [
+  "CRABBOX_COORDINATOR",
+  "CRABBOX_BROKER",
+  "CRABBOX_CONFIG",
+  "CF_ACCESS_",
+];
+const CLI_OVERRIDE_ENV_KEYS = new Set(["CRABBOX_PROVIDER"]);
 
 export type CoordinatorAuth = {
   url: string;
@@ -201,6 +208,21 @@ function hasCloudflareAccessEnv(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
+function hasForwardedCliOverrideEnv(config: ConsoleSettings, env: NodeJS.ProcessEnv): boolean {
+  for (const key of config.passEnv) {
+    if (!env[key]?.trim()) {
+      continue;
+    }
+    if (
+      CLI_OVERRIDE_ENV_KEYS.has(key) ||
+      CLI_OVERRIDE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function cliConfigCandidates(
   workspace: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -234,7 +256,7 @@ export function resolveCoordinatorAuth(
       defaultProvider: config.provider,
     };
   }
-  if (hasCloudflareAccessEnv(env)) {
+  if (hasCloudflareAccessEnv(env) || hasForwardedCliOverrideEnv(config, env)) {
     return undefined;
   }
   const merged: {

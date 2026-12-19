@@ -163,6 +163,35 @@ describe("Crabbox coordinator HTTPS client", () => {
         "linux",
       ),
     ).toBeUndefined();
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({
+          mode: "observe",
+          workspace,
+          passEnv: ["CRABBOX_COORDINATOR", "CRABBOX_COORDINATOR_TOKEN"],
+        }),
+        {
+          HOME: home,
+          CRABBOX_COORDINATOR: "https://env.example.com",
+          CRABBOX_COORDINATOR_TOKEN: "env_tok",
+        },
+        "linux",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace, passEnv: ["CRABBOX_PROVIDER"] }),
+        { HOME: home, CRABBOX_PROVIDER: "proxmox" },
+        "linux",
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveCoordinatorAuth(
+        consoleSettings({ mode: "observe", workspace, passEnv: ["CRABBOX_MACHINE0_KEY"] }),
+        { HOME: home, CRABBOX_MACHINE0_KEY: "m0_key" },
+        "linux",
+      ),
+    ).toMatchObject({ url: "https://cli.example.com", token: "cli_tok" });
 
     const explicit = resolveCoordinatorAuth(
       consoleSettings({
