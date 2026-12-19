@@ -259,6 +259,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   onCurrentTurnImageFailure?: (count: number) => void;
   isOpenAIResponsesApi: boolean;
   repairToolUseResultPairing: boolean;
+  resolveActiveContextEnginePluginId?: () => string | undefined;
   sessionAgentId: string;
   sessionManager: ReturnType<typeof guardSessionManager>;
   settingsManager: AgentSession["settingsManager"];
@@ -384,6 +385,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           agentDir: input.agentDir,
           activeAgentId: input.sessionAgentId,
           tokenBudget: attempt.contextTokenBudget,
+          contextEnginePluginId: input.resolveActiveContextEnginePluginId?.(),
           promptCache:
             input.getPromptCache() ??
             buildLoopPromptCacheInfo({
