@@ -79,6 +79,10 @@ type BundledHealthApi = {
     explainToolAvailability: (
       params: ExplainToolAvailabilityParams,
     ) => Promise<ToolAvailabilityReport>;
+    resolveAgentCliRuntime: (params: {
+      config: OpenClawConfig;
+      agentId: string;
+    }) => Promise<string | undefined>;
   }) => void;
 };
 
@@ -334,6 +338,11 @@ function registerSkillWorkshopHealthChecks(
       const { explainToolAvailability } =
         await import("../agents/tool-availability-explanation.js");
       return await explainToolAvailability(params);
+    },
+    async resolveAgentCliRuntime({ config, agentId }) {
+      const { resolveConfiguredAgentCliRuntime } =
+        await import("../agents/configured-cli-runtime.js");
+      return resolveConfiguredAgentCliRuntime(config, agentId);
     },
   });
 }
