@@ -130,83 +130,102 @@ describe("selected route thinking metadata at runtime preparation", () => {
   });
 
   it.each([
-    ["platform", "absent"],
-    ["platform", "subscription"],
-    ["subscription", "absent"],
-    ["subscription", "platform"],
-  ] as const)("preserves %s disablement with %s prepared capability", async (route, capability) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => {
-        throw new Error("unexpected network request");
-      }),
-    );
-    // Catalog projection is covered by model-resolution-consistency.test.ts;
-    // this boundary proves that runtime auth selection owns disablement.
-    const modelThinkingCapability =
-      capability === "absent"
-        ? undefined
-        : ({
-            provider: "openai",
-            modelId: MODEL_ID,
-            agentRuntime: "codex",
-            compat: {
-              supportedReasoningEfforts: capability === "platform" ? ["none", ...EFFORTS] : EFFORTS,
-            },
-          } satisfies PreparedModelThinkingCapability);
-    const runId = `effort-${route}-${capability}`;
-    const runtime = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
-      prepareEmbeddedRunRuntime({
-        assertCurrent: () => {},
-        runParams: {
-          runId,
-          admittedRunContext: createTestAdmittedRunContext(runId),
-          sessionId: "effort-session",
-          sessionKey: "agent:main:effort-session",
-          agentId: "main",
-          prompt: "Reply briefly.",
-          workspaceDir: root,
-          timeoutMs: 5_000,
-          config: preparedModelRuntime.config,
-          authProfileId: `openai:${route}`,
-          authProfileIdSource: "user",
-          thinkLevel: "off",
-          modelThinkingCapability,
-        },
-        provider: "openai",
-        modelId: MODEL_ID,
-        agentDir: preparedModelRuntime.agentDir,
-        workspaceDir: root,
-        globalLane: "test",
-        hookRunner: undefined,
-        hookContext: { sessionId: "effort-session", workspaceDir: root },
-        markStartupStage: () => {},
-        notifyExecutionPhase: () => {},
-        fallbackConfigured: false,
-        preparedModelRuntime,
-      }),
-    );
-    try {
-      const { effectiveModel, activePreparedAuthPlan } = runtime.snapshot();
-      const platform = route === "platform";
-      expect(activePreparedAuthPlan.modelRoute?.authRequirement).toBe(
-        platform ? "api-key" : "subscription",
+    ["platform", "absent", true, false, "high"],
+    ["platform", "absent", true, true, "off"],
+    ["platform", "absent", true, undefined, "off"],
+    ["platform", "absent", false, false, "off"],
+    ["platform", "subscription", false, undefined, undefined],
+    ["subscription", "absent", false, undefined, undefined],
+    ["subscription", "platform", false, undefined, undefined],
+  ] as const)(
+    "preserves %s disablement with %s prepared capability (changed=%s, explicit=%s)",
+    async (route, capability, changed, explicit, expected) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => {
+          throw new Error("unexpected network request");
+        }),
       );
-      expect(effectiveModel).toMatchObject({
-        baseUrl: platform ? PLATFORM : SUBSCRIPTION,
-        thinkingLevelMap: { off: platform ? "none" : null },
-      });
-      const efforts = effectiveModel.compat?.supportedReasoningEfforts ?? [];
-      if (modelThinkingCapability) {
-        expect(efforts).toEqual(expect.arrayContaining(EFFORTS));
+      // Catalog projection is covered by model-resolution-consistency.test.ts;
+      // this boundary proves that runtime auth selection owns disablement.
+      const modelThinkingCapability =
+        capability === "absent"
+          ? undefined
+          : ({
+              provider: "openai",
+              modelId: MODEL_ID,
+              agentRuntime: "codex",
+              compat: {
+                supportedReasoningEfforts:
+                  capability === "platform" ? ["none", ...EFFORTS] : EFFORTS,
+              },
+            } satisfies PreparedModelThinkingCapability);
+      const runId = `effort-${route}-${capability}`;
+      const runtime = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
+        prepareEmbeddedRunRuntime({
+          assertCurrent: () => {},
+          runParams: {
+            runId,
+            admittedRunContext: createTestAdmittedRunContext(runId),
+            sessionId: "effort-session",
+            sessionKey: "agent:main:effort-session",
+            agentId: "main",
+            prompt: "Reply briefly.",
+            workspaceDir: root,
+            timeoutMs: 5_000,
+            config: {
+              ...preparedModelRuntime.config,
+              agents: {
+                defaults: { models: { ["openai/" + MODEL_ID]: { params: { thinking: "high" } } } },
+              },
+            },
+            thinkingExplicit: explicit,
+            ...(changed
+              ? { resolvedModelSelection: { provider: "openai", modelId: MODEL_ID } }
+              : {}),
+            authProfileId: `openai:${route}`,
+            authProfileIdSource: "user",
+            thinkLevel: "off",
+            modelThinkingCapability,
+          },
+          provider: "openai",
+          modelId: changed ? "gpt-4.1" : MODEL_ID,
+          agentDir: preparedModelRuntime.agentDir,
+          workspaceDir: root,
+          globalLane: "test",
+          hookRunner: undefined,
+          hookContext: { sessionId: "effort-session", workspaceDir: root },
+          markStartupStage: () => {},
+          notifyExecutionPhase: () => {},
+          fallbackConfigured: false,
+          preparedModelRuntime,
+        }),
+      );
+      try {
+        const { effectiveModel, activePreparedAuthPlan } = runtime.snapshot();
+        if (expected) {
+          expect(runtime.snapshot().thinkLevel).toBe(expected);
+        }
+        const platform = route === "platform";
+        expect(activePreparedAuthPlan.modelRoute?.authRequirement).toBe(
+          platform ? "api-key" : "subscription",
+        );
+        expect(effectiveModel).toMatchObject({
+          baseUrl: platform ? PLATFORM : SUBSCRIPTION,
+          thinkingLevelMap: { off: platform ? "none" : null },
+        });
+        const efforts = effectiveModel.compat?.supportedReasoningEfforts ?? [];
+        if (modelThinkingCapability) {
+          expect(efforts).toEqual(expect.arrayContaining(EFFORTS));
+        }
+        if (platform) {
+          expect(efforts).toContain("none");
+        } else {
+          expect(efforts).not.toContain("none");
+        }
+      } finally {
+        runtime.stopRuntimeAuthRefreshTimer();
       }
-      if (platform) {
-        expect(efforts).toContain("none");
-      } else {
-        expect(efforts).not.toContain("none");
-      }
-    } finally {
-      runtime.stopRuntimeAuthRefreshTimer();
-    }
-  });
+    },
+  );
 });

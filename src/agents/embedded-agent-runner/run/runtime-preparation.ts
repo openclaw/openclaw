@@ -207,7 +207,11 @@ export async function prepareEmbeddedRunTransport(input: {
     ? activePreparedAuthPlan.forwardedAuthProfileId
     : undefined;
   const requestedThinkLevel = resolveInitialThinkLevel({
-    requested: params.thinkLevel,
+    // Recompute planner defaults after a hook changes the route, not explicit user choices.
+    requested:
+      modelSelectionChangedByHook && params.thinkingExplicit === false
+        ? undefined
+        : params.thinkLevel,
     config: params.config,
     agentId: params.agentId,
     provider,
