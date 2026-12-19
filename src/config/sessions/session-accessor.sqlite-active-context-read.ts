@@ -318,6 +318,7 @@ export function createSessionTranscriptActiveContextReader(
       }
     }
     const activeMetadata = selectActiveTranscriptMetadataRows(projection.database);
+    const postgres = isPostgresSqlConnection(projection.database.db);
     const checkpointNavigation =
       /* kysely-allow-raw: fixed stored-facts navigation column joined by the metadata query. */ sql.ref<string>(
         "facts.dependency_navigation_json",
@@ -326,7 +327,7 @@ export function createSessionTranscriptActiveContextReader(
       jsonPathValue(projection.database.db, checkpointNavigation, sql.lit(path));
     const promptCheckpoint = /* kysely-allow-raw: stored dependency navigation classifies checkpoints without payload reads. */ sql<
       number | null
-    >`CASE WHEN ${isPostgresSqlConnection(projection.database.db) ? jsonNativeFieldsValid(projection.database.db, checkpointNavigation) : sql.lit(1)}
+    >`CASE WHEN ${postgres ? jsonNativeFieldsValid(projection.database.db, checkpointNavigation) : sql.lit(1)}
       THEN CASE WHEN ${checkpointField("$.customType")} = 'openclaw.system-prompt'
         AND ${checkpointField("$.data.restart")}
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
@@ -336,6 +337,7 @@ export function createSessionTranscriptActiveContextReader(
       projection.database.db,
       activeMetadata
         .select(promptCheckpoint.as("prompt_checkpoint"))
+        .$if(!postgres, (query) => query.select("facts.seq as fact_seq"))
         .where("active.session_id", "=", projection.resolved.sessionId)
         .$if(fence !== undefined, (query) =>
           query.where("active.event_seq", "<", fence!.beforeRawSeq),
@@ -395,7 +397,6 @@ export function createSessionTranscriptActiveContextReader(
       /* kysely-allow-raw: fixed materialized navigation column shared by dependency predicates. */ sql.ref<string>(
         "dependency.navigation_json",
       );
-    const postgres = isPostgresSqlConnection(projection.database.db);
     const dependencyNative = jsonNativeFieldsValid(projection.database.db, dependencyNavigation);
     const dependencyField = <T = string | null>(path: string) => {
       const value = jsonPathValue<T>(projection.database.db, dependencyNavigation, sql.val(path));
@@ -426,20 +427,30 @@ export function createSessionTranscriptActiveContextReader(
                     .whereRef("event.seq", "=", "active.event_seq")} END`.as("navigation_json"),
                 ])
                 .where("active.session_id", "=", projection.resolved.sessionId)
-                .where((eb) =>
-                  eb.or([
-                    eb("active.context_eligible", "=", 0),
-                    eb(
-                      "active.event_seq",
-                      "not in",
-                      db
-                        .selectFrom("transcript_event_identities")
-                        .select("seq")
-                        .where("session_id", "=", projection.resolved.sessionId)
-                        .where("event_type", "not in", ["custom", "reset", "branch_summary"]),
-                    ),
-                  ]),
-                )
+                .where((eb) => {
+                  const ordinary = eb
+                    .selectFrom("transcript_event_identities")
+                    .where("session_id", "=", projection.resolved.sessionId)
+                    .where("event_type", "not in", ["custom", "reset", "branch_summary"]);
+                  const excluded = eb("active.context_eligible", "=", 0);
+                  if (postgres || !selectedRows.some((row) => row.fact_seq != null)) {
+                    return eb.or([
+                      excluded,
+                      eb("active.event_seq", "not in", ordinary.select("seq")),
+                    ]);
+                  }
+                  const identity = ordinary
+                    .select("event_id")
+                    .whereRef("seq", "=", "active.event_seq");
+                  return eb
+                    .case()
+                    .when("facts.dependency_navigation_json", "=", "{}")
+                    .then(false)
+                    .when(excluded)
+                    .then(true)
+                    .else(eb.not(eb.exists(identity)))
+                    .end();
+                })
                 .$if(fence !== undefined, (query) =>
                   query.where("active.event_seq", "<", fence!.beforeRawSeq),
                 ),
