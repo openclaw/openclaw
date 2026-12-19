@@ -3,10 +3,11 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import * as acpRows from "../acp/runtime/session-meta-keys.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import { SqliteBoardStore } from "../boards/sqlite-board-store.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -442,7 +443,7 @@ it("retains config changes published while topology discovery is pending", ({ si
     let cfg = { agents: { entries: { main: {} } }, session: { store: oldStore } };
     setRuntimeConfigSnapshot(cfg);
     const projection = await createSessionRowProjection({ cfg, getConfig: () => cfg });
-    const captured = createDeferredCore();
+    const captured = createTestCheckpoint();
     const release = createDeferredCore();
     let reading: Promise<void> | undefined;
     try {
@@ -462,10 +463,7 @@ it("retains config changes published while topology discovery is pending", ({ si
       );
       sessionChanges.emit({ all: true, scope: "config" });
       reading = projection.ensureMaterialized();
-      await withinTest(
-        awaitGateBeforeSettlement(captured.promise, reading, "Topology discovery was not held"),
-        signal,
-      );
+      await captured.waitBefore(reading, "Topology discovery was not held", signal);
       const latestConfig = {
         agents: { entries: { main: {}, work: {} } },
         session: { store: newStore },
