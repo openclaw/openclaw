@@ -7,6 +7,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
   selectConfiguredAgentDatabaseOwner,
   resolveConfiguredAgentDatabaseCandidatePaths,
+  resolveConfiguredAgentDatabaseCandidates,
 } from "../config/sessions/targets.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -116,10 +117,7 @@ export async function assertOpenClawDatabasesReady(
         ? {
             agentAdmissionConfig: options.config,
             configuredAgentDatabaseTargets: [],
-            configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
-              options.config,
-              { env: options.env },
-            ),
+            ...resolveConfiguredAgentDatabaseCandidates(options.config, { env: options.env }),
           }
         : {}),
       ...(options.operation === "gateway-startup"
@@ -674,6 +672,10 @@ export async function preflightOpenClawDatabaseSchemas(
             foundVersion: agentVersion,
             supportedVersion: supportedVersions.agent,
             ...(writerAppVersion ? { writerAppVersion } : {}),
+            ...(schemaInspection.minReader !== undefined &&
+            schemaInspection.minReader < agentVersion
+              ? { readerFloor: schemaInspection.minReader }
+              : {}),
           } as const;
           if (
             !admissionTargets ||

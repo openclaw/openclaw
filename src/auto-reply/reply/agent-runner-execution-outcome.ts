@@ -1,14 +1,28 @@
-import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
-import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
+import { hasPendingOrdinaryExecResult } from "../../agents/bash-process-registry.js";
+import {
+  hasCommittedSourceReplyDeliveryEvidence,
+  hasCompletedSourceReplyDeliveryEvidence,
+} from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import {
+  isRequiredReplyExpectation,
+  isSyntheticSourceReplyTurn,
+} from "../../agents/reply-completion.js";
+import { matchesSessionTranscriptAddress } from "../../config/sessions/transcript-store-identity.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  captureCurrentExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
+  withExecRequestTurn,
+} from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
 import { getRpcSourceForSignal } from "../../sessions/session-controller.rpc-sources.js";
+import { getReplyOperationSessionTarget } from "../../sessions/session-controller.session-reader.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
 import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
@@ -17,41 +31,10 @@ import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
+import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
-
-function captureFailedSourceReplyOwed(params: AgentTurnParams, runId: string) {
-  const operation = params.replyOperation;
-  const { controllerInput: input, replyOperationRunStates, run } = params.followupRun;
-  const state = replyOperationRunStates?.length === 1 ? replyOperationRunStates[0] : undefined;
-  if (
-    !operation ||
-    !state ||
-    !input ||
-    input.protocolRunId !== runId ||
-    input.custody.rpcAccepted !== true ||
-    getRpcSourceForSignal(runId, input.abortSignal)?.adapter.kind !== "chat-send" ||
-    input.sourceAdapter?.turnKind === "btw" ||
-    run.internalEventExecution ||
-    (run.inputProvenance && run.inputProvenance.kind !== "external_user") ||
-    (run.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode) === "message_tool_only" ||
-    !isRequiredReplyExpectation(run.terminalReplyExpectation)
-  ) {
-    return undefined;
-  }
-  return () =>
-    input.phase === "consumed" &&
-    !input.abortSignal.aborted &&
-    !operation.abortSignal.aborted &&
-    !hasSteeredReplyInput(operation) &&
-    operation.result?.kind === "failed" &&
-    operation.result.code === "run_failed" &&
-    !operation.sourceReplyDelivered &&
-    state.agentTurnOwner === operation &&
-    isRequiredReplyExpectation(state.replyCompletion?.expectation) &&
-    state.replyCompletion?.outcome === "missing";
-}
 
 async function recordAgentTurnExecutionOutcome(
   params: AgentTurnParams,
@@ -170,6 +153,106 @@ function shouldCaptureCompletedLateExecResult(outcome: AgentTurnExecutionResult[
   );
 }
 
+function isInteractiveVisibleUserTurn(params: AgentTurnParams): boolean {
+  const { followupRun } = params;
+  const { run } = followupRun;
+  if (
+    run.silentExpected === true ||
+    run.scheduledAutomation !== undefined ||
+    run.internalEventExecution !== undefined ||
+    followupRun.currentInboundEventKind === "room_event" ||
+    isSyntheticSourceReplyTurn({
+      inputProvenance: run.inputProvenance,
+      scheduledAutomation: false,
+    })
+  ) {
+    return false;
+  }
+  return isRequiredReplyExpectation(
+    resolveFollowupReplyExpectation({
+      queued: followupRun,
+      config: run.config,
+      operation: params.replyOperation,
+    }),
+  );
+}
+
+export function suppressPendingExecFailureNotice(params: AgentTurnParams, runId: string): boolean {
+  const operation = params.replyOperation;
+  const { controllerInput: input, run } = params.followupRun;
+  const sessionKey = params.sessionKey ?? run.sessionKey;
+  const completion = resolveReplyOperationRunState(params.opts)?.replyCompletion;
+  const source = input ? getRpcSourceForSignal(runId, input.abortSignal) : undefined;
+  if (
+    !operation ||
+    !input ||
+    !sessionKey ||
+    isSubagentSessionKey(sessionKey) ||
+    !isInteractiveVisibleUserTurn(params) ||
+    input.protocolRunId !== runId ||
+    input.custody.rpcAccepted !== true ||
+    source?.input !== input ||
+    source?.adapter.kind !== "chat-send" ||
+    input.sourceAdapter?.turnKind === "btw" ||
+    input.abortSignal.aborted ||
+    operation.abortSignal.aborted ||
+    operation.admissionRetired ||
+    operation.terminalProducerBlocked ||
+    operation.sourceReplyDelivered ||
+    hasSteeredReplyInput(operation) ||
+    completion?.outcome === "delivered" ||
+    completion?.outcome === "blocked" ||
+    completion?.outcome === "silent" ||
+    (run.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode) === "message_tool_only"
+  ) {
+    return false;
+  }
+  const owners = captureCurrentExecRequestOwners();
+  const owner = owners?.length === 1 ? owners[0] : undefined;
+  const target = getReplyOperationSessionTarget(operation);
+  if (
+    !owner ||
+    !target ||
+    owner.identity.runId !== runId ||
+    !matchesSessionTranscriptAddress(owner.identity, {
+      agentId: run.agentId,
+      sessionKey,
+      sessionId: operation.sessionId,
+      storePath: target.storePath,
+    }) ||
+    !hasPendingOrdinaryExecResult(owner)
+  ) {
+    return false;
+  }
+  setExecRequestOwnersUnansweredUserReply(owners, true);
+  return true;
+}
+
+function hasSettledInTurnVisibleDelivery(
+  params: AgentTurnParams,
+  result: AgentTurnExecutionResult,
+): boolean {
+  if (result.outcome.kind !== "settled") {
+    return false;
+  }
+  const { result: runResult, hasDirectlySentBlockReply } = result.outcome;
+  if (runResult.didSendDeterministicApprovalPrompt === true) {
+    return true;
+  }
+  if (runResult.sourceReplyDeliveryState === "pending") {
+    return false;
+  }
+  if (result.outcome.status === "failed" && runResult.meta.suppressErrorNotice === true) {
+    return hasCompletedSourceReplyDeliveryEvidence(runResult);
+  }
+  return (
+    hasDirectlySentBlockReply === true ||
+    params.blockReplyPipeline?.didStream() === true ||
+    hasCompletedSourceReplyDeliveryEvidence(runResult) ||
+    hasCommittedSourceReplyDeliveryEvidence(runResult)
+  );
+}
+
 export async function runAgentTurnWithOutcome(
   params: AgentTurnParams,
   runId: string,
@@ -234,16 +317,26 @@ export async function runAgentTurnWithOutcome(
         owners: eventExecution?.execRequestOwners,
         continues: Boolean(eventExecution?.execRequestOwners?.length),
         abortSignal: params.replyOperation?.abortSignal ?? params.opts?.abortSignal,
-        failedSourceReplyOwed: captureFailedSourceReplyOwed(params, runId),
       },
-      () =>
-        withVisibleWorkSessionReporter(
+      async () => {
+        const turnResult = await withVisibleWorkSessionReporter(
           {
             requesterSessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
             report: params.opts?.onVisibleWorkSessions,
           },
           run,
-        ),
+        );
+        const owners = captureCurrentExecRequestOwners();
+        if (hasSettledInTurnVisibleDelivery(params, turnResult)) {
+          setExecRequestOwnersUnansweredUserReply(owners, false);
+        } else if (turnResult.outcome.kind !== "aborted" && isInteractiveVisibleUserTurn(params)) {
+          setExecRequestOwnersUnansweredUserReply(owners, true);
+        }
+        if (owners?.length) {
+          params.opts?.onExecRequestOwnersCaptured?.(owners);
+        }
+        return turnResult;
+      },
     );
     if (completeLateExec && shouldCaptureCompletedLateExecResult(result.outcome)) {
       await completeLateExec();

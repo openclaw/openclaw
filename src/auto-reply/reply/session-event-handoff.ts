@@ -20,6 +20,7 @@ import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import {
@@ -185,7 +186,6 @@ export function enqueueSessionEventForHost(
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let conversationResultCommitted: true | undefined;
-  let completedExecAnswer = false;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
   let failure: Error | string | undefined;
@@ -496,23 +496,6 @@ export function enqueueSessionEventForHost(
           };
         }
       }
-      const execOwner =
-        input.execRequestOwners?.length === 1 ? input.execRequestOwners[0] : undefined;
-      if (
-        status === "completed" &&
-        completedExecAnswer &&
-        execOwner &&
-        execOwner.identity.runId === options.sourceRunId &&
-        !execOwner.signal.aborted &&
-        options.deliver !== false &&
-        target?.deliver !== false &&
-        !deliverySuppressionReason &&
-        !delivery.deliveryAmbiguous &&
-        (delivery.terminalAnswerDelivered || (!delivery.channelRoute && delivery.summary)) &&
-        options.failedExecSourceReplyOwed?.()
-      ) {
-        execOwner.failedSourceReplyOwed = undefined;
-      }
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -567,6 +550,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
   signal.addEventListener("abort", onAbort, { once: true });
@@ -739,8 +723,6 @@ export function enqueueSessionEventForHost(
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId
               : undefined,
-          failedExecSourceReplyOwed:
-            options.source === "exec" ? options.failedExecSourceReplyOwed : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
@@ -836,12 +818,6 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
-            completedExecAnswer =
-              options.source === "exec" &&
-              outcome === "completed" &&
-              deliveryEvidence?.meta?.terminalReply?.disposition === "visible" &&
-              !deliveryEvidence.meta.yielded &&
-              !deliveryEvidence.meta.continuationPending;
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({
@@ -893,6 +869,15 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+            if (
+              outcome === "completed" &&
+              deliveryEvidence?.meta?.terminalReply?.disposition === "visible" &&
+              !deliveryEvidence.meta.yielded &&
+              !deliveryEvidence.meta.continuationPending &&
+              sourceDeliveryOutcome?.satisfiesSourceDelivery === true
+            ) {
+              setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
+            }
           },
         },
         onQueuedFollowupReplyBatch: async (batch) => {

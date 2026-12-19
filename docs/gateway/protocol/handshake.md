@@ -218,7 +218,10 @@ retryable `UNAVAILABLE` error with `details.reason: "startup-sidecars"` and
 a terminal handshake failure. Once that state is ready, authenticated clients can
 connect and read available sessions while background recovery continues. Writes
 retain their startup and per-agent recovery gates; node enrollment retains its
-startup-specific admission checks.
+startup-specific admission checks. Until startup plugins have registered their
+methods, a call to a method the Gateway does not know yet returns the same
+retryable `UNAVAILABLE` error with `details.method` instead of a scope refusal;
+after startup, unknown methods are refused as before.
 
 When a device token is issued, `hello-ok.auth` adds it:
 
@@ -385,6 +388,19 @@ initial `models.snapshot` event after hello. This works for native apps and othe
 operator clients as well as the browser Control UI; the Gateway uses the same
 `models.list` scope and session-access checks for each client. Clients that do not
 request a snapshot continue to load the catalog through `models.list`.
+
+Only send `connect.params.knownModelCatalogRevision` when
+`connect.challenge.payload.capabilities` includes `model-catalog-revision`.
+Send an empty string to request a full snapshot with a revision, or send the
+revision of a catalog you still hold for the same target and scope. Omit the
+field for a full snapshot without a revision.
+
+A full `models.snapshot` includes `target`, `scope`, `catalog`, and optionally
+`revision`. If the authorized catalog still matches, the Gateway can send
+`target`, `scope`, `revision`, and `unchanged: true` without `catalog`. Reuse
+only the matching catalog. If you no longer have it, call `models.list` for the
+current scope or request a full snapshot on the next connection. A revision
+does not grant access or replace the current authorization checks.
 
 Capabilities do not grant authorization. For tools that require client capabilities:
 

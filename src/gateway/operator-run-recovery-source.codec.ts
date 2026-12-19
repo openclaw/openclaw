@@ -5,7 +5,7 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { GatewayOperatorRoleDefinitionSchema } from "../config/zod-schema.gateway-roles.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { userChannelAuthorizationReferenceSchema } from "../state/user-channel-authorization-reference.js";
-import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 
 const MAX_RECOVERY_SOURCE_BYTES = 65_536;
 const boundedString = z.string().min(1).max(4096);
@@ -20,7 +20,7 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
   profileId: boundedString,
   version: z.literal(2).optional(),
   participationCeiling: boundSessionParticipationSchema.optional(),
-  openclawIdPrincipal: openClawIdRecoveryPrincipalSchema.optional(),
+  openclawIdPrincipal: operatorRecoveryPrincipalSchema.optional(),
   scopes: z.array(boundedString).max(64),
   assignedRole: boundedString.nullable(),
   githubLogin: boundedString.nullable(),

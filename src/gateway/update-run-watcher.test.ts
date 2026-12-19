@@ -93,10 +93,10 @@ function currentRunEvent() {
   return { runId, phase, status, updatedAtMs };
 }
 
-function nextLedgerRead(kind?: "run" | "status") {
+function nextLedgerRead(kind: "run" | "status") {
   const entered = createDeferredCore();
   ledger.reads.mockImplementation((observed) => {
-    if (kind === undefined || observed === kind) {
+    if (observed === kind) {
       ledger.reads.mockImplementation(() => {});
       entered.resolve();
     }

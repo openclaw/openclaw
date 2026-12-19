@@ -6,10 +6,6 @@ import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-ke
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import {
-  SESSION_REFRESH_GUIDANCE,
-  SESSION_REFRESH_PRESENTATION,
-} from "../../shared/run-failure-notice.js";
-import {
   captureChatAbortRegistrationGuard,
   markChatAbortTerminalOutcome,
 } from "../chat-abort-lifecycle-internal.js";
@@ -125,7 +121,6 @@ type ChatTerminal =
       errorDetail?: RpcSourceRef["adapter"]["terminalErrorDetail"];
       stopReason?: string;
       errorKind?: "timeout" | "state_contention";
-      sessionRefreshRequired?: true;
     };
 
 type ChatTerminalBroadcastParams = ChatBroadcastParams & {
@@ -172,17 +167,6 @@ function broadcastChatFrame(
         : {
             state: params.state,
             errorMessage: params.errorMessage,
-            ...(params.sessionRefreshRequired
-              ? {
-                  message: {
-                    openclawRunError: {
-                      runId: params.runId,
-                      summary: SESSION_REFRESH_GUIDANCE,
-                      presentation: SESSION_REFRESH_PRESENTATION,
-                    },
-                  },
-                }
-              : {}),
             ...(params.errorDetail ? { errorDetail: params.errorDetail } : {}),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
             ...(params.errorKind ? { errorKind: params.errorKind } : {}),

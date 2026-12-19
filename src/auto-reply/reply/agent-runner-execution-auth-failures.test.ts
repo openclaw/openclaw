@@ -66,41 +66,6 @@ describe("executeAgentTurn: authentication failures", () => {
     }
   });
 
-  it("preserves removed-account recovery without exposing the saved account in webchat", async () => {
-    const id = "anthropic:removed-account";
-    state.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new Error("private-wrapper", { cause: new CliCredentialRemovedError(id) }),
-    );
-    const followupRun = createFollowupRun({ messageProvider: "webchat" });
-    state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
-    const executeAgentTurn = await getExecuteAgentTurnForTest();
-    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-    expect(result).toMatchObject({
-      kind: "final",
-      payload: {
-        text: "The selected account was removed. Choose a connected account or sign in again under Models, then retry.",
-        isError: true,
-      },
-    });
-    const { emitAgentEvent } = await import("../../infra/agent-events.js");
-    expect(emitAgentEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        stream: "lifecycle",
-        data: expect.objectContaining({
-          phase: "error",
-          summaryAsTitle: true,
-          errorObservation: expect.objectContaining({
-            provider: "anthropic",
-            failoverReason: "auth",
-          }),
-        }),
-      }),
-    );
-    if (result.kind === "final") {
-      expect(result.payload.text).not.toContain(id);
-    }
-  });
-
   it("keeps OAuth sign-in recovery through fallback summaries", async () => {
     const refreshError = new OAuthRefreshFailureError({
       provider: "openai",

@@ -9,7 +9,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { prepareAgentRunReplyText } from "../agents/agent-run-terminal-reply.js";
 import { decodeRequesterOrigin } from "../agents/requester-origin.js";
-import { normalizeContextUsage } from "../agents/usage.js";
+import { normalizeContextUsage, normalizeUsage } from "../agents/usage.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
@@ -503,21 +503,11 @@ export function sanitizeChatHistoryMessage(
       entry.role === "custom" && entry.customType === "openclaw.project-move"
         ? readRecord(entry.details)?.projectName
         : undefined;
-    const systemNoteSource =
-      entry.role === "custom" && entry.customType === "openclaw.system-note"
-        ? readRecord(entry.details)?.source
-        : undefined;
-    const systemNoteDetails =
-      systemNoteSource === "prompt-image-hydration" ||
-      systemNoteSource === "restart-completion-refused"
-        ? { source: systemNoteSource }
-        : undefined;
     const projectedDetails =
       conflictDetails ??
       toolResultDetails?.details ??
       runFailureDetails ??
       modelChangeDetails ??
-      systemNoteDetails ??
       (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;
@@ -536,6 +526,14 @@ export function sanitizeChatHistoryMessage(
       entry.role === "assistant"
         ? sanitizeNumericMetadata(entry[field], field === "usage" ? USAGE_FIELDS : COST_FIELDS)
         : undefined;
+    const normalized =
+      field === "usage" && sanitized ? normalizeUsage(readObjectRecord(entry[field])) : undefined;
+    // Clients read canonical counters only, whatever names the provider saved.
+    for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+      if (sanitized && normalized?.[key] !== undefined) {
+        sanitized[key] = normalized[key];
+      }
+    }
     if (sanitized) {
       entry[field] = sanitized;
     } else {

@@ -137,7 +137,6 @@ describe("submitEmbeddedAttemptPrompt", () => {
         "model-dispatch.stream-history-transform",
         "model-dispatch.transcript-persistence",
         "model-dispatch.token-pressure",
-        "model-dispatch.compaction-check",
         "provider-entry",
       ],
     ]);

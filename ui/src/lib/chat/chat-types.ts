@@ -194,6 +194,7 @@ export type ChatQueueItem = {
   sendError?: string;
   sendRunId?: string;
   retryAbortedAttempt?: string;
+  retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
@@ -270,7 +271,6 @@ export type ChatItem =
         data: Record<string, unknown>;
       };
       failure?: true;
-      manualRecovery?: true;
       files?: string;
       runError?: RunFailureNotice;
       repeatCount?: number;

@@ -77,6 +77,7 @@ export const GATEWAY_CLIENT_CAPS = {
   APPROVALS: "approvals",
   APPROVAL_REVIEW_EVIDENCE: "approval-review-evidence",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
+  CHAT_SEND_TIMING: "chat-send-timing",
   CHAT_VIDEO_UPLOAD: "chat-video-upload",
   CHAT_QUEUE_STATUS: "chat-queue-status",
   CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",
@@ -119,6 +120,7 @@ export const GATEWAY_CLIENT_CAPS = {
   UI_AGENT_GITHUB_SETTINGS: "ui-agent-github-settings",
   UI_COMMANDS: "ui-commands",
   ULTRAFAST: "ultrafast",
+  UPDATE_HOST_INSTALL: "update-host-install",
   USAGE_REFRESHING: "usage-refreshing",
 } as const;
 

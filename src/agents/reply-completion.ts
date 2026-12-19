@@ -51,11 +51,7 @@ export function isHostMissingReplyNoticeText(text: string | undefined): boolean 
 export function createMissingReplyNotice(text = MISSING_REPLY_NOTICE_TEXT): ReplyPayload {
   return setReplyPayloadMetadata(
     { text, isError: true, isStatusNotice: true },
-    {
-      assistantTranscriptOwned: true,
-      deliverDespiteSourceReplySuppression: true,
-      runFailureReply: true,
-    },
+    { assistantTranscriptOwned: true, deliverDespiteSourceReplySuppression: true },
   );
 }
 

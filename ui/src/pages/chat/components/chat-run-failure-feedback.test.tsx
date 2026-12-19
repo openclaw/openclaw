@@ -35,7 +35,7 @@ it("keeps failure feedback scoped to its displayed run without replacing error o
   };
   const runtime = createViewRuntime(replacement);
   const provider = createSolidApplicationContextProvider(runtime.context);
-  const onRefreshRunFailure = vi.fn();
+  const onRetryRun = vi.fn();
   const [runId, setRunId] = createSignal("run-a");
   const [sessionKey, setSessionKey] = createSignal("agent:example:one");
   const [repeatCount, setRepeatCount] = createSignal(1);
@@ -48,18 +48,14 @@ it("keeps failure feedback scoped to its displayed run without replacing error o
           label: "",
           text: "",
           timestamp: 1,
-          runError: {
-            runId: runId(),
-            summary: "Original error details",
-            presentation: { title: "Refresh this conversation.", recoveries: ["refresh"] },
-          },
+          runError: { runId: runId(), summary: "Original error details" },
           repeatCount: repeatCount(),
         }}
         recovery={{
           sessionKey: sessionKey(),
           currentAgentId: "example",
           failureActionsRunId: runId(),
-          onRefreshRunFailure,
+          onRetryRun,
         }}
       />
     ),
@@ -73,10 +69,10 @@ it("keeps failure feedback scoped to its displayed run without replacing error o
     repeatCount: 1,
   });
   expect(view.queryByText("Report a bug")).toBeNull();
-  expect(view.queryByText("Refresh this conversation.")).not.toBeNull();
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
   expect(view.container.textContent).not.toContain("Original error details");
-  view.getByRole("button", { name: "Refresh" }).click();
-  expect(onRefreshRunFailure).toHaveBeenCalledExactlyOnceWith("run-a");
+  view.getByRole("button", { name: "Try again" }).click();
+  expect(onRetryRun).toHaveBeenCalledExactlyOnceWith("run-a");
   const first = contexts[0]!;
   setRepeatCount(2);
   flush();
@@ -94,7 +90,7 @@ it("keeps failure feedback scoped to its displayed run without replacing error o
   expect(second.signal.aborted).toBe(true);
   runtime.select();
   await waitForSolid(() => expect(view.queryByText("Plugin receipt: pending")).toBeNull());
-  expect(view.queryByText("Refresh this conversation.")).not.toBeNull();
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
   expect(view.container.textContent).not.toContain("Original error details");
   expect(runtime.request).not.toHaveBeenCalled();
   view.unmount();
@@ -120,25 +116,16 @@ it("keeps the failure title when a failure-feedback mount fails", async () => {
           label: "",
           text: "",
           timestamp: 1,
-          runError: {
-            runId: "run-a",
-            summary: "Original error details",
-            presentation: { title: "Refresh this conversation.", recoveries: ["refresh"] },
-          },
+          runError: { runId: "run-a", summary: "Original error details" },
         }}
-        recovery={{
-          sessionKey: "agent:example:one",
-          currentAgentId: "example",
-          failureActionsRunId: "run-a",
-          onRefreshRunFailure: vi.fn(),
-        }}
+        recovery={{ sessionKey: "agent:example:one", currentAgentId: "example" }}
       />
     ),
     { wrapper: provider.wrapper },
   );
   await waitForSolid(() => expect(runtime.reportError).toHaveBeenCalledOnce());
   expect(view.queryByText("Report a bug")).toBeNull();
-  expect(view.queryByText("Refresh this conversation.")).not.toBeNull();
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
   expect(view.container.textContent).not.toContain("Original error details");
   expect(runtime.request).not.toHaveBeenCalled();
 });

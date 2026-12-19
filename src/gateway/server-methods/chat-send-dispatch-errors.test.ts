@@ -495,16 +495,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             "Your message didn't run because the conversation changed. Refresh the conversation, then send it again.";
           expect(broadcast).toHaveBeenLastCalledWith(
             "chat",
-            expect.objectContaining({
-              errorMessage: `${recovery}\n\n${String(failure)}`,
-              message: {
-                openclawRunError: {
-                  runId,
-                  summary: recovery,
-                  presentation: expect.objectContaining({ recoveries: ["refresh"] }),
-                },
-              },
-            }),
+            expect.objectContaining({ errorMessage: `${recovery}\n\n${String(failure)}` }),
             expect.anything(),
           );
           expect(loadSessionEntry(target)?.lastRunError).toMatch(/^Your message didn't run/);

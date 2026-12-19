@@ -66,7 +66,6 @@ it("does not authorize another final after an adapter copies a terminal payload"
   expect(deliver).toHaveBeenCalledOnce();
   expect(ledger.hasObservedDelivery()).toBe(true);
   expect(ledger.resolveTerminalDelivery()).toBe("pending");
-  expect(ledger.resolveTerminalDelivery("answer")).toBe("pending");
 });
 
 it("records routed settlements only when delivered and contentful", () => {
@@ -101,7 +100,6 @@ it.each([false, true])(
       abortController.abort();
     }
     try {
-      expect(ledger.resolveTerminalDelivery("answer")).toBe("pending");
       await expect(
         alreadyAborted ? Promise.race([settled, Promise.resolve("pending")]) : settled,
       ).resolves.toBe("aborted");
@@ -112,3 +110,13 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps a replaced final notice pending when transport is ambiguous", async () => {
+  const { ledger } = trackedLedger({
+    beforeDeliver: async () => ({ text: "The requested answer." }),
+    deliver: async () => ({ ambiguous: true }),
+  });
+  ledger.sendQueued("final", { text: "Preparing the reply.", isStatusNotice: true });
+  await ledger.settleQueued();
+  expect(ledger.resolveTerminalDelivery()).toBe("pending");
+});
