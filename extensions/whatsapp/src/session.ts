@@ -133,19 +133,211 @@ export async function createWaSocket(
   return await createWaSocketInternal(printQr, verbose, opts, "normal");
 }
 
+const BAILEYS_REDACTED_LOG_KEYS = new Set([
+  "node",
+  "child",
+  "stanza",
+  "content",
+  "data",
+  "message",
+  "messages",
+  "attrs",
+  "binary",
+  "payload",
+  "raw",
+  "body",
+  "text",
+  "frame",
+  "buffer",
+  "bytes",
+  "trace",
+  "stack",
+  "result",
+  "uploadresult",
+  "response",
+  "res",
+  "errors",
+]);
+
+const BAILEYS_ERROR_VALUE_KEYS = new Set(["err", "error", "e"]);
+
+const BAILEYS_LOG_MAX_DEPTH = 4;
+
+type BaileysPinoLogger = ReturnType<typeof toPinoLikeLogger>;
+
+function sanitizeBaileysErrorRecord(
+  value: Record<string, unknown>,
+  fallbackName?: string,
+): Record<string, unknown> | undefined {
+  const errRecord = value as {
+    name?: unknown;
+    code?: unknown;
+    errno?: unknown;
+    syscall?: unknown;
+    statusCode?: unknown;
+    output?: { statusCode?: unknown };
+  };
+  // Omit Error.message and Error.stack in non-verbose mode: parsers (e.g. JSON.parse
+  // SyntaxError on malformed protocol frames) and Baileys upload errors (which embed
+  // JSON.stringify(result) in Error.message/stack) can echo raw payloads into exception
+  // text, while Baileys' own fixed log string and structured error metadata preserve diagnostics.
+  const out: Record<string, unknown> = {};
+  const name = typeof errRecord.name === "string" ? errRecord.name : fallbackName;
+  if (name) {
+    out.name = name;
+  }
+  if (typeof errRecord.code === "string" || typeof errRecord.code === "number") {
+    out.code = errRecord.code;
+  }
+  if (typeof errRecord.errno === "string" || typeof errRecord.errno === "number") {
+    out.errno = errRecord.errno;
+  }
+  if (typeof errRecord.syscall === "string") {
+    out.syscall = errRecord.syscall;
+  }
+  const statusCode =
+    typeof errRecord.statusCode === "number"
+      ? errRecord.statusCode
+      : typeof errRecord.output?.statusCode === "number"
+        ? errRecord.output.statusCode
+        : undefined;
+  if (statusCode !== undefined) {
+    out.statusCode = statusCode;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
+  return (
+    sanitizeBaileysErrorRecord(value as unknown as Record<string, unknown>, value.name) ?? {
+      name: value.name,
+    }
+  );
+}
+
+function shouldStripBaileysLogKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  return (
+    BAILEYS_REDACTED_LOG_KEYS.has(normalized) ||
+    normalized.endsWith("node") ||
+    normalized.endsWith("trace") ||
+    normalized.endsWith("stack") ||
+    normalized.endsWith("result") ||
+    normalized.endsWith("response")
+  );
+}
+
+function isBaileysErrorValueKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  if (normalized.startsWith("is")) {
+    return false;
+  }
+  return (
+    BAILEYS_ERROR_VALUE_KEYS.has(normalized) ||
+    normalized.endsWith("err") ||
+    normalized.endsWith("error")
+  );
+}
+
+function sanitizeBaileysLogValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Error) {
+    return sanitizeBaileysErrorValue(value);
+  }
+  if (value instanceof Uint8Array || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return undefined;
+  }
+  if (seen.has(value) || depth >= BAILEYS_LOG_MAX_DEPTH) {
+    return undefined;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const sanitizedItems = value
+      .map((item) => sanitizeBaileysLogValue(item, depth + 1, seen))
+      .filter((item) => item !== undefined);
+    return sanitizedItems.length > 0 ? sanitizedItems : undefined;
+  }
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, entryValue] of Object.entries(value)) {
+    if (shouldStripBaileysLogKey(key)) {
+      continue;
+    }
+    if (isBaileysErrorValueKey(key)) {
+      if (entryValue instanceof Error) {
+        sanitized[key] = sanitizeBaileysErrorValue(entryValue);
+      } else if (
+        entryValue !== null &&
+        typeof entryValue === "object" &&
+        !Array.isArray(entryValue) &&
+        !(entryValue instanceof Uint8Array) &&
+        !ArrayBuffer.isView(entryValue) &&
+        !(entryValue instanceof ArrayBuffer)
+      ) {
+        const sanitizedErr = sanitizeBaileysErrorRecord(entryValue as Record<string, unknown>);
+        if (sanitizedErr) {
+          sanitized[key] = sanitizedErr;
+        }
+      }
+      continue;
+    }
+    const nextValue = sanitizeBaileysLogValue(entryValue, depth + 1, seen);
+    if (nextValue !== undefined) {
+      sanitized[key] = nextValue;
+    }
+  }
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
+function sanitizeBaileysLogArgs(args: unknown[]): unknown[] {
+  const sanitized: unknown[] = [];
+  for (const arg of args) {
+    const nextArg = sanitizeBaileysLogValue(arg, 0, new WeakSet());
+    if (nextArg !== undefined) {
+      sanitized.push(nextArg);
+    }
+  }
+  return sanitized.length > 0 ? sanitized : [{}];
+}
+
+function sanitizeBaileysLogBindings(
+  bindings?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (!bindings) {
+    return bindings;
+  }
+  const sanitized = sanitizeBaileysLogValue(bindings, 0, new WeakSet());
+  return sanitized && typeof sanitized === "object" && !Array.isArray(sanitized)
+    ? (sanitized as Record<string, unknown>)
+    : undefined;
+}
+
+function wrapSanitizedBaileysLogger(inner: BaileysPinoLogger): BaileysPinoLogger {
+  return {
+    level: inner.level,
+    child: (bindings) =>
+      wrapSanitizedBaileysLogger(inner.child(sanitizeBaileysLogBindings(bindings))),
+    trace: () => {},
+    debug: () => {},
+    info: () => {},
+    warn: (...args: unknown[]) => inner.warn(...sanitizeBaileysLogArgs(args)),
+    error: (...args: unknown[]) => inner.error(...sanitizeBaileysLogArgs(args)),
+    fatal: (...args: unknown[]) => inner.fatal(...sanitizeBaileysLogArgs(args)),
+  };
+}
+
 async function createWaSocketInternal(
   printQr: boolean,
   verbose: boolean,
   opts: NonNullable<Parameters<typeof createWaSocket>[2]>,
   receiveMode: "normal" | "directory",
 ): Promise<ReturnType<typeof makeWASocket>> {
-  const baseLogger = getChildLogger(
-    { module: "baileys" },
-    {
-      level: verbose ? "info" : "silent",
-    },
-  );
-  const logger = toPinoLikeLogger(baseLogger, verbose ? "info" : "silent");
+  const baseLogger = verbose
+    ? getChildLogger({ module: "baileys" }, { level: "info" })
+    : getChildLogger({ module: "baileys" });
+  const rawLogger = toPinoLikeLogger(baseLogger, verbose ? "info" : "warn");
+  const logger = verbose ? rawLogger : wrapSanitizedBaileysLogger(rawLogger);
   const authDir = resolveUserPath(opts.authDir ?? resolveDefaultWebAuthDir());
   await rejectUnsafeWebCredsPath(authDir);
   await opts.beforeCredentialPersistence?.();
