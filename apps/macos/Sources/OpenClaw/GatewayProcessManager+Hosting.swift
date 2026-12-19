@@ -393,8 +393,8 @@ extension GatewayProcessManager {
         case let .restarting(delay):
             self.status = .starting
             self.appendLog("[gateway] child exited; restarting in \(delay)\n")
-        case let .failed(reason):
-            self.terminalChildFailureGeneration = generation
+        case let .failed(reason, exitCode):
+            self.terminalChildFailure = (generation, exitCode)
             self.desiredActive = false
             self.fail(reason)
             self.appendLog("[gateway] \(reason)\n")
@@ -406,7 +406,7 @@ extension GatewayProcessManager {
             throw CancellationError()
         }
         guard !self.desiredActive else { return nil }
-        guard restoring == .service, self.terminalChildFailureGeneration == generation else {
+        guard restoring == .service, self.terminalChildFailure?.generation == generation else {
             throw CancellationError()
         }
         // The admitted switch still owns service custody. Rearm only its exhausted replacement
@@ -418,8 +418,8 @@ extension GatewayProcessManager {
     func finishHostingRecoveryActivation(
         _ failedGeneration: UInt64?, generation: UInt64, healthy: Bool, failure: String?)
     {
-        guard let failedGeneration, self.terminalChildFailureGeneration == failedGeneration else { return }
-        self.terminalChildFailureGeneration = nil
+        guard let failedGeneration, self.terminalChildFailure?.generation == failedGeneration else { return }
+        self.terminalChildFailure = nil
         if !healthy, self.gatewayStartGeneration == generation {
             self.desiredActive = false
             if let failure {
@@ -465,8 +465,10 @@ extension GatewayProcessManager {
         self.status = .stopped
     }
 
-    func prepareBundledRuntimeAfterUpdate(source: ActivationSource = .recovery) async throws -> CLIInstaller
-    .LocalGatewayActivation {
+    func prepareBundledRuntimeAfterUpdate(
+        source: ActivationSource = .recovery,
+        recoverConfigurationFailure: Bool = false) async throws -> CLIInstaller.LocalGatewayActivation
+    {
         var activationGeneration = self.gatewayStartGeneration
         while true {
             guard !self.isTerminating, !Task.isCancelled else { throw CancellationError() }
@@ -497,7 +499,11 @@ extension GatewayProcessManager {
             let generation = activationGeneration
             let paused = AppStateStore.shared.isPaused
             let task = Task { @MainActor in
-                try await self.performBundledRuntimeUpdate(source: source, generation: generation, paused: paused)
+                try await self.performBundledRuntimeUpdate(
+                    source: source,
+                    recoverConfigurationFailure: recoverConfigurationFailure,
+                    generation: generation,
+                    paused: paused)
             }
             self.bundledUpdateTask = task
             self.bundledUpdateTaskID = id
@@ -545,6 +551,7 @@ extension GatewayProcessManager {
 
     func activatePreparedBundledRuntime(
         source: ActivationSource,
+        recoverConfigurationFailure: Bool = false,
         generation: UInt64,
         selection: (hosting: GatewayHosting, port: Int, allowUnconfigured: Bool),
         expectedService: ManagedNodeGatewayMigration.ServiceCustody) async throws -> CLIInstaller
@@ -557,7 +564,13 @@ extension GatewayProcessManager {
               self.hostsLocalGatewayWithRemotePrimary == selection.allowUnconfigured,
               !CommandResolver.connectionModeIsRemote() || self.hostsLocalGatewayWithRemotePrimary
         else { throw GatewayHostingError(message: "Gateway ownership changed while preparing its runtime; retry.") }
-        if source == .recovery, !self.desiredActive { return self.inactiveBundledRuntimeActivation() }
+        if source == .recovery, !self.desiredActive {
+            guard recoverConfigurationFailure, self.profilePortConflict == nil, let failure = self.terminalChildFailure,
+                  failure.generation == generation, failure.exitCode == EX_CONFIG
+            else { return self.inactiveBundledRuntimeActivation() }
+            self.terminalChildFailure = nil
+            self.desiredActive = true
+        }
         // Preparation owns startup until the old host is drained. Explicit Retry restores
         // intent here, after seeding, without launching the previous broken runtime first.
         let wasChangingHosting = self.hostingChangeInProgress
@@ -569,6 +582,7 @@ extension GatewayProcessManager {
 
     private func performBundledRuntimeUpdate(
         source: ActivationSource,
+        recoverConfigurationFailure: Bool,
         generation updateGeneration: UInt64,
         paused: Bool) async throws -> BundledRuntimeUpdateResult
     {
@@ -611,6 +625,7 @@ extension GatewayProcessManager {
         else { throw GatewayHostingError(message: "Gateway selection changed while preparing its runtime; retry.") }
         if let activation = try await self.activatePreparedBundledRuntime(
             source: source,
+            recoverConfigurationFailure: recoverConfigurationFailure && hosting == .app,
             generation: updateGeneration,
             selection: (hosting, port, allowUnconfigured),
             expectedService: custody) { return completion(activation) }

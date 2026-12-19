@@ -158,7 +158,7 @@ struct GatewayChildSupervisorTests {
             #expect(await iterator.next() == .started(Int32(99 + children.count)))
         }
         children.last?.exited.open()
-        guard case let .failed(message) = await iterator.next() else {
+        guard case let .failed(message, 1) = await iterator.next() else {
             Issue.record("expected terminal failure after five exits")
             await supervisor.stop()
             return
@@ -205,7 +205,7 @@ struct GatewayChildSupervisorTests {
             #expect(manager.status == .starting)
         }
         children.last?.exited.open()
-        guard case let .failed(reason) = await iterator.next() else {
+        guard case let .failed(reason, 1) = await iterator.next() else {
             Issue.record("expected the current lifecycle to receive the supervisor failure")
             await supervisor.stop()
             return

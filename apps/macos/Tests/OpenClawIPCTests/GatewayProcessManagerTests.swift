@@ -73,8 +73,11 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: ["request", "recovery", "failed-recovery", "paused", "quit", "generation", "operator"])
-    func `prepared runtime activation preserves intent until explicit Retry and valid custody`(
+    @Test(arguments: [
+        "request", "recovery", "failed-recovery", "paused", "quit", "generation", "operator",
+        "upgrade", "upgrade-crash", "upgrade-paused", "upgrade-stale",
+    ])
+    func `prepared runtime activation requires valid custody and a current reason to restart`(
         scenario: String) async throws
     {
         let port = AppProfile.current.defaultGatewayPort
@@ -94,15 +97,17 @@ struct GatewayProcessManagerTests {
             let custody = try await ManagedNodeGatewayMigration.captureServiceCustody(requireService: false)
             let selection = (manager.gatewayHosting, port, manager.hostsLocalGatewayWithRemotePrimary)
             let failure = "child exhausted restart budget"
-            manager.handleChildEvent(.failed(failure), port: port)
+            let upgrade = scenario.hasPrefix("upgrade")
+            let exitCode: Int32 = scenario == "upgrade-crash" ? 1 : EX_CONFIG
+            manager.handleChildEvent(.failed(failure, exitCode: exitCode), port: port)
             switch scenario {
             case "failed-recovery":
                 let claim = try manager.prepareHostingRecoveryActivation(generation: generation, restoring: .service)
                 manager.finishHostingRecoveryActivation(
                     claim, generation: generation, healthy: false, failure: "previous service recovery failed")
-            case "paused": appState.isPaused = true
+            case "paused", "upgrade-paused": appState.isPaused = true
             case "quit": manager.isTerminating = true
-            case "generation": manager.gatewayStartGeneration &+= 1
+            case "generation", "upgrade-stale": manager.gatewayStartGeneration &+= 1
             case "operator":
                 let plist = GatewayLaunchAgentManager.plistURL(
                     homeDirectory: LaunchAgentPlist.homeDirectoryURL, profile: .current)
@@ -123,16 +128,19 @@ struct GatewayProcessManagerTests {
                 #expect(!manager.desiredActive)
             } else {
                 let activation = try await manager.activatePreparedBundledRuntime(
-                    source: ["recovery", "failed-recovery"].contains(scenario) ? .recovery : .request,
-                    generation: generation, selection: selection, expectedService: custody)
+                    source: upgrade || ["recovery", "failed-recovery"].contains(scenario) ? .recovery : .request,
+                    recoverConfigurationFailure: upgrade,
+                    generation: manager.gatewayStartGeneration,
+                    selection: selection,
+                    expectedService: custody)
                 let expected: CLIInstaller.LocalGatewayActivation? = switch scenario {
-                case "recovery": .failed(reason: failure)
+                case "recovery", "upgrade-crash", "upgrade-stale": .failed(reason: failure)
                 case "failed-recovery": .failed(reason: "previous service recovery failed")
-                case "paused": .deferred
+                case "paused", "upgrade-paused": .deferred
                 default: nil
                 }
                 #expect(activation == expected)
-                #expect(manager.desiredActive == (scenario == "request"))
+                #expect(manager.desiredActive == (scenario == "request" || scenario == "upgrade"))
             }
             #expect(manager.gatewayStartTask == nil)
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()
