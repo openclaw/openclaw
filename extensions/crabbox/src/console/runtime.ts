@@ -42,9 +42,11 @@ type Ticket = {
   sessionId?: string;
   pinned?: PinnedTransport;
 };
+type SessionBinding = Pick<Caller, "sessionId">;
+type OperationOwner = Pick<Execution, "agentId" | "sessionKey" | "sessionId">;
 type Operation = {
   operationId: string;
-  owner: string;
+  owner: OperationOwner;
   action: string;
   startedAt: number;
   finishedAt?: number;
@@ -63,7 +65,16 @@ const keyFor = (actor: Caller, plan: Plan) =>
   createHash("sha256")
     .update(JSON.stringify([actor.sessionKey, actor.toolName, actor.toolCallId, plan]))
     .digest("hex");
-const ownerFor = (who: Execution) => JSON.stringify([who.agentId, who.sessionKey, who.sessionId]);
+function sameSessionId(a: SessionBinding, b: SessionBinding): boolean {
+  return a.sessionId === b.sessionId;
+}
+function ownsOperation(who: OperationOwner, { owner }: Operation): boolean {
+  return (
+    owner.agentId === who.agentId &&
+    owner.sessionKey === who.sessionKey &&
+    sameSessionId(owner, who)
+  );
+}
 function operationSummary(op: Operation) {
   return {
     operationId: op.operationId,
@@ -162,7 +173,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
   }
   function get(id: string, who: Execution) {
     const op = operations.get(id);
-    if (!op || op.owner !== ownerFor(who)) {
+    if (!op || !ownsOperation(who, op)) {
       throw new Error("Crabbox operation not found in this session or expired.");
     }
     return op;
@@ -458,9 +469,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     };
   }
   function add(who: Execution, spec: Plan) {
-    const owner = ownerFor(who);
+    const owner = { agentId: who.agentId, sessionKey: who.sessionKey, sessionId: who.sessionId };
     const all = [...operations.values()];
-    const owned = all.filter((op) => op.owner === owner);
+    const owned = all.filter((op) => ownsOperation(owner, op));
     if (owned.length >= perSession || all.length >= historyLimit) {
       const oldest = (owned.length >= perSession ? owned : all)
         .filter((op) => op.finishedAt !== undefined)
@@ -569,7 +580,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         sessionKey: who.sessionKey,
         toolName: who.toolName,
       });
-      if (!registration.recoverable || registration.target.sessionId !== who.sessionId) {
+      if (!registration.recoverable || !sameSessionId(registration.target, who)) {
         throw new Error("No recoverable session authority. Run in the foreground instead.");
       }
       who.assertCurrent();
@@ -634,7 +645,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       if (input.action === "recent") {
         return {
           operations: [...operations.values()]
-            .filter((x) => x.owner === ownerFor(who))
+            .filter((op) => ownsOperation(who, op))
             .toSorted((a, b) => (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt))
             .map(operationSummary),
         };
@@ -691,7 +702,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       if (
         !ticket ||
         ticket.deadline <= Date.now() ||
-        (ticket.sessionId && ticket.sessionId !== who.sessionId)
+        (ticket.sessionId && !sameSessionId(ticket, who))
       ) {
         throw new Error("Missing or expired one-time approval. Review this exact command again.");
       }
