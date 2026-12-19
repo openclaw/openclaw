@@ -980,13 +980,9 @@ extension GatewayIngressControllerTests {
                 admissionCheckpoint: ingress.admissionCheckpoint())
         }
         let attention = try #require(ingress.attention)
-        let retry = Task { await controller.retryGatewayIngress(attention) }
-        defer { fixture.release.continuation.finish()
-            retry.cancel()
-        }
-        try await waitForIngress { fixture.browser.presented.count == 1 }
         fixture.release.continuation.finish()
-        #expect(await retry.value == .accepted)
+        #expect(await controller.retryGatewayIngress(attention) == .accepted)
+        #expect(fixture.browser.presented.count == 1)
         #expect(model.gatewayConnectGeneration == generation)
         #expect(model.activeGatewayConnectConfig?.stableID == fixture.stableID)
         #expect(model.activeGatewayConnectConfig?.ingressAuthorization == nil)
