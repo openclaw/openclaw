@@ -572,6 +572,22 @@ it.for(["workspace", "workspace-write", "config"] as const)(
   },
 );
 
+it("keeps the completed deletion journal when a duplicate add is refused", async () => {
+  const state = await createState("agent-create-duplicate-journal");
+  const workspace = state.path("work-workspace");
+  completeDeletion(state, "work", workspace);
+  await state.writeConfig({ agents: { entries: { work: { workspace } } } });
+
+  const result = await createAgent({ name: "work", workspace });
+  expect(result).toMatchObject({ status: "error", reason: "already-exists" });
+  expect(readAgentDeletionJournal("work")).toMatchObject({ cleanupCompleted: true });
+
+  // The refused add must stay retryable against the same state.
+  const retry = await createAgent({ name: "work", workspace });
+  expect(retry).toMatchObject({ status: "error", reason: "already-exists" });
+  expect(readAgentDeletionJournal("work")).toMatchObject({ cleanupCompleted: true });
+});
+
 it("finishes creation bookkeeping when delegated authority closes after successful publication", async () => {
   const state = await createState("agent-create-published");
   const authority = claimAuthority("published");
