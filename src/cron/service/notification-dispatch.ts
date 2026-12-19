@@ -105,10 +105,12 @@ async function recordFailureAlertOutcome(
   cycle: FailureAlertCycle,
   outcome: CronFailureNotificationDelivery,
 ): Promise<FailureAlertRecordResult> {
+  const canSettle = () =>
+    state.handedOver || (!state.stopped && state.lifecycleGeneration === cycle.lifecycleGeneration);
   let ownsCycle: boolean | undefined;
   try {
     return await locked(state, async () => {
-      if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {
+      if (!canSettle()) {
         return "stale";
       }
       const context = captureOpenClawStateWorkerContext();
@@ -131,7 +133,7 @@ async function recordFailureAlertOutcome(
           },
         },
         assertCurrent() {
-          if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {
+          if (!canSettle()) {
             ownsCycle = false;
             throw new Error("Cron failure-alert owner retired");
           }
