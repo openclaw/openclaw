@@ -135,6 +135,54 @@ async function runDurableLineLimitScenario(params: {
   }
 }
 
+it.each([
+  { tables: "code", chunkMode: "length" },
+  { tables: "bullets", chunkMode: "newline" },
+] as const)("keeps $tables rows across $chunkMode splits", async ({ tables, chunkMode }) => {
+  const days = Array.from({ length: 12 }, (_, i) => `Day${i + 1}`);
+  const text = ["| Day | Plan |", "| --- | --- |", ...days.map((day) => `| ${day} | Walk |`)].join(
+    "\n",
+  );
+  const work = { token: "fixture-token", textChunkLimit: 120, markdown: { tables } };
+  const { chunks, replies } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { markdown: { tables: "off" }, accounts: { work } } } },
+    accountId: "work",
+    text,
+    formatting: { chunkMode },
+    replyToMode: "first",
+  });
+
+  expect(chunks.length).toBeGreaterThan(1);
+  if (tables === "code") {
+    for (const chunk of chunks) {
+      expect(chunk).toMatch(/^```\n[\s\S]*\n```$/u);
+    }
+  } else {
+    expect(chunks.join("")).not.toContain("|");
+    expect(chunks.join("").match(/• Plan: Walk/gu)).toHaveLength(days.length);
+  }
+  const content = chunks.map((chunk) => chunk.replace(/^```\n|\n```$/gu, "")).join("");
+  expect(content.match(/Day\d+/gu)).toEqual(days);
+  expect(chunks.every((chunk) => chunk.length <= work.textChunkLimit)).toBe(true);
+  expect(replies).toEqual(chunks.map((_, i) => (i === 0 ? "fixture-reply" : undefined)));
+});
+
+it("renders structured fallback text in the requested mode before line splits", async () => {
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token", markdown: { tables: "off" } } } },
+    structured: true,
+    text: "| Day | Plan |\n| --- | --- |\n| Mon | Walk |\n| Tue | Rest |",
+    formatting: { tableMode: "bullets", maxLinesPerMessage: 2 },
+  });
+  expect(chunks.every((chunk) => chunk.split("\n").length <= 2)).toBe(true);
+  expect(chunks.join("\n").split("\n").filter(Boolean)).toEqual([
+    "**Mon**",
+    "• Plan: Walk",
+    "**Tue**",
+    "• Plan: Rest",
+  ]);
+});
+
 it("uses the selected account limit for structured payload fallback text", async () => {
   const { chunks } = await runDurableLineLimitScenario({
     cfg: lineLimitConfig(10, 50),

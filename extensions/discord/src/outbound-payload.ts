@@ -7,7 +7,12 @@ import {
 } from "openclaw/plugin-sdk/channel-send-result";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  convertMarkdownTables,
+  resolveMarkdownTableMode,
+} from "openclaw/plugin-sdk/markdown-table-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
+import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import {
   getReplyPayloadTtsSupplement,
   resolvePayloadMediaUrls,
@@ -202,15 +207,26 @@ const loadDiscordComponentSendRuntime = createLazyRuntimeModule(
   () => import("./send.components.js"),
 );
 
+function needsDiscordTableContext(text: string, formatting?: DiscordOutboundContext["formatting"]) {
+  return (
+    formatting?.tableMode !== "off" &&
+    text.includes("|") &&
+    text.includes("-") &&
+    /[\r\n]/u.test(text)
+  );
+}
+
 const createDiscordOutbound = (
   replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
 ): ChannelOutboundAdapter => ({
   deliveryMode: "direct",
   chunker: (text, limit, ctx) =>
-    chunkDiscordTextWithMode(text, {
-      maxChars: limit,
-      maxLines: ctx?.formatting?.maxLinesPerMessage ?? DISCORD_PRECHUNK_MAX_LINES,
-    }),
+    !replyTarget && needsDiscordTableContext(text, ctx?.formatting)
+      ? [text]
+      : chunkDiscordTextWithMode(text, {
+          maxChars: limit,
+          maxLines: ctx?.formatting?.maxLinesPerMessage ?? DISCORD_PRECHUNK_MAX_LINES,
+        }),
   textChunkLimit: DISCORD_TEXT_CHUNK_LIMIT,
   pollMaxOptions: 10,
   normalizePayload: ({ payload }) => normalizeDiscordApprovalPayload(payload),
@@ -346,10 +362,29 @@ const createDiscordOutbound = (
         ? (discordData.embeds as DiscordSendEmbeds)
         : undefined;
     if (!literalText && !componentSpec && !nativeComponents && !embeds?.length && !filename) {
+      const adapter = createDiscordOutbound(sendContext);
+      if (!mediaUrls.length && needsDiscordTableContext(payload.text, ctx.formatting)) {
+        const { cfg, accountId, formatting } = ctx;
+        const tableMode =
+          formatting?.tableMode ?? resolveMarkdownTableMode({ cfg, channel: "discord", accountId });
+        const textLimit =
+          formatting?.textLimit ??
+          resolveTextChunkLimit(cfg, "discord", accountId, {
+            fallbackLimit: DISCORD_TEXT_CHUNK_LIMIT,
+          });
+        const text = convertMarkdownTables(payload.text, tableMode);
+        if (text !== payload.text) {
+          payloadContext.payload = { ...payload, text };
+          payloadContext.formatting = { ...formatting, textLimit, tableMode: "off" };
+          adapter.chunker = null;
+        } else {
+          adapter.textChunkLimit = textLimit;
+        }
+      }
       const result = await sendTextMediaPayload({
         channel: "discord",
         ctx: payloadContext,
-        adapter: createDiscordOutbound(sendContext),
+        adapter,
       });
       return completeResult(result);
     }
@@ -396,6 +431,9 @@ const createDiscordOutbound = (
   ...createAttachedChannelResultAdapter({
     channel: "discord",
     sendText: async (ctx) => {
+      if (!replyTarget && needsDiscordTableContext(ctx.text, ctx.formatting)) {
+        return discordOutbound.sendPayload!({ ...ctx, payload: { text: ctx.text } });
+      }
       if (!ctx.silent && !resolveDiscordReplyReference(ctx)) {
         try {
           const threadId = normalizeOptionalStringifiedId(ctx.threadId) ?? "";
