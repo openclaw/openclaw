@@ -40,6 +40,7 @@ import type { InternalSessionEntry as SessionEntry } from "../config/sessions/ty
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { triggerSessionPatchHook } from "../gateway/session-patch-hooks.js";
 import { resolveSessionWorkerPlacementContext } from "../gateway/session-worker-placement-context.js";
+import { resolveDevicePlacementRuntimeSwitchError } from "../gateway/worker-environments/device-placement-eligibility.js";
 import {
   resolveWorkerPlacementCapabilities,
   resolveWorkerPlacementRuntimeChangeError,
@@ -297,6 +298,32 @@ export async function applySessionModelSelectionInternal(
     entry: nextEntry,
   });
   nextEntry.updatedAt = Date.now();
+  const nextRuntimeId = placementRuntime(params.cfg, nextEntry);
+  const environmentService = resolveSessionWorkerPlacementContext().workerEnvironmentService;
+  const devicePlacement =
+    nextEntry.sessionId && placement?.state === "active" && placement.environmentId
+      ? placement
+      : undefined;
+  const previousRuntime = devicePlacement
+    ? await prepareWorkerPlacementSessionRuntime({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        entry: startingEntry,
+      })
+    : undefined;
+  const deviceSwitchError =
+    devicePlacement?.environmentId && previousRuntime
+      ? await resolveDevicePlacementRuntimeSwitchError({
+          environment: environmentService?.get(devicePlacement.environmentId),
+          environmentService,
+          previousRuntimeId: previousRuntime(params.cfg, startingEntry),
+          runtimeId: nextRuntimeId,
+          requirement: resolveWorkerPlacementCapabilities(nextRuntimeId).devicePlacement,
+          config: params.cfg,
+          sessionLabel: "Session",
+        })
+      : undefined;
   let persistedEntry: SessionEntry;
   let placementError: string | undefined;
   const validateCommit = () => {
@@ -307,11 +334,21 @@ export async function applySessionModelSelectionInternal(
       return placementError;
     }
     placementError =
+      placementRuntime(params.cfg, nextEntry) !== nextRuntimeId
+        ? "Session runtime changed during model selection; retry."
+        : deviceSwitchError;
+    placementError ??=
       nextEntry.sessionId && placement && placement.state !== "local"
         ? resolveWorkerPlacementRuntimeChangeError(
             placement,
-            resolveWorkerPlacementCapabilities(placementRuntime(params.cfg, nextEntry))
-              .executionMode,
+            resolveWorkerPlacementCapabilities(placementRuntime(params.cfg, nextEntry)),
+            undefined,
+            nextEntry.deviceFolder !== undefined,
+            placement.state === "active" && placement.environmentId
+              ? resolveSessionWorkerPlacementContext().workerEnvironmentService?.get(
+                  placement.environmentId,
+                )
+              : undefined,
           )
         : undefined;
     return (

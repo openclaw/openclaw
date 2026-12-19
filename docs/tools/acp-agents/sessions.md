@@ -36,6 +36,7 @@ Two ways to start an ACP session:
   </Tab>
   <Tab title="From /acp command">
     Use `/acp spawn` for explicit operator control from chat.
+    Starting or controlling an ACP session respects your role's allowed OpenClaw agents.
 
     ```text
     /acp spawn codex --mode persistent --thread auto

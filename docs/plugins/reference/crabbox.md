@@ -57,4 +57,77 @@ Command results retain stdout, stderr, exit and termination facts; background
 results report the observed process state. Structured result details remain
 available to tool consumers.
 
+## Control UI
+
+Open **Pages → Crabbox** to inspect visible workers. To run your session on
+a worker, select **Launch from profile**, choose an available profile, and
+select **Dispatch session**. Writers can dispatch sessions they created to
+profiles granted by their [operator role](/gateway/operator-scopes#named-operator-roles).
+Attaching a separate box, running commands on it, or stopping it still requires
+the existing environment permissions.
+
+Open **Crabbox** from the session menu to keep the fleet beside the chat. The
+panel also opens once per run on a Crabbox tool call, or on the first tool call
+in an active Crabbox worker session. An explicit desktop or portal presentation
+takes precedence. The panel hides tool status if it cannot match the current
+conversation and its revision. Closing the panel does not cancel a running operation.
+
+## Direct CLI tools
+
+Direct access to the Gateway host's Crabbox CLI is separate from session
+placement. To opt in, set `plugins.entries.crabbox.config.console` on the
+Gateway. The console uses the current session's tool policy. Direct commands
+are restricted to owners outside a sandbox. Without this setting, the worker
+view and command catalog still work.
+
+```json5 validate=false
+{
+  plugins: {
+    entries: {
+      crabbox: {
+        enabled: true,
+        config: {
+          console: {
+            workspace: "/srv/projects/example",
+            mode: "observe",
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+| Console setting  | Type     | Default                       | Meaning                                                                                                                       |
+| ---------------- | -------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `mode`           | string   | `observe`                     | Read and preview only. `review` enables one-time approvals. `guarded` routes fresh, unsynced runs through a trusted launcher. |
+| `binary`         | string   | `crabbox` on PATH             | Absolute CLI or trusted wrapper path.                                                                                         |
+| `workspace`      | string   | Service user's home for reads | Trusted checkout. Required for reviewed or guarded changes.                                                                   |
+| `provider`       | string   | CLI default                   | Provider for commands with a provider flag. Required in guarded mode.                                                         |
+| `guardedRun`     | string   | Unset                         | Absolute launcher path. Receives `--` and the guest argument list. Required in guarded mode.                                  |
+| `requireDoctor`  | boolean  | `false`                       | Require a healthy provider before changes. Always on in guarded mode.                                                         |
+| `passEnv`        | string[] | `[]`                          | Additional environment variable names, never their values. Prefer a trusted wrapper.                                          |
+| `timeoutSeconds` | integer  | `900`                         | Maximum duration per command in seconds.                                                                                      |
+| `maxConcurrent`  | integer  | `4`                           | Active command limit.                                                                                                         |
+| `maxOutputKiB`   | integer  | `512`                         | Output limit per operation. Standard error is capped at 128 KiB.                                                              |
+
+Use **Commands** to search installed CLI help, preview the argument list and
+request a change. For example, ask the agent to use `crabbox_guide` with
+`action: "describe"` and `topic: "run"`. Use `crabbox_overview` to show a
+lease snapshot in chat, or `crabbox:fleet` for a dashboard widget.
+
+Use only trusted checkouts. Providers and jobs can execute code on the Gateway,
+transfer files, create billable machines, or release resources. Credentials and
+sensitive output do not belong in tool inputs or transcripts. Changes require
+[one-time plugin approval](/plugins/plugin-permission-requests). Cleanup
+previews by default. In guarded mode, existing CLI leases offer only inspection
+and status. **Run command** always uses a fresh box in this mode. Sign-in and
+interactive SSH return terminal instructions.
+
+**Activity** shows up to 32 operations per session for 30 minutes after
+completion. The Gateway keeps up to 128 operations in memory across sessions,
+evicting the oldest completed results first. Canceling a local command does not prove
+the remote machine was released. Refresh **Fleet** before retrying interrupted
+work. **History** reads records kept by the Crabbox CLI.
+
 <!-- openclaw-plugin-reference:manual-end -->

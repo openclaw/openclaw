@@ -117,7 +117,7 @@ Standard. Your saved speed does not change.
 
 When `agents.defaults.utilityModel` is unset, a ClawRouter primary model uses a
 small model from the same vendor for titles, progress narration, Activity
-recaps, Side chat, and composer predictions:
+recaps, and composer predictions:
 
 | Primary model vendor       | Automatic utility model                 |
 | -------------------------- | --------------------------------------- |
@@ -447,7 +447,7 @@ Only the probe and the canary prove inference. For diagnosis, set
 [model-fetch] response provider=clawrouter api=openai-responses model=openai/gpt-5.5 status=200
 ```
 
-See [model transport diagnostics](/logging#targeted-model-transport-diagnostics).
+See [model transport diagnostics](/gateway/logging#model-transport-diagnostics).
 Diagnostics never log credentials, prompts, or completions.
 
 The plugin sends `X-ClawRouter-Client`, `X-ClawRouter-Agent-Id`, and

@@ -1,3 +1,33 @@
+@media (pointer: coarse) and (max-width: 900px) and (orientation: landscape) {
+  .shell--navigation-rail:not(.shell--mobile-nav, .shell--nav-collapsed) {
+    --shell-nav-expanded-width: calc(240px + var(--shell-nav-rail-width)) !important;
+
+    .sidebar-resizer {
+      display: none;
+    }
+  }
+}
+
+@media (pointer: coarse) and (max-width: 1100px) {
+  main.content--new-session {
+    --content-inline-padding: 0px;
+  }
+
+  .new-session-page__scroll,
+  .new-session-page .agent-chat__welcome {
+    padding-inline: 0;
+  }
+
+  .agent-chat__composer-width-edge {
+    display: none;
+  }
+
+  .chat,
+  .new-session-page {
+    --chat-thread-max-width: 48rem !important;
+  }
+}
+
 @media (max-width: 1320px) {
   .chat-controls__model {
     grid-area: model;
@@ -11,7 +41,10 @@
   }
 }
 
-@media (max-width: 900px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+@media (max-width: 768px),
+  (max-width: 900px) and (orientation: portrait),
+  (max-width: 900px) and (not (pointer: coarse)),
+  (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   .shell:where(:not([data-native-web-chrome]), .shell--mobile-nav) {
     &,
     &.shell--nav-collapsed {

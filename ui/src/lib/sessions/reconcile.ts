@@ -97,7 +97,21 @@ export function reconcileRosterPresentationMetadata(
   if (!incoming || !existing) {
     return incoming;
   }
-  const existingByKey = new Map(existing.sessions.map((session) => [session.key, session]));
+  const existingByKey = new Map<string, GatewaySessionRow>();
+  for (const session of existing.sessions) {
+    if (
+      session.derivedTitle !== undefined ||
+      session.lastMessagePreview !== undefined ||
+      session.lastAssistantMessage !== undefined
+    ) {
+      existingByKey.set(session.key, session);
+    } else if (existingByKey.size > 0) {
+      existingByKey.delete(session.key);
+    }
+  }
+  if (existingByKey.size === 0) {
+    return incoming;
+  }
   return mapSessionResultRows(incoming, (session) =>
     preserveRosterPresentationMetadata(session, existingByKey.get(session.key)),
   );

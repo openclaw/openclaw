@@ -4,13 +4,11 @@ import {
   formatIrohEndpointKey,
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import { applyMailboxMessage, createMailboxSink } from "./mailbox-reader.js";
 import { linkedClaw, memoryStore, nowSeconds, serviceFor } from "./openclaw-id.test-support.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 async function setup() {
   const store = memoryStore();

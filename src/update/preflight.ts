@@ -110,7 +110,7 @@ export async function preflight(params: {
     const ancestor = await existingAncestor(params.prefix);
     reason = "unsupported-install";
     const realInstallPath = await fs.realpath(await existingAncestor(params.runningRoot));
-    if (env.IN_NIX_SHELL || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
+    if (env.OPENCLAW_NIX_MODE === "1" || /(?:^|[\\/])nix[\\/]store[\\/]/u.test(realInstallPath)) {
       return refuse("nix-install", "This installation belongs to Nix. Update it with Nix instead.");
     }
     if (/(?:^|[\\/])(?:Cellar|Homebrew)[\\/]/u.test(realInstallPath)) {
@@ -118,11 +118,6 @@ export async function preflight(params: {
         "homebrew-install",
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
-    }
-    reason = "service-pins-release";
-    const pin = await checkGatewayReleasePin(params.prefix, env);
-    if (pin) {
-      return { ok: false, ...pin };
     }
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);

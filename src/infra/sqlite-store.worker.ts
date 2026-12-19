@@ -27,6 +27,7 @@ import {
 import { currentSqliteOperationTiming, withSqliteReaderOwner } from "./sqlite-reader-lifecycle.js";
 import { SQLITE_WORKER_SOURCE_FENCE } from "./sqlite-source-fence-contract.js";
 import { runSqliteSourceFence } from "./sqlite-source-fence.js";
+import { sqliteWalCheckpointOverlapMs } from "./sqlite-wal-checkpoint.js";
 import {
   assertSqliteWorkerBackend,
   loadSqliteWorkerBackendModule as loadBackendModule,
@@ -192,8 +193,14 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       (continuation?.requestId === request.id && continuation.actor === request.actor
         ? continuation.timing
         : undefined);
-    if (timing) {
-      timing.received ??= performance.now();
+    if (timing && timing.received === undefined) {
+      timing.received = performance.now();
+      if (timing.posted !== undefined) {
+        const overlap = sqliteWalCheckpointOverlapMs(timing.posted, timing.received);
+        if (overlap !== undefined) {
+          timing.walCheckpointOverlapMs = overlap;
+        }
+      }
     }
     const transactions = currentSqliteOperationTiming()?.transactions;
     let loadedModules = false;
@@ -659,6 +666,22 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     }
     if (timing) {
       timing.replied = performance.now();
+      if (transactions?.count) {
+        timing.admissionWaitMs = transactions.admissionWaitMs;
+        timing.lockWaitMs = transactions.lockWaitMs;
+        timing.commitMs = transactions.commitMs;
+        timing.nativeCommitMs = transactions.nativeCommitMs;
+        if (transactions.lockHolderOperation) {
+          reply.lockHolderOperation = transactions.lockHolderOperation;
+        }
+      }
+      const walCheckpointMs =
+        timing.received === undefined
+          ? undefined
+          : sqliteWalCheckpointOverlapMs(timing.received, timing.replied);
+      if (walCheckpointMs !== undefined) {
+        timing.walCheckpointMs = walCheckpointMs;
+      }
       reply.timing = timing;
     }
     reply.transactionCount = transactions?.count ?? 0;

@@ -210,7 +210,7 @@ describe("update status localization", () => {
     });
     expect(resolveUpdateStatusBanner({ status: "error", reason: "build-failed" })).toMatchObject({
       tone: "danger",
-      text: expect.stringContaining("Couldn’t update OpenClaw. build-failed"),
+      text: expect.stringContaining("Couldn’t update OpenClaw. Couldn’t build the update"),
     });
   });
 
@@ -230,7 +230,8 @@ describe("update status localization", () => {
   ])("gives recovery guidance for a recorded %s without a detailed cause", (reason, guidance) => {
     expect(resolveUpdateStatusBanner({ status: "error", reason })).toEqual({
       tone: "danger",
-      text: `Couldn’t update OpenClaw. ${reason}. ${guidance}`,
+      details: reason,
+      text: `Couldn’t update OpenClaw. ${guidance}`,
     });
   });
 
@@ -317,12 +318,11 @@ describe("update status localization", () => {
 
     expect(resolveUpdateStatusBanner({ status: "skipped", reason })).toEqual({
       tone: "warn",
-      text: `Update skipped: ${reason}. ${guidance}`,
+      details: reason,
+      text: `Update skipped. ${guidance}`,
     });
     expect(translate).toHaveBeenCalledWith(`updates.failureReasons.${key}`, undefined);
-    expect(translate).toHaveBeenCalledWith("updates.status", {
-      status: "skipped",
-      reason,
+    expect(translate).toHaveBeenCalledWith("updates.skippedGuidance", {
       guidance,
     });
   });
@@ -338,7 +338,7 @@ describe("update status localization", () => {
     ).toMatchObject({
       tone: "danger",
       text: expect.stringContaining(
-        "Couldn’t update OpenClaw. build-dirty. Git reported changes after the build.",
+        "Couldn’t update OpenClaw. Git reported changes after the build.",
       ),
     });
   });
@@ -346,7 +346,8 @@ describe("update status localization", () => {
   it("names the Control UI build in the reason-only update fallback", () => {
     expect(resolveUpdateStatusBanner({ status: "error", reason: "ui-build-failed" })).toEqual({
       tone: "danger",
-      text: "Couldn’t update OpenClaw. ui-build-failed. OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
+      details: "ui-build-failed",
+      text: "Couldn’t update OpenClaw. OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
     });
   });
 
@@ -360,11 +361,11 @@ describe("update status localization", () => {
 
     expect(projected?.banner?.tone).toBe("danger");
     expect(projected?.banner?.text).toContain(
-      "Couldn’t update OpenClaw. not-openclaw-root. Ask the maintainer to locate OpenClaw on the Gateway host.",
+      "Couldn’t update OpenClaw. Ask the maintainer to locate OpenClaw on the Gateway host.",
     );
   });
 
-  it("names the recorded cause instead of the reason slug when a retained step failed", () => {
+  it("keeps retained command output in details and gives known guidance in the banner", () => {
     expect(
       projectUpdateSentinel({
         kind: "update",
@@ -386,7 +387,8 @@ describe("update status localization", () => {
       })?.banner,
     ).toEqual({
       tone: "danger",
-      text: `Couldn’t complete install: ENOSPC: no space left on device, write ${"x".repeat(140)}. Couldn’t install dependencies. Fix the install error and retry. If Ask OpenClaw is unavailable, run \`openclaw triage\` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.`,
+      details: `deps-install-failed\n[install]\nENOSPC: no space left on device, write ${"x".repeat(140)}`,
+      text: `Couldn’t update OpenClaw. Couldn’t install dependencies. Fix the install error and retry. If Ask OpenClaw is unavailable, run \`openclaw triage\` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.`,
     });
   });
 
@@ -421,13 +423,14 @@ describe("update status localization", () => {
   );
 
   it.each(["disk-read-only", "constructor", "__proto__", "toString"])(
-    "preserves unknown status %s inside localized fallback guidance",
+    "retains unknown status %s separately from fallback guidance",
     (reason) => {
       const translate = vi.spyOn(i18n, "t");
 
       expect(resolveUpdateStatusBanner({ status: "error", reason })).toEqual({
         tone: "danger",
-        text: `Couldn’t update OpenClaw. ${reason}. See the Gateway logs for the exact failure and retry once the cause is fixed.`,
+        details: reason,
+        text: `Couldn’t update OpenClaw. Open Step details to review the recorded update output.`,
       });
       expect(translate).toHaveBeenCalledWith("updates.failureReasons.default", undefined);
     },
