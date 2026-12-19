@@ -215,7 +215,7 @@ export function createTalkMutationHarness(options: TalkMutationHarnessOptions = 
     transcription: { providers: [] },
     realtime: {
       ready: true,
-      activeProvider: options.activeProvider ?? "openai",
+      activeProvider: options.activeProvider === undefined ? "openai" : options.activeProvider,
       providers: [
         {
           id: "openai",
