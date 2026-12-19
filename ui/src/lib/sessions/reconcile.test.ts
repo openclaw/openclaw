@@ -46,6 +46,29 @@ it("does not resolve unrelated row ownership while applying a targeted event", (
   }
 });
 
+it("skips incoming roster keys when the last matching rows have no presentation fields", () => {
+  const row = sessionRow({ sessionId: "same" });
+  const titled = { ...row, derivedTitle: "Earlier" };
+  let reads = 0;
+  const incoming = buildResult({
+    ...row,
+    get key() {
+      reads += 1;
+      return row.key;
+    },
+  });
+
+  expect(reconcileRosterPresentationMetadata(incoming, buildResult(row))).toBe(incoming);
+  expect(reconcileRosterPresentationMetadata(incoming, buildResult(titled, row))).toBe(incoming);
+  expect(reads).toBe(0);
+
+  const other = { ...titled, key: "agent:main:other" };
+  const mixed = buildResult(titled, other, row);
+  expect(reconcileRosterPresentationMetadata(incoming, mixed)).toBe(incoming);
+  const restored = reconcileRosterPresentationMetadata(incoming, buildResult(row, titled));
+  expect(restored?.sessions).toEqual([titled]);
+});
+
 it("resolves roster owners only when carrying presentation fields", () => {
   const row = sessionRow({ sessionId: "same", derivedTitle: "Current" });
   const incoming = buildResult(row);
