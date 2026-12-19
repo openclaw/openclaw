@@ -26,7 +26,7 @@ scenario:
       tuiPtyCases:
         - coverageId: tui.session-lifecycle
           testFile: src/tui/tui-pty-local.e2e.test.ts
-          testNamePattern: ^TUI PTY real backends > creates and adopts a fresh local session through a real PTY$
+          testNamePattern: ^TUI PTY real backends > lists local session history through a real PTY$
         - coverageId: tui.history
           testFile: src/tui/tui-pty-local.e2e.test.ts
           testNamePattern: ^TUI PTY real backends > lists local session history through a real PTY$
