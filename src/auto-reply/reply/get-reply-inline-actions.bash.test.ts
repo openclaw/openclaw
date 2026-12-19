@@ -121,9 +121,14 @@ it.each([
   { body: "explain !poll" },
   { body: "! printf fixture", authorized: false },
   { body: "! printf fixture", literal: true },
-  { body: "Bot! What happened?", mentionPattern: "\\bBot\\b" },
-  { body: "Bot!printf fixture", mentionPattern: "\\bBot\\b" },
-  { body: "Bot ! printf fixture", mentionPattern: "\\bBot\\b" },
+  { body: "!?? Really?", enabled: false },
+  { body: "!!!", enabled: false },
+  { body: "!!!", enabled: true },
+  { body: "!?", enabled: true },
+  { body: "!?!", enabled: true },
+  { body: "!?!? printf fixture", enabled: true },
+  { body: "@bot !?", group: true },
+  { body: "@bot !!!", group: true },
 ])("keeps non-command or gated input out of the shell: $body", async ({ body, ...options }) => {
   const params = bashInput(body, options);
   const thinkingCatalog = vi.fn(() => []);
