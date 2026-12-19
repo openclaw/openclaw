@@ -42,12 +42,12 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
   const gradientId = `chat-effort-gradient-${createUniqueId()}`;
   const view = createMemo(() => {
     const sliderStops = props.thinking.options;
+    const ultraLabel = props.thinking.ultraLabel;
     const showReasoning =
-      sliderStops.length > 0 || props.thinking.modes.length > 0 || props.thinking.defaultOnly;
+      sliderStops.length > 0 || ultraLabel !== undefined || props.thinking.defaultOnly;
     const selection = props.thinking.selection;
     const effortIsOff = selection.value === "off";
-    const effortIsUltra =
-      selection.value === "ultra" && props.thinking.modes.some((mode) => mode.value === "ultra");
+    const effortIsUltra = selection.value === "ultra" && ultraLabel !== undefined;
     const effortFraction = effortIsUltra
       ? 1
       : effortIsOff || selection.kind === "unanchored"
@@ -56,8 +56,6 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
           ? selection.index / (sliderStops.length - 1)
           : 1;
     const hasThinkingOverride = selection.source === "override";
-    const sliderIndex = selection.kind === "anchored" ? selection.index : 0;
-    const sliderUnanchored = selection.kind === "unanchored";
     const defaultLevelLabel = formatEffortLabel(props.thinking.inherited.displayLabel);
     const reasoningValueText = formatEffortLabel(selection.displayLabel);
     const reasoningValueLabel =
@@ -89,7 +87,6 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       ? `${t("chat.selectors.thinkingLevel")}: ${describeTrigger(reasoningValueLabel)}`
       : triggerTitle;
     return {
-      sliderStops,
       showReasoning,
       effortIsOff,
       effortIsUltra,
@@ -97,19 +94,12 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       effortAngle: -120 + effortFraction * 240,
       hasThinkingOverride,
       selectedThinkingValue: hasThinkingOverride ? selection.value : "",
-      effectiveThinkingValue: selection.value,
-      sliderIndex,
-      sliderUnanchored,
       reasoningValueText,
       reasoningValueLabel,
       ultrafast,
       triggerLabel,
       triggerTitle,
       triggerAriaLabel,
-      onlyStop: sliderStops.length === 1 ? sliderStops[0] : undefined,
-      onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
-      modes: props.thinking.modes,
-      defaultOnly: props.thinking.defaultOnly,
     };
   });
   const visible = () =>
@@ -251,6 +241,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
                     fastMode={props.fastMode}
                     sessionKey={props.sessionKey}
                     thinkingDisabled={props.thinkingDisabled}
+                    thinking={props.thinking}
                     onFastModeSelect={props.onFastModeSelect}
                     onThinkingSelect={props.onThinkingSelect}
                   />

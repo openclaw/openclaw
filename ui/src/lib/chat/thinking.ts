@@ -29,7 +29,7 @@ export type ChatThinkingSelectState = {
   } & ({ kind: "anchored"; index: number } | { kind: "unanchored" });
   inherited: { value: string; displayLabel: string; named: boolean };
   options: Array<{ value: string; label: string }>;
-  modes: Array<{ value: string; label: string }>;
+  ultraLabel?: string;
   defaultOnly: boolean;
 };
 
@@ -198,33 +198,32 @@ export function resolveChatThinkingSelectState(params: {
   const defaults = params.defaults ?? params.sessionsResult?.defaults;
   const profile = resolveThinkingProfileForSession(session, defaults, params.catalog);
   const seen = new Set<string>();
-  const levels: Array<{ value: string; label: string; fallback?: boolean }> = [];
+  const options: ChatThinkingSelectState["options"] = [];
+  let ultraLabel: string | undefined;
+  let hasFallback = false;
   for (const level of profile?.thinkingLevels ?? []) {
     const value = normalizeThinkingOptionValue(level.id);
     if (!value || seen.has(value)) {
       continue;
     }
     seen.add(value);
-    levels.push({
-      value,
-      label: formatThinkingOverrideLabel(value, level.label),
-      ...(level.fallback ? { fallback: true } : {}),
-    });
+    if (value === "ultra") {
+      ultraLabel = formatThinkingOverrideLabel(value, level.label);
+    } else if (level.fallback) {
+      hasFallback = true;
+    } else {
+      options.push({ value, label: formatThinkingOverrideLabel(value, level.label) });
+    }
   }
-  const effortLevels = levels.filter((level) => level.value !== "ultra");
-  const nonReasoningOffOnly =
-    profile?.reasoning === false &&
-    levels.length > 0 &&
-    levels.every((level) => level.value === "off");
-  const options = nonReasoningOffOnly
-    ? []
-    : effortLevels.flatMap(({ value, label, fallback }) => (fallback ? [] : [{ value, label }]));
-  const modes = levels.flatMap(({ value, label }) => (value === "ultra" ? [{ value, label }] : []));
-  const defaultOnly = options.length === 0 && effortLevels.some((level) => level.fallback);
+  const nonReasoningOffOnly = profile?.reasoning === false && seen.size === 1 && seen.has("off");
+  if (nonReasoningOffOnly) {
+    options.length = 0;
+  }
+  const defaultOnly = options.length === 0 && hasFallback;
   const defaultLevel = profile?.thinkingDefault ?? "";
   const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
   const defaultValue = normalizeThinkingOptionValue(defaultLevel);
-  const named = !defaultOnly || modes.some((mode) => mode.value === defaultValue);
+  const named = !defaultOnly || (ultraLabel !== undefined && defaultValue === "ultra");
   const inherited = {
     value: defaultValue,
     displayLabel: named
@@ -245,7 +244,7 @@ export function resolveChatThinkingSelectState(params: {
         : { kind: "unanchored", source, value: selectionValue, displayLabel },
     inherited,
     options,
-    modes,
+    ultraLabel,
     defaultOnly,
   };
 }

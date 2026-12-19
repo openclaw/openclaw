@@ -507,7 +507,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       props.selectedSession?.thinkingLevels?.length &&
       (thinking.selection.kind === "anchored" ||
         thinking.defaultOnly ||
-        thinking.modes.some((mode) => mode.value === thinking.selection.value));
+        (thinking.ultraLabel !== undefined && thinking.selection.value === "ultra"));
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
@@ -516,7 +516,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const modelDisabled = modelControlsDisabled || Boolean(props.modelMutationDisabledReason);
     const thinkingSelectable =
       thinking.options.length > 0 ||
-      thinking.modes.length > 0 ||
+      thinking.ultraLabel !== undefined ||
       thinking.selection.source === "override";
     const thinkingDisabled =
       commonDisabled || effortMutationDisabled || !catalogState.hasSnapshot || !thinkingSelectable;
