@@ -28,16 +28,22 @@ const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
   "captureSessionEventTargetForHost",
 );
 
-function assertInteractionProducer(
+export function matchesInteractionProducer(
+  scope: NonNullable<ReturnType<typeof getPluginRuntimeGatewayRequestScope>>,
+  owner: ChannelInteractionOwner,
+) {
+  return (
+    scope.pluginId === owner.id &&
+    scope.pluginOrigin === owner.origin &&
+    Boolean(scope.pluginTrustedOfficialInstall) === Boolean(owner.trustedOfficialInstall)
+  );
+}
+
+export function assertInteractionProducer(
   scope: ReturnType<typeof getPluginRuntimeGatewayRequestScope>,
   owner: ChannelInteractionOwner,
 ) {
-  if (
-    !scope?.assertSystemOwnerCurrent ||
-    scope.pluginId !== owner.id ||
-    scope.pluginOrigin !== owner.origin ||
-    Boolean(scope.pluginTrustedOfficialInstall) !== Boolean(owner.trustedOfficialInstall)
-  ) {
+  if (!scope?.assertSystemOwnerCurrent || !matchesInteractionProducer(scope, owner)) {
     throw new Error("A channel interaction requires its registered channel owner");
   }
   owner.assertCurrent();
@@ -51,6 +57,9 @@ export function captureSessionEventTarget(
 }
 
 export type ChannelInteractionBindingV1 = {
+  canReportChannelInteractionRefusalV1: (
+    destination: Pick<SessionEventInteraction, "bindingPluginId">,
+  ) => boolean;
   captureChannelInteractionTargetV1: (
     agentId: string,
     sessionKey: string,

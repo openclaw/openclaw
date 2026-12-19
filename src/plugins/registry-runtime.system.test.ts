@@ -9,6 +9,12 @@ import { ingressMessage } from "../channels/message-access/host-ingress.test-sup
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
+import {
+  getGlobalPluginRegistry,
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "./hook-runner-global.js";
+import { createMockPluginRegistry } from "./hooks.test-helpers.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import {
   markPluginRegistryActive,
@@ -21,6 +27,7 @@ import { disposePluginRegistryInstances } from "./runtime.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
+  withPluginRuntimePluginScope,
 } from "./runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "./runtime/index.js";
 import type { ChannelInteractionBindingV1 } from "./runtime/runtime-session-events.js";
@@ -75,18 +82,25 @@ it.each([
   async ({ id, origin, trustedOfficialInstall, supported }) => {
     const { api, builder, record, system } = fixture(id, { origin, trustedOfficialInstall });
     expect(system).not.toHaveProperty("captureChannelInteractionTargetV1");
+    expect(system).not.toHaveProperty("canReportChannelInteractionRefusalV1");
     api.registerChannel({ plugin: createChannelTestPluginBase({ id }) });
     expect(api.runtime.system).not.toHaveProperty("captureChannelInteractionTargetV1");
+    expect(api.runtime.system).not.toHaveProperty("canReportChannelInteractionRefusalV1");
     markPluginRegistryActive(builder.registry);
     const current: typeof system & Partial<ChannelInteractionBindingV1> = api.runtime.system;
     if (!supported) {
       expect(current).not.toHaveProperty("captureChannelInteractionTargetV1");
+      expect(current).not.toHaveProperty("canReportChannelInteractionRefusalV1");
       return;
     }
-    if (!current.captureChannelInteractionTargetV1) {
+    if (
+      !current.captureChannelInteractionTargetV1 ||
+      !current.canReportChannelInteractionRefusalV1
+    ) {
       throw new Error("Registered channel is missing its interaction binding");
     }
     const capture = current.captureChannelInteractionTargetV1;
+    const canReport = current.canReportChannelInteractionRefusalV1;
     const instance = getPluginInstance(record);
     if (!instance) {
       throw new Error("Missing registered instance");
@@ -99,6 +113,47 @@ it.each([
         return { senderName: "Ada" };
       }),
     };
+    const previous = getGlobalPluginRegistry();
+    onTestFinished(() => {
+      if (previous) {
+        initializeGlobalHookRunner(previous);
+      } else {
+        resetGlobalHookRunner();
+      }
+    });
+    const claim = vi.fn();
+    const binding = { bindingPluginId: source.bindingPluginId };
+    initializeGlobalHookRunner(createMockPluginRegistry([]));
+    expect(instance.run(() => canReport(binding))).toBe(true);
+    expect(
+      withPluginRuntimePluginScope(
+        {
+          pluginId: id,
+          pluginOrigin: origin,
+          pluginTrustedOfficialInstall: trustedOfficialInstall,
+        },
+        () => canReport(binding),
+      ),
+    ).toBe(true);
+    expect(withPluginRuntimePluginScope({ pluginId: "discord" }, () => canReport(binding))).toBe(
+      false,
+    );
+    expect(
+      withPluginRuntimePluginScope(
+        { pluginId: "slack", pluginOrigin: "global", pluginTrustedOfficialInstall: false },
+        () => canReport(binding),
+      ),
+    ).toBe(false);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "inbound_claim", pluginId: source.bindingPluginId, handler: claim },
+      ]),
+    );
+    expect(instance.run(() => canReport(binding))).toBe(false);
+    expect(instance.run(() => canReport({ bindingPluginId: "other" }))).toBe(true);
+    expect(claim).not.toHaveBeenCalled();
+    expect(host.capture).not.toHaveBeenCalled();
+    expect(host.enqueue).not.toHaveBeenCalled();
     host.capture.mockResolvedValueOnce({ ...target, sessionId: "original", generation: "process" });
     await instance.run(() => capture(target.agentId, target.sessionKey, source));
     expect(host.capture).toHaveBeenCalledExactlyOnceWith(target.agentId, target.sessionKey, {
@@ -115,6 +170,7 @@ it.each([
     expect(instance.hasActiveCall).toBe(false);
     await expect(retained?.reauthorize()).resolves.toEqual({ senderName: "Ada" });
     revokePluginRecord(builder.registry, record);
+    expect(() => canReport(binding)).toThrow("runtime is no longer active");
     expect(() => captured?.assertCurrent?.()).toThrow("no longer active");
     await expect(async () => retained?.reauthorize()).rejects.toThrow("reloaded or disabled");
     expect(source.reauthorize).toHaveBeenCalledOnce();

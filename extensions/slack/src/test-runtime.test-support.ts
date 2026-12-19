@@ -12,11 +12,13 @@ export function installSlackTestRuntime(overrides?: Parameters<typeof createPlug
 export function installSlackInteractionTestRuntime(
   overrides?: Parameters<typeof createPluginRuntimeMock>[0],
   capture?: ChannelInteractionBindingV1["captureChannelInteractionTargetV1"],
+  canReport?: ChannelInteractionBindingV1["canReportChannelInteractionRefusalV1"],
 ) {
   const runtime = installSlackTestRuntime(overrides);
   runtime.channel.inbound.buildContext = buildChannelInboundEventContext;
   const binding: ChannelInteractionBindingV1 = {
     captureChannelInteractionTargetV1: capture ?? runtime.system.captureSessionEventTarget,
+    canReportChannelInteractionRefusalV1: canReport ?? (() => true),
   };
   Object.assign(runtime.system, binding);
   return runtime;

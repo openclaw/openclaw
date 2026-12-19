@@ -25,6 +25,7 @@ import {
 const {
   enqueueSessionEventMock: enqueueEvent,
   captureChannelInteractionTargetMock: captureInteraction,
+  canReportRefusal,
   ack,
   respond,
   readSlackMessagesMock: readMessages,
@@ -362,6 +363,142 @@ describe("registerSlackInteractionEvents", () => {
     },
   );
 
+  it.each(["general", "restricted", "renamed", "outage", "nameless", "wrong room"])(
+    "checks the current room separately when profile scope is missing (%s)",
+    async (state) => {
+      await verifyInteractionSender();
+      const channelsConfig = {
+        "*": { users: ["U123"] },
+        "#restricted": { enabled: false, users: [] },
+      };
+      const monitor = createMonitorTestContext({ channelsConfig, allowNameMatching: true });
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+      const user = vi.fn().mockRejectedValue(missingScope);
+      const channel = { id: "C1", name: "general", is_channel: true };
+      const room = vi.fn().mockResolvedValueOnce({ ok: true, channel });
+      if (state === "outage") {
+        room.mockRejectedValue(new Error("unavailable"));
+      } else {
+        room.mockResolvedValue({
+          ok: true,
+          channel:
+            state === "wrong room"
+              ? { ...channel, id: "C2" }
+              : { ...channel, name: state === "nameless" ? "" : state },
+        });
+      }
+      Object.assign(monitor.app.client, { users: { info: user }, conversations: { info: room } });
+      const { getShortcutHandler, app } = setupInteractions({
+        allowFrom: [],
+        channelsConfig,
+        allowNameMatching: true,
+        resolveChannelName: monitor.resolveChannelName,
+        isChannelAllowed: monitor.isChannelAllowed.bind(monitor),
+        resolveUserName: monitor.resolveUserName,
+      });
+      await getShortcutHandler()({ ack, body: messageShortcutBody(), respond });
+      expect(warning).toHaveBeenNthCalledWith(1, expect.stringContaining("users:read"));
+      expect(warning).toHaveBeenCalledTimes(state === "restricted" ? 2 : 1);
+      if (state === "restricted") {
+        expect(warning).toHaveBeenLastCalledWith(
+          expect.objectContaining({ channelId: "C1", cause: "channel_disabled" }),
+          "Slack channel denied by configuration",
+        );
+      }
+      expect(user).toHaveBeenCalledOnce();
+      expectNotCalled(captureInteraction, enqueueEvent, app.client.chat.update);
+      expect(respond).toHaveBeenCalledTimes(state === "general" ? 1 : 0);
+      if (state === "general") {
+        expectPrivateReply("This shortcut didn't reach the agent. Send your request as a message.");
+      }
+      expect(room).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    "declined",
+    "unmatched",
+    "handled",
+    "duplicate",
+    "revoked",
+    "reassigned",
+    "wildcard",
+    "claimed",
+  ])(
+    "waits for plugin decline before a private button refusal on missing scope (%s)",
+    async (state) => {
+      await verifyInteractionSender();
+      const { ctx, monitor, info, app, act, resolveSessionKey } = setupProfileLookup(
+        missingScope,
+        state === "wildcard" ? "*" : "U123",
+      );
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+      const destination = {
+        agentId: "ops",
+        sessionKey: "agent:ops:slack:channel:C1",
+        bindingPluginId: state === "unmatched" ? undefined : "room-owner",
+      };
+      resolveSessionKey.mockResolvedValue(destination);
+      dispatchPlugin.mockImplementationOnce(async () => {
+        expectNotCalled(respond, canReportRefusal);
+        ctx.isChannelAllowed = () => state !== "revoked";
+        if (state === "reassigned") {
+          resolveSessionKey.mockResolvedValue({ ...destination, sessionKey: "agent:ops:other" });
+        }
+        canReportRefusal.mockReturnValue(state !== "claimed");
+        return {
+          matched: state !== "unmatched",
+          handled: state === "handled" || state === "duplicate",
+          duplicate: state === "duplicate",
+        };
+      });
+      await act(
+        actionBody({}, { response_url: "https://hooks.slack.test/response" }),
+        button("openclaw:callback_button:1:1", "actions", "pick", "Pick"),
+        { respond },
+      );
+      expect(ack).toHaveBeenCalledOnce();
+      expect(dispatchPlugin).toHaveBeenCalledOnce();
+      expect(info).toHaveBeenCalledOnce();
+      expect(warning).toHaveBeenCalledOnce();
+      expectNotCalled(captureInteraction, enqueueEvent, app.client.chat.update);
+      if (state === "declined" || state === "unmatched") {
+        expect(respond).toHaveBeenCalledExactlyOnceWith({
+          ...PRIVATE_REPLY,
+          text: "This action didn't reach the agent. Send your request as a message.",
+        });
+        expect(resolveSessionKey.mock.calls.map(([event]) => event.interaction)).toEqual([
+          "revalidate",
+          "revalidate",
+        ]);
+      } else {
+        expect(respond).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(["unclaimed", "claimed"])(
+    "uses the live claim for private shortcuts without profile scope (%s)",
+    async (state) => {
+      await verifyInteractionSender();
+      const { monitor, info, resolveSessionKey, getShortcutHandler } =
+        setupProfileLookup(missingScope);
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+      resolveSessionKey.mockResolvedValue({
+        agentId: "ops",
+        sessionKey: "agent:ops:slack:channel:C1",
+        bindingPluginId: "room-owner",
+      });
+      canReportRefusal.mockReturnValue(state === "unclaimed");
+      await getShortcutHandler()({ ack, body: messageShortcutBody(), respond });
+      expect(warning).toHaveBeenCalledOnce();
+      expect(info).toHaveBeenCalledOnce();
+      expectNotCalled(captureInteraction, enqueueEvent);
+      expect(respond).toHaveBeenCalledTimes(state === "unclaimed" ? 1 : 0);
+      expect(canReportRefusal).toHaveBeenCalledExactlyOnceWith({ bindingPluginId: "room-owner" });
+    },
+  );
+
   it.each(["button", "modal", "session-bound modal"])(
     "keeps the authorized %s plugin callback without queuing a follow-up after missing scope",
     async (kind) => {
@@ -693,6 +830,47 @@ describe("registerSlackInteractionEvents", () => {
         });
       } else {
         expect(respond).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(["unclaimed", "claimed", "takeover", "retired", "unsupported"])(
+    "checks the live host claim before reporting a saturated fallback queue (%s)",
+    async (state) => {
+      await verifyInteractionSender();
+      const { getShortcutHandler, resolveSessionKey } = setupRegisteredInteractions({}, () => {
+        if (state === "unsupported") {
+          Reflect.deleteProperty(getSlackRuntime().system, "canReportChannelInteractionRefusalV1");
+        }
+      });
+      resolveSessionKey.mockResolvedValue({
+        agentId: "ops",
+        sessionKey: "agent:ops:slack:channel:C1",
+        bindingPluginId: "room-owner",
+      });
+      canReportRefusal.mockReturnValue(state !== "claimed");
+      enqueueEvent.mockImplementationOnce(() => {
+        if (state === "takeover") {
+          canReportRefusal.mockReturnValue(false);
+        } else if (state === "retired") {
+          canReportRefusal.mockImplementation(() => {
+            throw new Error("retired");
+          });
+        }
+        throw Object.assign(new Error("Queue saturated"), { name: "SystemEventQueueFullError" });
+      });
+      await getShortcutHandler()({ ack, body: messageShortcutBody(), respond });
+      expect(enqueueEvent).toHaveBeenCalledOnce();
+      if (state === "unclaimed") {
+        expect(respond).toHaveBeenCalledExactlyOnceWith({
+          ...PRIVATE_REPLY,
+          text: "This shortcut didn't reach the agent. Send your request as a message.",
+        });
+      } else {
+        expect(respond).not.toHaveBeenCalled();
+      }
+      if (state !== "unsupported") {
+        expect(canReportRefusal).toHaveBeenCalledExactlyOnceWith({ bindingPluginId: "room-owner" });
       }
     },
   );

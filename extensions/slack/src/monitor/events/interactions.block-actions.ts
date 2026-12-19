@@ -553,8 +553,15 @@ export function registerSlackBlockActionHandler(params: {
       await respondEphemeral(respond, "You are not authorized to use this control.");
       return;
     }
+    const checkPrivateRefusal =
+      auth.missingProfileScope &&
+      senderAuthentication === "verified" &&
+      parsed.actionSummary.actionType === "button" &&
+      normalizeOptionalString(parsed.typedBody.response_url) &&
+      respond !== undefined;
     const destination = await resolveSlackInteractionDestination(runtimeContext, auth, {
-      interaction: agentText === undefined ? "capture" : undefined,
+      interaction:
+        agentText !== undefined ? undefined : checkPrivateRefusal ? "revalidate" : "capture",
       channelId: parsed.channelId,
       senderId: parsed.userId,
       threadTs: parsed.threadTs,

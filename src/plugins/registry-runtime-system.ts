@@ -1,3 +1,4 @@
+import { hasActivePluginClaimOwner } from "./hook-runner-global.js";
 import type { PluginInstanceHandle } from "./plugin-instance-scope.js";
 import {
   capturePluginLifecycleAuthority,
@@ -12,9 +13,11 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "./runtime/gateway-request-scope.js";
 import {
+  assertInteractionProducer,
   captureChannelInteractionTargetV1,
   type ChannelInteractionBindingV1,
   type ChannelInteractionOwner,
+  matchesInteractionProducer,
 } from "./runtime/runtime-session-events.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
@@ -79,6 +82,16 @@ export function createPluginSystemRuntime(params: {
   };
   const interaction: ChannelInteractionBindingV1 | undefined = interactionOwner
     ? {
+        canReportChannelInteractionRefusalV1: ({ bindingPluginId }) => {
+          const caller = getPluginRuntimeGatewayRequestScope();
+          return route(() => {
+            assertInteractionProducer(getPluginRuntimeGatewayRequestScope(), interactionOwner);
+            if (caller?.pluginId && !matchesInteractionProducer(caller, interactionOwner)) {
+              return false;
+            }
+            return !bindingPluginId || !hasActivePluginClaimOwner(bindingPluginId);
+          });
+        },
         captureChannelInteractionTargetV1: (agentId, sessionKey, source) =>
           route(() =>
             captureChannelInteractionTargetV1(interactionOwner, agentId, sessionKey, {

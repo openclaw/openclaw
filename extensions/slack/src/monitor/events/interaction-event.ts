@@ -204,9 +204,10 @@ export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
   const runtime = getSlackRuntime();
   const system: PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> = runtime.system;
   const capture = system?.captureChannelInteractionTargetV1;
+  const canReport = system?.canReportChannelInteractionRefusalV1;
   return captureSlackInteractionEventRoute.bind(
     undefined,
-    capture ? { runtime, capture } : undefined,
+    capture ? { runtime, capture, canReport } : undefined,
     bindSlackInteractionPolicyReader(ctx),
   );
 }
@@ -261,6 +262,7 @@ async function captureSlackInteractionEventRoute(
     | {
         runtime: PluginRuntime;
         capture: ChannelInteractionBindingV1["captureChannelInteractionTargetV1"];
+        canReport: ChannelInteractionBindingV1["canReportChannelInteractionRefusalV1"] | undefined;
       }
     | undefined,
   readCurrent: ReturnType<typeof bindSlackInteractionPolicyReader>,
@@ -365,20 +367,31 @@ async function captureSlackInteractionEventRoute(
     }
     try {
       const current = await reauthorize();
-      if (current && !current.bindingPluginId && (!requireProfile || !current.unavailableProfile)) {
+      if (
+        !current ||
+        current.bindingPluginId !== route.bindingPluginId ||
+        (requireProfile && current.unavailableProfile)
+      ) {
+        return;
+      }
+      const { bindingPluginId } = current;
+      if (binding?.canReport ? binding.canReport({ bindingPluginId }) : !bindingPluginId) {
         await notify();
       }
     } catch {
       ctx.runtime.log?.("slack:interaction could not report follow-up status");
     }
   };
-  if (missingProfileScope) {
-    if (
-      source.senderAuthentication === "verified" &&
-      !route.bindingPluginId &&
-      !source.deferCaptureRefusal
-    ) {
+  const reportCaptureRefusal = async () => {
+    if (!source.deferCaptureRefusal) {
       await reportRefusal();
+    } else if (source.senderAuthentication === "verified") {
+      source.deferCaptureRefusal(() => reportRefusal(true));
+    }
+  };
+  if (missingProfileScope) {
+    if (source.senderAuthentication === "verified") {
+      await reportCaptureRefusal();
     }
     return undefined;
   }
@@ -448,11 +461,7 @@ async function captureSlackInteractionEventRoute(
     };
   } catch (error) {
     ctx.runtime.log?.(`slack:interaction follow-up capture refused: ${String(error)}`);
-    if (!source.deferCaptureRefusal) {
-      await reportRefusal();
-    } else if (source.senderAuthentication === "verified") {
-      source.deferCaptureRefusal(() => reportRefusal(true));
-    }
+    await reportCaptureRefusal();
     return undefined;
   }
 }

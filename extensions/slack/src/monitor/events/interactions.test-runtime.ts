@@ -16,6 +16,9 @@ const captureSessionEventTargetMock = vi.hoisted(() =>
 const captureChannelInteractionTargetMock = vi.hoisted(() =>
   vi.fn<ChannelInteractionBindingV1["captureChannelInteractionTargetV1"]>(),
 );
+const canReportRefusal = vi.hoisted(() =>
+  vi.fn<ChannelInteractionBindingV1["canReportChannelInteractionRefusalV1"]>(),
+);
 const ack = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 const respond = vi
   .fn<
@@ -92,6 +95,7 @@ vi.mock("../../test-runtime.test-support.js", async (importOriginal) => {
           },
         },
         captureChannelInteractionTargetMock,
+        canReportRefusal,
       ),
   };
 });
@@ -155,6 +159,7 @@ beforeEach(() => {
   const { captureSessionEventTarget } = createPluginRuntimeMock().system;
   captureSessionEventTargetMock.mockReset().mockImplementation(captureSessionEventTarget);
   captureChannelInteractionTargetMock.mockReset().mockImplementation(captureSessionEventTarget);
+  canReportRefusal.mockReset().mockReturnValue(true);
   dispatchPluginInteractiveHandlerMock.mockClear();
   resolvePluginConversationBindingApprovalMock.mockClear();
   resolvePluginConversationBindingApprovalMock.mockResolvedValue({ status: "expired" });
@@ -203,6 +208,7 @@ export function getSlackInteractionMocks() {
     enqueueSessionEventMock,
     captureSessionEventTargetMock,
     captureChannelInteractionTargetMock,
+    canReportRefusal,
     ack,
     respond,
     readSlackMessagesMock,

@@ -351,9 +351,6 @@ export async function authorizeSlackSystemEventSender(params: {
     const teamId = params.eventScope?.teamId ?? params.ctx.teamId;
     const refreshRoom =
       params.refreshSender && needsCurrentRoomName(params.ctx, channelId, channelType, teamId);
-    if (recheckIdOnly && refreshRoom) {
-      return { allowed: false, reason: "channel-metadata-unavailable", channelType };
-    }
     const info = await (
       refreshRoom
         ? params.ctx.resolveChannelName(channelId, params.eventScope, "fresh")
