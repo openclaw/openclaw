@@ -21,6 +21,7 @@ import {
 } from "../../src/plugins/provider-manifest-defaults.js";
 import * as providerThinking from "../../src/plugins/provider-thinking.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import { expectedProfileThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 it("carries the admitted Z.AI GLM-5.4 default through selection to managed requests", async () => {
@@ -110,12 +111,7 @@ it("carries the admitted Z.AI GLM-5.4 default through selection to managed reque
       catalog: [restricted],
       preparedModelProfile: named,
     }),
-  ).toStrictEqual({
-    requestedLevel: "max",
-    level: "high",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  ).toStrictEqual(expectedProfileThinking("max", "high", false));
   {
     using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
     for (const available of [false, true]) {

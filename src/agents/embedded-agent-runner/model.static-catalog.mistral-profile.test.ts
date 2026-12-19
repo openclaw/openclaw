@@ -4,6 +4,10 @@ import { streamSimpleOpenAICompletions } from "@openclaw/ai/internal/openai";
 import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../../../test/helpers/expected-thinking-selection.js";
 import { resolveSupportedThinkingLevel } from "../../auto-reply/thinking.js";
 import type { LiveModelCatalogFetchGuard } from "../../plugin-sdk/provider-catalog-live-runtime.js";
 import { createPluginRuntimeMock } from "../../plugin-sdk/test-helpers/plugin-runtime-mock.js";
@@ -287,21 +291,16 @@ it.each(["zai-glm-5-4", "deepseek-v4-1-flash-1017"])(
       catalog: registered,
       providerPolicySource: { providers: [{ provider: owner }] },
     };
-    expect(resolveThinkingSelectionCore(params)).toStrictEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-    });
+    expect(resolveThinkingSelectionCore(params)).toStrictEqual(
+      expectedThinking("high", "high", true),
+    );
     for (const [preparedModelProfile, level] of [
       [prepared, "high"],
       [prepareThinkingProfileFixture({ ...identity, level: "low" }), "low"],
     ] as const) {
-      expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile })).toStrictEqual({
-        requestedLevel: level,
-        level,
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(resolveThinkingSelectionCore({ ...params, preparedModelProfile })).toStrictEqual(
+        expectedProfileThinking(level, level, true),
+      );
     }
     expect(
       resolveThinkingSelectionCore({ ...params, preparedModelProfile: prepared, level: "max" }),
@@ -487,12 +486,7 @@ it.each(profiles)("honors $modelId opt-out and leaves previews unowned", async (
   if (target.defaultLevel === "off") {
     expect(selected).toStrictEqual({ requestedLevel: "off", level: "off", supported: true });
   } else {
-    expect(selected).toStrictEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(selected).toStrictEqual(expectedProfileThinking("high", "high", true));
   }
   const normalized = expectDefined(
     owner.normalizeResolvedModel?.({ provider, modelId, model: disabled }),
@@ -566,33 +560,15 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
   const belowHigh = required && profileId !== "openclaw/mistral-large-4" ? "low" : "medium";
   expect(legacy).toStrictEqual({ requestedLevel: belowHigh, level: belowHigh, supported: true });
   if (required) {
-    expect(select(prepared)).toStrictEqual({
-      requestedLevel: "high",
-      level: belowHigh,
-      supported: false,
-      requestedProfileDefault: true,
-    });
+    expect(select(prepared)).toStrictEqual(expectedProfileThinking("high", belowHigh, false));
     expect(select(masked)).toStrictEqual(select(prepared));
     expect(select(defaults)).toStrictEqual(select(prepared));
-    expect(select(prepared, "off")).toStrictEqual({
-      requestedLevel: "off",
-      level: "low",
-      supported: false,
-    });
+    expect(select(prepared, "off")).toStrictEqual(expectedThinking("off", "low", false));
   } else {
     expect(select(prepared)).toStrictEqual(legacy);
     expect(select(masked)).toStrictEqual(legacy);
-    expect(select(defaults)).toStrictEqual({
-      requestedLevel: "off",
-      level: "minimal",
-      supported: false,
-      requestedProfileDefault: true,
-    });
-    expect(select(prepared, "off")).toStrictEqual({
-      requestedLevel: "off",
-      level: "minimal",
-      supported: false,
-    });
+    expect(select(defaults)).toStrictEqual(expectedProfileThinking("off", "minimal", false));
+    expect(select(prepared, "off")).toStrictEqual(expectedThinking("off", "minimal", false));
   }
   {
     using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile");
