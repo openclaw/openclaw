@@ -16,6 +16,8 @@ type ExportedSpan = {
 };
 
 type TraceBatch = {
+  meta?: { page?: { url?: string } };
+  events?: Array<{ name?: string; attributes?: Record<string, string> }>;
   traces?: {
     resourceSpans?: Array<{
       scopeSpans?: Array<{
@@ -114,14 +116,39 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
       hello: hello && { ...hello, features: { ...hello.features, methods: [] } },
     });
     await vi.advanceTimersByTimeAsync(1_000);
-    for (let event = 0; event < 30; event += 1) {
-      faro.api.pushEvent("waiting");
+    for (let event = 0; event < 120; event += 1) {
+      faro.api.pushEvent("waiting", { index: String(event) });
     }
+    const otherPage = { page: { url: "https://example.test/settings" } };
+    faro.metas.add(otherPage);
+    faro.api.pushEvent("other-route");
+    faro.metas.remove(otherPage);
     await vi.advanceTimersByTimeAsync(1_000);
+    const beforeReconnect = batches.length;
     publish({ hello });
     await vi.advanceTimersByTimeAsync(121_000);
     publish({});
     await vi.advanceTimersByTimeAsync(1_500);
+    const replayed = batches.slice(beforeReconnect);
+    const waitingBatches = replayed.filter((batch) =>
+      batch.events?.some((event) => event.name === "waiting"),
+    );
+    expect(waitingBatches).toHaveLength(3);
+    const waitingEvents = waitingBatches
+      .flatMap((batch) => batch.events ?? [])
+      .filter((event) => event.name === "waiting");
+    expect(waitingEvents.map((event) => event.attributes?.index)).toEqual(
+      Array.from({ length: 120 }, (_, index) => String(index)),
+    );
+    for (const batch of waitingBatches) {
+      expect(batch.traces).toBeUndefined();
+      expect(batch.events?.length).toBeLessThanOrEqual(50);
+    }
+    expect(
+      replayed.find((batch) => batch.events?.some((event) => event.name === "other-route")),
+    ).toMatchObject({
+      meta: otherPage,
+    });
   } finally {
     stop();
   }

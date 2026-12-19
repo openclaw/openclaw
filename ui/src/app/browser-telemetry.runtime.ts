@@ -33,6 +33,7 @@ const INTERACTION_MAX_MS = 10_000;
 const CHAT_REPLY_MAX_MS = 120_000;
 /** Faro sends each record on its own, so the reconnect queue counts records, not sends. */
 const MAX_QUEUED_ITEMS = 200;
+const MAX_BATCHED_ITEMS = 50;
 
 /** Drops query and fragment: the Control UI reads tokens from both. */
 function withoutUrlSecrets(url: string): string {
@@ -292,6 +293,21 @@ class GatewayRelayTransport extends BaseTransport {
     try {
       // The batch in flight leaves the queue, so overflow evicts only unsent batches.
       for (let batch = this.#queue.shift(); batch !== undefined; batch = this.#queue.shift()) {
+        if (batch.every((item) => item.type !== TransportItemType.TRACE)) {
+          const meta = JSON.stringify(batch[0]?.meta);
+          for (
+            let next = this.#queue[0];
+            next &&
+            batch.length + next.length <= MAX_BATCHED_ITEMS &&
+            next.every(
+              (item) => item.type !== TransportItemType.TRACE && JSON.stringify(item.meta) === meta,
+            );
+            next = this.#queue[0]
+          ) {
+            this.#queue.shift();
+            batch.push(...next);
+          }
+        }
         this.#queuedItems -= batch.length;
         try {
           await client.request(BROWSER_TELEMETRY_EXPORT_METHOD, getTransportBody(batch));
