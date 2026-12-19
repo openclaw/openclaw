@@ -247,6 +247,53 @@ describe("idle WAL checkpoint ticks", () => {
     expect(counts.checkpoint).toBe(1);
   });
 
+  it.each(["COMMIT", "ROLLBACK"])(
+    "leaves pending frames for the next tick when a sibling writer settles with %s",
+    async (finish) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, sibling, maintenance } = fixture();
+      const { counts } = countCheckpoints(writer);
+      const other = countCheckpoints(fixture().writer);
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('in flight')");
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      expect(other.counts.checkpoint).toBe(1);
+      expect(maintenance.health).toBeUndefined();
+      sibling.exec(finish);
+      await clock.advanceBy(9_999);
+      expect(counts.checkpoint).toBe(0);
+      await clock.advanceBy(1);
+      expect(counts.checkpoint).toBe(1);
+      expect(maintenance.health?.state).toBe("complete");
+      expect(writer.prepare("SELECT value FROM events").all()).toEqual(
+        finish === "COMMIT" ? [{ value: "in flight" }] : [],
+      );
+    },
+  );
+
+  it("yields only one scheduled tick and still admits explicit checkpoints", async () => {
+    const clock = sqliteSchedulerClock();
+    const { writer, sibling, maintenance } = fixture();
+    const { counts } = countCheckpoints(writer);
+    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('held')");
+    try {
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(1);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+    writer.exec("INSERT INTO events VALUES ('explicit')");
+    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('held again')");
+    try {
+      maintenance.maintainPeriodic?.(tick);
+      expect(counts.checkpoint).toBe(2);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+  });
+
   it("rechecks a sibling's deadline when an already queued tick is admitted", async () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);

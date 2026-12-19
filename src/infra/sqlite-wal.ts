@@ -422,6 +422,7 @@ function configureSqliteWalMaintenanceInternal(
   let nextPageBudget = 0;
   let completedTickRevision: number | undefined;
   let localTickDeadline = 0;
+  let yieldedToWriter = false;
   const deadline = (state: BigInt64Array | undefined) =>
     Math.max(localTickDeadline, state ? Number(Atomics.load(state, NEXT_PASSIVE_TICK_MS)) : 0);
   const maintainPeriodic = (
@@ -459,8 +460,21 @@ function configureSqliteWalMaintenanceInternal(
     // Recheck inside worker admission. The timer may have queued this tick
     // before a sibling finished checkpointing the same database.
     const scheduledState = scheduled ? sharedState : undefined;
-    if (scheduled && checkpointOnly && deadline(scheduledState) > performance.now()) {
-      return { reclaimedPages: 0 };
+    if (scheduled && checkpointOnly) {
+      if (deadline(scheduledState) > performance.now()) {
+        return { reclaimedPages: 0 };
+      }
+      // A passive checkpoint can still block this worker on I/O during a sibling commit.
+      // Leave this revision pending for one tick, even if the writer rolls back.
+      if (
+        !yieldedToWriter &&
+        writeRevision !== undefined &&
+        readSqliteDatabaseWriteRevision(db, { requireSettled: true }) === undefined
+      ) {
+        yieldedToWriter = true;
+        return { reclaimedPages: 0 };
+      }
+      yieldedToWriter = false;
     }
     const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
       checkpointOwner.checkpoint(mode, { quiet });
