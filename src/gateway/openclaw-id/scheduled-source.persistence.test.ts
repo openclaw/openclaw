@@ -1391,7 +1391,7 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
   });
 });
 
-it("aborts a forced run on a previously disabled job and retains its history", async () => {
+it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async (action) => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const scheduler = createTestGatewayScheduler();
     const entered = Promise.withResolvers<AbortSignal>();
@@ -1449,21 +1449,32 @@ it("aborts a forced run on a previously disabled job and retains its history", a
           throw new Error("run ended before entering payload");
         }),
       ]);
-      expect(await cron.suspendOpenClawIdJobs(lineage, () => {})).toEqual({
-        enabled: 0,
-        disabled: 1,
-        stopRequested: 1,
-      });
+      if (action === "unlink") {
+        await cron.stopOpenClawIdRuns({ ...lineage, clawId: "other" });
+        expect(signal.aborted).toBe(false);
+        await cron.stopOpenClawIdRuns(lineage);
+      } else {
+        expect(await cron.suspendOpenClawIdJobs(lineage, () => {})).toEqual({
+          enabled: 0,
+          disabled: 1,
+          stopRequested: 1,
+        });
+      }
       expect(signal.aborted).toBe(true);
       await run;
-      expect(await cron.readJob(job.id)).toMatchObject({
-        enabled: false,
-        openClawIdSuspension: { wasEnabled: false },
-      });
-      expect(
-        readCronRunHistoryPageForTests({ storeKey: cron.getStoreKey(), jobId: job.id, limit: 10 })
-          .total,
-      ).toBe(1);
+      await vi.waitFor(() =>
+        expect(
+          readCronRunHistoryPageForTests({ storeKey: cron.getStoreKey(), jobId: job.id, limit: 10 })
+            .total,
+        ).toBe(1),
+      );
+      const saved = await cron.readJob(job.id);
+      expect(saved?.enabled).toBe(false);
+      if (action === "unlink") {
+        expect(saved?.openClawIdSuspension).toBeUndefined();
+      } else {
+        expect(saved?.openClawIdSuspension).toMatchObject({ wasEnabled: false });
+      }
     } finally {
       finish.resolve();
       cron.stop();

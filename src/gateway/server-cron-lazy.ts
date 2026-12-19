@@ -203,6 +203,11 @@ export function createLazyGatewayCronState(
     acceptsScriptPayload(job, script) {
       return loaded?.cron.acceptsScriptPayload(job, script) ?? false;
     },
+    async stopOpenClawIdRuns(lineage) {
+      if (loaded && !stopped && !closed) {
+        await runWithInstallation(() => loaded?.cron.stopOpenClawIdRuns?.(lineage));
+      }
+    },
     async suspendOpenClawIdJobs(lineage, assertCurrent) {
       const captured = { ...lineage };
       assertCurrent();

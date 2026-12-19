@@ -4,7 +4,7 @@ import { indexContextGrowth } from "./chat-context-growth.ts";
 const call = (promptTokens: number, ids: string[]) => ({
   role: "assistant",
   content: ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: id } })),
-  usage: { contextUsage: { state: "available", promptTokens } },
+  usage: { contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 10 } },
 });
 
 describe("indexContextGrowth", () => {
@@ -27,4 +27,26 @@ describe("indexContextGrowth", () => {
     ]);
     expect([...growth]).toEqual([]);
   });
+
+  it("does not measure growth from billing counters without a context snapshot", () => {
+    const billed = (input: number, ids: string[]) => ({
+      ...call(0, ids),
+      usage: { input, output: 10, cacheRead: 0, cacheWrite: 0 },
+    });
+    expect([...indexContextGrowth([billed(1000, ["read-call"]), billed(1500, [])])]).toEqual([]);
+  });
+});
+
+it("measures growth across a transcript notice between two replies", () => {
+  const growth = indexContextGrowth([
+    call(1000, ["read-call"]),
+    {
+      role: "assistant",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      content: [{ type: "text", text: "Learned: updated a skill." }],
+    },
+    call(1500, []),
+  ]);
+  expect([...growth]).toEqual([["read-call", { tokens: 500, shared: false }]]);
 });

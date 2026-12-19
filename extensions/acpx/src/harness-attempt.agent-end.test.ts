@@ -1835,6 +1835,38 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     expect(result.terminal.kind).toBe("aborted");
     expect(lateText).toEqual([]);
   });
+  it("marks a tool start that follows visible text so clients show that text as commentary", async () => {
+    const read = (toolCallId: string): AcpRuntimeEvent => ({ ...tool, toolCallId });
+    streamMock.consume.mockImplementation(
+      async (params: { onOutputEvent: (event: AcpRuntimeEvent) => Promise<void> }) => {
+        for (const event of [
+          read("before-text"),
+          chunk("Reading the notes."),
+          read("after-text"),
+          read("same-batch"),
+          chunk("NO_REPLY"),
+          read("after-silent"),
+          chunk("The codeword is MANGO-42."),
+        ]) {
+          await params.onOutputEvent(event);
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onAgentEvent = vi.fn();
+    const result = await runAttempt(makeInput({ onAgentEvent }));
+    expect(result.terminal.kind).toBe("ok");
+    const starts = onAgentEvent.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.stream === "tool" && event.data.phase === "start")
+      .map((event) => [event.data.toolCallId, event.data.followsAssistantText]);
+    expect(starts).toEqual([
+      ["before-text", undefined],
+      ["after-text", true],
+      ["same-batch", undefined],
+      ["after-silent", undefined],
+    ]);
+  });
 });
 
 describe("runAcpHarnessAttempt native permission requests", () => {

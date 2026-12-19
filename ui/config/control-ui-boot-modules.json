@@ -1,6 +1,7 @@
 {
  "shared": [
   "__vite-browser-external",
+  "node-version.mjs",
   "node_modules/@noble/ed25519/index.js",
   "node_modules/@noble/hashes/_md.js",
   "node_modules/@noble/hashes/_u64.js",
@@ -586,6 +587,7 @@
   "ui/src/components/sidebar-context-controller.ts",
   "ui/src/components/sidebar-context-state.ts",
   "ui/src/components/sidebar-empty-groups.ts",
+  "ui/src/components/sidebar-gateway-health.ts",
   "ui/src/components/sidebar-menus.tsx",
   "ui/src/components/sidebar-online-order.ts",
   "ui/src/components/sidebar-online-state.ts",
@@ -685,6 +687,7 @@
   "ui/src/lib/browser-platform.ts",
   "ui/src/lib/browser-redact.ts",
   "ui/src/lib/bytes-base64.ts",
+  "ui/src/lib/channel-health.ts",
   "ui/src/lib/chat/attachment-storage.ts",
   "ui/src/lib/chat/canvas-widget-frame-generation.ts",
   "ui/src/lib/chat/channel-sender-avatar.ts",

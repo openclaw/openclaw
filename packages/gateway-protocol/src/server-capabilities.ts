@@ -32,6 +32,7 @@ export const GATEWAY_SERVER_CAPS = {
   WORKTREES_RECOVER_REMOVAL_OWNER: "worktrees-recover-removal-owner-v1",
   WORKTREES_RETIRE_SNAPSHOT_OWNER: "worktrees-retire-snapshot-owner-v1",
   CHAT_CURSOR_SUBSCRIBE_PIPELINE: "chat-cursor-subscribe-pipeline-v1",
+  MODEL_CATALOG_REVISION: "model-catalog-revision",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   NODE_PERMISSION_ERRORS: "node-permission-errors",
   NODE_HOST_STATS_DETAILS: "node-host-stats-details-v1",

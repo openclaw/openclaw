@@ -316,8 +316,6 @@ export default {
       daily: "Memory notes",
       datedHint:
         "Notes in memory/ and your configured memory folders, including daily and reset notes.",
-      dreams: "Dreaming diary",
-      dreamsHint: "DREAMS.md. Mostly summaries of the above.",
     },
     effect: {
       once: "Knowledge sends the prompt to {session}, creating the session if needed. Nothing is scheduled.",

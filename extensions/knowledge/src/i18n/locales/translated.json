@@ -634,7 +634,6 @@
             "submit": "开始"
           },
           "memory": {
-            "blurb": "将 Memory 已有的内容（MEMORY.md、每日笔记及 Dreaming 提升的内容）一次性导入 Knowledge。Memory 本身保持不变。",
             "cadence": "仅一次",
             "start": "导入…",
             "dialogTitle": "从 Memory 导入",
@@ -768,8 +767,6 @@
           "what": "要导入的内容",
           "daily": "每日笔记",
           "dailyHint": "memory/ 中的文件。",
-          "dreams": "梦境日记",
-          "dreamsHint": "DREAMS.md。主要是上述内容的摘要。",
           "datedHint": "memory/ 中带日期的笔记，包括通过 /new 或 /reset 保存的笔记。",
           "combined": "此智能体已保存的记忆和 MEMORY.md",
           "saved": "即使没有此文件，你也可以复制已保存的记忆。",
@@ -1739,7 +1736,6 @@
             "submit": "開始"
           },
           "memory": {
-            "blurb": "將 Memory 已知的內容（MEMORY.md、每日筆記及 Dreaming 提升的記憶）一次性匯入 Knowledge。Memory 本身保持不變。",
             "cadence": "單次",
             "start": "匯入…",
             "dialogTitle": "從 Memory 匯入",
@@ -1873,8 +1869,6 @@
           "what": "要匯入的內容",
           "daily": "每日筆記",
           "dailyHint": "memory/ 中的檔案。",
-          "dreams": "夢境日記",
-          "dreamsHint": "DREAMS.md。主要是上述內容的摘要。",
           "datedHint": "memory/ 中附有日期的筆記，包括透過 /new 或 /reset 儲存的筆記。",
           "combined": "此代理程式儲存的記憶與 MEMORY.md",
           "saved": "即使沒有此檔案，您仍可複製已儲存的記憶。",
@@ -2844,7 +2838,6 @@
             "submit": "Iniciar"
           },
           "memory": {
-            "blurb": "Traz o que o Memory já sabe (MEMORY.md, notas diárias e promoções do Dreaming) para o Knowledge, uma única vez. O Memory permanece como está.",
             "cadence": "Uma única vez",
             "start": "Importar…",
             "dialogTitle": "Importar do Memory",
@@ -2978,8 +2971,6 @@
           "what": "O que importar",
           "daily": "Notas diárias",
           "dailyHint": "Arquivos em memory/.",
-          "dreams": "Diário de sonhos",
-          "dreamsHint": "DREAMS.md. Principalmente resumos das notas acima.",
           "datedHint": "Notas com data em memory/, incluindo notas salvas por /new ou /reset.",
           "combined": "Memórias salvas deste agente e MEMORY.md",
           "saved": "Você pode copiar as memórias salvas mesmo sem este arquivo.",
@@ -3949,7 +3940,6 @@
             "submit": "Starten"
           },
           "memory": {
-            "blurb": "Überträgt einmalig das vorhandene Wissen aus Memory (MEMORY.md, tägliche Notizen und durch Dreaming übernommene Inhalte) in Knowledge. Memory selbst bleibt unverändert.",
             "cadence": "Einmalig",
             "start": "Importieren…",
             "dialogTitle": "Aus Memory importieren",
@@ -4083,8 +4073,6 @@
           "what": "Was übernommen werden soll",
           "daily": "Tägliche Notizen",
           "dailyHint": "Dateien in memory/.",
-          "dreams": "Traumtagebuch",
-          "dreamsHint": "DREAMS.md. Hauptsächlich Zusammenfassungen der oben genannten Inhalte.",
           "datedHint": "Datierte Notizen in memory/, einschließlich der mit /new oder /reset gespeicherten Notizen.",
           "combined": "Gespeicherte Erinnerungen dieses Agenten und MEMORY.md",
           "saved": "Sie können gespeicherte Erinnerungen auch ohne diese Datei kopieren.",
@@ -5054,7 +5042,6 @@
             "submit": "Iniciar"
           },
           "memory": {
-            "blurb": "Incorpora a Knowledge lo que Memory ya sabe (MEMORY.md, notas diarias e información consolidada por Dreaming), una sola vez. Memory permanece sin cambios.",
             "cadence": "Una sola vez",
             "start": "Importar…",
             "dialogTitle": "Importar desde Memory",
@@ -5188,8 +5175,6 @@
           "what": "Qué importar",
           "daily": "Notas diarias",
           "dailyHint": "Archivos en memory/.",
-          "dreams": "Diario de sueños",
-          "dreamsHint": "DREAMS.md. Principalmente resúmenes de lo anterior.",
           "datedHint": "Notas con fecha en memory/, incluidas las notas guardadas mediante /new o /reset.",
           "combined": "Recuerdos guardados de este agente y MEMORY.md",
           "saved": "Puedes copiar los recuerdos guardados incluso sin este archivo.",
@@ -6159,7 +6144,6 @@
             "submit": "開始"
           },
           "memory": {
-            "blurb": "Memory に蓄積された情報（MEMORY.md、日々のメモ、Dreaming によって昇格された情報）を、一度だけ Knowledge に取り込みます。Memory 自体は変更されません。",
             "cadence": "一度のみ",
             "start": "インポート…",
             "dialogTitle": "Memory からインポート",
@@ -6293,8 +6277,6 @@
           "what": "取り込む内容",
           "daily": "日次メモ",
           "dailyHint": "memory/内のファイル。",
-          "dreams": "夢日記",
-          "dreamsHint": "DREAMS.md。主に上記の内容の要約です。",
           "datedHint": "memory/ 内の日付付きメモ。/new または /reset で保存されたメモも含まれます。",
           "combined": "このエージェントの保存済みメモリと MEMORY.md",
           "saved": "このファイルがなくても、保存済みメモリをコピーできます。",
@@ -7264,7 +7246,6 @@
             "submit": "시작"
           },
           "memory": {
-            "blurb": "Memory에 이미 저장된 정보(MEMORY.md, 일일 노트, Dreaming에서 승격된 항목)를 Knowledge로 한 번 가져옵니다. Memory 자체는 변경되지 않습니다.",
             "cadence": "일회성 실행",
             "start": "가져오기…",
             "dialogTitle": "Memory에서 가져오기",
@@ -7398,8 +7379,6 @@
           "what": "가져올 항목",
           "daily": "일일 노트",
           "dailyHint": "memory/에 있는 파일입니다.",
-          "dreams": "꿈 일기",
-          "dreamsHint": "DREAMS.md. 주로 위 내용의 요약입니다.",
           "datedHint": "memory/에 있는 날짜별 노트로, /new 또는 /reset으로 저장한 노트도 포함됩니다.",
           "combined": "이 에이전트의 저장된 메모리 및 MEMORY.md",
           "saved": "이 파일이 없어도 저장된 메모리를 복사할 수 있습니다.",
@@ -8369,7 +8348,6 @@
             "submit": "Démarrer"
           },
           "memory": {
-            "blurb": "Importe une seule fois dans Knowledge ce que Memory sait déjà (MEMORY.md, notes quotidiennes et éléments promus par Dreaming). Memory reste inchangé.",
             "cadence": "Une seule fois",
             "start": "Importer…",
             "dialogTitle": "Importer depuis Memory",
@@ -8503,8 +8481,6 @@
           "what": "Éléments à importer",
           "daily": "Notes quotidiennes",
           "dailyHint": "Fichiers dans memory/.",
-          "dreams": "Journal des rêves",
-          "dreamsHint": "DREAMS.md. Principalement des résumés des éléments ci-dessus.",
           "datedHint": "Notes datées dans memory/, y compris celles enregistrées par /new ou /reset.",
           "combined": "Les souvenirs enregistrés de cet agent et MEMORY.md",
           "saved": "Vous pouvez copier les souvenirs enregistrés même sans ce fichier.",
@@ -9474,7 +9450,6 @@
             "submit": "शुरू करें"
           },
           "memory": {
-            "blurb": "Memory में पहले से मौजूद जानकारी (MEMORY.md, दैनिक नोट्स और Dreaming से आगे लाई गई जानकारी) को एक बार Knowledge में लाता है। Memory में कोई बदलाव नहीं होता।",
             "cadence": "एक बार",
             "start": "आयात करें…",
             "dialogTitle": "Memory से आयात करें",
@@ -9608,8 +9583,6 @@
           "what": "क्या शामिल करें",
           "daily": "दैनिक नोट्स",
           "dailyHint": "memory/ में मौजूद फ़ाइलें।",
-          "dreams": "सपनों की डायरी",
-          "dreamsHint": "DREAMS.md। मुख्य रूप से ऊपर दिए गए नोट्स के सारांश।",
           "datedHint": "memory/ में तारीख वाले नोट्स, जिनमें /new या /reset से सहेजे गए नोट्स भी शामिल हैं।",
           "combined": "इस एजेंट की सहेजी गई यादें और MEMORY.md",
           "saved": "आप इस फ़ाइल के बिना भी सहेजी गई यादें कॉपी कर सकते हैं।",
@@ -10579,7 +10552,6 @@
             "submit": "بدء"
           },
           "memory": {
-            "blurb": "ينقل ما يعرفه Memory بالفعل (MEMORY.md والملاحظات اليومية والمعلومات التي رقّاها Dreaming) إلى Knowledge، مرة واحدة. ويترك Memory نفسه دون تغيير.",
             "cadence": "مرة واحدة",
             "start": "استيراد…",
             "dialogTitle": "الاستيراد من Memory",
@@ -10713,8 +10685,6 @@
           "what": "ما تريد استيراده",
           "daily": "الملاحظات اليومية",
           "dailyHint": "الملفات في memory/.",
-          "dreams": "يوميات الأحلام",
-          "dreamsHint": "DREAMS.md. يحتوي في معظمه على ملخصات لما سبق.",
           "datedHint": "ملاحظات مؤرخة في memory/، بما في ذلك الملاحظات المحفوظة بواسطة /new أو /reset.",
           "combined": "الذكريات المحفوظة لهذا الوكيل وملف MEMORY.md",
           "saved": "يمكنك نسخ الذكريات المحفوظة حتى بدون هذا الملف.",
@@ -11684,7 +11654,6 @@
             "submit": "Avvia"
           },
           "memory": {
-            "blurb": "Importa in Knowledge ciò che Memory già conosce (MEMORY.md, note giornaliere e informazioni consolidate da Dreaming), una sola volta. Memory rimane invariato.",
             "cadence": "Una sola volta",
             "start": "Importa…",
             "dialogTitle": "Importa da Memory",
@@ -11818,8 +11787,6 @@
           "what": "Cosa importare",
           "daily": "Note giornaliere",
           "dailyHint": "File in memory/.",
-          "dreams": "Diario dei sogni",
-          "dreamsHint": "DREAMS.md. Principalmente riepiloghi delle note precedenti.",
           "datedHint": "Note datate in memory/, incluse quelle salvate da /new o /reset.",
           "combined": "Le memorie salvate di questo agente e MEMORY.md",
           "saved": "Puoi copiare le memorie salvate anche senza questo file.",
@@ -12789,7 +12756,6 @@
             "submit": "Başlat"
           },
           "memory": {
-            "blurb": "Memory'nin zaten bildiklerini (MEMORY.md, günlük notlar ve Dreaming ile kalıcı hâle getirilen bilgiler) bir defaya mahsus Knowledge'a aktarır. Memory'nin kendisi olduğu gibi kalır.",
             "cadence": "Bir defalık",
             "start": "İçe aktar…",
             "dialogTitle": "Memory'den içe aktar",
@@ -12923,8 +12889,6 @@
           "what": "İçe aktarılacaklar",
           "daily": "Günlük notlar",
           "dailyHint": "memory/ içindeki dosyalar.",
-          "dreams": "Rüya günlüğü",
-          "dreamsHint": "DREAMS.md. Çoğunlukla yukarıdakilerin özetlerini içerir.",
           "datedHint": "/new veya /reset ile kaydedilen notlar dahil, memory/ içindeki tarihli notlar.",
           "combined": "Bu ajanın kayıtlı anıları ve MEMORY.md dosyası",
           "saved": "Bu dosya olmadan da kayıtlı anıları kopyalayabilirsiniz.",
@@ -13894,7 +13858,6 @@
             "submit": "Почати"
           },
           "memory": {
-            "blurb": "Одноразово переносить те, що вже відомо Memory (MEMORY.md, щоденні нотатки та відомості, відібрані Dreaming для тривалого зберігання), до Knowledge. Сама Memory залишається без змін.",
             "cadence": "Одноразово",
             "start": "Імпортувати…",
             "dialogTitle": "Імпорт із Memory",
@@ -14028,8 +13991,6 @@
           "what": "Що імпортувати",
           "daily": "Щоденні нотатки",
           "dailyHint": "Файли в memory/.",
-          "dreams": "Щоденник сновидінь",
-          "dreamsHint": "DREAMS.md. Переважно підсумки зазначеного вище.",
           "datedHint": "Нотатки з датами в memory/, зокрема нотатки, збережені за допомогою /new або /reset.",
           "combined": "Збережені спогади цього агента та MEMORY.md",
           "saved": "Ви можете скопіювати збережені спогади навіть без цього файлу.",
@@ -14999,7 +14960,6 @@
             "submit": "Mulai"
           },
           "memory": {
-            "blurb": "Mengimpor hal-hal yang sudah diketahui Memory (MEMORY.md, catatan harian, dan hasil promosi Dreaming) ke Knowledge, satu kali. Memory sendiri tetap tidak berubah.",
             "cadence": "Satu kali",
             "start": "Impor…",
             "dialogTitle": "Impor dari Memory",
@@ -15133,8 +15093,6 @@
           "what": "Yang akan diimpor",
           "daily": "Catatan harian",
           "dailyHint": "File di memory/.",
-          "dreams": "Buku harian mimpi",
-          "dreamsHint": "DREAMS.md. Sebagian besar berisi ringkasan dari catatan di atas.",
           "datedHint": "Catatan bertanggal di memory/, termasuk catatan yang disimpan melalui /new atau /reset.",
           "combined": "Memori tersimpan agen ini dan MEMORY.md",
           "saved": "Anda dapat menyalin memori tersimpan meskipun tanpa file ini.",
@@ -16104,7 +16062,6 @@
             "submit": "Rozpocznij"
           },
           "memory": {
-            "blurb": "Jednorazowo przenosi to, co już wie Pamięć (MEMORY.md, codzienne notatki i informacje utrwalone przez Dreaming), do Wiedzy. Sama Pamięć pozostaje bez zmian.",
             "cadence": "Jednorazowo",
             "start": "Importuj…",
             "dialogTitle": "Importuj z Pamięci",
@@ -16238,8 +16195,6 @@
           "what": "Co zaimportować",
           "daily": "Notatki dzienne",
           "dailyHint": "Pliki w memory/.",
-          "dreams": "Dziennik snów",
-          "dreamsHint": "DREAMS.md. Głównie podsumowania powyższych notatek.",
           "datedHint": "Notatki z datą w memory/, w tym notatki zapisane przez /new lub /reset.",
           "combined": "Zapisane wspomnienia tego agenta i plik MEMORY.md",
           "saved": "Możesz skopiować zapisane wspomnienia nawet bez tego pliku.",
@@ -17209,7 +17164,6 @@
             "submit": "เริ่ม"
           },
           "memory": {
-            "blurb": "นำสิ่งที่ Memory รู้แล้ว (MEMORY.md, บันทึกประจำวัน และข้อมูลที่ Dreaming ยกระดับไว้) เข้าสู่ Knowledge เพียงครั้งเดียว โดยไม่เปลี่ยนแปลง Memory",
             "cadence": "ครั้งเดียว",
             "start": "นำเข้า…",
             "dialogTitle": "นำเข้าจาก Memory",
@@ -17343,8 +17297,6 @@
           "what": "สิ่งที่จะนำเข้า",
           "daily": "บันทึกประจำวัน",
           "dailyHint": "ไฟล์ใน memory/",
-          "dreams": "บันทึกความฝัน",
-          "dreamsHint": "DREAMS.md ส่วนใหญ่เป็นสรุปข้อมูลข้างต้น",
           "datedHint": "บันทึกที่ระบุวันที่ใน memory/ รวมถึงบันทึกที่บันทึกโดย /new หรือ /reset",
           "combined": "ความทรงจำที่เอเจนต์นี้บันทึกไว้และ MEMORY.md",
           "saved": "คุณสามารถคัดลอกความทรงจำที่บันทึกไว้ได้แม้ไม่มีไฟล์นี้",
@@ -18314,7 +18266,6 @@
             "submit": "Bắt đầu"
           },
           "memory": {
-            "blurb": "Đưa những gì Memory đã biết (MEMORY.md, ghi chú hằng ngày và các nội dung được Dreaming nâng cấp) vào Knowledge một lần. Bản thân Memory vẫn được giữ nguyên.",
             "cadence": "Một lần",
             "start": "Nhập…",
             "dialogTitle": "Nhập từ Memory",
@@ -18448,8 +18399,6 @@
           "what": "Nội dung cần nhập",
           "daily": "Ghi chú hằng ngày",
           "dailyHint": "Các tệp trong memory/.",
-          "dreams": "Nhật ký giấc mơ",
-          "dreamsHint": "DREAMS.md. Chủ yếu là các bản tóm tắt nội dung ở trên.",
           "datedHint": "Ghi chú có ngày tháng trong memory/, bao gồm ghi chú được lưu bằng /new hoặc /reset.",
           "combined": "Các ký ức đã lưu của tác nhân này và MEMORY.md",
           "saved": "Bạn có thể sao chép các ký ức đã lưu ngay cả khi không có tệp này.",
@@ -19419,7 +19368,6 @@
             "submit": "Starten"
           },
           "memory": {
-            "blurb": "Importeert wat Memory al weet (MEMORY.md, dagelijkse notities en door Dreaming gepromoveerde informatie) eenmalig in Knowledge. Memory zelf blijft ongewijzigd.",
             "cadence": "Eenmalig",
             "start": "Importeren…",
             "dialogTitle": "Importeren uit Memory",
@@ -19553,8 +19501,6 @@
           "what": "Wat wil je importeren?",
           "daily": "Dagelijkse notities",
           "dailyHint": "Bestanden in memory/.",
-          "dreams": "Droomdagboek",
-          "dreamsHint": "DREAMS.md. Voornamelijk samenvattingen van het bovenstaande.",
           "datedHint": "Gedateerde notities in memory/, inclusief notities die zijn opgeslagen via /new of /reset.",
           "combined": "De opgeslagen herinneringen en MEMORY.md van deze agent",
           "saved": "Je kunt opgeslagen herinneringen ook zonder dit bestand kopiëren.",
@@ -20524,7 +20470,6 @@
             "submit": "شروع"
           },
           "memory": {
-            "blurb": "آنچه را Memory از قبل می‌داند (MEMORY.md، یادداشت‌های روزانه و موارد ارتقایافتهٔ Dreaming)، یک بار به Knowledge منتقل می‌کند. خود Memory بدون تغییر باقی می‌ماند.",
             "cadence": "یک‌باره",
             "start": "درون‌ریزی…",
             "dialogTitle": "درون‌ریزی از Memory",
@@ -20658,8 +20603,6 @@
           "what": "چه مواردی وارد شوند",
           "daily": "یادداشت‌های روزانه",
           "dailyHint": "فایل‌های موجود در memory/.",
-          "dreams": "دفتر رؤیاها",
-          "dreamsHint": "DREAMS.md. عمدتاً شامل خلاصه‌های موارد بالاست.",
           "datedHint": "یادداشت‌های تاریخ‌دار در memory/، از جمله یادداشت‌هایی که با /new یا /reset ذخیره شده‌اند.",
           "combined": "حافظه‌های ذخیره‌شدهٔ این عامل و MEMORY.md",
           "saved": "حتی بدون این فایل هم می‌توانید حافظه‌های ذخیره‌شده را کپی کنید.",
@@ -21629,7 +21572,6 @@
             "submit": "Начать"
           },
           "memory": {
-            "blurb": "Однократно переносит в Knowledge всё, что уже известно Memory (MEMORY.md, ежедневные заметки и сведения, закреплённые через Dreaming). Содержимое Memory остаётся без изменений.",
             "cadence": "Однократно",
             "start": "Импортировать…",
             "dialogTitle": "Импорт из Memory",
@@ -21763,8 +21705,6 @@
           "what": "Что импортировать",
           "daily": "Ежедневные заметки",
           "dailyHint": "Файлы в memory/.",
-          "dreams": "Дневник сновидений",
-          "dreamsHint": "DREAMS.md. В основном краткие сводки материалов выше.",
           "datedHint": "Заметки с датами в memory/, включая заметки, сохранённые с помощью /new или /reset.",
           "combined": "Сохранённые воспоминания этого агента и MEMORY.md",
           "saved": "Вы можете скопировать сохранённые воспоминания даже без этого файла.",
@@ -22734,7 +22674,6 @@
             "submit": "Starta"
           },
           "memory": {
-            "blurb": "För över det som Memory redan vet (MEMORY.md, dagliga anteckningar och information som lyfts fram av Dreaming) till Knowledge vid ett enda tillfälle. Själva Memory lämnas oförändrat.",
             "cadence": "En gång",
             "start": "Importera…",
             "dialogTitle": "Importera från Memory",
@@ -22868,8 +22807,6 @@
           "what": "Vad som ska importeras",
           "daily": "Dagliga anteckningar",
           "dailyHint": "Filer i memory/.",
-          "dreams": "Drömdagbok",
-          "dreamsHint": "DREAMS.md. Främst sammanfattningar av ovanstående.",
           "datedHint": "Daterade anteckningar i memory/, inklusive anteckningar som sparats med /new eller /reset.",
           "combined": "Den här agentens sparade minnen och MEMORY.md",
           "saved": "Du kan kopiera sparade minnen även utan den här filen.",
@@ -23839,7 +23776,6 @@
             "submit": "Inicia"
           },
           "memory": {
-            "blurb": "Incorpora a Knowledge el que Memory ja sap (MEMORY.md, notes diàries i informació promoguda per Dreaming), una sola vegada. Memory es manté sense canvis.",
             "cadence": "Una sola vegada",
             "start": "Importa…",
             "dialogTitle": "Importa de Memory",
@@ -23973,8 +23909,6 @@
           "what": "Què s'ha d'importar",
           "daily": "Notes diàries",
           "dailyHint": "Fitxers a memory/.",
-          "dreams": "Diari de somnis",
-          "dreamsHint": "DREAMS.md. Principalment resums del contingut anterior.",
           "datedHint": "Notes amb data a memory/, incloses les notes desades amb /new o /reset.",
           "combined": "Els records desats d’aquest agent i MEMORY.md",
           "saved": "Podeu copiar els records desats fins i tot sense aquest fitxer.",

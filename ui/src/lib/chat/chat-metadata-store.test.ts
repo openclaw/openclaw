@@ -9,6 +9,7 @@ import {
   type GatewayRequestHandler,
   type GatewayRequestMock,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayErrorFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   beginModelCatalogRead,
   beginModelCatalogSnapshot,
@@ -480,12 +481,7 @@ describe("automatic metadata admission", () => {
     const automatic = refresh({ kind: "startup" });
     const catalog = automatic.catalog.catch((error: unknown) => error);
     for (const [index, delay] of [500, 0].entries()) {
-      protocol.handleResponse({
-        type: "res",
-        id: sent[index]!.id,
-        ok: false,
-        error: startupError,
-      });
+      protocol.handleResponse(gatewayErrorFrame(sent[index]!.id, startupError));
       await vi.advanceTimersByTimeAsync(delay);
     }
     expect(sent).toHaveLength(2);

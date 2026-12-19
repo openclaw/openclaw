@@ -3151,6 +3151,7 @@
                     "group": "Runtime",
                     "pages": [
                       "platforms/mac/bundled-gateway",
+                      "platforms/mac/switch-to-npm",
                       "platforms/mac/health",
                       "platforms/mac/logging",
                       "platforms/mac/xpc"

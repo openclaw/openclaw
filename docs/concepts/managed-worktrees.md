@@ -440,9 +440,9 @@ If a Gateway owns the local state directory, mutations go through it with `opera
 - `list --json` adds `cleanup` for failed removals: `state` (`preserved` or `retrying`), `reason`, `attempts`, and `nextAttemptAt` (or `null`). Sweeps can skip `cleanup.state === "preserved"`.
 - `remove` on a preserved worktree exits 1 with `{ "removed": false, "preserved": { ... } }`. After fixing it, add `--retry-preserved` (works with `--force` or `--exact-state`, not `--if-lossless`).
 - `--if-lossless --json` returns `removed` and `cleanup`; a kept worktree is `removed: false`. `--owner-terminal-before` also returns this attempt's outcome and any caller-only retention `reason`. Cancellation or failure never confirms deletion; reconcile unknown outcomes before retrying.
-- `gc` queues a background job and prints `openclaw worktrees gc --job <id>` to check it. Only the latest job is kept, until restart. Offline, `gc` runs to completion and exits nonzero on partial cleanup.
-- `gc` also deletes orphaned `openclaw/*` branches not used by a worktree, record, or pending creation.
-- `gc --retry-deferred` rechecks deferred worktrees and, for partial clones [eligible for maintenance](#git-maintenance), fetches up to 4,096 missing index objects per run.
+- `gc` queues cleanup and prints `openclaw worktrees gc --job <id>` for progress. Only the latest job is kept until restart. Offline, `gc` runs synchronously and exits nonzero on partial cleanup.
+- `gc` deletes orphaned `openclaw/*` branches unused by worktrees, records, or pending creations.
+- `gc --retry-deferred` rechecks deferred worktrees. If ordinary cleanup is underway, retry when it finishes. For [eligible partial clones](#git-maintenance), it fetches up to 4,096 missing index objects per run.
 
 An empty or offline `--job` value or an unreadable exact-state file exits 1.
 
