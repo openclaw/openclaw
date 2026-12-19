@@ -1,15 +1,18 @@
-/** Remote-shell transport operations shared by SSH and provider-owned execution. */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { resolveRootPath } from "../../infra/boundary-path.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { normalizeEnvVarKey } from "../../infra/host-env-security.js";
 import { isPlainCommandExitFailure, spawnCommand } from "../../process/exec.js";
 import { runWithSpawnBroker } from "../../process/spawn-broker/context.js";
-import type { SandboxBackendCommandResult } from "./backend-handle.types.js";
+import type {
+  SandboxBackendCommandResult,
+  SandboxBackendExecSpec,
+} from "./backend-handle.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./constants.js";
 import {
   buildRemoteCommand,
@@ -21,7 +24,6 @@ import { sanitizeEnvVars } from "./sanitize-env-vars.js";
 export type RemoteShellCommandSpec = {
   argv: string[];
   env: NodeJS.ProcessEnv;
-  /** Local transport cwd; independent of the remote command's workdir. */
   cwd?: string;
 };
 type RemoteShellRunParams = {
@@ -45,9 +47,12 @@ type RemoteShellExecParams = {
 export type RemoteShellSandboxSession = {
   runCommand(params: RemoteShellRunParams): Promise<SandboxBackendCommandResult>;
   uploadDirectory(params: RemoteShellUploadParams): Promise<void>;
-  prepareExec(
-    params: RemoteShellExecParams,
-  ): Promise<RemoteShellCommandSpec & { cleanup: () => Promise<void> }>;
+  prepareExec(params: RemoteShellExecParams): Promise<
+    RemoteShellCommandSpec & {
+      cleanup: () => Promise<void>;
+      launch?: SandboxBackendExecSpec["launch"];
+    }
+  >;
   dispose(): Promise<void>;
 };
 export type RemoteShellSessionOptions = {
@@ -58,7 +63,6 @@ export type RemoteShellSessionOptions = {
   formatFailure?: (stderr: string, exitCode: number) => string;
 };
 
-/** Build all remote I/O from one provider-owned local command boundary. */
 export function createRemoteShellSandboxSession(
   options: RemoteShellSessionOptions,
 ): RemoteShellSandboxSession {
@@ -89,8 +93,6 @@ export function createRemoteShellSandboxSession(
         stripFinalNewline: false,
       });
     };
-    // Released guards cannot retain foreign-writer authority across broker IPC.
-    // Keep the final check and native launch synchronous while these guards remain supported.
     const result = await (checkCurrent && options.assertCurrent
       ? runWithSpawnBroker(undefined, launch)
       : launch());
@@ -142,8 +144,6 @@ export function createRemoteShellSandboxSession(
         "",
       ].join("\n");
       const cleanup = async () => {
-        // Cleanup owns this exact staged artifact even after core runtime revocation.
-        // The provider command still enforces its own current claim authority.
         await runCommand(
           {
             remoteCommand: buildRemoteCommand([
@@ -193,7 +193,7 @@ async function uploadDirectoryToRemoteCommand(
   const remoteCommand = buildRemoteCommand([
     "/bin/sh",
     "-c",
-    `${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1"`,
+    `${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1" && cat >/dev/null`,
     "openclaw-sandbox-upload",
     params.remoteDir,
     params.remoteRootDir ?? params.remoteDir,
@@ -223,20 +223,16 @@ async function uploadDirectoryToRemoteCommand(
     if (failure) {
       return;
     }
-    // Abort and stream errors can precede close; cleanup must still join both children.
     failure = toErrorObject(error, "Non-Error rejection");
     for (const child of [tar, remote]) {
       try {
         child.kill("SIGKILL");
-      } catch {
-        // Preserve the pipeline error while still terminating the peer.
-      }
+      } catch {}
     }
   };
   const completion = (child: ChildProcess, name: string) => {
     const stderr: Buffer[] = [];
     child.on("error", fail);
-    // EMFILE/ENFILE can leave streams absent; native close still settles the child.
     child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
     child.stderr?.on("error", fail);
     child.stdout?.on("error", fail);
@@ -257,17 +253,13 @@ async function uploadDirectoryToRemoteCommand(
   };
   const pending = [completion(tar, "tar"), completion(remote, "remote")];
   remote.stdout?.resume();
-  remote.stdin?.on("error", fail);
-
-  try {
-    // Readable pipe errors do not close the writable peer automatically.
-    if (tar.stdout && remote.stdin) {
-      tar.stdout.pipe(remote.stdin);
-    }
-  } catch (error) {
-    fail(error);
+  if (tar.stdout && remote.stdin) {
+    pipeline(tar.stdout, remote.stdin, (error) => {
+      if (error) {
+        fail(error);
+      }
+    });
   }
-  // Neither a pipe error nor an unknown exit status proves a completed transfer.
   const results = await Promise.all(pending);
   const error = failure ?? results.find((result) => result !== undefined);
   if (error) {
@@ -286,8 +278,6 @@ async function assertSafeUploadSymlinks(localDir: string, signal?: AbortSignal):
       signal?.throwIfAborted();
       const entryPath = path.join(currentDir, entry.name);
       if (entry.isSymbolicLink()) {
-        // The remote tar extract should not recreate links that escape the
-        // uploaded workspace tree.
         try {
           await resolveRootPath({
             absolutePath: entryPath,

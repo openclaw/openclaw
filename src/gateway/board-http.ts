@@ -53,8 +53,6 @@ export async function handleBoardHttpRequest(
   if (!pathname.startsWith(BOARD_HTTP_PATH_PREFIX)) {
     return false;
   }
-  // The ticket is the authorization boundary. CORS lets a Control UI hosted
-  // away from the Gateway fetch the bytes and observe authorization failures.
   res.setHeader("Access-Control-Allow-Origin", "*");
   if (!isReadHttpMethod(req.method)) {
     sendMethodNotAllowed(res, "GET, HEAD");
@@ -88,7 +86,6 @@ export async function handleBoardHttpRequest(
       (authorized) => {
         assertRemoteControlUiIngressCurrent(ingress);
         ingressRead.assertCurrent();
-        // Ticket claims address stored rows; owned frame routes carry observer identity.
         const routeSessionKey = authorized.agentId
           ? sessionObserverScopeKey(authorized.sessionKey, authorized.agentId)
           : authorized.sessionKey;

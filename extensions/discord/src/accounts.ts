@@ -187,8 +187,6 @@ export function listDiscordStartupAccountIds(cfg: OpenClawConfig): string[] {
     )
     .map((candidate) => candidate.accountId);
   const defaultAccountId = resolveDefaultDiscordAccountId(cfg);
-  // Promote only a gateway-eligible account; otherwise a disabled or unconfigured
-  // default would waste the immediate startup slot while a real bot waits.
   if (!startupAccountIds.includes(defaultAccountId)) {
     return startupAccountIds;
   }

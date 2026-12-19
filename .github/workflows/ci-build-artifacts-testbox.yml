@@ -45,9 +45,15 @@ on:
       - "ui/src/build-info-normalizers.ts"
       - "ui/package.json"
       - "ui/vite.config.ts"
+      - "ui/tsconfig.json"
       - "tsdown.config.ts"
+      - "tsdown.ai.config.ts"
+      - "tsconfig.json"
+      - "tsconfig.packages.json"
       - "!scripts/README.md"
       - "!scripts/AGENTS.md"
+      - "!scripts/test-ios-shell-gateway.mjs"
+      - "!scripts/lib/ci-node-test-plan.mts"
       - "!patches/README.md"
 
 permissions:

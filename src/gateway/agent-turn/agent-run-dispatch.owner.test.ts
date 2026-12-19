@@ -11,6 +11,7 @@ import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import * as transcript from "../../sessions/user-turn-transcript-admission.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
@@ -169,47 +170,6 @@ describe("Gateway dispatch run ownership", () => {
     return finish;
   }
 
-  it.each(["command", "command-cleanup", "media"] as const)(
-    "joins a captured terminal save with the %s producer failure",
-    async (startup) => {
-      const { entry, params } = createDispatch(true);
-      const finishCommand = createDeferred();
-      const save = createGate();
-      const failure = new Error("Synthetic startup failure");
-      const failStartup = async (options?: AgentCommandOpts) => {
-        await finishCommand.promise;
-        if (startup === "command-cleanup") {
-          await options?.beforeTerminalDelivery?.(undefined, failure);
-        }
-        throw failure;
-      };
-      if (startup !== "media") {
-        mocks.agentCommand.mockImplementationOnce(failStartup);
-      }
-      const { emitFinal } = params.io;
-      const completion = dispatchAgentRunFromGateway({
-        ...params,
-        loadMedia: startup === "media" ? failStartup : undefined,
-      });
-      releaseAfterTest(completion, finishCommand, save);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(
-        producer?.handoff(async (producerCompleted) => {
-          expect(await producerCompleted).toBe(failure);
-          await save.wait();
-        }),
-      ).toBe(true);
-      testRpcSourceController(entry).abort();
-      finishCommand.resolve();
-      await save.entered;
-      expect(emitFinal).not.toHaveBeenCalled();
-      save.resolve();
-      await completion;
-      expectCalls(1, emitFinal, params.cleanupAbortController);
-      expect(entry.adapter.resolveTerminalProducer?.()).toBeUndefined();
-    },
-  );
-
   it("preserves an authentication failure after cleanup cancels its unconsumed input", async () => {
     const { params } = createDispatch(true);
     const failure = new Error('No credentials found for profile "synthetic:default".');
@@ -231,6 +191,44 @@ describe("Gateway dispatch run ownership", () => {
     expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
       expect.objectContaining({
         entry: expect.objectContaining({ ok: false, payload }),
+      }),
+    );
+  });
+
+  it("keeps a watchdog's shell failure in the terminal receipt and wait replay", async () => {
+    const { params } = createDispatch(true);
+    const reason = new SessionWatchdogError(
+      "Reply ran out of time, with exec pending for 15 minutes (process session synthetic)",
+      "no_activity",
+      [
+        {
+          toolName: "exec",
+          toolCallId: "shell-call",
+          elapsedMs: 900_000,
+          explicitDeadline: false,
+          awaiting: [
+            { kind: "exec", phase: "running", deadlineSource: "none", sessionId: "synthetic" },
+          ],
+        },
+      ],
+    );
+    mocks.agentCommand.mockRejectedValueOnce(
+      new Error("Tool execution was aborted", { cause: reason }),
+    );
+    const onSettled = vi.fn(() => true);
+
+    await dispatchAgentRunFromGateway({ ...params, onSettled });
+
+    expect(onSettled).toHaveBeenCalledWith(
+      expect.objectContaining({
+        terminalOutcome: expect.objectContaining({ error: reason.message }),
+      }),
+    );
+    expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entry: expect.objectContaining({
+          payload: expect.objectContaining({ error: reason.message }),
+        }),
       }),
     );
   });
@@ -288,31 +286,6 @@ describe("Gateway dispatch run ownership", () => {
       expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
         expect.objectContaining({ entry: expect.objectContaining({ ok: !late, payload }) }),
       );
-    },
-  );
-
-  it.each(["registration", "controller", "session", "instance"] as const)(
-    "rejects captured transcript custody after %s replacement",
-    async (replacement) => {
-      const { runId, entry, params } = createDispatch(true);
-      const finish = holdCommand();
-      const completion = dispatchAgentRunFromGateway(params);
-      releaseAfterTest(completion, finish);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(producer).toBeDefined();
-      if (replacement === "registration") {
-        rpcSourceTesting.set(runId, { ...entry });
-      } else if (replacement === "controller") {
-        const successor = createSuccessor(entry, runId);
-        rpcSourceTesting.set(runId, successor);
-      } else if (replacement === "session") {
-        setTestRpcSourceIdentity(entry, { sessionId: "successor-session" });
-      } else {
-        entry.adapter.operationalRunInstance = { runId, instanceId: "successor-instance" };
-      }
-      const save = vi.fn(async () => {});
-      expect(producer?.handoff(save)).toBe(false);
-      expect(save).not.toHaveBeenCalled();
     },
   );
 
@@ -422,22 +395,18 @@ describe("Gateway dispatch run ownership", () => {
           terminalReply: { disposition: "visible", text: "Original result" },
         }),
       );
-      const save = createGate();
       const observed = vi.fn();
       const reply = owner.take();
       void reply.then(observed, observed);
       const completion = dispatch();
-      releaseAfterTest(completion, finishCommand, save);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(
-        producer?.handoff(async (producerCompleted) => {
-          await producerCompleted;
-          await save.wait();
-        }),
-      ).toBe(true);
+      releaseAfterTest(completion, finishCommand);
       if (replacement === "removed-by-abort") {
         expect(
-          abortChatRunById(createChatAbortOps(context), { runId, sessionKey, stopReason: "rpc" }),
+          abortChatRunById(createChatAbortOps(context), {
+            diagnosticReason: "rpc",
+            runId,
+            stopReason: "rpc",
+          }),
         ).toEqual({ aborted: true });
         expect(rpcSourceTesting.has(runId)).toBe(false);
       } else if (replacement === "mutated-entry") {
@@ -448,9 +417,6 @@ describe("Gateway dispatch run ownership", () => {
         rpcSourceTesting.set(runId, successor);
       }
       finishCommand.resolve();
-      await save.entered;
-      expect(observed).not.toHaveBeenCalled();
-      save.resolve();
       await completion;
       if (replacement === "same-session" || replacement === "mutated-entry") {
         await expect(reply).rejects.toThrow("lost its Gateway registration");

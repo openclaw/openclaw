@@ -25,7 +25,6 @@ async function hasCaptureDirectories(stateDir: string, directory: string): Promi
   return false;
 }
 
-/** Reclaim retired payloads before runtime loading, using the same receipt owner as Doctor. */
 export async function cleanupStartupPluginSourceCaptures(env = process.env): Promise<void> {
   if (isArtifactPreservingStateRead()) {
     return;

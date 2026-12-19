@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -6,6 +7,7 @@ import {
   readFileHandleBounded,
   sanitizeUntrustedFileName,
 } from "@openclaw/fs-safe/advanced";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { fileStore, type FileStorePruneOptions } from "@openclaw/fs-safe/store";
 import {
   basenameFromAnyPath,
@@ -16,38 +18,37 @@ import {
   detectMime,
   extensionForMime,
   getFileExtension,
+  isZipContainerMime,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { runFsSafeStoreOperation } from "../infra/fs-safe-filesystem-worker.js";
+import { DEFAULT_WORKER_PENDING_BYTES, WorkerTaskError } from "@openclaw/worker-runtime";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+  runFsSafeStoreOperation,
+} from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError, isPathInside, type OpenResult } from "../infra/fs-safe.js";
 import { writeSiblingTempFile } from "../infra/sibling-temp-file.js";
+import { createWorkerMutationAuthority } from "../infra/worker-mutation-authority.js";
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
 import { getMediaDir } from "./store-path.js";
+import { deleteInboundImageDerivatives } from "./store.image-derivatives.js";
 import { MEDIA_FILE_MODE, SaveMediaSourceError } from "./store.shared.js";
 
-// Keep the public media-runtime SDK export on its existing store path.
 export { getMediaDir } from "./store-path.js";
 
-/** Default per-file media-store byte cap used by store and plugin SDK callers. */
 export const MEDIA_MAX_BYTES = 5 * 1024 * 1024;
 export const PLAYBACK_TRANSCODE_SUBDIR = "playback-transcode";
 
-// The outgoing tree is owned by the SQLite managed-media reaper: originals
-// there are referenced by durable chat-history records, and the legacy
-// records/*.json files are the pre-SQLite migration barrier. An mtime-only
-// sweep would delete both out from under that reaper.
 const MANAGED_OUTGOING_SUBDIR = "outgoing";
 const OUTBOUND_STAGING_SUBDIR = "outbound";
-// Match delivery-queue orphan grace: staged files get a full day to reach
-// every direct, streamed, fan-out, or queue-owned delivery path.
 const OUTBOUND_STAGING_TTL_MS = 24 * 60 * 60_000;
-/** Fixed disk budget for cached playback renditions; oldest outputs are evicted first. */
 const PLAYBACK_TRANSCODE_MAX_CACHE_BYTES = 512 * 1024 * 1024;
-/** Playback renditions outlive transient media but are still retired after one week. */
 const PLAYBACK_TRANSCODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_TTL_MS = 2 * 60 * 1000;
 const queuePlaybackCacheOperation = createAsyncLock();
@@ -106,20 +107,12 @@ function openMediaStore(maxBytes = MEDIA_MAX_BYTES, rootDir = getMediaDir()) {
   });
 }
 
-/**
- * Sanitize a filename for cross-platform safety.
- * Removes chars unsafe on Windows/SharePoint/all platforms.
- * Keeps: alphanumeric, dots, hyphens, underscores, Unicode letters/numbers.
- */
 function sanitizeFilename(name: string): string {
-  // Store keys require NFC; source filesystem paths keep their original spelling.
-  // The nonempty fallback collapses to an empty prefix below for UUID-only keys.
   const base = sanitizeUntrustedFileName(name, "_").normalize("NFC");
   const sanitized = base.replace(/[^\p{L}\p{N}._-]+/gu, "_");
   return truncateUtf16Safe(sanitized.replace(/_+/g, "_").replace(/^_|_$/g, ""), 60);
 }
 
-/** Restores the caller-facing filename from media-store paths with embedded UUID suffixes. */
 export function extractOriginalFilename(filePath: string): string {
   const basename = basenameFromAnyPath(filePath);
   if (!basename) {
@@ -139,7 +132,6 @@ export function extractOriginalFilename(filePath: string): string {
   return basename;
 }
 
-/** Creates the configured media-store root with private directory permissions. */
 export async function ensureMediaDir() {
   const mediaDir = getMediaDir();
   await fs.mkdir(mediaDir, { recursive: true, mode: 0o700 });
@@ -213,6 +205,23 @@ async function prunePlaybackTranscodeCacheToSize(): Promise<void> {
   }
 }
 
+// Each turn owns a separate sweep root. Keep its original mtime so the next
+// sweep can expire it immediately after settlement, including after a restart.
+const activeInputRoots = resolveGlobalSingleton(
+  Symbol.for("openclaw.media.activeInputRoots"),
+  () => new Set<string>(),
+);
+
+export function allocateHostInputRoot(turnSettled?: Promise<void>): string {
+  const dir = path.join(getMediaDir(), `turn-input-${crypto.randomUUID()}`);
+  if (turnSettled) {
+    activeInputRoots.add(dir);
+    const release = () => activeInputRoots.delete(dir);
+    void turnSettled.then(release, release);
+  }
+  return dir;
+}
+
 async function pruneNonPlaybackMedia(ttlMs: number, options: CleanOldMediaOptions): Promise<void> {
   if (options.recursive === false) {
     await pruneMediaStore({ ttlMs, recursive: false, maxDepth: 0 });
@@ -235,6 +244,9 @@ async function pruneNonPlaybackMedia(ttlMs: number, options: CleanOldMediaOption
       continue;
     }
     const scopedDir = path.join(mediaDir, entry.name);
+    if (activeInputRoots.has(scopedDir)) {
+      continue;
+    }
     const recursive = options.recursive === true;
     await pruneMediaStore(
       {
@@ -247,7 +259,6 @@ async function pruneNonPlaybackMedia(ttlMs: number, options: CleanOldMediaOption
     );
     if (options.pruneEmptyDirs) {
       await fs.rmdir(scopedDir).catch((error: unknown) => {
-        // Missing or still-populated directories need no further cleanup.
         if (
           !findErrorWithCode(error, "ENOENT") &&
           !findErrorWithCode(error, "ENOTEMPTY") &&
@@ -260,7 +271,6 @@ async function pruneNonPlaybackMedia(ttlMs: number, options: CleanOldMediaOption
   }
 }
 
-/** Serializes cache publication with quota enforcement and propagates failures to the writer. */
 export async function writePlaybackTranscodeCache(params: {
   buffer: Buffer;
   fileName: string;
@@ -301,7 +311,6 @@ export async function prunePlaybackTranscodeCache(): Promise<void> {
   });
 }
 
-/** Prunes stale delivery staging without touching inbound replay or SQLite-owned outgoing media. */
 export async function pruneOutboundMedia(): Promise<void> {
   const context = captureOpenClawStateWorkerContext();
   const outboundDir = resolveMediaScopedDir(OUTBOUND_STAGING_SUBDIR, "pruneOutboundMedia");
@@ -319,7 +328,6 @@ export async function pruneOutboundMedia(): Promise<void> {
 export async function cleanOldMedia(ttlMs = DEFAULT_TTL_MS, options: CleanOldMediaOptions = {}) {
   const context = captureOpenClawStateWorkerContext();
   await pruneNonPlaybackMedia(ttlMs, options);
-  // Trust metadata must not outlive the staged file that it authorizes.
   await pruneGeneratedHtmlProvenance(context);
 }
 
@@ -365,8 +373,12 @@ function extensionForAuthoritativeHeaderMime(contentType?: string): string | und
   return extensionForMime(mime);
 }
 
-function isGenericContainerMime(mime?: string): boolean {
-  return mime === "application/zip" || mime === "application/octet-stream";
+function isContainerMime(mime?: string): boolean {
+  return (
+    mime === "application/zip" ||
+    mime === "application/octet-stream" ||
+    (mime !== undefined && isZipContainerMime(mime))
+  );
 }
 
 function isImageHeaderMime(contentType?: string): boolean {
@@ -382,7 +394,7 @@ function resolveSavedMediaExtension(params: {
 }): string {
   const trustedHeaderExt =
     params.headerExt &&
-    isGenericContainerMime(params.detectedMime) &&
+    isContainerMime(params.detectedMime) &&
     isImageHeaderMime(params.contentType)
       ? undefined
       : params.headerExt;
@@ -425,7 +437,6 @@ function toSaveMediaSourceError(
   }
 }
 
-/** Saves a local path or HTTP(S) source into the media store after MIME/size validation. */
 export async function saveMediaSource(
   source: string,
   headers?: Record<string, string>,
@@ -455,7 +466,6 @@ export async function saveMediaSource(
   }
 }
 
-/** Copies a validated native descriptor into managed storage with bounded memory. */
 export async function saveMediaFile(
   opened: OpenResult,
   subdir: string,
@@ -466,14 +476,11 @@ export async function saveMediaFile(
   if (opened.stat.size > maxBytes) {
     throw SaveMediaSourceError.tooLarge(maxBytes);
   }
-  // Stream the admitted descriptor, not its pathname: swapping the path cannot
-  // redirect the copy after access validation. The caller owns descriptor disposal.
   const stream = opened.handle.createReadStream({
     autoClose: false,
     start: prefix?.byteLength ?? 0,
   });
   const source = (async function* () {
-    // Persist the inspected header even if the source changes after MIME validation.
     if (prefix) {
       yield prefix;
     }
@@ -494,7 +501,6 @@ export async function saveMediaFile(
   }
 }
 
-/** Saves an in-memory media buffer under a UUID-backed media ID. */
 export async function saveMediaBuffer(
   buffer: Buffer,
   contentType?: string,
@@ -530,21 +536,48 @@ export async function saveMediaBuffer(
   const readScope = captureChannelReadScope();
   readScope?.assertCurrent();
   const relativePath = resolveMediaRelativePath(id, subdir, "writeSavedMediaBuffer");
-  if (readScope || assertCommitAllowed) {
-    const { writeReadScopeMedia } = await import("./store.read-scope.js");
-    await writeReadScopeMedia({
+  if (readScope || (assertCommitAllowed && buffer.byteLength > DEFAULT_WORKER_PENDING_BYTES)) {
+    const { writeReadScopeMediaBuffer } = await import("./store.read-scope.js");
+    await writeReadScopeMediaBuffer({
       dir,
-      tempPrefix: `.${id}`,
+      id,
+      bytes: buffer,
       scope: readScope,
       assertCommitAllowed,
-      durable: true,
-      write: async (handle) => {
-        readScope?.assertCurrent();
-        assertCommitAllowed?.();
-        await handle.writeFile(buffer);
-        return { id };
-      },
     }).catch(rethrowMediaWriteError);
+  } else if (assertCommitAllowed) {
+    const authority = createWorkerMutationAuthority(AsyncLocalStorage.bind(assertCommitAllowed));
+    try {
+      const command = {
+        type: "publish-guarded-media-buffer" as const,
+        dir,
+        id,
+        bytes: buffer.byteLength === buffer.buffer.byteLength ? buffer : Uint8Array.from(buffer),
+        decision: authority.buffer,
+        nativeMode: getFsSafeNativeConfig().mode,
+      };
+      for (;;) {
+        try {
+          const reply = await runFsSafeFilesystemTask(command, {
+            inputBytes: buffer.byteLength,
+            onNotification: authority.onNotification,
+          });
+          assertFsSafeFilesystemSuccess(reply);
+          break;
+        } catch (error) {
+          if (!(error instanceof WorkerTaskError) || !error.capacityAvailable) {
+            throw error;
+          }
+          await error.capacityAvailable;
+          assertCommitAllowed();
+        }
+      }
+    } catch (error) {
+      authority.throwIfRefused();
+      rethrowMediaWriteError(error);
+    } finally {
+      authority.dispose();
+    }
   } else {
     await openMediaStore(buffer.byteLength)
       .write(relativePath, buffer, { tempPrefix: `.${id}` })
@@ -553,7 +586,6 @@ export async function saveMediaBuffer(
   return { id, path: path.join(dir, id), size: buffer.byteLength, contentType: mime };
 }
 
-/** Streams media into a sibling temp file before atomically publishing the final media ID. */
 export async function saveMediaStream(
   stream: AsyncIterable<unknown>,
   contentType?: string,
@@ -563,11 +595,8 @@ export async function saveMediaStream(
   detectionFilePathHint?: string,
   options?: { assertCommitAllowed?: () => void; durable?: boolean },
 ): Promise<SavedMedia> {
-  // Pull from entry: a hot source (a decrypt stream, for example) can fail while the temp file is
-  // still being prepared, and that failure must reject this save instead of escaping uncaught.
   const source = stream[Symbol.asyncIterator]();
   const first = source.next();
-  // The read loop awaits this pull; until then, keep an early failure from going unhandled.
   first.catch(() => undefined);
   try {
     return await writeMediaStream(
@@ -581,7 +610,6 @@ export async function saveMediaStream(
       options,
     );
   } catch (error) {
-    // Close the source as for-await does on an abrupt exit, including failures before reading.
     void source.return?.().catch(() => undefined);
     throw error;
   }
@@ -634,7 +662,6 @@ async function writeMediaStream(
         throw SaveMediaSourceError.tooLarge(maxBytes);
       }
       if (sniffLen < sniffBuffer.length) {
-        // The next pull may reuse the chunk; retain only the prefix we own.
         sniffLen += chunkBuffer.copy(sniffBuffer, sniffLen);
       }
       await handle.writeFile(chunkBuffer);
@@ -694,10 +721,6 @@ async function writeMediaStream(
   };
 }
 
-/**
- * Returns a validated store path for channels that require local attachments.
- * Prefer readMediaBuffer when the caller needs bytes bound to the opened file.
- */
 export async function resolveMediaBufferPath(id: string, subdir = "inbound"): Promise<string> {
   const relativePath = resolveMediaRelativePath(id, subdir, "resolveMediaBufferPath");
   await using opened = await openMediaStore()
@@ -718,7 +741,6 @@ type ReadMediaBufferResult = {
   size: number;
 };
 
-/** Reads a stored media ID with the same path guards and byte limit used by writers. */
 export async function readMediaBuffer(
   id: string,
   subdir = "inbound",
@@ -741,10 +763,6 @@ export async function readMediaBuffer(
   return { id, path: opened.realPath, buffer, size: buffer.byteLength };
 }
 
-/**
- * Deletes a stored attachment through the pinned media root.
- * Errors propagate so the caller owns best-effort cleanup policy.
- */
 export async function deleteMediaBuffer(id: string, subdir = "inbound"): Promise<void> {
   const relativePath = resolveMediaRelativePath(id, subdir, "deleteMediaBuffer");
   await runFsSafeStoreOperation({
@@ -752,4 +770,7 @@ export async function deleteMediaBuffer(id: string, subdir = "inbound"): Promise
     rootDir: getMediaDir(),
     relativePath,
   });
+  if (subdir === "inbound") {
+    await deleteInboundImageDerivatives(id);
+  }
 }

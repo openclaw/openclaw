@@ -26,9 +26,6 @@ export function startEarlyApplicationGateway(
 ): EarlyApplicationGateway | undefined {
   const { settings, startup, applicationLocation, basePath } = initial;
   const isNewSession = routeIdFromPath(applicationLocation.pathname, basePath) === "new-session";
-  // Short references, native handoffs, and confirmation-required endpoints keep
-  // their startup owner. A name-shaped literal is a guess: if route resolution
-  // changes the target, the bounded handoff falls back to ordinary startup.
   if (!initial.ownsWarmBoot || initial.hasPendingGateway || startup.nativeClient) {
     return undefined;
   }
@@ -81,7 +78,7 @@ export function startEarlyApplicationGateway(
       snapshot?.deltaCursor,
       [],
       snapshot?.sessionId ? snapshot.historyState : undefined,
-      !snapshot && settings.compactSessionOpening,
+      !snapshot,
     );
     return history;
   };

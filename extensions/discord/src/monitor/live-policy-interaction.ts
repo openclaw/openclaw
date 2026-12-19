@@ -8,8 +8,6 @@ export async function readDiscordInteractionPolicy(
 ): Promise<DiscordLivePolicy | null> {
   const timeout = new Error("Discord interaction access policy resolution timed out");
   try {
-    // Autocomplete and modal-opening callbacks cannot defer. Bound only their
-    // policy wait; shared resolution stays observed for subsequent interactions.
     return await withTimeout(readPolicy(), INTERACTION_POLICY_WAIT_MS, {
       createError: () => timeout,
     });

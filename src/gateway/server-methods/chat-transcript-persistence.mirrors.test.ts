@@ -123,7 +123,6 @@ const replaceSelected = (events: Events) =>
       : event,
   );
 
-// Run the interleaving once, at the first content read during preparation.
 function contentOnRead(text: string, action: () => void) {
   let prepared = false;
   return {
@@ -267,7 +266,7 @@ describe("durable transcript mirror corrections", () => {
         ),
       ).rejects.toThrow(
         change === "rewrite"
-          ? "SQLite transcript changed while preparing rewrite"
+          ? "Transcript changed while preparing rewrite"
           : "Delivery authority revoked",
       );
       expect(snapshot()).toEqual(retained);
@@ -309,7 +308,6 @@ it("settles an accepted correction across the Gateway close prelude before closi
       id: "accepted-mirror-correction",
       delayMs: 0,
       async run() {
-        // Invocation retains the read source; the held writer prevents persistence.
         correcting = keyed();
         accepted.resolve();
         await correcting;

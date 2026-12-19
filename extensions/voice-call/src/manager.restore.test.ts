@@ -53,8 +53,6 @@ function completedCall(overrides: Parameters<typeof makePersistedCall>[0] = {}) 
 beforeEach(() => {
   resetPluginStateStoreForTests();
   installStateRuntime();
-  // Finish hooks are LIFO: managers must persist terminal state before stores
-  // close, and clear fake timers before the clock is restored.
   onTestFinished(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -231,6 +229,63 @@ it.each([
       await manager.stop();
     }
     await expectExpired(manager, provider, storePath);
+  },
+);
+
+it.each([
+  ["removed caller", { inboundPolicy: "allowlist", allowFrom: ["+15559990000"] }, {}, false],
+  ["listed caller", { inboundPolicy: "allowlist", allowFrom: ["+15550001111"] }, {}, true],
+  ["disabled policy", { inboundPolicy: "disabled" }, {}, false],
+  [
+    "callback with callbacks enabled",
+    { inboundPolicy: "allowlist", realtime: { enabled: true }, callbacks: { enabled: true } },
+    { callbackOfCallId: "original" },
+    true,
+  ],
+  [
+    "callback with callbacks disabled",
+    { inboundPolicy: "allowlist", realtime: { enabled: true }, callbacks: { enabled: false } },
+    { callbackOfCallId: "original" },
+    false,
+  ],
+] as const)(
+  "admits restored inbound calls under the current policy: %s",
+  async (_, policy, metadata, kept) => {
+    const storePath = createTestStorePath();
+    await writeCallsToStore(storePath, [
+      makePersistedCall({
+        providerCallId: "restored-provider",
+        direction: "inbound",
+        from: "+15550001111",
+        metadata,
+      }),
+    ]);
+    const provider = new FakeProvider();
+    const manager = await restoreManager(storePath, policy, provider);
+
+    expect(manager.getActiveCalls()).toHaveLength(kept ? 1 : 0);
+    if (kept) {
+      expect(provider.hangupCalls).toEqual([]);
+      return;
+    }
+    expect(requireSingleHangupCall(provider)).toMatchObject({
+      providerCallId: "restored-provider",
+      reason: "hangup-bot",
+    });
+    expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(0);
+    await expect(
+      manager.processEvent({
+        id: "late-speech",
+        type: "call.speech",
+        callId: "restored-provider",
+        providerCallId: "restored-provider",
+        direction: "inbound",
+        from: "+15550001111",
+        timestamp: Date.now(),
+        transcript: "still here",
+        isFinal: true,
+      }),
+    ).resolves.toEqual({ kind: "ignored" });
   },
 );
 

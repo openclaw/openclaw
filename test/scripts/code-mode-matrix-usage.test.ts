@@ -25,7 +25,7 @@ const CHILD = "agent:worker:subagent:child";
 
 describe("matrix logical model accounting", () => {
   type TimelineRow = Record<string, unknown> & { attributes: Record<string, unknown> };
-  function timeline(extra: Record<string, unknown>[] = []) {
+  function timeline() {
     return [
       { name: "timeline.capture.started", attributes: { exclusiveProcess: true } },
       { name: "provider.request.started", runId: "task", spanId: "call" },
@@ -37,7 +37,6 @@ describe("matrix logical model accounting", () => {
         ok: true,
         attributes: { usageState: "available", input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       },
-      ...extra,
       { name: "timeline.capture.completed", attributes: { complete: true } },
     ].map<TimelineRow>((row, index) =>
       Object.assign(
@@ -208,15 +207,15 @@ describe("matrix logical model accounting", () => {
 });
 const rootIdentity = { storeId: "qa", sessionId: "root", sessionKey: ROOT };
 
-function usage(scale = 1, total = 0.012, totalOrigin?: "provider-billed") {
+function usage() {
   return {
-    input: 10 * scale,
-    output: 4 * scale,
-    cacheRead: 8 * scale,
-    cacheWrite: 2 * scale,
-    totalTokens: 24 * scale,
-    reasoningTokens: 3 * scale,
-    cost: { total, totalOrigin },
+    input: 10,
+    output: 4,
+    cacheRead: 8,
+    cacheWrite: 2,
+    totalTokens: 24,
+    reasoningTokens: 3,
+    cost: { total: 0.012, totalOrigin: undefined },
   };
 }
 

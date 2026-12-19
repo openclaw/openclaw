@@ -1,7 +1,7 @@
-// Real grammY ingress and Bot API sockets: stalled forum metadata must not block delivery.
 import { createServer, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { Bot } from "grammy";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -101,8 +101,11 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
       ownerAgentId: "main",
       bot,
       cfg: { messages: { inbound: { debounceMs: 0 } } },
-      mediaMaxBytes: 1,
-      opts: { token: "123456:integration-token", botInfo },
+      opts: {
+        token: "123456:integration-token",
+        botInfo,
+        buildContext: buildChannelInboundEventContext,
+      },
       runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
       telegramCfg: {},
       logger: getChildLogger({ module: "telegram/forum-ingress-test" }),
@@ -150,6 +153,7 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
     };
     const message: TelegramMessagePipeline = {
       ...createTelegramMessagePipeline(params),
+      refreshBufferedMessages: async (entries) => entries,
       releaseDispatchDedupeClaims: () => undefined,
       claimMessageDispatchDedupe: async () => ({ process: true, claims: [] }),
       resolveTelegramSessionState: async () => ({
@@ -188,8 +192,6 @@ describe("Telegram supergroup ingress with a stalled Bot API response body", () 
       },
     });
     void groupDelivery.catch(() => undefined);
-    // The client must receive headers before the deadline advances: the regression
-    // cleared the deadline after fetch resolved, leaving body consumption unbounded.
     await Promise.race([
       headersReceived,
       groupDelivery.then(() => {

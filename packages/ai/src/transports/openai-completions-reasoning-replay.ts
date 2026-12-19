@@ -1,8 +1,10 @@
-// Rows can declare `compat.requiresReasoningContentOnAssistantMessages`; these IDs stay because
-// transcript policy reads only the model ID, and OpenRouter or custom routes have no catalog row.
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 const REASONING_CONTENT_REPLAY_MODEL_IDS = new Set([
   "deepseek-v4-flash",
   "deepseek-v4-pro",
+  "deepseek-v4.1-flash-1017-oq3e",
+  "deepseek-v4.1-flash-1017-oq3e-mtp",
+  "deepseek-v4.1-flash-1017-oq3e-ngram-mtp",
   "kimi-for-coding",
   "kimi-k2.5",
   "kimi-k2.6",
@@ -22,7 +24,6 @@ const REASONING_CONTENT_REPLAY_MODEL_IDS = new Set([
   "mimo-v2.6-pro-ultraspeed",
 ]);
 
-// Access tiers do not change the upstream reasoning_content replay contract (#87575).
 const REASONING_CONTENT_REPLAY_TIER_SUFFIXES = ["-free", "-paid", "-trial"] as const;
 
 function stripReasoningContentReplayTierSuffix(modelId: string): string {
@@ -34,7 +35,6 @@ function stripReasoningContentReplayTierSuffix(modelId: string): string {
   return modelId;
 }
 
-/** Shared by history sanitization and wire replay, including stale model metadata. */
 export function requiresReasoningContentReplay(modelId: unknown): boolean {
   if (typeof modelId !== "string") {
     return false;
@@ -55,4 +55,79 @@ export function requiresReasoningContentReplay(modelId: unknown): boolean {
       REASONING_CONTENT_REPLAY_MODEL_IDS.has(candidate) ||
       REASONING_CONTENT_REPLAY_MODEL_IDS.has(stripReasoningContentReplayTierSuffix(candidate)),
   );
+}
+
+export function observesStreamedReasoning(model: object | undefined): boolean {
+  return (
+    model !== undefined &&
+    "reasoningSource" in model &&
+    model.reasoningSource === "default" &&
+    !("reasoning" in model && model.reasoning === true)
+  );
+}
+
+const MAX_REJECTED_REASONING_ECHOES = 256;
+const rejectedReasoningEchoes = new Set<string>();
+const ECHOED_REASONING_FIELDS = new Set(["reasoning", "reasoning_content", "reasoning_text"]);
+const UNSUPPORTED =
+  "(?:unsupported|not supported|unknown|unrecognized|unexpected|not allowed|not permitted|not recognized)";
+
+export function isEchoedReasoningField(name: unknown): boolean {
+  return typeof name === "string" && ECHOED_REASONING_FIELDS.has(name);
+}
+
+function assistantMessages(messages: readonly unknown[]): Record<string, unknown>[] {
+  return messages.filter(
+    (message): message is Record<string, unknown> =>
+      isRecord(message) && message.role === "assistant",
+  );
+}
+
+export function findEchoedReasoningFields(messages: readonly unknown[]): string[] {
+  const keys = assistantMessages(messages).flatMap((message) =>
+    Object.entries(message).flatMap(([key, value]) =>
+      isEchoedReasoningField(key) && typeof value === "string" ? [key] : [],
+    ),
+  );
+  return [...new Set(keys)];
+}
+
+export function reasoningEchoRejected(key: string | undefined, record = false): boolean {
+  if (key !== undefined && record) {
+    if (rejectedReasoningEchoes.size >= MAX_REJECTED_REASONING_ECHOES) {
+      rejectedReasoningEchoes.clear();
+    }
+    rejectedReasoningEchoes.add(key);
+  }
+  return key !== undefined && rejectedReasoningEchoes.has(key);
+}
+
+export function findRejectedReasoningField(
+  error: unknown,
+  fields: readonly string[],
+): string | undefined {
+  if (!isRecord(error) || error.status !== 400 || typeof error.message !== "string") {
+    return undefined;
+  }
+  const { message, param, code } = error;
+  if (/required|missing|invalid value|must be/i.test(message)) {
+    return undefined;
+  }
+  const named = fields.filter((field) => {
+    const at = `(?<![\\w.-])(?:messages(?:\\.\\d+|\\[\\d+\\])\\.)?${field}(?![\\w-]|\\.[\\w[])['"\`]?`;
+    return typeof param === "string"
+      ? new RegExp(UNSUPPORTED, "i").test(`${message} ${String(code)}`) &&
+          new RegExp(`^(?:messages(?:\\.\\d+|\\[\\d+\\])\\.)?${field}$`).test(param)
+      : new RegExp(
+          `${UNSUPPORTED}(?:\\s+(?:parameter|field|property|argument|key|input)s?)?\\s*:?\\s*['"\`]?${at}|${at}(?:\\s+(?:is|are)\\s+${UNSUPPORTED}|\\s*:\\s*extra (?:inputs?|fields?) (?:is|are) not permitted)`,
+          "i",
+        ).test(message);
+  });
+  return named.length === 1 ? named[0] : undefined;
+}
+
+export function deleteReasoningField(messages: readonly unknown[], field: string): void {
+  for (const message of assistantMessages(messages)) {
+    Reflect.deleteProperty(message, field);
+  }
 }

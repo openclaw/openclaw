@@ -31,7 +31,6 @@ export async function buildTuiProcessArgs(
   args: string[],
   options: { nativeProcessOwner?: string } = {},
 ) {
-  // Explicit fixture anchors must bind the same module graph as the real TUI CLI.
   if (
     process.env.OPENCLAW_TUI_PTY_USE_BUILT_CLI === "1" &&
     options.nativeProcessOwner === undefined

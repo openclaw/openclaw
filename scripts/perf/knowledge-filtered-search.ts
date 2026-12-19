@@ -1,17 +1,3 @@
-/**
- * Knowledge filtered-search owner benchmark, synthetic records and real SQLite.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/knowledge-filtered-search.ts
- *   [--records 5000] [--selected 100] [--iterations 100] [--sample]
- *   [--source .local/retrieval-baseline.ts] [--body-repeats 400] [--writer-probe]
- *   [--journal DELETE|WAL]
- *
- * Alternate baseline/candidate processes, five timing arms each; sample allocation
- * separately (--sample includes collected objects). The fixture assumes 5,000
- * valid pages with ~1 KiB bodies; slow-call counts do not establish store size.
- * Setup and the initial index build are excluded. No Gateway or production state.
- * A fixed Date clock makes complete result digests comparable, including freshness. Native SQLite allocations
- * are outside the JS sampler. Database files live under .local and are removed.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -121,6 +107,7 @@ const records = Array.from({ length: count }, (_, n): LoadedRecord => {
 const data: ScanResult = {
   records,
   recall: new Map(),
+  verifiedOccurrenceExcerpts: new Map(),
   ontology: null,
   sources: [],
   issues: [],
@@ -259,7 +246,6 @@ try {
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
-  // GC PerformanceObserver entries are delivered on the following event-loop turn.
   await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });

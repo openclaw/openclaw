@@ -31,6 +31,7 @@ import {
   createSessionMutationTestContext,
 } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
 import { worktreesHandlers } from "../gateway/server-methods/worktrees.js";
+import { withLocalWorkspaceProjection } from "../gateway/worker-environments/local-workspace-projection.js";
 import { startWorktreeMaintenance } from "../gateway/worktree-maintenance.js";
 import {
   acquireGatewayLock,
@@ -176,7 +177,6 @@ describe("same-root local mutation routing", () => {
       await fs.symlink(anchor, path.join(entry, "link"), "dir");
       decoyRepo = path.join(entry, "repo");
       await git(root, "clone", "--no-hardlinks", repo, decoyRepo);
-      // Preserve .. so filesystem lookup follows the link before ascending.
       repoSelector = `${path.join(entry, "link")}/../repo`;
     }
     claim = await acquireTestPortBlock({ offsets: [0] });
@@ -294,7 +294,6 @@ describe("same-root local mutation routing", () => {
   const create = (name: string, extra: string[] = [], selector = repo) =>
     runCliProcessChild({
       nodeArgs: [...entrypoint, ...createArgs(selector, name), ...extra],
-      // A configured remote URL must not redirect this same-root operation.
       env: { ...env, OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:1" },
     });
 
@@ -380,6 +379,59 @@ describe("same-root local mutation routing", () => {
 
   let sequence = 0;
 
+  it.skipIf(process.platform === "win32")(
+    "shows filename recovery through the live owner and preserves pending changes",
+    async () => {
+      const record = await service.create({
+        repoRoot: repo,
+        name: "routed-filename",
+        baseRef: "HEAD",
+        runSetupScript: false,
+        ownerKind: "session",
+        ownerId: "agent:main:routed-filename",
+      });
+      const projection = await withLocalWorkspaceProjection(
+        {
+          worktree: record,
+          env,
+          agentId: "main",
+          sessionKey: record.ownerId!,
+          sessionId: "routed-filename-session",
+          lifecycleRevision: null,
+          assertCurrent: () => {},
+        },
+        (state) => state.prepare(),
+      );
+      const unsupported = path.join(projection, "notes\\draft.txt");
+      await fs.writeFile(unsupported, "pending guest notes\n");
+      const refused = await run(["worktrees", "remove", record.id]);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("Your pending changes are kept.");
+      expect(refused.stderr).toContain("Rename the unsupported entry");
+      const args = ["worktrees", "remove", record.id, "--json"];
+      const ordinary = cliPayload(await run(args), 1);
+      const debug = cliPayload(
+        await runCliProcessChild({
+          nodeArgs: [...entrypoint, ...args],
+          env: { ...env, OPENCLAW_DEBUG: "1" },
+        }),
+        1,
+      );
+      expect(debug.error).toEqual(ordinary.error);
+      expect(ordinary.error.message).toContain("Worker workspace manifest contains an unsafe path");
+      expect(await fs.readFile(unsupported, "utf8")).toBe("pending guest notes\n");
+      expect(
+        (await service.listRegistryRecords()).find((row) => row.id === record.id)?.removedAt,
+      ).toBeUndefined();
+      await fs.rename(unsupported, path.join(projection, "notes-draft.txt"));
+      expect(cliPayload(await run(["worktrees", "remove", record.id, "--json"]))).toMatchObject({
+        removed: true,
+      });
+      const restored = await service.restore({ id: record.id });
+      expect(await readText(restored.path, "notes-draft.txt")).toBe("pending guest notes\n");
+    },
+  );
+
   async function prepareOperation(kind: "exact-remove" | "gc-partial") {
     const name = `mutation-${++sequence}`;
     const record = await materializeManagedWorktreeFixture({
@@ -439,11 +491,13 @@ describe("same-root local mutation routing", () => {
       now: Date.now() - IDLE_GC_MS - 3_600_001,
       ownerKind: "workboard",
     });
-    await fs.rename(brokenRepo, `${brokenRepo}-away`);
+    const gitDir = path.join(brokenRepo, ".git");
+    const unavailableGitDir = path.join(brokenRepo, ".git-away");
+    await fs.rename(gitDir, unavailableGitDir);
     return {
       args: ["worktrees", "gc", "--json"],
       cleanup: async () => {
-        await fs.rename(`${brokenRepo}-away`, brokenRepo);
+        await fs.rename(unavailableGitDir, gitDir);
         await updateRegistryWorktree(env, broken.id, { lastActiveAt: Date.now() });
       },
       verify: async (mutated: boolean, payload?: Record<string, unknown>) => {

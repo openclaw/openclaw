@@ -1,6 +1,6 @@
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-/** Typed Stop exercises the real chat.send pipeline and collector cancellation owners. */
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import path from "node:path";
@@ -39,6 +39,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { handleChatSend } from "./chat-send-handler.js";
 import {
+  armTestProducer,
   createActiveRun,
   createChatAbortContext,
   invokeChatAbortHandler,
@@ -75,7 +76,7 @@ function createGuardedStopFixture() {
   });
   const otherRun = createActiveRun(other.sessionKey, { ...other, runId: "other-owner" });
   registerRpcSource("other-owner", otherRun);
-  const send = (sessionKey: string, extra: Record<string, unknown> = {}) =>
+  const send = (sessionKey: string, extra: Record<string, unknown>) =>
     invokeChatAbortHandler({
       handler: (options) =>
         handleChatSend({
@@ -127,7 +128,7 @@ function createGuardedStopFixture() {
     });
     return { ...scope, runId, start };
   };
-  return { cfg, context, parent, other, otherRun, seed, send, child };
+  return { context, parent, other, otherRun, seed, send, child };
 }
 
 function appendStopCanary(
@@ -184,6 +185,7 @@ it.each(["replacement", "branch"] as const)(
     const parent = createActiveRun(test.parent.sessionKey, { ...test.parent, runId: "parent" });
     registerRpcSource("parent", parent);
     test.context.chatRunState.getOrCreate("parent").buffer = "captured parent partial";
+    armTestProducer(test.context, "parent", parent);
     let successor: ReturnType<typeof createActiveRun> | undefined;
     let successorQueue: ReturnType<typeof createActiveRun> | undefined;
     let successorChild: ReturnType<typeof test.child> | undefined;
@@ -236,7 +238,6 @@ it.each(["replacement", "branch"] as const)(
       expect(rpcSourceTesting.get("successor")).toBe(successor);
       expect(rpcSourceTesting.get("successor-queued")).toBe(successorQueue);
       const successorDescendant = await expectDefined(successorChild, "successor descendant");
-      // The child started before the Stop; the successor's child started after it.
       expect((await getSubagentRunByChildSessionKey(child.sessionKey))?.execution.status).toBe(
         "terminal",
       );
@@ -244,6 +245,7 @@ it.each(["replacement", "branch"] as const)(
         (await getSubagentRunByChildSessionKey(successorDescendant.sessionKey))?.execution.status,
       ).toBe("queued");
       expect(successorDescendant.start).not.toHaveBeenCalled();
+      await parent.adapter.abortedPartialSave;
       const events = await loadTranscriptEvents(replacement);
       expect(events).toContainEqual(
         expect.objectContaining({
@@ -254,7 +256,7 @@ it.each(["replacement", "branch"] as const)(
         expect(events).toContainEqual(
           expect.objectContaining({
             message: expect.objectContaining({
-              content: [{ type: "text", text: "captured parent partial" }],
+              openclawDisplayContent: [{ type: "text", text: "captured parent partial" }],
               openclawAbort: expect.objectContaining({ origin: "stop-command", runId: "parent" }),
             }),
           }),
@@ -338,16 +340,13 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
   const old = createActiveRun(collector.sessionKey, { ...collector, runId: "old-collector" });
   registerRpcSource("old-collector", old);
   test.context.chatRunState.getOrCreate("old-collector").buffer = "old collector partial";
-  const entered = createDeferred();
-  const resume = createDeferred();
+  const gate = createEnteredGate();
   const prepareSession = subagentControlSession.prepareSubagentKillSession;
-  // Stop no longer waits for display rows; retain the real cancellation read across replacement.
   const readiness = vi
     .spyOn(subagentControlSession, "prepareSubagentKillSession")
     .mockImplementationOnce(async (...args) => {
       const prepared = await prepareSession(...args);
-      entered.resolve();
-      await resume.promise;
+      await gate.hold();
       return prepared;
     });
   const pending = test.send(collector.sessionKey, {
@@ -356,7 +355,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
   });
   try {
     await Promise.race([
-      entered.promise,
+      gate.entered,
       pending.then((respond) => {
         throw new Error(
           `Stop did not reach collector cancellation preparation: ${JSON.stringify(respond.mock.calls)}`,
@@ -381,7 +380,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
     });
     registerRpcSource("successor-collector", successor);
     registerRpcSource("successor-queued", queued);
-    resume.resolve();
+    gate.release();
     const respond = await pending;
     expect(respond).toHaveBeenCalledWith(
       false,
@@ -408,7 +407,7 @@ it("typed Stop cannot cancel a replacement collector after cancellation preparat
       expect(descendant.start).toHaveBeenCalledOnce();
     });
   } finally {
-    resume.resolve();
+    gate.release();
     try {
       await pending;
     } finally {
@@ -524,6 +523,7 @@ it.each([
     if (parent) {
       registerRpcSource("parent", parent);
       context.chatRunState.getOrCreate("parent").buffer = "partial parent reply";
+      armTestProducer(context, "parent", parent);
     }
     const canCascade = kind === "owned" || kind === "orphan";
     try {
@@ -560,6 +560,7 @@ it.each([
       } else {
         await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
       }
+      await parent?.adapter.abortedPartialSave;
       const events = await loadTranscriptEvents({
         storePath,
         sessionKey,
@@ -570,7 +571,7 @@ it.each([
         expect(events).toContainEqual(
           expect.objectContaining({
             message: expect.objectContaining({
-              content: [{ type: "text", text: "partial parent reply" }],
+              openclawDisplayContent: [{ type: "text", text: "partial parent reply" }],
               openclawAbort: expect.objectContaining({
                 aborted: true,
                 origin: "stop-command",

@@ -75,7 +75,6 @@ export function Config(props: ConfigProps) {
       }
     });
   }
-  // The page owns these plain presentation facts; the revision only invalidates readers.
   const [revision, setRevision] = createSignal(0);
   const refresh = () => {
     setRevision((value) => value + 1);
@@ -225,7 +224,6 @@ export function Config(props: ConfigProps) {
     const showToolbar = showModeToggle || showSectionTabs;
     const showValidityWarning = props.valid === false && !viewState.validityDismissed;
     return {
-      // Personal controls do not depend on permission to read Gateway-wide configuration.
       displayReady: ["__appearance__", "__notifications__"].includes(props.activeSection ?? ""),
       showModeToggle,
       includeVirtualSections: props.includeVirtualSections ?? true,
@@ -305,7 +303,6 @@ export function Config(props: ConfigProps) {
     };
     const busy = () => commandPending() || state().configBusy;
     const saving = () => savePending() || props.saving;
-    // Resolve the raw branch once; a dynamic children factory recreates the textarea on each edit.
     return (
       <SettingsPage>
         {state().hasRawChanges ? (
@@ -370,7 +367,7 @@ export function Config(props: ConfigProps) {
           </details>
         ) : null}
         <div class="settings-group">
-          <div class="settings-row settings-row--stacked">
+          <div class="settings-row settings-row--stacked" data-settings-info>
             <div class="config-raw-actions">
               {props.onOpenFile && props.openFileAllowed !== false ? (
                 <button class="btn btn--sm" disabled={busy()} onClick={() => void command("open")}>
@@ -506,7 +503,6 @@ export function Config(props: ConfigProps) {
         }}
       />
     );
-    // The section renderer is a stable factory; recreating it discards live field nodes.
     const initialRenderSection = untrack(() => props.renderSection);
     return <>{initialRenderSection ? initialRenderSection(editor) : editor}</>;
   }
@@ -611,6 +607,7 @@ export function Config(props: ConfigProps) {
         ref={(element) => (content = element)}
         id="config-section-panel"
         class="config-content"
+        tabindex={-1}
         role={state().showSectionTabs ? "tabpanel" : "region"}
         aria-busy={state().formMode === "form" && props.schemaLoading ? "true" : undefined}
         aria-labelledby={
@@ -620,7 +617,12 @@ export function Config(props: ConfigProps) {
         }
         aria-label={state().showSectionTabs ? undefined : t("common.settingsSections")}
       >
-        <ConfigReadBoundary config={props} displayReady={state().displayReady} fallback={loading()}>
+        <ConfigReadBoundary
+          config={props}
+          displayReady={state().displayReady}
+          fallback={loading()}
+          retryFocusRegion={() => content}
+        >
           {props.activeSection === "__appearance__" ? (
             state().includeVirtualSections ? (
               <AppearanceSection {...props} />

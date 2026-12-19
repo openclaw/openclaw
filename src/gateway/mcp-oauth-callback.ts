@@ -21,17 +21,19 @@ const MCP_OAUTH_CALLBACK_PATH = MCP_OAUTH_LINK_CALLBACK_PATH;
 const MCP_OAUTH_CALLBACK_MAX_URL_BYTES = 8 * 1024;
 const CONNECTED_HTML = renderOAuthPage({
   title: "Account connected",
-  heading: "You're connected.",
-  message: "Return to the chat.",
+  heading: "You’re connected",
+  message: "You can close this tab and return to the chat.",
 });
 const RETRY_HTML = renderOAuthPage({
   title: "Sign-in incomplete",
-  heading: "Sign-in wasn't completed.",
+  heading: "Sign-in didn’t complete",
+  state: "error",
   message: "Ask the bot to connect again.",
 });
 const EXPIRED_HTML = renderOAuthPage({
   title: "Sign-in link expired",
-  heading: "This sign-in link expired or was already used.",
+  heading: "This sign-in link expired or was already used",
+  state: "error",
   message: "Ask the bot to connect again.",
 });
 
@@ -50,7 +52,6 @@ function isPerRequesterServer(server: Record<string, unknown>): boolean {
   return server.enabled !== false && server.auth === "oauth" && oauth?.identity === "per-requester";
 }
 
-/** Completes requester and shared link redirects using durable state correlation. */
 export async function handleMcpOAuthCallback(
   req: IncomingMessage,
   res: ServerResponse,
@@ -119,7 +120,6 @@ export async function handleMcpOAuthCallback(
   const requesterServer = configuredServers.find(({ serverName, resolved }) =>
     storeKey.startsWith(requesterMcpOAuthStoreKeyPrefix(serverName, resolved.url)),
   );
-  // Settings attempts stay browser-bound to /oauth/provider/callback.
   const sharedServer =
     URL.parse(pending?.redirectUrl ?? "")?.pathname === MCP_OAUTH_LINK_CALLBACK_PATH
       ? sharedServers.find(

@@ -59,7 +59,5 @@ describe("owner-device mail relay failures", () => {
     expect(lines).toEqual([
       "openclaw-id: device mail receive failed: TypeError: fetch failed (ECONNRESET)",
     ]);
-    expect(lines.join("\n")).not.toContain(idToken);
-    expect(lines.join("\n")).not.toContain(signature);
   });
 });

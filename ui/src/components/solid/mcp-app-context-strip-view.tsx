@@ -97,14 +97,12 @@ export function McpAppContextStripView(
       }
     })();
     const result = complete.then(() => null);
-    // Detached strips still consume their admitted operation's late failure.
     void result.catch(() => {});
     setRemoval({ current, result });
     await Promise.resolve();
     if (!current()) {
       return complete;
     }
-    // The alert reads the operation outcome independently of the optimistic flag.
     return presentRemoval(entry.viewId, current, complete).catch(() => {});
   }
   return (

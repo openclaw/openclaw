@@ -1,4 +1,3 @@
-/** Sanitizes and prepares one explicitly reviewed update-failure report. */
 import { isIP } from "node:net";
 import { constants } from "node:os";
 import { valid as validSemver } from "semver";
@@ -8,7 +7,6 @@ import {
   redactPublicSupportConfigKey,
   redactPublicSupportDiagnosticLine,
   redactPublicSupportVersion,
-  redactSupportDiagnosticLine,
   redactSupportString,
   type SupportRedactionContext,
 } from "../logging/diagnostic-support-redaction.js";
@@ -26,7 +24,12 @@ import {
 } from "./update-failure-facts-format.js";
 import { normalizeUpdateFailureFacts } from "./update-failure-facts.js";
 import { projectPublicUpdateFailureIdentifiers } from "./update-failure-public-identifiers.js";
-import { formatNpmFailureFacts } from "./update-npm-failure.js";
+import {
+  formatNpmFailureFacts,
+  isPublicReleaseVersion,
+  isPublicUpdateSelector,
+  publicNpmPackageSpec,
+} from "./update-npm-failure.js";
 import { updatePreflightDetailMessage } from "./update-preflight-details.js";
 import { classifyUpdateRunCause } from "./update-run-cause.js";
 import {
@@ -48,9 +51,6 @@ export type PreparedUpdateFailureReport = PreparedGithubIssue & {
 type UpdateFailureReportContext = SupportRedactionContext;
 
 function redactDiagnosticLines(value: string): string {
-  // An unquoted final path component and trailing prose are grammatically
-  // indistinguishable. Treat only the physical line containing a path as
-  // private instead of guessing at a filename boundary.
   const privatePathLine =
     /\$OPENCLAW_STATE_DIR[\\/]|(?:^|[^\p{L}\p{N}._~-])(?:\/+|\\+|[A-Za-z]:[\\/]|~[\\/])/u;
   return value
@@ -62,8 +62,6 @@ function redactDiagnosticLines(value: string): string {
       if (privatePathLine.test(line)) {
         return "[redacted-path]";
       }
-      // Scalar codes/refs are useful evidence; arbitrary prose or shell syntax
-      // can contain a command and private arguments from any executable.
       return /[\s"'`;$|&<>(){}[\]*?\\]/u.test(line.trim()) ? "[redacted-command]" : line;
     })
     .join("");
@@ -90,7 +88,6 @@ function sanitizeFactIdentifier(value: string, context: UpdateFailureReportConte
   if (stepId) {
     return stepId;
   }
-  // DNS names are not check/reason/plugin identifiers. Numeric versions remain public facts.
   return isIP(value) ||
     (/^(?:[\p{L}\p{N}-]+\.)+[\p{L}][\p{L}\p{N}-]*(?::\d+)?$/u.test(value) && !validSemver(value))
     ? "[redacted-host]"
@@ -116,12 +113,51 @@ function resolveFailedSteps(input: UpdateRunRecord): ReportedFailedStep[] {
     }));
 }
 
-function resolveUpdateTarget(input: UpdateRunRecord, context: UpdateFailureReportContext): string {
-  const target = input.target;
-  return sanitizeReportField(
-    target.sha || target.version || target.tag || target.channel || "not-recorded",
-    context,
-  );
+function publicCommit(value: string): string {
+  return /^[0-9a-f]{7,64}$/u.test(value) ? value : "[redacted-sha]";
+}
+
+function publicBuildId(value: string): string {
+  const version =
+    /^(.+?)-(?:release-)?[0-9a-f]{12}-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d(?:\.\d+)?Z$/u.exec(value)?.[1];
+  return version && isPublicReleaseVersion(version) ? value : "[redacted-build]";
+}
+
+function resolveUpdateTarget(input: UpdateRunRecord): string {
+  const { sha, version, tag, channel } = input.target;
+  if (sha) {
+    return publicCommit(sha);
+  }
+  const selector = version || tag || channel;
+  if (!selector) {
+    return "not-recorded";
+  }
+  return isPublicUpdateSelector(selector) ? selector : "[redacted-tag]";
+}
+
+function publicTargetFailure(input: UpdateRunRecord): string | undefined {
+  if (input.reason !== "no-target") {
+    return undefined;
+  }
+  const detail = input.origin.nextAction?.trimEnd();
+  switch (detail) {
+    case undefined:
+      return undefined;
+    case "No update target: No Git release is available for this channel.":
+      return "No Git release was available for the selected update channel.";
+    case "No update target: git rev-parse failed: fatal: Needed a single revision":
+      return "Git could not identify the requested version.";
+    case "No update target: HTTP 404":
+      return "The package registry returned HTTP 404 (not found) for the requested release.";
+  }
+  if (
+    /^No update target: fatal: '[^\r\n]+' does not appear to be a git repository\r?\nfatal: Could not read from remote repository\.(?:\r?\n|$)/u.test(
+      detail,
+    )
+  ) {
+    return "Git could not read the repository that provides releases.";
+  }
+  return undefined;
 }
 
 async function renderBoundedDiagnostics(
@@ -139,25 +175,31 @@ async function renderBoundedDiagnostics(
       facts: steps.flatMap((step) => step.failureFacts ?? []),
     })}`,
   ];
+  const targetFailure = publicTargetFailure(input);
+  if (targetFailure) {
+    diagnostics.push(`Release lookup: ${targetFailure}`);
+  }
   if (input.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON) {
     diagnostics.push(`Advisory: ${LEGACY_UPDATE_RUN_ADVISORY}`);
   }
   if (input.reason === UPDATE_FOREIGN_DESTINATION_REASON) {
     diagnostics.push(`Next step: ${UPDATE_DESTINATION_RECOVERY}`);
   }
-  // Reviewed identity facts also bind consent when the run ID stays the same.
   for (const [label, identity] of [
     ["Before", input.before],
     ["After", input.after],
   ] as const) {
-    for (const field of ["version", "sha"] as const) {
-      if (identity?.[field]) {
-        diagnostics.push(`${label} ${field}: ${sanitizeReportField(identity[field], context)}`);
-      }
+    if (identity?.version) {
+      diagnostics.push(
+        `${label} version: ${isPublicReleaseVersion(identity.version) ? identity.version : "[redacted-version]"}`,
+      );
+    }
+    if (identity?.sha) {
+      diagnostics.push(`${label} sha: ${publicCommit(identity.sha)}`);
     }
   }
   if (input.after?.buildId) {
-    diagnostics.push(`After build: ${sanitizeReportField(input.after.buildId, context)}`);
+    diagnostics.push(`After build: ${publicBuildId(input.after.buildId)}`);
   }
   for (const step of selectUpdateFailureReportSteps(steps)) {
     const phase = sanitizeFactIdentifier(step.name, context);
@@ -209,7 +251,7 @@ async function renderBoundedDiagnostics(
     const diagnostic = refused
       ? "[redacted-diagnostic]"
       : npm
-        ? [npm.npmErrorCode, npm.packageSpec].filter(Boolean).join(" ")
+        ? [npm.npmErrorCode, publicNpmPackageSpec(npm.packageSpec)].filter(Boolean).join(" ")
         : truncateUtf8Prefix(
             [
               ...new Set(
@@ -236,10 +278,10 @@ async function renderBoundedDiagnostics(
         ? publicDetail
         : `${exit} (${publicDetail})`;
     diagnostics.push(`Failed phase ${phase}: ${detail}${termination}`);
-    diagnostics.push(...formatNpmFailureFacts(facts, context));
+    diagnostics.push(...formatNpmFailureFacts(facts));
     diagnostics.push(
       ...publicFacts
-        .filter((fact) => fact.check !== "npm" && fact.check !== "bun")
+        .filter((_fact, index) => facts[index]?.check !== "npm" && facts[index]?.check !== "bun")
         .map(formatUpdateFailureFact),
     );
     if (
@@ -254,7 +296,6 @@ async function renderBoundedDiagnostics(
   return diagnostics;
 }
 
-/** Builds the exact sanitized body the user must review before submission. */
 export async function prepareUpdateFailureReport(
   input: UpdateRunRecord,
   options: { env?: NodeJS.ProcessEnv; stateDir?: string } = {},
@@ -274,7 +315,6 @@ export async function prepareUpdateFailureReport(
     env,
     stateDir,
     redactConfigPathSegment: (parentParts, segment) => {
-      // Runtime admission reports the package's engine field, outside the config schema.
       if (
         (parentParts.length === 0 && segment === "engines") ||
         (parentParts.length === 1 && parentParts[0] === "engines" && segment === "node")
@@ -290,7 +330,7 @@ export async function prepareUpdateFailureReport(
   };
   const version = sanitizeReportField(VERSION, context);
   const platform = sanitizeReportField(`${process.platform}/${process.arch}`, context);
-  const target = resolveUpdateTarget(input, context);
+  const target = resolveUpdateTarget(input);
   const steps = resolveFailedSteps(input);
   const phase = sanitizeFactIdentifier(steps.at(-1)?.name ?? "not-recorded", context);
   const { rollbackOutcome: rollback, recovery, runningVersion } = input.verification;
@@ -311,7 +351,7 @@ export async function prepareUpdateFailureReport(
     `- Failed phase: ${phase}`,
     ...(rollback
       ? [
-          `- Rollback outcome: ${{ "not-needed": "not needed", "not-attempted": "not attempted", succeeded: "attempted; succeeded", failed: "attempted; failed" }[rollback.status]} — ${redactSupportDiagnosticLine(rollback.reason, context)}`,
+          `- Rollback outcome: ${{ "not-needed": "not needed", "not-attempted": "not attempted", succeeded: "attempted; succeeded", failed: "attempted; failed" }[rollback.status]}`,
         ]
       : []),
     ...(recovery

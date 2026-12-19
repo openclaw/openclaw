@@ -18,7 +18,6 @@ function indexPathProjects(projects: readonly ProjectRegistryRecord[]) {
   const byPath = new Map<string, ProjectRegistryRecord>();
   const byAgent = new Map<string | undefined, ProjectRegistryRecord>();
   for (const project of projects) {
-    // The registry emits one workspace per unique configured agent.
     if (project.source === "workspace") {
       byAgent.set(project.agentId, project);
     }
@@ -43,7 +42,6 @@ export async function listProjectRecents(
   const seen = new Set<string>();
   const recents: ProjectRecent[] = [];
   let pathProjects: ReturnType<typeof indexPathProjects> | undefined;
-  // Stop fetching once the picker is full, while bounding worker round trips for long histories.
   const iterator = candidates[Symbol.iterator]();
   while (recents.length < 8) {
     const batch: Array<{ key: string; entry: SessionEntry; agentId: string }> = [];
@@ -69,7 +67,6 @@ export async function listProjectRecents(
       ).map((repository) => [repository.workspaceId, repository]),
     );
     for (const { key: sessionKey, entry } of batch) {
-      // Agent-spawned helpers run in checkouts their parent chose, not places the person picked.
       if (entry.spawnedBy) {
         continue;
       }

@@ -1,5 +1,3 @@
-// Announce loop-guard tests prove deferred delivery retries through its time
-// window, then gives up instead of looping forever after repeated failures.
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
@@ -163,7 +161,7 @@ describe("announce loop guard (#18264)", () => {
     child: string,
     sessionId: string,
     ages: [number, number, number],
-    overrides: Partial<SubagentRunRecord> = {},
+    overrides: Partial<SubagentRunRecord>,
   ): SubagentRunRecord => {
     const now = Date.now();
     return {

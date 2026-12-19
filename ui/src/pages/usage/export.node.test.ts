@@ -115,7 +115,10 @@ it("matches reordered tool identities without losing duplicate rows", async () =
   await exporter.run("json");
   expect(download).toHaveBeenCalledOnce();
   expect(toast).toHaveBeenCalledWith(
-    expect.objectContaining({ message: expect.stringContaining("Refresh usage and try again") }),
+    expect.objectContaining({
+      message:
+        "Export: OpenClaw couldn’t confirm that the export matches the Usage report. Select Refresh, then export again.",
+    }),
   );
 });
 
@@ -131,7 +134,9 @@ it("refuses incomplete exports and allows a complete retry", async () => {
   await exporter.run(format);
   expect(download).not.toHaveBeenCalled();
   expect(toast).toHaveBeenCalledOnce();
-  expect(toast.mock.calls[0]?.[0].message).toContain("incomplete");
+  expect(toast.mock.calls[0]?.[0].message).toBe(
+    "Export: OpenClaw didn’t export the report because the usage data is incomplete. Select Refresh, narrow the date range, or select a single session. Then export again.",
+  );
   expect(exporter.pending).toBe(false);
 
   Object.assign(result, build([selected]));
@@ -154,7 +159,6 @@ it.each(["json", "sessions-csv", "daily-csv"] as const)(
     expect(download.mock.calls[0]?.[1]).toContain("0.5");
     expect(download.mock.calls[0]?.[1]).not.toContain("pending-");
 
-    // A family can have a subtotal while another instance is still computing.
     for (const patch of [
       { computing: true },
       { usage: { ...selectedUsage, staleSince: 0 } },
@@ -178,7 +182,6 @@ it.each(["json", "sessions-csv", "daily-csv"] as const)(
     expect(download.mock.calls[1]?.[1]).toContain("100");
     expect(download.mock.calls[1]?.[1]).not.toContain("excluded");
 
-    // Missing usage can hide a selected row from a usage-dependent filter.
     query.query = "minTokens:1";
     excluded.usage = null;
     excluded.computing = true;

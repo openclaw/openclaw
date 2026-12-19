@@ -193,7 +193,6 @@ describe.each(["sqlite", ...(connection ? ["postgres"] : [])])(
         databaseEngine: "configured",
         runLocal: async ({ assertCurrent }) => {
           const context = captureOpenClawStateWorkerContext();
-          // Admit the writer before the synthetic trigger so this reaches persistence, not schema admission.
           await commitNativeExecAuthorization(
             { ...input(), uses: [], authorization },
             assertCurrent,

@@ -46,7 +46,6 @@ async function activate(f: Awaited<ReturnType<typeof createPackageSwapFixture>>)
   });
 }
 
-// Standalone activation recovery is POSIX-only; Windows uses ordinary package swaps.
 it.skipIf(process.platform === "win32").each([false, true])(
   "completes a second swap after retention (already linked receipt=%s)",
   async (alreadyLinked) => {
@@ -56,7 +55,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
     const journal = resolvePackageActivationJournalPath(anchor);
     const journalBytes = fs.readFileSync(journal);
     if (alreadyLinked) {
-      // Reproduce the retained alias left by an affected installed updater.
       fs.linkSync(journal, path.join(root, "old-retention-journal"));
       const inspection = openPackageActivationSettlementJournal(anchor);
       const completed = inspection.read();

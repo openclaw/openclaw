@@ -13,7 +13,6 @@ import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.j
 import { resolveResetBoundaryHeaderCwd } from "./transcript-header.js";
 import type { InternalSessionEntry } from "./types.js";
 
-/** Transcript reset and prior-task retirement share the owning guarded transaction. */
 export function appendSessionResetBoundary(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
@@ -24,7 +23,6 @@ export function appendSessionResetBoundary(
     onProjectionReconcileNeeded?: () => void;
   },
 ): boolean {
-  // Reset may be the first append; a headerless window cannot be read on the next turn.
   ensureTranscriptHeader(
     database,
     scope,

@@ -258,7 +258,6 @@ describe("held history fixture lifetime", () => {
     | undefined;
 
   afterAll(async () => {
-    // Also release the synthetic transport if either regression assertion fails.
     history?.response.resolve({ messages: [], status: "aborted" });
     await retained?.load;
     await vi.dynamicImportSettled();
@@ -288,7 +287,6 @@ describe("held history fixture lifetime", () => {
     };
     expect(retained.signal?.aborted).toBe(false);
     expect(history.signal?.aborted).toBe(false);
-    // Return before the history deadline; real fixture cleanup owns retirement.
   });
 
   it("rejects retired history work against the next fixture queue", async () => {
@@ -314,7 +312,6 @@ describe("held history fixture lifetime", () => {
     expect(retained.host.client).toBe(retained.client);
     expect(retained.signal?.aborted).toBe(true);
     expect(history.signal?.aborted).toBe(true);
-    // Only release the old response; never flush or advance the new retry owner.
     history.response.resolve({ messages: [], status: "aborted" });
     await retained.load;
     await vi.dynamicImportSettled();

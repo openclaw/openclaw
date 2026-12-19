@@ -1,5 +1,3 @@
-// Owner device key D for this browser origin: a non-extractable Ed25519 key
-// kept in IndexedDB (structured clone keeps it non-extractable), one per claw.
 import type { StatementSigner } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { requestResult, transactionComplete } from "../chat/control-ui-database.runtime.ts";
 import { listen } from "../reactive/listener.ts";
@@ -8,7 +6,6 @@ const DB_NAME = "openclaw-id";
 const STORE = "owner-devices";
 const keyListeners = new Set<() => void>();
 
-/** Notifies approval lifetimes after a newly linked browser has durably stored D. */
 export function subscribeOwnerDeviceKey(listener: () => void) {
   keyListeners.add(listener);
   return () => {
@@ -24,8 +21,6 @@ function openDatabase(): Promise<IDBDatabase> {
   return requestResult(request);
 }
 
-// Runs one request in its own transaction and resolves once the transaction commits:
-// a request can succeed and its transaction still abort.
 async function run<T>(mode: IDBTransactionMode, operate: (store: IDBObjectStore) => IDBRequest<T>) {
   const db = await openDatabase();
   try {
@@ -49,7 +44,6 @@ async function toSigner(pair: StoredDeviceKey): Promise<StatementSigner> {
   };
 }
 
-// Creates a new non-extractable device key; `retainKey` stores it.
 async function generateOwnerDeviceKey(): Promise<{
   pair: StoredDeviceKey;
   signer: StatementSigner;
@@ -60,14 +54,11 @@ async function generateOwnerDeviceKey(): Promise<{
   return { pair, signer: await toSigner(pair) };
 }
 
-/** This origin's owner device signer for a claw, or undefined when it holds none. */
 export async function loadOwnerDeviceSigner(clawId: string): Promise<StatementSigner | undefined> {
   const pair = await run<StoredDeviceKey | undefined>("readonly", (store) => store.get(clawId));
   return pair ? await toSigner(pair) : undefined;
 }
 
-// The signer for the key stored under `key`, storing a new key first when there is none.
-// Two tabs may start together; the first stored key is kept instead of being replaced.
 async function retainKey(key: string): Promise<StatementSigner> {
   const stored = await run<StoredDeviceKey | undefined>("readonly", (store) => store.get(key));
   if (stored) {
@@ -86,21 +77,14 @@ async function retainKey(key: string): Promise<StatementSigner> {
   }
 }
 
-/** A mailbox-only peer proof key. It is never enrolled in the claw or granted tunnel access. */
 export async function loadMailboxPeerSigner(clawId: string): Promise<StatementSigner> {
   return await retainKey(`${clawId}:mailbox`);
 }
 
-/**
- * This origin's owner device signer for a claw, stored before the link that enrolls it
- * is sent: if the Gateway's answer is lost, the key the claw admitted is still here. A
- * key this origin already holds for the claw is reused, never replaced.
- */
 export async function ensureOwnerDeviceSigner(clawId: string): Promise<StatementSigner> {
   return await retainKey(clawId);
 }
 
-/** Tells approval lifetimes that this browser now holds a linked claw's owner key. */
 export function announceOwnerDeviceKey(): void {
   keyListeners.forEach((listener) => listener());
 }

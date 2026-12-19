@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { MessageChannel } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -10,11 +11,15 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { SQLITE_WORKER_MAX_MESSAGE_BYTES } from "../../infra/sqlite-worker-contract.js";
 import * as admissions from "../../infra/sqlite-worker-operation-admission.js";
+import { currentSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
+import { holdForeignWriter } from "../../infra/sqlite-worker-shared-state-admission.test-support.js";
+import { getWorkerMessageMetrics } from "../../infra/worker-message-metrics.js";
 import { removeSessionWorktree } from "../../sessions/session-worktree-lifecycle.js";
 import { withExistingOpenClawStateSchema } from "../../state/openclaw-state-db-schema-policy.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
+  runWithOpenClawStateBusyTimeout,
 } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
@@ -23,6 +28,7 @@ import {
 } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { renderAssistantRequestFailureCopy } from "../failover/assistant-request-failure-copy.js";
 import { captureWorkspaceFilesystemEvidence } from "../workspace-state-guard.js";
+import { worktreeOperations } from "./dispatch.worker.js";
 import {
   SessionWorktreeLifecycleError,
   SessionWorktreeSourceChangedError,
@@ -32,6 +38,7 @@ import { insertRegistryWorktreeProvisionedChunk } from "./provisioned-snapshot.t
 import { worktreeRegistryPublication } from "./registry-publication.js";
 import {
   captureWorktreeRegistryReadGuard as captureGuard,
+  getRegistryWorktreeProvisionedPaths,
   prepareWorktreeRegistryGuard as prepareGuard,
   readLiveRegistryWorktreeByOwner as readOwner,
   readRegistryWorktree as readWorktree,
@@ -171,6 +178,76 @@ async function fixture() {
     rows: (query: string) => database.db.prepare(query).all(),
   };
 }
+
+it.each([false, true])(
+  "rechecks snapshot custody without replaying a refused reset (busy BEGIN: %s)",
+  async (busy) => {
+    const { env, context, database, chunk, row } = await fixture();
+    await chunk();
+    const blocker = busy ? holdForeignWriter(context) : undefined;
+    const { port1, port2 } = new MessageChannel();
+    const revoked = Object.assign(new Error("Snapshot custody revoked"), { errcode: 5 });
+    const check = vi.fn(() => {
+      throw revoked;
+    });
+    const scope = {
+      active: true,
+      port: port1,
+      owner: { port: port1, assertPhysicalSourceCurrent: check },
+    };
+    let attempts = 0;
+    const reset = () =>
+      currentSqliteWorkerOperationAdmission.run(scope, () =>
+        worktreeOperations["worktrees.writeProvisionedSnapshot"](
+          { value: { kind: "reset", worktreeId: "synthetic" }, receipt: "snapshot-reset" },
+          {
+            open: () => database,
+            stateOptions: () => {
+              if (++attempts === 2) {
+                blocker?.release();
+              }
+              return { path: database.path, env };
+            },
+          },
+        ),
+      );
+    try {
+      expect(() => runWithOpenClawStateBusyTimeout(reset, { database, env }, 0)).toThrow(revoked);
+      expect(attempts).toBe(busy ? 2 : 1);
+      expect(check).toHaveBeenCalledTimes(1);
+    } finally {
+      blocker?.close();
+      port1.close();
+      port2.close();
+    }
+    expect(row("SELECT hex(data) AS content FROM worktree_provisioned_file_chunks")).toEqual({
+      content: "090807",
+    });
+  },
+);
+
+it("rechecks admission before retrying a busy run lease and commits once", async () => {
+  const { context, lease, rows } = await fixture();
+  const blocker = holdForeignWriter(context);
+  const stages: string[] = [];
+  const admission = interceptAdmission((request, admit) => {
+    stages.push(request.stage);
+    if (stages.length === 2 && request.stage === "transaction") {
+      blocker.release();
+    }
+    admit();
+  });
+  try {
+    await lease("after-contention");
+  } finally {
+    admission.mockRestore();
+    blocker.close();
+  }
+  expect(stages).toEqual(["transaction", "transaction", "commit"]);
+  expect(rows("SELECT lease_key FROM state_leases WHERE scope = 'worktree-run:synthetic'")).toEqual(
+    [{ lease_key: "after-contention" }],
+  );
+});
 
 it.each(["workspace", "state"] as const)(
   "refuses retargeted %s aliases in the registry worker without main-thread filesystem checks",
@@ -390,6 +467,51 @@ it("keeps session worktree row reads out of worker admission callbacks", async (
   expect(getRegistryWorktree(env, record.id)?.removedAt).toEqual(expect.any(Number));
 });
 
+it("publishes compact insert and update receipts with the exact committed worktree projection", async () => {
+  const { env, context, row } = await fixture();
+  const paths = Array.from({ length: 250 }, (_, index) => `provisioned/files/${index}.json`);
+  const record = makeWorktreeRecord(env.OPENCLAW_STATE_DIR, "compact", {
+    ownerId: "agent:main:compact",
+    snapshotRef: "refs/openclaw/snapshots/compact",
+  });
+  const observations: unknown[] = [];
+  onTestFinished(
+    worktreeRegistryPublication.subscribeFacts((change) => {
+      if (change.kind === "committed") {
+        const fact = change.receipt.facts.get(JSON.stringify(["worktrees", record.id]));
+        if (fact?.kind === "postimage" && "id" in fact.value) {
+          observations.push(fact.value);
+        }
+      }
+    }),
+  );
+  const authorityBytes = (type: string) =>
+    getWorkerMessageMetrics().find(
+      (metric) => metric.kind === "authority" && metric.direction === "from_worker",
+    )?.payloadBytesByRequestClass?.[type] ?? 0;
+  const insertBytes = authorityBytes("worktrees.insert");
+  const updateBytes = authorityBytes("worktrees.update");
+  const committed = () => {
+    const value = { ...row("SELECT * FROM worktrees WHERE id = 'compact'") };
+    delete value.provisioned_paths_json;
+    return value;
+  };
+  const lostReply = loseReplies(["worktrees.insert", "worktrees.update"]);
+  await insert(env, record, { provisionedPaths: paths });
+  const insertedRow = committed();
+  const inserted = await readWorktree(context, record.id);
+  expect(inserted).toMatchObject({ id: record.id, snapshotRef: record.snapshotRef });
+  await update(env, record.id, { lastActiveAt: 2, removedAt: 3, snapshotRef: undefined });
+  const updated = await readWorktree(context, record.id);
+  expect(updated).toMatchObject({ id: record.id, lastActiveAt: 2, removedAt: 3 });
+  expect(updated?.snapshotRef).toBeUndefined();
+  lostReply.restore();
+  expect(await getRegistryWorktreeProvisionedPaths(env, record.id)).toEqual(paths);
+  expect.soft(authorityBytes("worktrees.insert") - insertBytes).toBeLessThan(2048);
+  expect.soft(authorityBytes("worktrees.update") - updateBytes).toBeLessThan(2048);
+  expect(observations).toEqual([insertedRow, committed()]);
+});
+
 it("preserves committed bytes after reply loss, rolls back refused commits, and fences unknown cleanup", async () => {
   const { env, context, clear, chunk, lease, row, rows } = await fixture();
   const facts = new Map();
@@ -514,7 +636,6 @@ it("preserves retirement commits when combined facts or the recovery result exce
   });
   onTestFinished(unsubscribe);
   const lostReply = loseReplies(["worktrees.retireMissing"]);
-  // The command stays small: large values are persisted fixture data, not retirement inputs.
   for (const bytes of [
     SQLITE_WORKER_MAX_MESSAGE_BYTES / 2 + 1024,
     SQLITE_WORKER_MAX_MESSAGE_BYTES + 1024,

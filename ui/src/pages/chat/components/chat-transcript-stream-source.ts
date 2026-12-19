@@ -11,23 +11,24 @@ import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
 import { isVisibleChatStream } from "./chat-position-projection.ts";
 import { projectThreadMediaMessages } from "./chat-thread-media-gallery.ts";
 
-/** Keep row membership separate from the live text consumed by the bubble and open previews. */
 export function createTranscriptStreamSource(
   input: Parameters<typeof buildCachedChatItems>[0],
   searchFiltering: boolean,
 ) {
-  // The pane frame parks, but its live stream getter remains independently reactive.
-  // The memo also owns the visibility lifecycle for imperative transcript callers.
   const visible = createMemo(createDocumentVisibility);
   const source = createParkedProjection(
     () => {
       const currentInput = { ...input };
       const items = buildCachedChatItems(currentInput);
-      // The gallery retains this map; refresh its live slot without rebuilding rows.
       const threadMediaMessages = projectThreadMediaMessages(
         searchFiltering
           ? buildCachedChatItems(
-              { ...currentInput, searchOpen: false, searchQuery: "", messageRecovery: undefined },
+              {
+                ...currentInput,
+                searchOpen: false,
+                searchQuery: undefined,
+                messageRecovery: undefined,
+              },
               "unfiltered",
             )
           : items,
@@ -44,8 +45,6 @@ export function createTranscriptStreamSource(
     equals: (previous, next) =>
       previous.items === next.items && previous.generation === next.generation,
   })();
-  // Text updates belong to the mounted bubble. Only grouping or visible-marker
-  // changes rerun the projection and virtual rows below.
   const liveIndex = findLiveStreamIndex(snapshot.items);
   const live = createMemo(() => {
     const candidate = source().items[liveIndex];
@@ -61,5 +60,8 @@ export function createTranscriptStreamSource(
     const current = live().part;
     return current?.key === part.key ? current : part;
   };
-  return { snapshot, live, resolveLiveStream };
+  const liveReplyMissesSearch = () =>
+    live().part !== undefined &&
+    !input.searchQuery?.matchesStreams?.(source().items, prepareChatStreamRender);
+  return { snapshot, live, resolveLiveStream, liveReplyMissesSearch };
 }

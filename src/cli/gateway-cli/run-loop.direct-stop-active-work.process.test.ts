@@ -135,7 +135,6 @@ posixIt.for(["SIGTERM", "SIGUSR2", "historical-SIGTERM"] as const)(
     const historical = stopSignal === "historical-SIGTERM";
     const env = createFixtureEnv("openclaw-retained-shutdown-", historical);
     if (historical) {
-      // This case verifies that shutdown reaps the Linux spawn broker.
       fs.writeFileSync(
         env.OPENCLAW_CONFIG_PATH,
         JSON.stringify({ gateway: { resources: { profile: "standard" } } }),
@@ -200,14 +199,13 @@ posixIt(
   { timeout: 60_000 },
   async ({ signal, onTestFailed }) => {
     const env = createFixtureEnv("openclaw-borrowed-stop-", true);
-    const sourceUrl = (relative: string) => new URL(relative, import.meta.url).href;
     const script = `
       import assert from "node:assert/strict";
       import { AsyncResource } from "node:async_hooks";
       import { writeSync } from "node:fs";
-      import { runGatewayLoop } from ${JSON.stringify(sourceUrl("./run-loop.ts"))};
-      import { openOpenClawStateDatabase } from ${JSON.stringify(sourceUrl("../../state/openclaw-state-db.ts"))};
-      import { borrowOpenClawStateDatabaseForAsyncRead } from ${JSON.stringify(sourceUrl("../../state/openclaw-state-db-cache.ts"))};
+      import { runGatewayLoop } from ${JSON.stringify(moduleUrl(gatewayDirectStopEntrypoints.runLoop))};
+      import { openOpenClawStateDatabase } from ${JSON.stringify(moduleUrl(gatewayDirectStopEntrypoints.stateDatabase))};
+      import { borrowOpenClawStateDatabaseForAsyncRead } from ${JSON.stringify(moduleUrl(gatewayDirectStopEntrypoints.stateDatabaseCache))};
       import { startFinalizationFixtureClock, advanceFinalizationFixtureClock } from ${JSON.stringify(finalizationFixtureClockUrl)};
 
       const trace = (line) => writeSync(1, "process proof: " + line + "\\n");
@@ -251,7 +249,6 @@ posixIt(
       process.exitCode = code;
     `;
     const start = (mode: string) => {
-      // The existing deadline clock uses node:test; Bun parents use the pinned Node fixture.
       const child = spawn(
         resolveTestNodeExecPath(),
         ["--import", "tsx", "--input-type=module", "--eval", script, mode],

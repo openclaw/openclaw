@@ -10,6 +10,7 @@ import {
 } from "../../agents/auth-profiles.js";
 import {
   captureRuntimeConfigAsyncReader,
+  getRuntimeConfigSnapshot,
   getRuntimeConfigSourceSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/config.js";
@@ -71,7 +72,6 @@ export function resolveCapabilityAgentOption(
 export function providerHasGenericConfig(params: {
   cfg: OpenClawConfig;
   providerId: string;
-  /** Omit only for aggregate/global callers that intentionally exclude agent auth stores. */
   agentId?: string;
   envVars?: string[];
 }): boolean {
@@ -128,7 +128,8 @@ export async function resolveLocalCapabilityRuntimeConfig(params: {
   optionalActivePaths?: Set<string>;
   config?: OpenClawConfig;
 }): Promise<OpenClawConfig> {
-  const cfg = params.config ?? (await captureRuntimeConfigAsyncReader()());
+  const cfg =
+    params.config ?? (await (getRuntimeConfigSnapshot() ?? captureRuntimeConfigAsyncReader()()));
   const { effectiveConfig } = await resolveCommandConfigWithSecrets({
     config: cfg,
     commandName: params.commandName,

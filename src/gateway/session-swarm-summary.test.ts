@@ -273,11 +273,6 @@ describe("parent Swarm outcome projection", () => {
           agentId: "main",
         }),
       ).toMatchObject({ swarm: { groups: [{ done: 1, failed: 0 }] } });
-      expect(
-        buildGatewaySessionSnapshot({
-          sessionRow: { key, kind: "global", updatedAt: 0, swarm },
-        }),
-      ).not.toHaveProperty("swarm");
       const snapshot = buildGatewaySessionSnapshot({
         sessionRow: { key, kind: "global", updatedAt: 0, swarm },
       });

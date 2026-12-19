@@ -225,20 +225,39 @@ describe("media store", () => {
     expect(result.size).toBe(content.length);
   });
 
-  it("does not let a mixed-case image header disguise a stored ZIP", async () => {
-    const zip = new JSZip();
-    zip.file("hello.txt", "hi");
-    const buffer = await zip.generateAsync({ type: "nodebuffer" });
-    const saved = await store.saveMediaBuffer(
-      buffer,
-      "IMAGE/PNG",
-      "inbound",
-      5 * 1024 * 1024,
-      "fake.png",
-    );
-    expect(saved.contentType).toBe("application/zip");
-    expect(path.basename(saved.path)).toMatch(/^fake---[a-f0-9-]{36}\.zip$/);
-  });
+  it.each([
+    { name: "fake.png", header: "IMAGE/PNG", mime: "application/zip", ext: "zip" },
+    { name: "data.bin", header: undefined, mime: "application/zip", ext: "zip" },
+    { name: "archive.zip", header: "application/zip", mime: "application/zip", ext: "zip" },
+    { name: "document.hwpx", header: undefined, mime: "application/hwp+zip", ext: "hwpx" },
+    {
+      name: "document.hwpx",
+      header: binaryMime,
+      mime: "application/hwp+zip",
+      ext: "hwpx",
+    },
+    { name: "addon.xpi", header: undefined, mime: "application/x-xpinstall", ext: "xpi" },
+    { name: "lib.jar", header: "image/png", mime: "application/java-archive", ext: "jar" },
+    {
+      name: "app.apk",
+      header: undefined,
+      mime: "application/vnd.android.package-archive",
+      ext: "apk",
+    },
+  ])(
+    "stores generic ZIP bytes named $name ($header) as .$ext",
+    async ({ name, header, mime, ext }) => {
+      const zip = new JSZip();
+      zip.file("hello.txt", "hi");
+      const buffer = await zip.generateAsync({ type: "nodebuffer" });
+      const saved = await store.saveMediaBuffer(buffer, header, "inbound", 5 * 1024 * 1024, name);
+      expect(saved.contentType).toBe(mime);
+      expect(path.basename(saved.path)).toMatch(
+        new RegExp(`^${path.parse(name).name}---[a-f0-9-]{36}\\.${ext}$`),
+      );
+      expect((await fs.readFile(saved.path)).equals(buffer)).toBe(true);
+    },
+  );
 
   it.each([
     {
@@ -260,7 +279,6 @@ describe("media store", () => {
           (subdir) => store.saveMediaBuffer(Buffer.from("media"), "text/plain", subdir),
         ),
       );
-      // Keep file ages independent of setup and cleanup latency.
       const now = Date.now();
       vi.spyOn(Date, "now").mockReturnValue(now);
       for (const [index, saved] of files.entries()) {
@@ -605,7 +623,6 @@ describe("media store filesystem faults", () => {
   });
 
   it("rejects a source that fails before staging starts reading it", async () => {
-    // Baileys returns a live decrypt stream; a small undecryptable file fails before staging opens.
     const subdir = "stream-early-error";
     const stream = new PassThrough();
     const store = await freshStore(subdir);

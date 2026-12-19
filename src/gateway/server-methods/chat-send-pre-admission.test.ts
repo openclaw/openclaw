@@ -14,6 +14,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as deviceIdentity from "../../infra/device-identity-async.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import {
   beginSessionEffect,
@@ -44,6 +45,7 @@ import {
   runChatSendPreAdmission,
 } from "./chat-send-pre-admission.js";
 import { normalizeChatSendRequest } from "./chat-send-request.js";
+import { createPendingChatSendReservationAccess } from "./chat-send-reservation.js";
 
 const submittedInput = vi.hoisted(() =>
   vi.fn<() => Promise<Awaited<ReturnType<typeof readSessionSubmittedInput>>>>(),
@@ -241,7 +243,7 @@ beforeEach(() => {
   params = createFixture();
 });
 
-it("stops admitted session work while preserving a detached producer", () =>
+it("replays session stops without cancelling newer work or detached producers", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg: OpenClawConfig = {
       session: { store: state.statePath("agents", "{agentId}", "sessions", "sessions.sqlite") },
@@ -290,6 +292,33 @@ it("stops admitted session work while preserving a detached producer", () =>
       expect(admittedInterrupt).toHaveBeenCalledOnce();
       expect(controller.signal.aborted).toBe(true);
       expect(loadSessionEntry({ agentId: "main", storePath, sessionKey })).toEqual(before);
+      const newer = registerChatAbortController({
+        target: captureSessionTarget({
+          storeScope: storePath,
+          sessionKey,
+          incarnation: entry!.sessionId,
+          agentId: "main",
+        }),
+        runId: "newer-producer",
+        sessionId: entry!.sessionId,
+        sessionKey,
+        agentId: "main",
+        kind: "agent",
+        timeoutMs: 1_000,
+      });
+      try {
+        params.respond.mockClear();
+        expect(await runChatSendPreAdmission(params)).toBe(false);
+        expectCached({ ok: true, aborted: true, runIds: ["admitted-producer"] });
+        expect(newer.entry?.input.abortSignal.aborted).toBe(false);
+        params.session.clientRunId = "new-stop";
+        params.session.pendingChatSendKey = pendingChatSendDedupeKey("new-stop");
+        params.request.p.idempotencyKey = "new-stop";
+        expect(await runChatSendPreAdmission(params)).toBe(false);
+        expect(newer.entry?.input.abortSignal.aborted).toBe(true);
+      } finally {
+        newer.cleanup();
+      }
     } finally {
       admission.release();
       detachActiveEmbeddedRun(entry!.sessionId, handle);
@@ -312,6 +341,7 @@ it.each([false, true])("scopes Stop by agent and optional session ID (%s)", (str
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     params.context.getRuntimeConfig = () => cfg;
+    params.client = { connect: gatewayConnect(["operator.admin"]) } as never;
     const normalized = await normalizeChatSendRequest({
       client: params.client,
       params: {
@@ -352,7 +382,6 @@ it.each([false, true])("scopes Stop by agent and optional session ID (%s)", (str
     const registrations = [
       ["selected", "research"],
       ["compatibility", "ops"],
-      // The same logical key has new active work after physical-target preparation.
       ...(strict ? [["replacement", "research"] as const] : []),
     ] as const;
     const sourceRegistrations = registrations.map(([runId, agentId]) => {
@@ -434,7 +463,12 @@ it.each(["pending", "active", "accepted", "terminal", "metadata"] as const)(
     }
     expect(await retry(params)).toBe(state !== "metadata");
     if (state === "pending" || state === "active") {
-      expectFailure(params.respond, { code: "UNAVAILABLE", retryable: true });
+      expect(params.respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+        { sessionKey },
+      );
     } else if (state === "metadata") {
       expect(params.respond).not.toHaveBeenCalled();
     } else {
@@ -548,6 +582,112 @@ it("readmits a retained queued input only from its admitted physical store", () 
       }
     }
   }));
+
+it.each([
+  "evicted",
+  "accepted",
+  "recorded",
+  "new reservation",
+  "restart",
+  "leaf",
+  "store",
+  "revision",
+  "new marker",
+])("withholds a stopped attempt when proof is incomplete or superseded (%s)", async (reason) => {
+  const { context, session, client } = params;
+  const { sessionKey, clientRunId: runId } = session;
+  const sessionId = session.entry!.sessionId;
+  using key = vi.spyOn(deviceIdentity, "loadChatRequestIdentityKeyAsync");
+  key.mockResolvedValue(Buffer.alloc(32, 7));
+  const guarded = async (expectedLeafEntryId: string, retryAbortedAttempt?: string) => {
+    const result = await normalizeChatSendRequest({
+      client,
+      params: {
+        sessionKey,
+        idempotencyKey: runId,
+        message: params.request.p.message,
+        sessionId,
+        expectedSessionId: sessionId,
+        expectedLeafEntryId,
+        requireIdle: true,
+        retryAbortedAttempt,
+      },
+    });
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+    return result.value;
+  };
+  const request = await guarded("leaf");
+  params.request = request;
+  const reservation = (attemptId: string) =>
+    createPendingChatSendReservationAccess({
+      client,
+      context,
+      request,
+      requestIdentity: request.requestIdentity,
+      attemptId,
+      session: {
+        ...session,
+        readSource: session.capturedReadSource,
+        activeRunScopeKey: sessionKey,
+        sessionTarget: {
+          ...chatRef(session),
+          entry: session.entry,
+          keyFormat: "agent-qualified",
+          canonicalKey: sessionKey,
+          requestedKey: sessionKey,
+          storeKey: sessionKey,
+          storeKeys: [sessionKey],
+        },
+      },
+    });
+  const pending = reservation("original");
+  if (reason !== "evicted") {
+    pending.reserve();
+  }
+  if (reason === "accepted") {
+    context.dedupe.set(`chat:${runId}`, {
+      ts: 90,
+      ok: true,
+      effectAccepted: true,
+      requestIdentity: request.requestIdentity,
+    });
+  }
+  expect(pending.abort(reason === "restart" ? "restart" : "rpc")).toBe(true);
+  const eligible = reason !== "evicted" && reason !== "accepted" && reason !== "restart";
+  const stopped = context.chatRunState.runs.get(runId)?.abortMarker?.unadmitted;
+  expect(stopped?.attemptId).toBe(eligible ? "original" : undefined);
+  if (eligible) {
+    expect(await retry(params)).toBe(true);
+    expect(params.respond.mock.calls[0]?.[1]).toMatchObject({ retryAbortedAttempt: "original" });
+    params.respond.mockClear();
+  }
+  if (reason === "recorded") {
+    submittedInput.mockResolvedValue(submittedMessage(params));
+  }
+  if (reason === "new reservation") {
+    reservation("successor").reserve();
+  }
+  if (reason === "store") {
+    session.storePath += ".other";
+  }
+  if (reason === "revision") {
+    session.entry!.lifecycleRevision = "changed";
+  }
+  if (reason === "new marker") {
+    context.chatRunState.getOrCreate(runId).abortMarker = createChatAbortMarker();
+  }
+  params.request = await guarded(reason === "leaf" ? "different" : "leaf", "original");
+  if (reason === "leaf") {
+    await expectRetryConflict(params);
+  } else {
+    expect(await retry(params)).toBe(true);
+    expect(params.respond.mock.calls[0]?.[1]).toMatchObject({ status: "timeout" });
+    expect(params.respond.mock.calls[0]?.[1]).not.toHaveProperty("retryAbortedAttempt");
+  }
+  expect(context.chatRunState.hasAbortMarker(runId)).toBe(true);
+});
 
 it.each(["pending", "evicted", "superseded"] as const)(
   "settles only the original input when aborting a %s reservation",
@@ -713,7 +853,6 @@ it.each(["unchanged", "profile merged"] as const)(
         message: "Selected account changed; select the account again.",
         details: { reason: "EXPECTED_PROFILE_MISMATCH", execution: "may_have_executed" },
       });
-      // Keep the selected ID exact: resolving both sides would silently follow a merge.
       params.assertCurrent = () => {
         if (readResidentUserProfileId(client.authenticatedUserProfile!.profileId) !== source.id) {
           throw mismatch;

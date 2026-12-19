@@ -14,10 +14,7 @@ import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -35,12 +32,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,7 +44,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.lang.reflect.InvocationTargetException
-import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -961,9 +952,7 @@ private class AppearanceGatewayFixture(
   private val json = Json { ignoreUnknownKeys = true }
   private val app = RuntimeEnvironment.getApplication() as NodeApp
   private val securePreferences = app.getSharedPreferences("appearance-runtime-" + UUID.randomUUID(), Context.MODE_PRIVATE)
-  private val server = MockWebServer()
-  private val workers = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  private val sequence = AtomicInteger()
+  private val wire: GatewayWireTestServer
   private val brandingFinished = MutableStateFlow(0)
   private val profiles = ConcurrentHashMap<String, JsonObject>()
   private val connections = ConcurrentHashMap<Int, Connection>()
@@ -1007,18 +996,12 @@ private class AppearanceGatewayFixture(
     prefs = SecurePrefs(app, securePreferences)
     runtime = NodeRuntime(app, prefs)
     session = ReflectionHelpers.getField(runtime, "operatorSession")
-    server.dispatcher =
-      object : Dispatcher() {
-        override fun dispatch(request: RecordedRequest): MockResponse {
-          if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) return MockResponse().setResponseCode(404)
-          val number = sequence.incrementAndGet()
-          val identity = nextConnection
-          connections[number] = identity
-          return MockResponse().withWebSocketUpgrade(listener(number, identity))
-        }
-      }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
+    wire =
+      GatewayWireTestServer(
+        onConnection = { number -> connections[number] = nextConnection },
+        prepareResponse = ::prepareWireResponse,
+      )
+    endpoint = wire.endpoint
   }
 
   suspend fun connect(
@@ -1110,7 +1093,7 @@ private class AppearanceGatewayFixture(
   }
 
   fun changeCurrentProfile(profileId: String?) {
-    connections.getValue(sequence.get()).profileId = profileId
+    connections.getValue(wire.lastConnection).profileId = profileId
   }
 
   fun viewModel(attachRuntime: Boolean = true): MainViewModel =
@@ -1132,56 +1115,25 @@ private class AppearanceGatewayFixture(
     }
   }
 
-  private fun listener(
-    number: Int,
-    identity: Connection,
-  ) = object : WebSocketListener() {
-    override fun onOpen(
-      webSocket: WebSocket,
-      response: Response,
-    ) {
-      webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"appearance-proof","ts":1700000000123}}""")
-    }
-
-    override fun onMessage(
-      webSocket: WebSocket,
-      text: String,
-    ) {
-      val frame = json.parseToJsonElement(text).jsonObject
-      if (frame["type"]?.jsonPrimitive?.content != "req") return
-      val id = checkNotNull(frame["id"])
-      val request =
-        AppearanceRpcRequest(
-          connection = number,
-          profileId = identity.profileId,
-          method = checkNotNull(frame["method"]).jsonPrimitive.content,
-          params = frame["params"] as? JsonObject ?: JsonObject(emptyMap()),
-        )
-      requests += request
-      // The connected callback requests voicewake only after branding returns.
-      // This observes completion without replacing the appearance publication owner.
-      if (request.method == "voicewake.get") brandingFinished.value = number
-      workers.launch {
-        try {
-          val payload = respond(request) ?: response(request, identity)
-          val sent = webSocket.send("""{"type":"res","id":$id,"ok":true,"payload":$payload}""")
-          if (sent && request.method == "connect" && request.params["role"]?.jsonPrimitive?.content == "operator") {
-            identity.operatorHello.complete(number to webSocket)
-          }
-        } catch (error: GatewayRequestRejected) {
-          val code = JsonPrimitive(error.gatewayError.code)
-          val message = JsonPrimitive(error.gatewayError.message)
-          webSocket.send("""{"type":"res","id":$id,"ok":false,"error":{"code":$code,"message":$message}}""")
-        }
+  private fun prepareWireResponse(wireRequest: GatewayWireRequest): suspend () -> Unit {
+    val identity = connections.getValue(wireRequest.connection)
+    val request =
+      AppearanceRpcRequest(
+        connection = wireRequest.connection,
+        profileId = identity.profileId,
+        method = wireRequest.method,
+        params = wireRequest.params,
+      )
+    requests += request
+    // The connected callback requests voicewake only after branding returns.
+    // This observes completion without replacing the appearance publication owner.
+    if (request.method == "voicewake.get") brandingFinished.value = request.connection
+    return {
+      val payload = respond(request) ?: response(request, identity)
+      val sent = wireRequest.reply(payload)
+      if (sent && request.method == "connect" && request.params["role"]?.jsonPrimitive?.content == "operator") {
+        identity.operatorHello.complete(request.connection to wireRequest.socket)
       }
-    }
-
-    override fun onClosing(
-      webSocket: WebSocket,
-      code: Int,
-      reason: String,
-    ) {
-      webSocket.close(code, reason)
     }
   }
 
@@ -1267,8 +1219,7 @@ private class AppearanceGatewayFixture(
       try {
         closeNodeRuntimeTestFixture(runtime)
       } finally {
-        workers.coroutineContext.job.cancelAndJoin()
-        server.shutdown()
+        wire.close()
       }
     }
   }

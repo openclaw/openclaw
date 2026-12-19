@@ -1,4 +1,3 @@
-// Browser-safe pattern mechanics; callers retain compilation and masking policy.
 export function parseRedactPatternSource(raw: string): [source: string, flags: string] {
   const literal = raw.match(/^\/(.+)\/([gimsuy]*)$/);
   if (!literal) {
@@ -26,19 +25,16 @@ const escapeHexValue = (source: string, at: number): number | null => {
   return value;
 };
 
-/** True when the escape at `i` is a `\uXXXX` high-surrogate escape. */
 const isHighSurrogateEscape = (source: string, i: number): boolean => {
   const value = escapeHexValue(source, i + 2);
   return value !== null && value >= 0xd800 && value <= 0xdbff;
 };
 
-/** True when the escape at `i` is a `\uXXXX` low-surrogate escape. */
 const isLowSurrogateEscape = (source: string, i: number): boolean => {
   const value = escapeHexValue(source, i + 2);
   return value !== null && value >= 0xdc00 && value <= 0xdfff;
 };
 
-/** End index (exclusive) of the single atom introduced by the escape at `i` (a backslash), or -1. */
 function escapeAtomEnd(source: string, i: number): number {
   const kind = source[i + 1];
   if (kind === undefined) {
@@ -67,8 +63,6 @@ function escapeAtomEnd(source: string, i: number): number {
     return i + 3;
   }
   if (kind === "k" && source[i + 2] === "<") {
-    // A named backreference `\k<name>` is one complete atom; a following quantifier must
-    // treat the whole reference (not just `\k`) as the repeated atom.
     const close = source.indexOf(">", i + 3);
     return close === -1 ? i + 2 : close + 1;
   }
@@ -86,16 +80,12 @@ function escapeAtomEnd(source: string, i: number): number {
   return i + 2;
 }
 
-/** End index (exclusive) of the character class starting at `i` (an unescaped bracket). */
 function classAtomEnd(source: string, i: number): number {
   let cursor = i + 1;
   if (source[cursor] === "^") {
     cursor += 1;
   }
   if (source[cursor] === "]") {
-    // `[]` and `[^]` are valid JavaScript classes this atom parser does not model; report
-    // the source as unsupported so the rewrite leaves it unchanged and the configured
-    // pattern keeps its exact language.
     return -1;
   }
   while (cursor < source.length) {
@@ -112,22 +102,11 @@ function classAtomEnd(source: string, i: number): number {
   return source.length;
 }
 
-/**
- * Rewrites open-ended repeats `X{n,}` into `X{n}X*` for flat single-character atoms `X`
- * (one literal, one escaped atom, or one bracket class). Greedy `X{n,}` and `X{n}X*`
- * accept the same strings in the same backtracking order, but the latter never grows one
- * backtrack stack entry per repetition, so multi-megabyte runs no longer overflow.
- * Bounded repeats, quantifiers after groups, and quantified atoms are left untouched.
- * `flags` decides atom boundaries for literal astral characters: under `u` a surrogate pair
- * is one atom; without `u` JavaScript quantifies only the trailing code unit, so the pair
- * must keep its per-unit handling and the original language.
- */
 export function rewriteOpenEndedRepeats(source: string, flags = ""): string {
   if (!source.includes("{")) {
     return source;
   }
   let out = "";
-  // Half-open [atomStart, atomEnd) span of the current flat single-character atom, if any.
   let atomStart = -1;
   let atomEnd = -1;
   let i = 0;
@@ -136,15 +115,11 @@ export function rewriteOpenEndedRepeats(source: string, flags = ""): string {
     let end = i + 1;
     let isAtom = true;
     if (char === "\\") {
-      // Only canonical built-in sources reach this rewriter; operator-configured sources
-      // compile unmodified at the caller, so their legacy escape and class boundaries keep
-      // their exact language. The escape handling below is exact for the built-in sources.
       end = escapeAtomEnd(source, i);
       if (end < 0) {
         end = i + 1;
         isAtom = false;
       } else if (
-        // Unicode surrogate escapes form one atom, just like a literal surrogate pair.
         flags.includes("u") &&
         isHighSurrogateEscape(source, i) &&
         source[end] === "\\" &&
@@ -157,8 +132,6 @@ export function rewriteOpenEndedRepeats(source: string, flags = ""): string {
     } else if (char === "[") {
       end = classAtomEnd(source, i);
       if (end < 0) {
-        // Unsupported class shape: report the source as unsupported so the rewrite leaves
-        // the configured expression unchanged and the pattern keeps its exact language.
         return source;
       }
     } else if (char === "{") {
@@ -174,9 +147,7 @@ export function rewriteOpenEndedRepeats(source: string, flags = ""): string {
         atomStart = -1;
         continue;
       }
-      // A brace that is neither quantifier is a literal single-character atom.
     } else if (
-      // Without `u`, JavaScript quantifies only the trailing surrogate code unit.
       flags.includes("u") &&
       char >= "\uD800" &&
       char <= "\uDBFF" &&
@@ -212,28 +183,16 @@ export function readRedactMatch(args: unknown[]) {
 
 export type RedactMatch = ReturnType<typeof readRedactMatch> & {
   replacement?: string;
-  /** Offset of a bounded match input inside the complete diagnostic text. */
   sourceOffset?: number;
 };
 
 export type RedactContext = {
   pattern: ResolvedRedactPattern;
-  /** Prepend one complete, newline-bounded source block; true means older input cannot matter. */
   prepend: () => { consume: (text: string) => void; finish: () => boolean };
-  /** Resolve the prepended history from its newline-boundary state (false at byte zero). */
   resolve: (active: boolean) => void;
-  /** Return the state after a complete, newline-bounded window without changing pattern. */
   advance: (text: string) => boolean;
 };
 
-/**
- * Programmatic synchronous rule; never serialized into logging.redactPatterns.
- * Each call uses its current input and fresh local state. Yield nonempty exact
- * matches in order without overlap, with UTF-16 offsets and that same input.
- * groups uses "" for unmatched captures; the last nonempty capture selects the
- * secret's last occurrence in match, or an empty array selects the whole match.
- * replacement carries a fixed policy mask; absent values use the caller's token hints.
- */
 type RedactMatcher = {
   readonly source: string;
   readonly exec: (text: string) => Iterable<RedactMatch>;
@@ -242,7 +201,6 @@ type RedactMatcher = {
 export type ResolvedRedactPattern = RegExp | RedactMatcher;
 export type RedactPattern = string | ResolvedRedactPattern;
 
-// The shared compiler exposes mutable regexes; probes remain valid only for their original rule.
 const patternPrefilters = new WeakMap<ResolvedRedactPattern, (text: string) => boolean>();
 
 export function setRedactPatternPrefilter(
@@ -267,7 +225,6 @@ export function setRedactPatternPrefilter(
   );
 }
 
-// Derived matchers live only as long as their owner pattern, never as long as a secret value.
 const indexedPatterns = new WeakMap<RegExp, RegExp>();
 
 type SecretCaptureSelection = {
@@ -340,7 +297,6 @@ export function visitRedactMatches(
   while (cursor <= text.length) {
     const previousIndex = regex.lastIndex;
     let match: RegExpExecArray | null;
-    // A visitor can re-enter this scanner with the same compiled expression.
     try {
       regex.lastIndex = cursor;
       match = regex.exec(text);
@@ -373,24 +329,25 @@ export function replaceRedactPattern(
   replace: (match: RedactMatch) => string,
   replaceRegex?: (...args: unknown[]) => string,
 ): string {
-  if (pattern instanceof RegExp) {
-    if (patternPrefilters.get(pattern)?.(text) === false) {
-      // Attached regexes are compiled global; native replacement resets even on a miss.
+  if (patternPrefilters.get(pattern)?.(text) === false) {
+    if (pattern instanceof RegExp) {
       pattern.lastIndex = 0;
-      return text;
     }
+    return text;
+  }
+  if (pattern instanceof RegExp) {
     return text.replace(
       pattern,
       replaceRegex ?? ((...args: unknown[]) => replace(readRedactMatch(args))),
     );
   }
-  const parts: string[] = [];
+  let result = "";
   let end = 0;
-  visitRedactMatches(text, pattern, (match) => {
-    parts.push(text.slice(end, match.offset), replace(match));
+  for (const match of pattern.exec(text)) {
+    result += text.slice(end, match.offset) + replace(match);
     end = match.offset + match.match.length;
-  });
-  return parts.length ? parts.join("") + text.slice(end) : text;
+  }
+  return result + text.slice(end);
 }
 
 export function redactPemBlock(block: string, marker: string): string {

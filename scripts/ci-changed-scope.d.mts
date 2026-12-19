@@ -22,7 +22,10 @@ export function resolveReleaseFastLaneScope(
   options?: { cwd?: string },
 ): { eligible: true } | { eligible: false; reason: string };
 export function isMacosToolingPath(path: string): boolean;
-export function detectChangedScope(changedPaths: string[]): ChangedScope;
+export function detectChangedScope(
+  changedPaths: string[],
+  workflowEventName?: string,
+): ChangedScope;
 export function shouldRunIosScreenshots(changedPaths: string[] | null): boolean;
 export function assertControlUiGeneratedArtifactsIsolated(
   changedPaths: string[],

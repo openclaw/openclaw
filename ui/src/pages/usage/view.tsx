@@ -24,7 +24,6 @@ import { createUsageControls, type UsageControlsProps } from "./view-controls.ts
 import { UsageCreators } from "./view-creators.tsx";
 import { UsageHeatmap } from "./view-heatmap.tsx";
 import {
-  CostWindowComparison,
   renderFilterChips,
   renderProviderUsage,
   UsageInsights,
@@ -47,28 +46,18 @@ export function renderUsage(props: UsageControlsProps) {
 }
 
 function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRead }) {
-  // The report can replace its grid while a row selection is still being revealed.
   const reveal = createSessionDetailReveal();
   onSettled(() => reveal.dispose);
   const loading = () => props.loading;
   const phone = createUsagePhoneLayout();
-  // Status reads would enlist retained chart eligibility in the request's retry lifecycle.
   const overview = createMemo(() =>
     usageOverview(props.data, props.data.cacheRefresh === "complete"),
   );
   const loadingOverview = () =>
     loading() || (overview().awaitingUsage && props.data.cacheRefresh === "retrying");
-  // A text query hides the old charts, but keeps their date-keyed DOM alive.
-  // The owner's calendar policy separately keeps day-selection controls live.
   const retainedChartSnapshot = createMemo(() => props.data.readChartSnapshot("filterOptions"));
-  // Retain presentation only within the owner's strict scope while its text query changes.
   const analyticsData = createMemo(() => retainedChartSnapshot() ?? props.data);
   const analyticsTotals = () => analyticsData().totals;
-  const analyticsSessionCount = () =>
-    analyticsData().overview?.selectedSessionCount ??
-    analyticsData().overview?.total ??
-    analyticsData().aggregates?.sessionCount ??
-    analyticsData().sessions.length;
   const analyticsTotalSessions = () =>
     analyticsData().overview?.unfilteredSessionCount ??
     analyticsData().aggregates?.sessionCount ??
@@ -131,9 +120,13 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
     const sessions = displaySessionCount();
     return [
       [totals ? formatUsageTokens(totals.totalTokens) : empty, t("usage.metrics.tokens")],
-      [totals ? formatHeadlineCost(totals) : empty, t("usage.metrics.cost")],
+      [
+        totals ? formatHeadlineCost(totals) : empty,
+        t("usage.metrics.cost"),
+        (totals?.missingCostEntries ?? 0) > 0,
+      ],
       [totals ? sessions.toLocaleString() : empty, t("usage.overview.sessions")],
-    ];
+    ] as const;
   });
   const insightStats = createMemo(() => {
     const durationMs = analyticsData().overview?.durationMs ?? 0;
@@ -147,7 +140,6 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
       errorRate: messages.total ? messages.errors / messages.total : 0,
     };
   });
-  // Zero totals are normal while idle; an error must keep its own explanation.
   const isEmpty = () => overview().isEmpty && !props.data.error;
   const showAnalytics = () => overview().hasOverviewData && !isEmpty();
   const keepAnalytics = () =>
@@ -168,12 +160,29 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
             {controls.toolbar()}
             {controls.appliedFilters()}
 
-            {/* Carapace summary strip: fixed cells, so placeholders and loaded totals share one layout. */}
+            {}
             <div class="usage-summary-strip">
-              <For each={metricBadges()}>
-                {([value, label]) => (
+              <For each={metricBadges()} keyed={false}>
+                {(badge) => (
                   <div class="usage-metric-badge">
-                    <strong>{value}</strong> <small>{label}</small>
+                    <strong>{badge()[0]}</strong>{" "}
+                    <small>
+                      {badge()[1]}
+                      <Show when={badge()[2]}>
+                        <openclaw-tooltip open-on-click>
+                          <button
+                            id="usage-summary-hint-cost"
+                            type="button"
+                            class="usage-summary-hint"
+                            aria-label={badge()[1]}
+                            onClick={(event) => event.currentTarget.focus()}
+                          >
+                            ?
+                          </button>
+                          <span slot="content">{t("usage.overview.missingCostHint")}</span>
+                        </openclaw-tooltip>
+                      </Show>
+                    </small>
                   </div>
                 )}
               </For>
@@ -241,6 +250,7 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
         ) : isEmpty() ? (
           <UsageEmptyState
             loading={loading()}
+            refreshing={props.data.manualRefreshPending}
             onRefresh={() => void props.callbacks.filters.onRefresh()}
           />
         ) : undefined}
@@ -289,19 +299,10 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
               totals={analyticsTotals()}
               aggregates={activeAggregates()}
               stats={insightStats()}
-              showCostHint={(analyticsTotals()?.missingCostEntries ?? 0) > 0}
               errorHours={buildPeakErrorHours(
                 analyticsData().overview?.hourlyMessages ?? [],
                 analyticsData().overview?.hourlyErrors ?? [],
               )}
-              sessionCount={analyticsSessionCount()}
-              totalSessions={analyticsTotalSessions()}
-            />
-            <CostWindowComparison
-              daily={analyticsData().aggregates?.costDaily ?? props.data.costDaily}
-              rangeStartDate={props.filters.startDate}
-              rangeEndDate={props.filters.endDate}
-              timeZone={props.filters.timeZone}
             />
           </div>
         </Show>

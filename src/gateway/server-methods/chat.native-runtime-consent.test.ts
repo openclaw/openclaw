@@ -59,7 +59,7 @@ function nativeClient(scopes = ["operator.admin"], user?: string): GatewayClient
 
 function sendNative(
   config: OpenClawConfig,
-  client = nativeClient(),
+  client: GatewayClient,
   sessionKey = "agent:main:main",
   isWebchat = true,
 ) {

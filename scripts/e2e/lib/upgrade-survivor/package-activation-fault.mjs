@@ -1,5 +1,3 @@
-// Loaded only by the disposable released updater and its children. The released
-// writer creates every journal/helper byte; this observer never edits a receipt.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -30,8 +28,6 @@ function installPackageActivationFault({ journal, evidence, cut, terminate }) {
   };
   DatabaseSync.prototype.prepare = function (sql) {
     const statement = prepare.call(this, sql);
-    // Released Kysely adapters can execute writes through all(), while newer
-    // synchronous adapters use run(). Observe either without changing SQL.
     for (const method of ["run", "all"]) {
       const execute = statement[method];
       statement[method] = (...args) => {
@@ -59,15 +55,12 @@ function installPackageActivationFault({ journal, evidence, cut, terminate }) {
 const specPath = process.env.OPENCLAW_SURVIVOR_PACKAGE_FAULT;
 if (specPath) {
   const spec = JSON.parse(fs.readFileSync(specPath, "utf8"));
-  // A real post-publication Doctor child fails, not a fabricated update result.
   if (
     ["verification", "verification-rollback"].includes(spec.cut) &&
     (process.argv.includes("doctor") || process.argv.includes("--doctor")) &&
     fs.existsSync(spec.evidence)
   ) {
     const previousManifest = path.join(spec.previousRoot, "package.json");
-    // The refusal case damages rollback bytes; the recovery case must leave the
-    // real retained tree intact so only the updater can authorize restoration.
     if (spec.cut === "verification") {
       fs.appendFileSync(previousManifest, "\n");
     }

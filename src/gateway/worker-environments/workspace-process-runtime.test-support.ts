@@ -29,4 +29,19 @@ export const workspaceProcessTestEntrypoints = {
     sourceWorkerName: "../../node-host/node-worker-workspace",
     distWorkerPath: "node-host/node-worker-workspace.js",
   },
+  ownedStdio: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../../process/owned-stdio",
+    distWorkerPath: "process/owned-stdio.js",
+  },
+  bundleInstaller: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../../node-host/node-worker-bundle-installer",
+    distWorkerPath: "node-host/node-worker-bundle-installer.js",
+  },
+  serviceInspection: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../../cli/run-main-service-installation",
+    distWorkerPath: "cli/run-main-service-installation.js",
+  },
 } as const;

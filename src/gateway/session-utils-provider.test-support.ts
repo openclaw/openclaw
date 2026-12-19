@@ -1,4 +1,3 @@
-// Shared row fixtures isolate provider artifact loading from session projection contracts.
 import { vi } from "vitest";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 

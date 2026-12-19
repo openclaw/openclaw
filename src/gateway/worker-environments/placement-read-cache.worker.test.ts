@@ -77,7 +77,6 @@ describe("worker placement authority existing coverage", () => {
           createAdmission((request, grant) => {
             admit(request, () => {
               if (request.stage === "commit") {
-                // The publication has reserved its sequence, but SQLite has not committed yet.
                 publishRead = capturePlacementReplicaRead(databaseIdentity);
               }
               return grant();
@@ -209,7 +208,6 @@ describe("worker placement authority existing coverage", () => {
       vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation").mockImplementationOnce(
         (context, request, options) =>
           run(context, request, options).then(async (records) => {
-            // The database returned its snapshot, but the earlier read has not published it.
             await writer.startDispatch(identity);
             return records;
           }),
@@ -232,7 +230,6 @@ describe("worker placement authority existing coverage", () => {
       vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation").mockImplementationOnce(
         (context, request, options) =>
           run(context, request, options).then((records) => {
-            // This receipt already reserved its sequence before the inventory read.
             publication.invalidate();
             return records;
           }),
@@ -269,6 +266,7 @@ describe("worker placement authority existing coverage", () => {
       const monitor = createWorkerPlacementDiskSpaceMonitor({
         placements: reader,
         environments: {
+          get: () => undefined,
           startTunnel: async ({ environmentId, ownerEpoch }) => {
             discoverySql ??= sql.queries.slice();
             return {
@@ -283,11 +281,11 @@ describe("worker placement authority existing coverage", () => {
           },
         },
         runnerAvailability: { read: () => undefined, version: () => 0 },
+        hasCurrentRunner: () => undefined,
         warn,
       });
       const unsubscribe = reader.subscribeChanges(() => monitor.invalidate());
       try {
-        // Gateway startup reads all placements for recovery before it starts the disk sweep.
         expect(await reader.listAsync()).toEqual([]);
         const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
         await monitor.sweep();
@@ -324,9 +322,14 @@ describe("worker placement authority existing coverage", () => {
     it("claims and releases an existing worker placement with a NULL execution mode", async () => {
       const store = writer;
       const identity = sessionIdentity("legacy");
-      const active = await advancePlacementFixtureToActive(store, database, identity, {
-        environmentId: "legacy-environment",
-      });
+      const active = await advancePlacementFixtureToActive(
+        store,
+        database,
+        { ...identity, executionMode: "worker-turn" },
+        {
+          environmentId: "legacy-environment",
+        },
+      );
       database.db
         .prepare("UPDATE worker_session_placements SET execution_mode = NULL WHERE session_id = ?")
         .run(identity.sessionId);
@@ -359,7 +362,6 @@ describe("worker placement authority existing coverage", () => {
         });
         const claimed = await read();
         expect(claimed.turnClaim?.claimId).toBe("claim");
-        // Borrowed owner facts reject both placement and nested claim mutation.
         const warm = await read();
         expect(Reflect.set(warm, "state", "requested")).toBe(false);
         expect(Reflect.set(warm.turnClaim!, "claimId", "caller-change")).toBe(false);
@@ -370,7 +372,6 @@ describe("worker placement authority existing coverage", () => {
         await writer.releaseTurnIfOwned(claim);
         expect(await read()).toMatchObject({ state: "local", turnClaim: null });
         expect(reads).toHaveBeenCalledTimes(preloaded ? 0 : 1);
-        // A committed replacement leaves the earlier snapshot intact.
         expect(claimed.turnClaim?.claimId).toBe("claim");
         expect(Reflect.set(claimed, "state", "requested")).toBe(false);
         expect((await read()).state).toBe("local");

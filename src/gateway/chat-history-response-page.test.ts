@@ -4,7 +4,11 @@ import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
 } from "../config/sessions/session-history-types.js";
-import { encodeChatHistoryResponsePage } from "./chat-history-response-page.js";
+import {
+  encodeChatHistoryResponsePage,
+  prepareChatHistoryResponsePage,
+} from "./chat-history-response-page.js";
+import { readChatHistoryMessageSeq } from "./session-history-tail.js";
 
 it("defers only native display pages and keeps their pagination until final encoding", () => {
   const params: ChatHistoryPageParams = {
@@ -118,4 +122,80 @@ it("indexes exactly the policy-sensitive top-level assistant tuples while encodi
   }
   expect(indexed).toEqual(rows.slice(5));
   expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual(rows);
+});
+
+it("uses the same group bounds and cost for an anchor and its page edges", () => {
+  const messages = Array.from({ length: 52 }, (_, index) => ({
+    role: "toolResult",
+    content: [{ type: "text", text: "result 🦞".repeat(index === 51 ? 10 : 1) }],
+    __openclaw: { id: `message-${index}`, seq: index === 0 ? 1 : index === 51 ? 3 : 2 },
+  }));
+  const olderAndAnchor = messages.slice(0, -1);
+  const activity = [{ messageId: "message-0", items: [] }];
+  const activityBytes = Buffer.byteLength(JSON.stringify({ activity })) - 1;
+  const exactBytes = Buffer.byteLength(JSON.stringify(olderAndAnchor)) + activityBytes;
+  for (const [maxHistoryBytes, expected] of [
+    [exactBytes, olderAndAnchor],
+    [exactBytes - 1, messages.slice(1, -1)],
+  ] as const) {
+    let sequenceReads = 0;
+    const page = prepareChatHistoryResponsePage(
+      { messages, activity },
+      { entry: undefined, maxHistoryBytes, messageId: "message-25" },
+      (message) => {
+        sequenceReads++;
+        return readChatHistoryMessageSeq(message);
+      },
+    );
+    expect(page.messages).toEqual(expected);
+    const keepsOlder = expected === olderAndAnchor;
+    expect(page.activity).toEqual(keepsOlder ? activity : undefined);
+    expect(page.messagesBytes).toBe(
+      Buffer.byteLength(JSON.stringify(expected)) + (keepsOlder ? activityBytes : 0),
+    );
+    expect(sequenceReads).toBeLessThan(60);
+  }
+});
+
+it("stops sizing an oversized group once it exceeds the page budget", () => {
+  const messages = Array.from({ length: 50 }, (_, index) => ({
+    role: "toolResult",
+    timestamp: index,
+    content: [{ type: "text", text: "x".repeat(8_000) }],
+    __openclaw: { id: `message-${index}`, seq: 1 },
+  }));
+  const measured = new Set();
+  const page = prepareChatHistoryResponsePage(
+    { messages },
+    { entry: undefined, maxHistoryBytes: 6_144, messageId: undefined },
+    undefined,
+    (value) => {
+      measured.add(value);
+      return Buffer.byteLength(JSON.stringify(value));
+    },
+  );
+  expect(page.messages).toMatchObject([{ __openclaw: { id: "message-49", truncated: true } }]);
+  expect(measured).toEqual(new Set([messages.at(-1), page.messages[0]]));
+  expect(page.messagesBytes).toBe(Buffer.byteLength(JSON.stringify(page.messages)));
+});
+
+it("keeps the siblings of an oversized single message within a fitting group", () => {
+  const messages = ["small before", "x".repeat(132_000), "small after"].map((content, index) => ({
+    role: "toolResult",
+    content,
+    timestamp: index,
+    __openclaw: { id: `message-${index}`, seq: 1 },
+  }));
+  const page = prepareChatHistoryResponsePage(
+    { messages },
+    { entry: undefined, maxHistoryBytes: 143_360, messageId: "message-1" },
+  );
+  expect(page.messages).toEqual([
+    messages[0],
+    expect.objectContaining({
+      __openclaw: { id: "message-1", seq: 1, truncated: true, reason: "oversized" },
+    }),
+    messages[2],
+  ]);
+  expect(page.messagesBytes).toBe(Buffer.byteLength(JSON.stringify(page.messages)));
 });

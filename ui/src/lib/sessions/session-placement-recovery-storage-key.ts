@@ -1,18 +1,5 @@
-const RECOVERY_STORAGE_PREFIX = "openclaw.new-session.session-placement-recovery.v1:";
-// Released readers delete unknown targets and clear their entire v1 scope.
-// Required placement must survive returning to those versions in the same tab.
-const REQUIRED_RECOVERY_STORAGE_PREFIX = "openclaw.new-session.required-placement-recovery.v1:";
-
-// Web Storage keys are JS strings, so frame UTF-16 code units directly.
-// This keeps every component unambiguous without rejecting lone surrogates.
-function sessionPlacementRecoveryScopeStoragePrefix(
-  gatewayUrl: string,
-  recoveryScope: string,
-  required = false,
-): string {
-  const prefix = required ? REQUIRED_RECOVERY_STORAGE_PREFIX : RECOVERY_STORAGE_PREFIX;
-  return `${prefix}${gatewayUrl.length}:${gatewayUrl}:${recoveryScope.length}:${recoveryScope}:`;
-}
+import { areStoredUiSessionKeysEquivalent } from "./session-key.ts";
+import { sessionPlacementRecoveryScopeStoragePrefix } from "./session-placement-recovery-storage-scope.ts";
 
 export function sessionPlacementRecoveryExactStorageKey(
   gatewayUrl: string,
@@ -33,25 +20,24 @@ export function sessionPlacementRecoveryExactStorageKeys(
   );
 }
 
-// Enumerate scope ownership without loading payload validators into the startup graph.
-export function listSessionPlacementRecoveryStorageKeys(
+export function sessionPlacementRecoveryStoredKeyMatches(
+  storageKey: string,
   gatewayUrl: string,
   recoveryScope: string,
-): string[] {
-  try {
-    const storage = globalThis.sessionStorage;
-    const prefixes = [false, true].map((required) =>
-      sessionPlacementRecoveryScopeStoragePrefix(gatewayUrl, recoveryScope, required),
-    );
-    const keys: string[] = [];
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index);
-      if (key && prefixes.some((prefix) => key.startsWith(prefix))) {
-        keys.push(key);
-      }
+  sessionKey: string,
+): boolean {
+  return [false, true].some((required) => {
+    const prefix = sessionPlacementRecoveryScopeStoragePrefix(gatewayUrl, recoveryScope, required);
+    if (!storageKey.startsWith(prefix)) {
+      return false;
     }
-    return keys.toSorted();
-  } catch {
-    return [];
-  }
+    const framed = storageKey.slice(prefix.length);
+    const separator = framed.indexOf(":");
+    const key = framed.slice(separator + 1);
+    return (
+      separator > 0 &&
+      String(key.length) === framed.slice(0, separator) &&
+      areStoredUiSessionKeysEquivalent(key, sessionKey)
+    );
+  });
 }

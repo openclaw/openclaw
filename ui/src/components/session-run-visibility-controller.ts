@@ -15,7 +15,6 @@ function visibilityGroup(root: Element): VisibilityGroup {
       (entries) => {
         for (const entry of entries) {
           for (const notify of rows.get(entry.target)?.values() ?? []) {
-            // Edge contact already intersects at threshold zero; entering further may not notify.
             notify(!entry.isIntersecting);
           }
         }
@@ -56,7 +55,6 @@ export function createSessionRunVisibility(
     current = next;
     if (!pending) {
       pending = true;
-      // Child-owned rows attach after the sidebar updates; wait for this template's commit.
       queueMicrotask(() => {
         pending = false;
         const element = current;
@@ -76,7 +74,6 @@ export function createSessionRunVisibility(
           indicators.set(element, onOffscreenChange);
           group.rows.set(row, indicators);
           observation = { root, row, group };
-          // A new indicator needs native delivery even when this row is already observed.
           group.observer.unobserve(row);
           group.observer.observe(row);
         }

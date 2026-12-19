@@ -219,7 +219,6 @@ it("batches property bursts without invalidating unrelated Solid computations", 
   const GranularBridge = defineSolidBridge<{ label: string; count: number }>(
     "openclaw-solid-granular-test",
     (props) => {
-      // Sample the live prop in a tracked scope without flushing the pending render.
       readLabel = () =>
         createRoot((dispose) => {
           let value = "";

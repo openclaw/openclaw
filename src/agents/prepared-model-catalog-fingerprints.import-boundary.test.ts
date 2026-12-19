@@ -11,6 +11,7 @@ it("loads catalog workers and request boundaries without execution preparation",
       const workerEntry = new URL("./prepared-model-catalog.worker.ts", import.meta.url).href;
       const catalogEntry = new URL("./prepared-model-runtime.scoped-catalog.ts", import.meta.url)
         .href;
+      const plugins = new URL("../plugins/", import.meta.url).href;
       const loader = fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url));
       const result = await runNodeScript(
         [
@@ -31,6 +32,8 @@ registerHooks({
       "/agents/workspace",
       "/agents/auth-profiles",
       "/agents/model-selection",
+      "/plugins/installed-plugin-index-store-write",
+      "/plugins/plugin-lifecycle-lease",
       "/gateway-protocol/src/index",
       "/session-event-handoff",
       "/process/exec",
@@ -46,11 +49,17 @@ await import(${JSON.stringify(workerEntry)});
 const { fingerprintPreparedModelCatalogPluginContext } = await import(${JSON.stringify(entry)});
 assert.equal(typeof fingerprintPreparedModelCatalogPluginContext, "function");
 await import(${JSON.stringify(catalogEntry)});
+const plugins = new URL(${JSON.stringify(plugins)});
+const { loadInstalledPluginIndexInstallRecordsSync: readRecords } = await import(
+  new URL("installed-plugin-index-record-reader.ts", plugins)
+);
+assert.equal(readRecords()["catalog-proof"], undefined);
 console.log("catalog-fingerprint-cold-import-ok");`,
         ],
         { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...state.envVars },
         30_000,
       );
+      expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("catalog-fingerprint-cold-import-ok");
     },

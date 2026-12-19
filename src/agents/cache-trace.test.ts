@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { createCacheTrace } from "./cache-trace.js";
+import type { StreamFn } from "./runtime/index.js";
 
 const writerMocks = vi.hoisted(() => ({
   getQueuedFileWriter: vi.fn<typeof import("./queued-file-writer.js").getQueuedFileWriter>(),
@@ -19,10 +21,7 @@ describe("createCacheTrace", () => {
       vi.stubEnv("OPENCLAW_CACHE_TRACE" + key, undefined);
     }
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
   function memoryTrace(
     overrides: Partial<Parameters<typeof createCacheTrace>[0]> & { env?: NodeJS.ProcessEnv } = {},
   ) {
@@ -72,7 +71,40 @@ describe("createCacheTrace", () => {
       systemDigest: expect.any(String),
     });
   });
-  // Credential formats and media shapes are covered by logging/redact.test.ts and payload-redaction.test.ts.
+  it("omits internal repeat state without changing stream options", () => {
+    const { lines, event, trace } = memoryTrace({
+      env: {
+        OPENCLAW_CACHE_TRACE_MESSAGES: "0",
+        OPENCLAW_CACHE_TRACE_PROMPT: "0",
+        OPENCLAW_CACHE_TRACE_SYSTEM: "0",
+      },
+    });
+    const toolText = "synthetic private command arguments";
+    const options = {
+      temperature: 0.2,
+      toolRepeatState: {
+        key: `exec\0${JSON.stringify({ command: toolText })}`,
+        exactKey: `exec\0${JSON.stringify({ command: toolText })}`,
+        count: 2,
+        exactCount: 2,
+      },
+    };
+    const stream = vi.fn<StreamFn>();
+    const wrapped = trace?.wrapStreamFn(stream);
+    void wrapped?.(
+      { id: "test", provider: "openai", api: "openai-responses" } as never,
+      { systemPrompt: "synthetic system", messages: [] },
+      options,
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines.join("")).not.toContain(toolText);
+    expect(event()).not.toHaveProperty("options.toolRepeatState");
+    expect(event()).toHaveProperty("options.temperature", 0.2);
+    expect(event()).not.toHaveProperty("system");
+    expect(event()).not.toHaveProperty("messages");
+    expect(stream.mock.calls[0]?.[2]).toBe(options);
+    expect(options.toolRepeatState.exactKey).toContain(toolText);
+  });
   it.each(["prompt", "note", "error"] as const)("redacts %s before writing", (field) => {
     const { lines, event, trace } = memoryTrace();
     trace?.recordStage("stream:context", { [field]: "safe " + secret });

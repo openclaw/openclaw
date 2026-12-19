@@ -139,7 +139,7 @@ Update and restart health checks can also reuse the local CLI's existing paired 
   Additional headers that must be present for the request to be trusted.
 </ParamField>
 <ParamField path="gateway.auth.trustedProxy.allowUsers" type="string[]">
-  Allowlist of user identities. Empty means allow all authenticated users.
+  Allowlist of user identities. Email-shaped identities (containing `@`) match case-insensitively; non-email identities match exactly. Empty means allow all authenticated users.
 </ParamField>
 <ParamField path="gateway.auth.trustedProxy.allowLoopback" type="boolean" default="false">
   Opt-in support for same-host loopback reverse proxies.
@@ -236,6 +236,19 @@ Optionally import a commit-credit name/email pair from your existing identity-aw
 proxy. This works with authenticated profiles that have no verified GitHub account.
 It preserves the principal from `userHeader`; credit fields never grant access,
 create sign-in aliases, or establish GitHub account ownership.
+
+For an OpenClaw Enterprise Agent, set `nameHeader` to `x-occ-git-coauthor-name`,
+`emailHeader` to `x-occ-git-coauthor-email`, and `emailVerifiedHeader` to
+`x-occ-git-coauthor-email-verified` in the Agent's `gitCoauthor` configuration.
+The Gateway imports organization credit for a delegated connection only when this
+reserved mapping is active and Enterprise supplies a valid signed claim for that
+user and Agent revision. Users can sign in with their existing profiles even if the
+claim is missing or invalid. The verified full name becomes the default on new
+profiles and replaces generated names on existing profiles. Settings → Profile
+shows the address from the current sign-in as a read-only SSO email, separate
+from linked email identities, even if the account has no usable name for Git
+credit. The first verified pair requires fresh consent before the Gateway adds it
+to commits. This choice is independent of what the user sees on their own profile.
 
 ```json5
 {
@@ -461,7 +474,7 @@ Behavior:
 
 - When the header is present, OpenClaw honors the declared scope set.
 - When the header is present but empty, the request declares **no** operator scopes.
-- When the header is absent, normal identity-bearing HTTP APIs fall back to the standard operator default scope set (`operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.pairing`, `operator.talk.secrets`).
+- When the header is absent, normal identity-bearing HTTP APIs fall back to the standard operator default scope set (`operator.admin`, `operator.read`, `operator.write`, `operator.approvals`, `operator.questions`, `operator.pairing`, `operator.talk.secrets`).
 - Gateway-auth **plugin HTTP routes** are narrower by default: when `x-openclaw-scopes` is absent, their runtime scope falls back to `operator.write` only.
 - Browser-origin HTTP requests still have to pass `gateway.controlUi.allowedOrigins` (or deliberate Host-header fallback mode) even after trusted-proxy auth succeeds.
 
@@ -661,9 +674,10 @@ The identity-aware proxy must reject every other user **before forwarding any HT
 request or WebSocket upgrade**. Bind that policy to a verified immutable identity,
 such as an issuer-qualified OIDC subject, and overwrite `userHeader` with that
 identity. Set `allowUsers` to the same single value as a second check. Gateway
-`allowUsers` compares the trimmed header value exactly; it does not verify a JWT,
-resolve an account ID, or make an email address immutable. `requiredHeaders` only
-checks that headers are present and non-blank.
+`allowUsers` compares the trimmed header value case-insensitively for email-shaped
+identities (containing `@`) and exactly for non-email identities. It does not verify
+a JWT, resolve an account ID, or make an email address immutable. `requiredHeaders`
+only checks that headers are present and non-blank.
 
 Keep the Gateway reachable only from that proxy. Do not rely on `allowUsers` alone
 to revoke access: valid paired-device or bootstrap credentials have their own

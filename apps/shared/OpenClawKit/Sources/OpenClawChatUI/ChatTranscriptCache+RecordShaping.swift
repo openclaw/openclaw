@@ -7,23 +7,50 @@ extension OpenClawChatSQLiteTranscriptCache {
     /// Cache format v1 stores one JSON document per session/message row. Large
     /// attachment bodies and ordinary tool arguments are never cache data.
     static func cacheableMessages(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
-        messages.suffix(maxCachedMessagesPerSession).map { message in
-            var cached = message
-            cached.activity = nil
+        messages.suffix(maxCachedMessagesPerSession).map(self.cacheableMessage)
+    }
+
+    static func cacheableMessage(_ message: OpenClawChatMessage) -> OpenClawChatMessage {
+        var cached = message.retiringPrivateCommandDisplay
+        cached.activity = nil
+        if let conflict = ChatWorkspaceConflict(message) {
+            cached.details = conflict.cacheDetails
+        } else {
             cached.details = self.cacheableDetails(message.details)
-            cached.content = message.content.map { item in
-                var cached = item
-                cached.thinkingSignature = nil
-                cached.playback = nil
-                cached.content = nil
-                cached.preview = nil
-                cached.runId = nil
-                cached.arguments = self.cacheableToolArguments(item)
-                cached.details = self.cacheableDetails(item.details)
-                return cached
+        }
+        #if os(iOS)
+        if message.isToolResult {
+            cached.details = ChatCreatedAutomations.cachedReceipt(
+                name: message.toolName, failed: message.isError, details: message.details) ?? cached.details
+        }
+        #endif
+        cached.content = cached.content.map { item in
+            var cached = item
+            cached.thinkingSignature = nil
+            cached.playback = nil
+            cached.content = nil
+            cached.preview = nil
+            if cached.url?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(5).lowercased() == "data:" {
+                cached.url = nil
             }
+            if cached.openUrl?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(5).lowercased() == "data:" {
+                cached.openUrl = nil
+            }
+            cached.runId = nil
+            cached.arguments = self.cacheableToolArguments(item)
+            cached.details = self.cacheableDetails(item.details)
+            #if os(iOS)
+            if message.role == "assistant" || message.isNestedToolActivity {
+                cached.arguments = ChatCreatedAutomations.cachedArguments(item) ?? cached.arguments
+                if message.isNestedToolActivity, item.isToolResult {
+                    cached.details = ChatCreatedAutomations.cachedReceipt(
+                        name: item.name, failed: item.isError, details: item.details) ?? cached.details
+                }
+            }
+            #endif
             return cached
         }
+        return cached
     }
 
     private static func cacheableDetails(_ details: AnyCodable?) -> AnyCodable? {

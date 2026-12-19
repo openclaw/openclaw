@@ -71,6 +71,54 @@ describe("Gateway index over Harness workspace files", () => {
     release = undefined;
   });
 
+  it("drops excluded notes once configured and keeps curated edits fresh", async () => {
+    const archiveDir = path.join(fixture.paths.memory, "archive");
+    const current = path.join(fixture.paths.memory, "current.md");
+    await fs.mkdir(archiveDir, { recursive: true });
+    await fs.writeFile(path.join(archiveDir, "old.md"), "generatedmarker only in archive");
+    await fs.writeFile(current, "canonicalmarker in memory");
+    const { manager: unscoped } = await createIndexedManager();
+    expect(await search(unscoped, "generatedmarker")).not.toEqual([]);
+
+    const cfg = createConfig({ excludePaths: ["memory/archive/**"] });
+    const index = async () => {
+      const manager = await fixture.getFreshManager(cfg, "cli", true);
+      await manager.sync({ reason: "cli" });
+      return manager;
+    };
+    const excluded = await index();
+    expect(await search(excluded, "generatedmarker")).toEqual([]);
+    expect((await search(excluded, "canonicalmarker")).map((hit) => hit.path)).toContain(
+      "memory/current.md",
+    );
+
+    await fs.writeFile(current, "refreshedmarker in memory");
+    const edited = await index();
+    expect((await search(edited, "refreshedmarker")).map((hit) => hit.path)).toContain(
+      "memory/current.md",
+    );
+  });
+
+  it("recalls the current daily note after the previous reader closes", async () => {
+    const name = "2026-03-15.md";
+    const relPath = `memory/${name}`;
+    await write(fixture.paths.memory, name, "The observatory coordinator is Mallowbridge.");
+    const { cfg, manager } = await createIndexedManager();
+    expect((await search(manager, "Mallowbridge")).map((hit) => hit.path)).toContain(relPath);
+    await manager.close();
+
+    await write(fixture.paths.memory, name, "The observatory coordinator is Saffronwood.");
+    const reader = await fixture.getFreshManager(cfg, "cli", true);
+    await reader.sync({ reason: "cli" });
+    const hits = await search(reader, "observatory coordinator");
+    expect(hits[0]).toMatchObject({
+      path: relPath,
+      snippet: expect.stringContaining("Saffronwood"),
+    });
+    expect(await search(reader, "Mallowbridge")).toEqual([]);
+    await expectFile(reader, cfg, relPath, "Saffronwood");
+  });
+
   async function registerHarness() {
     const gateway = fixture.paths.workspace;
     const harness = path.join(fixture.paths.root, "harness");
@@ -83,8 +131,10 @@ describe("Gateway index over Harness workspace files", () => {
     };
     const files: MemoryWorkspaceFiles = {
       assertCurrent() {},
-      async listFiles(_workspace, extraPaths, multimodal, skipped) {
-        return (await listMemoryFiles(harness, extraPaths, multimodal, skipped)).map(local);
+      async listFiles(_workspace, extraPaths, multimodal, skipped, excludePaths) {
+        return (await listMemoryFiles(harness, extraPaths, multimodal, skipped, excludePaths)).map(
+          local,
+        );
       },
       async inspectFile(file, _workspace, multimodal) {
         const entry = await buildFileEntry(remote(file), harness, multimodal);
@@ -169,7 +219,6 @@ describe("Gateway index over Harness workspace files", () => {
       const cfg = createConfig({ provider: "gemini", cacheEnabled: false });
       const manager = await fixture.getFreshManager(cfg, "cli");
       await manager.sync({ reason: "cli" });
-      // Inspect the committed source before a later search or sync can repair it.
       {
         using db = new DatabaseSync(manager.status().dbPath!, { readOnly: true });
         expect(
@@ -266,7 +315,6 @@ describe("Gateway index over Harness workspace files", () => {
       await initial.close();
     }
 
-    // The one-shot reader has no watcher. Only the Harness sees the new file.
     await write(harness, "memory/second.md", "The hydrophone is stored below deck.");
     const next = await fixture.getFreshManager(cfg, "cli", true);
     try {
@@ -307,8 +355,6 @@ describe("Gateway index over Harness workspace files", () => {
     }
     await idle(manager);
     using index = new DatabaseSync(manager.status().dbPath!, { readOnly: true });
-    // Search can synchronize a dirty index and hide a stranded watch generation.
-    // Observe publication before any consumer can repair the missing update.
     expect(
       index
         .prepare(`SELECT path, text FROM ${MEMORY_INDEX_CHUNKS_TABLE} ORDER BY path, start_line`)
@@ -383,7 +429,6 @@ describe("Gateway index over Harness workspace files", () => {
       signal.addEventListener("abort", () => cancellation.resolve(), { once: true });
       await cancellation.promise;
       await retired.promise;
-      // The node transport finishes cancellation with this exact signal reason.
       signal.throwIfAborted();
     };
     const manager = await fixture.getPersistentManager(createConfig());
@@ -391,6 +436,7 @@ describe("Gateway index over Harness workspace files", () => {
       await manager.sync({ reason: "initial", force: true });
       expect(changed).toBeTypeOf("function");
       expect(Object.keys(watchRequest!.settings).toSorted()).toEqual([
+        "excludePaths",
         "extraPaths",
         "multimodal",
         "sync",
@@ -445,7 +491,6 @@ describe("Gateway index over Harness workspace files", () => {
     await write(harness, "imports/new.md", "alpha imported knowledge.");
     const oldTime = new Date(Date.now() - 90 * 86_400_000);
     await fs.utimes(old, oldTime, oldTime);
-    // Native search applies a 30-day half-life; the Gateway has no copy of these files.
     const { cfg, manager } = await createIndexedManager({ extraPaths: ["imports"] });
     const before = await search(manager, "alpha", 10);
     const oldScore = before.find((hit) => hit.path === "imports/old.md")?.score;
@@ -459,7 +504,6 @@ describe("Gateway index over Harness workspace files", () => {
     const after = await search(manager, "alpha", 10);
     expect(after.find((hit) => hit.path === "imports/old.md")?.score).toBeCloseTo(oldScore, 5);
 
-    // A same-content save changes host recency even though its content hash stays stable.
     const refreshedTime = new Date();
     await fs.utimes(old, refreshedTime, refreshedTime);
     await manager.close();

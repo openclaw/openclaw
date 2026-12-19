@@ -1,4 +1,3 @@
-// Doctor-only import for the retired TUI last-session JSON store.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord as isObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -34,7 +33,6 @@ type LegacyTuiLastSession = {
 const LEGACY_RECORD_KEYS = new Set(["sessionKey", "updatedAt"]);
 const TUI_LAST_SESSION_STATE_KEY_PREFIX = "tui.lastSession.";
 
-/** Detect retired TUI state only when an explicit doctor flow opts in. */
 export function detectLegacyTuiLastSessions(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -117,7 +115,6 @@ function readLegacyTuiSource(sourcePath: string) {
   }
 }
 
-/** Report invalid input after an earlier refusal without admitting this owner's writes. */
 export function inspectLegacyTuiLastSessionRefusal(
   detected: LegacyStateDetection["tuiLastSessions"],
 ): LegacyStateMigrationStepPlan["refusal"] {
@@ -128,7 +125,6 @@ export function inspectLegacyTuiLastSessionRefusal(
   return source.ok || source.recoverable ? undefined : source.refusal;
 }
 
-/** Import, verify, and remove the retired JSON store during an explicit doctor repair. */
 export function migrateLegacyTuiLastSessions(params: {
   detected: LegacyStateDetection["tuiLastSessions"];
   stateDir: string;
@@ -161,7 +157,6 @@ export function migrateLegacyTuiLastSessions(params: {
   let importedCount = 0;
   let supersededCount = 0;
   try {
-    // No filesystem work belongs inside the synchronous SQLite commit section.
     assertLegacySourceUnchanged(params.detected.sourcePath, snapshot);
     runOpenClawStateWriteTransaction(
       ({ db }) => {

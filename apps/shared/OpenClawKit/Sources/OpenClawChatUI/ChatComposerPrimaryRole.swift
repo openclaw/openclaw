@@ -1,6 +1,13 @@
 /// What the composer's single primary button does. The phone composer never shows Stop and Send
 /// side by side: one button in one place changes its glyph and action with the state.
 enum ChatComposerPrimaryRole: Equatable {
+    /// What Talk can be for the button: absent, ready to start, or a live conversation.
+    enum Talk: Equatable {
+        case unavailable
+        case available
+        case live(canStop: Bool)
+    }
+
     case talk
     case send
     case stop
@@ -10,30 +17,31 @@ enum ChatComposerPrimaryRole: Equatable {
     static func resolve(
         hasDraftToSend: Bool,
         canSendDraft: Bool,
-        // A reply this client started: running and stoppable, or sent just now and not yet registered.
-        hasOwnReply: Bool,
+        // A stoppable reply, or one this client sent just now that has not registered yet.
+        hasReplyToStop: Bool,
         hasReplyRunningElsewhere: Bool,
         hasBlockingRunActivity: Bool,
         isLocalVoiceCaptureActive: Bool,
-        hasTalkControl: Bool) -> Self
+        talk: Talk) -> Self?
     {
-        if hasOwnReply {
-            // Decision point (F38, pending Victor): a draft that can be sent now wins over Stop, and
-            // Stop returns once the field is empty. The alternative keeps Stop until the reply ends:
-            // `return .stop`. A draft that cannot go out during a reply (attachments, a local
-            // session command, a transport without an outbox) keeps Stop.
-            // Sent just now: the same rule from the tap on, so Send goes straight to Stop.
+        // The call row owns End Talk. Only a stoppable reply needs the trailing slot during Talk.
+        if case let .live(canStop) = talk {
+            return canStop ? .stop : nil
+        }
+        if hasReplyToStop {
+            // An eligible follow-up takes the slot. Clearing the draft restores Stop.
+            // If the draft cannot go out during this reply, keep Stop available.
             return hasDraftToSend && canSendDraft ? .send : .stop
         }
-        if hasTalkControl, OpenClawChatComposer.showsCompactTalkControl(
+        if talk == .available, OpenClawChatComposer.showsCompactTalkControl(
             hasDraftToSend: hasDraftToSend,
             hasBlockingRunActivity: hasBlockingRunActivity,
             isLocalVoiceCaptureActive: isLocalVoiceCaptureActive)
         {
             return .talk
         }
-        // A reply this client cannot stop yet (its own send before the run registers, or another
-        // client's run): Stop, inert, while the field is empty. Local capture keeps its own stop.
+        // A reply this client cannot stop: Stop, inert, while the field is empty.
+        // Local capture keeps its own stop.
         if hasReplyRunningElsewhere, !hasDraftToSend, !isLocalVoiceCaptureActive {
             return .stop
         }

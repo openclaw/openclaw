@@ -1,4 +1,3 @@
-// Client Ed25519 identity API backed by the local credential owner.
 import crypto from "node:crypto";
 import {
   resolveDeviceIdentityStore,
@@ -30,7 +29,6 @@ function toDeviceIdentity(stored: StoredDeviceIdentity): DeviceIdentity {
   };
 }
 
-/** Load a valid canonical identity or atomically create its SQLite row. */
 export function loadOrCreateDeviceIdentity(
   options: DeviceIdentityStoreOptions = {},
 ): DeviceIdentity {
@@ -40,8 +38,6 @@ export function loadOrCreateDeviceIdentity(
     path: resolved.databasePath,
     identityKey: resolved.identityKey,
   };
-  // A downgrade can recreate retired JSON after SQLite migration. Once this profile has
-  // a canonical row, keep it authoritative and leave the retired source for Doctor.
   const existing = pathMayExistSync(resolved.databasePath)
     ? readStoredDeviceIdentity(resolvedOptions)
     : null;
@@ -49,13 +45,10 @@ export function loadOrCreateDeviceIdentity(
     return toDeviceIdentity(existing);
   }
 
-  // Generate outside the write transaction. The transaction rereads the row
-  // before inserting so concurrent runtimes converge on one authoritative key.
   const candidate = generateStoredDeviceIdentity();
   return toDeviceIdentity(insertStoredDeviceIdentityIfAbsent(candidate, resolvedOptions));
 }
 
-/** Load a valid persisted identity without creating or mutating SQLite state. */
 export function loadDeviceIdentityIfPresent(
   options: DeviceIdentityStoreOptions = {},
 ): DeviceIdentity | null {
@@ -66,7 +59,6 @@ export function loadDeviceIdentityIfPresent(
   return null;
 }
 
-/** Derive the stable device id from PEM or raw base64/base64url public key material. */
 export function deriveDeviceIdFromPublicKey(publicKey: string): string | null {
   try {
     const normalized = normalizeEd25519PublicKeyBase64Url(publicKey);
@@ -80,7 +72,6 @@ export function deriveDeviceIdFromPublicKey(publicKey: string): string | null {
   }
 }
 
-/** Verify a UTF-8 payload signature against PEM or raw base64/base64url public key material. */
 export function verifyDeviceSignature(
   publicKey: string,
   payload: string,

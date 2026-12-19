@@ -210,7 +210,6 @@ describe("session event privacy retained boundaries", () => {
               reuseEnvelope: true,
             }),
           });
-          // Three independently authorized recipients need only the owner and viewer rows.
           expect(presentations.mock.calls.length).toBeLessThanOrEqual(2);
           expect(deliveries).toHaveBeenCalledTimes(2);
           presentations.mockRestore();
@@ -268,7 +267,6 @@ describe("session event privacy retained boundaries", () => {
             expect(row?.lastMessagePreview).toBe(value);
             expect(present(2)).toBe(row);
             expect(row).not.toBe(previous);
-            // Recipient cache lookups must not encode the unchanged large preview again.
             expect(
               stringify.mock.calls.some(([arg]) => Array.isArray(arg) && arg.includes(value)),
             ).toBe(false);
@@ -385,7 +383,6 @@ describe("session event privacy retained boundaries", () => {
         await publish();
         expect(memberships.mock.calls.length).toBeLessThanOrEqual(40);
       }
-      // The prepared invited-cap contract is narrower than the configurable public view role.
       const canRead = prepareLinkedSessionEntryFilter(
         projection,
         createProfileSessionEntryFilter({ profileId: member.identityId, sessionCap: "invited" }),

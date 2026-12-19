@@ -1,10 +1,9 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
-import { providerUsageLabel } from "./provider-usage.shared.js";
 import type { ProviderUsageSnapshot, UsageProviderId } from "./provider-usage.types.js";
 
-/** Fetches JSON-compatible provider usage endpoints with an abort timeout. */
 export async function fetchJson(
   url: string,
   init: RequestInit,
@@ -14,8 +13,6 @@ export async function fetchJson(
   const safeTimeoutMs = resolveTimerTimeoutMs(timeoutMs, 1);
   const timeoutSignal = AbortSignal.timeout(safeTimeoutMs);
   const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
-  // Keep the signal alive after headers so stalled response bodies cannot outlive
-  // the deadline or caller cancellation. fetch binds it to request and body reads.
   return await fetchFn(url, { ...init, signal });
 }
 
@@ -24,14 +21,13 @@ export {
   parseDateStringTimestampMs as parseUsageResetAt,
 } from "@openclaw/normalization-core/number-coercion";
 
-/** Builds a provider usage snapshot for non-HTTP fetch or parse failures. */
 export function buildUsageErrorSnapshot(
   provider: UsageProviderId,
   error: string,
 ): ProviderUsageSnapshot {
   return {
     provider,
-    displayName: providerUsageLabel(provider) ?? provider,
+    displayName: resolveProviderDisplayName(provider),
     windows: [],
     error,
   };

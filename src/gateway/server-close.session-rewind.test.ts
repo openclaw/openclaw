@@ -178,7 +178,6 @@ it("persists an accepted fork and queued rewind across the close prelude before 
     expect(child.session_id).not.toBe(row?.session_id);
     expect(activeEvents.all(child.session_id)).toEqual(retainedEvents);
     assert(typeof row?.session_id === "string");
-    // The fork creates a session; the queued rewind repoints the source in place.
     expect(row.session_id).toBe(scope.sessionId);
     expect(row.previous_session_id).toBeNull();
     expect(activeEvents.all(row.session_id)).toEqual(retainedEvents);
@@ -348,7 +347,6 @@ it("settles an accepted system-agent turn before Gateway close retires its audit
     const dispatch = createDispatch(kernel, client);
     const chat = (message: string) => dispatch("openclaw.chat", { sessionId, message });
     turning = chat("Accepted question");
-    // Shutdown may revoke the reply; the accepted logbook still has to settle.
     void turning.catch(() => undefined);
     await gate(recordingEntered.promise, turning, "Turn skipped audit persistence");
     kernel.scheduler.signal.addEventListener("abort", () => preludeEntered.resolve(), {

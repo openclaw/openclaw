@@ -3,10 +3,12 @@ import { t } from "../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../lib/chat/chat-types.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
+import { areStoredUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
-  listSessionPlacementRecoveryStorageKeys,
   sessionPlacementRecoveryExactStorageKeys,
+  sessionPlacementRecoveryStoredKeyMatches,
 } from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import type {
   SessionPlacementRecovery,
   SessionPlacementStartMode,
@@ -31,7 +33,6 @@ import {
 export type ApplicationPlacementStartupStatus = {
   readonly startStatus?: import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
   readonly sessionKey: string;
-  // A restored key holds admission before the lazy runtime validates its target and payload.
   readonly targetKind?: SessionPlacementTarget["kind"];
   readonly phase:
     | "pending"
@@ -74,6 +75,7 @@ type PlacementStartupRecoveryAccess = Pick<
 export type ApplicationPlacementStartup = {
   get: (sessionKey: string) => ApplicationPlacementStartupStatus | null;
   hasPendingTurn: (sessionKey: string) => boolean;
+  hasPendingStoredTurn: (sessionKey: string) => boolean;
   resumeRecovery: () => void;
   start: (input: PlacementStartupInput) => void;
   retry: (sessionKey: string) => void;
@@ -85,7 +87,6 @@ export type ApplicationPlacementStartup = {
 
 export type ApplicationPlacementStartupRuntime = Omit<ApplicationPlacementStartup, "subscribe">;
 
-// Submitted display survives transport loss; a changed connection owner revokes it.
 export function capturePlacementStartupConnection(
   gateway: ApplicationGateway,
   { gatewayUrl, recoveryScope }: { gatewayUrl: string; recoveryScope?: string },
@@ -130,6 +131,7 @@ export function createApplicationPlacementStartup(
         current: () => boolean;
         refresh: () => boolean;
         read: (sessionKey: string) => { startedAt: number } | undefined;
+        hasStored: (sessionKey: string) => boolean;
       }
     | undefined;
 
@@ -154,7 +156,6 @@ export function createApplicationPlacementStartup(
     const current = () => !disposed && runtimeLoad === loading && sameConnection();
     return () => {
       const remaining = pendingInputs();
-      // A retained button cannot authorize discarding a newer start or another credential owner's input.
       if (
         !current() ||
         pending.length !== remaining.length ||
@@ -186,7 +187,6 @@ export function createApplicationPlacementStartup(
     if (disposed) {
       return;
     }
-    // Resume retained starts from connection receipts even while no page is mounted.
     stopGateway ??= gateway.subscribe(() => resumeRecovery());
     if ((pending || retry) && runtimeLoad?.error) {
       runtimeLoad = undefined;
@@ -212,7 +212,6 @@ export function createApplicationPlacementStartup(
         },
       };
       preRuntimeEntries.set(sessionKey, () => (current() ? prepared : undefined));
-      // Each start adds at most one entry, so one oldest-entry deletion maintains the bound.
       if (preRuntimeEntries.size > 32) {
         preRuntimeEntries.delete(preRuntimeEntries.keys().next().value!);
       }
@@ -221,7 +220,6 @@ export function createApplicationPlacementStartup(
     const client = readyClient();
     if (runtime) {
       if (client) {
-        // An explicit Start may never have dispatched; hand it off before reconciliation.
         for (const [sessionKey, readInput] of preRuntimeEntries) {
           const retainedInput = readInput()?.input;
           preRuntimeEntries.delete(sessionKey);
@@ -239,8 +237,6 @@ export function createApplicationPlacementStartup(
     }
     let hasStoredRecovery = false;
     if (client && !pending) {
-      // Keys hold admission until runtime validation, even if import finishes offline.
-      // They carry neither payload content nor execution permission.
       if (!pendingStoredRecovery?.current()) {
         const owner = {
           gatewayUrl: gateway.connection.gatewayUrl,
@@ -255,6 +251,16 @@ export function createApplicationPlacementStartup(
             keys = listSessionPlacementRecoveryStorageKeys(owner.gatewayUrl, owner.recoveryScope);
             return keys.length > 0;
           },
+          hasStored: (key) =>
+            current() &&
+            keys.some((storageKey) =>
+              sessionPlacementRecoveryStoredKeyMatches(
+                storageKey,
+                owner.gatewayUrl,
+                owner.recoveryScope,
+                key,
+              ),
+            ),
           read: (key) =>
             current() &&
             sessionPlacementRecoveryExactStorageKeys(
@@ -266,14 +272,11 @@ export function createApplicationPlacementStartup(
               : undefined,
         };
       }
-      // Reset can remove a creating draft while the lazy runtime is unavailable.
       hasStoredRecovery = pendingStoredRecovery.refresh();
     }
     if (!hasStoredRecovery && pendingInputs().length === 0) {
       return;
     }
-    // Snapshot changes retain the attempt and its observed start time. Only an
-    // explicit Start or Retry can replace a failed lazy-module load.
     if (runtimeLoad) {
       return;
     }
@@ -338,7 +341,15 @@ export function createApplicationPlacementStartup(
         pendingStoredRecovery?.read(sessionKey),
       );
     },
-    // New Session confirms its initial save before handing a persistent start to this owner.
+    hasPendingStoredTurn(sessionKey) {
+      return Boolean(
+        [...preRuntimeEntries].some(
+          ([key, read]) => areStoredUiSessionKeysEquivalent(key, sessionKey) && read(),
+        ) ||
+        runtime?.hasPendingStoredTurn(sessionKey) ||
+        pendingStoredRecovery?.hasStored(sessionKey),
+      );
+    },
     start: (input) => resumeRecovery({ input, persisted: input.persistRecovery }),
     discard(sessionKey) {
       if (runtime) {
@@ -405,7 +416,6 @@ export function createApplicationPlacementStartup(
       if (!recovery) {
         return;
       }
-      // Retire executable recovery before the lazy runtime can dispatch it or a reload can restore it.
       const { recovery: paused, persisted } = recoveryAccess.pauseSessionPlacementRecovery(
         recovery,
         error,
@@ -431,8 +441,6 @@ export function createApplicationPlacementStartup(
         const loading = runtimeLoad;
         const error = loading?.error;
         if (isStaleChunkImportError(error)) {
-          // Explicit starts also need fresh document imports after a cached failure.
-          // Capture their saved key through the same restored-recovery owner.
           resumeRecovery();
           const stored = pendingStoredRecovery;
           if (!stored?.read(sessionKey)) {
@@ -440,7 +448,6 @@ export function createApplicationPlacementStartup(
           }
           void retryStaleChunkReloadWhenReachable({
             canReload: () => {
-              // Reset can retire the row while the document probe is pending.
               stored.refresh();
               return (
                 !disposed &&

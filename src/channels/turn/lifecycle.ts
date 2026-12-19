@@ -27,7 +27,10 @@ import {
   isPlatformMessageNotDispatchedError,
   isPlatformMessageRejectedError,
 } from "../../infra/outbound/deliver-types.js";
-import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
+import {
+  settleDurableDelivery,
+  settlePendingFinalDelivery,
+} from "../../infra/outbound/delivery-completion.js";
 import {
   createMessageSentEmitter,
   type MessageSentEvent,
@@ -41,7 +44,7 @@ import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
-import { recordInboundSession } from "../session.js";
+import { recordInboundSession, resolvePinnedMainDmRouteSessionKey } from "../session.js";
 import { bindChannelDeliveryOwner, bindChannelReplyOptionsOwner } from "./delivery-owner.js";
 import {
   createSuppressedChannelDeliveryResult,
@@ -124,8 +127,6 @@ export function assembleResolvedChannelTurn<
   let ctxPayload = value.ctxPayload;
   if (route.dmScope && ctxPayload.DmScope !== route.dmScope) {
     ctxPayload = { ...ctxPayload, DmScope: route.dmScope };
-    // The route rewrite changes admission scope. Preserve the private carrier
-    // operation so the replacement records unknown instead of reusing authority.
     copyChannelParticipantAdmissionEvidence(value.ctxPayload, ctxPayload);
   }
   const routing = {
@@ -183,9 +184,7 @@ function markChannelDeliveryErrorVisible(error: unknown): unknown {
     try {
       Object.assign(error, { sentBeforeError: true, visibleReplySent: true });
       return error;
-    } catch {
-      // Fall back to a wrapper when a platform error object is non-extensible.
-    }
+    } catch {}
   }
   const visibleError = new Error("visible channel reply delivery failed", { cause: error });
   Object.assign(visibleError, { sentBeforeError: true, visibleReplySent: true });
@@ -230,8 +229,6 @@ async function settleChannelDeliveryAttempts(
         delivery.onError?.(error, attempt.info),
       );
     } catch (error: unknown) {
-      // Any visible partial outcome must win over an earlier generic failure so callers
-      // retain provider identity and do not retry an already-visible logical payload.
       if (
         preferredSettlementError === undefined ||
         (isChannelPartialDeliveryError(error) &&
@@ -247,8 +244,6 @@ async function settleChannelDeliveryAttempts(
   }
 }
 
-// Permanent non-dispatch rejection proves no send; an untyped post-claim error stays ambiguous.
-// Retryable rejection restores prepared custody so recovery can replay instead of faking ambiguity.
 async function settleFailedPendingFinalDelivery(
   payload: ReplyPayload,
   error: unknown,
@@ -258,7 +253,7 @@ async function settleFailedPendingFinalDelivery(
     return;
   }
   if (isPlatformMessageRejectedError(error)) {
-    await settlePendingFinalDelivery(completion, "suppressed", ["prepared", "queued", "unknown"]);
+    await settleDurableDelivery(completion, { rejectionError: error.message });
   } else if (isPlatformMessageNotDispatchedError(error)) {
     await settlePendingFinalDelivery(completion, "prepared", ["queued", "unknown"]);
   } else {
@@ -296,14 +291,11 @@ async function settleChannelDeliveryAttempt(
       }
     } catch (error: unknown) {
       if (error instanceof PendingFinalDeliveryNotOwnedError) {
-        // Deferred provider admission must also leave the earlier attempt untouched.
         return;
       }
       try {
         await onFinalizationError?.(error);
-      } catch {
-        // Error observers are best-effort and must not replace the native settlement failure.
-      }
+      } catch {}
       await settleFailedPendingFinalDelivery(attempt.payload, error);
       emitChannelDeliveryFailure(attempt.payload, error, attempt.emitMessageSent);
       throw toErrorObject(error, "channel delivery finalization failed");
@@ -393,6 +385,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const replyOptions: InternalGetReplyOptions = {
     ...replyPipeline.replyOptions,
     assertChannelAuthority: params.assertAuthority,
+    pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
       agentRun = [start.runId, start.executionIdentityToken];
     }),
@@ -494,7 +487,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
       }
       throwIfDurableInboundReplyDeliveryFailed(durable);
       if (isDurableInboundReplyDeliveryHandled(durable)) {
-        // Durable sends emit canonical message_sent after outbound hooks settle.
         await runChannelDeliveryObserver({
           onDelivered: delivery.onDelivered,
           payload: preparedPayload,
@@ -509,7 +501,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
     let result: ChannelDeliveryResult | void = undefined;
     let directInfo: ChannelDeliveryInfo = info;
     let releaseCustody: (() => void) | undefined;
-    // Provider finalization may outlive the participant's async context.
     const emitMessageSentForDelivery = delivery.observeMessageSent
       ? getGroupThreadDispatchContext()
         ? getMessageSentEmitter()?.emitMessageSent
@@ -560,7 +551,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
     } catch (error: unknown) {
       try {
         if (error instanceof PendingFinalDeliveryNotOwnedError) {
-          // Leave the earlier attempt's ambiguous or terminal custody untouched.
           return { visibleReplySent: false };
         }
         await settleFailedPendingFinalDelivery(effectivePayload, error);
@@ -580,7 +570,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
       emitMessageSent: emitMessageSentForDelivery,
     };
     if (result?.finalization) {
-      // Observe rejection while the dispatcher unwinds; settlement awaits the same promise.
       void result.finalization.catch(() => undefined);
       pendingAttempts.push(attempt);
     } else {
@@ -692,7 +681,6 @@ async function dispatchChannelTurnWithDeliveryOwner(
         } catch (error: unknown) {
           settlementError = error;
         }
-        // Preserve deferred provider receipts so callers do not retry an accepted send.
         if (settlementError !== undefined && isChannelPartialDeliveryError(settlementError)) {
           throw toErrorObject(settlementError, "channel delivery settlement failed");
         }

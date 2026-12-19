@@ -132,7 +132,12 @@ private struct ChatComposerPermissionsSheet: View {
             }
         }
         .sensoryFeedback(.selection, trigger: self.selectionCount)
-        .onDisappear { self.viewModel.dismissComposerCapabilityNotice() }
+        // While the sheet is up its footer shows a failed change; the toast doesn't repeat it.
+        .onAppear { self.viewModel.statusStrip.surfaceDidOpen(OpenClawChatViewModel.permissionsSheetSurface) }
+        .onDisappear {
+            self.viewModel.dismissComposerCapabilityNotice()
+            self.viewModel.statusStrip.surfaceDidClose(OpenClawChatViewModel.permissionsSheetSurface)
+        }
         .accessibilityIdentifier("chat-composer-permissions-sheet")
     }
 
@@ -153,6 +158,7 @@ private struct ChatComposerPermissionsSheet: View {
     private func modeRow(_ mode: OpenClawChatPermissionMode?, facts: Facts) -> some View {
         let locked = mode == .full && !facts.canSelectFull
         let selected = facts.mode == mode
+        let unavailable = (!facts.canChangeMode || locked) && !selected
         return Button {
             self.select(mode)
         } label: {
@@ -161,6 +167,7 @@ private struct ChatComposerPermissionsSheet: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(mode?.displayName ?? String(localized: "Agent default"))
                             .font(OpenClawChatTypography.settingsBody)
+                            .foregroundStyle(unavailable ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                         // A locked row keeps its reason at full strength; it is the only thing left to read.
                         Text(
                             locked
@@ -172,8 +179,10 @@ private struct ChatComposerPermissionsSheet: View {
                 } icon: {
                     // Full access carries the accent, as in the Control UI, unless it is locked.
                     ChatPermissionModeGlyph(mode: mode, size: 15 * self.iconScale, weight: .regular)
-                        .foregroundStyle(mode == .full && !locked ? AnyShapeStyle(OpenClawChatTheme.accent) :
-                            AnyShapeStyle(.secondary))
+                        .foregroundStyle(
+                            unavailable ? AnyShapeStyle(.tertiary) :
+                                mode == .full && !locked ? AnyShapeStyle(OpenClawChatTheme.accent) :
+                                AnyShapeStyle(.secondary))
                 }
                 Spacer(minLength: 0)
                 // The mark's column stays reserved, so selecting a row never rewraps its summary.
@@ -184,7 +193,7 @@ private struct ChatComposerPermissionsSheet: View {
                     } else if locked {
                         Image(systemName: "lock.fill")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.tertiary)
                     }
                 }
                 .frame(width: 20)
@@ -198,17 +207,19 @@ private struct ChatComposerPermissionsSheet: View {
     }
 
     private func toolsSection(_ facts: Facts) -> some View {
-        Section {
+        let dimmed = !facts.canChangeWebSearch
+        return Section {
             Toggle(isOn: Binding(
                 get: { facts.webSearchOn },
                 set: { self.setWebSearch($0) }))
             {
                 Label {
                     Text("Web search").font(OpenClawChatTypography.settingsBody)
+                        .foregroundStyle(dimmed ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 } icon: {
                     Image(systemName: "globe")
                         .font(.system(size: 15 * self.iconScale, weight: .regular))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(dimmed ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
                 }
             }
             .tint(OpenClawChatTheme.switchOn)

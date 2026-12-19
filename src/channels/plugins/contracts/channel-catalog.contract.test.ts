@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { isAgentToolExecutionAvailable } from "../../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../../agents/agent-tools.js";
 import { resolveRuntimeChannelPromptContext } from "../../../agents/runtime-capabilities.js";
 import { buildAgentSystemPrompt } from "../../../agents/system-prompt.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../../agents/test-helpers/tool-construction-plan.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isPrereleaseSemverVersion } from "../../../infra/npm-registry-spec.js";
@@ -108,15 +110,11 @@ it.each([
       sessionKey: "agent:main:run",
       messageChannel,
       messageProvider: "discord",
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: true,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
-    expect(tools.some((tool) => tool.name === "ask_user")).toBe(available);
+    const askUser = tools.find((tool) => tool.name === "ask_user");
+    expect(askUser !== undefined).toBe(!deny);
+    expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);
   },
 );
 it.each([{ capabilities: undefined }, { capabilities: ["inlineButtons"] }])(
@@ -143,8 +141,8 @@ it.each([{ capabilities: undefined }, { capabilities: ["inlineButtons"] }])(
       },
       messageToolHints: context.messageToolHints,
     });
+    expect(prompt).toContain("`ask_user`");
     expect(prompt).not.toContain("feishu.capabilities.inlineButtons");
     expect(prompt).not.toContain('"action":{"type":"callback"');
-    expect(prompt).toContain("ask questions in plain text");
   },
 );

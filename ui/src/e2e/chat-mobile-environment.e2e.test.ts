@@ -101,7 +101,6 @@ suite.define(() => {
         await host.getByRole("button", { name: "Close", exact: true }).click();
         await host.waitFor({ state: "hidden" });
         module.release();
-        // Observe the pending native import without reopening its dismissed destination.
         await page.evaluate(`import(${JSON.stringify(moduleUrl)}).then(() => undefined)`);
         expect(await host.isVisible()).toBe(false);
         expect(errors).toEqual([]);

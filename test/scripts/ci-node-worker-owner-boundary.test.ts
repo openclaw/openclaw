@@ -39,7 +39,6 @@ it.for(["frozen", "modern-missing", "modern-corrupt", "modern-unshared", "frozen
       }
       if (mode === "modern-corrupt" || mode === "modern-unshared") {
         write("lib/vitest-worker-run.mts", "throw new Error('fixture damaged worker owner');\n");
-        // Damage only the worker owner; retain real lifecycle exports.
         for (const file of [
           "lib/vitest-build-prerequisites.mts",
           "lib/vitest-process.mts",
@@ -63,7 +62,6 @@ it.for(["frozen", "modern-missing", "modern-corrupt", "modern-unshared", "frozen
         ["--import", "tsx", join(copiedRoot, sparseFiles[0]!)],
         directory,
         testRunnerFixtureEnv({
-          // Exercise historical Node transport without inheriting host dist preparation.
           OPENCLAW_CI_TEST_RUNTIME_POLICY: "node",
           OPENCLAW_E2E_USE_PREBUILT_DIST: "",
           OPENCLAW_NODE_TEST_ENV_JSON: "{}",

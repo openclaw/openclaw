@@ -13,7 +13,7 @@ const runBash = (args: string[], env: NodeJS.ProcessEnv, shell = "bash") =>
   spawnSync(shell, args, { encoding: "utf8", env });
 
 describe("scripts/test-live-codex-harness-docker.sh", () => {
-  it("delivers native V2 subagent defaults and preserves explicit app-server arguments", () => {
+  it("uses runtime delegation defaults and preserves explicit app-server arguments", () => {
     const root = createTempDir("openclaw-codex-native-args-");
     for (const dir of ["scripts", "bin", "home", "runtime"]) {
       fs.mkdirSync(path.join(root, dir));
@@ -30,11 +30,9 @@ describe("scripts/test-live-codex-harness-docker.sh", () => {
 esac
 `,
     );
-    const nativeV2Args = "app-server --listen stdio:// -c features.multi_agent_v2=true";
     const explicitArgs = 'app-server --listen stdio:// -c model="caller model"';
     const cases: Array<[Record<string, string>, string]> = [
-      [{}, nativeV2Args],
-      [{ OPENCLAW_LIVE_CODEX_HARNESS_SUBAGENT_PROBE: "0" }, ""],
+      [{}, ""],
       [
         {
           OPENCLAW_CODEX_APP_SERVER_ARGS: explicitArgs,

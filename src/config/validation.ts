@@ -1,5 +1,3 @@
-// Owns core preparation and sync/async orchestration for config validation.
-import { openClawIdAccessWarning } from "../gateway/openclaw-id/access-plugin.js";
 import {
   listChannelIdsForOwnershipMigration,
   listChannelIdsForOwnershipMigrationAsync,
@@ -49,7 +47,6 @@ export async function validateConfigObjectWithPluginsAsync(
   return validateConfigObjectWithPluginsAsyncInternal(raw, params, false);
 }
 
-/** Explicit validation prepares source facts without changing ordinary snapshot reads. */
 export async function validateConfigObjectWithStrictFactsAsync(
   raw: unknown,
   params: ValidateConfigWithPluginsAsyncParams,
@@ -70,14 +67,12 @@ async function validateConfigObjectWithPluginsAsyncInternal(
   if (validationParams.pluginValidation === "core-only" && !prepareStrictValidation) {
     return finishConfigObjectWithPlugins(prepared, validationParams, true);
   }
-  // Raw-reference checks and parsed defaults must describe the same input after the await.
   const pending: PreparedConfigWithPlugins = {
     ok: true,
     migrated: cloneConfigWithResolutionFacts(prepared.migrated),
     parsedConfig: prepared.parsedConfig,
   };
   const validate = (metadata?: PreparedConfigValidationPluginMetadata) => {
-    // Defaults normalize paths in place; a suspended attempt must not alter the source facts.
     const parsedConfig = cloneConfigWithResolutionFacts(pending.parsedConfig);
     const strictConfig = prepareStrictValidation
       ? cloneConfigWithResolutionFacts(parsedConfig)
@@ -108,7 +103,6 @@ async function validateConfigObjectWithPluginsAsyncInternal(
     return { ...result, strictIssues: strict.ok ? [] : strict.issues };
   };
   try {
-    // The rule owner requests metadata only at the first plugin-dependent decision.
     return validate();
   } catch (error) {
     if (!(error instanceof PluginMetadataRequired)) {
@@ -158,9 +152,6 @@ function prepareConfigObjectWithPlugins(
   if (!base.ok) {
     return { ok: false, result: { ok: false, issues: base.issues, warnings: [] } };
   }
-  // Validate before cloning so malformed deep values return schema errors. Zod
-  // retains nested z.unknown() references; isolate them before runtime path expansion
-  // and restore the non-enumerable roster projection that structuredClone omits.
   const parsedConfig = attachAgentListProjection(cloneConfigWithResolutionFacts(base.config));
   return { ok: true, migrated, parsedConfig };
 }
@@ -171,18 +162,13 @@ function finishConfigObjectWithPlugins(
   applyDefaults: boolean,
   installedPluginRecordIds?: ReadonlySet<string>,
 ): ValidateConfigWithPluginsResult {
-  const result = validatePreparedConfigWithPlugins(migrated, parsedConfig, {
+  return validatePreparedConfigWithPlugins(migrated, parsedConfig, {
     ...params,
     applyDefaults,
     installedPluginRecordIds,
     pluginValidation: params?.pluginValidation ?? "full",
     semanticValidation: params?.semanticValidation ?? "runtime",
   });
-  const warning = openClawIdAccessWarning(parsedConfig);
-  if (warning) {
-    result.warnings.push({ path: "gateway.openclawId.enabled", message: warning });
-  }
-  return result;
 }
 
 export function materializeLegacyAgentOwnershipForActiveChannelsResult(

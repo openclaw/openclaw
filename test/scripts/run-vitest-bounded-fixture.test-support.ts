@@ -36,7 +36,6 @@ export function createPreparedVitestCliFixture(
         "run-vitest-child.mts",
         "lib/vitest-report-capture.mts",
       ].map((script) => `scripts/${script}`);
-      // Report merging selects these module URLs from generated configuration text.
       entries.push("test/vitest/vitest.reporters.ts", "test/vitest/redacting-reporter.ts");
       const closure = collectRuntimeImportClosure(
         repoRoot,
@@ -56,7 +55,6 @@ export function createPreparedVitestCliFixture(
         fs.copyFileSync(path.join(repoRoot, file), target);
       }
       fs.symlinkSync(path.join(repoRoot, "node_modules"), local("node_modules"), "junction");
-      // Source URL adapters must also serve exports used by unchanged native wrappers.
       const sources = options.preserveSourceModuleExports
         ? closure.filter((source) => /\.[cm]?ts$/u.test(source))
         : entries;

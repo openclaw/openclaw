@@ -10,11 +10,12 @@ on:
       mode:
         description: Performance mode
         required: false
-        default: kova
+        default: qa-lab
         type: choice
         options:
-          - kova
+          - qa-lab
           - vitest-pair
+          - ui-worker-pilot
           - node-cache-diagnostics
           - node-cache-workload-qualification
           - node-cache-qualified-measurement
@@ -32,7 +33,7 @@ on:
         default: ""
         type: string
       profile:
-        description: Kova profile to run
+        description: QA Lab profile to run
         required: false
         default: diagnostic
         type: choice
@@ -42,7 +43,7 @@ on:
           - soak
           - release
       repeat:
-        description: Repeat count for non-profiled Kova runs
+        description: Repeat count for non-profiled QA Lab runs
         required: false
         default: "3"
         type: string
@@ -57,7 +58,7 @@ on:
         default: false
         type: boolean
       fail_on_regression:
-        description: Fail the workflow when Kova exits non-zero
+        description: Fail the workflow when QA Lab exits non-zero
         required: false
         default: false
         type: boolean
@@ -66,16 +67,6 @@ on:
         required: false
         default: true
         type: boolean
-      kova_ref:
-        description: Optional openclaw/Kova Git ref override; defaults to the fixture compatible with the target config schema
-        required: false
-        default: ""
-        type: string
-      kova_config_contract:
-        description: Optional fixture-contract override for a custom Kova ref
-        required: false
-        default: ""
-        type: string
       dispatch_id:
         description: Optional parent workflow dispatch identifier
         required: false
@@ -91,21 +82,12 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  OCM_VERSION: v0.3.10
-  OCM_LINUX_X64_SHA256: 78700755a592aeaf74915ad31addff60fd4a606d767d38b7ddc90411444c3479
-  KOVA_REPOSITORY: openclaw/Kova
-  KOVA_CANONICAL_CONFIG_REF: 5f1ac692af2058217c793aa06af9e28dbf46c1bd
-  KOVA_LEGACY_LIST_CONFIG_REF: d69b2209905195bea06980721a92ad8b70808c5d
-  KOVA_COLD_TURN_CALIBRATION_REF: 113b6b6f13689457f8ef47cb7c36ad73e5cc4ba7
-  KOVA_TRUSTED_LIVE_REF: 5f1ac692af2058217c793aa06af9e28dbf46c1bd
   PERFORMANCE_MODEL_ID: gpt-5.6-luna
-  # Release matrices cold-build the candidate runtime before measurement.
-  KOVA_SCENARIO_TIMEOUT_MS: ${{ inputs.profile == 'release' && '900000' || '300000' }}
 
 jobs:
   resolve_target:
     name: Resolve target ref
-    if: ${{ (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name == 'schedule' || (inputs.mode != 'vitest-pair' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement')) }}
+    if: ${{ (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name == 'schedule' || (inputs.mode != 'vitest-pair' && inputs.mode != 'ui-worker-pilot' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement')) }}
     runs-on: &linux_runner_ubuntu >-
       ${{ inputs.mode == 'gateway-cold-turn-calibration' && 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id,
       'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' &&
@@ -117,9 +99,6 @@ jobs:
       checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
       tested_ref: ${{ steps.resolve.outputs.tested_ref }}
       tested_sha: ${{ steps.resolve.outputs.tested_sha }}
-      kova_ref: ${{ steps.resolve.outputs.kova_ref }}
-      kova_config_contract: ${{ steps.resolve.outputs.kova_config_contract }}
-      kova_ref_trusted_for_live: ${{ steps.resolve.outputs.kova_ref_trusted_for_live }}
       secret_eligible: ${{ steps.candidate_trust.outputs.secret_eligible }}
       cache_write_allowed: ${{ steps.candidate_trust.outputs.cache_write_allowed }}
     steps:
@@ -133,8 +112,6 @@ jobs:
           path: .artifacts/performance-target
           sparse-checkout: |
             package.json
-            src/config/zod-schema.agent-defaults.ts
-            src/config/zod-schema.agent-defaults-base.ts
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
@@ -150,8 +127,6 @@ jobs:
         env:
           TARGET_REF_INPUT: ${{ inputs.target_ref }}
           TARGET_CHECKOUT_DIR: ${{ github.workspace }}/.artifacts/performance-target
-          KOVA_REF_INPUT: ${{ inputs.kova_ref }}
-          KOVA_CONFIG_CONTRACT_INPUT: ${{ inputs.kova_config_contract }}
           PERFORMANCE_MODE: ${{ inputs.mode }}
         shell: bash
         run: |
@@ -168,83 +143,9 @@ jobs:
             exit 1
           fi
 
-          if [[ "${PERFORMANCE_MODE:-}" == gateway-concurrency || "${PERFORMANCE_MODE:-}" == gateway-memory-caps ]]; then
-            echo "checkout_ref=$resolved_sha" >> "$GITHUB_OUTPUT"
-            echo "tested_ref=$tested_ref" >> "$GITHUB_OUTPUT"
-            echo "tested_sha=$resolved_sha" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          kova_ref="${KOVA_REF_INPUT:-}"
-          kova_config_contract="${KOVA_CONFIG_CONTRACT_INPUT:-}"
-          if [[ -z "$kova_ref" ]]; then
-            target_version="$(node -e '
-              const fs = require("node:fs");
-              const version = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).version;
-              if (typeof version !== "string") process.exit(1);
-              process.stdout.write(version);
-            ' "$TARGET_CHECKOUT_DIR/package.json")"
-          fi
-          if [[ "$kova_ref" == *$'\n'* || "$kova_ref" == *$'\r'* ]]; then
-            echo "::error::kova_ref must be a single line."
-            exit 1
-          fi
-          if [[ "$kova_config_contract" == *$'\n'* || "$kova_config_contract" == *$'\r'* ]]; then
-            echo "::error::kova_config_contract must be a single line."
-            exit 1
-          fi
-
-          if [[ -z "$kova_ref" || -z "$kova_config_contract" ]]; then
-            schema_path="${TARGET_CHECKOUT_DIR}/src/config/zod-schema.agent-defaults.ts"
-            # Follow the shipped composition only when the wrapper has no inline contract.
-            if [[ -f "$schema_path" ]] &&
-              ! grep -Eq '^[[:space:]]*mediaModels: z$' "$schema_path" &&
-              ! grep -Fqx '    imageGenerationModel: AgentToolModelSchema.optional(),' "$schema_path" &&
-              grep -Fqx 'import { AgentDefaultsBaseSchema } from "./zod-schema.agent-defaults-base.js";' "$schema_path" &&
-              grep -Fqx 'export const AgentDefaultsSchema = AgentDefaultsBaseSchema.safeExtend({' "$schema_path"; then
-              schema_path="${TARGET_CHECKOUT_DIR}/src/config/zod-schema.agent-defaults-base.ts"
-            fi
-            if [[ -f "$schema_path" ]]; then
-              schema_content="$(cat "$schema_path")"
-            elif [[ -z "$kova_ref" ]]; then
-              echo "::error::Unable to inspect the Kova config-fixture contract for target ${resolved_sha}. Supply kova_ref explicitly and optionally set kova_config_contract for that producer."
-              exit 1
-            else
-              schema_content=""
-            fi
-            if [[ -n "$schema_content" ]] && grep -Eq '^[[:space:]]*mediaModels: z$' <<<"$schema_content"; then
-              detected_kova_config_contract="canonical"
-              default_kova_ref="$KOVA_CANONICAL_CONFIG_REF"
-            elif [[ -n "$schema_content" ]] && grep -Fqx '    imageGenerationModel: AgentToolModelSchema.optional(),' <<<"$schema_content"; then
-              detected_kova_config_contract="legacy-list"
-              default_kova_ref="$KOVA_LEGACY_LIST_CONFIG_REF"
-            else
-              detected_kova_config_contract=""
-              default_kova_ref=""
-            fi
-            if [[ -n "$detected_kova_config_contract" ]]; then
-              kova_config_contract="${kova_config_contract:-$detected_kova_config_contract}"
-              kova_ref="${kova_ref:-$default_kova_ref}"
-            elif [[ -z "$kova_ref" ]]; then
-              echo "::error::Target ${resolved_sha} has no recognized Kova config-fixture contract. Supply kova_ref explicitly and optionally set kova_config_contract for that producer."
-              exit 1
-            fi
-          fi
-
-          if [[ "${PERFORMANCE_MODE:-}" == gateway-cold-turn-calibration && -z "${KOVA_REF_INPUT:-}" ]]; then
-            kova_ref="$KOVA_COLD_TURN_CALIBRATION_REF"
-          fi
-
           echo "checkout_ref=$resolved_sha" >> "$GITHUB_OUTPUT"
           echo "tested_ref=$tested_ref" >> "$GITHUB_OUTPUT"
           echo "tested_sha=$resolved_sha" >> "$GITHUB_OUTPUT"
-          echo "kova_ref=$kova_ref" >> "$GITHUB_OUTPUT"
-          echo "kova_config_contract=$kova_config_contract" >> "$GITHUB_OUTPUT"
-          if [[ "$kova_ref" == "$KOVA_TRUSTED_LIVE_REF" ]]; then
-            echo "kova_ref_trusted_for_live=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "kova_ref_trusted_for_live=false" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Classify performance candidate trust
         id: candidate_trust
@@ -274,10 +175,10 @@ jobs:
             echo "cache_write_allowed=$cache_write_allowed"
           } >> "$GITHUB_OUTPUT"
 
-  kova:
+  qa_lab:
     name: ${{ matrix.title }}
     needs: resolve_target
-    if: ${{ github.event_name == 'schedule' || inputs.mode == 'kova' || inputs.mode == 'gateway-cold-turn-calibration' }}
+    if: ${{ github.event_name == 'schedule' || inputs.mode == 'qa-lab' || inputs.mode == 'gateway-cold-turn-calibration' }}
     permissions:
       contents: read
     runs-on: &linux_runner_large >-
@@ -294,40 +195,29 @@ jobs:
       matrix:
         include:
           - lane: mock-provider
-            title: Kova mock provider performance
+            title: QA Lab mock provider performance
             auth: mock
             repeat: input
             deep_profile: "false"
             live: "false"
-            managed_service: "true"
-            include_filters: "scenario:fresh-install,scenario:gateway-performance,scenario:bundled-plugin-startup,scenario:agent-cold-warm-message"
-            expected_release_entries: "fresh-install:fresh,fresh-install:onboarded-user,bundled-plugin-startup:fresh,agent-cold-warm-message:mock-openai-provider,gateway-performance:many-bundled-plugins"
+            runtime_semantics: "true"
           - lane: mock-deep-profile
-            title: Kova mock provider deep profile
+            title: QA Lab mock provider deep profile
             auth: mock
             repeat: "1"
             deep_profile: "true"
             live: "false"
-            managed_service: "true"
-            include_filters: "scenario:fresh-install,scenario:gateway-performance,scenario:agent-cold-warm-message"
-            expected_release_entries: "fresh-install:fresh,fresh-install:onboarded-user,agent-cold-warm-message:mock-openai-provider,gateway-performance:many-bundled-plugins"
+            runtime_semantics: "true"
           - lane: live-openai-candidate
-            title: Kova live OpenAI GPT 5.6 agent turn
+            title: QA Lab live OpenAI agent turn
             auth: live
             repeat: "1"
             deep_profile: "false"
             live: "true"
-            managed_service: "false"
-            include_filters: "scenario:agent-cold-warm-message"
-            expected_release_entries: "agent-cold-warm-message:mock-openai-provider"
+            runtime_semantics: "false"
     env:
-      KOVA_REF: ${{ needs.resolve_target.outputs.kova_ref }}
-      KOVA_OPENCLAW_CONFIG_CONTRACT: ${{ needs.resolve_target.outputs.kova_config_contract }}
-      KOVA_HOME: ${{ github.workspace }}/.artifacts/kova/home/${{ matrix.lane }}
       PERFORMANCE_HELPER_DIR: ${{ github.workspace }}/.artifacts/performance-workflow
-      REPORT_DIR: ${{ github.workspace }}/.artifacts/kova/reports/${{ matrix.lane }}
-      BUNDLE_DIR: ${{ github.workspace }}/.artifacts/kova/bundles/${{ matrix.lane }}
-      SUMMARY_DIR: ${{ github.workspace }}/.artifacts/kova/summaries
+      REPORT_DIR: ${{ github.workspace }}/.artifacts/qa-performance/${{ matrix.lane }}
       LANE_ID: ${{ matrix.lane }}
       PERFORMANCE_MODE: ${{ inputs.mode }}
       TARGET_REF: ${{ needs.resolve_target.outputs.tested_ref }}
@@ -335,13 +225,10 @@ jobs:
       PROFILE: ${{ inputs.profile || 'diagnostic' }}
       REQUESTED_REPEAT: ${{ inputs.repeat || '3' }}
       FAIL_ON_REGRESSION: ${{ inputs.fail_on_regression || 'false' }}
-      INCLUDE_FILTERS: ${{ matrix.include_filters }}
-      EXPECTED_RELEASE_ENTRIES: ${{ matrix.expected_release_entries }}
       AUTH_MODE: ${{ matrix.auth }}
       MATRIX_REPEAT: ${{ matrix.repeat }}
       MATRIX_DEEP_PROFILE: ${{ matrix.deep_profile }}
       MATRIX_LIVE: ${{ matrix.live }}
-      KOVA_REF_TRUSTED_FOR_LIVE: ${{ needs.resolve_target.outputs.kova_ref_trusted_for_live }}
       SECRET_ELIGIBLE: ${{ needs.resolve_target.outputs.secret_eligible }}
     steps:
       - name: Decide lane
@@ -368,10 +255,6 @@ jobs:
             run_lane=false
             reason="candidate is not eligible for live credentials"
           fi
-          if [[ "$LANE_ID" == "live-openai-candidate" && "$run_lane" == "true" && "$KOVA_REF_TRUSTED_FOR_LIVE" != "true" ]]; then
-            echo "::error::The live OpenAI lane only executes a reviewed immutable Kova default. Omit kova_ref or update the pinned workflow defaults after review."
-            exit 1
-          fi
           echo "run=$run_lane" >> "$GITHUB_OUTPUT"
           if [[ "$run_lane" != "true" ]]; then
             echo "Skipping ${LANE_ID}: ${reason}" >> "$GITHUB_STEP_SUMMARY"
@@ -385,27 +268,46 @@ jobs:
         if: steps.lane.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve_target.outputs.checkout_ref }}
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Checkout performance workflow helpers
-        if: steps.lane.outputs.run == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: .artifacts/performance-workflow
-          fetch-depth: 1
-          persist-credentials: false
+      - name: Prepare trusted QA harness
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -S "$CI_GIT_OWNER" --policy - "$PERFORMANCE_HELPER_DIR" <<'PYTHON'
+          import base64
+          import os
+          import sys
+          from ci_git_owner import checkout_environment, fetch, fetch_timeout_seconds, git_auth_environment, run_git
+          remote = "https://github.com/openclaw/openclaw.git"
+          token = os.environ.pop("GH_TOKEN")
+          print("::add-mask::" + base64.b64encode(f"x-access-token:{token}".encode()).decode(), flush=True)
+          checkout_environment.update(git_auth_environment(remote, token))
+          del token
+          source = sys.argv[3]
+          os.makedirs(source, exist_ok=True)
+          run_git(source, "init", "-b", "main")
+          run_git(source, "remote", "add", "origin", remote)
+          fetch(source, os.environ["WORKFLOW_SHA"], blobless=True, max_attempts=3, retry_failures=True)
+          run_git(source, "checkout", "--detach", "FETCH_HEAD", timeout=fetch_timeout_seconds)
+          PYTHON
 
       - name: Record tested revision
         if: steps.lane.outputs.run == 'true'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
           tested_sha="$(python3 -I -S "$CI_GIT_OWNER" --git 0 rev-parse HEAD)"
-          if [[ "$tested_sha" != "$EXPECTED_TESTED_SHA" ]]; then
-            echo "::error::Checked out ${tested_sha}, expected resolved target ${EXPECTED_TESTED_SHA}."
+          if [[ "$tested_sha" != "$WORKFLOW_SHA" ]]; then
+            echo "::error::Controller checkout differs from the workflow revision."
             exit 1
           fi
           echo "TESTED_REF=${TARGET_REF}" >> "$GITHUB_ENV"
@@ -418,7 +320,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stage trusted setup action graph
-        if: steps.lane.outputs.run == 'true'
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         shell: bash
         run: &stage_trusted_performance_setup |
           set -euo pipefail
@@ -442,408 +344,135 @@ jobs:
           cmp "$trusted_action/ensure-node.sh" "$actions_dir/setup-pnpm-store-cache/ensure-node.sh"
 
       - name: Set up Node environment
-        if: steps.lane.outputs.run == 'true'
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         uses: ./.artifacts/performance-workflow/.github/actions/setup-node-env
         with:
-          semantic-checks: ${{ matrix.managed_service }}
+          semantic-checks: ${{ matrix.runtime_semantics }}
           cache-mode: ${{ needs.resolve_target.outputs.cache_write_allowed == 'true' && 'restore' || 'off' }}
           install-bun: "false"
 
-      - name: Install OCM and Kova
-        if: steps.lane.outputs.run == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install trusted QA dependencies
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          KOVA_SRC="${RUNNER_TEMP}/kova-src"
-          echo "KOVA_SRC=$KOVA_SRC" >> "$GITHUB_ENV"
-          mkdir -p "$HOME/.local/bin" "$(dirname "$KOVA_SRC")" "${RUNNER_TEMP}/ocm-install"
+          pnpm --dir "$PERFORMANCE_HELPER_DIR" install --frozen-lockfile
+          test -f "$PERFORMANCE_HELPER_DIR/extensions/qa-lab/src/performance-cli.mts"
+          test -f "$PERFORMANCE_HELPER_DIR/scripts/tsx.mjs"
 
-          ocm_archive="${RUNNER_TEMP}/ocm-${OCM_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          # retry-max-time only gates new retries; cap an active transfer separately
-          # so a stalled release asset cannot consume the entire Kova job deadline.
-          curl -fsSL --proto '=https' --tlsv1.2 \
-            --max-time 180 \
-            --retry 8 --retry-max-time 180 --retry-all-errors --retry-connrefused \
-            -o "$ocm_archive" \
-            "https://github.com/openclaw/ocm/releases/download/${OCM_VERSION}/ocm-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${OCM_LINUX_X64_SHA256}  ${ocm_archive}" | sha256sum -c -
-          tar -xzf "$ocm_archive" -C "${RUNNER_TEMP}/ocm-install"
-          install -m 0755 "${RUNNER_TEMP}/ocm-install/ocm" "$HOME/.local/bin/ocm"
-
-          python3 -I -S "$CI_GIT_OWNER" --policy - "$KOVA_SRC" <<'PYTHON'
-          import base64
-          import os
-          import sys
-          from ci_git_owner import checkout_environment, fetch, fetch_timeout_seconds, git_auth_environment, run_git
-
-          remote = f"https://github.com/{os.environ['KOVA_REPOSITORY']}.git"
-          token = os.environ.pop("GH_TOKEN")
-          print("::add-mask::" + base64.b64encode(f"x-access-token:{token}".encode()).decode(), flush=True)
-          checkout_environment.update(git_auth_environment(remote, token))
-          del token
-          source = sys.argv[3]
-          os.makedirs(source, exist_ok=True)
-          run_git(source, "init", "-b", "main")
-          run_git(source, "remote", "add", "origin", remote)
-          fetch(source, os.environ["KOVA_REF"], blobless=True, max_attempts=3, retry_failures=True)
-          # Filtered checkout can fetch promised blobs; retain process-only auth
-          # and the network deadline until the complete worktree is available.
-          run_git(source, "checkout", "--detach", "FETCH_HEAD", timeout=fetch_timeout_seconds)
-          PYTHON
-          unset GH_TOKEN
-          npm --prefix "$KOVA_SRC" ci --ignore-scripts --no-audit --no-fund
-          node - "$KOVA_SRC" <<'NODE'
-          const fs = require("node:fs");
-          const path = require("node:path");
-
-          const root = process.argv[2];
-          const packageJsonPath = require.resolve("mock-ai-provider/package.json", {
-            paths: [root],
-          });
-          const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8"));
-          const bin =
-            typeof packageJson.bin === "string"
-              ? packageJson.bin
-              : packageJson.bin?.["mock-ai-provider"];
-          if (typeof bin !== "string" || bin.length === 0) {
-            throw new Error("mock-ai-provider does not declare its CLI entrypoint");
-          }
-          fs.accessSync(path.resolve(path.dirname(packageJsonPath), bin), fs.constants.R_OK);
-          fs.accessSync(
-            path.join(root, "node_modules", ".bin", "mock-ai-provider"),
-            fs.constants.X_OK,
-          );
-          require.resolve("zod", { paths: [root] });
-          NODE
-          cat > "$HOME/.local/bin/kova" <<EOF
-          #!/usr/bin/env bash
-          export KOVA_HOME="${KOVA_HOME}"
-          exec node "${KOVA_SRC}/bin/kova.mjs" "\$@"
-          EOF
-          chmod 0755 "$HOME/.local/bin/kova"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Kova version and plan sanity
-        if: ${{ steps.lane.outputs.run == 'true' && inputs.mode != 'gateway-cold-turn-calibration' }}
+      - name: Build performance target
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          repeat="$REQUESTED_REPEAT"
-          if [[ "$MATRIX_REPEAT" != "input" ]]; then
-            repeat="$MATRIX_REPEAT"
+          if [[ -f scripts/build-all.mts ]] && \
+            node --import ./scripts/tsx.mjs scripts/build-all.mts --help | grep -Fxq '  sourcePerformance'; then
+            OPENCLAW_BUILD_PRIVATE_QA=1 node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
+          elif [[ -f scripts/build-all.mjs ]] && \
+            node scripts/build-all.mjs --help | grep -Fxq '  sourcePerformance'; then
+            OPENCLAW_BUILD_PRIVATE_QA=1 node scripts/build-all.mjs sourcePerformance
+          else
+            pnpm build
           fi
-          plan_dir="${RUNNER_TEMP}/kova-plans"
-          plan_json="${plan_dir}/${LANE_ID}.json"
-          mkdir -p "$plan_dir"
 
-          kova version --json
-          kova matrix plan \
-            --profile "$PROFILE" \
-            --target "local-build:${GITHUB_WORKSPACE}" \
-            --include "$INCLUDE_FILTERS" \
-            --parallel 1 \
-            --repeat "$repeat" \
-            --json >"$plan_json"
-          node --input-type=module - "$plan_json" <<'NODE'
-          import fs from "node:fs";
-
-          const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-          const expectedFilters = process.env.INCLUDE_FILTERS.split(",");
-          const actualFilters = plan.controls?.include;
-          if (
-            !Array.isArray(actualFilters) ||
-            actualFilters.length !== expectedFilters.length ||
-            actualFilters.some((filter, index) => filter !== expectedFilters[index])
-          ) {
-            throw new Error("Kova plan did not preserve the requested include filters");
-          }
-
-          if (process.env.PROFILE === "release") {
-            const expectedEntries = process.env.EXPECTED_RELEASE_ENTRIES.split(",").sort();
-            if (!Array.isArray(plan.entries)) {
-              throw new Error("Kova release plan did not contain entries");
-            }
-            const actualEntries = plan.entries
-              .map((entry) => {
-                if (entry.status !== "SELECTED" || !entry.scenario?.id || !entry.state?.id) {
-                  throw new Error("Kova release plan contained an invalid selected entry");
-                }
-                return `${entry.scenario.id}:${entry.state.id}`;
-              })
-              .sort();
-            if (
-              actualEntries.length !== expectedEntries.length ||
-              actualEntries.some((entry, index) => entry !== expectedEntries[index])
-            ) {
-              throw new Error("Kova release plan entries did not match the required lane coverage");
-            }
-          }
-          NODE
-          echo "KOVA_PLAN_JSON=$plan_json" >> "$GITHUB_ENV"
-          echo "KOVA_LANE_REPEAT=$repeat" >> "$GITHUB_ENV"
-
-      - name: Configure live OpenAI auth
-        if: ${{ steps.lane.outputs.run == 'true' && matrix.live == 'true' && needs.resolve_target.outputs.secret_eligible == 'true' }}
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
-            echo "OPENAI_API_KEY is not configured; live GPT 5.6 lane cannot run without live evidence." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          kova setup --ci --json
-          kova setup --non-interactive --auth env-only --provider openai --env-var OPENAI_API_KEY --json
-
-      - name: Run Kova
-        id: kova
-        if: ${{ steps.lane.outputs.run == 'true' && inputs.mode != 'gateway-cold-turn-calibration' }}
+      - name: Run QA Lab performance
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         env:
           OPENAI_API_KEY: ${{ matrix.live == 'true' && needs.resolve_target.outputs.secret_eligible == 'true' && secrets.OPENAI_API_KEY || '' }}
-          OPENAI_BASE_URL: ${{ matrix.live == 'true' && needs.resolve_target.outputs.secret_eligible == 'true' && secrets.OPENAI_BASE_URL || '' }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$REPORT_DIR" "$BUNDLE_DIR" "$SUMMARY_DIR"
-
-          repeat="$KOVA_LANE_REPEAT"
-
-          args=(
-            matrix run
-            --profile "$PROFILE"
-            --target "local-build:${GITHUB_WORKSPACE}"
-            --include "$INCLUDE_FILTERS"
-            --auth "$AUTH_MODE"
-            --parallel 1
-            --repeat "$repeat"
-            --timeout-ms "$KOVA_SCENARIO_TIMEOUT_MS"
-            --report-dir "$REPORT_DIR"
-            --execute
-            --json
-          )
-
-          if [[ "$AUTH_MODE" == "live" ]]; then
-            args+=(--model "$PERFORMANCE_MODEL_ID")
-          fi
-          if [[ "$MATRIX_DEEP_PROFILE" == "true" ]]; then
-            args+=(--deep-profile)
-          fi
-          if [[ "$FAIL_ON_REGRESSION" == "true" ]]; then
-            args+=(--gate)
-          fi
-
-          log_path="$REPORT_DIR/${LANE_ID}.log"
-          set +e
-          kova "${args[@]}" 2>&1 | tee "$log_path"
-          status=${PIPESTATUS[0]}
-          set -e
-
-          report_json="$(node "$PERFORMANCE_HELPER_DIR/scripts/lib/kova-report-selector.mjs" --report-dir "$REPORT_DIR")"
-          report_md="${report_json%.json}.md"
-          echo "status=$status" >> "$GITHUB_OUTPUT"
-          echo "report_json=$report_json" >> "$GITHUB_OUTPUT"
-          echo "report_md=$report_md" >> "$GITHUB_OUTPUT"
-
-          set +e
-          node --import tsx "$PERFORMANCE_HELPER_DIR/scripts/lib/kova-workflow-evidence.mts" \
-            --plan "$KOVA_PLAN_JSON" \
-            --report "$report_json" \
-            --profile "$PROFILE" \
-            --target "local-build:${GITHUB_WORKSPACE}" \
-            --repeat "$repeat" \
-            --include "$INCLUDE_FILTERS" \
-            --auth "$AUTH_MODE" \
-            --model "$PERFORMANCE_MODEL_ID"
-          evidence_status=$?
-          set -e
-
-          effective_status="$status"
-          if [[ "$evidence_status" == "0" && "$FAIL_ON_REGRESSION" == "true" && "$status" != "0" ]]; then
-            gate_args=("$report_json")
-            if [[ "$KOVA_REF" == "$KOVA_CANONICAL_CONFIG_REF" || "$KOVA_REF" == "$KOVA_LEGACY_LIST_CONFIG_REF" ]]; then
-              gate_args+=(--require-instrumented-performance-contract)
-            fi
-            if node --import tsx "$PERFORMANCE_HELPER_DIR/scripts/lib/kova-report-gate.mts" "${gate_args[@]}"
-            then
-              effective_status=0
-              {
-                echo "Kova returned a non-zero release-gate verdict, but the trusted report adapter found only filtered coverage or profiling-affected resource thresholds with no baseline regression."
-                echo
-              } >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
-          echo "effective_status=$effective_status" >> "$GITHUB_OUTPUT"
-
-          set +e
-          kova report bundle "$report_json" --output-dir "$BUNDLE_DIR" --json | tee "$BUNDLE_DIR/bundle.json"
-          bundle_status=${PIPESTATUS[0]}
-          set -e
-
-          summary_path="$SUMMARY_DIR/${LANE_ID}.md"
-          summary_args=(node --import tsx "$PERFORMANCE_HELPER_DIR/scripts/kova-ci-summary.mts" --report "$report_json" --output "$summary_path" --lane "$LANE_ID")
-          set +e
-          "${summary_args[@]}"
-          summary_status=$?
-          set -e
-          if [[ "$summary_status" != "0" ]]; then
-            cat > "$summary_path" <<EOF
-          # OpenClaw Performance Report
-
-          - Lane: ${LANE_ID}
-          - Kova report: ${report_json}
-          - Summary generation failed with status ${summary_status}; inspect the Kova report and lane log.
-          EOF
-          fi
-          cat >> "$summary_path" <<EOF
-
-          ## Test scope
-
-          - Repository: ${GITHUB_REPOSITORY}
-          - Tested ref: ${TESTED_REF}
-          - Tested SHA: ${TESTED_SHA}
-          - Workflow ref: ${GITHUB_REF_NAME}
-          - Workflow SHA: ${GITHUB_SHA}
-          - Kova repository: ${KOVA_REPOSITORY}
-          - Kova ref: ${KOVA_REF}
-          - Kova profile: ${PROFILE}
-          - Kova scenario timeout: ${KOVA_SCENARIO_TIMEOUT_MS}ms
-          - Lane auth: ${AUTH_MODE}
-          - Lane model: ${PERFORMANCE_MODEL_ID}
-          - Lane repeat: ${repeat}
-          - Include filters: ${INCLUDE_FILTERS}
-          EOF
-          cat "$summary_path" >> "$GITHUB_STEP_SUMMARY"
-
-          if [[ "$evidence_status" != "0" || "$bundle_status" != "0" || "$summary_status" != "0" ]]; then
+          [[ "$(python3 -I -S "$CI_GIT_OWNER" --git 0 -C "$PERFORMANCE_HELPER_DIR" rev-parse HEAD)" == "$WORKFLOW_SHA" ]]
+          [[ "$(python3 -I -S "$CI_GIT_OWNER" --git 0 rev-parse HEAD)" == "$EXPECTED_TESTED_SHA" ]]
+          if [[ "$MATRIX_LIVE" == true && -z "${OPENAI_API_KEY:-}" ]]; then
+            echo "::error::Selected live QA Lab lane requires OPENAI_API_KEY."
             exit 1
           fi
-          if [[ "$FAIL_ON_REGRESSION" == "true" && "$effective_status" != "0" ]]; then
-            exit "$effective_status"
-          fi
+          model="$PERFORMANCE_MODEL_ID"
+          [[ "$MATRIX_LIVE" != true ]] || model="openai/$model"
+          repeat="$REQUESTED_REPEAT"
+          [[ "$MATRIX_REPEAT" == input ]] || repeat="$MATRIX_REPEAT"
+          lane="$LANE_ID"
+          [[ "${PERFORMANCE_MODE:-}" != gateway-cold-turn-calibration ]] || lane=gateway-cold-turn-calibration
+          args=(--target-root "$GITHUB_WORKSPACE" --output-dir "$REPORT_DIR"
+            --profile "$PROFILE" --repeat "$repeat" --lane "$lane" --model "$model")
+          [[ "$FAIL_ON_REGRESSION" != true ]] || args+=(--gate)
+          mkdir -p "$REPORT_DIR"
+          cd "$PERFORMANCE_HELPER_DIR"
+          export TSX_TSCONFIG_PATH="$PERFORMANCE_HELPER_DIR/tsconfig.json"
+          node --import "$PERFORMANCE_HELPER_DIR/scripts/tsx.mjs" \
+            "$PERFORMANCE_HELPER_DIR/extensions/qa-lab/src/performance-cli.mts" "${args[@]}"
 
-      - name: Calibrate Gateway cold-turn resources
-        if: ${{ steps.lane.outputs.run == 'true' && inputs.mode == 'gateway-cold-turn-calibration' }}
+      - name: Set up isolated result runtime
+        if: steps.lane.outputs.run == 'true' && matrix.live != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+
+      - name: Run isolated QA Lab performance
+        if: steps.lane.outputs.run == 'true' && matrix.live != 'true'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          ISOLATED_LANE: ${{ matrix.lane }}
+          ISOLATED_OUTPUT: ${{ github.workspace }}/.artifacts/qa-performance/${{ matrix.lane }}
+        shell: bash
+        run: &run_isolated_qa |
+          set -euo pipefail
+          lane="$ISOLATED_LANE"
+          [[ "${PERFORMANCE_MODE:-}" != gateway-cold-turn-calibration ]] || lane=gateway-cold-turn-calibration
+          repeat="$REQUESTED_REPEAT"
+          [[ "${MATRIX_REPEAT:-input}" == input ]] || repeat="$MATRIX_REPEAT"
+          source_script="$GITHUB_WORKSPACE/scripts/openclaw-performance-crabbox.sh"
+          script_sha="$(sha256sum "$source_script" | cut -d' ' -f1)"
+          root_script="/usr/local/libexec/openclaw-performance-${script_sha}.sh"
+          status=0
+          sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            /bin/bash -c 'install -D -o root -g root -m 0755 "$1" "$2"; shift 2; exec "$0" native "$@"' \
+            "$root_script" "$source_script" "$root_script" "$lane" "$EXPECTED_TESTED_SHA" "$WORKFLOW_SHA" \
+            "$PROFILE" "$repeat" "$FAIL_ON_REGRESSION" "$ISOLATED_OUTPUT" "${SOURCE_PERF_BASELINE_DIR:-}" \
+            "$HOME" "$RUNNER_TEMP" "$PERFORMANCE_MODEL_ID" "$GITHUB_WORKSPACE" || status=$?
+          if ((status == 0)) && [[ "$ISOLATED_LANE" == source ]]; then
+            cat "$ISOLATED_OUTPUT/qa-performance.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+      - name: Finalize QA Lab execution
+        if: ${{ always() && steps.lane.outputs.run == 'true' }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          umask 077
-          proof_root="$(mktemp -d /tmp/openclaw-calibration.XXXXXXXX)"
-          export OCM_HOME="$proof_root/ocm"
-          install -d -m 0700 "$OCM_HOME" "$OCM_HOME/envs" "$REPORT_DIR" "$BUNDLE_DIR" "$SUMMARY_DIR"
+          mkdir -p "$REPORT_DIR"
+          printf '{"jobStatus":"%s","targetSha":"%s","harnessSha":"%s"}\n' \
+            "$JOB_STATUS" "$EXPECTED_TESTED_SHA" "$WORKFLOW_SHA" > "$REPORT_DIR/execution.json"
 
-          run_status=0
-          kova run --target "local-build:$GITHUB_WORKSPACE" \
-            --scenario gateway-cold-turn-calibration --state mock-openai-provider --auth mock \
-            --repeat "$REQUESTED_REPEAT" --resource-sample-interval-ms 250 \
-            --report-dir "$REPORT_DIR" --execute --json | tee "$BUNDLE_DIR/run.json" || run_status=$?
-          report_json="$(node "$PERFORMANCE_HELPER_DIR/scripts/lib/kova-report-selector.mjs" --report-dir "$REPORT_DIR")"
-          kova report bundle "$report_json" --output-dir "$BUNDLE_DIR" --json | tee "$BUNDLE_DIR/bundle.json"
-          if [[ "$run_status" != "0" ]]; then
-            exit "$run_status"
-          fi
-
-          build_info="$GITHUB_WORKSPACE/dist/build-info.json"
-          if ! jq -e --arg sha "$TESTED_SHA" '.commit == $sha' "$build_info" > /dev/null; then
-            echo "::error::OpenClaw build commit differs from the resolved calibration target."
-            exit 1
-          fi
-          cp "$build_info" "$BUNDLE_DIR/build-info.json"
-          if ! jq -e '.targetCleanup.status | IN("removed", "already-absent")' "$report_json" > /dev/null; then
-            echo "::error::The calibration runtime was not removed."
-            exit 1
-          fi
-          node "$KOVA_SRC/support/read-gateway-cold-turn-calibration.mjs" "$report_json" > "$proof_root/sample.json"
-          if ! jq -e --argjson count "$REQUESTED_REPEAT" \
-            '([.samples[].repeat] == [range(1; $count + 1)]) and all(.samples[]; .cleanup | IN("destroyed", "already-absent"))' \
-            "$proof_root/sample.json" > /dev/null; then
-            echo "::error::The calibration report does not contain every requested repeat and its cleanup."
-            exit 1
-          fi
-          kova_sha="$(python3 -I -S "$CI_GIT_OWNER" --git 0 -C "$KOVA_SRC" rev-parse HEAD)"
-          jq --arg testedSha "$TESTED_SHA" --arg workflowSha "$GITHUB_SHA" --arg kovaSha "$kova_sha" \
-            '. + {$testedSha, $workflowSha, $kovaSha}' "$proof_root/sample.json" > "$BUNDLE_DIR/gateway-cold-turn-calibration.json"
-          {
-            echo "### Gateway cold-turn calibration"
-            echo
-            echo "Tested SHA: $TESTED_SHA"
-            echo "Samples: $REQUESTED_REPEAT"
-            echo "The workflow artifact contains the measurement receipt, Kova report, and raw sample bundle."
-          } | tee "$SUMMARY_DIR/${LANE_ID}.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Validate Kova evidence
+      - name: Validate QA Lab artifacts
         if: ${{ always() && steps.lane.outputs.run == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
-          missing=0
-          if ! node "$PERFORMANCE_HELPER_DIR/scripts/lib/kova-report-selector.mjs" --report-dir "$REPORT_DIR" >/dev/null; then
-            echo "::error::Exactly one full Kova JSON report is required for ${LANE_ID}."
-            missing=1
-          fi
-          if [[ ! -s "$BUNDLE_DIR/bundle.json" ]]; then
-            echo "::error::Kova bundle evidence is missing for ${LANE_ID}."
-            missing=1
-          fi
-          if [[ ! -s "$SUMMARY_DIR/${LANE_ID}.md" ]]; then
-            echo "::error::Kova summary evidence is missing for ${LANE_ID}."
-            missing=1
-          fi
-          if [[ "$missing" != "0" ]]; then
-            exit 1
-          fi
+          test -s "$REPORT_DIR/qa-performance.json"
+          test -s "$REPORT_DIR/qa-performance.md"
+          cat "$REPORT_DIR/qa-performance.md" >> "$GITHUB_STEP_SUMMARY"
 
-      # npm writes its own stack for "Exit handler never called!" only to its debug log,
-      # which stays on the runner (#204375). Keep it with the lane report.
-      - name: Keep npm debug logs with the Kova report
+      - name: Upload QA Lab artifacts
         if: ${{ always() && steps.lane.outputs.run == 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          logs="$HOME/.npm/_logs"
-          if compgen -G "$logs/*-debug-0.log" > /dev/null; then
-            mkdir -p "$REPORT_DIR/npm-logs"
-            cp "$logs"/*-debug-0.log "$REPORT_DIR/npm-logs/"
-          fi
-
-      - name: Upload Kova artifacts
-        id: upload_kova_artifacts
-        if: ${{ always() && steps.lane.outputs.run == 'true' }}
-        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openclaw-performance-${{ matrix.lane }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            .artifacts/kova/reports/${{ matrix.lane }}
-            .artifacts/kova/bundles/${{ matrix.lane }}
-            .artifacts/kova/summaries/${{ matrix.lane }}.md
+          name: qa-performance-${{ matrix.lane }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/qa-performance/${{ matrix.lane }}
           if-no-files-found: error
-          retention-days: ${{ matrix.deep_profile == 'true' && 14 || 30 }}
-
-      - name: Report Kova artifact transport retry
-        if: ${{ always() && steps.lane.outputs.run == 'true' && steps.upload_kova_artifacts.outcome == 'failure' }}
-        run: echo "::warning::Kova artifact upload failed; retrying artifact transport once."
-
-      - name: Retry Kova artifact upload
-        if: ${{ always() && steps.lane.outputs.run == 'true' && steps.upload_kova_artifacts.outcome == 'failure' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: openclaw-performance-${{ matrix.lane }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            .artifacts/kova/reports/${{ matrix.lane }}
-            .artifacts/kova/bundles/${{ matrix.lane }}
-            .artifacts/kova/summaries/${{ matrix.lane }}.md
-          if-no-files-found: error
-          retention-days: ${{ matrix.deep_profile == 'true' && 14 || 30 }}
-          overwrite: true
+          include-hidden-files: true
+          retention-days: 30
 
   source_performance:
     name: OpenClaw source performance probes
     needs: resolve_target
-    if: ${{ github.event_name == 'schedule' || inputs.mode == 'kova' }}
+    if: ${{ github.event_name == 'schedule' || inputs.mode == 'qa-lab' }}
     runs-on: *linux_runner_large
     timeout-minutes: 120
     env:
@@ -854,6 +483,8 @@ jobs:
       TESTED_REF: ${{ needs.resolve_target.outputs.tested_ref }}
       TESTED_SHA: ${{ needs.resolve_target.outputs.tested_sha }}
       REQUESTED_REPEAT: ${{ inputs.repeat || '3' }}
+      PROFILE: ${{ inputs.profile || 'diagnostic' }}
+      FAIL_ON_REGRESSION: ${{ inputs.fail_on_regression || 'false' }}
     steps:
       - name: Prepare Git owner
         uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
@@ -861,25 +492,19 @@ jobs:
       - name: Checkout OpenClaw source target
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve_target.outputs.checkout_ref }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Checkout source performance helpers
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
           ref: ${{ github.workflow_sha }}
-          path: .artifacts/performance-workflow
           fetch-depth: 1
           persist-credentials: false
 
       - name: Record source performance revision
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
           tested_sha="$(python3 -I -S "$CI_GIT_OWNER" --git 0 rev-parse HEAD)"
-          if [[ "$tested_sha" != "$EXPECTED_TESTED_SHA" ]]; then
-            echo "::error::Checked out ${tested_sha}, expected resolved target ${EXPECTED_TESTED_SHA}."
+          if [[ "$tested_sha" != "$WORKFLOW_SHA" ]]; then
+            echo "::error::Controller checkout differs from the workflow revision."
             exit 1
           fi
           {
@@ -889,15 +514,11 @@ jobs:
             echo "Workflow SHA: ${GITHUB_SHA}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Stage trusted source setup action graph
-        shell: bash
-        run: *stage_trusted_performance_setup
-
       - name: Set up source performance environment
-        uses: ./.artifacts/performance-workflow/.github/actions/setup-node-env
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          cache-mode: ${{ needs.resolve_target.outputs.cache_write_allowed == 'true' && 'restore' || 'off' }}
-          install-bun: "false"
+          node-version: "24.22.1"
+          package-manager-cache: false
 
       - name: Fetch previous source performance baseline
         env:
@@ -915,12 +536,11 @@ jobs:
           from ci_git_owner import run_git, git_output, GitFailure, FetchTimeout, check_cancelled, checkout_environment, fetch, git_auth_environment
 
           if os.environ.get("QUALIFICATION_DISPATCH") == "true":
-              # Historical report deltas are advisory; qualification gates use the pinned Kova fixture.
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
                   output.write("Source report baseline: advisory-not-compared (frozen qualification does not read the moving reports branch).\n")
               raise SystemExit(0)
 
-          reports = ".artifacts/clawgrit-baseline"
+          reports = str(Path(os.environ["RUNNER_TEMP"]) / "openclaw-source-baseline")
           Path(reports).mkdir(parents=True, exist_ok=True)
           remote = "https://github.com/openclaw/clawgrit-reports.git"
           token = os.environ.pop("GH_TOKEN")
@@ -941,7 +561,6 @@ jobs:
               raise SystemExit(0)
           ref_slug = re.sub(rb"[^A-Za-z0-9._-]", b"-", os.environ["TESTED_REF"].encode()).decode()
           pointer = f"openclaw-performance/{ref_slug}/latest-mock-provider.json"
-          # Only a successful empty tree lookup proves absence; failed reads are terminal.
           if not git_output(reports, "ls-tree", "--name-only", "FETCH_HEAD", "--", pointer).rstrip("\n"):
               summary(f"No previous source performance baseline exists for {os.environ['TESTED_REF']}.")
               raise SystemExit(0)
@@ -966,220 +585,24 @@ jobs:
           PYTHON
 
       - name: Run OpenClaw source performance probes
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          ISOLATED_LANE: source
+          ISOLATED_OUTPUT: ${{ github.workspace }}/.artifacts/openclaw-performance/source/mock-provider
+        shell: bash
+        run: *run_isolated_qa
+
+      - name: Finalize source performance execution
+        if: ${{ always() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          source_runs="$REQUESTED_REPEAT"
-          if ! [[ "$source_runs" =~ ^[0-9]+$ ]] || [[ "$source_runs" -lt 1 ]]; then
-            source_runs=3
-          fi
-
-          mkdir -p "$SOURCE_PERF_DIR/mock-hello"
-          if ! node -e "const fs=require('node:fs'); const scripts=require('./package.json').scripts||{}; const extensionProbe=['scripts/profile-extension-memory.mts','scripts/profile-extension-memory.mjs'].some((entry)=>fs.existsSync(entry)); process.exit(scripts['test:gateway:cpu-scenarios'] && scripts['test:extensions:memory'] && scripts.openclaw && fs.existsSync('openclaw.mjs') && extensionProbe ? 0 : 1)"; then
-            cat > "$SOURCE_PERF_DIR/index.md" <<EOF
-          # OpenClaw Source Performance
-
-          Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)
-
-          Source probes skipped for this tested ref because one or more probe entry points are not present in the checked-out source tree.
-
-          ## Test scope
-
-          - Tested ref: ${TESTED_REF}
-          - Tested SHA: ${TESTED_SHA}
-          - Required scripts: test:gateway:cpu-scenarios, test:extensions:memory, openclaw, openclaw.mjs, scripts/profile-extension-memory.{mts,mjs}
-          EOF
-            cat "$SOURCE_PERF_DIR/index.md" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          # Run the narrower build only when the candidate advertises the profile.
-          if [[ -f scripts/build-all.mts ]] && \
-            node --import tsx scripts/build-all.mts --help | grep -Fxq '  sourcePerformance'; then
-            OPENCLAW_BUILD_PRIVATE_QA=1 node --import tsx scripts/build-all.mts sourcePerformance
-          elif [[ -f scripts/build-all.mjs ]] && \
-            node scripts/build-all.mjs --help | grep -Fxq '  sourcePerformance'; then
-            OPENCLAW_BUILD_PRIVATE_QA=1 node scripts/build-all.mjs sourcePerformance
-          else
-            pnpm build
-          fi
-
-          supported_startup_cases="$(
-            node --import tsx scripts/bench-gateway-startup.ts --help |
-              sed -n 's/^  \([[:alnum:]_-][[:alnum:]_-]*\) (.*/\1/p'
-          )"
-          startup_case_args=()
-          for startup_case in default skipChannels preparedRuntimeCatalogStall preparedRuntimeScaleOne preparedRuntimeScaleMany oneInternalHook allInternalHooks fiftyPlugins fiftyStartupLazyPlugins; do
-            if grep -Fxq "$startup_case" <<<"$supported_startup_cases"; then
-              startup_case_args+=(--startup-case "$startup_case")
-            fi
-          done
-          if [[ " ${startup_case_args[*]} " != *" --startup-case default "* ]]; then
-            echo "The target startup benchmark did not advertise its required default case." >&2
-            exit 1
-          fi
-
-          pnpm test:gateway:cpu-scenarios \
-            --output-dir "$SOURCE_PERF_DIR/gateway-cpu" \
-            --runs "$source_runs" \
-            --warmup 1 \
-            --skip-qa \
-            "${startup_case_args[@]}"
-
-          pnpm test:extensions:memory \
-            -- --json "$SOURCE_PERF_DIR/extension-memory.json"
-
-          for run_index in $(seq 1 "$source_runs"); do
-            run_dir="$SOURCE_PERF_DIR/mock-hello/run-$(printf '%03d' "$run_index")"
-            pnpm openclaw qa suite \
-              --provider-mode mock-openai \
-              --model "mock-openai/${PERFORMANCE_MODEL_ID}" \
-              --concurrency 1 \
-              --output-dir "$(realpath --relative-to="$GITHUB_WORKSPACE" "$run_dir")" \
-              --scenario channel-chat-baseline
-          done
-
-          gateway_home="$(mktemp -d)"
-          gateway_readiness_home="$(mktemp -d)"
-          gateway_port="$(node -e "const net=require('node:net'); const s=net.createServer(); s.listen(0,'127.0.0.1',()=>{ console.log(s.address().port); s.close(); });")"
-          gateway_token="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
-          gateway_state="$gateway_home/.openclaw"
-          gateway_config="$gateway_state/openclaw.json"
-          gateway_readiness_state="$gateway_readiness_home/.openclaw"
-          gateway_readiness_config="$gateway_readiness_state/openclaw.json"
-          gateway_log="$SOURCE_PERF_DIR/cli-gateway.log"
-          gateway_readiness_log="$SOURCE_PERF_DIR/cli-gateway-readiness.log"
-          gateway_pid=""
-          mkdir -p "$gateway_state" "$gateway_readiness_state"
-          catalog_refresh_config=""
-          # Frozen release candidates can predate this config key. Inspect the
-          # target schema so the trusted harness never writes invalid config.
-          if rg -q 'catalogRefresh:' src/config/zod-schema.core.ts; then
-            catalog_refresh_config='    "models": { "catalogRefresh": { "enabled": false } },'
-          fi
-          # Candidates before heartbeat moved to Automations still schedule one
-          # unless the retired agents.defaults.heartbeat key disables it.
-          heartbeat_config=""
-          if rg -q 'heartbeat:' src/config/zod-schema.agent-defaults.ts; then
-            heartbeat_config='    "agents": { "defaults": { "heartbeat": { "every": "0m" } } },'
-          fi
-          cat > "$gateway_config" <<EOF
-          {
-          ${heartbeat_config}
-            "browser": { "enabled": false },
-          ${catalog_refresh_config}
-            "update": { "checkOnStart": false },
-            "gateway": {
-              "mode": "local",
-              "port": ${gateway_port},
-              "bind": "loopback",
-              "auth": { "mode": "token" },
-              "controlUi": { "enabled": false },
-              "tailscale": { "mode": "off" }
-            },
-            "plugins": {
-              "enabled": true,
-              "entries": { "browser": { "enabled": false } }
-            }
-          }
-          EOF
-          cp "$gateway_config" "$gateway_readiness_config"
-          : > "$gateway_readiness_log"
-          cleanup_gateway() {
-            if [[ -n "${gateway_pid:-}" ]] && kill -0 "$gateway_pid" 2>/dev/null; then
-              kill "$gateway_pid" 2>/dev/null || true
-              wait "$gateway_pid" 2>/dev/null || true
-            fi
-            rm -rf "$gateway_home" "$gateway_readiness_home"
-          }
-          trap cleanup_gateway EXIT
-          OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_HOME="$gateway_home" OPENCLAW_STATE_DIR="$gateway_state" OPENCLAW_CONFIG_PATH="$gateway_config" OPENCLAW_GATEWAY_PORT="$gateway_port" OPENCLAW_SKIP_CHANNELS=1 OPENCLAW_SKIP_CRON=1 \
-            node dist/entry.js gateway run --bind loopback --port "$gateway_port" --auth token --allow-unconfigured --force \
-            >"$gateway_log" 2>&1 &
-          gateway_pid="$!"
-
-          gateway_ready_timeout_seconds=120
-          gateway_probe_timeout_seconds=5
-          gateway_ready_deadline=$((SECONDS + gateway_ready_timeout_seconds))
-          while true; do
-            gateway_ready_remaining=$((gateway_ready_deadline - SECONDS))
-            if (( gateway_ready_remaining <= 0 )); then
-              cat "$gateway_log" >&2
-              echo "Timed out after ${gateway_ready_timeout_seconds}s waiting for gateway health." >&2
-              exit 1
-            fi
-            # Clamp each probe to the remaining startup budget so a stalled response cannot multiply the wait.
-            gateway_probe_timeout="$gateway_ready_remaining"
-            if (( gateway_probe_timeout > gateway_probe_timeout_seconds )); then
-              gateway_probe_timeout="$gateway_probe_timeout_seconds"
-            fi
-            if curl -fsS --connect-timeout 2 --max-time "$gateway_probe_timeout" "http://127.0.0.1:${gateway_port}/healthz" >/dev/null; then
-              break
-            fi
-            if ! kill -0 "$gateway_pid" 2>/dev/null; then
-              cat "$gateway_log" >&2
-              exit 1
-            fi
-            sleep 1
-          done
-
-          # Exercise the same shared-secret WebSocket path without creating benchmark device state.
-          while true; do
-            gateway_ready_remaining=$((gateway_ready_deadline - SECONDS))
-            if (( gateway_ready_remaining <= 0 )); then
-              cat "$gateway_log" >&2
-              cat "$gateway_readiness_log" >&2
-              echo "Timed out after ${gateway_ready_timeout_seconds}s waiting for gateway WebSocket health." >&2
-              exit 1
-            fi
-            gateway_ready_remaining_ms=$((gateway_ready_remaining * 1000))
-            if OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_HOME="$gateway_readiness_home" OPENCLAW_STATE_DIR="$gateway_readiness_state" OPENCLAW_CONFIG_PATH="$gateway_readiness_config" \
-              node dist/entry.js gateway health \
-                --port "$gateway_port" \
-                --timeout "$gateway_ready_remaining_ms" \
-                --json >"$gateway_readiness_log" 2>&1; then
-              break
-            fi
-            if ! kill -0 "$gateway_pid" 2>/dev/null; then
-              cat "$gateway_log" >&2
-              cat "$gateway_readiness_log" >&2
-              exit 1
-            fi
-            # Pace fast transport failures without extending the shared startup deadline.
-            gateway_ready_remaining=$((gateway_ready_deadline - SECONDS))
-            if (( gateway_ready_remaining > 0 )); then
-              sleep 1
-            fi
-          done
-
-          OPENCLAW_GATEWAY_TOKEN="$gateway_token" OPENCLAW_HOME="$gateway_home" OPENCLAW_STATE_DIR="$gateway_state" OPENCLAW_CONFIG_PATH="$gateway_config" OPENCLAW_GATEWAY_PORT="$gateway_port" \
-            node --import tsx "$PERFORMANCE_HELPER_DIR/scripts/bench-cli-startup.ts" \
-            --entry "$GITHUB_WORKSPACE/openclaw.mjs" \
-            --case gatewayHealthJsonWarmState \
-            --case gatewayHealthJsonFreshState \
-            --case configGetGatewayPort \
-            --runs "$source_runs" \
-            --warmup 1 \
-            --output "$SOURCE_PERF_DIR/cli-startup.json"
-          cleanup_gateway
-          trap - EXIT
-
-          if node -e "const fs=require('node:fs'); const scripts=require('./package.json').scripts||{}; process.exit(scripts['test:sqlite:perf:smoke'] && fs.existsSync('scripts/bench-sqlite-state.ts') ? 0 : 1)"; then
-            pnpm test:sqlite:perf:smoke
-            cp .artifacts/sqlite-perf/smoke.json "$SOURCE_PERF_DIR/sqlite-perf-smoke.json"
-          else
-            echo "SQLite state smoke probe is not available in ${TESTED_REF}; continuing with the remaining source probes." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          summary_args=(node --import tsx "$PERFORMANCE_HELPER_DIR/scripts/openclaw-performance-source-summary.mts" \
-            --source-dir "$SOURCE_PERF_DIR" \
-            --output "$SOURCE_PERF_DIR/index.md")
-          if [[ -n "${SOURCE_PERF_BASELINE_DIR:-}" && -d "$SOURCE_PERF_BASELINE_DIR" ]]; then
-            summary_args+=(--baseline-source-dir "$SOURCE_PERF_BASELINE_DIR")
-          fi
-          "${summary_args[@]}"
-
-          cat "$SOURCE_PERF_DIR/index.md" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$SOURCE_PERF_DIR"
+          printf '{"jobStatus":"%s","targetSha":"%s","harnessSha":"%s"}\n' \
+            "$JOB_STATUS" "$EXPECTED_TESTED_SHA" "$WORKFLOW_SHA" > "$SOURCE_PERF_DIR/execution.json"
 
       - name: Upload source performance artifacts
         id: upload_source_performance_artifacts
@@ -1208,8 +631,8 @@ jobs:
 
   publish:
     name: Publish ${{ matrix.title }} report
-    needs: [resolve_target, kova, source_performance]
-    if: ${{ always() && (github.event_name == 'schedule' || inputs.mode == 'kova') && needs.resolve_target.outputs.secret_eligible == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_reports == true)) && needs.resolve_target.result == 'success' && needs.kova.result != 'cancelled' && needs.source_performance.result != 'cancelled' }}
+    needs: [resolve_target, qa_lab, source_performance]
+    if: ${{ always() && (github.event_name == 'schedule' || inputs.mode == 'qa-lab') && needs.resolve_target.outputs.secret_eligible == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_reports == true)) && needs.resolve_target.result == 'success' && needs.qa_lab.result != 'cancelled' && needs.source_performance.result != 'cancelled' }}
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 30
     permissions:
@@ -1225,15 +648,12 @@ jobs:
             title: mock deep profile
           - lane: live-openai-candidate
             title: live OpenAI candidate
-    # Serialize each lane through merge so its shared latest pointer cannot race.
     concurrency:
-      group: ${{ format('openclaw-performance-publish-{0}', matrix.lane) }}
+      group: openclaw-performance-publish-clawgrit-reports-main
       cancel-in-progress: false
       queue: max
     env:
       LANE_ID: ${{ matrix.lane }}
-      PERFORMANCE_PUBLISHER_HELPER: ${{ github.workspace }}/scripts/lib/kova-report-publish-files.mjs
-      PERFORMANCE_REPORT_SELECTOR: ${{ github.workspace }}/scripts/lib/kova-report-selector.mjs
       PUBLISHED_REPORT_MAX_FILE_BYTES: "50000000"
       REPORT_PUBLISH_REQUIRED: ${{ github.event_name == 'schedule' || inputs.profile == 'release' }}
     steps:
@@ -1261,15 +681,13 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: |
-            scripts/lib/kova-report-publish-files.mjs
-            scripts/lib/kova-report-selector.mjs
             .github/actions/publish-generated-pr
             .github/actions/create-generated-pr-tokens
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Resolve Kova artifact
+      - name: Resolve QA Lab artifact
         id: artifact
         if: steps.lane.outputs.run == 'true'
         continue-on-error: ${{ env.REPORT_PUBLISH_REQUIRED != 'true' }}
@@ -1279,10 +697,10 @@ jobs:
         run: |
           set -euo pipefail
           annotation="$([[ "$REPORT_PUBLISH_REQUIRED" == "true" ]] && printf error || printf warning)"
-          prefix="openclaw-performance-${LANE_ID}-${GITHUB_RUN_ID}-"
+          prefix="qa-performance-${LANE_ID}-${GITHUB_RUN_ID}-"
           source_prefix="openclaw-performance-source-${GITHUB_RUN_ID}-"
           if ! artifacts="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | [.id, .name] | @tsv')"; then
-            echo "::${annotation}::Unable to list Kova artifacts for this workflow run."
+            echo "::${annotation}::Unable to list QA Lab artifacts for this workflow run."
             exit 1
           fi
 
@@ -1309,7 +727,7 @@ jobs:
           done <<< "$artifacts"
 
           if [[ -z "$artifact_id" ]]; then
-            echo "::${annotation}::No Kova artifact is available for ${LANE_ID} through attempt ${GITHUB_RUN_ATTEMPT}."
+            echo "::${annotation}::No QA Lab artifact is available for ${LANE_ID} through attempt ${GITHUB_RUN_ATTEMPT}."
             exit 1
           fi
           artifact_ids="$artifact_id"
@@ -1340,7 +758,7 @@ jobs:
           echo "input_root=$input_root" >> "$GITHUB_OUTPUT"
           echo "reports_root=$reports_root" >> "$GITHUB_OUTPUT"
 
-      - name: Download Kova artifacts
+      - name: Download QA Lab artifacts
         id: download
         if: steps.artifact.outputs.id != ''
         continue-on-error: ${{ env.REPORT_PUBLISH_REQUIRED != 'true' }}
@@ -1381,57 +799,24 @@ jobs:
             exit 1
           fi
           if [[ ! "$ARTIFACT_ID" =~ ^[0-9]+$ || ! "$PRODUCER_ATTEMPT" =~ ^[0-9]+$ || "$PRODUCER_ATTEMPT" -gt "$GITHUB_RUN_ATTEMPT" || ! "$SOURCE_PRODUCER_ATTEMPT" =~ ^[0-9]+$ || "$SOURCE_PRODUCER_ATTEMPT" -gt "$GITHUB_RUN_ATTEMPT" ]]; then
-            echo "::${annotation}::Kova artifact attempt metadata is invalid."
+            echo "::${annotation}::QA Lab artifact attempt metadata is invalid."
             exit 1
           fi
 
-          # download-artifact extracts one ID directly, but nests multiple IDs
-          # under artifact names. Recursive Kova lookup supports both layouts.
-          mapfile -d '' report_dirs < <(find "$input_root" -type d -path "*/reports/${LANE_ID}" -print0)
-          if [[ "${#report_dirs[@]}" != "1" ]]; then
-            echo "::${annotation}::Expected exactly one Kova report directory for ${LANE_ID}; found ${#report_dirs[@]}."
+          mapfile -d '' report_files < <(find "$input_root" -type f -name qa-performance.json -not -path '*openclaw-performance-source-*' -print0)
+          [[ "${#report_files[@]}" == 1 ]] || { echo "::${annotation}::Exactly one QA Lab report is required."; exit 1; }
+          report_json="$(realpath "${report_files[0]}")"
+          report_md="${report_json%.json}.md"
+          [[ "$report_json" == "$input_root/"* && -s "$report_json" && -s "$report_md" && ! -L "$report_md" ]] || exit 1
+          summary="$report_md"
+          if find "$input_root" -type l -print -quit | grep -q . || find "$input_root" ! -type d ! -type f -print -quit | grep -q .; then
+            echo "::${annotation}::QA Lab artifact contains a symlink or special file."
             exit 1
           fi
-          if ! report_json="$(node "$PERFORMANCE_REPORT_SELECTOR" --report-dir "${report_dirs[0]}")"; then
-            echo "::${annotation}::Exactly one full Kova JSON report is required for ${LANE_ID}."
-            exit 1
-          fi
-          report_json="$(realpath "$report_json")"
-          if [[ "$report_json" != "$input_root/"* || ! -s "$report_json" ]]; then
-            echo "::${annotation}::Kova JSON report is outside the downloaded artifact or empty."
-            exit 1
-          fi
-          report_md_path="${report_json%.json}.md"
-          if [[ -e "$report_md_path" ]]; then
-            if [[ ! -f "$report_md_path" || -L "$report_md_path" ]]; then
-              echo "::${annotation}::Kova Markdown report is not a canonical artifact file."
-              exit 1
-            fi
-            report_md="$(realpath "$report_md_path")"
-            if [[ "$report_md" != "$input_root/"* ]]; then
-              echo "::${annotation}::Kova Markdown report escaped the downloaded artifact."
-              exit 1
-            fi
-          else
-            report_md=""
-          fi
-
-          mapfile -d '' summaries < <(find "$input_root" -type f -path "*/summaries/${LANE_ID}.md" -print0)
-          mapfile -d '' bundles < <(find "$input_root" -type d -path "*/bundles/${LANE_ID}" -print0)
-          if [[ "${#summaries[@]}" != "1" || "${#bundles[@]}" != "1" ]]; then
-            echo "::${annotation}::Kova summary or bundle is missing for ${LANE_ID}."
-            exit 1
-          fi
-          summary="$(realpath "${summaries[0]}")"
-          bundle="$(realpath "${bundles[0]}")"
-          if [[ "$summary" != "$input_root/"* || "$bundle" != "$input_root/"* || ! -s "$summary" ]]; then
-            echo "::${annotation}::Kova summary or bundle escaped the downloaded artifact."
-            exit 1
-          fi
-          if find "$bundle" -type l -print -quit | grep -q . || find "$bundle" ! -type d ! -type f -print -quit | grep -q .; then
-            echo "::${annotation}::Kova bundle contains a symlink or special file."
-            exit 1
-          fi
+          while IFS= read -r -d '' file; do
+            size="$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file")"
+            ((size > 0 && size <= PUBLISHED_REPORT_MAX_FILE_BYTES)) || exit 1
+          done < <(printf '%s\0' "$report_json" "$report_md")
 
           source_dir=""
           if [[ "$LANE_ID" == "mock-provider" ]]; then
@@ -1439,8 +824,6 @@ jobs:
               echo "::${annotation}::Source probe artifact attempt metadata is missing."
               exit 1
             fi
-            # The mock lane downloads two IDs, so its source artifact is nested
-            # under the immutable artifact name rather than extracted directly.
             source_path="${input_root}/openclaw-performance-source-${GITHUB_RUN_ID}-${SOURCE_PRODUCER_ATTEMPT}/${LANE_ID}"
             if [[ ! -d "$source_path" ]]; then
               echo "::${annotation}::Source probe artifact is missing for ${LANE_ID}."
@@ -1485,7 +868,7 @@ jobs:
           run_slug="${GITHUB_RUN_ID}-${PRODUCER_ATTEMPT}"
           dest_rel="openclaw-performance/${ref_slug}/${run_slug}/${LANE_ID}"
           report_url="https://github.com/openclaw/clawgrit-reports/tree/main/${dest_rel}"
-          existing_report="$(python3 -I -S "$CI_GIT_OWNER" --git 0 -C "$reports_root" ls-tree --name-only HEAD -- "${dest_rel}/report.json")"
+          existing_report="$(python3 -I -S "$CI_GIT_OWNER" --git 0 -C "$reports_root" ls-tree --name-only HEAD -- "${dest_rel}/qa-performance.json")"
           if [[ -n "$existing_report" ]]; then
             {
               echo "### Clawgrit report already published"
@@ -1499,20 +882,37 @@ jobs:
           fi
           dest="${reports_root}/${dest_rel}"
           mkdir -p "$dest"
-          install -m 0644 "$report_json" "$dest/report.json"
+          install -m 0644 "$report_json" "$dest/qa-performance.json"
           if [[ -n "$report_md" ]]; then
-            install -m 0644 "$report_md" "$dest/report.md"
+            install -m 0644 "$report_md" "$dest/qa-performance.md"
           fi
           install -m 0644 "$summary" "$dest/index.md"
           if [[ -n "$source_dir" ]]; then
             mkdir -p "$dest/source"
-            cp -R "$source_dir"/. "$dest/source/"
-            if [[ -f "$source_dir/index.md" ]]; then
+            source_files=(
+              "$source_dir/qa-performance.json"
+              "$source_dir/qa-performance.md"
+              "$source_dir/gateway-cpu/gateway-startup-bench.json"
+              "$source_dir/cli-startup.json"
+              "$source_dir/extension-memory.json"
+              "$source_dir"/mock-hello/*/qa-suite-summary.json
+            )
+            if [[ -f "$source_dir/sqlite-perf-smoke.json" ]]; then
+              source_files+=("$source_dir/sqlite-perf-smoke.json")
+            fi
+            for source_file in "${source_files[@]}"; do
+              [[ -f "$source_file" && ! -L "$source_file" ]] || exit 1
+              size="$(stat -c %s "$source_file" 2>/dev/null || stat -f %z "$source_file")"
+              ((size > 0 && size <= PUBLISHED_REPORT_MAX_FILE_BYTES)) || exit 1
+              filename="${source_file#"$source_dir/"}"
+              mkdir -p "$(dirname "$dest/source/$filename")"
+              install -m 0644 "$source_file" "$dest/source/$filename"
+            done
+            if [[ -f "$source_dir/qa-performance.md" ]]; then
               cat >> "$dest/index.md" <<'EOF'
 
-          ## Source probes
 
-          Additional gateway boot, memory, plugin pressure, mock hello-loop, CLI startup, and SQLite state smoke numbers are in [source/index.md](source/index.md).
+          Additional gateway boot, memory, plugin pressure, mock hello-loop, CLI startup, and SQLite state smoke numbers are in [source/qa-performance.md](source/qa-performance.md).
           EOF
             fi
           fi
@@ -1522,7 +922,7 @@ jobs:
             echo
             echo "## Full diagnostic artifact"
             echo
-            echo "The complete Kova bundle remains in [Actions artifact ${ARTIFACT_ID}](${artifact_url}); its checksum is published under the bundles directory."
+            echo "The complete QA Lab diagnostics remain in [Actions artifact ${ARTIFACT_ID}](${artifact_url})."
           } >> "$dest/index.md"
 
           jq -n \
@@ -1538,12 +938,6 @@ jobs:
             --arg path "$dest_rel" \
             '{repository:$repository,ref:$ref,sha:$sha,tested_ref:$ref,tested_sha:$sha,workflow_ref:$workflow_ref,workflow_sha:$workflow_sha,workflow:$workflow,run_id:$run_id,run_attempt:$run_attempt,lane:$lane,path:$path}' \
             > "${reports_root}/openclaw-performance/${ref_slug}/latest-${LANE_ID}.json"
-
-          node "$PERFORMANCE_PUBLISHER_HELPER" \
-            --bundle-dir "$bundle" \
-            --bundle-destination "$dest/bundles" \
-            --publish-root "$dest" \
-            --max-file-bytes "$PUBLISHED_REPORT_MAX_FILE_BYTES"
 
           echo "already_published=false" >> "$GITHUB_OUTPUT"
           echo "reports_root=$reports_root" >> "$GITHUB_OUTPUT"
@@ -1580,8 +974,8 @@ jobs:
 
   artifact_only_guard:
     name: Verify artifact-only report mode
-    needs: [resolve_target, kova, publish]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'kova' && inputs.publish_reports != true }}
+    needs: [resolve_target, qa_lab, publish]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'qa-lab' && inputs.publish_reports != true }}
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 5
     permissions:
@@ -1600,7 +994,7 @@ jobs:
           {
             echo "### Artifact-only report mode"
             echo
-            echo "Clawgrit report publication stayed disabled; Kova evidence is available only as workflow artifacts."
+            echo "Clawgrit report publication stayed disabled; QA Lab evidence is available only as workflow artifacts."
           } >> "$GITHUB_STEP_SUMMARY"
 
   gateway_concurrency:
@@ -1729,7 +1123,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Keep the controller and mock provider in a sibling of the measured Gateway.
           systemd-run --user --wait --pipe --collect --service-type=exec --expand-environment=no \
             --property='Delegate=cpu memory' --property=DelegateSubgroup=controller \
             --working-directory="$PWD" --setenv="PATH=$PATH" \
@@ -1833,7 +1226,6 @@ jobs:
             "$RUNNER_TEMP/node-cache-workload-scratch" "$RUNNER_TEMP/node-cache-preparation/store" \
             "$RUNNER_TEMP/node-cache-preparation/cache" >> "$GITHUB_ENV"
           if [[ "${NODE_CACHE_MODE:-}" == "node-cache-qualified-measurement" ]]; then
-            # This is the first owned step, not the runner's job-start timestamp.
             preparation_deadline=$((first_owned_step_started_at + 40 * 60))
             work_deadline=$((first_owned_step_started_at + 230 * 60))
             printf 'NODE_CACHE_PREPARATION_DEADLINE=%s\nNODE_CACHE_WORK_DEADLINE=%s\nNODE_CACHE_MEASUREMENT_OUTPUT=%s\nNODE_CACHE_MEASUREMENT_SCRATCH=%s\n' \
@@ -1918,7 +1310,6 @@ jobs:
             work_seconds=$((NODE_CACHE_WORK_DEADLINE - now))
             if (( work_seconds < preparation_seconds )); then preparation_seconds="$work_seconds"; fi
           fi
-          # Keep timeout's TERM/KILL settlement inside the preparation ceiling.
           preparation_seconds=$((preparation_seconds - 30))
           if (( preparation_seconds <= 0 )); then
             echo "::error::Node cache preparation budget exhausted."
@@ -1946,7 +1337,6 @@ jobs:
             "pnpm_config_manage_package_manager_versions=false")
           cd "$NODE_CACHE_WORKLOAD"
           {
-            # Preparation may download; the later controls cannot reconcile dependencies.
             timeout --signal=TERM --kill-after=30s "${preparation_seconds}s" "${preparation_env[@]}" \
               bash -euc 'bash .github/actions/setup-node-env/install-dependencies.sh
               node scripts/generate-kysely-types.mts'
@@ -2242,7 +1632,7 @@ jobs:
 
   vitest_pair_guard:
     name: Verify Vitest pair isolation
-    needs: [resolve_target, kova, source_performance, publish, artifact_only_guard, vitest_pair]
+    needs: [resolve_target, qa_lab, source_performance, publish, artifact_only_guard, vitest_pair]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'vitest-pair' }}
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 5
@@ -2252,7 +1642,7 @@ jobs:
       - name: Verify isolated Vitest pair result
         env:
           RESOLVE_RESULT: ${{ needs.resolve_target.result }}
-          KOVA_RESULT: ${{ needs.kova.result }}
+          QA_LAB_RESULT: ${{ needs.qa_lab.result }}
           SOURCE_RESULT: ${{ needs.source_performance.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           ARTIFACT_ONLY_RESULT: ${{ needs.artifact_only_guard.result }}
@@ -2262,12 +1652,12 @@ jobs:
           set -euo pipefail
           for result in \
             "$RESOLVE_RESULT" \
-            "$KOVA_RESULT" \
+            "$QA_LAB_RESULT" \
             "$SOURCE_RESULT" \
             "$PUBLISH_RESULT" \
             "$ARTIFACT_ONLY_RESULT"; do
             if [[ "$result" != "skipped" ]]; then
-              echo "::error::vitest-pair requires every Kova/report job to stay skipped; got ${result}."
+              echo "::error::vitest-pair requires every QA Lab/report job to stay skipped; got ${result}."
               exit 1
             fi
           done
@@ -2280,7 +1670,7 @@ jobs:
     name: Seal full release child evidence
     needs:
       - resolve_target
-      - kova
+      - qa_lab
       - source_performance
       - publish
       - artifact_only_guard
@@ -2289,7 +1679,7 @@ jobs:
       - node_cache_workload
       - vitest_pair
       - vitest_pair_guard
-    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode != 'gateway-cold-turn-calibration' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement' && startsWith(inputs.dispatch_id, 'full-release-validation-') }}
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode != 'gateway-cold-turn-calibration' && inputs.mode != 'ui-worker-pilot' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement' && startsWith(inputs.dispatch_id, 'full-release-validation-') }}
     permissions:
       contents: read
       actions: read
@@ -2297,3 +1687,78 @@ jobs:
     with:
       role: productPerformance
       target_sha: ${{ needs.resolve_target.outputs.tested_sha }}
+
+  ui_worker_pilot:
+    name: Control UI worker-count pilot
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && inputs.mode == 'ui-worker-pilot' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Validate pilot source
+        env:
+          TARGET_REF: ${{ inputs.target_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ATTEMPT" == 1 ]]
+          [[ "$TARGET_REF" == "$WORKFLOW_SHA" ]]
+
+      - name: Prepare Git owner
+        uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
+
+      - name: Checkout exact pilot source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up pilot Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+
+      - name: Set up frozen package manager
+        uses: ./.github/actions/setup-pnpm-store-cache
+        with:
+          cache-mode: off
+          node-version: 24.24.0
+
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Compare Control UI worker counts
+        run: node scripts/bench-ci-ui-workers.mts
+
+      - name: Finalize pilot evidence
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/ui-worker-pilot
+          if [[ ! -f .artifacts/ui-worker-pilot/complete.json && ! -f .artifacts/ui-worker-pilot/failed.json ]]; then
+            printf '{"diagnosticOnly":true,"qualified":false,"phase":"workflow","jobStatus":"%s","rows":[]}\n' \
+              "$JOB_STATUS" > .artifacts/ui-worker-pilot/failed.json
+          fi
+
+      - name: Upload worker pilot evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-worker-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .artifacts/ui-worker-pilot/definition.json
+            .artifacts/ui-worker-pilot/*.result.json
+            .artifacts/ui-worker-pilot/*.time.json
+            .artifacts/ui-worker-pilot/complete.json
+            .artifacts/ui-worker-pilot/failed.json
+            .artifacts/ui-worker-pilot/*-diagnostics/**/failure.public.json
+          if-no-files-found: error
+          retention-days: 14

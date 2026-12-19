@@ -55,7 +55,6 @@ export function collectConfiguredMediaProviderSelectionIds(
   );
 }
 
-/** Provider ids used by static and installed-registry plugin matching. */
 export function collectConfiguredProviderSelectionIds(cfg: OpenClawConfig): ReadonlySet<string> {
   return new Set([
     ...collectConfiguredModelProviderSelectionIds(cfg),

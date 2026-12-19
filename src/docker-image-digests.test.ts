@@ -15,7 +15,6 @@ const DIGEST_PINNED_DOCKERFILES = [
   "scripts/docker/install-sh-nonroot/Dockerfile",
   "scripts/docker/install-sh-smoke/Dockerfile",
   "scripts/e2e/Dockerfile",
-  "scripts/e2e/Dockerfile.qr-import",
   "scripts/e2e/plugin-binding-command-escape.Dockerfile",
 ] as const;
 
@@ -36,7 +35,6 @@ function digestReferences(dockerfile: string): string[] {
     const image = match?.[1] ?? line;
     const arg = image.match(/^\$(?:\{([A-Z0-9_]+)\}|([A-Z0-9_]+))$/);
     const resolved = arg ? (argDefaults.get(arg[1] ?? arg[2] ?? "") ?? image) : image;
-    // An ARG can select an internal stage, but only one already declared.
     const external = resolved !== "scratch" && !stages.has(resolved);
     if (match?.[2]) {
       stages.add(match[2]);

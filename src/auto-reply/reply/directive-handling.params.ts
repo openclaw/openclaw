@@ -17,6 +17,7 @@ export type HandleDirectiveOnlyParams = {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   elevatedEnabled: boolean;
   elevatedAllowed: boolean;
@@ -28,10 +29,13 @@ export type HandleDirectiveOnlyParams = {
   modelPolicy?: ModelVisibilityPolicy;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   allowedModelCatalog: ModelCatalogEntry[];
+  resolveThinkingCatalog?: (selection: {
+    provider: string;
+    model: string;
+  }) => Promise<ModelCatalogEntry[] | undefined>;
   thinkingCatalog?: ModelCatalogEntry[];
   resetModelOverride: boolean;
   provider: string;
-  /** Undefined when nothing configured or selected a model. */
   model: string | undefined;
   initialModelLabel: string;
   formatModelSwitchEvent: (label: string, alias?: string) => string;
@@ -50,13 +54,11 @@ export type HandleDirectiveOnlyParams = {
   gatewayClientScopes?: string[];
   commandAuthorized?: boolean;
   senderIsOwner?: boolean;
-  /** Mixed messages consume the transaction outcome without repeating persistence. */
   persistenceState?: {
     outcome:
       | {
           kind: "pending" | "applied";
           provider: string;
-          /** Undefined while no model is configured; only a model directive can set one. */
           model: string | undefined;
           modelCatalog?: ModelCatalogEntry[];
         }

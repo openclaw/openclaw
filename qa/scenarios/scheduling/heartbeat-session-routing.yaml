@@ -6,6 +6,7 @@ scenario:
   category: automation.heartbeat
   coverage:
     primary:
+      - session-memory.wake-session-isolation
       - automation.heartbeat-scheduling
     secondary:
       - session-memory.session-routing

@@ -3,29 +3,15 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 
-/**
- * Shared node-selection policy for CLI, gateway-facing SDK helpers, and plugins.
- *
- * Exact ids, remote IPs, normalized display names, and long id prefixes are the
- * only accepted query shapes; fuzzy ordering lives here so callers agree.
- */
-
 export type NodeMatchCandidate = {
   nodeId: string;
   displayName?: string;
-  /** Tailscale or network address accepted as an exact match. */
   remoteIp?: string;
-  /** Connected nodes win only after the strongest match type is chosen. */
   connected?: boolean;
-  /** Client id included in ambiguous-node diagnostics. */
   clientId?: string;
 };
 
 function normalizeNodeKey(value: string) {
-  // Emoji components can also be marks (variation selectors and keycaps); drop
-  // them so decorated and plain display-name selectors stay equivalent.
-  // Retain script marks only when attached to a surviving letter/number; marks
-  // on stripped emoji or symbols must not become invisible selector bytes.
   const normalized = normalizeLowercaseStringOrEmpty(value.normalize("NFC"))
     .replace(/(?=\p{M})\p{Emoji_Component}/gu, "")
     .replace(/(?<![\p{L}\p{M}\p{N}])\p{M}+/gu, "");
@@ -55,7 +41,6 @@ export function resolveNodeIdFromCandidates(
     throw new Error("node required");
   }
 
-  // Exact ids and IPs outrank names; retain every tie before applying heuristics.
   let strongestMatches = nodes.filter((node) => node.nodeId === q);
   if (strongestMatches.length === 0) {
     strongestMatches = nodes.filter((node) => node.remoteIp === q);
@@ -96,7 +81,6 @@ export function resolveNodeIdFromCandidates(
     throw new Error(`unknown node: ${q}${known ? ` (known: ${known})` : ""}`);
   }
 
-  // Connected state only breaks ties within the strongest match class.
   const connectedMatches = strongestMatches.filter((match) => match.connected === true);
   const matches = connectedMatches.length > 0 ? connectedMatches : strongestMatches;
   if (matches.length === 1) {

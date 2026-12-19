@@ -1,10 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import * as hostMemory from "../infra/host-memory.js";
 import type { PageCacheProgress } from "../infra/sqlite-page-cache.worker.js";
 import { runSqliteReadOnlyOperation } from "../infra/sqlite-readonly-worker.js";
 import {
@@ -14,6 +14,7 @@ import {
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as stateContext from "../state/openclaw-state-worker-context.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { warmGatewayDatabasePageCache } from "./server-database-page-cache.js";
 
 // mock-isolation: Test family routing without launching the native page-cache reader.
@@ -34,15 +35,7 @@ const complete: PageCacheProgress = {
   payloadMessages: 0,
 };
 
-beforeEach(() => {
-  vi.spyOn(os, "freemem").mockReturnValue(1024 ** 3);
-  vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   { state: "postgres", agent: "postgres", warmed: [] },
@@ -54,10 +47,9 @@ it.each([
 ] as const)("warms eligible databases ($state/$agent, pressure=$pressure)", async (engines) => {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   const pressure = "pressure" in engines ? engines.pressure : undefined;
-  vi.spyOn(process, "constrainedMemory").mockReturnValue(1024 * 1024 * 1024);
-  const availableMemory = vi
-    .spyOn(process, "availableMemory")
-    .mockReturnValue(pressure === "before" ? 128 * 1024 * 1024 : 1024 * 1024 * 1024);
+  const memoryPressure = vi
+    .spyOn(hostMemory, "isMemoryPressureHigh")
+    .mockReturnValue(pressure === "before");
   const stateDir = dirs.make("gateway-page-cache-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   const statePath = resolveOpenClawStateSqlitePath();
@@ -84,7 +76,7 @@ it.each([
       throw new Error("Expected a complete page-cache pass");
     }
     if (pressure === "during") {
-      availableMemory.mockReturnValue(128 * 1024 * 1024);
+      memoryPressure.mockReturnValue(true);
     }
     return {
       ...complete,

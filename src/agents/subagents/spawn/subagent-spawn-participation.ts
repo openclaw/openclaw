@@ -4,7 +4,6 @@ import { resolveUserPath } from "../../../utils.js";
 import type { SpawnedToolContext } from "../../spawned-context.js";
 import { resolveGatewayToolOperatorSelection } from "../../tools/gateway-caller-context.js";
 
-/** Shared by the model-facing tool and native callers before reserving or creating anything. */
 export function resolveParticipationSpawnError(
   request: {
     runtime?: unknown;

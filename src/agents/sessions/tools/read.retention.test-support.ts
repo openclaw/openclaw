@@ -45,12 +45,10 @@ async function runMode(mode: Mode) {
       },
     },
   });
-  // Warm the reader before measuring retained results, not import/initialization work.
   await makeResults(mode, tool);
   const before = await collect();
   const results = await makeResults(mode, tool);
   const held = await collect();
-  // Inspect only after GC: string assertions/serialization can flatten slices and hide retention.
   for (const [index, result] of results.entries()) {
     const expected = line(index).slice(mode === "cursor" ? 10 : 0);
     if (mode === "eof") {

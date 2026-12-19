@@ -68,12 +68,6 @@ suite.define(() => {
           },
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-        for (const group of await page
-          .locator('.chat-activity-group__summary[aria-expanded="false"]')
-          .all()) {
-          await group.click();
-        }
-        await page.locator(".chat-tool-msg-summary").first().click();
         const widget = page.locator(".chat-thread openclaw-canvas-widget-view").first();
         const error = widget.getByRole("alert");
         await error.waitFor();

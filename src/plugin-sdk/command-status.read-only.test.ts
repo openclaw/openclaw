@@ -1,4 +1,3 @@
-/** Direct status must inspect pinned sessions without changing their saved selections. */
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";

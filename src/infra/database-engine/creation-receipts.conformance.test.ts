@@ -12,7 +12,6 @@ import { withEngineStoreAdmission } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL session creation receipts", () => {
-  // This contract owns the agent writer; shared-state bootstrap is qualified separately.
   useMixedAgentPair("sqlite", "postgres");
   it("reopens the exact creation receipt and rolls back a competing row in its worker", async () => {
     const { path: storePath } = withEngineStoreAdmission(() =>

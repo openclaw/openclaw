@@ -33,6 +33,28 @@ function deepSchema() {
 }
 
 describe("collectPluginSchemaMetadataCore", () => {
+  it.each([false, true])("keeps argv contracts on the selected owner (reverse=%s)", (reverse) => {
+    const registry = manifestRegistry(
+      { id: "runner", origin: "bundled", configContracts: { argvPaths: ["old.args"] } },
+      {
+        id: "runner",
+        origin: "config",
+        configContracts: {
+          argvPaths: [{ path: "workers.*.args", normalization: "trim-drop-empty" }],
+        },
+      },
+    );
+    if (reverse) {
+      registry.plugins.reverse();
+    }
+    expect(collectPluginSchemaMetadataCore(registry)).toMatchObject([
+      {
+        id: "runner",
+        configArgvPaths: [{ path: "workers.*.args", normalization: "trim-drop-empty" }],
+      },
+    ]);
+  });
+
   it("preserves provider ownership and order independently of plugin origin selection", () => {
     const shared = { family: "shared" };
     const later = { family: "later" };
@@ -139,7 +161,6 @@ describe("collectChannelSchemaMetadataWithOwnership", () => {
     },
   );
 
-  // The producer's traversal bound must not depend on the runtime stack limit.
   it("surfaces the raw deeply nested external schema after bounded traversal", () => {
     const schema = deepSchema();
 

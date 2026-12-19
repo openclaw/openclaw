@@ -1,4 +1,3 @@
-// Configured OpenClaw assistant tests cover route-owned, tool-free planning.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -62,8 +61,6 @@ vi.mock("./verified-inference.js", async (importOriginal) => {
     resolveSystemAgentVerifiedInferenceRoute: (
       ...args: Parameters<typeof actual.resolveSystemAgentVerifiedInferenceRoute>
     ) => {
-      // These cases own planner dispatch, not repeated inference ownership checks.
-      // Unmarked bindings still exercise the real resolver for every drift boundary.
       if (inferenceMocks.fastBindings.has(args[0])) {
         return Promise.resolve(args[0].execution);
       }

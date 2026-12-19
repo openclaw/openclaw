@@ -75,6 +75,31 @@ bound to an agent run or an execution approval are not deferred to a later pull.
 - `exec.approvals.node.get` and `exec.approvals.node.set` manage node-local exec approval policy via node relay commands.
 - `plugin.approval.request`, `plugin.approval.list`, `plugin.approval.waitDecision`, and `plugin.approval.resolve` cover plugin-defined approval flows.
 
+Plugin requests can include optional `reviewEvidence` for complete action evidence.
+An authorized `approval.get` with the exact ID and `includeReviewEvidence: true`
+returns it while the originating plugin request remains pending. The ordinary
+approval projection, events, lists, history, and legacy `detail` bounds stay unchanged.
+
+A session creator's approval for an invited participant's call adds fields
+only for clients that ask for them, so clients with strict decoders keep
+receiving the shape they already understand. The added fields are `hasReviewEvidence`
+and, when the tool can be allowed for the session, the
+`participant-session-grant` scope with the `allow-always` decision
+(**Allow for this session**):
+
+- `approval.get` with `includeParticipation: true` adds a top-level
+  `canDecide` and these presentation fields.
+- Clients that connect with the `approval-review-evidence` capability receive
+  them in `plugin.approval.requested` and `plugin.approval.resolved` events,
+  `plugin.approval.list` results, `approval.resolve` replies,
+  `session.approval` events, session approval replay, and `approval.history`.
+
+Only the Gateway issues the `participant-session-grant` scope;
+`plugin.approval.request` and `exec.approval.request` refuse it.
+
+Without either, a pending request offers only Allow once and Deny, and a
+recorded session grant appears as an `allow-always` decision without its scope.
+
 Approval lookup, history, waits, and resolution retain their original device and
 account authority while storage work is pending. Disconnecting the socket alone does not cancel an admitted request.
 Revoking that authority before commit admission prevents the verdict and withholds

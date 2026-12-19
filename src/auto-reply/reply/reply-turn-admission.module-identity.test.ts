@@ -42,8 +42,6 @@ it("keeps admitted session ownership when transformed plugins import the native 
     );
     writeFixture("admission-runtime.ts", ownerExports);
     writeFixture("plugin.ts", 'export * from "openclaw/plugin-sdk/admission-fixture";\n');
-    // Admission uses real history and logger workers with their cleanup owners. Borrow the
-    // maintained subprocess generation; keep unrelated recovery/archival graphs deferred.
     await build({
       plugins: [
         {
@@ -83,7 +81,6 @@ it("keeps admitted session ownership when transformed plugins import the native 
       envPrefix: [],
       clean: false,
       deps: {
-        // Build the host and SDK together, matching the packaged host graph.
         alwaysBundle: (id) => id !== "@openclaw/fs-safe" && !id.startsWith("@openclaw/fs-safe/"),
       },
       platform: "node",

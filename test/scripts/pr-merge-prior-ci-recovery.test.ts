@@ -56,7 +56,6 @@ const rejectedAttempt = reuseCompletedSetup(function (response: string = refusal
 });
 
 function expectRetainedCapture(f: RecoveryFixture, ref: string, capture: string) {
-  // Blob equality checks the original bytes, including the final newline.
   expect(f.git(["rev-parse", `${ref}:${capture}`])).toBe(
     f.git(["hash-object", "--stdin"], refusal),
   );

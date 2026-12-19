@@ -1,5 +1,3 @@
-// Default token auth suite covers gateway handshake auth, nonce validation,
-// protocol version checks, and token-backed operator/node clients.
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import {
@@ -292,7 +290,6 @@ export function registerDefaultAuthTokenSuite(): void {
 
       const { randomUUID } = await import("node:crypto");
       const path = await import("node:path");
-      // Fresh identity avoids inheriting a previously paired device's grant.
       const { device } = await createSignedDevice({
         token,
         scopes: [],
@@ -515,7 +512,6 @@ export function registerDefaultAuthTokenSuite(): void {
       expect(lines).toContain("unauthorized conn=");
       expect(lines).toContain("protocol mismatch conn=");
       expect(lines).toContain("closed before connect conn=");
-      // Only the logger's own SGR colors may carry an escape; peer text must not add controls.
       const loggerColors = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "gu");
       for (const line of warnings) {
         expect(line.replace(loggerColors, "")).not.toMatch(/[\p{Cc}\u2028\u2029]/u);

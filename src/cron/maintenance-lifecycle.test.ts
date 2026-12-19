@@ -3,11 +3,14 @@ import { setImmediate as flushImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
+import { SessionAncestryChangedError } from "../config/sessions/session-registry-maintenance.js";
+import { SessionTargetDiscoveryRevokedError } from "../config/sessions/session-transcript-worker-resources.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as gatewayWork from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import {
   assertAgentDatabaseAdmitted,
   createAgentDatabaseInspectionRefusal,
@@ -16,6 +19,7 @@ import {
   recordAgentDatabaseAdmissions,
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import { emitOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -118,6 +122,8 @@ afterEach(async () => {
 it.each([false, true])(
   "does not load disabled keep-warm at startup or on transcript wakes, pressure=%s",
   async (lowMemory) => {
+    const clearPrepared = vi.spyOn(promptCacheKeepWarmState.held, "clear");
+    promptCacheKeepWarmState.notedSkips.set("main\0agent:main:main", "not interactive");
     setRuntimeConfigSnapshot({ agents: { defaults: { promptCacheKeepWarm: false } } });
     vi.mocked(hostMemory.isMemoryPressureHigh).mockReturnValue(lowMemory);
     start();
@@ -135,9 +141,10 @@ it.each([false, true])(
     expect(mocks.keepWarmLoaded).not.toHaveBeenCalled();
     expect(mocks.keepWarm).not.toHaveBeenCalled();
     expect(promptCacheKeepWarmState.candidates.size).toBe(0);
+    expect(clearPrepared).toHaveBeenCalled();
+    expect(promptCacheKeepWarmState.notedSkips.size).toBe(0);
     expect(scheduler.nextWakeAtMs).toBe(lowMemory ? 245_000 : null);
 
-    // Re-enable through the real config publisher, without another transcript change.
     vi.mocked(hostMemory.isMemoryPressureHigh).mockReturnValue(false);
     setRuntimeConfigSnapshot({});
     await clock.advanceBy(4_999);
@@ -183,7 +190,6 @@ it("retains config and transcript wakes while an earlier keep-warm pass is still
       scope: "transcript",
     });
     await clock.advanceBy(5_000);
-    // Retention can wake independently; the running pass owns the keep-warm wake.
     expect(scheduler.nextWakeAtMs).toBe(65_000);
     expect(mocks.keepWarm).toHaveBeenCalledOnce();
     result.resolve(500_000);
@@ -203,9 +209,7 @@ it("retains config and transcript wakes while an earlier keep-warm pass is still
 it("wakes keep-warm once after start and again when an interactive session's transcript settles", async () => {
   start();
   await clock.advanceBy(5_000);
-  // The pass loads lazily outside the scheduler clock.
   await vi.waitFor(() => expect(mocks.keepWarm).toHaveBeenCalledTimes(1));
-  // Automation runs never get a keep-warm wake.
   sessionChanges.emit({
     sessionKey: "agent:main:cron:job:run:1",
     storePath: "/synthetic/agents/main.sqlite",
@@ -216,7 +220,6 @@ it("wakes keep-warm once after start and again when an interactive session's tra
     storePath: "/synthetic/agents/main.sqlite",
     scope: "transcript",
   });
-  // The earliest ping of any cache lifetime is three minutes after the request.
   await clock.advanceBy(3 * 60_000 - 1);
   await flushImmediate();
   expect(mocks.keepWarm).toHaveBeenCalledTimes(1);
@@ -224,8 +227,6 @@ it("wakes keep-warm once after start and again when an interactive session's tra
   await vi.waitFor(() => expect(mocks.keepWarm).toHaveBeenCalledTimes(2));
 });
 
-// A `global` transcript receipt names no agent. Keep-warm noting it must not fail the commit's
-// fact installation, which invalidates every reader of that session (a member's turn then failed).
 it("installs a global session's transcript facts without invalidating other readers", async () => {
   start();
   const seen: { sessionKey?: string; factsInvalidated?: boolean }[] = [];
@@ -322,7 +323,6 @@ it.each([
     await withAgentDatabaseStartupAdmission(async (admission) => {
       const preparation = createDeferredCore();
       start();
-      // Preparation discovered after scheduling must not hold healthy retention either.
       if (pending) {
         admission.track(preparation.promise);
       }
@@ -566,4 +566,41 @@ it("runs overdue history retention after sleep and leaves unrelated writes parke
   expect(mocks.history).toHaveBeenCalledOnce();
   await clock.advanceTo(360_000);
   expect(mocks.history).toHaveBeenCalledTimes(2);
+});
+
+it("debounces agent database registry churn instead of waking retention immediately", async () => {
+  mocks.registry.mockResolvedValue({ nextSweepAtMs: null });
+  start();
+  await clock.advanceBy(5_000);
+  expect(mocks.registry).toHaveBeenCalledOnce();
+
+  emitOpenClawAgentDatabaseRegistryChange("detaching");
+  await clock.advanceBy(0);
+  expect(mocks.registry).toHaveBeenCalledOnce();
+  expect(scheduler.nextWakeAtMs).toBe(65_000);
+
+  await clock.advanceTo(65_000);
+  expect(mocks.registry).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  [new SessionTargetDiscoveryRevokedError(), "agent-database-closing"],
+  [new AgentDatabaseExecutionAdmissionClosedError("closing"), "agent-database-closing"],
+  [new SessionAncestryChangedError(), "session-ancestry-changed"],
+] as const)("defers retention on %s without failing cron maintenance", async (error, reason) => {
+  mocks.registry.mockRejectedValueOnce(error);
+  start();
+  await clock.advanceBy(5_000);
+  expect(mocks.warn).toHaveBeenCalledExactlyOnceWith("Session registry maintenance deferred", {
+    reason,
+    retryAtMs: 65_000,
+    lastSuccessAtMs: null,
+  });
+  expect(scheduler.nextWakeAtMs).toBe(65_000);
+  await clock.advanceTo(65_000);
+  expect(mocks.registry).toHaveBeenCalledTimes(2);
+  expect(mocks.info).toHaveBeenCalledExactlyOnceWith(
+    "Session registry maintenance completed",
+    completed(65_000),
+  );
 });

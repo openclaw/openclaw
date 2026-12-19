@@ -1,7 +1,3 @@
-/**
- * Durable tab cleanup owns claims, fingerprint verification, close, and retirement.
- * A concurrent touch or competing sweep cannot delete another generation's row.
- */
 import { randomUUID } from "node:crypto";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
@@ -42,7 +38,6 @@ type CloseTab = (tab: {
 }) => Promise<void>;
 export type CloseParams = SessionEntryCurrentPreparation & {
   authority?: BrowserSessionTabAuthority;
-  /** Gates new cleanup claims, without revoking an already admitted close. */
   isCurrent?: () => boolean;
   closeTab?: CloseTab;
   getResolvedBrowserConfig?: () =>
@@ -56,20 +51,17 @@ const deferredTabDiagnosticsSymbol = Symbol.for(
   "openclaw.browser.session-tabs.deferred-diagnostics",
 );
 
-/** Defensive bound: live deferrals are already forgotten as their rows settle. */
 const MAX_DEFERRED_TAB_DIAGNOSTICS = 512;
 
 function deferredTabDiagnostics(): Map<string, string> {
   return resolveGlobalMap(deferredTabDiagnosticsSymbol);
 }
 
-/** Records a deferral, returning true when the row has not reported it yet. */
 function recordDeferredTabDiagnostic(tab: DurableTab, reason: string): boolean {
   const diagnostics = deferredTabDiagnostics();
   if (diagnostics.get(tab.storageKey) === reason) {
     return false;
   }
-  // Re-insert so the least recently reported deferral is evicted first.
   diagnostics.delete(tab.storageKey);
   diagnostics.set(tab.storageKey, reason);
   if (diagnostics.size > MAX_DEFERRED_TAB_DIAGNOSTICS) {
@@ -81,13 +73,11 @@ function recordDeferredTabDiagnostic(tab: DurableTab, reason: string): boolean {
   return true;
 }
 
-/** Lets a settled row report the next outage instead of staying muted forever. */
 function forgetDeferredTabDiagnostic(tab: DurableTab): void {
   const diagnostics = deferredTabDiagnostics();
   diagnostics.delete(tab.storageKey);
 }
 
-/** Warn once per deferral; repeated sweeps remain visible at debug level. */
 function reportDeferredTab(params: CloseParams, tab: DurableTab, reason: string): void {
   const message = `deferred tracked browser tab ${tab.nativeTargetId}: ${reason}`;
   if (recordDeferredTabDiagnostic(tab, reason)) {
@@ -119,8 +109,6 @@ async function claimCleanup(
   authority: BrowserSessionTabAuthority,
 ): Promise<DurableTab | undefined> {
   const cleanupAttemptToken = randomUUID();
-  // Lifecycle intent survives periodic retries; a touch may revoke only an
-  // idle/cap sweep claim, never cleanup for a session that already ended.
   const cleanupKind = kind === "lifecycle" ? "lifecycle" : (tab.cleanupKind ?? kind);
   const claimed = await updateBrowserSessionTab(
     tab.storageKey,
@@ -148,10 +136,7 @@ function matchesCleanupAttempt(
   tab: DurableTab,
 ): current is BrowserSessionTabRecord {
   return Boolean(
-    current &&
-    // Lifecycle activity may advance lastUsedAt without revoking mandatory
-    // cleanup. Every other field, especially the generation, must still match.
-    sameBrowserSessionTabRecord({ ...current, lastUsedAt: tab.lastUsedAt }, tab),
+    current && sameBrowserSessionTabRecord({ ...current, lastUsedAt: tab.lastUsedAt }, tab),
   );
 }
 
@@ -194,7 +179,6 @@ async function closeCurrentDurableTab(
   closeIfCurrent: CloseIfCurrent,
   getResolvedBrowserConfig?: CloseParams["getResolvedBrowserConfig"],
 ): Promise<DurableCleanupResult> {
-  // Empty session cleanup must not initialize Browser control or its CDP graph.
   const [
     { readRuntimeConfig: getRuntimeConfig },
     { resolveCdpControlPolicy },
@@ -305,8 +289,6 @@ export async function closeDurableTab(
       reportDeferredTab(params, tab, "extension relay runtime unavailable");
       return 0;
     }
-    // Expire unreachable ordinary tabs before they fill the bounded tracking store.
-    // Retained dashboards require proof of release, regardless of their idle age.
     if (!tab.dashboard && now - tab.lastUsedAt >= BROWSER_TAB_UNREACHABLE_RETIRE_MS) {
       params.onWarn?.(
         `retired unreachable tracked browser tab ${tab.nativeTargetId}: ${outcome.reason}`,

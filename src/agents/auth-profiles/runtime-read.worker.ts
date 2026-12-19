@@ -25,7 +25,6 @@ type NativeReadHost = {
   loadRuntimeAuthProfileStore: NativeReadHost["loadAuthProfileStoreForAgent"];
 };
 
-/** Catalog requests already own native reads and writes; only the host opens broker actors. */
 export function readAuthProfileStoreInWorker<T>(
   host: NativeReadHost,
   consume?: (reads: PreparedAuthProfileStoreReads) => Promise<T>,

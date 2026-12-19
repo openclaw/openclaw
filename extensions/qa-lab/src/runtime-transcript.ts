@@ -45,7 +45,6 @@ export function* readQaTranscriptMessages(transcriptBytes: string) {
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      // A malformed diagnostic row must not hide the remaining transcript.
       continue;
     }
     if (isRecord(parsed) && isRecord(parsed.message)) {

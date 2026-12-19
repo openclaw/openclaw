@@ -1,7 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/project-preparation-phases.mts <scratch-root> <baseline-checkout>
-// Five counterbalanced A-to-B refresh pairs, real owner modules and warm local disk.
-// Content-stream/Git observers leave decisions intact; manifest clocks advance past
-// the ctime safety window without sleeps. Incoming object bytes are not wire bytes.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -176,7 +172,6 @@ async function prepare(home: string, project: typeof projectA, variant: Variant)
   }
 }
 
-// Preparing independent homes keeps the original inode/stat identities intact.
 const prepared = new Map<string, Awaited<ReturnType<typeof prepare>>>();
 for (let sample = 0; sample < 5; sample++) {
   for (const variant of ["baseline", "candidate"] as const) {
@@ -189,7 +184,6 @@ fs.writeFileSync(path.join(repository, "changed.txt"), "B\n");
 git("add", ".");
 git("commit", "--quiet", "-m", "B");
 const projectB = { ...projectA, baseCommit: git("rev-parse", "HEAD") };
-// file:// runs upload-pack negotiation, unlike a local clone's hard-link shortcut.
 const publicFetch = path.join(root, "public-fetch");
 fs.mkdirSync(publicFetch);
 gitAt(publicFetch, "init", "--quiet");

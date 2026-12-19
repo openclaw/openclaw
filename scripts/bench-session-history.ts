@@ -1,4 +1,3 @@
-// Synthetic session-history owner benchmark. No operator state is read or changed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,6 +8,7 @@ import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { TranscriptEvent } from "../src/config/sessions/session-accessor.sqlite-contract.js";
+import { runtimeNeedsTypeScriptLoader } from "../src/infra/runtime-worker-url.js";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 
 const profiles = {
@@ -307,7 +307,6 @@ async function worker(stateDir: string, profile: Profile, operation: Operation) 
     return { returned: result.events.length, total: result.totalMessages };
   };
   try {
-    // Runtime config preparation and imports precede this first read; OS caches are not flushed.
     const firstRead = await measure(read);
     for (let index = 0; index < 5; index += 1) {
       await read();
@@ -389,9 +388,6 @@ async function main() {
   const { waitForSessionTranscriptIndexReconcilesInStateDir } =
     await import("../src/config/sessions/session-transcript-reconcile.js");
   const { openOpenClawAgentDatabase } = await import("../src/state/openclaw-agent-db.js");
-  // Each measurement still starts a fresh process, but its source transforms can
-  // be reused. Keep tsx away from the shared host cache and retire this cache
-  // with the synthetic state; the tooling preload disables shared caching.
   const workerEnv: NodeJS.ProcessEnv = {
     ...process.env,
     TMPDIR: stateDir,
@@ -399,12 +395,13 @@ async function main() {
     TEMP: stateDir,
   };
   delete workerEnv.TSX_DISABLE_CACHE;
+  const workerEntry = fileURLToPath(import.meta.url);
+  const workerArgs = runtimeNeedsTypeScriptLoader(workerEntry) ? ["--import", "tsx"] : [];
   const results: unknown[] = [];
   try {
     for (const name of selected) {
       const profile = name as Profile;
       await replaceTranscriptEvents(scopeFor(stateDir, profile), fixture(profile));
-      // Projection readiness precedes lease release; a synchronous child would block that cleanup.
       await waitForSessionTranscriptIndexReconcilesInStateDir(stateDir);
       if (values.analyze) {
         openOpenClawAgentDatabase({
@@ -417,9 +414,8 @@ async function main() {
         const child = spawnSync(
           process.execPath,
           [
-            "--import",
-            "tsx",
-            fileURLToPath(import.meta.url),
+            ...workerArgs,
+            workerEntry,
             "--worker",
             stateDir,
             "--profile",

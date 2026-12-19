@@ -6,6 +6,7 @@ import * as windowsSpawn from "../plugin-sdk/windows-spawn.js";
 import type { WindowsSpawnProgram } from "../plugin-sdk/windows-spawn.js";
 import * as bundleLspConfig from "../plugins/bundle-lsp.js";
 import * as ownedStdio from "../process/owned-stdio.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { createBundleLspToolRuntime } from "./agent-bundle-lsp-runtime.js";
 import type { StdioMcpServerLaunchConfig } from "./mcp-stdio.js";
@@ -25,10 +26,7 @@ beforeEach(() => {
   spawn.mockRejectedValue(new Error("stop after spawn"));
   spawnAndWait.mockRejectedValue(new Error("captured Windows spawn"));
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function program(shell: boolean): WindowsSpawnProgram {
   return {
@@ -42,7 +40,7 @@ function program(shell: boolean): WindowsSpawnProgram {
 
 async function expectFailedRuntime(
   config: StdioMcpServerLaunchConfig,
-  options: { abortSignal?: AbortSignal; serverName?: string } = {},
+  options: { abortSignal?: AbortSignal; serverName?: string },
   failure = "stop after spawn",
 ) {
   vi.spyOn(bundleLspConfig, "loadEnabledBundleLspConfig").mockReturnValue({

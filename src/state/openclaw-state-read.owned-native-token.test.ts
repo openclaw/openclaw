@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../infra/node-sqlite.js";
 import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { recordBackupRunInDatabase } from "./backup-run-records.kernel.js";
 import {
@@ -17,10 +18,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "./openclaw-state-db.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("moves owned-native artifact token SQL off the caller while retaining its source", async () => {
   await withOpenClawTestState({ label: "owned-native-token" }, async (state) => {
@@ -52,7 +50,6 @@ it("moves owned-native artifact token SQL off the caller while retaining its sou
         }
         const bytes = fs.readFileSync(file);
         const hash = createHash("sha256");
-        // Native page sizing and backup can update SQLite's WAL read marks.
         if (suffix === "-shm") {
           hash.update(bytes.subarray(0, 100)).update(bytes.subarray(120));
         } else {
@@ -107,7 +104,6 @@ it("moves owned-native artifact token SQL off the caller while retaining its sou
       expect(after.filter((entry) => entry.suffix !== "-shm")).toEqual(
         before.filter((entry) => entry.suffix !== "-shm"),
       );
-      // Both native reads may update only SQLite's documented WAL read marks.
       expect(shmAfter.length).toBe(shmBefore.length);
       expect(shmAfter.subarray(0, 100)).toEqual(shmBefore.subarray(0, 100));
       expect(shmAfter.subarray(120)).toEqual(shmBefore.subarray(120));

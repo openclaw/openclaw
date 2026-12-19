@@ -115,7 +115,6 @@ it.each(["ordered", "equal-time", "write-failure"] as const)(
     );
     const originalSetItem = sessionStorage.setItem.bind(sessionStorage);
     let writes = 0;
-    // A per-row writer would leave a partial permutation after the first write.
     vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
       if (++writes > 1 || scenario === "write-failure") {
         throw new DOMException("quota exceeded", "QuotaExceededError");
@@ -174,7 +173,6 @@ it("keeps the equal-time delivery barrier at the tail in place", () => {
 });
 
 it("rejects a two-row batch instead of committing a mixed permutation when one row went stale", () => {
-  // Simulate a second tab writing between the original read and the CAS commit.
   const { host, unsubscribe } = queueHost([{}, {}, {}]);
   unsubscribe();
 
@@ -190,14 +188,14 @@ it("rejects a two-row batch instead of committing a mixed permutation when one r
     updateStoredChatComposerQueueItems(host, SESSION_KEY, [
       update(expectedQueued2, { sendAttempts: (expectedQueued2.sendAttempts ?? 0) + 1 }),
     ]),
-  ).toBe(true);
+  ).toBe("committed");
 
   expect(
     updateStoredChatComposerQueueItems(host, SESSION_KEY, [
       update(expectedQueued3, { orderKey: expectedQueued2.createdAt }),
       update(expectedQueued2, { orderKey: expectedQueued3.createdAt }),
     ]),
-  ).toBe(false);
+  ).toBe("stale");
   expect(storedOrder(host)).toEqual(order(1, 2, 3));
   expect(storedQueue()[2]!.orderKey).toBe(expectedQueued3.orderKey);
   expect(storedQueue()[1]!.sendAttempts).toBe((expectedQueued2.sendAttempts ?? 0) + 1);

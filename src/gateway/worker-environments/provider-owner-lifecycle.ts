@@ -9,6 +9,7 @@ import {
   workerEnvironmentServiceError as serviceError,
 } from "./environment-errors.js";
 import { FORCED_WORKER_ABANDONMENT_ERROR } from "./placement-record.js";
+import { removePreparedRepositoryArtifacts } from "./prepared-repository-checkpoint.js";
 import type {
   WorkerEnvironmentAbandonment,
   WorkerProviderLifecycleOptions,
@@ -99,8 +100,6 @@ export function createWorkerProviderOwnerLifecycle(
         current.resourceReceipt ?? undefined,
       );
     }
-    // Pairing publishes the first node while this operation still owns provisioning.
-    // The caller retains this admitted binding so a later replacement is not progress.
     return current;
   };
 
@@ -140,7 +139,6 @@ export function createWorkerProviderOwnerLifecycle(
           return identity;
         });
       } finally {
-        // A caller-visible timeout closes authority, not the underlying provider queue owner.
         open = false;
       }
     };
@@ -154,17 +152,11 @@ export function createWorkerProviderOwnerLifecycle(
     options.onOwnerStopped?.(record.environmentId);
     const sessionId = record.attachedSessionIds.length === 1 ? record.attachedSessionIds[0] : null;
     if (sessionId && !runtimeRefresh) {
-      // Runtime refresh hands off eligible results before capturing placement authority.
-      // Other revocations transfer custody before making the old process unreachable.
       await options.placementStore?.prepareWorkspaceResultOwnerRevocation(
         { sessionId, environmentId: record.environmentId, ownerEpoch: record.ownerEpoch },
         new Error(record.lastError ?? "Cloud worker owner revoked before workspace recovery"),
       );
     }
-    // Fence admission without erasing the attachment needed to stop a retained node worker.
-    // A crash or failed stop leaves the exact scope available for teardown replay.
-    // The fence flag aborts in-flight workspace transfers immediately, before the tunnel
-    // stop completes; revocations that are followed by a re-mint (rotation) never fence.
     await store.revokeEnvironmentCredential(record.environmentId, {
       fenceWorkspaceTransfers: true,
       expectedOwnerEpoch: record.ownerEpoch,
@@ -173,8 +165,6 @@ export function createWorkerProviderOwnerLifecycle(
         runtimeRefresh?.assertCurrent();
       },
     });
-    // Only a dedicated node lease makes provider teardown proof of worker termination.
-    // Shared or unknown host isolation still requires the exact worker's stop acknowledgement.
     await measureGatewayRestartTrace(
       "worker-environments.stop-transports",
       () =>
@@ -217,12 +207,9 @@ export function createWorkerProviderOwnerLifecycle(
       record.environmentId,
       "destroy",
       async () => {
-        // An earlier timed-out operation can keep this call queued across owner changes.
         if (requireCurrentOwner(record).state !== record.state) {
           throw serviceError("invalid_state", "Worker environment owner changed during teardown");
         }
-        // Turn cancellation must still finish compensating cleanup. Only the Gateway
-        // lifecycle and provider deadline interrupt teardown, retaining its durable intent.
         using cancellation = createWorkerReconcileCancellation(options.ownerSignal);
         const deadline = new AbortController();
         const signal = AbortSignal.any([cancellation.signal, deadline.signal]);
@@ -241,7 +228,6 @@ export function createWorkerProviderOwnerLifecycle(
           };
           assertCurrent();
           await provider.destroy({ ...lease, signal, assertCurrent });
-          // Drain can cancel new effects, not discard an already confirmed deletion.
           if (requireCurrentOwner(record).state !== record.state) {
             throw serviceError("invalid_state", "Worker teardown owner changed");
           }
@@ -279,6 +265,7 @@ export function createWorkerProviderOwnerLifecycle(
     if (destroying.nodeSetupId) {
       await options.retireNodeEnrollment?.(destroying);
     }
+    await removePreparedRepositoryArtifacts(destroying.environmentId);
     if (destroying.teardownTerminalState !== "failed") {
       return move(destroying, "destroyed");
     }
@@ -321,8 +308,6 @@ export function createWorkerProviderOwnerLifecycle(
     try {
       await destroyLease(destroying, provider, lifecycleLease(destroying, leaseId));
     } catch (cleanupError: unknown) {
-      // An indeterminate destroy must remain retryable; never hide a possibly-live paid lease
-      // behind terminal failed state.
       await saveError(
         destroying,
         new Error(`${detail}; provider teardown pending: ${boundedWorkerError(cleanupError)}`),
@@ -351,8 +336,6 @@ export function createWorkerProviderOwnerLifecycle(
     record: WorkerEnvironmentRecord,
     error: ReturnType<typeof WorkerProviderError.cleanupIndeterminate>,
   ): Promise<never> => {
-    // Split the durable diagnostic budget so neither the allocation failure nor its cleanup
-    // failure can erase the other before restart reconciliation.
     const provisionDetail = boundedWorkerError(error.provisionError, 480);
     const cleanupDetail = boundedWorkerError(error.cleanupError, 480);
     const detail = `${provisionDetail}; provider teardown pending: ${cleanupDetail}`;
@@ -384,12 +367,9 @@ export function createWorkerProviderOwnerLifecycle(
     try {
       owningProvider ??= providerFor(r.providerId);
     } catch (error) {
-      // Preserve local fencing even when provider lookup fails.
       providerError = error;
     }
     let acceptCleanup = owningProvider?.supportsCleanupAcceptance ? onCleanupAccepted : undefined;
-    // Fence local authority even when the provider is unavailable. stopOwner preserves
-    // shared/unknown-host stop acknowledgements before releasing their attachments.
     try {
       r = await stopOwner(r, acceptCleanup ? undefined : "provider-destroying");
     } catch (error) {
@@ -401,8 +381,6 @@ export function createWorkerProviderOwnerLifecycle(
       ) {
         throw error;
       }
-      // An offline dedicated worker needs confirmed machine destruction to prove
-      // session shutdown. Keep that reclaim blocking under the existing stop owner.
       acceptCleanup = undefined;
       r = await stopOwner(r, "provider-destroying");
     }
@@ -435,15 +413,10 @@ export function createWorkerProviderOwnerLifecycle(
         throw serviceError("provider_failure", boundedWorkerError(error));
       }
       signal?.throwIfAborted();
-      // Publish only the cleanup identity, never a fabricated transport or admission receipt.
       r = await move(r, "draining", { ...allocation, lastError: r.lastError });
       leaseId = allocation.leaseId;
     }
-    // A dedicated provider's destroy result proves physical teardown even if its node is
-    // offline. Shared hosts retain the machine, so they still require the exact worker stop.
     const providerOwnsMachine = r.nodeDeviceId !== null && r.sharedHost === false;
-    // Early reclaim requires the session's stop acknowledgement before detaching it.
-    // The destroying record retains the lease for confirmation and restart recovery.
     const destroying = providerOwnsMachine && !acceptCleanup ? r : await beginDestroy(r);
     try {
       await destroyLease(destroying, owningProvider, {
@@ -485,8 +458,6 @@ export function createWorkerProviderOwnerLifecycle(
       const abandonment = destroyOptions.abandonment;
       abandonment?.authorize?.();
       let record = store.get(environmentId);
-      // Accepted cleanup keeps its custody. Forced discard is a separate decision
-      // that needs current authority until its own intent is recorded.
       const assertRequestCurrent = (current: WorkerEnvironmentRecord | undefined) => {
         if (
           !current ||
@@ -498,8 +469,6 @@ export function createWorkerProviderOwnerLifecycle(
       };
       assertRequestCurrent(record);
       if (!record) {
-        // Only internal maintenance can clean dangling placements without an environment
-        // in which to accept a requester's forced-discard decision.
         if (!destroyOptions.authorize) {
           await destroyOptions.forceAbandon?.();
         }
@@ -534,8 +503,6 @@ export function createWorkerProviderOwnerLifecycle(
           "Attached cloud workers must be stopped through sessions.reclaim",
         );
       }
-      // Environment reconciliation owns retries of accepted cleanup. A background
-      // placement projection must not replay its failed provider call or claim success.
       if (
         !terminal &&
         destroyOptions.retryRequested === false &&
@@ -579,7 +546,6 @@ export function createWorkerProviderOwnerLifecycle(
           assertCurrent: assertDestroyOwner,
         });
       }
-      // Persist the operator's discard decision before placement draining can survive a crash.
       await destroyOptions.forceAbandon?.();
       if (terminal) {
         return record;
@@ -602,8 +568,6 @@ export function createWorkerProviderOwnerLifecycle(
         if (current.destroyRequestedAtMs === null || store.getCredential(environmentId)) {
           throw serviceError("invalid_state", "Abandoned device worker authority is not fenced");
         }
-        // Local cleanup has joined. Keep the exact old attachment for a physical stop on
-        // reconnect; explicit abandonment releases only the session's local owner.
         return saveError(current, error);
       }
     });
@@ -633,7 +597,6 @@ export function createWorkerProviderOwnerLifecycle(
   const reclaim = async (environmentId: string) => {
     const accepted = Promise.withResolvers<WorkerEnvironmentRecord>();
     let cleanupAccepted = false;
-    // destroy retains the tracked environment lock through confirmation.
     const destruction = destroy(environmentId, {
       onCleanupAccepted: (record) => {
         cleanupAccepted = true;

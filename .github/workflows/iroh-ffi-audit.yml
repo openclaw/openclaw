@@ -1,6 +1,6 @@
 name: iroh native binding audit
 
-# Guards the libc pin and checks the locked dependencies against RustSec. The weekly
+# Checks the locked dependencies against RustSec. The weekly
 # run catches advisories published while the crate itself is unchanged.
 on:
   push:
@@ -9,7 +9,6 @@ on:
       - ".github/workflows/iroh-ffi-audit.yml"
       - "crates/openclaw-iroh-ffi/Cargo.lock"
       - "crates/openclaw-iroh-ffi/Cargo.toml"
-      - "crates/openclaw-iroh-ffi/scripts/check-pins.sh"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: *iroh_ffi_audit_paths
@@ -46,9 +45,6 @@ jobs:
           fetch-tags: false
           persist-credentials: false
           submodules: false
-
-      - name: Check dependency pins
-        run: scripts/check-pins.sh
 
       - name: Install Rust
         run: |

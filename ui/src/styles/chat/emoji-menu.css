@@ -7,7 +7,6 @@
   background: transparent;
 }
 
-/* The popup owns placement; do not inherit the full-width slash sheet geometry. */
 .agent-chat__input .emoji-menu-popup .emoji-menu.slash-menu {
   position: static;
   inset: auto;

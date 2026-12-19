@@ -1,4 +1,3 @@
-// Load the runtime before starting the bounded Gateway fixture.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it, vi } from "vitest";
@@ -21,7 +20,6 @@ it(
       const reached = createDeferred();
       let restarted = false;
       const fixture = createChatFixture("queued-input-restart", {
-        // A Control UI client records a capability catalog beyond the WebChat default.
         caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
         configure: (cfg) => ({
           ...cfg,
@@ -34,7 +32,7 @@ it(
             return answer;
           }
           reached.resolve();
-          return undefined; // Keep the first turn live until the Gateway stops it.
+          return undefined;
         },
       });
       await runQaGatewayFixture(
@@ -59,7 +57,6 @@ it(
           const before = fixture.requests.length;
           restarted = true;
           await fixture.restart();
-          // The replayed input reports pending until its queued turn starts.
           await vi.waitFor(
             async () =>
               expect(

@@ -1,6 +1,3 @@
-/**
- * Dispatches serialized embedded-agent subscription events to specific handlers.
- */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
   type AgentAssistantSourceReceipt,
@@ -25,15 +22,17 @@ import { handleToolExecutionStart } from "./embedded-agent-subscribe.handlers.to
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { recordEmbeddedToolTrajectoryEvent } from "./embedded-agent-subscribe.trajectory.js";
 import { prepareToolResult } from "./embedded-agent-tool-results.js";
+import {
+  createWidgetInputPreviewCapture,
+  emitWidgetInputPreview,
+} from "./embedded-agent-widget-preview.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 
-/** Create the serialized event dispatcher for subscribed embedded-agent sessions. */
 export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscribeContext) {
+  const widgetInputs = createWidgetInputPreviewCapture();
   let assistantSource: AgentAssistantSourceReceipt | undefined;
   let assistantReplyToId: string | undefined;
   const scheduleEvent = (evt: AgentSessionEvent, handler: () => unknown): void | Promise<void> => {
-    // Tool-result delivery must settle before later assistant or terminal events;
-    // suppression flags would discard those events instead of preserving order.
     const run = () => {
       try {
         if (evt.type !== "message_update") {
@@ -68,6 +67,17 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   };
 
   return (evt: AgentSessionEvent) => {
+    const widgetPreview =
+      evt.type === "message_update" &&
+      evt.message.role === "assistant" &&
+      ctx.params.clientCaps?.includes("inline-widgets") &&
+      ctx.params.coreBuiltinToolNames?.has("show_widget") &&
+      !ctx.params.suppressLiveStreamOutput
+        ? widgetInputs.capture(evt.assistantMessageEvent, ctx.params.toolSearchCatalogRef)
+        : undefined;
+    if (evt.type === "agent_end" || evt.type === "compaction_start") {
+      widgetInputs.clear();
+    }
     if (
       (evt.type === "message_start" ||
         evt.type === "message_update" ||
@@ -84,37 +94,30 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
       }
       bindAgentAssistantSource(evt.message, assistantSource);
       if (evt.type === "message_end" && assistantReplyToId) {
-        // Native persistence follows synchronous emit, before queued handlers can settle.
         evt.message.openclawDelivery = {
           ...evt.message.openclawDelivery,
           sourceMessageId: assistantReplyToId,
         };
       }
     }
-    // Model facts advance before persistence, independently of queued reply delivery.
     const assistantReasoning = ctx.captureModelEvent(evt);
-    // Capture tool facts before reply delivery can delay their lifecycle handlers.
     const readResult =
       evt.type === "tool_execution_end" ? prepareToolResult(evt.result) : undefined;
     recordEmbeddedToolTrajectoryEvent(ctx, evt, readResult);
     switch (evt.type) {
       case "message_start": {
-        // Delivery can delay lifecycle handlers; snapshot at the native event boundary.
         const sourceMessageId = assistantReplyToId;
         void scheduleEvent(evt, () => handleMessageStart(ctx, evt, sourceMessageId));
         return;
       }
       case "message_update":
-        void scheduleEvent(evt, () => handleMessageUpdate(ctx, evt));
+        void scheduleEvent(evt, () => {
+          emitWidgetInputPreview(ctx, widgetPreview);
+          return handleMessageUpdate(ctx, evt);
+        });
         return;
       case "message_end":
         void scheduleEvent(evt, () => handleMessageEnd(ctx, evt, assistantReasoning));
-        return;
-      case "turn_start":
-        // Async tool fragments share one provider turn; only a new model call starts a batch.
-        void scheduleEvent(evt, () => {
-          ctx.state.turnToolsOnlySourceProgress = undefined;
-        });
         return;
       case "turn_end":
         void scheduleEvent(evt, () => {
@@ -137,8 +140,6 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
         void scheduleEvent(evt, () => handleCompactionStart(ctx, evt));
         return;
       case "compaction_end":
-        // The attempt's replacement hook already recorded its private commit fact.
-        // Keep public completion timing and standalone subscriber counting unchanged.
         void scheduleEvent(evt, () => handleCompactionEnd(ctx, evt));
         return;
       case "agent_end":

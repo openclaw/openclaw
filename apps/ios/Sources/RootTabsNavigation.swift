@@ -19,7 +19,6 @@ extension RootTabs {
 
     enum SidebarDestination: String, CaseIterable, Hashable, Identifiable {
         case chat
-        case overview
         case activity
         case systems
         case workboard
@@ -27,7 +26,6 @@ extension RootTabs {
         case instances
         case sessions
         case files
-        case dreaming
         case usage
         case cron
         case desktop
@@ -42,7 +40,6 @@ extension RootTabs {
         var title: String {
             switch self {
             case .chat: String(localized: "Chat")
-            case .overview: String(localized: "Overview")
             case .activity: String(localized: "Activity")
             case .systems: String(localized: "Systems")
             case .workboard: String(localized: "Workboard")
@@ -50,7 +47,6 @@ extension RootTabs {
             case .instances: String(localized: "Instances")
             case .sessions: String(localized: "Sessions")
             case .files: String(localized: "Files")
-            case .dreaming: String(localized: "Dreaming")
             case .usage: String(localized: "Usage")
             case .cron: String(localized: "Automations")
             case .desktop: String(localized: "Desktop")
@@ -70,17 +66,15 @@ extension RootTabs {
         var systemImage: String {
             switch self {
             case .chat: "bubble.left"
-            case .overview: "chart.bar"
             case .activity: "waveform.path.ecg"
             case .systems: "server.rack"
             case .workboard: "folder"
             case .skillWorkshop: "hammer"
             case .instances: "dot.radiowaves.left.and.right"
-            case .sessions: "doc.text"
+            case .sessions: "bubble.left.and.bubble.right"
             case .files: "folder.fill"
-            case .dreaming: "moon.stars"
-            case .usage: "chart.bar.xaxis"
-            case .cron: "timer"
+            case .usage: "gauge.with.dots.needle.33percent"
+            case .cron: "clock"
             case .desktop: "display"
             case .terminal: "terminal"
             case .settings: "gearshape"
@@ -88,55 +82,41 @@ extension RootTabs {
             }
         }
 
-        var screen: SidebarScreen {
+        /// Settings shortcuts present a sheet over the current detail (Chat on a cold launch).
+        var rootScreen: SidebarScreen {
             switch self {
             case .activity: .dashboard(DashboardRouteMap.activityPagePath)
             case .systems: .dashboard(DashboardRouteMap.systemsPagePath)
             case .workboard: .dashboard(DashboardRouteMap.workboardPagePath)
             case .skillWorkshop: .dashboard(DashboardRouteMap.skillWorkshopPagePath)
             case .instances: .dashboard(DashboardRouteMap.devicesSettingsPath)
-            case .dreaming: .dashboard(DashboardRouteMap.dreamingPagePath)
-            case .usage: .dashboard(DashboardRouteMap.usagePagePath)
-            case .cron: .dashboard(DashboardRouteMap.cronJobsPagePath)
-            case .chat: .chat
-            case .overview: .overview
+            case .usage: .usage
+            case .cron: .automations
+            case .chat, .settings, .gateway: .chat
             case .sessions: .sessions
             case .files: .files
             case .desktop: .desktop
             case .terminal: .terminal
-            case .settings: .settings
-            case .gateway: .gateway
             }
         }
 
-        var settingsRoute: SettingsRoute? {
-            self == .gateway ? .gateway : nil
+        var settingsSheetPath: [SettingsRoute]? {
+            switch self {
+            case .settings: []
+            case .gateway: [.gateway]
+            default: nil
+            }
         }
     }
 
     enum SidebarScreen: Equatable {
         case dashboard(String)
-        case chat, overview, sessions, files, desktop, terminal, settings, gateway
-    }
-
-    static func notificationSettingsPath(servingEnabled: Bool, disclosureAccepted: Bool) -> String {
-        servingEnabled && disclosureAccepted
-            ? DashboardRouteMap.devicePermissionsSettingsPath
-            : DashboardRouteMap.deviceSettingsPath
+        case chat, sessions, files, desktop, terminal, automations, usage
     }
 
     enum SidebarLayoutMode: Equatable {
         case drawer
         case split
-    }
-
-    enum SidebarSessionPresentation: Equatable {
-        case chat
-        case dashboard
-    }
-
-    static func sidebarPresentation(for session: OpenClawChatSessionEntry) -> SidebarSessionPresentation {
-        session.boardFace == "dashboard" ? .dashboard : .chat
     }
 
     /// The sidebar needs regular space in both axes and enough usable detail width.
@@ -179,13 +159,6 @@ extension RootTabs {
         }
         // Closed: a positive drag is the interactive edge-open follow.
         return max(0, min(sidebarWidth, dragOffset))
-    }
-
-    static func visibleSettingsRoute(
-        navigationPath: [SettingsRoute],
-        baseRoute: SettingsRoute?) -> SettingsRoute?
-    {
-        navigationPath.last ?? baseRoute
     }
 
     /// The destination header's sidebar control hides the sidebar only beside a visible
@@ -264,7 +237,6 @@ extension RootTabs {
 
     static let sidebarDestinations: [SidebarDestination] = [
         .chat,
-        .overview,
         .workboard,
         .usage,
         .cron,
@@ -274,7 +246,6 @@ extension RootTabs {
         .skillWorkshop,
         .instances,
         .files,
-        .dreaming,
         .desktop,
         .terminal,
     ]
@@ -283,10 +254,7 @@ extension RootTabs {
     /// pinned/unpinned by the user.
     static let pinnableSidebarPages: [SidebarDestination] = sidebarDestinations.filter { $0 != .chat }
 
-    /// Echoes the web first-run Pages zone (Home, Usage, Automations, …):
-    /// compact by default so sessions stay above the fold. The Sessions page is
-    /// intentionally unpinned — the sessions section + "All Sessions…" own it.
-    static let defaultPinnedSidebarPages: [SidebarDestination] = [.overview, .usage, .cron]
+    static let defaultPinnedSidebarPages: [SidebarDestination] = [.sessions, .cron, .usage]
     static let pinnedSidebarPagesStorageKey = "sidebar.pinnedPages"
 
     /// "" = never customized (defaults); "none" = user unpinned everything.

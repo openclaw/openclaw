@@ -249,7 +249,6 @@ it("keeps a detailed saved picker avatar within the notification image budget", 
   expect(size?.height).toBeLessThanOrEqual(32);
 });
 
-// Two 2×2 red/blue frames encoded with img2webp; VP8X animation flag and timing are retained.
 const ANIMATED_WEBP = Buffer.from(
   "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAQAAAQAAQU5JTQYAAAD/////AABBTk1GKAAAAAAAAAAAAAEAAAEAAGQAAAJWUDhMDwAAAC8BQAAABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAEAAAEAAGQAAABWUDhMDwAAAC8BQAAABxDR//4HIqL/AQA=",
   "base64",

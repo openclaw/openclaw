@@ -9,55 +9,45 @@ read_when:
   - You are looking for the Code Mode page that matches your task
 ---
 
-Code Mode is an OpenClaw agent-runtime feature. When
-enabled, the model no longer sees every enabled tool schema. Instead, it sees
-`exec`, `wait`, and any direct-only tool whose structured result cannot cross
-the JSON-only guest bridge. The model writes a small JavaScript
-program that searches, describes, and calls the hidden tool catalog.
-TypeScript-style signatures describe the available tools; executable cells use
-plain JavaScript without type annotations.
+Code Mode is an OpenClaw agent-runtime feature. When it is active, the model
+does not see every enabled tool schema. It sees `exec`, `wait`, and any
+direct-only tool whose structured result cannot cross the JSON-only guest
+bridge. The model writes a small JavaScript program that searches, describes,
+and calls the hidden tool catalog. TypeScript-style signatures describe the
+tools; executable cells use plain JavaScript.
 
 <Note>
 When `tools.codeMode` is absent, OpenClaw uses the `"auto"` tier and engages
 Code Mode only for models marked as preferred Code Mode performers. An authored
-object without `enabled` remains off, as do `false` and `{ enabled: false }`.
+object without `enabled` stays off, as do `false` and `{ enabled: false }`.
 Agent and model overrides take precedence. Use **Settings → Agents →
-Agent defaults → Tools → Code Mode** to choose Auto or Off globally. This
-does not force Code Mode on for models outside the evaluated Auto tier.
+Agent defaults → Tools → Code Mode** to choose Auto or Off globally. Auto does
+not force Code Mode on for models outside the evaluated tier.
 </Note>
 
-This page documents OpenClaw Code Mode, not Codex Code Mode. The two features
-share a name and the same control-tool names (`exec`, `wait`), but they are
-separate implementations:
+This page documents OpenClaw Code Mode, not Codex Code Mode. Both expose
+JavaScript (not shell) tools named `exec` and `wait`, but they are separate
+implementations:
 
-- Codex Code Mode runs inside the Codex coding harness. Its `exec` tool is a
-  freeform-grammar tool: the model writes raw JavaScript source (optionally
-  prefixed by a `// @exec: {...}` pragma line for execution options), executed
-  in Codex's in-process V8 Code Mode runtime.
-- OpenClaw Code Mode runs in the generic OpenClaw agent runtime and is
-  enabled through global, agent, or model activation settings. Its `exec`
-  tool takes a JSON `{ code }` payload with an optional `title`, executed by
-  the selected Node or QuickJS executor.
+- Codex Code Mode runs inside the Codex coding harness. Its `exec` tool takes
+  raw JavaScript source (optionally prefixed by a `// @exec: {...}` pragma
+  line), executed in Codex's in-process V8 runtime.
+- OpenClaw Code Mode runs in the generic OpenClaw agent runtime and is enabled
+  through global, agent, or model activation settings. Its `exec` tool takes a
+  JSON `{ code }` payload with an optional `title`, executed by the selected
+  Node or QuickJS executor.
 
-Both are JavaScript execution surfaces, not shell-command surfaces. Treat them
-as independent, differently-implemented features that happen to expose
-identically-named `exec`/`wait` tools.
-
-In OpenClaw Code Mode, `command` is a JavaScript alias for
-`code`, not a shell command. For shell or file operations, call the appropriate
-async tool global from guest JavaScript. Recognizable shell
-commands are rejected before guest execution with actionable
-`invalid_input` guidance.
+In OpenClaw Code Mode, `command` is a JavaScript alias for `code`, not a shell
+command. For shell or file operations, call the matching async tool global from
+guest JavaScript. Recognizable shell commands are rejected before guest
+execution with actionable `invalid_input` guidance.
 
 JavaScript executes outside the Gateway's main event loop. Node is the default
 executor and uses `node:vm` in a worker thread for trusted execution; it is not
 a security boundary. The bundled QuickJS executor provides hardened guest
 isolation. Both use the same tool bridge, where permissions, approvals, and
-session ownership remain with the Gateway. See
+session ownership remain with the Gateway. Read
 [Code Mode executors](/tools/code-mode/executors) before enabling it.
-
-This page is an index. Code Mode is documented on nine pages, one per reader
-job. Open the page that matches your task.
 
 | Page                                                      | Read it when                                                                       |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -67,108 +57,87 @@ job. Open the page that matches your task.
 
 The optional [usage-ranked tool index](/concepts/experimental-features#usage-ranked-tool-index)
 can prioritize frequently and recently used tools within the same index budget.
-It is off by default, keeps core coding tools pinned, reserves room for newcomers,
-and freezes its ranking for the prompt series. It does not change callable tools
-or apply to Codex-native Code Mode.
+It is off by default and does not change callable tools or apply to
+Codex-native Code Mode.
 
 ## What it does
 
 - The model-visible tool list becomes `exec`, `wait`, plus any direct-only tool
-  such as the native-vision `view_image` loader whose image result cannot survive
+  such as the native-vision `view_image` loader whose image result cannot cross
   the guest bridge.
-- On-demand tools such as `computer` stay out of that list until the model looks
-  one up with `describe()` or calls it; it then loads as a top-level tool and
-  stays direct for the prompt series. Guest code that calls one gets an error
-  saying to call it directly as a top-level tool. See
-  [On-demand tools](/tools/tool-search#on-demand-tools).
+- Deferred tools such as `computer` stay in the catalog. Calling them through
+  Code Mode does not add their schemas to the provider tool list. Screenshot
+  results can pass through the bridge when the model supports images. See
+  [Deferred tools](/tools/tool-search#deferred-tools).
 - `exec` evaluates model-generated JavaScript in the selected executor's worker
   thread.
 - Every catalog-eligible enabled non-MCP tool (OpenClaw core, plugin, client) is
-  hidden as a standalone model tool and exposed inside the guest program as an
-  async global function. MCP stays under the `MCP` namespace.
-- The run's prompt carries a bounded quick index of final callable names,
-  compact input hints, and compact declared output hints when a
-  trusted tool provides an output schema. It omits descriptions, full schemas,
-  MCP entries, and overflow entries. Callable `catalog.search(...)` results are
-  the fallback. Input hints retain integer and numeric bounds as comments, such
-  as `offset?: number /* integer, >= 1 */`. A hint that overflows its budget
-  preserves required arguments first, shortening their types only when needed.
-  Nested optional fields are elided. If every top-level optional field fits in
-  the remaining space with shallow types, those names are included too. `...`
-  marks omitted fields or type details; the input hint stays within 300 characters.
-  Other validation details remain in
-  the full schema available through `describe()`. These hints do not change
-  tool validation or output contracts. Core file and shell tool signatures stay
-  first in the bounded index, followed by tools with declared output hints, so
-  catalog growth does not hide their input argument names. The index follows
-  the stable prompt prefix; catalog changes do not rewrite the `exec` schema.
-- Guest code calls globals directly or searches the hidden catalog for callable
-  handles. A handle exposes bounded metadata and `describe()`, but never the
-  exact internal catalog id. Calls use the same execution path as normal agent
-  turns (policy, approvals, hooks, telemetry all still apply).
-- MCP tools are grouped under the `MCP` namespace and discoverable by task
-  through `catalog.search(...)`. MCP search handles call the same namespace
-  path and point to its exact declarations.
+  hidden from the model and exposed inside the guest program as an async global
+  function. MCP tools stay under the `MCP` namespace and are discoverable
+  through `catalog.search(...)`.
+- The prompt carries a bounded quick index of callable names, compact input
+  hints, and declared output hints from trusted output schemas. It omits
+  descriptions, full schemas, MCP entries, and overflow entries; use
+  `catalog.search(...)` and `describe()` for those. Input hints keep numeric
+  bounds as comments, such as `offset?: number /* integer, >= 1 */`. Each input
+  hint stays within 300 characters, keeps required arguments first, and marks
+  omitted fields or type details with `...`. Core file and shell tools stay
+  first in the index. The index follows the stable prompt prefix; catalog
+  changes do not rewrite the `exec` schema.
+- Calls from guest code use the same execution path as normal agent turns:
+  policy, approvals, hooks, and telemetry still apply. Catalog handles never
+  expose internal catalog ids.
 - `wait` resumes a suspended Code Mode run when nested tool calls are still
   pending.
 
 Call `wait` only when the outer Code Mode result has `status: "waiting"`, using
-its top-level `runId`. A completed cell can return a background shell operation
-with its own `sessionId` inside `value`. Use the enabled process-control tool
-inside a new `exec` to poll that operation. Its `sessionId` is not a Code Mode
-run ID.
+its top-level `runId`. A background shell operation returned inside `value` has
+its own `sessionId`; poll it with the process-control tool inside a new `exec`.
+That `sessionId` is not a Code Mode run ID.
 
-Code mode changes the model-facing orchestration surface only. It does not
+Code Mode changes the model-facing orchestration surface only. It does not
 replace tools, plugin tools, MCP tools, auth, approval policy, channel
 behavior, or model selection.
 
 ## Creating sessions from Code Mode
 
-The compact surface preserves session routing. An explicit request such as
-“spin up a new task” uses the enabled `sessions_create` tool:
-include `message` to start work, or omit it for an idle session. This creates an
-independent persistent visible session, not a supervised child, so there is no
-completion event or yield expectation. See [Session tools](/concepts/session-tool#creating-an-independent-session).
+An explicit request such as “spin up a new task” uses the enabled
+`sessions_create` tool: include `message` to start work, or omit it for an idle
+session. This creates an independent visible session, not a supervised child,
+so there is no completion event. See
+[Session tools](/concepts/session-tool#creating-an-independent-session).
 
-Availability comes from the current authorized tool set. If the
-compact index omits the tool or its inputs, use `catalog.search(...)` and the
-returned handle's `describe()` in OpenClaw Code Mode. In Codex Code Mode, use its
-`ALL_TOOLS` discovery and `tools` call surface. Neither surface enables a tool
-that the current capability and tool policy do not expose.
+If the compact index omits the tool or its inputs, use `catalog.search(...)` and
+the handle's `describe()`. In Codex Code Mode, use its `ALL_TOOLS` discovery and
+`tools` call surface. Neither surface enables a tool that capability and tool
+policy do not expose.
 
-Actual delegated helpers still use child tools (`sessions_spawn` for OpenClaw or
-ACP delegation, native collaboration tools for Codex helpers). Proactive,
-unrequested follow-up proposals use `suggest_task` when enabled; suggestion cards
-do not start work until accepted.
+Delegated helpers still use child tools (`sessions_spawn` for OpenClaw or ACP
+delegation, native collaboration tools for Codex helpers). Unrequested
+follow-up proposals use `suggest_task` when enabled; work starts only if the
+operator accepts.
 
 ## Why use it
 
 - Smaller prompt surface: providers get two control tools, a bounded native-tool
   index, and only the few required direct tools instead of dozens or hundreds
   of full tool schemas.
-- Better orchestration: the model can use loops, joins, small transforms,
-  conditional logic, and parallel nested tool calls inside one code cell.
+- Better orchestration: loops, joins, small transforms, conditional logic, and
+  parallel nested tool calls fit in one code cell.
 - Fewer model round trips: a declared output contract lets the model call and
   transform a tool result in one `exec`. Unknown outputs remain raw-first.
 - Provider neutral: works for OpenClaw, plugin, MCP, and client tools without
-  depending on provider-native code execution.
+  provider-native code execution.
 - No fallback: if Code Mode is enabled but the selected executor is
-  unavailable, the run fails instead of silently falling back to broad direct
-  tool exposure.
+  unavailable, the run fails instead of silently exposing all tools directly.
 
-Most useful for agents with a large enabled tool catalog, or workflows where
-the model needs to search, combine, and call several tools before answering.
-
-Keep direct tool exposure for a small catalog or a model that does not reliably
-write short programs. Use [Tool Search](/tools/tool-search) when you want a
-compact catalog but prefer structured search/describe/call controls instead of
-JavaScript cells.
+Code Mode helps most with a large tool catalog, or workflows that search,
+combine, and call several tools before answering. Keep direct tool exposure for
+a small catalog or a model that does not reliably write short programs. Use
+[Tool Search](/tools/tool-search) for a compact catalog with structured
+search/describe/call controls instead of JavaScript cells.
 
 ## Technical tour
-
-These pages cover the runtime contract and implementation details,
-for maintainers, plugin authors debugging tool exposure, and operators
-validating high-risk deployments.
 
 | Page                                                          | Read it when                                                                  |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -177,13 +146,11 @@ validating high-risk deployments.
 | [Code Mode output](/tools/code-mode/output)                   | You need declared output contracts or the guest output API.                   |
 | [Code Mode internals](/tools/code-mode/internals)             | You need scope, terms, nested execution, snapshots, or the security boundary. |
 | [Code Mode troubleshooting](/tools/code-mode/troubleshooting) | You need error codes, telemetry fields, or the debug environment variables.   |
-| [Code Mode maintainer notes](/tools/code-mode/maintainers)    | You are changing Code Mode source, validating it, or writing E2E coverage.    |
 
 ## Where each section moved
 
-Every section heading from the previous single-page version keeps its anchor
-here, so an existing link such as `/tools/code-mode#guest-runtime-api` still
-resolves. Each entry points at the page that now holds the content.
+Anchors from the former single-page version still resolve here, for example
+`/tools/code-mode#guest-runtime-api`.
 
 - <a id="quickstart" />[Quickstart](/tools/code-mode/quickstart)
 - <a id="enable-code-mode" />[Enable code mode](/tools/code-mode/quickstart#enable-code-mode)
@@ -221,9 +188,9 @@ resolves. Each entry points at the page that now holds the content.
 - <a id="error-codes" />[Error codes](/tools/code-mode/troubleshooting#error-codes)
 - <a id="telemetry" />[Telemetry](/tools/code-mode/troubleshooting#telemetry)
 - <a id="debugging" />[Debugging](/tools/code-mode/troubleshooting#debugging)
-- <a id="implementation-layout" />[Implementation layout](/tools/code-mode/maintainers#implementation-layout)
-- <a id="validation-checklist" />[Validation checklist](/tools/code-mode/maintainers#validation-checklist)
-- <a id="e2e-test-plan" />[E2E test plan](/tools/code-mode/maintainers#e2e-test-plan)
+- <a id="implementation-layout" />[Implementation layout](https://github.com/openclaw/openclaw/blob/main/contributing/tools/code-mode/maintainers.md#implementation-layout)
+- <a id="validation-checklist" />[Validation checklist](https://github.com/openclaw/openclaw/blob/main/contributing/tools/code-mode/maintainers.md#validation-checklist)
+- <a id="e2e-test-plan" />[E2E test plan](https://github.com/openclaw/openclaw/blob/main/contributing/tools/code-mode/maintainers.md#e2e-test-plan)
 
 ## Related
 

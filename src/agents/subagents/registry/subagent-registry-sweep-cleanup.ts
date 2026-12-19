@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from "../../../config/config.js";
 import type { callGateway } from "../../../gateway/call.js";
 import {
   getAgentEventLifecycleGeneration,
@@ -7,6 +8,7 @@ import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-requ
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { assertionSucceeds } from "../../../shared/assertion.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { listAgentIds } from "../../agent-roster.js";
 import {
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
@@ -67,7 +69,6 @@ export function createSubagentSweepContext(
   const retiredRead = new Error("Subagent sweep read lost its selected run");
   let readsStarted = false;
   const assertCurrent = () => {
-    // Memory-only sweeps need no read admission; a later read still uses this original source.
     if (readsStarted) {
       if ("error" in source) {
         throw source.error;
@@ -104,6 +105,10 @@ export function createSubagentSweepContext(
     if (!identity) {
       return "pending" as const;
     }
+    const childAgentId = resolveSubagentChildAgentId(entry);
+    if (childAgentId && !listAgentIds(getRuntimeConfig()).includes(childAgentId)) {
+      return "changed" as const;
+    }
     let failure: unknown;
     const outcome = await deleteSubagentSessionForCleanup({
       callGateway: options.callGateway,
@@ -115,7 +120,7 @@ export function createSubagentSweepContext(
         return isCleanupCurrent(runs.get(entry.runId), entry);
       },
       childSessionKey: entry.childSessionKey,
-      childAgentId: resolveSubagentChildAgentId(entry),
+      childAgentId,
       expectedSessionId: identity.sessionId,
       expectedLifecycleRevision: identity.lifecycleRevision,
       onError: (error) => {
@@ -131,8 +136,6 @@ export function createSubagentSweepContext(
     string,
     { requesterSessionKey: string; groupId: string; requesterAgentId?: string }
   >();
-  // Completion stays fresh across awaits, but deletion must retain the earlier
-  // CAS identity. Bind it to the exact run so replacements wait for another pass.
   const cleanupIdentities = new Map<object, ReturnType<typeof freezeSessionIdentity>>();
   function prepareCleanup(entries: readonly (readonly [string, SubagentRunRecord])[]) {
     for (const [, entry] of entries) {
@@ -144,7 +147,6 @@ export function createSubagentSweepContext(
       ) {
         continue;
       }
-      // Suppressed session cleanup still requires the captured member for artifact cleanup.
       cleanupIdentities.set(
         getSubagentRunRuntimeKey(entry),
         shouldSuppressSubagentSessionCleanup(entry) ? undefined : freezeSessionIdentity(entry),
@@ -483,7 +485,6 @@ function mutateCleanup(
       if (!isCleanupCurrent(current, entry) || !ready(current)) {
         return { value: undefined };
       }
-      // Cleanup changes only top-level bookkeeping and the frozen execution record.
       const next = update ? { ...current, execution: { ...current.execution } } : null;
       if (update && next) {
         update(next);

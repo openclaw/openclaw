@@ -8,7 +8,6 @@ const queued = vi.hoisted(() => ({
   execute: vi.fn<(_command: unknown, options?: { signal?: AbortSignal }) => Promise<never>>(),
 }));
 vi.mock("./openclaw-state-worker-store.js", () => ({
-  // Model a command waiting in the broker queue, before native dispatch and settlement custody.
   runOpenClawStateWorkerOperation: async (
     _context: unknown,
     operation: (scope: { execute: typeof queued.execute }) => Promise<unknown>,
@@ -37,6 +36,7 @@ it("settles an aborted acquisition without waiting for an unrelated queued comma
       coordinationKey: "file:synthetic-lease",
       databasePath: "/synthetic-lease/state.sqlite",
       identity: { key: "file:synthetic-lease", canonicalPath: "/synthetic-lease/state.sqlite" },
+      isCurrent: () => true,
       assertCurrent() {},
     },
   };

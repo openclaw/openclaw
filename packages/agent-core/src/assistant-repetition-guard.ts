@@ -1,16 +1,22 @@
 import { REPETITIVE_OUTPUT_ERROR_CODE, type AssistantMessage } from "@openclaw/llm-core/types";
-import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
+import { REPETITIVE_OUTPUT_ERROR_MESSAGE, REPETITIVE_OUTPUT_STOPPED_TEXT } from "./errors.js";
 import { RepetitionWatch } from "./repetition-guard.js";
+import type { AgentLoopConfig } from "./types.js";
 
-/** Tracks each text/reasoning block once, including providers that only emit final snapshots. */
 export class AssistantRepetitionGuard {
-  private blocks = new Map<number, { watch: RepetitionWatch; text: string }>();
+  private blocks = new Map<number, { watch: RepetitionWatch; seen: string; deltaEnd: number }>();
+
+  private readonly mode: AgentLoopConfig["repetitionGuard"];
+
+  constructor(mode: AgentLoopConfig["repetitionGuard"] = "standard") {
+    this.mode = mode;
+  }
 
   check(
     message: AssistantMessage,
     committed: number,
     contentIndex?: number,
-    append?: { offset: number; delta: string },
+    delta?: string,
   ): AssistantMessage | undefined {
     const end = contentIndex === undefined ? message.content.length : contentIndex + 1;
     for (let index = contentIndex ?? committed; index < end; index++) {
@@ -25,22 +31,35 @@ export class AssistantRepetitionGuard {
         continue;
       }
       let state = this.blocks.get(index);
-      const knownAppend = append && append.offset === (state?.text.length ?? 0);
-      if (!state || (!knownAppend && !text.startsWith(state.text))) {
-        state = { watch: new RepetitionWatch(), text: "" };
-        this.blocks.set(index, state);
+      let fresh: string | undefined;
+      if (state && text.length >= state.seen.length) {
+        if (delta !== undefined) {
+          const offset = state.deltaEnd;
+          state.deltaEnd += delta.length;
+          fresh = delta.slice(Math.max(0, state.seen.length - offset));
+        } else if (text.startsWith(state.seen)) {
+          fresh = text.slice(state.seen.length);
+        }
       }
-      const stopped = state.watch.feed(knownAppend ? append.delta : text.slice(state.text.length));
-      state.text = text;
+      if (!state || fresh === undefined) {
+        state = {
+          watch: new RepetitionWatch(this.mode),
+          seen: "",
+          deltaEnd: state ? text.length : (delta?.length ?? 0),
+        };
+        this.blocks.set(index, state);
+        fresh = text;
+      }
+      state.seen += fresh;
+      const stopped = state.watch.feed(fresh);
       if (stopped) {
-        // A server-side checkpoint could replay the discarded block even with clean visible text.
         return {
           ...message,
           providerReplay: undefined,
           content: [
             ...message.content.slice(0, committed),
             ...message.content.slice(committed, index).filter((item) => item.type !== "toolCall"),
-            { type: "text", text: "[Repetitive output stopped]" },
+            { type: "text", text: REPETITIVE_OUTPUT_STOPPED_TEXT },
           ],
           stopReason: "error",
           endTurn: true,

@@ -42,11 +42,9 @@ function createViewContext() {
     theme,
     router,
   };
-  // Rendering consumes only Gateway, theme and router capabilities.
   return { context: context as ApplicationContext, router };
 }
 
-/** Update one mounted view so the test exercises retained field identity. */
 export function renderConfigInto(props: ConfigProps, container: HTMLElement) {
   const update = views.get(container);
   if (update) {
@@ -156,7 +154,6 @@ export const baseProps = () => ({
   hiddenSessionCatalogLabels: { read: () => new Map<string, string>(), scope: null },
   setSessionCatalogHidden: vi.fn(),
   openLinksExternally: false,
-  composerHoldToRecord: true,
   lobsterPetVisits: true,
   lobsterPetSounds: false,
   sessionDeleteConfirm: true,
@@ -164,7 +161,6 @@ export const baseProps = () => ({
   setTerminalFontFamily: vi.fn(),
   chatMessageMaxWidth: undefined,
   chatShowTaskProgress: true,
-  compactSessionOpening: false,
   chatCollapseTaskProgress: false,
   showAdvancedSettings: false,
   chatSendShortcut: "enter" as const,

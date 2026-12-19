@@ -6,7 +6,10 @@ import type {
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  visibleSessionMatches,
+  visibleDeliverySessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import {
   getChatAttachmentDataUrl,
   releaseChatAttachmentPayloads,
@@ -40,13 +43,25 @@ export function chatSubmitKey(
   ]);
 }
 
+export type ChatComposerRetention = "none" | "references" | "annotations" | "all";
+
+function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
+  return retention === "all"
+    ? !isPastedTextAttachment(attachment)
+    : retention === "annotations"
+      ? Boolean(
+          attachment.workContext || attachment.browserAnnotation || attachment.selectionAnnotation,
+        )
+      : retention === "references" && Boolean(attachment.workContext);
+}
+
 export function clearSubmittedComposerState(
   host: ChatHost,
   submittedDraft: string,
   submittedAttachments: ChatAttachment[],
   submittedMentions: readonly HumanMention[] | undefined,
   submittedReplyTarget: ChatReplyTarget | null | undefined,
-  retainAttachments: "none" | "annotations" | "all" = "none",
+  retainAttachments: ChatComposerRetention = "none",
 ) {
   if (
     chatAttachmentDraftSignature(
@@ -69,22 +84,15 @@ export function clearSubmittedComposerState(
   host.chatMessage = "";
   host.chatMentions = [];
   host.chatReplyTarget = null;
-  // Submission always consumes pasted-text cards: their text is already in the message and
-  // no queued row owns their payload. Recovery snapshots carry their own data URLs.
   const consumed = host.chatAttachments.filter(isPastedTextAttachment);
-  host.chatAttachments =
-    retainAttachments === "all"
-      ? host.chatAttachments.filter((attachment) => !isPastedTextAttachment(attachment))
-      : retainAttachments === "annotations"
-        ? host.chatAttachments.filter(
-            (attachment) => attachment.browserAnnotation || attachment.selectionAnnotation,
-          )
-        : [];
+  host.chatAttachments = host.chatAttachments.filter((attachment) =>
+    retainsAttachment(retainAttachments, attachment),
+  );
   releaseChatAttachmentPayloads(consumed);
   resetChatInputHistoryNavigation(host);
   host.composerDraftChanged?.();
   return {
-    retainedAttachments: retainAttachments === "all",
+    retainedAttachments: retainAttachments,
     previousAttachments: submittedAttachments,
     previousDraft: submittedDraft,
     previousMentions: submittedMentions,
@@ -144,6 +152,7 @@ export function captureChatCommandComposerRecovery(
         }
       : {}),
     connectionEpoch: host.connectionEpoch,
+    sessionKey: host.sessionKey,
     scope,
   };
 }
@@ -165,7 +174,7 @@ export function submittedCommandScopeIsVisible(
 ): boolean {
   return (
     submittedCommandConnectionIsCurrent(host, recovery) &&
-    visibleSessionMatches(host, recovery.scope.sessionKey, recovery.scope.agentId)
+    visibleSessionMatches(host, recovery.sessionKey, recovery.scope.agentId)
   );
 }
 
@@ -201,13 +210,11 @@ function commandComposerFallbackRetainsAttachments(
 function composerRetainsSubmittedAttachments(
   host: ChatHost,
   submittedAttachments?: readonly ChatAttachment[],
-  retainAll = false,
+  retention: ChatComposerRetention = "annotations",
 ): boolean {
-  const retained = retainAll
-    ? submittedAttachments?.filter((attachment) => !isPastedTextAttachment(attachment))
-    : submittedAttachments?.filter(
-        (attachment) => attachment.browserAnnotation || attachment.selectionAnnotation,
-      );
+  const retained = submittedAttachments?.filter((attachment) =>
+    retainsAttachment(retention, attachment),
+  );
   return Boolean(
     retained?.length &&
     retained.length === host.chatAttachments.length &&
@@ -215,7 +222,8 @@ function composerRetainsSubmittedAttachments(
       (attachment, index) =>
         attachment.id === host.chatAttachments[index]?.id &&
         attachment.browserAnnotation === host.chatAttachments[index]?.browserAnnotation &&
-        attachment.selectionAnnotation === host.chatAttachments[index]?.selectionAnnotation,
+        attachment.selectionAnnotation === host.chatAttachments[index]?.selectionAnnotation &&
+        attachment.workContext === host.chatAttachments[index]?.workContext,
     ),
   );
 }
@@ -247,7 +255,7 @@ function restoreFailedCommandComposer(
   const fallbackHost = chatCommandRecoveryHost(owner);
   if (
     owner.canRestoreComposer?.() === false ||
-    !visibleSessionMatches(owner, recovery.scope.sessionKey, recovery.scope.agentId)
+    !visibleSessionMatches(owner, recovery.sessionKey, recovery.scope.agentId)
   ) {
     if (!fallbackHost) {
       return composer.previousAttachments.length === 0;
@@ -313,7 +321,7 @@ export function settleChatCommandComposer(
 }
 
 export type PendingComposerSnapshot = {
-  retainedAttachments?: boolean;
+  retainedAttachments?: ChatComposerRetention;
   previousAttachments?: ChatAttachment[];
   previousDraft?: string;
   previousMentions?: readonly HumanMention[];
@@ -322,8 +330,6 @@ export type PendingComposerSnapshot = {
 };
 
 function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot) {
-  // Empty Goal mode is newer intent unless this same pending Goal owns the restore.
-  // Submitted annotations can remain in the otherwise empty composer.
   const composerBlank =
     !host.chatMessage.trim() &&
     !host.chatReplyTarget &&
@@ -377,14 +383,17 @@ export function cancelChatDelivery(
 export function restoreRejectedChatDelivery(
   host: ChatHost,
   item: ChatQueueItem,
-  snapshot: PendingComposerSnapshot = {},
+  snapshot: PendingComposerSnapshot & { routingSessionKey?: string } = {},
 ): boolean {
   const plan = strictComposerRestore(host, snapshot);
-  // A detached or relinquished pane can finish delivery, but no longer owns its
-  // composer. Keep the outbox row until that owner can accept the whole draft.
   return (
     host.canRestoreComposer?.() === true &&
-    visibleSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId) &&
+    visibleDeliverySessionMatches(
+      host,
+      { sessionKey: item.sessionKey ?? host.sessionKey, agentId: item.agentId },
+      item.routingSessionKey,
+      snapshot.routingSessionKey,
+    ) &&
     (snapshot.previousDraft !== undefined || snapshot.previousAttachments !== undefined) &&
     plan.complete &&
     cancelChatDelivery(host, item, snapshot)

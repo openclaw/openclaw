@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  sharedVitestExcludePatterns,
+  vitestE2eTestGlob,
+} from "../../test/vitest/vitest.pattern-file.ts";
+import {
+  controlUiE2eTestGlobs,
+  getUiE2eRealGatewayTestFiles,
+} from "../../test/vitest/vitest.ui-paths.mjs";
 import { resolvePnpmRunner } from "../pnpm-runner.mts";
 import { resolveFsSafePackageManifest } from "./fs-safe-windows-helper-asset.mts";
 import { copyWorkerNativeArchiveCache } from "./fs-safe-worker-native-assets.mts";
@@ -20,6 +28,9 @@ import {
   type IsolatedVitestMount,
 } from "./vitest-isolated-source.mts";
 
+export const isolatedControlUiImage =
+  "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea";
+
 const LABEL = "io.openclaw.vitest-isolated";
 const CONTAINER_ENV = {
   PATH: "/opt/openclaw-vitest:/usr/local/bin:/usr/bin:/bin",
@@ -28,10 +39,8 @@ const CONTAINER_ENV = {
   LANG: "C.UTF-8",
   LC_ALL: "C.UTF-8",
   CI: "1",
-  // Native pools otherwise see the host CPU count and can exhaust the PID budget.
   RAYON_NUM_THREADS: "4",
   TOKIO_WORKER_THREADS: "4",
-  // Rolldown owns a custom Tokio pool and does not use TOKIO_WORKER_THREADS.
   ROLLDOWN_WORKER_THREADS: "4",
   GOMAXPROCS: "4",
   PLAYWRIGHT_BROWSERS_PATH: "/ms-playwright",
@@ -99,16 +108,14 @@ export function parseIsolatedVitestArgs(argv: string[]) {
   return image === undefined ? null : { image, args, runtime: runtime ?? "node" };
 }
 
-/** Keep the first supported surface finite and source-qualified, not an alternate CLI. */
 export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<string>) {
   if (resolveExplicitVitestMode(argv) !== "run" || argv.includes("--")) {
     throw new Error("Isolated Vitest requires explicit run mode without a separator tail.");
   }
   const files = collectVitestFileFilters(argv);
-  if (files.length === 0) {
-    throw new Error("Isolated Vitest requires explicit tracked test files.");
-  }
-  for (const file of files) {
+  const configs: string[] = [];
+  for (const filter of files) {
+    const file = filter.replace(/^\.\//u, "");
     if (
       !isIsolatedSourcePath(file) ||
       !/\.(?:test|e2e)\.[cm]?[jt]sx?$/u.test(file) ||
@@ -133,6 +140,7 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
     "--reporter",
     "--pool",
     "--sequence.seed",
+    "--shard",
   ]);
   const booleans = new Set([
     "--run",
@@ -152,16 +160,17 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
     if (!values.has(key) && !booleans.has(key)) {
       throw new Error(`Unsupported isolated Vitest option: ${key}`);
     }
-    const value =
-      equals < 0 ? (values.has(key) ? argv[++index] : undefined) : arg.slice(equals + 1);
+    const inline = equals >= 0 && equals < arg.length - 1;
+    const value = inline ? arg.slice(equals + 1) : values.has(key) ? argv[++index] : undefined;
     if (values.has(key) && (!value || value.startsWith("-"))) {
       throw new Error(`Missing value for ${key}`);
     }
-    if (
-      (key === "--config" || key === "-c") &&
-      (!value || !copied.has(value) || !isIsolatedSourcePath(value))
-    ) {
-      throw new Error("Isolated config must be a tracked relative source file.");
+    if (key === "--config" || key === "-c") {
+      const config = value?.replace(/^\.\//u, "");
+      if (!config || !copied.has(config) || !isIsolatedSourcePath(config)) {
+        throw new Error("Isolated config must be a tracked relative source file.");
+      }
+      configs.push(config);
     }
     if (key === "--configLoader" && value !== "runner") {
       throw new Error("Isolated Vitest requires the runner config loader.");
@@ -172,6 +181,14 @@ export function admitIsolatedVitestArgs(argv: string[], copied: ReadonlySet<stri
     ) {
       throw new Error("Isolation supports built-in console reporters only.");
     }
+  }
+  if (
+    files.length === 0 &&
+    !(configs.length === 1 && configs[0] === "test/vitest/vitest.ui-e2e.config.ts")
+  ) {
+    throw new Error(
+      "Isolated Vitest requires explicit tracked test files outside the Control UI E2E suite.",
+    );
   }
 }
 
@@ -190,8 +207,6 @@ export function isolatedVitestCreateArgs(options: {
 }) {
   const { name, image, snapshot, mounts, node, pnpm, uid, gid, pnpmVersion, argv, bun } = options;
   const runtime = bun ? "bun" : "node";
-  // Runtime builds need the compiler's 12 GiB heap plus native/bundler headroom.
-  // Keep the smaller envelope for source-only tests that need no runtime build.
   const memory = resolveIsolatedVitestBuild(argv, CONTAINER_ENV) ? "16g" : "8g";
   const bindings = [
     { source: snapshot, target: "/workspace", readonly: false },
@@ -221,7 +236,6 @@ export function isolatedVitestCreateArgs(options: {
     "--userns=keep-id",
     `--user=${uid}:${gid}`,
     "--pid=private",
-    // Detached test children outlive their launcher; Node cannot reap adopted orphans.
     "--init",
     "--ipc=private",
     "--cpus=4",
@@ -258,6 +272,60 @@ export function isolatedVitestCreateArgs(options: {
 }
 
 type CommandResult = { code: number; stdout: string };
+export async function snapshotIsolatedVitestSource(
+  root: string,
+  snapshot: string,
+  argv: string[],
+  git: (args: string[]) => Promise<CommandResult>,
+) {
+  const listed = await git(["ls-files", "--cached", "-z"]);
+  if (listed.code !== 0) {
+    throw new Error("Cannot enumerate tracked working-tree source.");
+  }
+  const source = copyIsolatedVitestSource(
+    root,
+    snapshot,
+    listed.stdout.split("\0").filter(Boolean),
+  );
+  admitIsolatedVitestArgs(argv, source.copied);
+  if (collectVitestFileFilters(argv).length === 0) {
+    const candidates = await git([
+      "ls-files",
+      "--cached",
+      "--others",
+      "-z",
+      "--",
+      ...controlUiE2eTestGlobs.map((glob) => ":(glob)" + glob),
+      ...getUiE2eRealGatewayTestFiles(root),
+    ]);
+    if (candidates.code !== 0) {
+      throw new Error("Cannot enumerate Control UI E2E tests.");
+    }
+    const { minimatch } = await import("minimatch");
+    const excluded = sharedVitestExcludePatterns.filter((glob) => glob !== vitestE2eTestGlob);
+    const missing = candidates.stdout
+      .split("\0")
+      .find(
+        (file) =>
+          file &&
+          !source.copied.has(file) &&
+          !excluded.some((glob) => minimatch(file, glob, { dot: true })) &&
+          fs.existsSync(path.join(root, file)),
+      );
+    if (missing) {
+      if (!isIsolatedSourcePath(missing)) {
+        throw new Error(
+          "Control UI E2E discovery includes a private or unsupported source path. Move the test to an admitted source directory.",
+        );
+      }
+      throw new Error(
+        "Stage or move the untracked Control UI E2E test before isolated discovery: " + missing,
+      );
+    }
+  }
+  return source;
+}
+
 export type IsolatedPodmanCommand = (
   args: string[],
   options?: { stream?: boolean; cleanup?: boolean },
@@ -345,7 +413,6 @@ export function verifyIsolatedVitestContainer(
   }
 }
 
-/** A successful return includes positive absence after removal, not merely CLI exit. */
 export async function runIsolatedVitestContainer(options: {
   command: IsolatedPodmanCommand;
   name: string;
@@ -386,8 +453,6 @@ export async function runIsolatedVitestContainer(options: {
         : new Error("Isolated container invocation failed.", { cause: error });
   }
   try {
-    // A failed create/start is not proof that no container was created. Reconcile
-    // only this invocation's random name and label, including after interruption.
     const present = await command(["container", "exists", name], { cleanup: true });
     if (present.code === 0) {
       const value = inspection(await checked(command, ["container", "inspect", name], true));
@@ -409,8 +474,6 @@ export async function runIsolatedVitestContainer(options: {
     } else if (present.code !== 1) {
       throw new Error(`Container cleanup is uncertain: ${name}`);
     }
-    // Container absence does not join a failed host Podman process: it may still
-    // consume the snapshot or finish creating the container after this observation.
     if (!hasUnjoinedWork(failure)) {
       onAbsent();
     }
@@ -465,8 +528,6 @@ export async function runIsolatedVitest(
   if (!env.HOME || !path.isAbsolute(env.HOME)) {
     throw new Error("Rootless Podman requires an explicit host HOME for its client storage.");
   }
-  // Podman may inject subscription mounts at start, after create-time inspection.
-  // This narrow adapter refuses that host facility rather than editing its policy.
   for (const file of [
     "/usr/share/containers/mounts.conf",
     "/etc/containers/mounts.conf",
@@ -486,7 +547,7 @@ export async function runIsolatedVitest(
   if (runner.args.length || !path.isAbsolute(runner.command)) {
     throw new Error("Put the pinned native pnpm executable on PATH before isolation.");
   }
-  const pnpm = nativeExecutable(runner.command);
+  let pnpm = nativeExecutable(runner.command);
   const node = nativeExecutable(process.execPath);
   let interrupted: NodeJS.Signals | undefined;
   const onSignal = (signal: NodeJS.Signals) => {
@@ -495,8 +556,6 @@ export async function runIsolatedVitest(
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, onSignal);
   }
-  // This is the Podman/Git client's environment, NOT the container's. No remote
-  // engine selector, proxy, loader, credential, or arbitrary host environment.
   const hostEnv = {
     PATH: "/usr/bin:/bin",
     HOME: env.HOME,
@@ -538,6 +597,19 @@ export async function runIsolatedVitest(
   let temporary: string | undefined;
   let safeToRemove = true;
   try {
+    if (!env.npm_execpath) {
+      const selected = await invoke(pnpm, [
+        "--offline",
+        "exec",
+        node,
+        "-p",
+        "process.env.npm_execpath",
+      ]);
+      if (selected.code !== 0 || !path.isAbsolute(selected.stdout.trim())) {
+        throw new Error("Could not resolve the project-selected native pnpm offline.");
+      }
+      pnpm = nativeExecutable(selected.stdout.trim());
+    }
     verifyIsolatedVitestHost(
       JSON.parse(await checked(command, ["info", "--format", "{{json .Host.Security}}"])),
     );
@@ -553,11 +625,6 @@ export async function runIsolatedVitest(
     if (config.Env !== undefined && !Array.isArray(config.Env)) {
       throw new Error("Invalid image environment metadata.");
     }
-    const listed = await invoke("git", ["ls-files", "--cached", "-z"]);
-    if (listed.code !== 0) {
-      throw new Error("Cannot enumerate tracked working-tree source.");
-    }
-    const tracked = listed.stdout.split("\0").filter(Boolean);
     const base = path.join(root, ".openclaw", "tmp");
     fs.mkdirSync(base, { recursive: true });
     if (fs.realpathSync(base) !== base) {
@@ -566,8 +633,9 @@ export async function runIsolatedVitest(
     temporary = fs.mkdtempSync(path.join(base, "vitest-isolated-"));
     const snapshot = path.join(temporary, "source");
     fs.mkdirSync(snapshot);
-    const source = copyIsolatedVitestSource(root, snapshot, tracked);
-    admitIsolatedVitestArgs(argv, source.copied);
+    const source = await snapshotIsolatedVitestSource(root, snapshot, argv, (args) =>
+      invoke("git", args),
+    );
     const manifest: unknown = JSON.parse(
       fs.readFileSync(path.join(snapshot, "package.json"), "utf8"),
     );
@@ -582,8 +650,6 @@ export async function runIsolatedVitest(
     }
     let bun: string | undefined;
     if (runtime === "bun") {
-      // Use only the existing canonical cache, never host path/env overrides. The
-      // copied native artifact is readonly; the entry revalidates it against the snapshot pin.
       const prepared = requirePinnedBun({}, { repoRoot: snapshot, preparedOnly: true });
       bun = path.join(temporary, "bun");
       fs.copyFileSync(nativeExecutable(prepared), bun);

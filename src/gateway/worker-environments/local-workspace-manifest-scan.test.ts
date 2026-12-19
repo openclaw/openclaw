@@ -47,6 +47,32 @@ afterEach(() => {
 });
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
+it("reads only the scanned side's fingerprints during checkpoint prehash", () => {
+  using db = new DatabaseSync(":memory:");
+  const canonicalRoot = dirs.make("workspace-prehash-");
+  const row = {
+    ...localWorkspaceProjectionFixture("prehash", canonicalRoot),
+    canonical_fingerprints: Buffer.from([1]),
+    projection_fingerprints: Buffer.from([2]),
+  };
+  mutateLocalWorkspaceProjection(db, row.worktree_id, { kind: "create", row });
+  const read = (target: "canonical" | "projection", prehash?: true) =>
+    readLocalWorkspaceManifestRows(db, {
+      id: row.worktree_id,
+      revision: 0,
+      action: { kind: "scan", target, canonicalRoot, prehash },
+    }).row;
+  const toCanonical = read("canonical", true);
+  expect(toCanonical.canonical_fingerprints).toBeNull();
+  expect(toCanonical.projection_fingerprints?.[0]).toBe(2);
+  const toProjection = read("projection", true);
+  expect(toProjection.canonical_fingerprints?.[0]).toBe(1);
+  expect(toProjection.projection_fingerprints).toBeNull();
+  const ordinary = read("canonical");
+  expect(ordinary.canonical_fingerprints?.[0]).toBe(1);
+  expect(ordinary.projection_fingerprints?.[0]).toBe(2);
+});
+
 it("scans selected paths to the same result in any order", async () => {
   using db = new DatabaseSync(":memory:");
   const root = await fs.realpath(dirs.make("workspace-scan-order-"));
@@ -89,7 +115,6 @@ it("scans selected paths to the same result in any order", async () => {
   await fs.rm(path.join(root, "e/y.txt"));
   const select = inventory.selectLocalWorkspaceCanonicalPaths;
   let order: (paths: string[]) => string[] = (paths) => paths.toSorted();
-  // Siblings within a depth are scanned concurrently; no consumer may depend on their order.
   vi.spyOn(inventory, "selectLocalWorkspaceCanonicalPaths").mockImplementation(
     async (...args) => new Set(order([...(await select(...args))])),
   );
@@ -200,7 +225,6 @@ it.each(["edit", "delete one-child root", "delete two-sided root"])(
       ),
     );
     const promoted = expected.get(expected.get("edited/deep")!.children!)!;
-    // Initial publication must not accidentally supply the pack needed after deletion.
     expect(
       db
         .prepare("SELECT 1 FROM local_workspace_tree_packs WHERE tree_digest = ?")
@@ -276,7 +300,6 @@ it.each(["edit", "delete one-child root", "delete two-sided root"])(
     const packs = result.preparations!.flatMap(
       (batch) => (deserialize(inflateRawSync(batch)) as LocalWorkspacePreparation).packs!,
     );
-    // The three path components select three directory packs plus the sentinel root pack.
     expect(packs).toHaveLength(4);
     expect(result.resultingRoot).toBe(
       localWorkspaceManifestRootReference(expected, row.base_commit),
@@ -469,8 +492,6 @@ it.each([
       snapshot.row.checkpoint_json = JSON.stringify(scan);
     }
     if (matching === "canonical" && !historicalPaths.length) {
-      // A later guest name must not enroll unrelated canonical bytes or spoil
-      // an already matching canonical candidate.
       await fs.writeFile(path.join(projection, "unaccepted.txt"), "guest addition");
       await fs.writeFile(path.join(canonical, "unaccepted.txt"), "host-only bytes");
     }

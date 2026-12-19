@@ -22,7 +22,6 @@ it.skipIf(process.platform === "win32")(
     const credential = path.join(dir, "credential.json");
     try {
       expect(spawnSync("mkfifo", [credential], { timeout: 5_000 }).status).toBe(0);
-      // Bound the real process: a blocked open would otherwise strand a libuv worker.
       const result = spawnSync(
         process.execPath,
         [
@@ -39,7 +38,6 @@ it.skipIf(process.platform === "win32")(
           "pre_tool_use",
           "--remote-credential",
           credential,
-          // The relay deadline includes this cold TypeScript process start.
           "--timeout",
           "8000",
         ],
@@ -66,6 +64,7 @@ it("verifies TLS and sends only the relay capability; refuses redirects and boun
   const originalCAs = tls.getCACertificates("default");
   let received = 0;
   const requests: Promise<void>[] = [];
+  const stalledRequest = new AbortController();
   let mode = "ok";
   const server = createServer({ key, cert }, (req, res) => {
     const request = (async () => {
@@ -79,6 +78,7 @@ it("verifies TLS and sends only the relay capability; refuses redirects and boun
         relayId: "relay",
       });
       if (mode === "hang") {
+        stalledRequest.abort();
         return;
       }
       res.writeHead(mode === "redirect" ? 302 : 200, {
@@ -118,7 +118,8 @@ it("verifies TLS and sends only the relay capability; refuses redirects and boun
     mode = "large";
     await expect(invoke()).rejects.toThrow("response too large");
     mode = "hang";
-    await expect(invoke(AbortSignal.timeout(30))).rejects.toThrow("connection failed");
+    await expect(invoke(stalledRequest.signal)).rejects.toThrow("connection failed");
+    expect(stalledRequest.signal.aborted).toBe(true);
     await save(url.replace("https:", "http:"));
     await expect(invoke()).rejects.toThrow("requires an HTTPS URL");
     await save(url + "?token=untrusted");
@@ -153,7 +154,6 @@ it("tunnels through the explicit proxy only when Node's env-proxy switch is on",
       res.end(JSON.stringify({ ok: true, result: { stdout: "allow", stderr: "", exitCode: 0 } })),
     );
   });
-  // A minimal CONNECT proxy, like the only egress an explicit-proxy sandbox gives its workload.
   const proxy = createPlainServer((_req, res) => res.writeHead(405).end());
   proxy.on("connect", (req, socket, head) => {
     tunnels.push(req.url ?? "");
@@ -194,7 +194,6 @@ it("tunnels through the explicit proxy only when Node's env-proxy switch is on",
     vi.stubEnv("NODE_USE_ENV_PROXY", "1");
     await expect(invoke()).resolves.toMatchObject({ stdout: "allow" });
     expect(received).toBe(2);
-    // The proxy sees only the target; the capability stays inside the TLS tunnel.
     expect(tunnels).toEqual([new URL(url).host]);
     const proxied = Buffer.concat(seenByProxy);
     expect(proxied.length).toBeGreaterThan(0);

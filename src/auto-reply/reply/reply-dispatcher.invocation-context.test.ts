@@ -206,7 +206,6 @@ it.for(["scope", "instance", "consumer"] as const)(
       dispatcher.markComplete();
       const receipt = await withinTest(dispatcher.waitForIdle(), signal);
       if (closed === "scope") {
-        // A released scope stops routing; the live instance admits the delivery normally.
         expect(delivered).toHaveBeenCalledOnce();
         expect(errors).toEqual([]);
         return;

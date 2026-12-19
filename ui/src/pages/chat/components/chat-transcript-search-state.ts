@@ -1,14 +1,14 @@
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
+import type { TranscriptSearchQuery } from "../chat-transcript-query.ts";
 
 export class TranscriptSearchState {
-  private value = { open: false, query: "" };
+  private value: TranscriptSearchQuery & { open: boolean } = { open: false, query: "" };
   private readonly listeners = createChangeListeners();
   resumeEarlierHistory?: () => Promise<void>;
   private focusPending = false;
-  private returnFocusTarget: HTMLElement | null = null;
   private restoreFocus: (() => void) | undefined;
 
-  get snapshot(): Readonly<{ open: boolean; query: string }> {
+  get snapshot(): Readonly<TranscriptSearchQuery & { open: boolean }> {
     return this.value;
   }
 
@@ -16,38 +16,29 @@ export class TranscriptSearchState {
 
   reset(): void {
     this.focusPending = false;
-    this.returnFocusTarget = null;
     this.restoreFocus = undefined;
-    this.publish(false, "");
+    this.publish(false);
   }
 
-  toggle(event?: Event, restoreFocus?: () => void): void {
+  toggle(restoreFocus?: () => void): void {
     if (this.value.open) {
       this.close();
       return;
     }
-    const connected = (target: EventTarget | null | undefined) =>
-      target instanceof HTMLElement && target.isConnected ? target : null;
-    this.returnFocusTarget = connected(event?.target);
     this.restoreFocus = restoreFocus;
     this.focusPending = true;
-    this.publish(true, "");
+    this.publish(true);
   }
 
   close(): void {
-    const target = this.returnFocusTarget;
     const restoreFocus = this.restoreFocus;
     this.reset();
-    queueMicrotask(() => {
-      if (target?.isConnected) {
-        target.focus({ preventScroll: true });
-      } else {
-        restoreFocus?.();
-      }
-    });
+    if (restoreFocus) {
+      queueMicrotask(restoreFocus);
+    }
   }
 
-  setQuery(query: string): void {
+  setQuery(query: TranscriptSearchQuery): void {
     this.publish(this.value.open, query);
   }
 
@@ -63,11 +54,11 @@ export class TranscriptSearchState {
     });
   }
 
-  private publish(open: boolean, query: string): void {
-    if (this.value.open === open && this.value.query === query) {
+  private publish(open: boolean, query: TranscriptSearchQuery = { query: "" }): void {
+    if (this.value.open === open && this.value.query === query.query) {
       return;
     }
-    this.value = { open, query };
+    this.value = { open, ...query };
     this.listeners.publish();
   }
 }

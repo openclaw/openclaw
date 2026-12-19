@@ -1,4 +1,3 @@
-// Covers install archive extraction and existing install path resolution.
 import fs from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
@@ -79,7 +78,6 @@ describe("withExtractedArchiveRoot", () => {
             awaitGateBeforeSettlement(opening.promise, extracting, "extraction never reached open"),
             signal,
           );
-          // Expire the deadline only after extraction owns the pending filesystem operation.
           await vi.advanceTimersByTimeAsync(50);
           expect(settled).toBe(false);
           expect(onExtracted).not.toHaveBeenCalled();
@@ -143,7 +141,6 @@ describe("withExtractedArchiveRoot", () => {
       const archivePath = path.join(fixtureRoot, "plugin.zip");
       const zip = new JSZip();
       zip.file("package.json", '{"name":"example-plugin"}');
-      // Without the requested marker, the resolver would choose this child instead.
       zip.file("assets/note.txt", "asset");
       await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
       let workspace = "";

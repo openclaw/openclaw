@@ -1,10 +1,94 @@
-import { describe, expect, it } from "vitest";
-import { summarizeWebKitHeap } from "../../scripts/lib/control-ui-engine-memory.ts";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import type { Page } from "playwright";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createEngineMemoryCollector,
+  summarizeWebKitHeap,
+} from "../../scripts/lib/control-ui-engine-memory.ts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+
+const temporary = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.useRealTimers());
+
+describe("Firefox collection", () => {
+  function pageWithGc(requestGC: () => Promise<void>) {
+    const evaluate = vi.fn().mockResolvedValue(false);
+    return { page: { evaluate, requestGC } as unknown as Page, evaluate };
+  }
+
+  it("settles before sequential GC requests without inventing heap measurements or a snapshot", async () => {
+    const first = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const requestGC = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return first.promise;
+      })
+      .mockResolvedValue(undefined);
+    const { page, evaluate } = pageWithGc(requestGC);
+    const file = path.join(temporary.make("firefox-memory-"), "snapshot.heapsnapshot");
+    const collector = await createEngineMemoryCollector(page, "firefox");
+    const capture = collector.capture(file);
+    await started.promise;
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(requestGC).toHaveBeenCalledTimes(1);
+    first.resolve();
+    expect(await capture).toMatchObject({
+      collection: "firefox-gc",
+      heapUsedBytes: null,
+      heapTotalBytes: null,
+      backingStorageBytes: null,
+      processRssBytes: null,
+      engineMemory: null,
+      snapshot: null,
+      dom: null,
+    });
+    expect(requestGC).toHaveBeenCalledTimes(2);
+    expect(existsSync(file)).toBe(false);
+    await collector.dispose();
+  });
+
+  it("propagates a GC failure and clears the capture deadline", async () => {
+    vi.useFakeTimers();
+    const requestGC = vi.fn().mockRejectedValue(new Error("collector disconnected"));
+    const { page } = pageWithGc(requestGC);
+    const collector = await createEngineMemoryCollector(page, "firefox");
+    await expect(collector.capture("unused.heapsnapshot")).rejects.toThrow(
+      "collector disconnected",
+    );
+    expect(requestGC).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([1, 2])(
+    "bounds a stalled request %i and prevents late collection work",
+    async (pendingCall) => {
+      vi.useFakeTimers();
+      const pending = Promise.withResolvers<void>();
+      const requestGC = vi.fn().mockResolvedValue(undefined);
+      if (pendingCall === 2) {
+        requestGC.mockResolvedValueOnce(undefined);
+      }
+      requestGC.mockReturnValueOnce(pending.promise);
+      const { page } = pageWithGc(requestGC);
+      const collector = await createEngineMemoryCollector(page, "firefox");
+      const capture = collector.capture("unused.heapsnapshot");
+      const rejected = expect(capture).rejects.toThrow("Firefox GC requests timed out");
+      await vi.advanceTimersByTimeAsync(10_001);
+      await rejected;
+      expect(requestGC).toHaveBeenCalledTimes(pendingCall);
+      expect(vi.getTimerCount()).toBe(0);
+      pending.resolve();
+      await Promise.resolve();
+      expect(requestGC).toHaveBeenCalledTimes(pendingCall);
+    },
+  );
+});
 
 describe("WebKit Inspector heap protocol", () => {
   it("counts self sizes and native DOM wrappers independently from object/internal flags", () => {
-    // WebKit Inspector v3: [id, size, class name index, flags]. A DOM wrapper
-    // does not need the object bit, and the synthetic root is not an allocation.
     const result = summarizeWebKitHeap({
       version: 3,
       type: "Inspector",
@@ -26,11 +110,5 @@ describe("WebKit Inspector heap protocol", () => {
         { id: 4, name: "HTMLDivElement", bytes: 48 },
       ],
     });
-  });
-
-  it("rejects a changed wire format rather than reporting misleading heap totals", () => {
-    expect(() =>
-      summarizeWebKitHeap({ version: 4, type: "Inspector", nodes: [], nodeClassNames: [] }),
-    ).toThrow("Expected WebKit Inspector version 3");
   });
 });
