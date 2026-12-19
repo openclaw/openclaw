@@ -54,7 +54,10 @@ export async function sendQueuedChatMessage(
   }
   const retrySessionKey = queued.sessionKey ?? queuedSessionKey;
   const retryAgentId = queued.agentId;
-  const reviewed = queued.retryLifecycleRevision !== undefined ? queued : undefined;
+  const reviewed =
+    queued.retryLifecycleRevision !== undefined && options?.backgroundRetryLeaf === undefined
+      ? queued
+      : undefined;
   if (
     reviewed &&
     !visibleDeliverySessionMatches(
@@ -98,7 +101,10 @@ export async function sendQueuedChatMessage(
   if (!reviewed && !retryOwnerIsCurrent()) {
     return preparationStorageFailed ? "storage-failed" : "failed";
   }
-  let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
+  let expectedLeafEntryId =
+    options?.backgroundRetryLeaf !== undefined
+      ? options.backgroundRetryLeaf
+      : resolveQueuedChatLeaf(host, queued, options);
   const history =
     !reviewed &&
     (queued.sendAttempts ||

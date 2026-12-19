@@ -77,6 +77,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
     isCurrent: () => boolean;
   };
   expectedLeafEntryId?: string | null;
+  backgroundRetryLeaf?: string | null;
   pendingSettings?: Promise<boolean>;
   restoreOnTerminalFailure?: boolean;
   routingSessionKey?: string;
@@ -183,10 +184,15 @@ async function reconcileStoredChatOutboxHead(
   ) {
     return "blocked";
   }
-  if (!chatOutboxRequiresIdle(item)) {
+  const requiresIdle = chatOutboxRequiresIdle(item);
+  if (
+    !requiresIdle &&
+    (item.retryLifecycleRevision === undefined ||
+      visibleDeliverySessionMatches(host, outbox, routingSessionKey))
+  ) {
     return { status: "send", item };
   }
-  if (!reconcileActiveRun) {
+  if (requiresIdle && !reconcileActiveRun) {
     const row =
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
@@ -520,6 +526,7 @@ async function drainStoredChatOutbox(
       return stop();
     }
     let acceptedItem = item;
+    let backgroundRetryLeaf: string | null | undefined;
     let offlineAdmission: QueuedChatSendOptions["offlineAdmission"];
     if (!freshAdmission || !visible) {
       const reconcileActiveRun = lane.reconcileActiveRun;
@@ -546,6 +553,7 @@ async function drainStoredChatOutbox(
         continue;
       }
       acceptedItem = reconciled.item;
+      backgroundRetryLeaf = reconciled.backgroundRetryLeaf;
       if (offline) {
         offlineAdmission = {
           mode: reconciled.admission ?? "history",
@@ -578,7 +586,7 @@ async function drainStoredChatOutbox(
       {
         ...pendingOptions,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
-        ...(!visible ? { routingSessionKey: undefined } : {}),
+        ...(!visible ? { routingSessionKey: undefined, backgroundRetryLeaf } : {}),
         ...(chatOutboxOwner(host).hasVolatile(host, item.id) ? { storageMode: "memory" } : {}),
       },
       outbox.sessionKey,

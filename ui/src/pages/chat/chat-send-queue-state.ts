@@ -143,7 +143,11 @@ export function waitForQueuedChatHistory(
     const session =
       settled.phase === "committed" ? settled.sessionInfo : getAcceptedChatHistorySession(host);
     const ready =
-      current.queueMode && session?.hasActiveRun === false && !hasDirectSessionRun(host)
+      current.queueMode &&
+      current.sendState !== "failed" &&
+      !current.sendAttempts &&
+      session?.hasActiveRun === false &&
+      !hasDirectSessionRun(host)
         ? updateQueuedSendItem(host, options?.storageMode ?? "durable", current.id, (entry) => ({
             ...entry,
             queueMode: undefined,

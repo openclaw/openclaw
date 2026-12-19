@@ -116,7 +116,9 @@ export function settleQueuedChatSendFailure(
     err.message === "gateway not connected";
   const retryDelayMs = retryableGatewayDelayMs(err);
   const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
-  if (recoverable && !(safelyRejected && queued.retryLifecycleRevision !== undefined)) {
+  const rejectedRetry =
+    safelyRejected && queued.retryLifecycleRevision !== undefined && !queued.sendAttempts;
+  if (recoverable && !rejectedRetry) {
     if (!readQueuedMessageById(host, id)) {
       finishSending();
       return "pending";
