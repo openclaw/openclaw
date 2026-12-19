@@ -890,45 +890,52 @@ describe("loadSessionDiff", () => {
     expect(await checkoutContext(cwd)).toBeNull();
   });
 
-  it.each(["GIT_WORK_TREE", "core.worktree"])(
-    "keeps an explicit %s below a separate parent checkout",
-    async (binding) => {
-      seedRepo({ "outer.txt": "parent\n" });
-      const root = path.join(repoRoot, "app");
-      const cwd = path.join(root, "src");
-      fs.mkdirSync(cwd, { recursive: true });
-      initRepo(root);
-      git(root, "remote", "add", "origin", "https://github.com/example/app.git");
-      git(root, "commit", "--allow-empty", "-qm", "initial");
+  it.each([
+    ["GIT_WORK_TREE", "separate"],
+    ["core.worktree", "separate"],
+    ["GIT_WORK_TREE", "discovered"],
+    ["core.worktree", "discovered"],
+  ])("keeps a nested %s with %s metadata", async (binding, layout) => {
+    const root = path.join(repoRoot, "app");
+    const cwd = path.join(root, "src");
+    fs.mkdirSync(cwd, { recursive: true });
+    const marker = layout === "separate" ? root : repoRoot;
+    initRepo(marker);
+    git(marker, "remote", "add", "origin", "https://github.com/example/app.git");
+    git(marker, "commit", "--allow-empty", "-qm", "initial");
+    if (layout === "separate") {
       const metadata = path.join(tempDir("openclaw-metadata-"), "app.git");
       fs.renameSync(path.join(root, ".git"), metadata);
+      seedRepo({ "outer.txt": "parent\n" });
       vi.stubEnv("GIT_DIR", metadata);
-      if (binding === "GIT_WORK_TREE") {
-        vi.stubEnv("GIT_WORK_TREE", root);
-      } else {
-        git(cwd, "config", "--local", "core.worktree", root);
-      }
-      expect(fs.realpathSync(git(cwd, "rev-parse", "--show-toplevel").trim())).toBe(root);
-      fs.writeFileSync(path.join(root, "earlier.txt"), "before\n");
-      mockSession(cwd);
-      expect.soft(await checkoutContext(cwd)).toMatchObject({ root, branch: "main", repo: "app" });
-      expect
-        .soft(await useBaseline("s1", cwd))
-        .toMatchObject({ root, files: [{ path: "earlier.txt" }] });
-      fs.writeFileSync(path.join(root, "later.txt"), "after\n");
-      for (const summaryOnly of [false, true]) {
-        expect.soft(await readDiff({ summaryOnly })).toMatchObject({
-          root,
-          branch: "main",
-          files: [{ path: "later.txt" }],
-        });
-      }
-      fs.writeFileSync(path.join(cwd, ".git"), "gitdir: missing\n");
-      expect((await readDiff()).unavailableReason).toBe("not_git");
-      expect(await checkoutContext(cwd)).toBeNull();
-      expect(await baseline("s1", cwd)).toBeUndefined();
-    },
-  );
+    }
+    if (binding === "GIT_WORK_TREE") {
+      vi.stubEnv("GIT_WORK_TREE", root);
+    } else {
+      git(cwd, "config", "--local", "core.worktree", root);
+    }
+    expect(fs.realpathSync(git(cwd, "rev-parse", "--show-toplevel").trim())).toBe(root);
+    expect(await checkoutContext(repoRoot)).toBeNull();
+    write("outside.txt", "parent only\n");
+    fs.writeFileSync(path.join(root, "earlier.txt"), "before\n");
+    mockSession(cwd);
+    expect.soft(await checkoutContext(cwd)).toMatchObject({ root, branch: "main", repo: "app" });
+    expect
+      .soft(await useBaseline("s1", cwd))
+      .toMatchObject({ root, files: [{ path: "earlier.txt" }] });
+    fs.writeFileSync(path.join(root, "later.txt"), "after\n");
+    for (const summaryOnly of [false, true]) {
+      expect.soft(await readDiff({ summaryOnly })).toMatchObject({
+        root,
+        branch: "main",
+        files: [{ path: "later.txt" }],
+      });
+    }
+    fs.writeFileSync(path.join(cwd, ".git"), "gitdir: missing\n");
+    expect((await readDiff()).unavailableReason).toBe("not_git");
+    expect(await checkoutContext(cwd)).toBeNull();
+    expect(await baseline("s1", cwd)).toBeUndefined();
+  });
 
   it("requires an explicit containing worktree when the Git directory is separate", async () => {
     seedRepo({ "note.txt": "initial\n" });

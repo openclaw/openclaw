@@ -51,8 +51,8 @@ reconstructs an unavailable historical mapping.
 Changes requires an admitted checkout. Unmanaged private sandboxes support
 Files, but Changes returns `not_git` without running host Git.
 
-Changes, baselines, and pull request details resolve symlinks and search for the
-nearest `.git` marker up to the configured worktree root. Without a marker,
+Changes, baselines, and pull request details resolve symlinks. The nearest
+`.git` marker can sit above a nested worktree. Without a marker,
 `GIT_DIR` alone is insufficient. Set `GIT_WORK_TREE` in the Gateway environment
 or repository-local `core.worktree` to the absolute worktree root containing
 the session folder.

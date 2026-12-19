@@ -261,11 +261,12 @@ describe("session branch diff stats", () => {
       vi.stubEnv("GIT_CONFIG_SYSTEM", external);
     } else {
       const binary = resolveExecutablePath("git", { cwd: root, useCache: false })!;
+      const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       await fs.writeFile(
         path.join(root, "git"),
         `#!/bin/sh
 export GIT_CONFIG_SYSTEM="\${0%/*}/external.config"
-exec '${binary.replaceAll("'", "'\\''")}' "$@"
+PATH=${quote(process.env.PATH ?? "")} exec ${quote(binary)} "$@"
 `,
         { mode: 0o755 },
       );

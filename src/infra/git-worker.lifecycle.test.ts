@@ -322,7 +322,8 @@ describe("Git operation host lifecycle", () => {
     vi.spyOn(worktreeGit, "runGitBytes").mockImplementation(async (cwd, args, options) => {
       if (
         (cwd === repo || cwd === peer) &&
-        args.includes("--show-toplevel") &&
+        args.includes("rev-parse") &&
+        args.includes("--verify") &&
         args.at(-1) === "HEAD"
       ) {
         entered.resolve();

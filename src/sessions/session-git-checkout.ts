@@ -100,21 +100,22 @@ export function runSessionGitDiscovery(
   });
 }
 
-async function probeSessionCheckout(directory: string, mode: "explicit" | "marker") {
-  const marked = mode === "marker";
+async function probeSessionCheckout(directory: string, marker?: string) {
   const result = await runSessionGitDiscovery(
     directory,
     [
       "rev-parse",
       "--show-object-format",
-      ...(marked
+      ...(marker
         ? ["--is-inside-work-tree", "--show-cdup", "--absolute-git-dir"]
         : ["--show-toplevel"]),
       "--verify",
       "--quiet",
       "HEAD",
     ],
-    marked ? {} : { env: { GIT_IMPLICIT_WORK_TREE: "0" } },
+    marker
+      ? { env: { GIT_CEILING_DIRECTORIES: path.dirname(marker) } }
+      : { env: { GIT_IMPLICIT_WORK_TREE: "0" } },
   );
   if (result.termination !== "exit") {
     throw createGitCommandError("git rev-parse", result);
@@ -125,14 +126,20 @@ async function probeSessionCheckout(directory: string, mode: "explicit" | "marke
   const lines = result.stdout.replace(/\n$/, "").split("\n");
   const objectFormat = lines.shift();
   const head = result.code === 0 ? lines.pop() : undefined;
-  if (marked && (lines.shift() !== "true" || lines.shift() !== "")) {
-    return undefined;
+  if (marker) {
+    const inside = lines.shift();
+    if (inside === "false") {
+      return { outsideWorktree: true };
+    }
+    if (inside !== "true" || lines.shift() !== "") {
+      return undefined;
+    }
   }
   const selected = physicalPath(normalizeGitPathForFilesystem(lines.join("\n")));
-  if (!selected || (marked && selected !== readGitMetadataDirectories(directory)?.gitDir)) {
+  if (!selected || (marker && selected !== readGitMetadataDirectories(marker)?.gitDir)) {
     return undefined;
   }
-  return { checkout: { root: marked ? directory : selected, head, objectFormat } };
+  return { checkout: { root: marker ? directory : selected, head, objectFormat } };
 }
 
 let warnedMissingWorktree = false;
@@ -145,9 +152,7 @@ export async function readSessionGitCheckout(
   if (!directory) {
     return undefined;
   }
-  const explicit = discovery.hasGitDir
-    ? await probeSessionCheckout(directory, "explicit")
-    : undefined;
+  const explicit = discovery.hasGitDir ? await probeSessionCheckout(directory) : undefined;
   const bound = explicit?.checkout;
   if (bound && !isPathInside(bound.root, directory)) {
     return undefined;
@@ -157,7 +162,15 @@ export async function readSessionGitCheckout(
     if (bound && marker !== bound.root) {
       return undefined;
     }
-    return (await probeSessionCheckout(marker, "marker"))?.checkout;
+    const marked = await probeSessionCheckout(marker, marker);
+    if (!marked?.outsideWorktree || discovery.hasGitDir) {
+      return marked?.checkout;
+    }
+    const nested = (await probeSessionCheckout(marker))?.checkout;
+    if (!nested || !isPathInside(marker, nested.root) || !isPathInside(nested.root, directory)) {
+      return undefined;
+    }
+    return (await probeSessionCheckout(nested.root, marker))?.checkout;
   }
   if (explicit?.missingWorktree && !warnedMissingWorktree) {
     warnedMissingWorktree = true;
