@@ -17,6 +17,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import type { SessionEntrySummary } from "./session-accessor.sqlite-contract.js";
+import { loadSessionEntrySnapshot } from "./session-accessor.sqlite-entry-cache-projection.js";
 import { readSessionEntryCache } from "./session-accessor.sqlite-entry-cache.js";
 import type { SessionEntryCacheSnapshot } from "./session-accessor.sqlite-entry-cache.types.js";
 import { readSelectedSessionEntriesInDatabase } from "./session-accessor.sqlite-entry-selected.read.js";
@@ -29,6 +30,7 @@ import {
 import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accessor.sqlite-status.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import {
+  assertCanonicalSqliteSessionKeysCurrent,
   canonicalSessionKeyMigrationRequiredError,
   readWithCanonicalSessionReaderContinuation,
   type CanonicalSessionReaderContinuation,
@@ -209,6 +211,17 @@ export function listSqliteSessionEntriesFromDatabase(
   });
   const cloneEntries = projection === "list" && scope.clone !== false && !deferParticipants;
   return Array.from(iterateSessionEntriesForListing(snapshot, cloneEntries));
+}
+
+export function listSqliteSessionEntriesForCleanup(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  forRemoval: boolean,
+): SessionEntrySummary[] {
+  return runSqliteReadOperationSync(database.db, () => {
+    assertCanonicalSqliteSessionKeysCurrent(database);
+    const snapshot = loadSessionEntrySnapshot(database, forRemoval ? "full" : ["skillsSnapshot"]);
+    return Array.from(iterateSessionEntriesForListing(snapshot));
+  });
 }
 
 function* iterateSessionEntriesForListing(
