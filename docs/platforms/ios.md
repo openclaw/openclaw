@@ -169,6 +169,13 @@ The sidebar lists up to 15 recent top-level chats plus pinned chats. Recent tran
 
 Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat, choose **Chat actions** (•••) → **Archive**.
 
+Use **All**, **Needs you**, or **Working** to filter conversations within a scope.
+**Needs you** shows pending questions and approvals. **Working** shows active or queued runs and active child work.
+A conversation can match both filters and counts once per filter. Tap its badge to preview requests.
+
+A **+** indicates a partial count. While disconnected, choose **All** to browse cached sessions.
+Archived sessions have no live activity.
+
 Long-press a session for these actions:
 
 - **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, only when more than one hour away), **Tomorrow** (09:00 next day), or **Next week** (next Monday at 09:00, omitted on Sundays). A session wakes at its deadline, on a real inbound message, when a run completes, or with **Wake session**. Protected main sessions and archived sessions cannot be snoozed. Snooze only hides a session; it never stops runs or automations.

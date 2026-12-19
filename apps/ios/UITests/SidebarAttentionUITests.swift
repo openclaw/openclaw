@@ -179,6 +179,68 @@ final class SidebarAttentionUITests: XCTestCase {
         return (app, fixture)
     }
 
+    func testSessionActivityFiltersFollowNativeRequestAndRunUpdates() async throws {
+        let (app, fixture) = try await self.launchConnectedChat()
+        defer { app.terminate() }
+        let sessions = app.buttons["RootTabs.Sidebar.Destination.sessions"]
+        if !sessions.exists {
+            let sidebar = app.buttons["RootTabs.Sidebar.Show"]
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 5), app.debugDescription)
+            sidebar.tap()
+        }
+        XCTAssertTrue(sessions.waitForExistence(timeout: 10))
+        for _ in 0..<5 where !sessions.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(sessions.isHittable)
+        sessions.tap()
+        XCTAssertTrue(app.buttons["Sessions.StatusScope"].waitForExistence(timeout: 15))
+        self.capture(app, named: "sessions-filter-entry")
+        let all = app.buttons["Sessions.Activity.all"]
+        let needsYou = app.buttons["Sessions.Activity.needsYou"]
+        let working = app.buttons["Sessions.Activity.working"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10), "Session filters must be discoverable")
+        self.waitForCount(all, count: "4")
+        self.waitForCount(needsYou, count: "1")
+        self.waitForCount(working, count: "1")
+        for filter in [all, needsYou, working] {
+            XCTAssertGreaterThanOrEqual(filter.frame.height, 44)
+            XCTAssertTrue(app.frame.contains(filter.frame))
+        }
+        self.tapActivityFilter(needsYou)
+        XCTAssertTrue(app.buttons["SessionDashboard.Session.agent:main:attention-review"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["SessionDashboard.Session.agent:main:snooze-active"].exists)
+        self.capture(app, named: "sessions-needs-you")
+        self.tapActivityFilter(working)
+        XCTAssertTrue(app.buttons["SessionDashboard.Session.agent:main:attention-review"].waitForExistence(timeout: 5))
+        self.capture(app, named: "sessions-working")
+        try await self.changeFixture(fixture, path: "work/finish")
+        self.waitForCount(working, count: "0")
+        XCTAssertTrue(app.staticTexts["No sessions working"].waitForExistence(timeout: 5))
+        self.waitForCount(needsYou, count: "1")
+        self.tapActivityFilter(all)
+        self.waitForCount(all, count: "4")
+        self.tapActivityFilter(needsYou)
+        try await self.changeFixture(fixture, path: "questions/answer")
+        try await self.changeFixture(fixture, path: "approvals/cancel")
+        self.waitForCount(needsYou, count: "0")
+        XCTAssertTrue(app.staticTexts["No sessions need you"].waitForExistence(timeout: 5))
+        self.capture(app, named: "sessions-cleared")
+    }
+
+    private func tapActivityFilter(_ filter: XCUIElement) {
+        // AX hit-point lookup fails here and for the existing status picker on this simulator.
+        // Exercise a screen touch at the rendered target instead of AX activation.
+        filter.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(filter.isSelected)
+    }
+
+    private func waitForCount(_ element: XCUIElement, count: String) {
+        let expected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", count), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 15), .completed)
+    }
+
     private func openSidebar(_ app: XCUIApplication) {
         let home = app.buttons["RootTabs.Sidebar.Destination.chat"]
         if !home.exists {
