@@ -4,6 +4,8 @@ import { en } from "./en.ts";
 const enSecretsStore = {
   secretsStore: {
     name: "Name",
+    nameReadOnlyHint:
+      "Names can’t be changed: SecretRefs and agent commands use them. To rename, add the value under the new name, then delete this one.",
     accessMode: "Access mode",
     value: "Value",
     allowedHosts: en.secretsStore.allowedHosts,

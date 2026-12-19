@@ -390,6 +390,9 @@ function EntryDialog(props: SecretsStoreViewProps) {
               props.state.act((state) => state.patchDraft({ name: event.currentTarget.value }))
             }
           />
+          <Show when={props.state.dialogMode === "edit"}>
+            <small>{t("secretsStore.nameReadOnlyHint")}</small>
+          </Show>
         </label>
         <TextAreaField view={props} field="value" />
         <fieldset class="secrets-store-modes">
