@@ -15,6 +15,7 @@ import {
 } from "../sessions/transcript-anchor-page.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
@@ -321,8 +322,16 @@ export async function prepareCliSessionHistoryReader(
       if (!record) {
         throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
       }
+      const uncovered = index.uncoveredText(row.id);
       messages.push({
         ...record,
+        ...(uncovered === undefined
+          ? {}
+          : {
+              [ASSISTANT_DISPLAY_CONTENT_FIELD]: uncovered
+                ? [{ type: "text", text: uncovered }]
+                : [],
+            }),
         ...(row.metadata ? { __openclaw: JSON.parse(row.metadata) } : {}),
       });
     }

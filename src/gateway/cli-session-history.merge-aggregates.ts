@@ -2,7 +2,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isToolResultBlock } from "../chat/tool-content.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
-import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
+import { extractAssistantTranscriptSourceText } from "../shared/chat-message-content.js";
+import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   hasAssistantDisplayableNonTextContent,
   hasTranscriptMediaFacts,
@@ -59,30 +60,21 @@ function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
   };
 }
 
-export type CliHistoryCoverageAggregate = {
-  aborted: boolean;
-  abort?: Record<string, unknown>;
-};
-
-export function cliHistoryCoverageAggregate(
+export function isCliAssistantAggregateMessage(
   message: unknown,
   role: string | undefined,
-): CliHistoryCoverageAggregate | undefined {
+): boolean {
   const record = asOptionalRecord(message);
-  if (role !== "assistant" || !record) {
-    return undefined;
-  }
   const key =
-    normalizeOptionalString(record.idempotencyKey) ??
-    normalizeOptionalString(asOptionalRecord(record["__openclaw"])?.idempotencyKey);
-  if (key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX)) {
-    return { aborted: false };
-  }
-  const abort = asOptionalRecord(record.openclawAbort);
-  if (abort?.aborted === true && key?.endsWith(":assistant")) {
-    return { aborted: true, abort };
-  }
-  return undefined;
+    normalizeOptionalString(record?.idempotencyKey) ??
+    normalizeOptionalString(asOptionalRecord(record?.["__openclaw"])?.idempotencyKey);
+  return role === "assistant" && key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX) === true;
+}
+
+export function readStoppedPartialText(message: unknown): string | undefined {
+  return isStoppedPartialMessage(message)
+    ? (extractAssistantTranscriptSourceText(message) ?? "")
+    : undefined;
 }
 
 export function cliAssistantAggregateOwnsCanonicalAttachments(message: unknown): boolean {
@@ -266,36 +258,39 @@ type ImportedCoverageNote = {
 };
 
 export function droppedCoveredAggregateIds(params: {
-  aggregates: ReadonlyArray<{ id: number; text: string; aborted?: boolean }>;
-  segments: ReadonlyArray<CliAssistantSegment & { id?: number }>;
-}): Array<{ id: number; coveredSegmentIds: number[] }> {
+  aggregates: ReadonlyArray<{ id: number; text: string }>;
+  segments: ReadonlyArray<CliAssistantSegment>;
+}): number[] {
   if (params.aggregates.length === 0 || params.segments.length === 0) {
     return [];
   }
   const consumed = new Set<CliAssistantSegment>();
-  const dropped: Array<{ id: number; coveredSegmentIds: number[] }> = [];
+  const dropped: number[] = [];
   for (const aggregate of params.aggregates) {
-    const text =
-      aggregate.aborted && aggregate.text.endsWith(STOPPED_PARTIAL_MODEL_TAG)
-        ? aggregate.text.slice(0, -STOPPED_PARTIAL_MODEL_TAG.length).trimEnd()
-        : aggregate.text;
-    if (!text) {
-      continue;
-    }
-    const run = findCoveringSegmentRun(text, params.segments, consumed);
+    const run = findCoveringSegmentRun(aggregate.text, params.segments, consumed);
     if (run) {
       for (const segment of run) {
         consumed.add(segment);
       }
-      dropped.push({
-        id: aggregate.id,
-        coveredSegmentIds: run.flatMap((segment) =>
-          segment.id === undefined ? [] : [segment.id],
-        ),
-      });
+      dropped.push(aggregate.id);
     }
   }
   return dropped;
+}
+
+export function uncoveredStoppedText(
+  text: string,
+  segments: ReadonlyArray<CliAssistantSegment>,
+): string | undefined {
+  const words = [...text.matchAll(/\S+/gu)];
+  let next = 0;
+  for (const segment of segments) {
+    const expected = segment.text.split(" ");
+    if (expected.every((word, index) => words[next + index]?.[0] === word)) {
+      next += expected.length;
+    }
+  }
+  return next > 0 ? text.slice(words[next]?.index ?? text.length).trimEnd() : undefined;
 }
 
 export function createCliAssistantCoverage(): {
