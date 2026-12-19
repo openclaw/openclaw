@@ -676,7 +676,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       }
     };
     try {
-      const { value, refreshError } = await runPluginConfigMutation(
+      const { value: initialValue, refreshError } = await runPluginConfigMutation(
         application.runtimeConfig,
         connection.client,
         async () => {
@@ -750,24 +750,25 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       if (!current()) {
         return;
       }
+      let value = initialValue;
       if (saveRejected && !refreshError) {
         const { intent: pending } = await state({ operation: "read" });
         const snapshot = application.runtimeConfig.state.configSnapshot;
         const config = resolveEditableSnapshotConfig(snapshot);
-        if (
-          pending &&
-          pending.id === intent?.id &&
-          !pending.hash &&
-          !pending.rollback &&
-          snapshot?.hash &&
-          config &&
-          selectedEngineId(resolveMemoryEngineSelection(config)) !== "knowledge"
-        ) {
+        if (pending && pending.id === intent?.id && snapshot?.hash && config) {
           intent = pending;
-          if (snapshot.hash !== pending.baseHash) {
-            failure = t("memoryPage.upgrade.changed");
+          if (
+            pending.rollback ||
+            selectedEngineId(resolveMemoryEngineSelection(config)) === "knowledge"
+          ) {
+            value = { applied: true, rollback: pending.rollback };
+            failure = undefined;
+          } else if (!pending.hash) {
+            if (snapshot.hash !== pending.baseHash) {
+              failure = t("memoryPage.upgrade.changed");
+            }
+            await finish();
           }
-          await finish();
         }
       }
       if (!value) {

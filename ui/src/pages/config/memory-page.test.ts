@@ -594,13 +594,15 @@ it.each(["not-applied", "already-applied"] as const)(
   },
 );
 
-it("preserves the winning tab’s switch intent after a stale forward save and completes on return", async () => {
+it("continues a stale forward save in the same visit without losing its intent", async () => {
   const winningSave = Promise.withResolvers<{ hash: string }>();
   const staleSave = Promise.withResolvers<never>();
+  const imported = Promise.withResolvers<void>();
+  onTestFinished(() => imported.resolve());
   let intent: { id: string; agentId: string; baseHash: string; restore: null } | null = null;
   let switched = false;
   const patches: unknown[] = [];
-  const run = vi.fn().mockResolvedValue(undefined);
+  const run = vi.fn().mockReturnValue(imported.promise);
   const settingsRequest: PageOptions["settingsRequest"] = async (method, params) => {
     if (method === "memory.knowledgeImport.check") {
       return { blocked: null };
@@ -673,27 +675,43 @@ it("preserves the winning tab’s switch intent after a stale forward save and c
       message: "config changed since last load; re-run config.get and retry",
     }),
   );
-  await waitText(losing.element, "Couldn’t confirm the switch");
+  await waitForSolid(() =>
+    expect(
+      run.mock.calls.length > 0 ||
+        losing.element.textContent?.includes("Couldn’t confirm the switch"),
+    ).toBe(true),
+  );
+  expect(run.mock.calls.length).toBe(1);
+  expect(run.mock.calls.map(([input]) => input.agentId)).toEqual(["ember"]);
   expect(intent).toMatchObject({ id: "switch-two-tabs", baseHash: "before" });
-  expect(losing.context.runtimeConfig.refresh).toHaveBeenCalledOnce();
   expect(losing.context.runtimeConfig.state.configSnapshot).toMatchObject({ hash: "switched" });
   expect(losing.request).toHaveBeenLastCalledWith("memory.knowledgeImport.state", {
     operation: "read",
   });
   expect(intent).not.toHaveProperty("hash");
-  expect(run).not.toHaveBeenCalled();
+  await waitText(losing.element, "Switching to Knowledge");
   winning.element.remove();
-  losing.element.remove();
   winningSave.resolve({ hash: "switched" });
-  const reopened = open();
+  await winning.runExternalMutation.mock.results[0]!.value;
+  expect(winning.request).not.toHaveBeenCalledWith("memory.knowledgeImport.state", {
+    operation: "saved",
+    id: "switch-two-tabs",
+    hash: "switched",
+  });
+  expect(intent).toMatchObject({ id: "switch-two-tabs", baseHash: "before" });
+  expect(intent).not.toHaveProperty("hash");
+  imported.resolve();
   await waitForSolid(() => expect(intent).toBeNull());
+  await waitText(losing.element, "Switching to Knowledge", false);
   expect(run.mock.calls.map(([input]) => input.agentId)).toEqual(["ember"]);
+  expect(losing.context.runtimeConfig.refresh).toHaveBeenCalledOnce();
+  expect(losing.element.textContent).not.toContain("Couldn’t confirm the switch");
   const patch = {
     baseHash: "before",
     raw: JSON.stringify({ plugins: { slots: { memory: "knowledge" } } }),
   };
   expect(patches).toEqual([patch, patch]);
-  expect(reopened.context.navigate).not.toHaveBeenCalled();
+  expect(losing.context.navigate).not.toHaveBeenCalled();
 });
 
 it.each([
