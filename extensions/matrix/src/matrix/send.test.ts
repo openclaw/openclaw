@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -34,6 +35,7 @@ import {
   makeEncryptedMediaClient,
   registerMatrixMediaTests,
 } from "./send.test-support.js";
+import { MatrixMissingAttachmentError } from "./send/missing-attachment.js";
 
 const loadOutboundMediaFromUrlMock = vi.hoisted(() => vi.fn());
 const loadConfigMock = vi.fn(() => ({}));
@@ -419,6 +421,67 @@ describe("sendMessageMatrix durable delivery", () => {
     });
     expect(recovered.receipt?.parts[1]).not.toHaveProperty("replyToId");
   });
+
+  it("keeps a captioned durable missing file on raw 404 without dispatch or a plan", async () => {
+    mockDurableSend(() => "$text");
+    const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+    loadOutboundMediaFromUrlMock.mockRejectedValue(failure);
+    const onPlatformSendDispatch = vi.fn();
+    const opts = {
+      accountId: "default",
+      mediaUrl: "https://example.org/missing.pdf",
+      deliveryQueueId: "queue-missing-file",
+      deliveryPartIndex: 0,
+      deliveryPartCount: 1,
+      onPlatformSendDispatch,
+    };
+    await expect(send("Answer", opts)).rejects.toBe(failure);
+    await expect(send("Answer", opts)).rejects.toBe(failure);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+    const deliveryIdentity = resolveMatrixDurableDeliveryIdentity({
+      queueId: "queue-missing-file",
+      partIndex: 0,
+      partCount: 1,
+    });
+    if (!deliveryIdentity) {
+      throw new Error("expected durable Matrix identity");
+    }
+    await expect(
+      loadMatrixDeliveryPlan({
+        identity: deliveryIdentity,
+        accountId: "default",
+        roomId: "!room:example",
+        transactionScopeId: "scope-1",
+        wireEventType: "m.room.message",
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it("sends the file on durable retry when a missing attachment becomes available", async () => {
+    mockDurableSend(() => "$file");
+    loadOutboundMediaFromUrlMock
+      .mockRejectedValueOnce(new MediaFetchError("http_error", "missing", { status: 404 }))
+      .mockResolvedValueOnce({
+        buffer: Buffer.from("pdf"),
+        fileName: "report.pdf",
+        contentType: "application/pdf",
+        kind: "document",
+      });
+    const opts = {
+      accountId: "default",
+      mediaUrl: "https://example.org/report.pdf",
+      deliveryQueueId: "queue-missing-then-found",
+      deliveryPartIndex: 0,
+      deliveryPartCount: 1,
+    };
+    await expect(send("Answer", opts)).rejects.toMatchObject({ status: 404 });
+    expect(sendMessage).not.toHaveBeenCalled();
+    const result = await send("Answer", opts);
+    expect(result.messageId).toBe("$file");
+    expect(result.receipt?.parts).toMatchObject([{ platformMessageId: "$file", kind: "media" }]);
+    expect(sendMessage).toHaveBeenCalledOnce();
+  });
 });
 
 registerMatrixMediaTests({
@@ -430,6 +493,101 @@ registerMatrixMediaTests({
   get sendMessage() {
     return sendMessage;
   },
+});
+
+describe("sendMessageMatrix missing attachment file", () => {
+  const notice = "[File not found. Send a working link or attach the file directly.]";
+
+  function missingFile(status = 404) {
+    const error = new MediaFetchError("http_error", "missing", { status });
+    loadOutboundMediaFromUrlMock.mockRejectedValueOnce(error);
+    return { error, mediaUrl: "https://example.org/missing.pdf" };
+  }
+
+  it("sends the text with a notice and reports partial delivery on attachment 404", async () => {
+    const { error: fetchError, mediaUrl } = missingFile();
+    const error = await send("Answer", { mediaUrl, replyToId: "$reply" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
+      cause: expect.any(MatrixMissingAttachmentError),
+      sentBeforeError: true,
+      deliveryResult: { messageIds: ["evt1"] },
+    });
+    expect((error as { cause: Error }).cause.cause).toBe(fetchError);
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(sentContent()).toMatchObject({
+      body: `Answer\n\n${notice}`,
+      "m.relates_to": { "m.in_reply_to": { event_id: "$reply" } },
+    });
+  });
+
+  it("keeps a captioned queued missing file on raw 404 without a notice", async () => {
+    const { error, mediaUrl } = missingFile();
+    await expect(send("Answer", { mediaUrl, queuedDelivery: true })).rejects.toBe(error);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the answer and notice within the chunk limit", async () => {
+    resolveTextChunkLimitMock.mockReturnValue(80);
+    chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
+    const { mediaUrl } = missingFile();
+    await expect(send("a".repeat(80), { mediaUrl })).rejects.toMatchObject({
+      sentBeforeError: true,
+    });
+    const bodies = sendMessage.mock.calls.map((_, index) => String(sentContent(index).body));
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(bodies.every((body) => body.length <= 80)).toBe(true);
+    expect(bodies.join("")).toContain(notice);
+    expect(bodies.at(-1)).toContain(notice);
+  });
+
+  it("reconstructs the answer and notice exactly across the chunk boundary", async () => {
+    resolveTextChunkLimitMock.mockReturnValue(160);
+    chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
+    const exact = missingFile();
+    await expect(send("a".repeat(92), { mediaUrl: exact.mediaUrl })).rejects.toMatchObject({
+      sentBeforeError: true,
+    });
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(String(sentContent(0).body)).toBe(`${"a".repeat(92)}\n\n${notice}`);
+
+    sendMessage.mockClear();
+    const crossing = missingFile();
+    await expect(send("a".repeat(100), { mediaUrl: crossing.mediaUrl })).rejects.toMatchObject({
+      sentBeforeError: true,
+    });
+    const bodies = sendMessage.mock.calls.map((_, index) => String(sentContent(index).body));
+    expect(bodies.every((body) => body.length <= 160)).toBe(true);
+    expect(bodies.join("")).toBe(`${"a".repeat(100)}\n\n${notice}`);
+  });
+
+  it("keeps accepted fallback chunks in the receipt when a later chunk fails", async () => {
+    resolveTextChunkLimitMock.mockReturnValue(80);
+    chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
+    const failure = new Error("send failed");
+    sendMessage.mockResolvedValueOnce("evt1").mockRejectedValueOnce(failure);
+    const { mediaUrl } = missingFile();
+    await expect(send("a".repeat(160), { mediaUrl })).rejects.toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      cause: failure,
+      deliveryResult: { messageIds: ["evt1"], visibleReplySent: true },
+    });
+  });
+
+  it("sends a missing-attachment notice as ordinary text", async () => {
+    await expect(send(notice)).resolves.toMatchObject({ messageId: "evt1", content: notice });
+    expect(sentContent()).toMatchObject({ body: notice });
+  });
+
+  it.each([
+    ["", 404],
+    ["Answer", 503],
+  ] as const)("does not send %j after download status %i", async (text, status) => {
+    const { error, mediaUrl } = missingFile(status);
+    await expect(send(text, { mediaUrl })).rejects.toBe(error);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
 });
 
 function makeAacTimingFixture(mediaTicks: number, edits: readonly (number | undefined)[]): Buffer {

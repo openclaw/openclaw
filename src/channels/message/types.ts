@@ -171,6 +171,8 @@ export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   gatewayClientScopes?: readonly string[];
   /** @internal Opaque durable intent id for exact provider-side send reconciliation. */
   deliveryQueueId?: string;
+  /** @internal This attempt runs under durable queue custody, even without exact reconciliation. */
+  queuedDelivery?: boolean;
   /** @internal Stable platform-send index within one durable payload. */
   deliveryPartIndex?: number;
   /** @internal Exact platform-send count within one durable payload. */

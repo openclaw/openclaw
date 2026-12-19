@@ -156,6 +156,7 @@ export function resolveChannelHandlerParams(
     conversationReadOrigin: params.conversationReadOrigin,
     preparedMessageId: params.preparedMessageId,
     requiredUnknownSendReconciliation: params.requiredUnknownSendReconciliation,
+    queuedDelivery: params.queuedDelivery,
   };
 }
 

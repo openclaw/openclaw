@@ -1,6 +1,7 @@
 import { parseBuffer, TrackType, type IFileInfo, type IFormat } from "music-metadata";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
-import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
+import { isVoiceMessageCompatibleAudio, MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
@@ -33,6 +34,10 @@ import {
   resolveMatrixMsgType,
 } from "./send/formatting.js";
 import { prepareImageInfo, uploadMediaWithEncryption } from "./send/media.js";
+import {
+  MATRIX_MISSING_ATTACHMENT_NOTICE,
+  MatrixMissingAttachmentError,
+} from "./send/missing-attachment.js";
 import { createMatrixSendReceipt, type MatrixReceiptEvent } from "./send/receipt.js";
 import { normalizeThreadId, resolveMatrixRoomId } from "./send/targets.js";
 import {
@@ -179,6 +184,7 @@ export async function sendMessageMatrix(
     partIndex: opts.deliveryPartIndex,
     partCount: opts.deliveryPartCount,
   });
+  const queuedDelivery = opts.queuedDelivery === true || durableIdentity !== null;
   return await withResolvedMatrixSendClient(
     {
       client: opts.client,
@@ -204,6 +210,7 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
+      let missingAttachmentError: MatrixMissingAttachmentError | undefined;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,
@@ -242,79 +249,97 @@ export async function sendMessageMatrix(
             mediaAccess: opts.mediaAccess,
             mediaLocalRoots: opts.mediaLocalRoots,
             mediaReadFile: opts.mediaReadFile,
-          });
-          const uploaded = await uploadMediaWithEncryption(client, roomId, media.buffer, {
-            contentType: media.contentType,
-            filename: media.fileName,
-          });
-          let durationMs: number | undefined;
-          if (media.kind === "audio" || media.kind === "video") {
-            try {
-              const fileInfo: IFileInfo | string | undefined =
-                media.contentType || media.fileName
-                  ? {
-                      mimeType: media.contentType,
-                      size: media.buffer.byteLength,
-                      path: media.fileName,
-                    }
-                  : undefined;
-              const metadata = await parseBuffer(media.buffer, fileInfo, {
-                duration: true,
-                skipCovers: true,
-              });
-              const durationSeconds =
-                resolveAifcIma4DurationSeconds(media.buffer, metadata.format.sampleRate) ??
-                resolveMediaPresentationDuration(metadata.format);
-              if (typeof durationSeconds === "number" && Number.isFinite(durationSeconds)) {
-                durationMs = Math.max(0, Math.round(durationSeconds * 1000));
-              }
-            } catch {}
-          }
-          const baseMsgType = resolveMatrixMsgType(media.contentType);
-          const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
-          const msgtype = useVoice ? MsgType.Audio : baseMsgType;
-          const receiptKind: MessageReceiptPartKind = useVoice ? "voice" : "media";
-          const imageInfo =
-            msgtype === MsgType.Image
-              ? await prepareImageInfo({
-                  buffer: media.buffer,
-                  client,
-                  roomId,
-                })
-              : undefined;
-          const [firstChunk, ...rest] = chunks;
-          const captionMarkdown = useVoice ? "" : (firstChunk ?? "");
-          const content: MatrixMediaContent = {
-            msgtype,
-            body: useVoice ? "Voice message" : captionMarkdown || media.fileName || "(file)",
-            filename: media.fileName,
-            info: {
-              size: media.buffer.byteLength,
-              ...(media.contentType ? { mimetype: media.contentType } : {}),
-              ...imageInfo,
-              ...(typeof durationMs === "number" ? { duration: durationMs } : {}),
-            },
-          };
-          if (!uploaded.file && uploaded.url) {
-            content.url = uploaded.url;
-          }
-          if (uploaded.file) {
-            content.file = uploaded.file;
-          }
-          if (useVoice) {
-            content["org.matrix.msc3245.voice"] = {};
-            if (typeof durationMs === "number") {
-              content["org.matrix.msc1767.audio"] = {
-                duration: durationMs,
-              };
+          }).catch((error: unknown) => {
+            if (
+              !queuedDelivery &&
+              error instanceof MediaFetchError &&
+              error.status === 404 &&
+              messageText.trim()
+            ) {
+              missingAttachmentError = new MatrixMissingAttachmentError({ cause: error });
+              return undefined;
             }
+            throw error;
+          });
+          if (!media) {
+            textChunks = chunkMatrixText(`${messageText}\n\n${MATRIX_MISSING_ATTACHMENT_NOTICE}`, {
+              cfg,
+              accountId: opts.accountId,
+            }).chunks;
+          } else {
+            const uploaded = await uploadMediaWithEncryption(client, roomId, media.buffer, {
+              contentType: media.contentType,
+              filename: media.fileName,
+            });
+            let durationMs: number | undefined;
+            if (media.kind === "audio" || media.kind === "video") {
+              try {
+                const fileInfo: IFileInfo | string | undefined =
+                  media.contentType || media.fileName
+                    ? {
+                        mimeType: media.contentType,
+                        size: media.buffer.byteLength,
+                        path: media.fileName,
+                      }
+                    : undefined;
+                const metadata = await parseBuffer(media.buffer, fileInfo, {
+                  duration: true,
+                  skipCovers: true,
+                });
+                const durationSeconds =
+                  resolveAifcIma4DurationSeconds(media.buffer, metadata.format.sampleRate) ??
+                  resolveMediaPresentationDuration(metadata.format);
+                if (typeof durationSeconds === "number" && Number.isFinite(durationSeconds)) {
+                  durationMs = Math.max(0, Math.round(durationSeconds * 1000));
+                }
+              } catch {}
+            }
+            const baseMsgType = resolveMatrixMsgType(media.contentType);
+            const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
+            const msgtype = useVoice ? MsgType.Audio : baseMsgType;
+            const receiptKind: MessageReceiptPartKind = useVoice ? "voice" : "media";
+            const imageInfo =
+              msgtype === MsgType.Image
+                ? await prepareImageInfo({
+                    buffer: media.buffer,
+                    client,
+                    roomId,
+                  })
+                : undefined;
+            const [firstChunk, ...rest] = chunks;
+            const captionMarkdown = useVoice ? "" : (firstChunk ?? "");
+            const content: MatrixMediaContent = {
+              msgtype,
+              body: useVoice ? "Voice message" : captionMarkdown || media.fileName || "(file)",
+              filename: media.fileName,
+              info: {
+                size: media.buffer.byteLength,
+                ...(media.contentType ? { mimetype: media.contentType } : {}),
+                ...imageInfo,
+                ...(typeof durationMs === "number" ? { duration: durationMs } : {}),
+              },
+            };
+            if (!uploaded.file && uploaded.url) {
+              content.url = uploaded.url;
+            }
+            if (uploaded.file) {
+              content.file = uploaded.file;
+            }
+            if (useVoice) {
+              content["org.matrix.msc3245.voice"] = {};
+              if (typeof durationMs === "number") {
+                content["org.matrix.msc1767.audio"] = {
+                  duration: durationMs,
+                };
+              }
+            }
+            if (relation) {
+              content["m.relates_to"] = relation;
+            }
+            await prepareContent(content, receiptKind, captionMarkdown);
+            textChunks = useVoice ? chunks : rest;
+            textRelation = useVoice || threadId ? relation : undefined;
           }
-          if (relation) {
-            content["m.relates_to"] = relation;
-          }
-          await prepareContent(content, receiptKind, captionMarkdown);
-          textChunks = useVoice ? chunks : rest;
-          textRelation = useVoice || threadId ? relation : undefined;
         }
         for (const chunk of textChunks) {
           if (!chunk.trim()) {
@@ -337,61 +362,87 @@ export async function sendMessageMatrix(
       const acceptedEvents: MatrixReceiptEvent[] = [];
       const acceptedContents: string[] = [];
       let lastMessageId = "";
-      for (const planned of plannedEvents) {
-        const eventId = await client.sendMessage(
-          roomId,
-          planned.content,
-          planned.transactionId || undefined,
-          durableIdentity
-            ? async (dispatch) => {
-                await persistMatrixDeliveryPlan({
-                  identity: durableIdentity,
-                  accountId: opts.accountId,
-                  roomId,
-                  transactionScopeId: transactionScopeId!,
-                  wireEventType: dispatch.eventType,
-                  events: plannedEvents,
-                  dispatch,
-                });
-                await opts.onPlatformSendDispatch?.();
-              }
-            : opts.onPlatformSendDispatch,
-        );
-        lastMessageId = eventId || lastMessageId;
-        if (!eventId) {
-          continue;
-        }
-        const eventReplyToId = resolveMatrixReplyToEventId(planned.content);
-        const acceptedEvent: MatrixReceiptEvent = {
-          messageId: eventId,
-          kind: planned.receiptKind,
-          ...(eventReplyToId ? { replyToId: eventReplyToId } : {}),
-        };
-        acceptedEvents.push(acceptedEvent);
-        const visibleContent = planned.content.body ?? "";
-        acceptedContents.push(visibleContent);
-        await opts.onDeliveryResult?.({
-          messageId: eventId,
-          roomId,
-          primaryMessageId: eventId,
-          receipt: createMatrixSendReceipt({
+      try {
+        for (const planned of plannedEvents) {
+          const eventId = await client.sendMessage(
             roomId,
-            events: [acceptedEvent],
-            threadId,
-          }),
-          content: visibleContent,
+            planned.content,
+            planned.transactionId || undefined,
+            durableIdentity
+              ? async (dispatch) => {
+                  await persistMatrixDeliveryPlan({
+                    identity: durableIdentity,
+                    accountId: opts.accountId,
+                    roomId,
+                    transactionScopeId: transactionScopeId!,
+                    wireEventType: dispatch.eventType,
+                    events: plannedEvents,
+                    dispatch,
+                  });
+                  await opts.onPlatformSendDispatch?.();
+                }
+              : opts.onPlatformSendDispatch,
+          );
+          lastMessageId = eventId || lastMessageId;
+          if (!eventId) {
+            continue;
+          }
+          const eventReplyToId = resolveMatrixReplyToEventId(planned.content);
+          const acceptedEvent: MatrixReceiptEvent = {
+            messageId: eventId,
+            kind: planned.receiptKind,
+            ...(eventReplyToId ? { replyToId: eventReplyToId } : {}),
+          };
+          acceptedEvents.push(acceptedEvent);
+          const visibleContent = planned.content.body ?? "";
+          acceptedContents.push(visibleContent);
+          await opts.onDeliveryResult?.({
+            messageId: eventId,
+            roomId,
+            primaryMessageId: eventId,
+            receipt: createMatrixSendReceipt({
+              roomId,
+              events: [acceptedEvent],
+              threadId,
+            }),
+            content: visibleContent,
+          });
+        }
+      } catch (error) {
+        if (acceptedEvents.length === 0) {
+          throw error;
+        }
+        const receipt = createMatrixSendReceipt({ roomId, events: acceptedEvents, threadId });
+        throw createChannelPartialDeliveryError(error, {
+          messageIds: receipt.platformMessageIds,
+          threadId: receipt.threadId,
+          receipt,
+          content: acceptedContents.join("\n"),
+          visibleReplySent: true,
         });
       }
-
+      const receipt = createMatrixSendReceipt({
+        roomId,
+        events: acceptedEvents,
+        threadId,
+      });
+      if (missingAttachmentError) {
+        if (!receipt.platformMessageIds.length) {
+          throw missingAttachmentError;
+        }
+        throw createChannelPartialDeliveryError(missingAttachmentError, {
+          messageIds: receipt.platformMessageIds,
+          threadId: receipt.threadId,
+          receipt,
+          content: acceptedContents.join("\n"),
+          visibleReplySent: true,
+        });
+      }
       return {
         messageId: lastMessageId || "unknown",
         roomId,
         primaryMessageId: acceptedEvents[0]?.messageId ?? (lastMessageId || "unknown"),
-        receipt: createMatrixSendReceipt({
-          roomId,
-          events: acceptedEvents,
-          threadId,
-        }),
+        receipt,
         content: acceptedContents.join("\n"),
       };
     },

@@ -182,6 +182,10 @@ function createPluginHandler(
   if (!messageText && !outbound?.sendText) {
     return null;
   }
+  const queuedDelivery =
+    params.queuedDelivery === true ||
+    params.deliveryQueueId !== undefined ||
+    params.requiredUnknownSendReconciliation === true;
   const baseCtx = {
     cfg: params.cfg,
     to: params.to,
@@ -205,6 +209,7 @@ function createPluginHandler(
     gatewayClientScopes: params.gatewayClientScopes,
     conversationReadOrigin: params.conversationReadOrigin,
     deliveryQueueId: params.deliveryQueueId,
+    queuedDelivery,
     preparedMessageId: params.preparedMessageId,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
     onPlatformSendDispatch: params.onPlatformSendDispatch,
@@ -330,6 +335,12 @@ function createPluginHandler(
     ...resolveCtx(overrides),
     onDeliveryResult: onMessageDeliveryResult,
   });
+  const supportsMediaPayload =
+    outbound?.sendPayloadGroupsMedia === true &&
+    ((params.channel === "matrix" && !queuedDelivery) ||
+      ((durableFinal?.capabilities ?? outbound?.deliveryCapabilities?.durableFinal)?.payload ===
+        true &&
+        supportsUnknownSendKind("payload")));
   return {
     chunker,
     chunkerMode,
@@ -342,11 +353,7 @@ function createPluginHandler(
         accountId: params.accountId,
       }) === true,
     supportsMedia: Boolean(messageMedia ?? sendMedia ?? outbound?.sendFormattedMedia),
-    supportsMediaPayload:
-      outbound?.sendPayloadGroupsMedia === true &&
-      (durableFinal?.capabilities ?? outbound?.deliveryCapabilities?.durableFinal)?.payload ===
-        true &&
-      supportsUnknownSendKind("payload"),
+    supportsMediaPayload,
     sanitizeText: outbound?.sanitizeText
       ? (payload) =>
           outbound.sanitizeText!({

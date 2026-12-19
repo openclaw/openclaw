@@ -11,6 +11,7 @@ import type {
   ChannelMessageSendTextContext,
 } from "../../channels/message/types.js";
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../../channels/plugins/types.public.js";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import * as mediaCapabilityModule from "../../media/read-capability.js";
@@ -384,6 +385,44 @@ function setMatrixMessageAdapter(
 
 type MatrixMessageAdapter = NonNullable<ChannelPlugin["message"]>;
 type MatrixMessageTextSender = NonNullable<NonNullable<MatrixMessageAdapter["send"]>["text"]>;
+
+// Matrix's advertised durable capabilities: grouped payloads are not durable.
+const matrixDurableFinalCapabilities = {
+  text: true,
+  media: true,
+  replyTo: true,
+  thread: true,
+  messageSendingHooks: true,
+  afterCommit: true,
+  reconcileUnknownSend: true,
+} as const;
+
+function setMatrixGroupedMediaAdapter(params: {
+  sendPayload: OutboundPayloadSender;
+  sendMedia: OutboundMediaSender;
+}) {
+  setMatrixMessageAdapter(
+    {
+      id: "matrix",
+      durableFinal: {
+        automaticUnknownSendReconciliation: true,
+        capabilities: matrixDurableFinalCapabilities,
+        reconcileUnknownSendKinds: { text: true, media: true },
+        reconcileUnknownSend: async () => ({ status: "not_sent" as const }),
+      },
+      send: {
+        text: vi.fn(),
+        payload: async (ctx) => await params.sendPayload(ctx),
+      },
+    },
+    {
+      sendPayload: params.sendPayload,
+      sendMedia: params.sendMedia,
+      sendPayloadGroupsMedia: true,
+      deliveryCapabilities: { durableFinal: matrixDurableFinalCapabilities },
+    },
+  );
+}
 
 function createMatrixMessageSendResult(
   messageId: string,
@@ -1071,28 +1110,12 @@ describe("deliverOutboundPayloads", () => {
       channel: "matrix",
       messageId: "single",
     }));
-    const capabilities = { text: true, media: true, payload: true };
-    const outbound = {
-      sendPayload,
-      sendMedia,
-      sendPayloadGroupsMedia: true,
-      deliveryCapabilities: { durableFinal: capabilities },
-    };
-    setMatrixMessageAdapter(
-      {
-        id: "matrix",
-        durableFinal: { capabilities },
-        send: {
-          text: vi.fn(),
-          payload: async (ctx) => ({ ...(await sendPayload(ctx)), receipt }),
-        },
-      },
-      outbound,
-    );
+    setMatrixGroupedMediaAdapter({ sendPayload, sendMedia });
     const onPayloadDeliveryOutcome = vi.fn();
 
     const results = await deliverMatrix({
       payloads: [{ text: "caption", mediaUrls }],
+      skipQueue: true,
       onPayloadDeliveryOutcome,
     });
 
@@ -1112,9 +1135,749 @@ describe("deliverOutboundPayloads", () => {
       }),
     );
 
-    await deliverMatrix({ payloads: [{ text: "single caption", mediaUrl: mediaUrls[0] }] });
+    await deliverMatrix({
+      payloads: [{ text: "single caption", mediaUrl: mediaUrls[0] }],
+      skipQueue: true,
+    });
     expect(sendPayload).toHaveBeenCalledOnce();
     expect(sendMedia).toHaveBeenCalledOnce();
+  });
+
+  it("adopts the normalized partial aggregate over grouped progress singletons on failure", async () => {
+    const mediaUrls = ["https://example.com/first.png", "https://example.com/second.png"];
+    const singleton = (messageId: string) => ({
+      channel: "matrix" as const,
+      messageId,
+      receipt: createMessageReceiptFromOutboundResults({
+        results: [{ messageId }],
+        kind: "media",
+      }),
+    });
+    const aggregateReceipt = createMessageReceiptFromOutboundResults({
+      results: [{ messageId: "media-1" }, { messageId: "media-2" }],
+      kind: "media",
+    });
+    aggregateReceipt.parts = aggregateReceipt.parts.map((part, index) => ({ ...part, index }));
+    const failure = new Error("second attachment failed");
+    const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+      await ctx.onDeliveryResult?.(singleton("media-1"));
+      await ctx.onDeliveryResult?.(singleton("media-2"));
+      throw createChannelPartialDeliveryError(failure, {
+        messageIds: ["media-1", "media-2"],
+        receipt: aggregateReceipt,
+        content: "caption",
+        visibleReplySent: true,
+      });
+    });
+    setMatrixGroupedMediaAdapter({
+      sendPayload,
+      sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+    });
+    const onPayloadDeliveryOutcome = vi.fn();
+    const onDeliveryResult = vi.fn();
+
+    const results = await deliverMatrix({
+      payloads: [{ text: "caption", mediaUrls }],
+      skipQueue: true,
+      bestEffort: true,
+      onPayloadDeliveryOutcome,
+      onDeliveryResult,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]?.messageId).toBe("media-2");
+    expect(results[0]?.receipt?.platformMessageIds).toEqual(["media-1", "media-2"]);
+    expect(results[0]?.receipt?.parts.map((part) => [part.platformMessageId, part.index])).toEqual([
+      ["media-1", 0],
+      ["media-2", 1],
+    ]);
+    expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+    expect(onPayloadDeliveryOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "failed",
+        sentBeforeError: true,
+        results: [
+          expect.objectContaining({
+            receipt: expect.objectContaining({
+              parts: [
+                expect.objectContaining({ platformMessageId: "media-1", index: 0 }),
+                expect.objectContaining({ platformMessageId: "media-2", index: 1 }),
+              ],
+            }),
+          }),
+        ],
+      }),
+    );
+  });
+
+  it("keeps baseline failure results for non-Matrix partial delivery", async () => {
+    const receiptFor = (messageIds: string[]) =>
+      createMessageReceiptFromOutboundResults({
+        results: messageIds.map((messageId) => ({ messageId })),
+        kind: "media",
+      });
+    const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+      await ctx.onDeliveryResult?.({
+        channel: "msteams" as const,
+        messageId: "7",
+        receipt: receiptFor(["7"]),
+      });
+      throw createChannelPartialDeliveryError(new Error("second failed"), {
+        messageIds: ["7", "8"],
+        receipt: receiptFor(["7", "8"]),
+        visibleReplySent: true,
+      });
+    });
+    setTestOutbound(
+      {
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "msteams" as const, messageId: "single" })),
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: { text: true, media: true, payload: true } },
+      },
+      "msteams",
+    );
+    const results = await deliverOutboundPayloads({
+      cfg: {},
+      channel: "msteams",
+      to: "conversation:test",
+      payloads: [
+        {
+          text: "caption",
+          mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+        },
+      ],
+      skipQueue: true,
+      bestEffort: true,
+    });
+    expect(results.map((result) => result.receipt?.platformMessageIds)).toEqual([["7"]]);
+  });
+
+  it.each([
+    {
+      label: "adds no ids",
+      partialIds: ["post-1", "post-2"],
+      expectedMessageId: "post-2",
+      expectedNotifications: 1,
+    },
+    {
+      label: "adds an id",
+      partialIds: ["post-1", "post-2", "post-3"],
+      expectedMessageId: "post-3",
+      expectedNotifications: 2,
+    },
+  ])(
+    "preserves last-id adapter semantics when partial settlement $label",
+    async ({ partialIds, expectedMessageId, expectedNotifications }) => {
+      const receiptFor = (messageIds: string[]) =>
+        createMessageReceiptFromOutboundResults({
+          results: messageIds.map((messageId) => ({ messageId })),
+          kind: "text",
+        });
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        await ctx.onDeliveryResult?.({
+          channel: "matrix" as const,
+          messageId: "post-2",
+          receipt: receiptFor(["post-1", "post-2"]),
+        });
+        throw createChannelPartialDeliveryError(new Error("reply chain failed"), {
+          messageIds: partialIds,
+          receipt: receiptFor(partialIds),
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi.fn();
+
+      const results = await deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort: true,
+        onDeliveryResult,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.messageId).toBe(expectedMessageId);
+      expect(results[0]?.receipt?.platformMessageIds).toEqual(partialIds);
+      expect(
+        results[0]?.receipt?.parts.map((part) => [part.platformMessageId, part.index]),
+      ).toEqual(partialIds.map((messageId, index) => [messageId, index]));
+      expect(onDeliveryResult).toHaveBeenCalledTimes(expectedNotifications);
+      expect(onDeliveryResult.mock.calls.at(-1)?.[0]?.messageId).toBe(expectedMessageId);
+    },
+  );
+
+  it.each([
+    { reportedMessageId: "post-1", expectedMessageId: "post-1" },
+    { reportedMessageId: "post-2", expectedMessageId: "post-3" },
+  ])(
+    "preserves confirmed ids outside an overlapping partial receipt ($reportedMessageId)",
+    async ({ reportedMessageId, expectedMessageId }) => {
+      const progressReceipt = {
+        primaryPlatformMessageId: "post-1",
+        platformMessageIds: ["post-1", "post-2"],
+        parts: [
+          {
+            platformMessageId: "post-1",
+            kind: "media" as const,
+            index: 0,
+            threadId: "thread-1",
+            replyToId: "reply-1",
+          },
+          { platformMessageId: "post-2", kind: "media" as const, index: 1, threadId: "thread-1" },
+        ],
+        threadId: "thread-1",
+        sentAt: 1000,
+        sourceResults: [
+          { channel: "matrix", messageId: "post-1" },
+          { channel: "matrix", messageId: "post-2" },
+        ],
+      };
+      const partialReceipt = {
+        primaryPlatformMessageId: "post-2",
+        platformMessageIds: ["post-2", "post-3"],
+        parts: [
+          { platformMessageId: "post-2", kind: "text" as const, index: 0 },
+          { platformMessageId: "post-3", kind: "text" as const, index: 1 },
+        ],
+        sentAt: 2000,
+        sourceResults: [
+          { channel: "matrix", messageId: "post-2" },
+          { channel: "matrix", messageId: "post-3" },
+        ],
+      };
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        await ctx.onDeliveryResult?.({
+          channel: "matrix" as const,
+          messageId: reportedMessageId,
+          receipt: progressReceipt,
+        });
+        throw createChannelPartialDeliveryError(new Error("reply chain failed"), {
+          messageIds: ["post-2", "post-3"],
+          receipt: partialReceipt,
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi.fn();
+
+      const results = await deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort: true,
+        onDeliveryResult,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.messageId).toBe(expectedMessageId);
+      expect(results[0]?.receipt?.primaryPlatformMessageId).toBe("post-1");
+      expect(results[0]?.receipt?.platformMessageIds).toEqual(["post-1", "post-2", "post-3"]);
+      expect(results[0]?.receipt?.parts).toEqual([
+        expect.objectContaining({
+          platformMessageId: "post-1",
+          kind: "media",
+          index: 0,
+          threadId: "thread-1",
+          replyToId: "reply-1",
+        }),
+        expect.objectContaining({
+          platformMessageId: "post-2",
+          kind: "text",
+          index: 1,
+          threadId: "thread-1",
+        }),
+        expect.objectContaining({ platformMessageId: "post-3", kind: "text", index: 2 }),
+      ]);
+      expect(results[0]?.receipt?.threadId).toBe("thread-1");
+      expect(results[0]?.receipt?.sourceResults?.map((source) => source.messageId)).toEqual([
+        "post-1",
+        "post-2",
+        "post-3",
+      ]);
+      expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+      expect(onDeliveryResult.mock.calls.at(-1)?.[0]?.messageId).toBe(expectedMessageId);
+      expect(onDeliveryResult.mock.calls.at(-1)?.[0]?.receipt?.platformMessageIds).toEqual([
+        "post-1",
+        "post-2",
+        "post-3",
+      ]);
+    },
+  );
+
+  it.each([
+    {
+      label: "adds an id",
+      partialIds: ["post-2", "post-3"],
+      expectedIds: ["post-1", "post-2", "post-3"],
+      expectedMessageId: "post-3",
+      expectedNotifications: 2,
+    },
+    {
+      label: "adds no ids",
+      partialIds: ["post-1", "post-2"],
+      expectedIds: ["post-1", "post-2"],
+      expectedMessageId: "post-2",
+      expectedNotifications: 1,
+    },
+  ])(
+    "preserves conflicting recipient evidence for the same id in partial settlement ($label)",
+    async ({ partialIds, expectedIds, expectedMessageId, expectedNotifications }) => {
+      const sourceFor = (messageId: string, roomId: string) => ({
+        channel: "matrix",
+        messageId,
+        roomId,
+        target: { kind: "room" as const, id: roomId },
+      });
+      const receiptFor = (messageIds: string[], sources: ReturnType<typeof sourceFor>[]) => ({
+        primaryPlatformMessageId: messageIds[0],
+        platformMessageIds: messageIds,
+        parts: messageIds.map((platformMessageId, index) => ({
+          platformMessageId,
+          kind: "media" as const,
+          index,
+        })),
+        sentAt: 1000,
+        sourceResults: sources,
+        raw: sources,
+      });
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        await ctx.onDeliveryResult?.({
+          channel: "matrix" as const,
+          messageId: "post-2",
+          meta: { progressEvidence: true },
+          receipt: receiptFor(
+            ["post-1", "post-2"],
+            [sourceFor("post-1", "!room:example"), sourceFor("post-2", "!room:example")],
+          ),
+        });
+        throw createChannelPartialDeliveryError(new Error("reply chain failed"), {
+          messageIds: partialIds,
+          receipt: receiptFor(
+            partialIds,
+            partialIds.map((messageId) => sourceFor(messageId, "!other:example")),
+          ),
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi.fn();
+
+      const results = await deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort: true,
+        onDeliveryResult,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.messageId).toBe(expectedMessageId);
+      expect(results[0]?.meta).toEqual({ progressEvidence: true });
+      expect(results[0]?.receipt?.platformMessageIds).toEqual(expectedIds);
+      for (const sources of [results[0]?.receipt?.sourceResults, results[0]?.receipt?.raw]) {
+        expect(
+          sources?.filter((source) => source.messageId === "post-2").map((source) => source.roomId),
+        ).toEqual(["!room:example", "!other:example"]);
+      }
+      expect(onDeliveryResult).toHaveBeenCalledTimes(expectedNotifications);
+    },
+  );
+
+  it.each(
+    [
+      { label: "adds no ids", partialIds: ["post-1", "post-2"], expectedNotifications: 2 },
+      {
+        label: "adds an id",
+        partialIds: ["post-1", "post-2", "post-3"],
+        expectedNotifications: 3,
+      },
+    ].flatMap((entry) =>
+      [false, true].map((receiptBacked) => Object.assign({}, entry, { receiptBacked })),
+    ),
+  )(
+    "preserves conflicting targets from reported results in partial settlement ($label, receiptBacked=$receiptBacked)",
+    async ({ partialIds, expectedNotifications, receiptBacked }) => {
+      const reported = [
+        {
+          channel: "matrix" as const,
+          messageId: "post-1",
+          target: { kind: "room" as const, id: "!room:example" },
+          timestamp: 1000,
+        },
+        {
+          channel: "matrix" as const,
+          messageId: "post-2",
+          target: { kind: "room" as const, id: "!other:example" },
+          toJid: "@other:example",
+          timestamp: 2000,
+          meta: { progressEvidence: true },
+        },
+      ];
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        for (const result of reported) {
+          await ctx.onDeliveryResult?.(
+            receiptBacked
+              ? {
+                  ...result,
+                  receipt: {
+                    primaryPlatformMessageId: result.messageId,
+                    platformMessageIds: [result.messageId],
+                    parts: [
+                      { platformMessageId: result.messageId, kind: "media" as const, index: 0 },
+                    ],
+                    sentAt: result.timestamp,
+                  },
+                }
+              : result,
+          );
+        }
+        throw createChannelPartialDeliveryError(new Error("reply chain failed"), {
+          messageIds: partialIds,
+          receipt: {
+            primaryPlatformMessageId: partialIds[0],
+            platformMessageIds: partialIds,
+            parts: partialIds.map((platformMessageId, index) => ({
+              platformMessageId,
+              kind: "media" as const,
+              index,
+            })),
+            sentAt: 3000,
+          },
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi.fn();
+
+      const results = await deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort: true,
+        onDeliveryResult,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.target).toEqual({ kind: "room", id: "!room:example" });
+      expect(results[0]?.messageId).toBe(partialIds.at(-1));
+      expect(results[0]?.receipt?.platformMessageIds).toEqual(partialIds);
+      expect(results[0]?.receipt?.sourceResults).toEqual(reported);
+      expect(results[0]?.receipt?.raw).toEqual(reported);
+      expect(onDeliveryResult).toHaveBeenCalledTimes(expectedNotifications);
+    },
+  );
+
+  it("settles partial delivery with cyclic and BigInt metadata on id-less sources", async () => {
+    const cyclicMeta: Record<string, unknown> = {};
+    cyclicMeta.self = cyclicMeta;
+    const receiptFor = (
+      messageIds: string[],
+      sources: Array<{
+        channel: string;
+        messageId?: string;
+        meta?: Record<string, unknown>;
+      }>,
+    ) => ({
+      primaryPlatformMessageId: messageIds[0],
+      platformMessageIds: messageIds,
+      parts: messageIds.map((platformMessageId, index) => ({
+        platformMessageId,
+        kind: "media" as const,
+        index,
+      })),
+      sentAt: 1000,
+      sourceResults: sources,
+      raw: sources,
+    });
+    const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+      await ctx.onDeliveryResult?.({
+        channel: "matrix" as const,
+        messageId: "post-2",
+        receipt: receiptFor(
+          ["post-1", "post-2"],
+          [
+            { channel: "matrix", messageId: "post-1" },
+            { channel: "matrix", messageId: "post-2" },
+            { channel: "matrix", meta: cyclicMeta },
+          ],
+        ),
+      });
+      throw createChannelPartialDeliveryError(new Error("reply chain failed"), {
+        messageIds: ["post-2", "post-3"],
+        receipt: receiptFor(
+          ["post-2", "post-3"],
+          [
+            { channel: "matrix", messageId: "post-2" },
+            { channel: "matrix", messageId: "post-3" },
+            { channel: "matrix", meta: { count: 10n } },
+          ],
+        ),
+        content: "caption",
+        visibleReplySent: true,
+      });
+    });
+    setMatrixGroupedMediaAdapter({
+      sendPayload,
+      sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+    });
+    const onPayloadDeliveryOutcome = vi.fn();
+
+    const results = await deliverMatrix({
+      payloads: [
+        {
+          text: "caption",
+          mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+        },
+      ],
+      skipQueue: true,
+      bestEffort: true,
+      onPayloadDeliveryOutcome,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]?.receipt?.platformMessageIds).toEqual(["post-1", "post-2", "post-3"]);
+    for (const sources of [results[0]?.receipt?.sourceResults, results[0]?.receipt?.raw]) {
+      const idLessMetas = sources
+        ?.filter((source) => !source.messageId)
+        .map((source) => source.meta);
+      expect(idLessMetas).toHaveLength(2);
+      expect(idLessMetas?.[0]).toBe(cyclicMeta);
+      expect(idLessMetas?.[1]).toEqual({ count: 10n });
+    }
+    expect(onPayloadDeliveryOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "failed", sentBeforeError: true }),
+    );
+  });
+
+  it.each([true, false])(
+    "keeps partial settlement when reporting recovered ids rejects (bestEffort=%s)",
+    async (bestEffort) => {
+      const receiptFor = (messageIds: string[]) =>
+        createMessageReceiptFromOutboundResults({
+          results: messageIds.map((messageId) => ({ messageId })),
+          kind: "text",
+        });
+      const originalError = new Error("reply chain failed");
+      const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+        await ctx.onDeliveryResult?.({
+          channel: "matrix" as const,
+          messageId: "post-2",
+          receipt: receiptFor(["post-1", "post-2"]),
+        });
+        throw createChannelPartialDeliveryError(originalError, {
+          messageIds: ["post-1", "post-2", "post-3"],
+          receipt: receiptFor(["post-1", "post-2", "post-3"]),
+          content: "caption",
+          visibleReplySent: true,
+        });
+      });
+      setMatrixGroupedMediaAdapter({
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "matrix" as const, messageId: "single" })),
+      });
+      const onDeliveryResult = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("result observer failed"));
+      const onPayloadDeliveryOutcome = vi.fn();
+      const onError = vi.fn();
+      const delivery = deliverMatrix({
+        payloads: [
+          {
+            text: "caption",
+            mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+          },
+        ],
+        skipQueue: true,
+        bestEffort,
+        onDeliveryResult,
+        onPayloadDeliveryOutcome,
+        onError,
+      });
+
+      let results;
+      if (bestEffort) {
+        results = await delivery;
+        expect(onError).toHaveBeenCalledWith(
+          expect.objectContaining({ message: "reply chain failed", cause: originalError }),
+          expect.objectContaining({ text: "caption" }),
+        );
+      } else {
+        const thrown = await delivery.catch((error: unknown) => error);
+        expect(thrown).toMatchObject({
+          message: "reply chain failed",
+          cause: { message: "reply chain failed", cause: originalError },
+        });
+        results = (thrown as { results: typeof results }).results;
+        expect(onError).not.toHaveBeenCalled();
+      }
+
+      expect(results).toHaveLength(1);
+      expect(results?.[0]?.messageId).toBe("post-3");
+      expect(results?.[0]?.receipt?.platformMessageIds).toEqual(["post-1", "post-2", "post-3"]);
+      expect(onDeliveryResult).toHaveBeenCalledTimes(2);
+      expect(onPayloadDeliveryOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "failed",
+          error: expect.objectContaining({
+            message: "reply chain failed",
+            cause: originalError,
+          }),
+          sentBeforeError: true,
+          results: [
+            expect.objectContaining({
+              messageId: "post-3",
+              receipt: expect.objectContaining({
+                platformMessageIds: ["post-1", "post-2", "post-3"],
+              }),
+            }),
+          ],
+        }),
+      );
+      expect(logMocks.warn).toHaveBeenCalledWith(
+        "Outbound delivery-result observer failed after platform send.",
+        expect.objectContaining({ channel: "matrix", error: "result observer failed" }),
+      );
+    },
+  );
+
+  it("groups mixed Matrix attachments only for non-durable delivery", async () => {
+    const mediaUrls = ["https://example.com/missing.png", "https://example.com/good.png"];
+    const missing = Object.assign(new Error("missing attachment"), { status: 404 });
+    const install = () => {
+      const attemptedMedia: string[] = [];
+      const sendMedia = vi.fn<OutboundMediaSender>(async ({ mediaUrl }) => {
+        attemptedMedia.push(mediaUrl!);
+        if (mediaUrl === mediaUrls[0]) {
+          throw missing;
+        }
+        return { channel: "matrix", messageId: "good" };
+      });
+      const sendPayload = vi.fn<OutboundPayloadSender>(async (ctx) => {
+        const accepted: Array<{ channel: "matrix"; messageId: string }> = [];
+        for (const mediaUrl of ctx.payload.mediaUrls ?? []) {
+          const result =
+            mediaUrl === mediaUrls[0]
+              ? { channel: "matrix" as const, messageId: "missing-notice" }
+              : { channel: "matrix" as const, messageId: "good" };
+          accepted.push(result);
+          await ctx.onDeliveryResult?.({
+            ...result,
+            receipt: createMessageReceiptFromOutboundResults({
+              results: [result],
+              kind: "media",
+            }),
+          });
+        }
+        const receipt = createMessageReceiptFromOutboundResults({
+          results: accepted,
+          kind: "media",
+        });
+        receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
+        return { channel: "matrix", messageId: "good", receipt };
+      });
+      setMatrixGroupedMediaAdapter({ sendPayload, sendMedia });
+      return { attemptedMedia, sendMedia, sendPayload };
+    };
+
+    const nonDurable = install();
+    const results = await deliverMatrix({
+      payloads: [{ text: "caption", mediaUrls }],
+      skipQueue: true,
+    });
+    expect(nonDurable.sendPayload).toHaveBeenCalledOnce();
+    expect(nonDurable.sendPayload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deliveryQueueId: undefined,
+        queuedDelivery: false,
+        payload: expect.objectContaining({ mediaUrls }),
+      }),
+    );
+    expect(nonDurable.sendMedia).not.toHaveBeenCalled();
+    expect(results[0]?.receipt?.platformMessageIds).toEqual(["missing-notice", "good"]);
+
+    const queued = install();
+    await expect(
+      deliverMatrix({
+        payloads: [{ text: "caption", mediaUrls }],
+        queuePolicy: "required",
+      }),
+    ).rejects.toThrow("missing attachment");
+    expect(queueMocks.enqueueDelivery).toHaveBeenCalled();
+    expect(queued.sendPayload).not.toHaveBeenCalled();
+    expect(queued.attemptedMedia).toEqual([mediaUrls[0]]);
+    expect(queued.sendMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveryQueueId: "mock-queue-id", queuedDelivery: true }),
+    );
+
+    const queuedWithoutReconciliation = install();
+    await expect(
+      deliverMatrix({
+        payloads: [{ text: "caption", mediaUrls }],
+        queuePolicy: "required",
+        requireUnknownSendReconciliation: false,
+      }),
+    ).rejects.toMatchObject({ cause: missing, results: [], sentBeforeError: false });
+    expect(queuedWithoutReconciliation.sendPayload).not.toHaveBeenCalled();
+    expect(queuedWithoutReconciliation.attemptedMedia).toEqual([mediaUrls[0]]);
+    expect(queuedWithoutReconciliation.sendMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveryQueueId: undefined, queuedDelivery: true }),
+    );
+
+    const nonMatrix = install();
+    setTestOutbound(
+      {
+        sendPayload: nonMatrix.sendPayload,
+        sendMedia: nonMatrix.sendMedia,
+        sendPayloadGroupsMedia: true,
+      },
+      "msteams",
+    );
+    await expect(
+      deliverOutboundPayloads({
+        cfg: {},
+        channel: "msteams",
+        to: "conversation:test",
+        payloads: [{ text: "caption", mediaUrls }],
+        skipQueue: true,
+      }),
+    ).rejects.toThrow("missing attachment");
+    expect(nonMatrix.sendPayload).not.toHaveBeenCalled();
+    expect(nonMatrix.attemptedMedia).toEqual([mediaUrls[0]]);
   });
 
   it.each(["cancellation", "owner loss"])(

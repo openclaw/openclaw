@@ -204,6 +204,13 @@ describe("matrix channel message adapter", () => {
       { replyToId: "$reply", threadId: "$thread" },
     );
 
+    expect(matrixPlugin.outbound?.sendPayloadGroupsMedia).toBe(true);
+    expect(matrixPlugin.outbound?.deliveryCapabilities?.durableFinal).not.toMatchObject({
+      payload: true,
+    });
+    expect(adapter.durableFinal?.capabilities).not.toMatchObject({ payload: true });
+    expect(adapter.durableFinal?.reconcileUnknownSendKinds).toEqual({ text: true, media: true });
+
     await verifyChannelMessageAdapterCapabilityProofs({
       adapterName: "matrixMessageAdapter",
       adapter,

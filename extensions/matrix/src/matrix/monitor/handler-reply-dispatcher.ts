@@ -30,6 +30,8 @@ import { getMatrixRuntime } from "../../runtime.js";
 import type { CoreConfig, MatrixStreamingMode, ReplyToMode } from "../../types.js";
 import type { MatrixClient } from "../sdk.js";
 import { sendMessageMatrix } from "../send.js";
+import { sendMatrixAttachmentSequence } from "../send/missing-attachment.js";
+import { normalizeMatrixReceiptParts } from "../send/receipt.js";
 import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY, type MatrixSendResult } from "../send/types.js";
 import type {
   createMatrixDraftController,
@@ -44,23 +46,51 @@ import {
 type MatrixDraftController = Awaited<ReturnType<typeof createMatrixDraftController>>;
 type MatrixReplyDeliveryResult = LivePreviewDeliveryResult;
 
-function mergeMatrixReplyDeliveryResults(
+export function mergeMatrixReplyDeliveryResults(
   results: readonly MatrixReplyDeliveryResult[],
 ): MatrixReplyDeliveryResult {
-  const single = results.length === 1 ? results[0] : undefined;
-  if (single?.visibleReplySent) {
-    return single;
-  }
   const visibleResults = results.filter((result) => result.visibleReplySent);
   if (visibleResults.length === 0) {
     return { visibleReplySent: false, suppression: { reason: "no_visible_result" } };
   }
-  const content = visibleResults
+  const single = visibleResults.length === 1 ? visibleResults[0]! : undefined;
+  if (single) {
+    if (!single.receipt) {
+      return single;
+    }
+    const parts = normalizeMatrixReceiptParts(single.receipt.parts);
+    const platformMessageIds = [...new Set(parts.map((part) => part.platformMessageId))];
+    return {
+      ...single,
+      messageIds: platformMessageIds.length > 0 ? platformMessageIds : single.messageIds,
+      receipt: {
+        ...single.receipt,
+        platformMessageIds:
+          platformMessageIds.length > 0 ? platformMessageIds : single.receipt.platformMessageIds,
+        parts,
+      },
+    };
+  }
+  const seenMessageIds = new Set<string>();
+  const dedupedResults = visibleResults.filter((result) => {
+    const messageIds = result.messageIds ?? result.receipt?.platformMessageIds ?? [];
+    const hasNewMessage = messageIds.some((id) => !seenMessageIds.has(id));
+    for (const id of messageIds) {
+      seenMessageIds.add(id);
+    }
+    return messageIds.length === 0 || hasNewMessage;
+  });
+  const content = dedupedResults
     .map((result) => result.content)
     .filter(Boolean)
     .join("\n");
-  if (visibleResults.some((result) => result.receipt || result.messageIds?.length)) {
-    return createAcceptedChannelDeliveryResult({ deliveryResults: visibleResults, content });
+  if (dedupedResults.some((result) => result.receipt || result.messageIds?.length)) {
+    const merged = createAcceptedChannelDeliveryResult({
+      deliveryResults: dedupedResults,
+      content,
+    });
+    merged.receipt.parts = normalizeMatrixReceiptParts(merged.receipt.parts);
+    return merged;
   }
   return { visibleReplySent: true, content };
 }
@@ -74,8 +104,12 @@ function toMatrixPartialDeliveryError(
     ...settled,
     ...(failedPartial ? [failedPartial] : []),
   ]);
+  let cause = error;
+  while (isChannelPartialDeliveryError(cause) && cause.cause !== undefined) {
+    cause = cause.cause;
+  }
   return merged.visibleReplySent
-    ? createChannelPartialDeliveryError(error, { ...merged, visibleReplySent: true })
+    ? createChannelPartialDeliveryError(cause, { ...merged, visibleReplySent: true })
     : error;
 }
 
@@ -179,7 +213,10 @@ export function createMatrixReplyDispatcher(config: {
       threadId: threadTarget,
     };
   };
-  const deliverPayload = async (reply: ReplyPayload): Promise<MatrixReplyDeliveryResult> => {
+  const deliverPayload = async (
+    reply: ReplyPayload,
+    options?: { textAlreadyVisible?: boolean },
+  ): Promise<MatrixReplyDeliveryResult> => {
     const core = getMatrixRuntime();
     const logVerbose = (message: string) => {
       if (core.logging.shouldLogVerbose()) {
@@ -202,17 +239,24 @@ export function createMatrixReplyDispatcher(config: {
       return accepted.result();
     }
     const { replyToId: replyToIdForReply, fallbackReplyToId } = resolveReplyTargets(reply);
+    const acceptedMessageIds = new Set<string>();
     const onDeliveryResult = (result: MatrixSendResult) => {
       accepted.add({ receipt: result.receipt }, result.content);
+      for (const messageId of result.receipt.platformMessageIds) {
+        acceptedMessageIds.add(messageId);
+      }
       if (replyToIdForReply) {
         hasReplied = true;
       }
     };
     const extraContent = resolveMatrixExtraContent(reply);
     const targets = mediaUrls.length > 0 ? mediaUrls : [undefined];
-    try {
-      for (const [index, mediaUrl] of targets.entries()) {
-        await sendMessageMatrix(roomId, index === 0 ? (visibleText ?? "") : "", {
+    const outcome = await sendMatrixAttachmentSequence({
+      text: visibleText ?? "",
+      mediaUrls: targets,
+      textAlreadyVisible: options?.textAlreadyVisible,
+      send: ({ index, text, mediaUrl }) =>
+        sendMessageMatrix(roomId, text, {
           client,
           cfg,
           ...(mediaUrl !== undefined
@@ -229,12 +273,37 @@ export function createMatrixReplyDispatcher(config: {
           accountId,
           extraContent: index === 0 ? extraContent : undefined,
           onDeliveryResult,
-        });
+        }),
+    });
+    for (const result of outcome.accepted) {
+      const messageIds =
+        "messageIds" in result && result.messageIds
+          ? result.messageIds
+          : (result.receipt?.platformMessageIds ?? []);
+      if (
+        !result.receipt ||
+        (messageIds.length > 0 && messageIds.every((id) => acceptedMessageIds.has(id)))
+      ) {
+        continue;
       }
-    } catch (error: unknown) {
-      throw toMatrixPartialDeliveryError(error, [accepted.result()]);
+      accepted.add({ receipt: result.receipt }, result.content);
+      for (const messageId of messageIds) {
+        acceptedMessageIds.add(messageId);
+      }
     }
-    return accepted.result();
+    const acceptedResult = mergeMatrixReplyDeliveryResults([accepted.result()]);
+    if (outcome.cause !== undefined) {
+      const hasAcceptedId =
+        outcome.acceptedMessageIds.length > 0 ||
+        [...acceptedMessageIds].some((id) => id.trim() && id.trim() !== "unknown");
+      throw hasAcceptedId && acceptedResult.visibleReplySent
+        ? createChannelPartialDeliveryError(outcome.cause, {
+            ...acceptedResult,
+            visibleReplySent: true,
+          })
+        : outcome.cause;
+    }
+    return acceptedResult;
   };
   const { previewLifecycle } = draftController;
   let nonFinalReplyDeliveryFailed = false;
@@ -365,7 +434,8 @@ export function createMatrixReplyDispatcher(config: {
                       ? buildTtsSupplementMediaPayload(payload)
                       : { ...payload, text: undefined }
                     : undefined,
-                deliverSupplemental: deliverPayload,
+                deliverSupplemental: async (supplementalPayload) =>
+                  await deliverPayload(supplementalPayload, { textAlreadyVisible: true }),
                 logPreviewEditFailure: (err) => {
                   logVerboseMessage(`matrix: preview final edit failed: ${String(err)}`);
                 },
