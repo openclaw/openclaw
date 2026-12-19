@@ -96,10 +96,17 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
     clearRecords = async () => {
       const projects = `${cacheName}/vitest`;
       if (await cache.exists(projects)) {
+        const directories: string[] = [];
         for await (const project of cache.entries(projects, { symlinks: "reject" })) {
-          if (project.isDirectory) {
-            await cache.remove(`${projects}/${project.name}/dependencies.json`, { force: true });
+          if (project.isSymbolicLink) {
+            throw new Error("Linked Vitest project cache");
           }
+          if (project.isDirectory) {
+            directories.push(project.name);
+          }
+        }
+        for (const name of directories) {
+          await cache.remove(`${projects}/${name}/dependencies.json`, { force: true });
         }
       }
     };

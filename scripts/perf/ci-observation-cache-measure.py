@@ -60,15 +60,18 @@ vite_directory = (source / ".artifacts/vitest-observation-cache" /
                   hashlib.sha256(config.encode()).hexdigest())
 
 
-def discard_producer_vite_cache():
+def discard_producer_vite_cache(mode):
+    directory = vite_directory if mode == "scheduled" else source / "node_modules/.vite"
     if Path(str(vite_directory) + ".lock").exists():
         raise RuntimeError("A capture still owns the benchmark Vite directory")
-    for directory in [source / ".artifacts", vite_directory.parent, vite_directory]:
-        if directory.is_symlink():
+    for component in [directory, *directory.parents]:
+        if component == source:
+            break
+        if component.is_symlink():
             raise RuntimeError("Benchmark cache paths must not be symlinks")
-    if vite_directory.exists():
-        shutil.rmtree(vite_directory)
-    if vite_directory.exists():
+    if directory.exists():
+        shutil.rmtree(directory)
+    if directory.exists():
         raise RuntimeError("Producer Vite state survived removal")
 
 
@@ -83,7 +86,7 @@ def publish_and_clone(mode, sample):
     shutil.unpack_archive(archive, root.parent)
     subprocess.run([args.node, "--import", "./scripts/tsx.mjs", "--input-type=module",
                     "--eval", clone, str(root)], cwd=source, check=True)
-    discard_producer_vite_cache()
+    discard_producer_vite_cache(mode)
 
 
 def measure(mode, sample, phase):
@@ -165,10 +168,10 @@ def measure(mode, sample, phase):
 for sample in range(args.samples):
     modes = ["isolated", "scheduled"] if sample % 2 == 0 else ["scheduled", "isolated"]
     for mode in modes:
-        discard_producer_vite_cache()
+        discard_producer_vite_cache(mode)
         measure(mode, sample, "cold-capture")
     for mode in modes:
-        discard_producer_vite_cache()
+        discard_producer_vite_cache(mode)
         measure(mode, sample, "seed")
         measure(mode, sample, "seed-warm")
         publish_and_clone(mode, sample)
