@@ -4,10 +4,7 @@ import { isConfiguredSessionStoreAgentId } from "../../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  normalizeAgentIdSelectorStrict,
-  parseAgentSessionKey,
-} from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict, parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { invalidSessionRequest } from "../session-request-error.js";
 import {
