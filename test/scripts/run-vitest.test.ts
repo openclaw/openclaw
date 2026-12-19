@@ -601,14 +601,25 @@ registerHooks({resolve(specifier, context, nextResolve) {
     expect(resolveExplicitVitestMode([file, "--", "--watch"])).toBeNull();
   });
 
-  it("preserves positional config selection with trailing watch", () => {
+  it.each(["--watch", "watch", "dev"])("preserves positional config selection with %s", (mode) => {
     const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
-    const args = [config, "--watch"];
+    const args = mode === "--watch" ? [config, mode] : [mode, config];
     expect(resolveTestProjectsDelegationArgs(args)).toEqual(args);
     const [spec] = createVitestRunSpecs(args);
     expect(spec?.config).toBe(config);
     const options = nativeCLI(spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf("--config"))).options;
     expect(options).toMatchObject({ config, watch: true });
+  });
+
+  it("preserves the native tail after consecutive wrapper separators", () => {
+    const args = ["--", "--", "--maxWorkers=1", "--", "--watch"];
+    const parsed = parseTestProjectsArgs(args);
+    expect(parsed.forwardedArgs).toEqual(["--maxWorkers=1", "--", "--watch"]);
+    expect(parsed.watchMode).toBe(false);
+    expect(resolveVitestNativeWorkerEnv({}, args, "projects")).toEqual({
+      RAYON_NUM_THREADS: "1",
+      TOKIO_WORKER_THREADS: "1",
+    });
   });
 
   it("round-trips repeated native options through delegation", () => {

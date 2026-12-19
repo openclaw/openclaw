@@ -251,14 +251,13 @@ export function getVitestSubcommand(argv: string[]): string | undefined {
   return index < 0 ? undefined : argv[index];
 }
 
-export function getTestProjectsNativeSeparatorIndex(args: string[]): number {
-  const start = args[0] === "--" ? 1 : 0;
-  const first = args.indexOf("--", start);
-  if (first < 0) {
-    return -1;
-  }
+export function resolveTestProjectsCliBoundary(argv: string[]) {
+  const args = argv[0] === "--" ? argv.slice(1) : argv;
+  const first = args.indexOf("--");
   // Native list owns its first separator; other invocations consume a wrapper separator first.
-  return getVitestSubcommand(args.slice(start)) === "list" ? first : args.indexOf("--", first + 1);
+  const nativeSeparator =
+    first < 0 || getVitestSubcommand(args) === "list" ? first : args.indexOf("--", first + 1);
+  return { args, nativeSeparator };
 }
 
 export function withoutVitestRunSubcommand(args: string[], command?: string): string[] {

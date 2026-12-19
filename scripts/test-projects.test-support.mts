@@ -138,9 +138,9 @@ import {
   appendVitestFileFilters,
   collectVitestFileFilters,
   getVitestSubcommandIndex,
-  getTestProjectsNativeSeparatorIndex,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
+  resolveTestProjectsCliBoundary,
   vitestOptionConsumesNextArg,
   withoutVitestRunSubcommand,
 } from "./lib/vitest-cli-mode.mts";
@@ -4402,7 +4402,7 @@ export function createVitestArgs(
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode || params.nativeCommand === "run" || params.nativeCommand === "list"
+    ...(params.watchMode || ["run", "watch", "dev", "list"].includes(params.nativeCommand ?? "")
       ? []
       : ["run"]),
     "--config",
@@ -4420,17 +4420,16 @@ export function createVitestPreflightPnpmArgs(config: string) {
 }
 
 export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
-  const args = argv[0] === "--" ? argv.slice(1) : argv;
+  const { args, nativeSeparator } = resolveTestProjectsCliBoundary(argv);
   const forwardedArgs: string[] = [];
   const nonTargetArgs: string[] = [];
   const targetArgs: string[] = [];
   const listGroups: { args: string[]; operand: boolean; target: boolean }[] = [];
   let nativeTail: string[] = [];
-  let watchMode = false;
   let passthrough = false;
   let commandIndex = getVitestSubcommandIndex(args);
   let nativeCommand = commandIndex < 0 ? undefined : args[commandIndex];
-  const nativeSeparator = getTestProjectsNativeSeparatorIndex(args);
+  let watchMode = nativeCommand === "watch" || nativeCommand === "dev";
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
@@ -4438,7 +4437,7 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
       if (nativeCommand === "list") {
         continue;
       }
-      if (nativeCommand === "run") {
+      if (nativeCommand === "run" || nativeCommand === "watch" || nativeCommand === "dev") {
         forwardedArgs.push(arg);
         nonTargetArgs.push(arg);
         continue;

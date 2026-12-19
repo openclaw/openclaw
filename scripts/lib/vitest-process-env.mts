@@ -2,8 +2,8 @@ import path from "node:path";
 import { embeddedAgentVitestProjectOwners } from "../../test/vitest/vitest.agents-paths.mjs";
 import { parsePermissiveBooleanToken } from "./arg-utils.mts";
 import {
-  getTestProjectsNativeSeparatorIndex,
   resolveExplicitVitestMode,
+  resolveTestProjectsCliBoundary,
   vitestOptionConsumesNextArg,
 } from "./vitest-cli-mode.mts";
 import { resolveLocalVitestEnv } from "./vitest-local-scheduling.mts";
@@ -23,10 +23,11 @@ export type VitestEntry = "projects" | "extensions" | "vitest" | "profile";
 
 function cliWorkerBudget(args: string[], mode: VitestEntry): number | null {
   let extensionSeparator = false;
-  const nativeSeparator = mode === "projects" ? getTestProjectsNativeSeparatorIndex(args) : -1;
+  const { args: parsedArgs, nativeSeparator } =
+    mode === "projects" ? resolveTestProjectsCliBoundary(args) : { args, nativeSeparator: -1 };
   let value: string | undefined;
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!;
+  for (let index = 0; index < parsedArgs.length; index++) {
+    const arg = parsedArgs[index]!;
     if (arg === "--") {
       if (
         index === nativeSeparator ||
@@ -46,8 +47,8 @@ function cliWorkerBudget(args: string[], mode: VitestEntry): number | null {
       if (value !== undefined) {
         return null;
       }
-      value = workerFlag[1] ?? args[++index];
-    } else if (vitestOptionConsumesNextArg(arg, args[index + 1])) {
+      value = workerFlag[1] ?? parsedArgs[++index];
+    } else if (vitestOptionConsumesNextArg(arg, parsedArgs[index + 1])) {
       index++;
     }
   }
