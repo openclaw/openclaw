@@ -584,6 +584,12 @@ export async function handleSendChat(
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const sendRunId = recoveryRunId ? `retry:${recoveryRunId}` : generateUUID();
+    const offlineTarget =
+      inlineEdit?.source.offlineTarget === "captured"
+        ? inlineEdit.source
+        : !host.connected && !connectionBound
+          ? { sessionId: submittedSessionId, expectedLeafEntryId }
+          : undefined;
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),
       id: generateUUID(),
@@ -602,6 +608,13 @@ export async function handleSendChat(
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
         ? { intent, ...(host.currentSessionId ? { sessionId: host.currentSessionId } : {}) }
+        : {}),
+      ...(offlineTarget?.sessionId && !intent && !activeRunQueueMode && !recoveryRunId
+        ? {
+            sessionId: offlineTarget.sessionId,
+            offlineTarget: "captured",
+            expectedLeafEntryId: offlineTarget.expectedLeafEntryId,
+          }
         : {}),
       ...(intent && expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
       sendSubmittedAtMs: submittedAtMs,
@@ -703,7 +716,10 @@ export async function handleSendChat(
       host,
       queued,
       {
-        yieldToInput: admittedDurably && Boolean(submissionAction),
+        yieldToInput:
+          admittedDurably &&
+          Boolean(submissionAction) &&
+          (!queued.offlineTarget || !host.connected),
         isCurrent: () => submissionOwnerIsCurrent() && submittedConnectionIsCurrent(),
         allowActiveRunSend,
         pendingSettings,

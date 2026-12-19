@@ -69,7 +69,8 @@ export function chatOutboxHead(
   return queue.find(
     (entry) =>
       (fresh?.has(entry.id) ||
-        (!parked?.has(entry.id) && (entry.sendState !== "failed" || entry.localCommandName))) &&
+        (!parked?.has(entry.id) &&
+          (entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget))) &&
       eligible(entry),
   );
 }

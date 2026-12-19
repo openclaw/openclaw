@@ -10,7 +10,10 @@ import {
 import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
-import { googleModelSupportsMinimalThinking } from "../transports/google-thinking-level.js";
+import {
+  googleModelSupportsMinimalThinking,
+  googleSupportsXHighThinking,
+} from "../transports/google-thinking-level.js";
 import {
   awaitProviderLifecycleCallback,
   failTransportStream,
@@ -37,6 +40,9 @@ import { adjustMaxTokensForThinking } from "./simple-options.js";
 
 export type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-interactions";
 
+// @google/genai 2.32 has no XHIGH member; the Gemini API and Vertex accept it for opted-in models.
+const GOOGLE_XHIGH_THINKING_LEVEL = "XHIGH" as ThinkingLevel;
+
 type GoogleThinkingOptions = {
   enabled: boolean;
   budgetTokens?: number;
@@ -59,6 +65,7 @@ export type GoogleGenerateContentClient = {
 };
 
 type ClampedGoogleThinkingLevel = Exclude<AgentThinkingLevel, "xhigh" | "max">;
+type GoogleThinkingEffort = ClampedGoogleThinkingLevel | "xhigh";
 
 export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>(params: {
   stream: AssistantMessageEventStream;
@@ -184,7 +191,7 @@ export function buildGoogleGenerationConfig(
           LOW: "low",
           MEDIUM: "medium",
           HIGH: "high",
-          XHIGH: "high",
+          XHIGH: "xhigh",
           THINKING_LEVEL_UNSPECIFIED: undefined,
         } as const;
         const level = effort[thinking.level];
@@ -274,16 +281,15 @@ function buildGoogleThinking(
   if (interactions && model.thinkingLevelMap?.[clampedReasoning] === "xhigh") {
     return { enabled: true, level: "XHIGH" };
   }
-  const effort = (
-    clampedReasoning === "max" || clampedReasoning === "xhigh" ? "high" : clampedReasoning
-  ) as ClampedGoogleThinkingLevel;
+  const levelEffort: GoogleThinkingEffort = clampedReasoning === "max" ? "high" : clampedReasoning;
 
   if (interactions || isGoogleThinkingLevelModel(model) || isGemma4Model(model)) {
     return {
       enabled: true,
-      level: getGoogleThinkingLevel(effort, model),
+      level: getGoogleThinkingLevel(levelEffort, model),
     };
   }
+  const effort: ClampedGoogleThinkingLevel = levelEffort === "xhigh" ? "high" : levelEffort;
 
   const customBudgets = options.thinkingBudgets;
   let budgetTokens: number | undefined;
@@ -341,9 +347,16 @@ function isGemma4Model(model: Pick<Model, "id">): boolean {
 }
 
 function getGoogleThinkingLevel(
-  effort: ClampedGoogleThinkingLevel,
+  effort: GoogleThinkingEffort,
   model: Pick<Model, "id" | "thinkingLevelMap">,
 ): ThinkingLevel {
+  if (
+    effort === "xhigh" &&
+    isGoogleThinkingLevelModel(model) &&
+    googleSupportsXHighThinking(model)
+  ) {
+    return GOOGLE_XHIGH_THINKING_LEVEL;
+  }
   if (isGemma4Model(model)) {
     return effort === "minimal" || effort === "low" ? ThinkingLevel.MINIMAL : ThinkingLevel.HIGH;
   }
@@ -355,6 +368,7 @@ function getGoogleThinkingLevel(
     case "medium":
       return ThinkingLevel.MEDIUM;
     case "high":
+    case "xhigh":
       return ThinkingLevel.HIGH;
   }
   return ThinkingLevel.HIGH;

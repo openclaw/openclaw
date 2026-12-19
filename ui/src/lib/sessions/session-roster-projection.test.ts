@@ -212,6 +212,29 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
   };
 }
 
+it("reads each requested session ID once and preserves its exact scope", () => {
+  const row = { ...makeRow("selected", "Selected"), sessionId: " selected " };
+  const other = { ...row, sessionId: "selected" };
+  const { observations, list } = observationFixture();
+  list("held", [row, other]);
+  let reads = 0;
+  const projection = observations.prepareProjection([
+    {
+      ...row,
+      get sessionId() {
+        reads += 1;
+        return row.sessionId;
+      },
+    },
+  ]);
+
+  expect(reads).toBe(1);
+  expect(projection.currentRow(row)).toEqual(row);
+  expect(projection.currentRow(other)).toBeUndefined();
+  expect(observations.prepareProjection([]).currentRow(row)).toBeUndefined();
+  expect(observations.prepareProjection().currentRow(other)).toEqual(other);
+});
+
 it("matches aliases in batch order without rescanning unrelated rows for each observer", () => {
   const reads = (count: number) => {
     const { register, stage } = observationFixture();

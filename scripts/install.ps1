@@ -44,7 +44,7 @@ Options:
   -Help                   Show this help
 
 Support: https://community.openclaw.ai/
-FAQ: https://docs.openclaw.ai/start/faq
+FAQ: https://docs.openclaw.ai/help/faq
 "@ | Write-Output
     return
 }

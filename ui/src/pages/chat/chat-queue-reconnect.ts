@@ -1,4 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -8,7 +10,7 @@ import {
   resolveUiGlobalAliasAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { chatOutboxOwner, isChatOutboxRebinding } from "./chat-outbox-owner.ts";
+import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { chatOutboxConversationKey } from "./chat-outbox-scopes.ts";
 import { chatOutboxHead } from "./chat-queue-pause.ts";
 import { updateQueuedMessage, type ChatQueueScopedSessionHost } from "./chat-queue.ts";
@@ -16,7 +18,8 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 
 export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
-  if (host.client?.offlineRecoveryRetired) {
+  const binding = chatOutboxPaneBinding(host);
+  if (binding === null || host.client?.offlineRecoveryRetired) {
     return undefined;
   }
   if (host.connected && host.client?.recoveryScopeReady === false) {
@@ -25,7 +28,7 @@ export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
   if (host.chatRunId) {
     return host.chatRunId;
   }
-  if (host.connected && isChatOutboxRebinding(host)) {
+  if (host.connected && binding && binding.owner.ownerGatewayKey !== outboxOwnerKey(host)) {
     return null;
   }
   const item = chatOutboxHead(host, host.chatQueue, (entry) => {
@@ -58,6 +61,14 @@ export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
   return undefined;
 }
 
+function disconnectedSend(item: ChatQueueItem): ChatQueueItem {
+  return {
+    ...item,
+    sendState:
+      item.offlineTarget === "guarded" && item.retryAbortedAttempt ? "held" : "waiting-reconnect",
+  };
+}
+
 export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSessionHost) {
   const items = chatOutboxOwner(host).allItems(host);
   for (const item of items) {
@@ -78,16 +89,10 @@ export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSess
       continue;
     }
     if (chatOutboxOwner(host).hasVolatile(host, item.id)) {
-      chatOutboxOwner(host).change(host, item.id, (current) => ({
-        ...current,
-        sendState: "waiting-reconnect",
-      }));
+      chatOutboxOwner(host).change(host, item.id, disconnectedSend);
       continue;
     }
-    updateQueuedMessage(host, item.id, (current) => ({
-      ...current,
-      sendState: "waiting-reconnect",
-    }));
+    updateQueuedMessage(host, item.id, disconnectedSend);
   }
 }
 
