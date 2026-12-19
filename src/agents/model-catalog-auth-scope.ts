@@ -1,5 +1,4 @@
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
-import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -10,7 +9,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { resolveAgentEntry, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveExplicitAuthOrderSelection } from "./auth-profiles/explicit-order.js";
-import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
 import { bindCatalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
@@ -150,36 +148,10 @@ export function scopeModelCatalogConfig(
   ) {
     return params.config;
   }
-  const { store, ...scope } = params;
-  scope.agentId ??= scope.agentDir
-    ? resolveRegisteredAgentIdForDir(scope.agentDir, scope.env)
-    : undefined;
-  const scoped = scopeModelCatalogAuth({ ...scope, store });
-  const providers = new Set(
-    Object.entries(store.profiles)
-      .filter(([id]) => !scoped.profiles[id])
-      .map(([, profile]) =>
-        resolveProviderIdForAuth(profile.provider, { config: params.config, env: params.env }),
-      ),
-  );
-  const order = { ...params.config.auth?.order };
-  for (const provider of providers) {
-    order[findNormalizedProviderKey(order, provider) ?? provider] = resolveAuthProfileOrder({
-      cfg: params.config,
-      store: scoped,
-      provider,
-      readinessMode: "read-only",
-      cooldownScope: "all-models",
-      includePendingOAuthRefresh: true,
-    });
-  }
-  const config = {
-    ...params.config,
-    ...(providers.size ? { auth: { ...params.config.auth, order } } : {}),
-  };
+  const config = { ...params.config };
   copyConfigResolutionFacts(params.config, config);
   bindCatalogAuthProfileScope(config, (currentStore) =>
-    scopeModelCatalogAuth({ ...scope, store: currentStore }),
+    scopeModelCatalogAuth({ ...params, store: currentStore }),
   );
   return config;
 }
