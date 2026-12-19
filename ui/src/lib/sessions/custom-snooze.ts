@@ -101,9 +101,13 @@ export function localSnoozeInputValue(date: Date): string {
   );
 }
 
-export function parseCustomSnooze(value: string, now = Date.now()): number | null {
+export function parseCustomSnooze(value: string, now = Date.now(), original?: Date): number | null {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(value)) {
     return null;
+  }
+  if (original && localSnoozeInputValue(original) === value) {
+    const minute = Math.floor(original.getTime() / 60_000) * 60_000;
+    return minute > now ? minute : null;
   }
   const date = new Date(value);
   return Number.isFinite(date.getTime()) &&
