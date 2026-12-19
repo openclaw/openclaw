@@ -82,6 +82,7 @@ function groupLabel(
 type SessionListProjection = {
   groups: SessionListGroup[];
   subagents: ReadonlyMap<string, GatewaySessionRow[]>;
+  runningBackground: ReadonlySet<string>;
   rootKeys: string[];
 };
 
@@ -106,15 +107,26 @@ export function projectSessionList(
     roots.push(row);
   }
   const rootKeys = new Set(roots.map((row) => row.key));
-  const subagents = new Map<string, GatewaySessionRow[]>();
-  for (const row of subagentsByKey.values()) {
-    let root = resolveUiSessionNavigationParentKey(row);
-    const seen = new Set([row.key]);
+  const visibleRoot = (key: string) => {
+    let root: string | undefined = key;
+    const seen = new Set<string>();
     while (root && !rootKeys.has(root) && !seen.has(root)) {
       seen.add(root);
       root = continued.get(root) ?? resolveUiSessionNavigationParentKey(subagentsByKey.get(root));
     }
-    if (!root || !rootKeys.has(root)) {
+    return root && rootKeys.has(root) ? root : undefined;
+  };
+  const runningBackground = new Set<string>();
+  for (const row of copies.values()) {
+    const root = row.movedRunId && visibleRoot(row.key);
+    if (root) {
+      runningBackground.add(root);
+    }
+  }
+  const subagents = new Map<string, GatewaySessionRow[]>();
+  for (const row of subagentsByKey.values()) {
+    const root = visibleRoot(row.key);
+    if (!root) {
       continue;
     }
     const children = subagents.get(root);
@@ -141,6 +153,7 @@ export function projectSessionList(
   return {
     groups: [...(pinned.length ? [{ id: PINNED_GROUP_ID, rows: pinned }] : []), ...labeled],
     subagents,
+    runningBackground,
     rootKeys: [...rootKeys],
   };
 }
@@ -170,6 +183,7 @@ export function limitSessionList(
   return {
     groups,
     subagents: projection.subagents,
+    runningBackground: projection.runningBackground,
     rootKeys,
     hiddenCount: projection.rootKeys.length - rootKeys.length - collapsedCount,
   };
@@ -236,6 +250,7 @@ export function SessionList(
                     <SessionRow
                       {...props}
                       row={row()}
+                      runningBackground={props.projection.runningBackground.has(row().key)}
                       joinsPrevious={
                         props.selecting &&
                         props.selectedKeys.has(group().rows[index() - 1]?.key ?? "")

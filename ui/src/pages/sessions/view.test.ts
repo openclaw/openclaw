@@ -510,6 +510,7 @@ describe("sessions view", () => {
     });
     const copy = createRow("agent:main:dashboard:current", {
       label: "Birch Ledger",
+      sessionId: "middle",
       workflowContinuation: true,
       forkSource: { sessionKey: source.key, sessionId: "original" },
     });
@@ -517,8 +518,13 @@ describe("sessions view", () => {
     const helper = createRow("agent:main:subagent:scan", { spawnedBy: source.key });
     const keys = () =>
       [...queryAll(".session-row")].map((row) => row.getAttribute("data-session-key"));
-    await renderSettled([source, { ...copy, movedRunId: "inventory" }, other, helper]);
-    expect(keys()).toEqual([copy.key, other.key]);
+    const latest = createRow("agent:main:dashboard:latest", {
+      workflowContinuation: true,
+      forkSource: { sessionKey: copy.key, sessionId: "middle" },
+      backgroundStatus: "done",
+    });
+    await renderSettled([source, { ...copy, movedRunId: "inventory" }, latest, other, helper]);
+    expect(keys()).toEqual([latest.key, other.key]);
     expect(text(".session-subagents-toggle")).toBe("1 subagent");
     expect(query(".session-row__spinner", query(".session-row")!)).not.toBeNull();
     await renderSettled([{ ...source, sessionId: "replacement" }, copy]);

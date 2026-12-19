@@ -27,16 +27,26 @@ export function ChatBackgroundTasks(input: { props: ChatProps; presented: boolea
   );
   const [expandedFor, setExpandedFor] = createSignal<string>();
   const tasks = createMemo(() => {
-    const requests = input.props.backgroundWorkflows?.filter((task) => task.runId) ?? [];
-    const rows = requests.map((task) => ({
-      key: task.sessionId,
-      request: task.request,
-      command: false,
-      status: task.status,
-      open: () =>
-        input.props.onOpenSessionLink?.({ sessionKey: task.sessionKey, agentId: task.agentId }),
-      stop: task.stop,
-    }));
+    const requests = input.props.backgroundWorkflows ?? [];
+    const rows = requests.flatMap((task, index) =>
+      task.runId
+        ? [
+            {
+              key: task.sessionId,
+              request:
+                task.request || t("chat.toolCards.backgroundTask", { number: String(index + 1) }),
+              command: false,
+              status: task.status,
+              open: () =>
+                input.props.onOpenSessionLink?.({
+                  sessionKey: task.sessionKey,
+                  agentId: task.agentId,
+                }),
+              stop: task.stop,
+            },
+          ]
+        : [],
+    );
     for (const command of processes()) {
       rows.push({
         key: command.instanceId,
@@ -56,9 +66,8 @@ export function ChatBackgroundTasks(input: { props: ChatProps; presented: boolea
     <Show when={tasks().length}>
       <section class="chat-background-tasks" aria-label={t("chat.toolCards.backgroundTasks")}>
         <For each={expanded() ? tasks() : tasks().slice(0, 2)} keyed={(item) => item.key}>
-          {(task, index) => {
-            const name = () =>
-              task().request || t("chat.toolCards.backgroundTask", { number: String(index() + 1) });
+          {(task) => {
+            const name = () => task().request;
             const action = () =>
               t(
                 task().status === "approval"

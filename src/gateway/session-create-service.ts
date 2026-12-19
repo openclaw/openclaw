@@ -434,6 +434,7 @@ async function createGatewaySessionInScope(
     }
     onPhase?.("entry");
     let currentParentSessionEntry = parentSessionEntry;
+    let previousBackgroundKey: string | undefined;
     let emitParentResetHooks = params.emitCommandHooks === true;
     if (canonicalParentSessionKey && parentSessionTarget && holdParentLifecycle) {
       const currentParent = await loadGatewaySessionEntryReadOnlyInWorker({
@@ -453,6 +454,9 @@ async function createGatewaySessionInScope(
         );
       }
       currentParentSessionEntry = currentParentEntry;
+      if (params.backgroundTurn) {
+        previousBackgroundKey = currentParentEntry.$backgroundTurn?.key;
+      }
       const parentOwnershipError = resolvePluginSessionOwnershipError({
         action: params.fork === true ? "fork" : "link",
         entry: currentParentEntry,
@@ -481,7 +485,7 @@ async function createGatewaySessionInScope(
           currentParentEntry.createdVia === "channel" ||
           currentParentEntry.delivery?.kind === "external" ||
           parseSessionDeliveryRoute(canonicalParentSessionKey) ||
-          hasBackgroundTurnOwner(currentParentEntry))
+          hasBackgroundTurnOwner(currentParentEntry, previousBackgroundKey))
       ) {
         return invalidSessionRequest("This chat can’t move a request to the background.");
       }
@@ -1076,6 +1080,7 @@ async function createGatewaySessionInScope(
       storePath: target.storePath,
       isNew: createdNewEntry,
       ...(backgroundAfterEntryId ? { backgroundAfterEntryId } : {}),
+      ...(previousBackgroundKey ? { previousBackgroundKey } : {}),
     };
     if (!createdNewEntry && (params.agentRuntime !== undefined || params.model !== undefined)) {
       refreshSessionPatchQueuedSelection({

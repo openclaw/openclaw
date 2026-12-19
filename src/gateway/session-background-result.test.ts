@@ -120,7 +120,19 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
     const sessionKey = "agent:main:dashboard:source";
     const key = "agent:main:dashboard:destination";
     const runId = "alpine";
-    const source = { sessionId: "original", updatedAt: 1, lifecycleRunId: runId };
+    const previousBackgroundKey = "agent:main:dashboard:deleted";
+    const source = {
+      sessionId: "original",
+      updatedAt: 1,
+      lifecycleRunId: runId,
+      $backgroundTurn: {
+        key: previousBackgroundKey,
+        sessionId: "deleted",
+        sourceId: "original",
+        runId: "earlier",
+        endedAt: 1,
+      },
+    };
     const entry = {
       sessionId: "copy",
       initializationPending: true as const,
@@ -131,6 +143,12 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
     const origin = { agentId, storePath, sessionKey, sessionId: source.sessionId };
     const copy = { ...origin, sessionKey: key, sessionId: entry.sessionId };
     await upsertSessionEntryCore(origin, source);
+    using stale = await createTestProjection({ cfg, modelCatalog: [] });
+    await stale.ensureMaterialized();
+    expect(
+      prepareProjectedSessionPresentation(stale).snapshot({ key: sessionKey, agentId }).row
+        ?.backgroundRunId,
+    ).toBeUndefined();
     await upsertSessionEntryCore(copy, entry);
     const pending = loadSessionEntry({ ...copy, readConsistency: "latest" });
     expect.assert(pending);
@@ -159,7 +177,15 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
       bindBackgroundTurn({
         cfg,
         turn: { runId, sessionKey },
-        copy: { agentId, storePath, key, entry, isNew: true, backgroundAfterEntryId: "previous" },
+        copy: {
+          agentId,
+          storePath,
+          key,
+          entry,
+          isNew: true,
+          backgroundAfterEntryId: "previous",
+          previousBackgroundKey,
+        },
         pending,
         assertCurrent: () => {},
       });

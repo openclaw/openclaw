@@ -65,7 +65,13 @@ it("prioritizes approvals while keeping results in move order between chat excha
   const east = task("East");
   const north = { ...task("North"), afterEntryId: "answer" };
   const south = { ...task("South"), afterEntryId: "answer" };
-  const harbor = { ...task("Harbor"), status: "approval" as const, afterEntryId: "answer" };
+  const harbor = {
+    ...task("Harbor"),
+    request: "",
+    status: "approval" as const,
+    afterEntryId: "answer",
+    stop: vi.fn(),
+  };
   const transcript = createTestTranscript();
   const props = {
     transcript,
@@ -97,6 +103,8 @@ it("prioritizes approvals while keeping results in move order between chat excha
   await waitForSolid(() => expect(rows()).toHaveLength(2));
   expect(history()).not.toContain("1440");
   expect(rows()[0]?.textContent).toContain("Needs approval");
+  expect(history()).toContain("Task 4");
+  expect(rows()[0]?.querySelector('[aria-label="Stop Task 4"]')).not.toBeNull();
   rows()[0]?.querySelector("button")?.click();
   expect(onOpenSessionLink).toHaveBeenCalledWith({
     sessionKey: harbor.sessionKey,

@@ -2,10 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
-import {
-  matchesLiveRunId,
-  matchesPersistedClientRunId,
-} from "../config/sessions/terminal-status.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -27,12 +24,13 @@ export type BackgroundTurn = {
   sessionKey: string;
 };
 
-export function hasBackgroundTurnOwner(entry: SessionEntry) {
+export function hasBackgroundTurnOwner(entry: SessionEntry, previousDestination?: string) {
   const route = entry.$backgroundTurn;
   return Boolean(
     entry.spawnedBy ||
     entry.completionOwnerSessionKey ||
     (route &&
+      (route.endedAt === undefined || route.key !== previousDestination) &&
       isSameSessionOccurrence({ sessionId: route.sourceId }, { sessionId: entry.sessionId })),
   );
 }
@@ -48,7 +46,7 @@ export function findBackgroundableTurn(
   const executionRunId = chatRuns
     ? (listAgentRunsForSession({ sessionKey, anySessionId: true }).find(({ runId: id }) => {
         const link = chatRuns.registry.peek(id);
-        return link?.sessionKey === sessionKey && matchesLiveRunId(link.clientRunId, runId);
+        return link?.sessionKey === sessionKey && link.clientRunId === runId;
       })?.runId ?? runId)
     : runId;
   const run = getAgentRunContext(executionRunId);
@@ -70,7 +68,7 @@ export function findBackgroundableTurn(
   }
   return {
     runId,
-    ...(!matchesLiveRunId(executionRunId, runId) ? { executionRunId } : {}),
+    ...(executionRunId !== runId ? { executionRunId } : {}),
     sessionKey,
   };
 }
@@ -97,10 +95,7 @@ export async function bindBackgroundTurn(params: {
       origin.sessionId,
       params.chatRuns,
     );
-    if (
-      !live ||
-      !matchesLiveRunId(live.executionRunId ?? live.runId, turn.executionRunId ?? turn.runId)
-    ) {
+    if (!live || (live.executionRunId ?? live.runId) !== (turn.executionRunId ?? turn.runId)) {
       throw new Error("The request is no longer running.");
     }
   };
@@ -121,9 +116,7 @@ export async function bindBackgroundTurn(params: {
       "background-result",
     );
   const input = await readInput(clientRunId)
-    .then((found) =>
-      found || matchesLiveRunId(clientRunId, executionRunId) ? found : readInput(executionRunId),
-    )
+    .then((found) => (found || clientRunId === executionRunId ? found : readInput(executionRunId)))
     .catch(() => undefined);
   assertLive();
   const message = input && readTranscriptEventMessage(input.event);
@@ -134,15 +127,17 @@ export async function bindBackgroundTurn(params: {
           projectSessionDisplayMessage(message, { flattenMarkdown: true })?.text ?? "",
         )
       : undefined;
+  const previous = copy.previousBackgroundKey;
   return applySessionEntryReplacements({
     agentId: copy.agentId,
     storePath: copy.storePath,
-    sessionKeys: [turn.sessionKey, copy.key],
+    sessionKeys: [turn.sessionKey, copy.key, ...(previous ? [previous] : [])],
     requireWriteSuccess: true,
     assertCommitAllowed: assertLive,
     update(entries) {
       const source = entries.find((item) => item.sessionKey === turn.sessionKey)?.entry;
       const target = entries.find((item) => item.sessionKey === copy.key)?.entry;
+      const destination = previous && entries.find((item) => item.sessionKey === previous)?.entry;
       if (
         !source ||
         !target?.initializationPending ||
@@ -150,7 +145,10 @@ export async function bindBackgroundTurn(params: {
         !copy.isNew ||
         !isSameSessionOccurrence({ sessionId: source.sessionId }, origin) ||
         (source.lastRunId && matchesPersistedClientRunId(source.lastRunId, turn.runId)) ||
-        hasBackgroundTurnOwner(source) ||
+        hasBackgroundTurnOwner(source, previous) ||
+        (destination &&
+          source.$backgroundTurn &&
+          isSameSessionOccurrence(source.$backgroundTurn, destination)) ||
         !isSameSessionOccurrence(copy.entry, target) ||
         target.forkSource?.sessionKey !== turn.sessionKey ||
         !isSameSessionOccurrence(target.forkSource, origin)

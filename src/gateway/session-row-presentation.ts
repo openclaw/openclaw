@@ -774,7 +774,16 @@ export function prepareProjectedSessionPresentation(
       isSameSessionOccurrence(
         { sessionId: attached.sourceId },
         { sessionId: record.entry.sessionId },
-      )
+      ) &&
+      (attached.endedAt === undefined ||
+        projection
+          .selectEntries({ key: attached.key })
+          .some(
+            (target) =>
+              target.agentId === record.agentId &&
+              target.storeTarget.storePath === record.storeTarget.storePath &&
+              isSameSessionOccurrence(attached, target.entry),
+          ))
         ? attached.runId
         : undefined;
     const destination =

@@ -79,6 +79,7 @@ export type CreatedGatewaySession = {
   storePath: string;
   isNew: boolean;
   backgroundAfterEntryId?: string;
+  previousBackgroundKey?: string;
 };
 
 type TrustedInitialSessionEntry = {
