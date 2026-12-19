@@ -33,6 +33,14 @@ function formatReducedRefusal(deviceId: string): string {
   );
 }
 
+function formatProxyBoundRefusal(deviceId: string): string {
+  return (
+    "This browser's token is bound to the identity the trusted proxy verified, and a code cannot carry that identity. " +
+    "Open the Control UI through the trusted proxy again, " +
+    `or run \`openclaw devices remove ${deviceId}\` and pair again.`
+  );
+}
+
 export const devicePairCodeHandlers: GatewayRequestHandlers = {
   "device.pair.code": defineValidatedGatewayHandler(
     "device.pair.code",
@@ -80,6 +88,10 @@ export const devicePairCodeHandlers: GatewayRequestHandlers = {
         });
         if (decided.status === "reduced") {
           refuse(formatReducedRefusal(decided.deviceId));
+          return;
+        }
+        if (decided.status === "proxy-bound") {
+          refuse(formatProxyBoundRefusal(decided.deviceId));
           return;
         }
         if (!("requestId" in decided)) {
