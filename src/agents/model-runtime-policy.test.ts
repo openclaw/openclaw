@@ -196,6 +196,28 @@ describe("resolveModelRuntimePolicy", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps declared sibling runtime policies independent (reverse=%s)",
+    (reverse) => {
+      const models = [
+        createModelConfig("plain", "model"),
+        createModelConfig("literal", "custom/model"),
+      ];
+      const config = providerConfig("custom", {
+        baseUrl: "https://custom.example/v1",
+        models: reverse ? models.toReversed() : models,
+      });
+      const runtime = (modelId: string) =>
+        resolveModelRuntimePolicyBase({ config, provider: "custom", modelId }).policy?.id;
+      expect([runtime("model"), runtime("custom/model")]).toEqual(["plain", "literal"]);
+      config.agents = agentModels({
+        "custom/model": "short",
+        "custom/custom/model": "nested",
+      }).agents;
+      expect([runtime("model"), runtime("custom/model")]).toEqual(["short", "nested"]);
+    },
+  );
+
   it("bounds reference parsing when resolving a large provider catalog", () => {
     const models = Array.from({ length: 500 }, (_, index) =>
       createModelConfig("openclaw", `ollama/org/model-${String(index).padStart(4, "0")}`),
@@ -213,7 +235,6 @@ describe("resolveModelRuntimePolicy", () => {
       ).toEqual(modelPolicy("openclaw"));
     }
 
-    // Projection must not parse the full provider inventory again for every model.
     expect(parse.mock.calls.length).toBeLessThanOrEqual(models.length * 2);
   });
 

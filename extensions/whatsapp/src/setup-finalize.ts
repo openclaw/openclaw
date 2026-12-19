@@ -105,10 +105,6 @@ function setWhatsAppAllowFrom(
   return mergeWhatsAppConfig(cfg, accountId, { allowFrom }, { unsetOnUndefined: ["allowFrom"] });
 }
 
-/**
- * Admits a personal phone's linked number in the scope setup wrote, as the terminal setup does
- * with the number it asks for. Undefined when the account needs no change.
- */
 export function addWhatsAppLinkedOwner(
   cfg: OpenClawConfig,
   accountId: string,
@@ -117,7 +113,6 @@ export function addWhatsAppLinkedOwner(
   const account = resolveWhatsAppAccount({ cfg, accountId });
   const owner = normalizeWhatsAppAllowFromEntry(e164);
   const allowFrom = account.allowFrom ?? [];
-  // "*" already admits the owner, so that list stays as it is.
   if (
     account.selfChatMode !== true ||
     !owner ||
@@ -157,14 +152,13 @@ export async function finalizeWhatsAppSetup(params: {
   const { authDir } = resolveWhatsAppAuthDir({ cfg: next, accountId: selectedAccountId });
   const linked = hasWebCredsSync(authDir);
 
-  // Gateway clients render their own pairing QR; only terminal setup runs login here.
   if (!params.options?.deferDeviceLinkToClient) {
     if (!linked) {
       await params.prompter.note(
         [
           t("wizard.whatsapp.scanQr"),
           t("wizard.whatsapp.credentialsStored", { authDir }),
-          t("wizard.channels.docs", { link: formatDocsLink("/whatsapp", "whatsapp") }),
+          t("wizard.channels.docs", { link: formatDocsLink("/channels/whatsapp", "whatsapp") }),
         ].join("\n"),
         t("wizard.whatsapp.linkingTitle"),
       );
@@ -197,7 +191,7 @@ export async function finalizeWhatsAppSetup(params: {
         }
         params.runtime.error(`WhatsApp login failed: ${String(error)}`);
         await params.prompter.note(
-          t("wizard.channels.docs", { link: formatDocsLink("/whatsapp", "whatsapp") }),
+          t("wizard.channels.docs", { link: formatDocsLink("/channels/whatsapp", "whatsapp") }),
           t("wizard.whatsapp.helpTitle"),
         );
       }
@@ -213,8 +207,6 @@ export async function finalizeWhatsAppSetup(params: {
 
   const cfg = next;
   const { forceAllowFrom, prompter } = params;
-  // Gateway clients link the phone after setup and can read its number from the link, so the
-  // only thing left to ask is whose phone it is.
   async function promptWhatsAppLinkedPhone(): Promise<OpenClawConfig> {
     const accountId = selectedAccountId.trim() || DEFAULT_ACCOUNT_ID;
     const account = resolveWhatsAppAccount({ cfg, accountId });
@@ -236,8 +228,6 @@ export async function finalizeWhatsAppSetup(params: {
     });
     const allowFrom = account.allowFrom?.filter((entry) => entry !== "*");
     if (phone === "separate") {
-      // New people get a pairing code the owner approves. A policy that already admits
-      // someone else stays; an empty allowlist would leave the owner unanswered.
       const keepsPolicy =
         account.dmPolicy !== undefined &&
         (account.dmPolicy !== "allowlist" || Boolean(account.allowFrom?.length));
@@ -246,8 +236,6 @@ export async function finalizeWhatsAppSetup(params: {
         dmPolicy: keepsPolicy ? account.dmPolicy : "pairing",
       });
     }
-    // Setup runs before the QR link, so the linked number is unknown here; the plugin adds it
-    // with addWhatsAppLinkedOwner once the link completes. Anyone else on the phone stays unanswered.
     return mergeWhatsAppConfig(
       cfg,
       accountId,
@@ -329,7 +317,7 @@ export async function finalizeWhatsAppSetup(params: {
         "- disabled: ignore WhatsApp DMs",
         "",
         `Current: dmPolicy=${existingPolicy}, allowFrom=${existingLabel}`,
-        t("wizard.channels.docs", { link: formatDocsLink("/whatsapp", "whatsapp") }),
+        t("wizard.channels.docs", { link: formatDocsLink("/channels/whatsapp", "whatsapp") }),
       ].join("\n"),
       t("wizard.whatsapp.dmAccessTitle"),
     );

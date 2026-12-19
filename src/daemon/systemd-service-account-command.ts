@@ -1,10 +1,8 @@
 import fs from "node:fs/promises";
 import { execFileUtf8 } from "./exec-file.js";
 
-/** util-linux installs runuser in one of these root-owned locations; PATH is never consulted. */
 const RUNUSER_PATHS = ["/usr/sbin/runuser", "/sbin/runuser"] as const;
 
-/** A runuser executable that only root can replace, or nothing when this host has none. */
 export async function findRootOwnedRunuser(): Promise<string | undefined> {
   for (const candidate of RUNUSER_PATHS) {
     const info = await fs.stat(candidate).catch(() => null);
@@ -20,7 +18,6 @@ export async function findRootOwnedRunuser(): Promise<string | undefined> {
   return undefined;
 }
 
-/** runuser takes a login name, while systemd's User= also accepts a numeric UID. */
 export async function resolveServiceAccountName(account: string): Promise<string> {
   if (!/^\d+$/u.test(account)) {
     return account;
@@ -42,11 +39,6 @@ export async function resolveServiceAccountName(account: string): Promise<string
   return name;
 }
 
-/**
- * Root runs `argv` as a systemd unit's account, so privilege only goes down. runuser resets
- * HOME, SHELL, USER and LOGNAME for the account; callers pass a trusted environment and apply
- * anything the unit defines only after the switch.
- */
 export function serviceAccountArgv(params: {
   runuser: string;
   account: string;

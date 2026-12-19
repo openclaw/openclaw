@@ -8,7 +8,6 @@ import { GatewayScheduler } from "./gateway-scheduler.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { configureSqliteWalMaintenance } from "./sqlite-wal.js";
 
-/** File-local resources retire in reverse acquisition order, before removing their database files. */
 export function sqliteMaintenanceFixture() {
   const dirs = createTempDirTracker();
   const dir = (prefix: string) => dirs.make(prefix);

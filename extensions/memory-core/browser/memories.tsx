@@ -43,7 +43,6 @@ function isExpandableWorkspaceResult(result: SearchResult): boolean {
     normalizedPath.split("/").every((segment) => segment && segment !== "." && segment !== "..");
   const workspaceMemoryPath =
     normalizedPath === "MEMORY.md" || normalizedPath.startsWith("memory/");
-  // workspace.get is workspace-contained; sessions/* are logical manager paths.
   return result.source === "memory" && safeRelativePath && workspaceMemoryPath;
 }
 
@@ -60,7 +59,6 @@ function Empty(props: { children: string; status?: boolean }) {
 function FileContent(props: { content: string; result: SearchResult }) {
   let file!: HTMLPreElement;
   let match!: HTMLElement;
-  // Open on the match itself; the file can be much longer than its window.
   onSettled(() => {
     file.scrollTop = Math.max(0, match.offsetTop - file.offsetTop - 24);
   });
@@ -142,7 +140,6 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     const key = resultKey(result, index);
     const opening = openResultKey() !== key;
     setOpenResultKey(opening ? key : null);
-    // Reopening retries a failed read, such as one interrupted by a reconnect.
     if (opening && !detailRequests.has(result.path)) {
       loadDetail(result.path);
     }
@@ -175,12 +172,10 @@ function MemoryMemories(props: MemoryMemoriesProps) {
         if (detailRequests.get(path) !== request || props.context.signal.aborted) {
           return undefined;
         }
-        // Failed reads are retried on reopen; pending and successful reads stay shared.
         detailRequests.delete(path);
         throw error;
       });
     detailRequests.set(path, request);
-    // The row can close before the request settles, leaving no mounted async reader.
     void request.catch(() => undefined);
   }
 
@@ -228,7 +223,6 @@ function MemoryMemories(props: MemoryMemoriesProps) {
     const key = () => resultKey(rowProps.result, rowProps.index);
     const expandable = () => isExpandableWorkspaceResult(rowProps.result);
     const panelId = () => `memory-detail-${rowProps.index}`;
-    // Each label stays with its number when the line wraps.
     const details = () =>
       [
         t("memoryPage.memories.lineRange", {
@@ -429,7 +423,6 @@ export const memoriesView: ControlUiSettingsView = {
   placement: { section: "memory", panel: "memories" },
   mount(container, context) {
     void loadMessages(context.props.locale);
-    // Only the host's imperative lifetime writes this presentation projection.
     const [snapshot, setSnapshot] = createSignal(context.props, { ownedWrite: true });
     const dispose = render(
       () => <MemoryMemories context={context} snapshot={snapshot()} />,

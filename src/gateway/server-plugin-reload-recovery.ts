@@ -6,13 +6,11 @@ import { capturePluginRuntimeRecovery } from "../plugins/plugin-runtime-artifact
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { prepareGatewayPluginLoad } from "./server-plugin-bootstrap.js";
 
-/** Owns one operation's old source, excluding runtimes retired before it began. */
 export function createPluginReloadRecovery(
   previousRegistry: PluginRegistry,
   preparePlugins: typeof prepareGatewayPluginLoad,
 ) {
   const moduleRecoveries = new Map<string, PluginRuntimeRecovery>();
-  // Entry-open errors can precede instance allocation and have no runnable source to recover.
   const previouslyUnavailableIds = new Set(
     previousRegistry.plugins
       .filter((record) => record.status === "error" || getPluginInstance(record)?.disposing)
@@ -66,16 +64,11 @@ export function createPluginReloadRecovery(
       );
       const recoveryParams = {
         ...params,
-        // Earlier failures already released these snapshots. Restore the healthy
-        // subset without pretending current disk bytes are the retired code.
-        // Unchanged startup-error siblings remain retained diagnostic records.
         pluginIds: previousRegistry.plugins
           .filter(
             (record) => !selectedUnavailableIds.has(record.id) || retainedErrorIds.has(record.id),
           )
           .map((record) => record.id),
-        // Error records carry diagnostics, not callable runtimes. Preserve them
-        // through normal retention so later sibling operations do not retry their code.
         replacePluginIds: new Set(
           [...(params.replacePluginIds ?? [])].filter((id) => !retainedErrorIds.has(id)),
         ),
@@ -84,8 +77,6 @@ export function createPluginReloadRecovery(
       if (selectedUnavailableIds.size) {
         const plan = await preparePlugins({ ...recoveryParams, loadModules: false });
         plan.retireGatewayRuntimeBindings();
-        // The loader can add dependencies outside the requested scope. Validate
-        // its actual plan before any unavailable owner could run from disk.
         const unavailable = plan.pluginRegistry.plugins.filter(
           (record) =>
             selectedUnavailableIds.has(record.id) && record.enabled && record.status === "loaded",
@@ -109,7 +100,6 @@ export function createPluginReloadRecovery(
   };
 }
 
-/** Select old owners whose registrations cannot be retained by this reload. */
 export function resolvePluginReloadReplacementIds(
   previousRegistry: PluginRegistry,
   requestedIds: readonly string[],

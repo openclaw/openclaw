@@ -30,7 +30,6 @@ function mountGoal(initial: SessionGoal, options: Partial<GoalProps> = {}) {
     flush();
   };
   flush();
-  // The scroll affordance settles its frame before clock-lifecycle assertions.
   vi.advanceTimersToNextFrame();
   flush();
   return {

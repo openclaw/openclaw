@@ -14,7 +14,6 @@ export async function withQuestionCreator(
 ) {
   run.run.agentId = "main";
   run.run.sessionKey = key;
-  // These independent logical fixtures must not share one synthetic incarnation.
   run.run.sessionId = `question-${key}`;
   const runId = "accepted-backing-work";
   const operation = createReplyOperation({

@@ -27,7 +27,6 @@ describe("createVpsAwareOAuthHandlers", () => {
       expect(openUrl).toHaveBeenCalledWith("https://provider.example/oauth?state=state-1");
       expect(text).not.toHaveBeenCalled();
       expect(spin.stop).toHaveBeenCalledOnce();
-      // The Gateway step carries the URL; a second note would only repeat it.
       expect(note).not.toHaveBeenCalled();
       await expect(handlers.onPrompt({ message: "Paste callback" })).resolves.toBe(
         "callback-value",
@@ -58,7 +57,6 @@ describe("createVpsAwareOAuthHandlers", () => {
     const params = text.mock.calls[0]![0];
     const validate = params.validate!;
 
-    // The SDK parser owns every format; this proves the step binds it to this attempt.
     expect(params.placeholder).toBe("http://127.0.0.1:1455/cb?code=...&state=...");
     expect(validate("c1#s1")).toBeUndefined();
     expect(validate("c1#other")).toMatch(/different sign-in attempt/);

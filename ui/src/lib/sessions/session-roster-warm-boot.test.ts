@@ -70,7 +70,6 @@ function harness(
   options: {
     cached?: Promise<BootRoster | null>;
     withBootRecord?: boolean;
-    admittedRecord?: BootRecord;
     retainedHelloScope?: string;
   } = {},
 ) {
@@ -126,7 +125,7 @@ function harness(
   const sessions = createSessionCapability(
     gateway,
     selection,
-    options.withBootRecord !== false ? { bootRecord: options.admittedRecord ?? bootRecord } : {},
+    options.withBootRecord !== false ? { bootRecord } : {},
   );
   activeCapabilities.add(sessions);
   const publish = (patch: Partial<typeof snapshot>) => {
@@ -148,18 +147,7 @@ function harness(
     changeCredentials() {
       connectionRevision += 1;
     },
-    connect(
-      profileId = "profile-one",
-      method:
-        | "token"
-        | "device-token"
-        | "trusted-proxy"
-        | "password"
-        | "tailscale"
-        | "bootstrap-token"
-        | "none"
-        | undefined = "token",
-    ) {
+    connect(profileId = "profile-one") {
       publish({
         phase: "connected",
         client,
@@ -167,7 +155,12 @@ function harness(
         hello: {
           type: "hello-ok",
           protocol: 1,
-          auth: { method, deviceToken: "test-token", role: "operator", scopes: ["operator.read"] },
+          auth: {
+            method: "token",
+            deviceToken: "test-token",
+            role: "operator",
+            scopes: ["operator.read"],
+          },
         },
       });
     },
@@ -342,7 +335,6 @@ describe("session capability warm roster", () => {
           await new Promise<void>((resolve) => {
             setImmediate(resolve);
           });
-          // rAF callbacks precede paint; routing must wait for the following task.
           expect(settled).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(0);
         } else {

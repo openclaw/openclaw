@@ -220,8 +220,6 @@ it("selects current work before pagination and represents an isolated cron run o
         { key: childKey, hasActiveRun: true, status: "queued" },
         { key: cronKey, hasActiveRun: true, status: "running" },
       ]);
-      // The direct capacity wait proves this coordinator is working before paging;
-      // the off-page row needs neither display materialization nor a descendant scan.
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey: "agent:main:subagent:nested" },
         {
@@ -297,7 +295,6 @@ it("pages working child agents ahead of newer finished sessions within the paren
       endedReason: "subagent-complete",
     });
     const query = { spawnedBy: parent, limit: 1 };
-    // A native reply may have neither an agent run nor a spawn registration.
     const reply = createReplyOperation({
       agentId: "work",
       sessionKey: leaf,
@@ -366,7 +363,6 @@ it("derives archived coordinator work only from visible descendants at every dep
           },
         );
       }
-      // Both the registry and durable link tree lead back to the coordinator.
       await addReadSubagent(middle, middle, root, {
         endedAt: now,
         endedReason: "subagent-complete",
@@ -427,8 +423,6 @@ it("wakes both filtered child windows at a visible descendant's registration dea
     clock.mockReturnValue(expires + 1);
     expect((await list({ ...query, subagentView: "working" })).totalCount).toBe(0);
     expect((await list({ ...query, subagentView: "finished" })).totalCount).toBe(1);
-    // The coordinator's own pause keeps it Working. Its visible status still changes
-    // when the child grace expires, even without a new gateway event.
     await addReadSubagent("paused-coordinator", root, parent, {
       createdAt: started,
       startedAt: started,
@@ -634,7 +628,11 @@ it.for(["global", "unknown"] as const)(
           ).row?.lastMessagePreview,
         ).toBe(`${agentId} progress`);
       }
-      const active = await list(request);
+      const active = await list({ ...request, includeAgentActivity: true });
+      expect(active.agentActivity).toMatchObject([
+        { agentId: "ops", activeKeys: [sentinel, literalKey] },
+        { agentId: "research", activeKeys: [sentinel] },
+      ]);
       expect(active).toMatchObject({ count: 3, totalCount: 3, nextOffset: null });
       expect(active.sessions).toMatchObject([
         {

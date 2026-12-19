@@ -91,8 +91,6 @@ export default definePluginEntry({
         }
       };
 
-    // Declares the dashboard tab; the Control UI renders it only while this
-    // plugin is active, so no core code references the plugin id.
     api.session.controls.registerControlUiDescriptor({
       surface: "tab",
       id: "logbook",
@@ -103,14 +101,10 @@ export default definePluginEntry({
       requiredScopes: ["operator.write"],
     });
 
-    // Adds logbook.snapshot to the default macOS node allowlist; without a
-    // policy the gateway strips plugin commands from pairing surfaces.
     api.registerNodeInvokePolicy({
       commands: ["logbook.snapshot"],
       defaultPlatforms: ["macos"],
       handle: async (ctx) => {
-        // Honor the operator's screen-capture kill switch: a screen.snapshot
-        // deny must block this capture command too, not just the app node's.
         const denied = ctx.config.gateway?.nodes?.commands?.deny ?? [];
         if (denied.includes("screen.snapshot")) {
           return {
@@ -153,21 +147,17 @@ export default definePluginEntry({
         }
       },
       async stop() {
-        // The host joins startup before stop; the service retains admitted database and model work.
         const current = service;
         service = null;
         await current?.stop();
       },
     });
 
-    // Unscoped plugin methods are authorized as operator.admin; explicit
-    // scopes keep the tab usable for read/write-scoped Control UI sessions.
     const registerRead = (method: string, run: (params: unknown) => unknown) =>
       api.registerGatewayMethod(method, handle(run), { scope: "operator.read" });
     const registerWrite = (method: string, run: (params: unknown) => unknown) =>
       api.registerGatewayMethod(method, handle(run), { scope: "operator.write" });
 
-    // Process-wide service health does not read or mutate a user's durable profile/session state.
     api.registerGatewayMethod(
       "logbook.status",
       handle(() => requireService().status()),
@@ -177,8 +167,6 @@ export default definePluginEntry({
       },
     );
 
-    // Raw frame bytes are the most sensitive payload (full screen contents),
-    // so they require write scope while derived text stays readable.
     registerRead("logbook.days", async () => ({ days: await requireService().listDays() }));
 
     registerRead("logbook.timeline", (params) =>
@@ -201,7 +189,6 @@ export default definePluginEntry({
       return frame;
     });
 
-    // Standup and ask spend model tokens; capture/analyze mutate runtime state.
     registerWrite("logbook.standup", (params) => {
       const refresh = (params as { refresh?: unknown } | undefined)?.refresh === true;
       return requireService().standup(readDayParam(params), refresh);

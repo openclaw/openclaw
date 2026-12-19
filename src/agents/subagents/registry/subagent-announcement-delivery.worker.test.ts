@@ -1,4 +1,3 @@
-// Preserve fixture setup before production consumers.
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation as runWorker, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import path from "node:path";
@@ -526,7 +525,6 @@ it("refuses an old registered wake after its descendant read outlives a successo
         const result = await nativeReads.readCompactSubagentRuns(context);
         if (!held && currentRun(run.runId)?.cleanupCompletedAt !== undefined) {
           held = true;
-          // The actual read has released its broker slot before successor registration.
           ready.resolve();
           await release.promise;
         }

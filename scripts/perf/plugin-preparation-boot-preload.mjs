@@ -1,4 +1,3 @@
-// Isolated boot measurement only; propagates physical Worker counting through supervisors.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";

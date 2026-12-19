@@ -181,7 +181,7 @@ export function DesktopPanelContent(props: {
         {(shown) => shown() && props.recovery()}
       </Show>
       <Show when={props.state === "credentials"}>{(shown) => shown() && props.credentials()}</Show>
-      {/* Connection transitions update siblings without remounting noVNC's island. */}
+      {}
       <Show when={props.state === "connecting" || props.state === "connected"}>
         {(shown) => shown() && props.connection()}
       </Show>
@@ -531,7 +531,7 @@ function DesktopConnection(
           stage = element;
         }}
       >
-        {/* noVNC owns this island's children for the entire connection. */}
+        {}
         <DesktopSurface bind={props.surfaceRef} />
         {!props.controlling && (
           <button
@@ -675,7 +675,6 @@ export function DesktopPanelRecovery(props: {
   );
 }
 
-/** Solid owns the target; noVNC owns its children for the whole connection. */
 export function DesktopSurface(props: { bind: (element: HTMLElement | undefined) => void }) {
   onSettled(() => {
     const bind = props.bind;

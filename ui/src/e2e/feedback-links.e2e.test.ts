@@ -122,7 +122,6 @@ suite.define(() => {
       expect(await page.getByRole("menuitem", { name: "Report a bug", exact: true }).count()).toBe(
         0,
       );
-      // Block the external navigation: this proof never sends a request to GitHub.
       await context.route("https://github.com/**", (route) =>
         route.fulfill({ body: "Issue form destination verified" }),
       );

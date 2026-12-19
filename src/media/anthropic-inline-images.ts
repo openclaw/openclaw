@@ -12,7 +12,6 @@ const ANTHROPIC_SUPPORTED_IMAGE_MIMES = [
   "image/gif",
   "image/webp",
 ] as const;
-// Match OpenClaw's decoded inbound-image hard cap before any copy or native decode.
 const ANTHROPIC_INLINE_IMAGE_DECODE_SAFETY_BYTES = 10 * 1024 * 1024;
 const ANTHROPIC_MIME_PREFIX_BASE64_CHARS = 4 * Math.ceil(FILE_TYPE_SNIFF_MAX_BYTES / 3);
 
@@ -28,7 +27,6 @@ type NormalizedAnthropicInlineBlock =
   | NormalizedAnthropicInlineImageBlock;
 
 const ANTHROPIC_SUPPORTED_IMAGE_MIME_SET = new Set<string>(ANTHROPIC_SUPPORTED_IMAGE_MIMES);
-// Frozen history owns this byte-only fact; mutable inputs still validate on every call.
 const canonicalImageData = memoizeFrozenPlainDataProjection((block: AnthropicInlineImageBlock) =>
   canonicalizeBase64(block.data),
 );
@@ -45,7 +43,6 @@ async function normalizeAnthropicInlineImage(block: AnthropicInlineImageBlock): 
 }> {
   const canonicalData = canonicalImageData(block);
   const data = canonicalData ?? block.data.trim();
-  // Only canonical input can be truncated without changing permissive base64 decoding.
   const sniffData = canonicalData?.slice(0, ANTHROPIC_MIME_PREFIX_BASE64_CHARS) ?? data;
   const buffer = Buffer.from(sniffData, "base64");
   const declaredMime = normalizeMimeType(block.mimeType);
@@ -59,7 +56,6 @@ async function normalizeAnthropicInlineImage(block: AnthropicInlineImageBlock): 
 
   const convertToPng = detectedMime === "image/bmp";
   const conversionBuffer = sniffData.length === data.length ? buffer : Buffer.from(data, "base64");
-  // Metadata and supported images never need the native image worker.
   const { convertImageToJpeg, convertImageToPng } = await import("./image-ops.js");
   const normalizedBuffer = convertToPng
     ? await convertImageToPng(conversionBuffer)

@@ -1,4 +1,3 @@
-// Stand-in for a successor's boot migration under exclusive shared-state custody.
 import { DatabaseSync } from "node:sqlite";
 
 const [live] = process.argv.slice(2);

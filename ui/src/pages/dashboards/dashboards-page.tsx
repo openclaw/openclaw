@@ -25,17 +25,14 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
   const [returnEntry, setReturnEntry] = createSignal<DashboardReturnRequest | undefined>(
     initialReturn?.entry,
   );
-  // Display (view, ordering, grouping) is remembered per browser, like other view preferences.
   const [filters, setFilters] = createStore<DashboardGalleryFilters>({
     query: "",
     ownerIds: [],
     ...(loadSettings().dashboardsDisplay ?? DASHBOARDS_DISPLAY_DEFAULTS),
     ...initialReturn?.filters,
   });
-  // Loader data is an initial seed; session publications own subsequent updates.
   const initialData = untrack(() => props.routeData);
   const gateway = projectGateway(context.gateway);
-  // Personal rail pins: the same navigation preference the sidebar's session pins write.
   const navigation = projectOwner(context.navigation, (owner) => owner.snapshot);
   const railPin = (key: string) => serializeSidebarEntry({ type: "session", key, rail: true });
 
@@ -75,10 +72,8 @@ export function DashboardsPage(props: { routeData?: DashboardsRouteData }) {
         list.replaceSource({ sessions: context.sessions, scope });
       }
     };
-    // Selection receipts replace the list scope before it can request another agent's page.
     const stopScope = context.agentSelection.subscribe(synchronizeScope);
     synchronizeScope();
-    // Append during the owner's completion notification, before its request drain settles.
     const stopList = list.subscribe(apply);
     const stopHistory = listen(globalThis, "popstate", () => {
       if (routeIdFromPath(globalThis.location.pathname, context.basePath) !== "dashboards") {

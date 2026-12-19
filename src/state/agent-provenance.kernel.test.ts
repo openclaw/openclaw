@@ -7,7 +7,6 @@ import { readAgentProvenanceBatchInDatabase } from "./agent-provenance.kernel.js
 function withProvenance(run: (db: DatabaseSync) => void) {
   const db = new DatabaseSync(":memory:");
   try {
-    // Allow malformed retained rows so decoding and native SQLite errors can be compared.
     db.exec(`CREATE TABLE agent_provenance (
       agent_id TEXT PRIMARY KEY,
       created_via TEXT NOT NULL,
@@ -83,7 +82,6 @@ describe("configured agent provenance batching", () => {
         }
       }
       expect(() => readAgentProvenanceBatchInDatabase(db, ids)).toThrow(expectedError);
-      // The iterator must release its statement when the row codec throws.
       db.exec("DELETE FROM agent_provenance");
       expect(readAgentProvenanceBatchInDatabase(db, ids)).toEqual([]);
     });

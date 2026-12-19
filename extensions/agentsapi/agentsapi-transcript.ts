@@ -55,7 +55,6 @@ export function bindAgentsApiTranscriptAuthority(
     : assertCurrent;
 }
 
-/** Canonical native facts use the same durable identities during live and historical repair. */
 export async function recordAgentsApiNativeToolTranscript(
   params: AgentHarnessAttemptParamsV2,
   sessionId: string,
@@ -73,8 +72,6 @@ export async function recordAgentsApiNativeToolTranscript(
   assertCurrent();
   const tool = agentsApiNativeTool(item, params);
   if (!tool || !["completed", "failed", "incomplete"].includes(item.status ?? "")) {
-    // A failed parent turn can retire before its command completes. Do not
-    // freeze a provisional result under the command's durable identity.
     return false;
   }
   const id = `agentsapi:${sessionId}:${turnId}:${item.id}`;
@@ -126,7 +123,6 @@ export async function recordAgentsApiNativeToolTranscript(
   return true;
 }
 
-/** Canonical invocation facts can precede completion of the native tool. */
 export async function recordAgentsApiNativeToolInvocation(
   params: AgentHarnessAttemptParamsV2,
   sessionId: string,
@@ -159,7 +155,6 @@ export async function recordAgentsApiNativeToolInvocation(
   return true;
 }
 
-/** Persist host tool evidence before its result is acknowledged by the native session. */
 export async function recordAgentsApiToolTranscript(
   params: AgentHarnessAttemptParamsV2,
   call: AgentsApiFunctionCall,
@@ -207,8 +202,6 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
 ): Promise<TMessage> {
   assertCurrent();
   const target = requireAgentsApiSessionTarget(params);
-  // A native item can outlive its submitting OpenClaw run. Retain the stored
-  // attribution while the writer still compares every other canonical field.
   let runId: string | undefined = historical ? undefined : params.runId;
   let attributedMessage = message;
   const idempotencyKey = asOptionalRecord(message)?.idempotencyKey;
@@ -260,7 +253,6 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
   return append.result.message;
 }
 
-/** Walk the retrieved native prefix without another transcript queue or cursor. */
 export function* iterateAgentsApiTranscriptItems(
   turnId: string,
   items: readonly AgentsApiItem[],
@@ -293,14 +285,11 @@ export function* iterateAgentsApiTranscriptItems(
     ) {
       transcriptReady = false;
     }
-    // The host's aggregate final is published at settlement. Later transcript
-    // slots cannot occupy their exact canonical position around that final.
     deferredFinalSeen ||= isAgentsApiDeferredFinalText(item);
     yield { item, terminal, transcriptReady };
   }
 }
 
-/** Nonterminal calls require retrieved invocation fields, rather than streamed guesses. */
 function canRecordAgentsApiNativeToolInvocation(item: AgentsApiItem): boolean {
   if (["completed", "failed", "incomplete"].includes(item.status ?? "")) {
     return ["command_execution", "mcp_call", "web_search_call"].includes(item.type);
@@ -308,12 +297,9 @@ function canRecordAgentsApiNativeToolInvocation(item: AgentsApiItem): boolean {
   if (item.type === "command_execution") {
     return item.command !== undefined && item.cwd !== undefined;
   }
-  // A retrieved MCP arguments field does not prove that generation is complete.
-  // Wait for this item's terminal status before freezing its invocation.
   return false;
 }
 
-/** Backend publication stops before invocation or text facts that are still incomplete. */
 function canRecordAgentsApiTranscriptItem(
   turnId: string,
   item: AgentsApiItem,
@@ -344,9 +330,6 @@ export function canRecordAgentsApiTranscriptText(
   if (["completed", "failed", "incomplete"].includes(item.status ?? "")) {
     return true;
   }
-  // A nullable status can use an observed native item completion. Recovery also
-  // permits the completed coordinator's reasoning snapshot; explicitly running
-  // items remain provisional even when their current summaries are empty.
   return (
     item.status == null &&
     (completionObserved || (item.type === "reasoning" && enclosingStatus === "completed"))
@@ -392,7 +375,6 @@ export function joinTextParts(parts: Map<number, string>): string {
     .join("");
 }
 
-/** Historical items keep their native identity without acquiring the current run's attribution. */
 export async function recordAgentsApiNativeHistory(
   params: AgentHarnessAttemptParamsV2,
   nativeSessionId: string,

@@ -87,7 +87,7 @@ describe("gateway-watch tmux wrapper", () => {
       .mockReturnValue({ status: 0, stdout: "", stderr: "" });
   });
   const run = (
-    { stdinIsTTY = false, stdoutIsTTY = false, ...params }: RuntimeFixture = {},
+    { stdinIsTTY = false, stdoutIsTTY = false, ...params }: RuntimeFixture,
     handoff = false,
   ) => {
     native.overrides = {
@@ -109,7 +109,7 @@ describe("gateway-watch tmux wrapper", () => {
       native.spawnSync.mockReset();
     }
   };
-  const runHandoff = (overrides: Partial<RuntimeFixture> = {}) => run(overrides, true);
+  const runHandoff = (overrides: Partial<RuntimeFixture>) => run(overrides, true);
   const serviceStatus = (service: object, portCli?: object) => ({
     status: 0,
     stdout: JSON.stringify({ service, gateway: { port: 18789 }, ...(portCli ? { portCli } : {}) }),

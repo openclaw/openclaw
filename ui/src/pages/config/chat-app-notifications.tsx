@@ -19,10 +19,6 @@ function detailLevel(value: string): WebPushDetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
 }
 
-/**
- * Settings → Notifications → Chat apps: one switch per linked channel account.
- * Renders nothing outside an application, which owns the Gateway connection it reads.
- */
 export function ChatAppNotifications() {
   const context = useOptionalApplication();
   const { owner: state, view } = projectCallbackOwner(

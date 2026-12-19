@@ -28,7 +28,6 @@ vi.mock("node:worker_threads", async () => {
           super(filename, options);
           return;
         }
-        // Inject the native failure on its writer connection without changing the main schema.
         super(
           `const { DatabaseSync } = require('node:sqlite');
           const prepare = DatabaseSync.prototype.prepare;
@@ -98,7 +97,6 @@ it.each([
       if (worklists.length === 1) {
         expect(input.sessionIds).toEqual(["first"]);
         if (continuation !== "redirtied" && !failsBeforeCancellation) {
-          // The real worker has not received its captured plan; this connection is a foreign writer.
           dirty("second");
           database.db
             .prepare("DELETE FROM session_transcript_fts_rows WHERE session_id = ?")
@@ -174,7 +172,6 @@ it.each([
                   sessionIds: ["second"],
                   hasMore: false,
                 });
-                // Closing joins this operation, so await it only after reconciliation settles.
                 closing = runInDetachedAsyncContext(
                   closesPool
                     ? closeSessionTranscriptReconcileWorkerPool

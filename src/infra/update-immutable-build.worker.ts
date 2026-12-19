@@ -9,7 +9,6 @@ import { runGitCandidatePreflight } from "./update-runner-git-preflight.js";
 import type { CommandRunner } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
-// The installed updater owns this entrypoint; candidate code only runs inside its build unit.
 async function build(): Promise<void> {
   if (process.geteuid?.() === 0) {
     throw new Error("Immutable builds require a non-root build account.");
@@ -71,7 +70,6 @@ async function build(): Promise<void> {
   };
   const source = path.join(stage, "source");
   await command("immutable-init", ["git", "init", source], stage);
-  // Borrow only the verified, read-only objects; never execute Git in the root-owned release.
   const alternates = path.join(source, ".git", "objects", "info", "alternates");
   await fs.writeFile(alternates, `${current}/.git/objects\n`);
   await command(

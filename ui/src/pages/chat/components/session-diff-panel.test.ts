@@ -351,7 +351,6 @@ describe("SessionDiffPanel", () => {
     const textSelector = split ? ".session-diff-split__text" : ".chat-diff__text";
     expect([...panel.querySelectorAll(textSelector)].map((line) => line.textContent)).toContain("");
 
-    // Reusing the panel for an unknown file type must discard the prior language.
     update({
       loader: async () => ({ ...data, files: [{ ...data.files[0]!, path: "example.txt" }] }),
     });

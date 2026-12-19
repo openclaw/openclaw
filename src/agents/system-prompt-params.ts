@@ -1,8 +1,3 @@
-/**
- * System prompt runtime parameter resolver.
- *
- * Collects repository, channel, and shell facts for prompt rendering.
- */
 import path from "node:path";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -44,8 +39,6 @@ export function buildSystemPromptParams(params: {
 } {
   const repoRoot = params.preparedRepoRoot ?? undefined;
   const { runId } = parseCronRunScopeSuffix(params.runtime.sessionKey);
-  // Exact isolated-cron URLs expose a volatile run id before prompt rendering can normalize it,
-  // defeating byte-identical prompt-prefix reuse across runs of the same job.
   const sessionUrl =
     runId === undefined
       ? resolveControlUiPublicSessionUrl(params.config, {

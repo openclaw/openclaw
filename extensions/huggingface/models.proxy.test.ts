@@ -1,4 +1,3 @@
-// Hugging Face proxy tests cover the live model discovery transport policy.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const fetchWithSsrFGuardMock = vi.hoisted(() => vi.fn());

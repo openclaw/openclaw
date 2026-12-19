@@ -14,7 +14,7 @@ scenario:
     - Generated image output includes image MIME type and non-trivial bytes.
     - Missing live provider credentials produce blocked evidence rather than false passing primary coverage.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/tools/image-generation.md
     - docs/tools/media-overview.md
   codeRefs:

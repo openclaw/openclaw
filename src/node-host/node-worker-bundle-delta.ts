@@ -54,7 +54,6 @@ async function copyVerifiedFile(
   }
 }
 
-/** Retained trees and archives supply bytes, never an inventory or an installation receipt. */
 export async function assembleNodeWorkerBundle(params: {
   bundlesRoot: string;
   packageRoots: readonly string[];
@@ -106,7 +105,6 @@ export async function assembleNodeWorkerBundle(params: {
   if (!retained.length && !archives.length) {
     return undefined;
   }
-  // Older Gateways can return the pinned complete archive for this representation request.
   if ((await params.download(params.archivePath, { kind: "manifest" })) === "archive") {
     return "archive";
   }
@@ -256,7 +254,6 @@ export async function assembleNodeWorkerBundle(params: {
       if (copyError) {
         throw copyError;
       }
-      // A damaged optional archive supplies only the individual bytes already verified above.
     } finally {
       await opened?.handle.close();
     }
@@ -269,7 +266,6 @@ export async function assembleNodeWorkerBundle(params: {
       }
     });
     await params.download(params.archivePath, { kind: "files", selection });
-    // The pinned inventory already owns names and digests; verify bytes while writing once.
     const copies: Promise<void>[] = [];
     const settleCopies = async () => {
       const outcomes = await Promise.allSettled(copies);
@@ -296,7 +292,6 @@ export async function assembleNodeWorkerBundle(params: {
           ) {
             throw new Error("Worker bundle archive manifest does not match its expected hash");
           }
-          // Buffer at most eight small bodies (2 MiB); stream large entries without buffering.
           const small = expected.size <= 256 * 1024;
           if (!small) {
             await settleCopies();
@@ -321,14 +316,12 @@ export async function assembleNodeWorkerBundle(params: {
         },
       });
     } finally {
-      // No staged writer may outlive failure cleanup or atomic publication.
       await settleCopies();
     }
     if (missing.size) {
       throw new Error("Worker bundle archive manifest does not match its expected hash");
     }
   }
-  // Every staged byte now matches the pinned manifest; the caller atomically publishes this tree.
   params.signal?.throwIfAborted();
   return "assembled";
 }

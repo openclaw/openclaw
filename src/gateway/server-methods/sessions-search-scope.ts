@@ -23,7 +23,6 @@ export function resolveSessionSearchScope(cfg: OpenClawConfig, params: SessionsS
   const agentIds = new Set<string>();
   const rosterAgentIds = new Set(listAgentIds(cfg));
   for (const sessionKey of params.sessionKeys ?? []) {
-    // Store ownership, not an ACP-shaped suffix, admits an existing qualified transcript.
     const configuredStoreKey =
       requestedAgentId &&
       !rosterAgentIds.has(requestedAgentId) &&

@@ -77,7 +77,6 @@ suite.define(() => {
         await page.clock.fastForward(500);
         await menu.getByRole("menuitem", { name: "Unpin", exact: true }).waitFor();
         await pin.dispatchEvent("pointerup", touch);
-        // PointerEvent dispatch does not synthesize the compatibility click.
         await pin.dispatchEvent("click", { ...touch, detail: 1 });
         expect(page.url()).toBe(initialUrl);
         await page.keyboard.press("Escape");
@@ -164,7 +163,6 @@ suite.define(() => {
           entries: { "ui.railShortcuts": nextEntries },
           expectedEntries: { "ui.railShortcuts": committedEntries },
         });
-        // Post-commit profile reads must retain the accepted pin order.
         await gateway.setMethodResponse("users.prefs.get", {
           status: "ok",
           entries: {
@@ -221,7 +219,6 @@ suite.define(() => {
       if (!box) {
         throw new Error("Missing target pin bounds");
       }
-      // Playwright drives native mouse drag/drop, beginning on the anchor itself.
       const reordered = [entries[2]!, entries[0]!, entries[1]!, ...entries.slice(3)];
       await changePins(
         () => source.dragTo(target, { targetPosition: { x: box.width / 2, y: 2 } }),
@@ -290,7 +287,6 @@ suite.define(() => {
           presenceUsers: [{ id: "alex", name: "Alex", self: true }],
           featureMethods: [...defaultControlUiFeatureMethods, "users.prefs.get", "users.prefs.set"],
         });
-        // Chat may migrate its own preferences while the empty rail is loading.
         const railWrites = async () =>
           (await gateway.getRequests("users.prefs.set")).filter(({ params }) => {
             const preferenceEntries = asNullableRecord(asNullableRecord(params)?.entries);
@@ -303,7 +299,6 @@ suite.define(() => {
         const installProfilePreferences = () =>
           installPreferenceServer(
             page,
-            // A saved empty rail; without one the rail starts with the default pins.
             { "ui.themeMode": "dark", "new-session.migration.v1": true, "ui.railShortcuts": [] },
             "openclaw-test:clean-rail:profile-prefs",
           );

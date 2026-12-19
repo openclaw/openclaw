@@ -45,8 +45,6 @@ export const MODEL_PRICING_SOURCES = [
     url: "https://api.deepinfra.com/models/list",
     authoritative: true,
   },
-  // Non-authoritative order is price precedence. models.dev lists each provider's own
-  // billing; OpenRouter's feed describes OpenRouter's billing and prices only its own keys.
   {
     id: "modelsDev",
     label: "models.dev",
@@ -64,10 +62,6 @@ export type ModelPricingSource = {
 };
 export type ModelPricingProvider = {
   external?: boolean;
-  /**
-   * Provider whose catalog rows price this provider's models when it has no price of its own,
-   * for a runtime that sends the same models to that provider (a CLI backend over its vendor API).
-   */
   priceAs?: string;
 } & Partial<Record<ModelPricingSourceId, ModelPricingSource | false>>;
 
@@ -75,7 +69,6 @@ type CompleteModelCost = Omit<ModelCatalogTieredCost, "range"> &
   Pick<ModelCatalogCost, "tieredPricing">;
 type ContextPrice = { size: number; cost: CompleteModelCost | undefined };
 
-/** Normalize source policy without deciding which plugin owns the provider. */
 export function normalizeModelPricingProvider(value: unknown): ModelPricingProvider | undefined {
   const record = asOptionalRecord(value);
   if (!record) {
@@ -109,7 +102,6 @@ export function normalizeModelPricingProvider(value: unknown): ModelPricingProvi
   return Object.keys(policy).length > 0 ? policy : undefined;
 }
 
-/** Keep unavailable prices distinct from malformed native catalogs and declared rates. */
 export function normalizeModelPricingCatalog(
   rows: unknown,
   normalizePricing: (value: unknown) => CompleteModelCost | undefined,
@@ -143,12 +135,10 @@ export function normalizeModelPricingCatalog(
     if (!pricing) {
       return undefined;
     }
-    // Validate declared rates even when their qualifications cannot be represented.
     if (isSupportedPricing(rawPricing)) {
       prices.set(id, pricing);
     }
   }
-  // An empty price feed cannot establish that every previously known price disappeared.
   return prices.size > 0 ? prices : undefined;
 }
 
@@ -163,7 +153,6 @@ function readPricingCost(
     : ["input", "output", "cache_read", "cache_write"];
   const [input, output, cacheRead, cacheWrite] = fields.map((field, index) => {
     const raw = row?.[field];
-    // Missing cache rates mean no cache charge; required rates must distinguish unknown from free.
     if (index >= 2 && raw === undefined) {
       return 0;
     }
@@ -197,12 +186,10 @@ function withContextPrices(
   }
   const tieredPricing: ModelCatalogTieredCost[] = [{ ...cost, range: [0, firstTier.size] }];
   for (const [index, tier] of tiers.entries()) {
-    // A recognized context tier with unknown rates invalidates the price, not just that tier.
     if (!tier.cost) {
       return undefined;
     }
     const next = tiers[index + 1]?.size;
-    // Conflicting thresholds cannot select one whole-request price; never publish zero-width tiers.
     if (next === tier.size) {
       return undefined;
     }
@@ -211,8 +198,6 @@ function withContextPrices(
   return { ...cost, tieredPricing };
 }
 
-// OpenRouter's /models price keys include charge dimensions outside our four token rates.
-// Keep this closed so unknown predicates cannot silently become unconditional prices.
 const OPENROUTER_PRICE_FIELDS = new Set([
   "prompt",
   "completion",
@@ -229,13 +214,11 @@ const OPENROUTER_PRICE_FIELDS = new Set([
   "audio_output",
 ]);
 
-/** Read native OpenRouter per-token prices and static prompt-length overrides. */
 export function normalizeOpenRouterModelPricing(value: unknown): CompleteModelCost | undefined {
   const row = asOptionalRecord(value);
   const overrides: { size: number; prices: Record<string, unknown> }[] = [];
   for (const raw of Array.isArray(row?.overrides) ? row.overrides : []) {
     const override = asOptionalRecord(raw);
-    // All predicates must match; UTC schedules and unknown conditions are not static tiers.
     if (
       !override ||
       Object.keys(override).some(
@@ -253,8 +236,6 @@ export function normalizeOpenRouterModelPricing(value: unknown): CompleteModelCo
       overrides.push({ size: Math.floor(threshold) + 1, prices: override });
     }
   }
-  // Token counts are integral and thresholds strict. Resolve every boundary from the
-  // native base, then apply matching overrides per key in their original source order.
   const tiers = [...new Set(overrides.map(({ size }) => size))].map((size) => {
     const prices = { ...row };
     for (const override of overrides) {
@@ -267,7 +248,6 @@ export function normalizeOpenRouterModelPricing(value: unknown): CompleteModelCo
   return withContextPrices(readPricingCost(value, "openRouter"), tiers);
 }
 
-/** Read upstream per-million prices, preferring modern context tiers over context_over_200k. */
 export function normalizeUpstreamModelPricing(value: unknown): CompleteModelCost | undefined {
   const row = asOptionalRecord(value);
   const tiers: ContextPrice[] = [];

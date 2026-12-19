@@ -47,7 +47,6 @@ function resolveWindowsNativeRedirect(workerUrl: URL) {
     ) {
       return skipNativeRedirect("native-roots");
     }
-    // Compile-cache and entry respawns can each prepend the lifetime import.
     let offset = execArgv[0] === "--import" && execArgv[1] === CLI_PARENT_BOUND_PRELOAD ? 2 : 0;
     if (/^--stack[-_]size=\d+$/u.test(execArgv[offset] ?? "")) {
       offset++;
@@ -63,7 +62,6 @@ function resolveWindowsNativeRedirect(workerUrl: URL) {
       return skipNativeRedirect("native-startup-import");
     }
     const operandPath = fileURLToPath(operand);
-    // The Windows launcher and Node can encode the same file path differently.
     const allowed = [preloadPath(appRoot), expectedPreload];
     if (!allowed.some((file) => path.resolve(file).toLowerCase() === operandPath.toLowerCase())) {
       return skipNativeRedirect("native-startup-import");
@@ -73,12 +71,10 @@ function resolveWindowsNativeRedirect(workerUrl: URL) {
     }
     return { preload: pathToFileURL(expectedPreload).href, appRoot, stagedRoot };
   } catch {
-    // Filesystem errors can contain private paths.
     return skipNativeRedirect("native-layout");
   }
 }
 
-/** Carry only a selected profile path through supervision; resolve its token in the child. */
 export function buildGitHubExecLaunchArgv(
   argv: string[],
   profileDir: string,
@@ -98,8 +94,6 @@ export function buildGitHubExecLaunchArgv(
     profileDir,
     host,
   ];
-  // GH_HOST is a default, not an authentication boundary. Do not expose a public
-  // token through the Enterprise family when a command selects a different host.
   const publicToken = host === GITHUB_PUBLIC_HOST || host.endsWith(".ghe.com");
   if (process.platform === "win32") {
     const externalShell = options?.externalCommandShell;
@@ -110,15 +104,12 @@ export function buildGitHubExecLaunchArgv(
           `$ErrorActionPreference = 'Stop'; & ${argv.map(quotePowerShellArg).join(" ")}; exit $LASTEXITCODE`,
         ]
       : argv;
-    // getShellConfig owns a fresh PowerShell -Command process on Windows. Keep it as
-    // the command owner; a Node wrapper's private Job could kill retained descendants.
     const command = shellArgv.at(-1);
     if (command === undefined) {
       throw new Error("Managed GitHub execution requires a shell command.");
     }
     const resolverDir = quotePowerShellArg(fileURLToPath(new URL(".", workerUrl)));
     const resolveToken = `& ${launcher.map(quotePowerShellArg).join(" ")}`;
-    // Pin the roots only for the credential child; restore the command's original environment.
     const credentialInvocation = nativeRedirect
       ? [
           "$openclawPriorApp = $env:OPENCLAW_NATIVE_APP_ROOT;",
@@ -148,12 +139,8 @@ export function buildGitHubExecLaunchArgv(
     ].join(" ");
     return [...shellArgv.slice(0, -1), bootstrap];
   }
-  // Shell exec preserves PID, PTY and inherited lineage fds. Resolver stdout stays inside
-  // this private substitution; neither supervisor/relay messages nor argv carry the token.
-  // Resolve source-mode tsx beside application code; only the substitution changes cwd.
   const resolverDir = quoteCliArg(fileURLToPath(new URL(".", workerUrl)));
   const enterResolverDir = `cd ${resolverDir} 2>/dev/null || { printf '%s\\n' 'GitHub Identity launcher is unavailable. Restart OpenClaw, then retry.' >&2; exit 1; }`;
-  // gh can consult the keyring despite its managed token; keep headless lookups from starting a bus.
   const runtimeDir = `/run/user/${process.getuid?.()}`;
   const headlessBus =
     process.platform === "linux"

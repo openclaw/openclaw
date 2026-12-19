@@ -194,7 +194,6 @@ suite.define(() => {
           "Can’t access the provider’s model list",
         );
         const excluded = mixed.locator('[data-profile-id="example-mixed:excluded"]');
-        // A refresh in progress settles on its own: no sign-in prompt.
         expect(await excluded.textContent()).toContain("Refreshing");
         expect(await excluded.textContent()).not.toContain("Sign in again");
         const oauth = page.locator('[data-provider-id="example-oauth"]');
@@ -206,7 +205,6 @@ suite.define(() => {
         expect(await reauth.locator(".provider-row__status").textContent()).toContain(
           "Can’t access the provider’s model list",
         );
-        // The row's status already speaks for the provider's only account.
         expect(
           await reauth
             .locator('[data-profile-id="example-reauth:account"] .model-providers__profile-status')

@@ -208,8 +208,6 @@ it("leaves mapped hooks and plugin paths containing j outside the join budget", 
 });
 
 it("keeps the code-less /j route claimed by the join handler", async () => {
-  // One miss only: a second recorded failure would trip the suite's
-  // maxAttempts=2 limiter before the next test's successful reset.
   const response = await fetch(`http://127.0.0.1:${harness.port}/j`);
   expect([response.status, await response.json()]).toEqual([404, opaqueNotFound]);
 });
@@ -306,7 +304,6 @@ it("burns once and malformed payloads, expires opaquely, and serializes concurre
     429: { error: "rate_limited" },
   });
 
-  // Rate limiting keeps precedence even if capturing storage fails.
   const blocked = await mintJoinUrl();
   const capture = vi
     .spyOn(workerContext, "captureOpenClawStateWorkerContext")

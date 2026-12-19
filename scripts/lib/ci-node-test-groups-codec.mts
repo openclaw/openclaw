@@ -1,11 +1,3 @@
-// Packs Node test shard groups for the CI job-output boundary.
-//
-// GitHub caps a job's outputs at 1 MiB measured in UTF-16, so the preflight
-// manifest has 524,288 characters for every matrix combined. The full
-// pull-request compact plan lists each striped test file explicitly, which
-// alone reached that cap; gzip+base64 keeps the per-row payload proportional
-// to the compressed file list instead of the raw path bytes. The shard runner
-// unpacks the same envelope, so both sides must ship from one revision.
 import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -29,8 +21,6 @@ const volumeResourceEnv = new Set([
   "OPENCLAW_VITEST_WORKER_CACHE",
 ]);
 
-// Only named resource/transport knobs are ignored. Other runtime knobs and
-// declared scenario variables remain part of the logical inventory identity.
 export function nodeTestVolumeEnvironment(
   env: Readonly<Record<string, unknown>> = {},
   declaredKeys: readonly string[] = [],
@@ -65,7 +55,6 @@ export function nodeTestVolumeEnvironment(
     if (volumeResourceEnv.has(key)) {
       return [];
     }
-    // Preserve quoted option values; remove only the known heap option and its separator.
     const normalized =
       key === "NODE_OPTIONS"
         ? String(value)

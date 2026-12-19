@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { Loading, Show, lazy, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import {
+  merge,
+  Loading,
+  Show,
+  lazy,
+  createMemo,
+  createSignal,
+  onSettled,
+  useContext,
+} from "solid-js";
 import { routeIdFromPath } from "../../../app-route-paths.ts";
 import { handleMarkdownCodeBlockClick } from "../../../components/markdown-code-blocks.ts";
 import {
@@ -36,6 +45,7 @@ import {
   loadAutomationProjection,
   type AutomationProjection,
 } from "../chat-automation-projection-loader.ts";
+import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import {
   getExpandedToolCards,
@@ -75,7 +85,6 @@ const TemplateReferenceView = lazy(
   { export: "TemplateReferenceView" },
 );
 
-// Both transcript overlays are optional; ordinary chat boot needs neither renderer.
 const ChatCommentPins = lazy(() => import("./chat-comment-pins.tsx"), {
   export: "ChatCommentPins",
 });
@@ -110,14 +119,12 @@ function navigatePluginLink(event: MouseEvent, props: ChatThreadProps): void {
   ) {
     return;
   }
-  // Keep the current document and its Gateway connection when opening a plugin record.
   event.preventDefault();
   props.onNavigate("plugin", { pathname: url.pathname, search: url.search, hash: url.hash });
 }
 
 function openManagedArtifactLink(event: Event, props: ChatThreadProps): boolean {
   const anchor = anchorFromNavigationEvent(event);
-  // Attachment-card Download keeps its already-authorized native link action.
   if (!anchor || anchor.hasAttribute("download") || !props.onOpenManagedArtifact?.(anchor.href)) {
     return false;
   }
@@ -134,8 +141,6 @@ type ChatThreadInput = {
 };
 
 export function ChatThread(input: ChatThreadInput) {
-  // Use the existing warm-frame hold to split pane and transcript construction.
-  // Cached route handoffs still render immediately.
   const initialRestoring = Boolean(input.props.restoring);
   const heldWarmBoot =
     initialRestoring &&
@@ -148,7 +153,6 @@ export function ChatThread(input: ChatThreadInput) {
       input.props.messages.some(hasAutomationActivity) ||
       input.props.toolMessages.some(hasAutomationActivity),
   );
-  // History owns the transcript. Optional card enrichment must not suspend its first mount.
   const projectAutomations = createMemo(
     () => (needsAutomation() ? loadAutomationProjection().catch(() => undefined) : undefined),
     { loadingValue: undefined },
@@ -172,7 +176,6 @@ export function ChatThread(input: ChatThreadInput) {
                 }
               });
             } else {
-              // Let this frame paint the composer before preparing the transcript in a task.
               scheduleLayout(reveal, () => () => reveal.schedule());
             }
             return () => {
@@ -195,7 +198,6 @@ export function ChatThread(input: ChatThreadInput) {
                     "chat-thread",
                     {
                       "chat-thread--annotations": input.props.commentAttachments !== undefined,
-                      // Before row preparation, use session identity; forwarded-row chrome resolves later.
                       "chat-thread--direct": resolveTranscriptAvatarPlacement(input.props, [])
                         .isDirectThread,
                     },
@@ -223,7 +225,6 @@ function ChatThreadContent(
   input: ChatThreadInput & { presented: boolean; projectAutomations?: AutomationProjection },
 ) {
   const mobile = useContext(ChatConversationMobile);
-  // Admission stays with the transcript; all overlay lifetime work loads on intent.
   const [templateIntent, setTemplateIntent] = createSignal<TemplateReference | null>(null);
   function handleTemplateReference(event: Event) {
     const anchor = anchorFromNavigationEvent(event);
@@ -284,7 +285,6 @@ function ChatThreadContent(
         ],
       })),
     {
-      // Session caches can replace maps while the retained pane stays mounted.
       equals: (previous, next) =>
         previous.session === next.session &&
         previous.maps.every((value, index) => value === next.maps[index]),
@@ -309,17 +309,37 @@ function ChatThreadContent(
   const splitColdRows =
     !input.props.restoring && !input.props.initialSubmission && splitChatConstruction;
   const started = splitColdRows ? performance.now() : 0;
+  const [expandedContext, setExpandedContext] = createSignal<string | undefined>(undefined);
+  const localMessages = createMemo(() => {
+    if (input.props.selectedSession?.createdSurface !== "side-chat") {
+      return undefined;
+    }
+    const messages = input.props.messages;
+    const local = messages.filter((message) => !nativeHistoryMessagePosition(message)?.inherited);
+    return local.length === messages.length ? undefined : local;
+  });
+  const contextExpanded = () =>
+    expandedContext() === input.props.sessionKey || search().read().open;
+  const collapsed = () => localMessages() !== undefined && !contextExpanded();
+  const contextThread = createMemo(() => {
+    const messages = localMessages();
+    if (!messages) {
+      return input.props;
+    }
+    const thread = merge(input.props, { messages });
+    return thread;
+  });
   const current = createMemo(() => {
     const searchState = search().read();
     const { session } = presentation();
+    const thread = collapsed() ? contextThread() : input.props;
     const projection = projectChatTranscript(
-      input.props,
+      thread,
       session,
       searchState,
       input.projectAutomations,
     );
     expansionVersions();
-    // Empty shells establish the baseline for first-submission animation.
     if (projection.isEmpty || projection.isLoading) {
       session.entryAnimations.sync(
         EMPTY_ENTRY_KEYS,
@@ -328,10 +348,6 @@ function ChatThreadContent(
     }
     return { session, projection };
   });
-  // Sample once before choosing the first row frame; cheap preparations need no placeholder.
-  if (splitColdRows) {
-    current();
-  }
   const [renderReady, setRenderReady] = createSignal(
     !splitColdRows || performance.now() - started <= 15,
   );
@@ -357,23 +373,50 @@ function ChatThreadContent(
     (links) => input.props.onWorkspaceFileLinks?.(links),
     () => input.props.workspaceFileLinkScope,
   );
-  // The supplement takes the header only once the transcript has no earlier page,
-  // so its controls never stack under the history boundary.
   const headerContent = (
-    <Show when={input.props.historyPagination} fallback={input.historySupplement?.content}>
-      {(pagination) => (
-        <ChatHistoryBoundary
-          {...pagination()}
-          bindAction={(button) => handoffRetiringChatHistoryAction(button, root)}
-        />
-      )}
-    </Show>
+    <>
+      <Show when={!collapsed()}>
+        <Show when={input.props.historyPagination} fallback={input.historySupplement?.content}>
+          {(pagination) => (
+            <ChatHistoryBoundary
+              {...pagination()}
+              bindAction={(button) => handoffRetiringChatHistoryAction(button, root)}
+            />
+          )}
+        </Show>
+      </Show>
+      <Show when={localMessages() && !search().read().open}>
+        <div class="chat-history-boundary">
+          <span class="chat-history-boundary__line" aria-hidden="true" />
+          <button
+            type="button"
+            class="chat-history-boundary__action"
+            aria-expanded={contextExpanded() ? "true" : "false"}
+            onClick={() =>
+              setExpandedContext(contextExpanded() ? undefined : input.props.sessionKey)
+            }
+          >
+            {contextExpanded() ? t("chat.thread.hideContext") : t("chat.thread.showContext")}
+          </button>
+          <span
+            class="chat-history-boundary__line chat-history-boundary__line--trailing"
+            aria-hidden="true"
+          />
+        </div>
+      </Show>
+    </>
   );
   const historyHeader = (): TranscriptHeader | null => {
-    const height = input.props.historyPagination
-      ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
-      : input.historySupplement?.height;
-    return height === undefined ? null : { content: headerContent, height };
+    const height = collapsed()
+      ? 0
+      : input.props.historyPagination
+        ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
+        : (input.historySupplement?.height ?? 0);
+    const contextHeight =
+      localMessages() && !search().read().open ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX : 0;
+    return height + contextHeight === 0
+      ? null
+      : { content: headerContent, height: height + contextHeight };
   };
   const contents = createMemo(() => {
     if (!renderReady()) {
@@ -383,7 +426,6 @@ function ChatThreadContent(
         </div>
       );
     }
-    // Native range changes redraw this island without preparing the whole pane.
     geometry().read();
     if (routeLoading() && mobile()) {
       return (
@@ -405,7 +447,7 @@ function ChatThreadContent(
               <PanelLoadingSkeleton variant="chat" label={t("chat.thread.loading")} />
             )
           ) : undefined}
-          {isEmpty() && !showLoadingSkeleton() && !noSearchMatches() ? (
+          {isEmpty() && !collapsed() && !showLoadingSkeleton() && !noSearchMatches() ? (
             <div class="agent-chat__empty">{t("chat.thread.noMessages")}</div>
           ) : undefined}
         </div>
@@ -414,9 +456,8 @@ function ChatThreadContent(
     return current().projection.renderRows(historyHeader());
   });
   const announcement = createMemo(() => {
-    // The row owner records the accepted announcement while rendering its rows.
     contents();
-    return current().session.liveAnnouncementText;
+    return current().session.liveAnnouncement;
   });
   return (
     <>
@@ -445,7 +486,6 @@ function ChatThreadContent(
         ref={[
           elementRef((element: HTMLDivElement) => {
             setRoot(element);
-            // Retained roots can settle before refs; bind viewport and input together here.
             const releaseViewport = input.bindViewport?.(element);
             const stopHistory = ["wheel", "touchstart", "touchmove"].map((type) =>
               listen(element, type, historyIntent, { passive: true }),
@@ -548,7 +588,6 @@ function ChatThreadContent(
           stopSelectionGesture = handleTranscriptSelectionMouseDown(event);
         }}
         onPointerDown={(event) => {
-          // Keep late floating controls from stealing the pressed content's context menu.
           if (event.button === 2 && event.target instanceof Element) {
             event.target.setPointerCapture(event.pointerId);
           }
@@ -576,7 +615,9 @@ function ChatThreadContent(
           aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
           aria-atomic="true"
         >
-          {announcement()}
+          <Show when={announcement()} keyed>
+            {(entry) => <span>{entry.text}</span>}
+          </Show>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}

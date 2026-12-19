@@ -33,8 +33,6 @@ vi.mock("node:v8", async (importOriginal) => ({
   writeHeapSnapshot: native.write,
   getHeapSpaceStatistics: () => [],
 }));
-// Mocked captures must not clear the test worker's own profiler state. Only the worker relay
-// domain reaches a real session, because it addresses the real Worker under test.
 vi.mock("node:inspector/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:inspector/promises")>();
   return {
@@ -231,7 +229,6 @@ describe("diagnostics.heapSnapshot", () => {
 
   it("writes a native snapshot without enabling heap sampling, privately and with cooldown", async () => {
     const stat = fs.stat.bind(fs);
-    // Model queued allocations running after native capture while metadata is awaited.
     vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
       const result = await stat(...args);
       if (String(args[0]).endsWith(".heapsnapshot")) {
@@ -685,9 +682,9 @@ try {
   ])("captures a native snapshot: $name", { timeout: 30_000 }, async ({ tracking }, { signal }) => {
     vi.restoreAllMocks();
     const ownerUrl = resolveRuntimeWorkerUrl(diagnosticProfileEntrypoints.snapshot);
-    let sealedPath: string | undefined;
+    let statePath: string | undefined;
     if (!tracking) {
-      sealedPath = openOpenClawStateDatabase().path + ".seal";
+      statePath = openOpenClawStateDatabase().path;
       await closeOpenClawStateDatabaseAsync();
     }
     const cpuOwnerUrl = resolveRuntimeWorkerUrl(diagnosticProfileEntrypoints.cpu);
@@ -698,14 +695,14 @@ import { Session, url } from 'node:inspector/promises';
 import path from 'node:path';
 import { captureDiagnosticHeapSnapshot } from ${JSON.stringify(ownerUrl.href)};
 const tracking = ${JSON.stringify(tracking)};
-const sealedPath = ${JSON.stringify(sealedPath)};
-let sealBefore;
+const statePath = ${JSON.stringify(statePath)};
+let stateBefore;
 if (!tracking) {
-  sealBefore = await readFile(sealedPath, 'utf8');
+  stateBefore = await readFile(statePath);
   const { captureDiagnosticCpuProfile } = await import(${JSON.stringify(cpuOwnerUrl.href)});
   const cpu = await captureDiagnosticCpuProfile({ windows: 1, windowMs: 100, signal: new AbortController().signal, hasAuthority: () => true });
   assert.equal(cpu.status, 'complete', JSON.stringify(cpu));
-  assert.equal(await readFile(sealedPath, 'utf8'), sealBefore);
+  assert.deepEqual(await readFile(statePath), stateBefore);
 }
 if (tracking) assert.equal(process.versions.bun, undefined, 'V8 tracking regression requires real Node');
 else assert.equal(process.versions.bun ?? null, ${JSON.stringify(process.versions.bun ?? null)});
@@ -717,7 +714,7 @@ try {
   const tracked = await observer?.post('Runtime.evaluate', { expression: 'globalThis.snapshotMarker' });
   const outcome = await captureDiagnosticHeapSnapshot({ signal: new AbortController().signal, hasAuthority: () => true });
   assert.equal(outcome.status, 'complete', JSON.stringify(outcome));
-  if (sealedPath) assert.equal(await readFile(sealedPath, 'utf8'), sealBefore);
+  if (statePath) assert.deepEqual(await readFile(statePath), stateBefore);
   const result = outcome.result;
   const metadata = await stat(result.path);
   assert.ok(result.sizeBytes > 0);
@@ -763,10 +760,7 @@ try {
         },
         undefined,
       );
-      expect(inspection?.startupMetrics).toMatchObject({
-        stateIntegrityCheckCount: 0,
-        stateSealCount: 1,
-      });
+      expect(inspection?.schemas).toEqual({ incompatible: [], indeterminate: [] });
     }
   });
 });

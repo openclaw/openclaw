@@ -38,7 +38,6 @@ import type {
 
 const log = createSubsystemLogger("video-generation");
 const MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS = 5_000;
-// Internal request hint for providers that perform their own final snapping.
 const SUPPORTED_DURATIONS_HINT = Symbol.for("openclaw.videoGeneration.supportedDurations");
 
 type VideoGenerationRuntimeDeps = {
@@ -46,7 +45,6 @@ type VideoGenerationRuntimeDeps = {
   listProviders?: typeof listVideoGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "debug" | "warn">;
-  /** The requester's admitted authority for tool and Gateway callers. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
@@ -57,8 +55,6 @@ function mergeVideoGenerationCapabilities<T extends VideoGenerationModeCapabilit
   overlay: T,
 ): T {
   const overlayOptions = overlay.providerOptions;
-  // Explicit empty providerOptions means "clear inherited options"; undefined
-  // means "inherit base declaration".
   const mergedProviderOptions =
     Object.hasOwn(overlay, "providerOptions") &&
     overlayOptions &&
@@ -141,7 +137,6 @@ async function runVideoGeneration(
 
   let skipWarnEmitted = false;
   const warnOnFirstSkip = (reason: string) => {
-    // Warn once; the coordinator retains every skipped candidate in attempts.
     if (!skipWarnEmitted) {
       skipWarnEmitted = true;
       logger.warn(`video-generation candidate skipped: ${reason}`);
@@ -182,7 +177,6 @@ async function runVideoGeneration(
           if (!modelCapabilities) {
             return provider;
           }
-          // Keep dynamic model capabilities local to this request/candidate.
           return {
             ...provider,
             capabilities: mergeVideoGenerationProviderCapabilities(
@@ -199,8 +193,6 @@ async function runVideoGeneration(
       };
       const activeProvider = await resolveActiveProvider();
 
-      // Guard: catalog modes and reference counts are authoritative before I/O,
-      // so fallback cannot select a model that will reject or drop the request.
       const inputImageCount = params.inputImages?.length ?? 0;
       const inputVideoCount = params.inputVideos?.length ?? 0;
       const inputAudioCount = params.inputAudios?.length ?? 0;
@@ -210,6 +202,17 @@ async function runVideoGeneration(
         inputImageCount,
         inputVideoCount,
       });
+      const supportedImageRoles =
+        modeCapabilities?.supportedImageRoles ?? activeProvider.capabilities.supportedImageRoles;
+      const inputImages =
+        supportedImageRoles === undefined
+          ? params.inputImages
+          : params.inputImages?.map((image) => {
+              const role = image.role?.trim().toLowerCase();
+              return role && ["first_frame", "last_frame", "reference_image"].includes(role)
+                ? { ...image, role }
+                : image;
+            });
       const buildCapabilityFailure = (): string | undefined => {
         const label =
           activeProvider.catalogByModel?.[candidate.model]?.label ||
@@ -225,7 +228,6 @@ async function runVideoGeneration(
           return `${label} does not support ${modeLabel}; skipping`;
         }
         if (inputImageCount > 0 || inputVideoCount > 0) {
-          // Reference inputs must be explicitly supported; never silently drop assets.
           if (!modeCapabilities || !("enabled" in modeCapabilities) || !modeCapabilities.enabled) {
             return formatUnsupportedVideoReferenceInputError({
               label,
@@ -246,6 +248,12 @@ async function runVideoGeneration(
               : `${label} supports at most ${limit} reference ${kind}(s), ${count} requested; skipping`;
           }
         }
+        for (const image of inputImages ?? []) {
+          const role = image.role;
+          if (role?.trim() && supportedImageRoles && !supportedImageRoles.includes(role)) {
+            return `${label} does not support image role ${role}. Choose a video model that supports this role.`;
+          }
+        }
         return undefined;
       };
       const capabilityMismatch = buildCapabilityFailure();
@@ -258,7 +266,6 @@ async function runVideoGeneration(
         const declaredOptions =
           modeCapabilities?.providerOptions ?? activeProvider.capabilities.providerOptions;
         const providerOptions = params.providerOptions;
-        // Missing declarations preserve passthrough; an empty declaration rejects options.
         const validateProviderOptions = (): string | undefined => {
           const label = `${candidate.provider}/${candidate.model}`;
           const keys = Object.keys(providerOptions);
@@ -296,23 +303,25 @@ async function runVideoGeneration(
         }
       }
 
-      // Explicit duration lists use normalization's nearest-value snapping instead of this cap.
       const supportedDurations = resolveVideoGenerationSupportedDurations({
         provider: activeProvider,
         model: candidate.model,
         inputImageCount,
         inputVideoCount,
       });
+      const supportsDuration =
+        modeCapabilities?.supportsDuration ?? activeProvider.capabilities.supportsDuration;
       const requestedDuration = params.durationSeconds;
-      if (typeof requestedDuration === "number" && Number.isFinite(requestedDuration)) {
+      if (
+        supportsDuration !== false &&
+        typeof requestedDuration === "number" &&
+        Number.isFinite(requestedDuration)
+      ) {
         const maxDuration =
           modeCapabilities?.maxDurationSeconds ?? activeProvider.capabilities.maxDurationSeconds;
         if (
           !supportedDurations &&
           typeof maxDuration === "number" &&
-          // Compare the normalized (rounded) duration, not the raw float, since
-          // Normalization applies Math.round before sending to the provider.
-          // A request for 4.4s against maxDurationSeconds=4 rounds to 4 and is valid.
           Math.round(requestedDuration) > maxDuration
         ) {
           const error = `${candidate.provider}/${candidate.model} supports at most ${maxDuration}s per video, ${requestedDuration}s requested; skipping`;
@@ -345,13 +354,16 @@ async function runVideoGeneration(
           ignoredOverrides.push({ key: "watermark", value: watermark });
           watermark = undefined;
         }
-        const requestedDurationSeconds = normalizeVideoGenerationDuration({
-          durationSeconds: params.durationSeconds,
+        const requestedDurationSeconds = params.durationSeconds;
+        let durationSeconds = normalizeVideoGenerationDuration({
+          durationSeconds: requestedDurationSeconds,
         });
-        const durationSeconds =
-          requestedDurationSeconds !== undefined && supportedDurations
-            ? selectSupportedVideoDuration(requestedDurationSeconds, supportedDurations)
-            : requestedDurationSeconds;
+        if (params.durationSeconds !== undefined && supportsDuration === false) {
+          ignoredOverrides.push({ key: "durationSeconds", value: params.durationSeconds });
+          durationSeconds = undefined;
+        } else if (durationSeconds !== undefined && supportedDurations) {
+          durationSeconds = selectSupportedVideoDuration(durationSeconds, supportedDurations);
+        }
         if (
           typeof requestedDurationSeconds === "number" &&
           typeof durationSeconds === "number" &&
@@ -379,7 +391,7 @@ async function runVideoGeneration(
           durationSeconds,
           audio,
           watermark,
-          inputImages: params.inputImages,
+          inputImages,
           inputVideos: params.inputVideos,
           inputAudios: params.inputAudios,
           providerOptions: params.providerOptions,
@@ -395,8 +407,6 @@ async function runVideoGeneration(
         const videos = result.videos.map((video, index) => {
           if (video.buffer?.byteLength === 0) {
             if (video.url) {
-              // URL-only video is valid; remove the unusable buffer so callers do not
-              // prefer it and persist zero bytes instead of delivering the URL.
               const { buffer: _emptyBuffer, ...urlOnlyVideo } = video;
               return urlOnlyVideo;
             }

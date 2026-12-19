@@ -1,4 +1,3 @@
-// Repairs tool policy scopes that set both allow and alsoAllow, which config validation rejects.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { hasAgentRosterProperty } from "../../../agents/agent-roster.js";
@@ -15,7 +14,6 @@ import { isToolPolicyPath, TOOL_POLICY_ROOTS } from "./legacy-tool-policy-scopes
 type PolicyRecord = Record<string, unknown>;
 type Conflict = { scope: PolicyRecord; path: string; allow: string[]; alsoAllow: string[] };
 
-/** Capture independent profile/extras inheritance before changing any supplier. */
 function collectProfileConsumers(raw: PolicyRecord): Map<object, unknown[]> {
   const consumers = new Map<object, unknown[]>();
   const globalTools = getRecord(raw.tools);
@@ -79,12 +77,9 @@ function profileDoesNotNeedExtras(profile: unknown, extras: string[]): boolean {
     return true;
   }
   const normalized = normalizeToolList(extras);
-  // Limited profiles require an explicit gateway extra for configuration reads.
   if (normalized.length > 0 && createToolPolicyMatcher({ allow: normalized })("gateway")) {
     return false;
   }
-  // Prove symbolic containment, not membership in today's finite tool catalog:
-  // plugin IDs and globs can expand differently when more tools are loaded.
   const profileTokens = new Set(normalizeToolList(policy.allow));
   return normalized.every((entry) => profileTokens.has(entry));
 }
@@ -110,7 +105,6 @@ function visitConflictingToolPolicies(value: unknown, path: string[], conflicts:
   if (!isRecord(value)) {
     return;
   }
-  // Sandbox allow and alsoAllow inherit independently; merging either scope can widen grants.
   if (path.at(-2) === "tools" && path.at(-1) === "sandbox") {
     return;
   }
@@ -133,14 +127,12 @@ function visitConflictingToolPolicies(value: unknown, path: string[], conflicts:
   }
 }
 
-/** Reports tool policy scopes that set both allow and alsoAllow, without changing them. */
 function findConflicts(value: unknown, path: string[]): Conflict[] {
   const conflicts: Conflict[] = [];
   visitConflictingToolPolicies(value, path, conflicts);
   return conflicts;
 }
 
-/** Explain unresolved intent through Doctor's finding channel, without claiming a repair. */
 export function collectToolPolicyConflictWarnings(raw: unknown): string[] {
   if (!isRecord(raw)) {
     return [];
@@ -183,7 +175,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TOOL_POLICY_CONFLICTS: LegacyConfi
             continue;
           }
           scope.allow = uniqueStrings([...allow, ...alsoAllow]);
-          // An empty array still overrides inherited extras; deleting it can widen permissions.
           scope.alsoAllow = [];
           changes.push(`Merged ${path}.alsoAllow into ${path}.allow.`);
         }

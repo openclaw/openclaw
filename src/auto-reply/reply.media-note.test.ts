@@ -1,4 +1,3 @@
-/** Tests media-note behavior as it appears through reply prompt assembly. */
 import { describe, expect, it } from "vitest";
 import { prepareReadyReply } from "./reply/get-reply-run-context.test-support.js";
 import { finalizeInboundContext } from "./reply/inbound-context.js";

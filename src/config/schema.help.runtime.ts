@@ -360,7 +360,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "nodeHost.workerRuns.isolation":
     'Select the worker-session process boundary: "none" runs directly on the node host (default); "container" requires a working Docker-compatible engine; "filesystem" restricts Linux workers to their workspace, model HOME, and temporary directory using Landlock ABI 3+. Isolation setup failures never fall back to unrestricted execution.',
   "nodeHost.workerRuns.containerImage":
-    'Optional Node 24.22.1+ or 26.12.1+ image for container-isolated workers (default: "node:24.22.1-slim"). Use a digest-pinned, private-registry, or preloaded image when needed; missing images are pulled on first use.',
+    'Optional Node 24.24.0+ or 26.15.1+ image for container-isolated workers (default: "node:24.24.0-slim"). Use a digest-pinned, private-registry, or preloaded image when needed; missing images are pulled on first use.',
   "nodeHost.browserProxy":
     "Groups browser-proxy settings for exposing local browser control through node routing. Enable only when remote node workflows need your local browser profiles.",
   "nodeHost.browserProxy.enabled":
@@ -467,6 +467,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Interval in milliseconds for periodic telemetry flush from buffers to the collector. Increase to reduce export chatter, or lower for faster visibility during active incident response.",
   "diagnostics.otel.captureContent":
     "Opt-in OTEL span content capture. Defaults to off; true captures non-system message and tool content.",
+  "diagnostics.otel.controlUi":
+    "Opt-in Control UI browser tracing (default: false). When true and traces are enabled, the Control UI loads Grafana Faro and relays its click, request and Gateway RPC spans, JS errors and web vitals through this exporter, so one trace links a click to the Gateway work it started. Browser sessions are sampled at diagnostics.otel.sampleRate; errors and web vitals also need diagnostics.otel.logs.",
   "diagnostics.cacheTrace.enabled":
     "Log cache trace snapshots for embedded agent runs (default: false).",
   "tools.exec.applyPatch.enabled":

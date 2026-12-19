@@ -124,7 +124,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
           client?.authenticatedUserProfile?.profileId,
         );
       } catch (error) {
-        // Local catalogs keep their existing client-side filter; only shared queries need this identity.
         relationError =
           error instanceof Error ? error : new Error("Profile selection failed", { cause: error });
       }
@@ -148,8 +147,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       return;
     }
     const allowHomeFallback = allowProcessHomeFallback(context.logGateway);
-    // Shared provider enumeration is not permission. Each synchronous delivery gets current
-    // caller facts and one canonical index, never the provider's pre-await planning snapshot.
     const deliveryEntries = (catalogs: SessionCatalog[]) => {
       const cfg = context.getRuntimeConfig();
       const selection = selectSessionCatalogEntryKeys(
@@ -278,8 +275,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       client,
     );
     const pending = operations.pending.get(listKey);
-    // An in-flight list may finish with its original registry after a hot reload.
-    // Delivery still applies current caller visibility; the next request refreshes registrations.
     const progress =
       pending?.progress ??
       new SessionCatalogListLifetime(
@@ -307,7 +302,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
         finishPlanning?.();
       }
       const instancesByCatalog = new Map<string, SessionCatalogInstances>();
-      // Partial lists can publish a newer host while another provider or projection still waits.
       const publishedHosts: CatalogListEnumeration["publishedHosts"] = allowPartialResults
         ? new Map()
         : undefined;
@@ -315,7 +309,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       const finishProvider = diagnostics?.startWait("provider");
       let catalogList: SessionCatalog[];
       try {
-        // Plugin availability callbacks retain synchronous executable resolution contracts.
         await prepareShellPathFromLoginShell({ env: process.env });
         progress.assertCurrent();
         catalogList = await Promise.all(
@@ -352,7 +345,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                     operations.pages.get(providerKey)?.error,
                     createTarget,
                   );
-                  // The final response also reconciles these snapshots if a slow client drops a frame.
                   progress.publish(catalog, providerInstances);
                 };
                 let catalog: SessionCatalog;
@@ -410,7 +402,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
     };
     const operation = pending?.result ?? enumerate();
     const entry = pending ?? { progress, result: operation };
-    // Coalesce only concurrent requests; each subsequent list sees current provider rows.
     if (!pending) {
       operations.pending.set(listKey, entry);
     }

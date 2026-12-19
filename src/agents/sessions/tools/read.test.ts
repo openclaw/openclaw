@@ -8,10 +8,10 @@ import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promi
 import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import { runNodeScript } from "../../../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeyResolution,
@@ -72,17 +72,13 @@ async function expectReadText(
 }
 
 async function queuedRead(tempDir: string, writePath: string, readPath: string, content: string) {
-  const blockerStarted = createDeferred();
-  const releaseBlocker = createDeferred();
+  const blockerGate = createEnteredGate();
   const readAccess = vi.fn(async (absolutePath: string) => await fs.access(absolutePath));
   const blocker = withFileMutationQueueKeyResolution(
     resolveFileMutationQueueKey(writePath),
-    async () => {
-      blockerStarted.resolve();
-      await releaseBlocker.promise;
-    },
+    blockerGate.wait,
   );
-  await blockerStarted.promise;
+  await blockerGate.entered;
   const writeResult = createWriteTool(tempDir).execute(
     "write",
     { path: writePath, content },
@@ -95,7 +91,7 @@ async function queuedRead(tempDir: string, writePath: string, readPath: string, 
   void readResult.catch(() => {});
   await nextTurn();
   expect(readAccess).not.toHaveBeenCalled();
-  releaseBlocker.resolve();
+  blockerGate.release();
   await blocker;
   const [, result] = await Promise.all([writeResult, readResult]);
   return { result, readAccess };

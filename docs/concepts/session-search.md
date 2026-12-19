@@ -79,6 +79,11 @@ Title searches treat punctuation and repeated whitespace as word separators, so
 controls**. The command palette uses the same matching rule when grouping results
 under Sessions or Messages. Identifier searches retain their literal matching.
 
+When you keep typing while a session list search is in progress, the command
+palette sends only your latest query after that search finishes. Live sessions
+and archived titles have separate requests, so a slow archive lookup doesn't
+delay live results.
+
 Control UI message searches match the final word as a prefix while requiring the
 preceding words in full. For example, `session communi` finds **session
 communication**. The agent-facing `sessions_search` tool keeps exact-word matching.
@@ -117,7 +122,7 @@ SQLite search uses its Unicode word tokenizer with diacritic removal. PostgreSQL
 search uses the `simple` text configuration with `unaccent`, retaining literal
 word, phrase, and prefix matching. Its native ranking is engine-local, so scores
 and result order can differ from SQLite. See
-[PostgreSQL search](/reference/database-engines#search-on-postgresql) for extension
+[PostgreSQL search](/gateway/postgresql#search-on-postgresql) for extension
 requirements and supported modes.
 
 If a durable transcript search returns no word matches, Chinese, Japanese, and

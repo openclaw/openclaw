@@ -25,7 +25,6 @@ const REFRESH_MESSAGE = [
   "Do not acknowledge this request or send a chat reply. The updated card is the response. After updating it, continue work only if it was already active.",
 ].join("\n");
 
-/** Reuse chat admission/steering with the original principal, never an elevated synthetic client. */
 export async function requestProgressCardRefresh(
   invocation: GatewayRequestHandlerOptions,
   target: { sessionKey: string; agentId: string },
@@ -33,7 +32,6 @@ export async function requestProgressCardRefresh(
   idempotencyKey: string,
   readCard: (requestAuthority?: SessionMutationAuthorization) => Promise<ProgressCard | null>,
 ): Promise<void> {
-  // Chat admission takes the request's reference; refresh still checks authority after it returns.
   const releaseAuthorization = invocation.sessionMutationAuthorization?.retain?.();
   using _ = { [Symbol.dispose]: () => releaseAuthorization?.() };
   const runId = `progress-card-refresh:${sha256Hex(JSON.stringify([target.agentId, target.sessionKey, idempotencyKey]))}`;
@@ -76,7 +74,6 @@ export async function requestProgressCardRefresh(
         }
         return REFRESH_FAILED;
       },
-      // Active steering inherits the current turn’s tools; a standalone refresh cannot resume work.
       toolsAllow: [
         "progress_card",
         "read",
@@ -94,11 +91,8 @@ export async function requestProgressCardRefresh(
   }
   const [ok, payload, error, meta] = response;
   const result = asOptionalRecord(payload);
-  // A lost ACK can be retried after the new card is already written. Keep
-  // the original baseline in the existing bounded Gateway dedupe owner.
   const receipt = asOptionalRecord(invocation.context.dedupe.get(receiptKey)?.payload);
   const revision = typeof receipt?.revision === "number" ? receipt.revision : card.revision;
-  // Completion can overtake this retry's initial card read during chat admission.
   const currentCard =
     ok && result?.status === "completed" && card.revision <= revision
       ? await readCard(invocation.sessionMutationAuthorization)

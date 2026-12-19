@@ -8,7 +8,6 @@ import {
   type NavigationAutoCollapse,
 } from "./navigation-auto-collapse.ts";
 
-/** Synchronous shell state publishes revisions; Solid commits settle its DOM waiters. */
 export abstract class ShellPresentation {
   mobileGatewayStatus: GatewayStatusProps | null = null;
   connectionRecovery = false;
@@ -118,7 +117,6 @@ export abstract class ShellPresentation {
   readonly setNativeHistoryState = this.nativeHistory[1];
 
   protected syncConnectionFeedback(kind: GatewayStatusProps["kind"]): void {
-    // Only a kind transition replaces the brief recovery row and avatar flag timers.
     if (kind !== this.connectionKind) {
       const previous = this.connectionKind;
       const wasRecovery = this.connectionRecovery;

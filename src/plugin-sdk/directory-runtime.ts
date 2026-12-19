@@ -1,4 +1,3 @@
-/** Shared directory listing helpers for plugins that derive users/groups from config maps. */
 export type { DirectoryConfigParams } from "../channels/plugins/directory-types.js";
 export type {
   ChannelDirectoryEntry,
@@ -30,7 +29,6 @@ export {
 export { createRuntimeDirectoryLiveAdapter } from "../channels/plugins/runtime-forwarders.js";
 export { inspectReadOnlyChannelAccount } from "../channels/read-only-account-inspect.js";
 
-// Resolves id and provider-specific allowlist entries against one directory snapshot.
 export function resolveDirectoryAllowlistEntries<
   TParsed extends { id?: string },
   TLookup,

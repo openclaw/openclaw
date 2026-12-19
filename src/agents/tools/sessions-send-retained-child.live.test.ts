@@ -128,7 +128,6 @@ describeLive("retained native child continuation", () => {
             });
           };
           await notify("recent");
-          // Age only temporal facts produced by the real run, not lineage or authorization.
           const old = Date.now() - 31 * 60_000;
           await mutateSubagentRuns([childRun.runId], () => ({
             value: undefined,
@@ -281,7 +280,6 @@ describeLive("retained native child continuation", () => {
                       gateway.request("agent.wait", { runId: running.runId, timeoutMs: 100 }),
                   }),
                 );
-                // Acceptance precedes reactivation. The held exec proves its owner writes have settled.
                 await registerSubagentRun({
                   runId: running.runId,
                   childSessionKey: child,
@@ -393,7 +391,6 @@ describeLive("retained native child continuation", () => {
               }
             }
             if (foreignRunId) {
-              // Preserve the success assertion without masking the original failure in cleanup.
               expect(foreignOutcome?.status).toBe("ok");
             }
           }

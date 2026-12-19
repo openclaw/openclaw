@@ -41,8 +41,6 @@ type RequestRecord = {
   callsite?: string;
 };
 
-// Materialize external GitHub responses before starting any consumer. The
-// subprocess never imports fixture clients or receives an authenticated owner.
 export async function createNpmCliProcessFixture(
   root: string,
   plugins = "",
@@ -406,7 +404,6 @@ export async function createNpmCliProcessFixture(
     { mode: 0o755 },
   );
   const save = () => {
-    // Every CLI call is synchronous, so no reader remains while the fixture changes.
     rmSync(responseDirectory, { recursive: true, force: true });
     mkdirSync(responseDirectory);
     for (const [route, response] of Object.entries(responses)) {
@@ -455,7 +452,6 @@ export async function createNpmCliProcessFixture(
       process.execPath,
       ["--import", transport, cli, ...args, "--source-sha", f.c, "--github-output", output],
       {
-        // Publisher jobs contain only trusted tooling, not the source extensions.
         cwd: directory,
         encoding: "utf8",
         timeout: 60_000,
@@ -488,8 +484,6 @@ export async function createNpmCliProcessFixture(
     run,
     authorize: (invocation: string, replay = true, index = 0) =>
       run(invocation, ["authorize", "--package", JSON.stringify(packages[index])], replay),
-    // Match the workflow: load takes its roster selection from the CLI option,
-    // while the environment selection binds the adoption/evidence request.
     preview: (invocation = "preview") =>
       run(
         invocation,
@@ -509,7 +503,6 @@ export async function createNpmCliProcessFixture(
         false,
       ),
     sealCarrier() {
-      // This emulates only GitHub's upload/download transport, not a verifier.
       const payload = JSON.parse(readFileSync(evidence, "utf8"));
       const archive = makeStoredZip({ "plugin-npm-evidence.json": JSON.stringify(payload) });
       carrierDigest = digest(archive);

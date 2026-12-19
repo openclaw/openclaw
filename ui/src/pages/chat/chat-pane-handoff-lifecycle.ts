@@ -12,9 +12,11 @@ export type PaneSessionHandoff = {
   goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
   attachments: ChatAttachment[];
+  editorAttachmentsIncomplete?: boolean;
   composerFallbacks?: Record<string, ChatComposerMemoryFallback>;
   draft: string;
   mentions?: readonly HumanMention[];
+  focus?: boolean;
   send?: boolean;
 };
 
@@ -26,7 +28,6 @@ export type PendingPaneSessionHandoff = {
 };
 
 export const PANE_SESSION_HANDOFF_TTL_MS = 30_000;
-// The app scopes one-shot transfers; deletion needs synchronous access before chat loads.
 export const paneSessionHandoffs = new WeakMap<
   ApplicationContext,
   Map<string, PendingPaneSessionHandoff[]>

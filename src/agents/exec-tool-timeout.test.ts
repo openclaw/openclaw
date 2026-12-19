@@ -15,7 +15,21 @@ describe("resolveExecLifetime", () => {
     });
   });
 
-  it("keeps a node model timeout below the default as its kill deadline", () => {
-    expect(resolveNodeExecTimeouts(30, 1800).runTimeoutMs).toBe(30_000);
-  });
+  it.each([
+    [5, undefined, 5_000, 10_000, 15_000],
+    [5, "app", 5_000, 30_000, 35_000],
+    [30, "app", 30_000, 55_000, 60_000],
+    [undefined, "app", 120_000, 145_000, 150_000],
+    [0, "app", 0, 125_000, 130_000],
+    [2_147_483, "app", 2_147_483_000, 2_147_483_647, 2_147_483_647],
+  ] as const)(
+    "keeps the command deadline separate from the %s second %s node transport",
+    (seconds, host, runTimeoutMs, invokeDeadlineMs, invokeWaitMs) => {
+      expect(resolveNodeExecTimeouts(seconds, 120, host)).toEqual({
+        runTimeoutMs,
+        invokeDeadlineMs,
+        invokeWaitMs,
+      });
+    },
+  );
 });

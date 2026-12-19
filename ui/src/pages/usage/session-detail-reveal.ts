@@ -2,13 +2,8 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 
 const isPhoneWidth = () => globalThis.matchMedia?.("(max-width: 640px)").matches ?? false;
-/** Long enough for the report a selection refetches; any touch or scroll ends it sooner. */
 const FOLLOW_MS = 4000;
 
-/**
- * Stacked on a phone, the detail panel opens thousands of pixels below the tapped row, where
- * the tap would show nothing. Only a row tap reveals it, and only its X returns to that row.
- */
 export function createSessionDetailReveal() {
   let detail: HTMLElement | undefined;
   let row: HTMLElement | undefined;
@@ -17,7 +12,6 @@ export function createSessionDetailReveal() {
   let pendingKey: string | undefined;
   let returning = false;
   let stopFollowing: (() => void) | undefined;
-  // Selecting refetches the report, so the content above collapses and returns after the tap.
   const bringIntoView = (target: HTMLElement, block: ScrollLogicalPosition) => {
     stopFollowing?.();
     const scroll = () => target.scrollIntoView({ block, behavior: resolveScrollBehavior() });
@@ -62,7 +56,6 @@ export function createSessionDetailReveal() {
     closing: () => {
       returning = true;
     },
-    /** Runs once the rendered panel reflects `key`, or its absence after closing. */
     settle: (key: string | undefined) => {
       if (key) {
         returning = false;

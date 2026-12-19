@@ -22,12 +22,10 @@ export function createNodeWorkerBundleTransferService() {
       onProgress?: ArtifactTransferCapability["onProgress"];
       onInterrupted?: ArtifactTransferCapability["onInterrupted"];
     }): { token: string; input: NodeWorkerBundleInstallInput } {
-      // The caller's live-authority check owns the node binding.
       const { token } = transfer.prepare({
         ...params,
         artifactKey: params.artifact.bundleHash,
         ttlMs: workerBootstrapOperationTimeoutMs(params.artifact),
-        // Allow ranged resumes, bounded by the size-derived lifetime and exact live owner.
         maxServes: 256,
       });
       return {

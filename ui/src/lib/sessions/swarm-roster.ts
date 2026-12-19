@@ -44,7 +44,6 @@ export function mergeSwarmSessionRows(
   for (const rows of rowSources) {
     for (const row of rows) {
       const current = merged.get(row.key);
-      // Ties prefer the later source without changing the first insertion position.
       if (!current || (row.updatedAt ?? 0) >= (current.updatedAt ?? 0)) {
         merged.set(row.key, row);
       }
@@ -59,7 +58,10 @@ export async function hydrateSwarmSessionRows(params: {
   isCurrent: () => boolean;
   initialResult?: SessionsListResult;
 }): Promise<GatewaySessionRow[] | null> {
-  const rows = await fetchChildSessionRows({ ...params, pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE });
+  const rows = await fetchChildSessionRows({
+    ...params,
+    query: childSessionListQuery(params.parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+  });
   const runtimeSampledAt = Date.now();
   return rows?.map((row) => params.sessions.inheritRow({ ...row, runtimeSampledAt }, row)) ?? null;
 }
@@ -81,16 +83,9 @@ type SwarmRead = "parent" | "children";
 export class SwarmRosterHydrator {
   private readonly listeners = new Set<() => void>();
   rows: GatewaySessionRow[] = [];
-  /** True once the child query has filled `rows`; the seed can hold only some children. */
   hydrated = false;
-  /** A parent-named child still needs a read that started after its announcement. */
   pendingChildRead = false;
-  /**
-   * True once the first child read has answered. Unlike `hydrated`, a launch's
-   * re-read keeps it, so it marks when seeded ancestry has been replaced.
-   */
   childrenRead = false;
-  /** A settled failed read must not keep cached activity ahead of live parent facts. */
   childrenUnavailable = false;
   private key = "";
   private generation = 0;
@@ -116,7 +111,6 @@ export class SwarmRosterHydrator {
   private parentRefreshQueued = false;
   private parentRefreshForced = false;
   private publishingParentRead = false;
-  /** Parent-named children the child query has already been asked to bring in. */
   private readonly requestedChildren = new Set<string>();
 
   subscribe(notify: () => void): () => void {
@@ -141,8 +135,6 @@ export class SwarmRosterHydrator {
     }
     this.params = params;
     if (changed) {
-      // The seed only fills the initial frame. The observed child query owns all
-      // subsequent membership and field updates, including removals and denials.
       this.childRows = params
         .currentRows()
         .filter((row) => !areUiSessionKeysEquivalent(row.key, params.parentKey));
@@ -152,8 +144,6 @@ export class SwarmRosterHydrator {
     if (this.children || this.timer !== null) {
       return;
     }
-    // Start the optional roster read after this publication, alongside rendering.
-    // A fixed dwell lets the read interrupt the first interaction in fast panes.
     this.timer = setTimeout(() => this.connect(), 0);
   }
 
@@ -196,7 +186,6 @@ export class SwarmRosterHydrator {
         }
       },
     );
-    // Parent counts remain independent of the optional child-name page.
     void this.readParent();
     this.refreshChildren(true);
   }
@@ -216,16 +205,8 @@ export class SwarmRosterHydrator {
     });
   }
 
-  /**
-   * A launch reaches the parent row at once, but the child query only re-reads
-   * on its paced schedule. Read it now, and keep the wait generic until that
-   * read answers, so it cannot count children it has not seen. Each named
-   * child is asked for once: one the list never returns, such as an archived
-   * child, must not hide the count again or keep the list re-reading.
-   */
   private refreshNewChildren(): void {
     if (!this.childrenRead) {
-      // The first read is still loading every child.
       return;
     }
     const held = new Set(this.childRows.map((row) => row.key));
@@ -239,7 +220,6 @@ export class SwarmRosterHydrator {
       this.requestedChildren.add(key);
     }
     this.hydrated = false;
-    // An already-running read cannot cover children named after it started.
     this.requiredChildReadVersion = this.childReadVersion + 1;
     this.pendingChildRead = true;
     this.refreshChildren();
@@ -318,8 +298,6 @@ export class SwarmRosterHydrator {
     const isCurrent = () => generation === this.generation && parent === this.parent;
     const reconcile = parent.captureReconcile();
     const publish = (row: GatewaySessionRow | undefined) => {
-      // The describe publishes synchronously through its observation. Only external
-      // summaries should queue replacement work behind this same read.
       this.publishingParentRead = true;
       let outcome: ReturnType<typeof reconcile>;
       try {
@@ -380,8 +358,6 @@ export class SwarmRosterHydrator {
       return;
     }
     this.childResult = result;
-    // List listeners run before row listeners, but the observation already holds
-    // this frame's parent. Comparing the prior callback's row re-describes every child update.
     const observedParent = this.parent?.row;
     const previousChildren = new Map(this.childRows.map((row) => [row.key, row]));
     const described = new Map(
@@ -422,16 +398,12 @@ export class SwarmRosterHydrator {
         (initialGroupSizes.get(group.groupId) ?? 0) >
         group.queued + group.running + group.done + group.failed,
     );
-    // Reuse a parent read that already observed this child change. Equal aggregate
-    // counts alone cannot prove unchanged membership outside the primary page.
     const missingDetail = changedMembers.some((row) => {
       const member = described.get(row.key);
       if (!member && !this.childrenRead) {
         const group = observedParent?.swarm?.groups.find(
           (candidate) => candidate.groupId === row.swarmGroupId,
         );
-        // Boot's retained children extend beyond the descriptor's bounded window.
-        // Only a complete displayed group certifies an individual missing member.
         if (
           !group ||
           group.children?.length !== group.queued + group.running + group.done + group.failed
@@ -439,7 +411,6 @@ export class SwarmRosterHydrator {
           return false;
         }
       }
-      // Provider status cannot settle a collector; its parent summary owns progress.
       return row.swarmGroupId && member?.groupId !== row.swarmGroupId;
     });
     if (
@@ -449,7 +420,6 @@ export class SwarmRosterHydrator {
         initialGroupGrowth ||
         initialUnlistedActiveGroups.size > (observedParent.swarm?.otherActiveGroups ?? 0))
     ) {
-      // Child membership can change without invalidating the parent's descriptor revision.
       void this.readParent(true);
     }
     const generation = this.generation;
@@ -475,7 +445,6 @@ export class SwarmRosterHydrator {
         if (!this.pendingChildRead) {
           this.recovered("children");
         }
-        // A child launched during this read is still missing from it.
         this.refreshNewChildren();
         this.publish();
       })

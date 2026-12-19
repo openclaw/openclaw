@@ -145,12 +145,10 @@ export async function readBundledArtwork(layer: Locator) {
 }
 
 export async function expectMobileComposer(composer: Locator) {
-  // Sample the final editor surface, after its focus-triggered height reveal.
   await composer.evaluate(finishElementAnimations);
   const layout = await composer.evaluate((element) => {
     const rect = element.getBoundingClientRect();
     const textarea = element.querySelector("textarea");
-    // Chat keeps a hidden desktop action beside the mobile primary action.
     const action = [
       ...element.querySelectorAll<HTMLButtonElement>(
         ".chat-send-btn--send, .new-session-page__start-submit",

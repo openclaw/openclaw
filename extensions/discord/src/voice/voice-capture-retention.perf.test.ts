@@ -3,8 +3,6 @@ import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
-// Run with OPENCLAW_VOICE_CAPTURE_MEASURE=1 to emit owner timing/allocation evidence.
-// The SDK socket and transcription service are synthetic; Opus decode and WAV I/O are real.
 defineDiscordVoiceTests((h) => {
   const { expect, it, vi } = h;
   it("releases four full-size partial recordings after packet inactivity", async () => {
@@ -17,7 +15,6 @@ defineDiscordVoiceTests((h) => {
     const sink = vi.fn();
     await h.startTranscripts(manager, sink);
     const entry = h.getSessionEntry(manager);
-    // Retain the recording objects so cleanup must clear their owned chunks.
     const recordings = new Set<InstanceType<typeof DiscordVoiceRecording>>();
     let allocatedPcm = 0;
     const decoded = createDeferred<void>();
@@ -55,7 +52,6 @@ defineDiscordVoiceTests((h) => {
       }
       const cpuStart = process.cpuUsage();
       const start = performance.now();
-      // 4,900 real 20 ms Opus frames per speaker, below the default 20 MiB upload cap.
       for (let frame = 0; frame < 4_900; frame++) {
         for (const stream of streams) {
           stream.write(Buffer.from([0xf8, 0xff, 0xfe]));
@@ -68,12 +64,10 @@ defineDiscordVoiceTests((h) => {
       const feedMs = performance.now() - start;
       const feedCpu = process.cpuUsage(cpuStart);
       const before = { reservations: entry.capture.size, retainedPcm: retainedPcm() };
-      // Stagger silence expiry so disk work settles below the shared 64 MiB WAV budget.
       for (let speaker = 0; speaker < 4; speaker++) {
         connection.receiver.speaking.emit("end", `speaker-${speaker}`);
         await vi.advanceTimersByTimeAsync(1);
       }
-      // Lose the corresponding end events on the renewed subscriptions' activity.
       for (let speaker = 0; speaker < 4; speaker++) {
         connection.receiver.speaking.emit("start", `speaker-${speaker}`);
         await vi.advanceTimersByTimeAsync(1);

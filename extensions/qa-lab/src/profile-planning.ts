@@ -65,11 +65,19 @@ export function resolveQaRunProfileMembership(
   const scenarioBySourcePath = new Map(
     scenarios.map((scenario) => [scenario.sourcePath, scenario] as const),
   );
-  const categoryScenarioRefs = new Set(categories.flatMap((category) => category.scenarioRefs));
+  // Category inventory includes advisory references. A filtered run needs a primary
+  // owner of the same ID in both the requested scope and the profile.
+  const profileIds = new Set(profile.coverageIds);
+  const scopedIds =
+    opts.surface?.trim() || opts.category?.trim()
+      ? new Set(
+          categories.flatMap((category) => category.coverageIds).filter((id) => profileIds.has(id)),
+        )
+      : undefined;
   const profileScenarios = profile.scenarioRefs
-    .filter((scenarioRef) => categoryScenarioRefs.has(scenarioRef))
     .map((scenarioRef) => scenarioBySourcePath.get(scenarioRef))
-    .filter((scenario): scenario is QaSeedScenarioWithSource => scenario !== undefined);
+    .filter((scenario): scenario is QaSeedScenarioWithSource => scenario !== undefined)
+    .filter((scenario) => !scopedIds || scenario.coverage?.primary.some((id) => scopedIds.has(id)));
   const requestedScenarioIds = uniqueStrings(
     (opts.scenarioIds ?? []).map((scenarioId) => scenarioId.trim()).filter(Boolean),
   );
@@ -107,7 +115,6 @@ export function resolveQaRunProfileExecutionSelection(params: {
     if (params.executionKind && scenario.execution.kind !== params.executionKind) {
       reasons.push(`execution.kind=${params.executionKind}`);
     }
-    // qa-channel is the built-in harness channel, so another driver cannot implement it.
     if (
       scenario.execution.channels?.length === 1 &&
       scenario.execution.channels[0] === "qa-channel" &&

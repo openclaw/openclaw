@@ -112,7 +112,6 @@ test("projects Tool Search names for live and history activity without changing 
   const result = toolResult(tool.toolCallId, tool.name, {
     details: { status: "completed", exitCode: 2 },
   });
-  // Presentation must not reinterpret the dispatcher's result as a native exec result.
   expect(
     projectAgentToolActivity({ ...tool, phase: "result", result, isError: false }),
   ).toMatchObject({ name: "exec", status: "completed" });

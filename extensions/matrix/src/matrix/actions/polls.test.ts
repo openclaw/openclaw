@@ -1,12 +1,11 @@
-// Matrix tests cover polls plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import type { MatrixClient } from "../sdk.js";
 import { voteMatrixPoll } from "./polls.js";
 
-function createPollClient(pollContent?: Record<string, unknown>) {
+function setupVote() {
   const getEvent = vi.fn(async () => ({
     type: "m.poll.start",
-    content: pollContent ?? {
+    content: {
       "m.poll.start": {
         question: { "m.text": "Favorite fruit?" },
         max_selections: 1,
@@ -19,25 +18,17 @@ function createPollClient(pollContent?: Record<string, unknown>) {
   }));
   const sendEvent = vi.fn(async () => "$vote1");
 
-  return {
-    client: {
-      getEvent,
-      sendEvent,
-      stop: vi.fn(),
-    } as unknown as MatrixClient,
-    getEvent,
-    sendEvent,
-  };
+  const client = { getEvent, sendEvent, stop: vi.fn() } as unknown as MatrixClient;
+  const vote = (optionIndex: number) =>
+    voteMatrixPoll("room:!room:example.org", "$poll", { client, optionIndex });
+  return { vote, getEvent, sendEvent };
 }
 
 describe("matrix poll actions", () => {
   it("votes by option index against the resolved room id", async () => {
-    const { client, getEvent, sendEvent } = createPollClient();
+    const { vote, getEvent, sendEvent } = setupVote();
 
-    const result = await voteMatrixPoll("room:!room:example.org", "$poll", {
-      client,
-      optionIndex: 2,
-    });
+    const result = await vote(2);
 
     const responseType = "org.matrix.msc3381.poll.response";
     expect(getEvent).toHaveBeenCalledWith("!room:example.org", "$poll");
@@ -60,14 +51,9 @@ describe("matrix poll actions", () => {
   });
 
   it("rejects option indexes that are outside the poll range", async () => {
-    const { client, sendEvent } = createPollClient();
+    const { vote, sendEvent } = setupVote();
 
-    await expect(
-      voteMatrixPoll("room:!room:example.org", "$poll", {
-        client,
-        optionIndex: 3,
-      }),
-    ).rejects.toThrow("out of range");
+    await expect(vote(3)).rejects.toThrow("out of range");
 
     expect(sendEvent).not.toHaveBeenCalled();
   });

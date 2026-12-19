@@ -1,9 +1,5 @@
-import {
-  resolveUiTypeScriptPath,
-  uiTypeScriptPathGlob,
-} from "../../test/vitest/vitest.ui-paths.mjs";
+import { uiTypeScriptPathGlob } from "../../test/vitest/vitest.ui-paths.mjs";
 
-// Styles are imported by these page owners; the runtime import graph omits CSS.
 const pageStyles = {
   about: [
     "ui/src/styles/about.css",
@@ -23,7 +19,7 @@ const pageStyles = {
   ],
   agents: [
     "ui/src/styles/agents.css",
-    "ui/src/styles/dreams.css",
+    "ui/src/styles/memory-wiki-panel.css",
     "ui/src/styles/settings-controls.css",
     "ui/src/styles/settings.css",
     "ui/src/styles/sidebar-markdown.css",
@@ -172,10 +168,6 @@ const pageStyles = {
   worktrees: ["ui/src/styles/settings-controls.css", "ui/src/styles/settings.css"],
 } as const;
 
-// Browser tests load route modules through the served bundle, outside their import graph.
-// Route entries select their probes; leaves use declared component ownership and direct runtime imports.
-// These roots supplement transitive test/helper imports; unlisted cases retain hourly/release proof.
-// watchGlobs also record stylesheet edges omitted by the JavaScript import graph.
 type UiE2eOwnerWatch = {
   testFile: string;
   ownerRoots: readonly string[];
@@ -189,8 +181,6 @@ const sessionMenuOwnerRoots = [
   "ui/src/pages/chat/components/chat-header-session-menu.ts",
 ] as const;
 
-// Transcript virtualization sits several hops below the chat route. Direct imports
-// of these owners reach message reveal, Solid render lifecycle, and row geometry.
 const chatTranscriptOwnerRoots = [
   "ui/src/pages/chat/components/chat-transcript-controller.ts",
   "ui/src/pages/chat/components/chat-transcript-layout-solid.tsx",
@@ -212,7 +202,6 @@ function pageWatch(
 }
 
 const ownerWatches: readonly UiE2eOwnerWatch[] = [
-  pageWatch("ui/src/e2e/activity-current-work.e2e.test.ts", ["activity", "chat"]),
   pageWatch(
     "ui/src/e2e/activity-polish.e2e.test.ts",
     ["activity"],
@@ -235,6 +224,15 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/lib/session-pull-requests.ts",
       "ui/src/pages/activity/activity-page.tsx",
       "ui/src/pages/activity/session-activity-git.ts",
+    ],
+  ),
+  // Running and queued work on entry and reconnect, before browser events arrive.
+  pageWatch(
+    "ui/src/e2e/activity-session-refresh.e2e.test.ts",
+    ["activity", "chat"],
+    [
+      "ui/src/pages/activity/activity-page-state.ts",
+      "ui/src/pages/activity/session-activity-owner.ts",
     ],
   ),
   pageWatch("ui/src/e2e/activity-session-recaps.e2e.test.ts", ["activity"]),
@@ -671,7 +669,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/components/tooltip.ts",
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -710,7 +708,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/lib/chat/outbox-store.ts",
       "ui/src/pages/chat/components/chat-sent-comments.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch("ui/src/e2e/chat-send-ack-ownership.e2e.test.ts", ["chat", "config"]),
@@ -726,7 +724,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     [
       "ui/src/pages/chat/chat-pane.ts",
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -734,7 +732,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -744,7 +742,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       ...sessionMenuOwnerRoots,
       "ui/src/components/command-palette.tsx",
       "ui/src/pages/chat/chat-pane.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -761,7 +759,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -786,7 +784,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -1559,7 +1557,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["chat", "terminal"],
     [
       "ui/src/pages/chat/components/chat-header-session-menu.ts",
-      "ui/src/pages/chat/components/chat-session-rail.ts",
+      "ui/src/pages/chat/chat-pane-side-panels.ts",
     ],
   ),
   pageWatch(
@@ -2099,14 +2097,9 @@ export const UI_E2E_OWNER_WATCHES: readonly UiE2eOwnerWatch[] = ownerWatches.map
 }));
 
 export const UI_E2E_SMOKE_TEST_FILES: readonly string[] = [
-  // Always run cold history admission, exact session URLs, and desktop/mobile draft and IME preservation.
   "ui/src/e2e/control-ui-route-readiness.e2e.test.ts",
-  // Always run send/steer failure ownership and the active Stop target through the real composer.
   "ui/src/e2e/chat-send-ack-ownership.e2e.test.ts",
-  // Always run draft creation and reject late completion after navigation revokes its owner.
   "ui/src/e2e/new-session-page.provisional-navigation.e2e.test.ts",
-  // Always run credential apply/reconnect, stale-target replacement, and persisted session settings.
   "ui/src/e2e/connection-settings.e2e.test.ts",
-  // Always run a settings edit through rendered CSS, persistence, and reset.
   "ui/src/e2e/appearance-accent-selection.e2e.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];

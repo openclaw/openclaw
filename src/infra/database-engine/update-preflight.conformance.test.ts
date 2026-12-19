@@ -82,7 +82,6 @@ vi.mock("../worker-task-pool.js", async (importOriginal) => {
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
-// The suite owns shared inputs so a failed case drain prevents their later removal.
 const suiteLifetime = createFixtureLifetime();
 const caseLifetime = createFixtureLifetime();
 afterAll(() => suiteLifetime.cleanup());
@@ -196,7 +195,6 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
   );
 
   beforeEach(() => {
-    // Vitest resets environment stubs before each case, including those set during fixture setup.
     for (const key of [
       "HOME",
       "OPENCLAW_STATE_DIR",
@@ -207,7 +205,6 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
       vi.stubEnv(key, env[key]);
     }
   });
-  // A timeout rejects Vitest's wrapper before the original body releases its owner.
   afterEach(() => suiteLifetime.verifyCleanup(() => caseLifetime.cleanup()));
   afterAll(async () => {
     await suiteLifetime.verifyCleanup(() => caseLifetime.cleanup());
@@ -387,7 +384,6 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
           fileURLToPath(new URL("../../../extensions", import.meta.url)),
         );
         const pluginRoots: string[] = [];
-        // Descriptor loading precedes publishing the complete plugin fixture config.
         vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
         vi.stubEnv(
           "OPENCLAW_BUNDLED_PLUGINS_DIR",
@@ -536,7 +532,6 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
         }),
       200_000,
     );
-    // Green CI runs 39068774273/39071119824 measured p95 at 94s before worker reuse.
     it(
       "captures a retained PostgreSQL agent and restores local credentials after candidate failure while preserving current update history",
       () =>

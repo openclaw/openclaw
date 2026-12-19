@@ -38,8 +38,6 @@ async function receiveStagedPath(port: MessagePort): Promise<string> {
 }
 
 export async function stageContainerEnvFile(content: string) {
-  // The broker keeps the original descriptors through engine consumption.
-  // Its independent resource does not occupy an execution worker in that interval.
   const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
   const resource = await source.captureIndependentResource(
     resolveRuntimeProcessEntrypointUrl("containerEnvFileResource"),

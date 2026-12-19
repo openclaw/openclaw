@@ -1,32 +1,3 @@
-/**
- * Exercise real workspace worker commits and check settled-row retention.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/local-workspace-retention.ts
- *   [--iterations 1000] [--files 100000] [--batch 100] [--allocation]
- *   [--snapshot <file>] [--scope single|per-write]
- *   [--source-dir <baseline-root>]
- * The optional source root supplies both local-workspace-store.ts and
- * local-workspace-publication.ts at their original repository-relative paths.
- * Add --reconcile --iterations 10 for real Git projection checkpoints; --files
- * creates that many files and --edits (default 1000) changes files each cycle.
- * Add --quiesce --iterations 1000 to measure real projection custody with no
- * runtime, or --quiesce --sandbox-image openclaw-sandbox:bookworm-slim
- * --iterations 20 for a private Docker runtime's actual pause/resume lifecycle.
- * Quiescence source overrides also include local-workspace-quiescence.ts. Its
- * row revision delta counts durable pause receipts; rerun --allocation separately.
- *
- * Uses synthetic inventory strings (or a synthetic Git checkout with --reconcile)
- * in isolated .local state; no operator state, Gateway listener or provider.
- * Forced-GC heap/old-space and weak
- * row counts distinguish retained history from allocation churn. CPU is measured
- * only around writes; allocation profiling is opt-in and must run separately.
- * The current row may survive; rows from earlier batches should be collectible.
- * --failure error|abort|supersede|timeout|abandon|lost-reply exercises real
- * worker failure boundaries; --retain-admissions deliberately retains finished
- * handles to test whether their callbacks still capture old workspace payloads.
- * Timeout means caller deadline cancellation, not a native admission deadline.
- * --reconcile --failure oversized preserves a sparse 64 MiB + 1 byte artifact
- * across repeated rejected checkpoints. Use ten cycles for this filesystem case.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -49,7 +20,7 @@ import workerThreads, { MessagePort } from "node:worker_threads";
 import { transformSync } from "esbuild";
 import type { SqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import type { DomainScope } from "../../src/state/openclaw-state-worker-store.types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -116,7 +87,6 @@ const hooks = registerHooks({
       const original = new URL(url);
       if (!original.searchParams.has("retentionOriginal")) {
         original.searchParams.set("retentionOriginal", "1");
-        // Same operation/execute boundary as sqliteWorkerOwnerProbe.command in tests.
         return {
           format: "module",
           source: `
@@ -231,7 +201,6 @@ Object.assign(globalThis, {
       intercepted++;
       if (values.failure === "timeout") {
         const signal = AbortSignal.timeout(1);
-        // Keep this caller deadline's timer alive even when every worker port is unref'd.
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 2);
         });
@@ -308,7 +277,6 @@ let sandboxContainer: string | undefined;
 const docker = (...args: string[]) =>
   execFileSync("docker", args, { encoding: "utf8", timeout: 30_000 }).trim();
 const sample = async (completed: number, phase: string) => {
-  // WeakRef.deref and construction pin targets until the current JS job ends.
   await immediate();
   gc();
   for (const reference of ports) {
@@ -460,7 +428,6 @@ try {
         values.failure === "oversized" ? "oversized" : "reconciled",
       );
       if (values.failure === "oversized") {
-        // Recovery guidance first loads its own filesystem/read workers.
         recoveryPorts ??= observed.liveObservedPorts;
         assert.equal(observed.liveObservedPorts, recoveryPorts, "Recovery ports grew after warmup");
       }
@@ -709,7 +676,6 @@ try {
           withLocalWorkspaceProjection(workspaceOwner, async (state) => {
             rows.push(new WeakRef(state.current()));
           });
-        // Warm imports, state readers and Docker before the measured lifecycle.
         await quiesce();
         await sample(0, "warm");
         const before = await withLocalWorkspaceStore(
@@ -773,13 +739,7 @@ try {
       let sampledBytes: number | undefined;
       if (values.allocation) {
         const { profile } = await inspector.post("HeapProfiler.stopSampling");
-        sampledBytes = 0;
-        const pending = [profile.head];
-        while (pending.length) {
-          const node = pending.pop()!;
-          sampledBytes += node.selfSize;
-          pending.push(...node.children);
-        }
+        sampledBytes = sumSampledHeapBytes(profile.head);
         inspector.disconnect();
       }
       const settled = await sample(iterations, "settled");

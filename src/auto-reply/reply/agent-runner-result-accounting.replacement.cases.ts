@@ -27,9 +27,6 @@ export function registerAccountingReplacementRaceCases(
           usage: { input: 120 },
           lastCallUsage: { input: 120 },
         });
-        // Simulate an old closure surviving forced terminal-settlement release.
-        // Normal competing reset/delete waits for admission; this is the resumed
-        // owner's write fence after replacement, not a claim that reset bypasses it.
         const next: SessionEntry = {
           ...fixture.context.activeSessionEntry!,
           ...(name === "session" ? { sessionId: `${fixture.sessionId}-replacement` } : replacement),

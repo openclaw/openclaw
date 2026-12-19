@@ -16,9 +16,6 @@ type ActiveA2aRun = {
   completion?: RunCompletion;
   steered: Array<(completion: RunCompletion) => Promise<void>>;
 };
-// The A2A dispatch whose run is executing in each session, including a queued followup's
-// run once it starts. A message steered into that run has no reply delivery of its own,
-// so it settles with the answers that run delivers after it.
 const activeRuns = new Map<string, ActiveA2aRun>();
 
 export async function dispatchA2aInbound(params: {
@@ -36,7 +33,6 @@ export async function dispatchA2aInbound(params: {
   const reportPersistenceError = (error: unknown) => {
     logError(`A2A task persistence failed: ${String(error)}`);
   };
-  // Peer credentials admit tasks, never user commands (including plugin commands).
   if (params.text.trimStart().startsWith("/")) {
     await params.store.reject(
       params.taskId,
@@ -50,9 +46,6 @@ export async function dispatchA2aInbound(params: {
     accountId: params.account.accountId,
     peer: { kind: "direct", id: `${params.peerName}:${params.contextId}` },
     parentPeer: { kind: "direct", id: params.peerName },
-    // Untrusted remote peers must never land in the operator's main session,
-    // so A2A pins the most isolated scope instead of inheriting session.dmScope.
-    // The peer id embeds the A2A contextId, giving one session per peer+context.
     dmScope: "per-account-channel-peer",
   });
   const ingress = await params.channelRuntime.inbound.ingress.resolveStable({
@@ -140,8 +133,6 @@ export async function dispatchA2aInbound(params: {
     run.completion = completion;
     await Promise.all(run.steered.map((settleSteered) => settleSteered(completion)));
   };
-  // A queued turn outlives dispatch and must retain its own task identity instead
-  // of routing the answer as a new outbound peer message.
   const deliverQueuedReply: NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]> = async (
     batch,
   ) => {
@@ -166,7 +157,6 @@ export async function dispatchA2aInbound(params: {
   let queuedAsFollowup = false;
   let runStarted = false;
   let runFailed = false;
-  // A stopped (aborted) run is neither completed nor failed; finishRun reports it aborted.
   let runCompleted = false;
   try {
     const dispatch = await params.channelRuntime.inbound.dispatch({
@@ -190,8 +180,6 @@ export async function dispatchA2aInbound(params: {
           void params.store.fail(params.taskId, error).catch(reportPersistenceError);
         },
       },
-      // Source replies complete the correlated task; the generic message tool
-      // starts a separate outbound message without that task correlation.
       replyOptions: {
         abortSignal: params.signal,
         ...(params.signal
@@ -199,7 +187,6 @@ export async function dispatchA2aInbound(params: {
           : {}),
         sourceReplyDeliveryMode: "automatic",
         onQueuedFollowupReplyBatch: deliverQueuedReply,
-        // Also called when this message's queued followup run starts after dispatch returned.
         onPreparedAgentRunStart: () => {
           runStarted = true;
           activeRuns.set(route.sessionKey, run);
@@ -242,7 +229,6 @@ export async function dispatchA2aInbound(params: {
       }
     } else if (dispatch.dispatchResult.deferredToActiveRun === "followup") {
       queuedAsFollowup = true;
-      // Another run is executing; this record becomes active when its own run starts.
       if (!runStarted && activeRuns.get(route.sessionKey) === run) {
         activeRuns.delete(route.sessionKey);
       }
@@ -255,7 +241,6 @@ export async function dispatchA2aInbound(params: {
       throw error;
     }
   } finally {
-    // A queued followup finishes with its terminal batch instead.
     if (!queuedAsFollowup && !completionRetained) {
       await finishRun(
         runFailed

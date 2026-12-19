@@ -1,4 +1,3 @@
-// The published Gateway owns every assignment write; this helper only reads the resulting SQLite state.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -89,12 +88,10 @@ function rpc(method, params, label = method) {
   if (!gatewayAddressArgs) {
     const help = cli(["gateway", "call", "--help"], "gateway-call-help");
     const url = `ws://127.0.0.1:${readTcpPortEnv("OPENCLAW_GATEWAY_PORT", 18789)}`;
-    // Select the published 9.4 versus current address contract before sending any mutation.
     gatewayAddressArgs = help.includes("--expect-url")
       ? ["--expect-url", url]
       : ["--url", url, "--token", required("GATEWAY_AUTH_TOKEN_REF")];
   }
-  // Let the server's declared wait finish before the CLI transport deadline.
   const timeoutArgs =
     method === "agent.wait" ? ["--timeout", String(params.timeoutMs + 10_000)] : [];
   const output = cli(
@@ -253,7 +250,6 @@ function captureInventory(stage) {
       },
     );
   } catch (error) {
-    // Read failures remain explicit evidence without copying raw state or error text.
     observation.unavailable = { name: error.name, code: error.code };
   }
   writeJson(`native-assignment-inventory-${stage}.json`, observation);
@@ -359,8 +355,6 @@ async function handoff() {
     for (const threadId of ["native-upgrade-running", "native-upgrade-complete"]) {
       children[threadId] = await request("thread/read", { threadId, includeTurns: true });
     }
-    // Codex acknowledges interruption before publishing turn/completed. Arm the
-    // exact terminal witness before the request and join both protocol events.
     const interrupted = new Promise((resolve, reject) => {
       deadline.throwIfAborted();
       if (failure) {
@@ -392,7 +386,6 @@ async function handoff() {
       readJson(artifact("native-assignment-baseline.json")).tasks,
       "native handoff changed published source rows",
     );
-    // The first candidate Gateway may recover retained work before the explicit live probe.
     setPhase("recover");
   } finally {
     deadline.removeEventListener("abort", abort);
@@ -553,7 +546,6 @@ function configure() {
     ],
     "configure-native-agent",
   );
-  // The synthetic native peer retains its separate full execution policy.
   set("agents.entries.native-proof.tools.exec.mode", "full");
   const configured = readJson(required("OPENCLAW_CONFIG_PATH"));
   if (
@@ -672,8 +664,6 @@ async function live(candidateVersion) {
   assert.equal(firstHop.candidateVersion, candidateVersion);
   runParent("recover");
   captureInventory("after-recovery");
-  // The foreground run can settle before its detached completion continuation. Join the
-  // observable delivery and native terminal event before switching the backend's phase.
   await waitForWitness(() => {
     const messages = nativeMessages();
     const delivered = completionRequests(messages);

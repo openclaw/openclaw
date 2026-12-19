@@ -8,7 +8,6 @@ import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 const runExecMock = vi.hoisted(() => vi.fn());
 vi.mock("../process/exec.js", () => ({ runExec: runExecMock }));
 
-// Synthetic 1×1 PNG; directory attributes need not dictate the decoded format.
 const photo = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=",
   "base64",

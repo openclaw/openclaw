@@ -13,14 +13,11 @@ import { portalsRouteSearch } from "../pages/portals/portals-route-search.ts";
 import { renderSidebarNavLink as SidebarNavLink } from "./app-sidebar-nav-menus.tsx";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 
-// Loaded only when a portal pin or the Pages menu needs it, so portal support stays off the boot path.
-
 const projectDirectory = createSharedOwnerProjection((directory: PortalDirectory) => directory);
 function usePortalDirectory() {
   return projectDirectory(portalDirectory(useApplication().gateway));
 }
 
-/** Rail pins and the Pages menu share one portal link: it opens the portal expanded. */
 export function PortalPinLink(props: {
   host: AppSidebarRenderHost;
   portalKey: string;
@@ -29,11 +26,8 @@ export function PortalPinLink(props: {
 }): JSX.Element {
   const directory = usePortalDirectory();
   const portal = createMemo(() => directory.read().find(props.portalKey));
-  // The open portal's title, or the pin key while it is closed or still loading.
   const label = () => portal()?.title ?? props.portalKey;
   const search = () => portalsRouteSearch({ portalId: props.portalKey, expanded: true });
-  // Two pinned portals stay distinguishable by their first letter, or by the icon config gives them;
-  // nothing is fetched from the app.
   const initial = () => Array.from(label().trim())[0]?.toLocaleUpperCase() ?? "?";
   const icon = () => portal()?.permanent?.icon;
   return (
@@ -68,7 +62,6 @@ export function PortalPinLink(props: {
   );
 }
 
-/** The Pages menu's portal group: every open portal, after the built-in and plugin pages. */
 export function PortalPagesGroup(props: { renderEntry: (key: string) => JSX.Element }) {
   const directory = usePortalDirectory();
   const keys = createMemo(() =>

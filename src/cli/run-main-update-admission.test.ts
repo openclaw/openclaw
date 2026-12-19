@@ -10,7 +10,6 @@ import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { tryRunUpdateAdmissionBeforeStartup } from "./run-main-update-admission.js";
 import { updatePreflightCommand } from "./update-cli/update-command-preflight.js";
 
-// The real command's inspection is covered by update-command-admit tests and the published-driver cell.
 // mock-isolation: emits the SQLite budget debug line admission logs mid-inspection, then the verdict.
 vi.mock("./update-cli/update-command-admit.js", () => ({
   updateAdmitCommand: vi.fn(async () => {
@@ -63,7 +62,6 @@ it.each(["admit", "preflight"] as const)(
       stdout += String(chunk);
       return true;
     });
-    // Subsystem logging writes through the console (or its saved raw sink), not the stream spies.
     vi.spyOn(console, "log").mockImplementation(toStdout);
     vi.spyOn(console, "error").mockImplementation(toStderr);
     if (loggingState.rawConsole) {
@@ -91,7 +89,6 @@ it.each(["admit", "preflight"] as const)(
         ? { protocol: 1, verdict: "admit" }
         : { protocol: 1, mode: "preflight", status: "ready" },
     );
-    // CI colorizes the subsystem prefix.
     expect(stripAnsi(stderr)).toContain(
       command === "admit"
         ? "[state/sqlite] SQLite read-only snapshot for /fixture/"

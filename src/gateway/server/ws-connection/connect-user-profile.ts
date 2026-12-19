@@ -38,7 +38,6 @@ import type {
 
 type PreparedConnectProfile = Awaited<ReturnType<typeof resolveAuthenticatedProfile>>;
 
-/** Provider identity enrichment remains owned by the admitted profile lifecycle. */
 export function scheduleGatewayConnectProfileSync(params: {
   context: GatewayConnectPhaseContext;
   state: DeviceAuthorizedGatewayConnect;
@@ -95,7 +94,6 @@ export function scheduleGatewayConnectProfileSync(params: {
   }
 }
 
-/** One connection retains its profile authority through admission and later identity refreshes. */
 export function createGatewayConnectProfileLifecycle(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,
@@ -144,7 +142,6 @@ export function createGatewayConnectProfileLifecycle(
       } else {
         registered.authenticatedUserProfile = profile;
       }
-      // Deferred attachment must prepare access without replacing an admitted grant.
       if (registered.internal?.operatorAccessAuthority === undefined) {
         prepareGatewayConnectOperatorAccess(registered);
         if (!bindGatewayConnectOperatorAccess(context, registered)) {
@@ -190,7 +187,6 @@ async function resolveAuthenticatedProfile(
   return prepared;
 }
 
-/** Role and access policies need verified identity before admission; attribution alone may defer it. */
 export async function resolveGatewayConnectProfileAdmission(params: {
   context: Pick<
     GatewayConnectPhaseContext,
@@ -204,9 +200,7 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       Pick<DeviceAuthorizedGatewayConnect, "isBrowserOperatorUi" | "isWebchat" | "isNativeAppUi">
     >;
   ownerProfileExpected: boolean;
-  /** Effective connection scopes; hello publishes the activity viewer they imply. */
   connectionScopes: readonly string[];
-  /** The profile an OpenClaw ID owner device's linked account names (OCF-510). */
   linkedOwnerProfile?: { profileId: string; updatedAt: number } | null;
   authenticatedUserId: string | undefined;
   requestHeaders?: IncomingHttpHeaders;
@@ -232,8 +226,6 @@ export async function resolveGatewayConnectProfileAdmission(params: {
     }
   }
   if (params.linkedOwnerProfile) {
-    // Attribution only: a profile that vanished since the lookup returns the owner device
-    // to the shared owner rather than refusing its certificate.
     try {
       const prepared = await resolveAuthenticatedProfile(
         params.linkedOwnerProfile.profileId,
@@ -263,9 +255,6 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       openclawIdPrincipal:
         state.authMethod === "trusted-proxy" ? state.authResult.openclawId : undefined,
     });
-  // Without operator.read, hello publishes the caller's own profile as its activity viewer
-  // (resolveProfileActivityViewerId). Attaching that profile after hello would change the
-  // published viewer and retire the connection, so it resolves before hello.
   const helloNamesActivityViewer =
     state.role === "operator" &&
     !roleScopesAllow({
@@ -292,8 +281,12 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       state.authMethod === "trusted-proxy" && state.authResult.openclawId?.kind === "member"
         ? state.authResult.openclawId
         : undefined;
-    const profile = state.authResult.delegation
-      ? await ensureCanonicalDelegatedUserProfile(state.authResult.delegation.identity, options)
+    const delegation = state.authResult.delegation;
+    const profile = delegation
+      ? await ensureCanonicalDelegatedUserProfile(
+          { ...delegation.identity, defaultDisplayName: delegation.accountProfile?.name },
+          options,
+        )
       : ownerProfileExpected
         ? await ensureCanonicalGatewayOwnerProfile(resolveHostAccountName, options)
         : member

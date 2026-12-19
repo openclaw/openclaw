@@ -1,12 +1,3 @@
-// Real loader acquisition: 44 external plugins, fresh inventory per iteration.
-// Run on each revision with separate timing/allocation passes (allocation samples main only):
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-source-preparation.ts timing 5
-// Repeat with allocation. Reports CPU, wall, GC, sampled bytes, RSS and registered order.
-// Use built-Gateway bench-gateway-startup.ts --case teamBoot for readiness/peak-tree RSS.
-// Append bundled-operations for 40 bundled plugins, one with four operation entrypoints
-// sharing a createRequire helper. This measures capture without evaluating operation code.
-// Example: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-source-preparation.ts timing 5 bundled-operations
-// Append built to measure the already-built dist owners and their compiled workers.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -82,7 +73,6 @@ async function importOwner(name: string): Promise<Record<string, unknown>> {
   if (runtime === "source") {
     return await import(`../../src/plugins/${name}.js`);
   }
-  // Rolldown shortens export labels while preserving the owners' function names.
   const exports: Record<string, unknown> = {};
   const chunks = (await fs.readdir("dist")).filter(
     (file) => file.startsWith(`${name}-`) && file.endsWith(".mjs"),
@@ -99,7 +89,6 @@ async function importOwner(name: string): Promise<Record<string, unknown>> {
   }
   return exports;
 }
-// These benchmark-only imports select the same owner modules from source or their built graph.
 const { loadOpenClawPluginsAsync } = (await importOwner(
   "loader-runtime-load",
 )) as typeof import("../../src/plugins/loader-runtime-load.js");

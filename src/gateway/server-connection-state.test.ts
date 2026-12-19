@@ -178,7 +178,6 @@ describe("gateway connection state", () => {
       expect(state.toolEventRecipients.get("active")).toEqual(new Set([live.connId]));
       expect(state.chatRunState.runs.has("recipient-only")).toBe(false);
 
-      // Accepted turns can start after the requesting transport has disconnected.
       context.registerToolEventRecipient("active", client.connId);
       context.registerToolEventRecipient("late-start", client.connId);
       expect(state.toolEventRecipients.get("active")).toEqual(new Set([live.connId]));

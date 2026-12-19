@@ -325,7 +325,6 @@ async function listLocalCodexCliSessions(paramsJSON?: string | null): Promise<st
     min: 1,
     max: MAX_SESSION_LIMIT,
   });
-  // Canonical forms compare equal here; sessions keep their original spelling.
   const filter = normalizeLowercaseStringOrEmpty(params.filter).normalize("NFC");
   const codexHome = resolveCodexAppServerUserHomeDir();
   const summaries = await readHistorySessions(codexHome);

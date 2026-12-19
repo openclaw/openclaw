@@ -13,7 +13,6 @@ export class CronAgentSelectionRequiredError extends Error {
   }
 }
 
-/** Resolves cron ownership: explicit non-blank id, scoped session key, then configured default. */
 export function tryResolveCronJobEffectiveAgentId(
   job: CronAgentScope,
   configuredDefaultAgentId?: string,
@@ -25,7 +24,6 @@ export function tryResolveCronJobEffectiveAgentId(
   return agentId ? normalizeAgentId(agentId) : undefined;
 }
 
-/** Requires an owner before cron execution or an owner-scoped mutation. */
 export function resolveCronJobEffectiveAgentId(
   job: CronAgentScope,
   configuredDefaultAgentId?: string,

@@ -1,7 +1,11 @@
-// Gateway maintenance tests cover periodic cleanup for media, dedupe records,
-// stale chat buffers, expired runs, health summaries, and timer disposal.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
+import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
+import { WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
+import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
+import * as subagentArchive from "../config/sessions/session-subagent-archive.js";
+import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isGatewayWorkAdmissionClosed,
@@ -23,6 +27,7 @@ import { DEDUPE_MAX, DEDUPE_TTL_MS, TICK_INTERVAL_MS } from "./server-constants.
 import { startGatewayMaintenanceTimers } from "./server-maintenance.js";
 import { createChannelThawScenario } from "./server-maintenance.thaw.test-support.js";
 import { pendingChatSendDedupeKey } from "./server-shared.js";
+import { prepareGatewayWorktreeMaintenance } from "./server-worktree-maintenance.js";
 import { createGatewayMaintenanceStateForTest } from "./test-helpers.maintenance-state.js";
 import * as worktreeMaintenance from "./worktree-maintenance.js";
 
@@ -81,12 +86,6 @@ function createMaintenanceTimerDeps(
 type MaintenanceTimerDeps = ReturnType<typeof createMaintenanceTimerDeps>;
 
 async function createThawScenario() {
-  // Thaw timing assertions exclude unrelated root work and admission waiters.
-  vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance").mockReturnValue({
-    request: vi.fn(),
-    notifyArchive: vi.fn(),
-    stop: async () => {},
-  });
   const clock = createGatewaySchedulerClock();
   let nowMs = 0;
   let cpuUsage = { user: 0, system: 0 };
@@ -196,6 +195,107 @@ describe("startGatewayMaintenanceTimers", () => {
     cleanupManagedOutgoingMediaRecordsMock.mockReset().mockResolvedValue(undefined);
   });
 
+  function startArchiveSweep() {
+    const clock = createGatewaySchedulerClock();
+    const stores = [
+      { agentId: "first", storePath: "first.sqlite" },
+      { agentId: "second", storePath: "second.sqlite" },
+    ];
+    vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue(stores);
+    const page = { archived: 0, unresolved: 0, samples: [] };
+    const reconcile = vi
+      .spyOn(subagentArchive, "reconcileSubagentArchivePage")
+      .mockResolvedValue(page);
+    const deps = createMaintenanceTimerDeps();
+    const timers = startGatewayMaintenanceTimers({
+      ...deps,
+      isNixMode: true,
+      scheduler: createTestGatewayScheduler(clock.clock),
+    });
+    return {
+      page,
+      reconcile,
+      errors: deps.logHealth.error,
+      tick: () => clock.advanceBy(1_000),
+      visits: () =>
+        reconcile.mock.calls.map(([{ store, afterSessionKey }]) => [
+          store.agentId,
+          afterSessionKey,
+        ]),
+      stop: () => stopMaintenanceTimers(timers),
+    };
+  }
+
+  it("rechecks the same archive page on the next tick after a preservation change", async () => {
+    const sweep = startArchiveSweep();
+    try {
+      sweep.reconcile
+        .mockResolvedValueOnce({ ...sweep.page, nextSessionKey: "a" })
+        .mockRejectedValueOnce(
+          new SqliteSessionMutationConflictError("personal session pins changed"),
+        )
+        .mockResolvedValueOnce({ ...sweep.page, nextSessionKey: "b" })
+        .mockRejectedValueOnce(
+          new SqliteSessionMutationConflictError("unfinished GitHub publications changed"),
+        );
+      await sweep.tick();
+      await sweep.tick();
+      expect(sweep.visits()).toEqual([
+        ["first", undefined],
+        ["first", "a"],
+      ]);
+      for (let i = 0; i < 4; i++) {
+        await sweep.tick();
+      }
+      expect(sweep.visits().slice(2)).toEqual([
+        ["first", "a"],
+        ["first", "b"],
+        ["first", "b"],
+        ["second", undefined],
+      ]);
+      expect(sweep.errors).not.toHaveBeenCalled();
+    } finally {
+      await sweep.stop();
+    }
+  });
+
+  it.each([
+    {
+      failure: "repeated conflict",
+      error: new SqliteSessionMutationConflictError("personal session pins changed"),
+      attempts: 2,
+    },
+    {
+      failure: "unrelated conflict",
+      error: new SqliteSessionMutationConflictError("session maintenance"),
+      attempts: 1,
+    },
+    {
+      failure: "matching message only",
+      error: new Error("Session state changed while preparing personal session pins changed"),
+      attempts: 1,
+    },
+  ])("defers the failing archive store on $failure", async ({ error, attempts }) => {
+    const sweep = startArchiveSweep();
+    try {
+      for (let i = 0; i < attempts; i++) {
+        sweep.reconcile.mockRejectedValueOnce(error);
+      }
+      for (let i = 0; i <= attempts; i++) {
+        await sweep.tick();
+      }
+      expect(sweep.visits()).toEqual([
+        ...Array.from({ length: attempts }, () => ["first", undefined]),
+        ["second", undefined],
+      ]);
+      expect(sweep.errors).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("Subagent archive maintenance deferred a store"),
+      );
+    } finally {
+      await sweep.stop();
+    }
+  });
+
   it.each(["deferred", "same-clock", "health-first"] as const)(
     "preserves another owner's replacement during %s thaw recovery",
     async (order) => {
@@ -246,7 +346,6 @@ describe("startGatewayMaintenanceTimers", () => {
         }
         expect(harness.stops).toEqual(["first"]);
         expect(harness.starts).toEqual(["first", "second", "first"]);
-        // Settle the startup cleanup queued by the first wake before testing idle recovery.
         await harness.advance(0);
         harness.state.busy = false;
         await harness.advance(TICK_INTERVAL_MS);
@@ -580,6 +679,104 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
+  it("accepts one manual worktree job before background maintenance starts", async () => {
+    vi.useFakeTimers();
+    const deps = createMaintenanceTimerDeps();
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    const request = () =>
+      worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(deps.worktreeGc).not.toHaveBeenCalled();
+
+      const queued = request();
+      expect(queued).toMatchObject({ jobId: expect.any(String), state: "queued" });
+      expect(request()).toEqual(queued);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.worktreeGc).toHaveBeenCalledOnce();
+      expect(
+        worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig, {
+          jobId: queued.jobId,
+        }),
+      ).toMatchObject({ jobId: queued.jobId, state: "completed" });
+
+      maintenance.startBackground();
+      maintenance.startBackground();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.worktreeGc).toHaveBeenCalledOnce();
+      expect(
+        worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig, {
+          jobId: queued.jobId,
+        }),
+      ).toMatchObject({ jobId: queued.jobId, state: "completed" });
+      await vi.advanceTimersByTimeAsync(WORKTREE_GC_INTERVAL_MS);
+      expect(deps.worktreeGc).toHaveBeenCalledTimes(2);
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
+    expect(request).toThrow(/not running/);
+  });
+
+  it("distinguishes active worktree pressure waits from failed cleanup", async () => {
+    vi.useFakeTimers();
+    const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
+    const deps = createMaintenanceTimerDeps();
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      const { onPressureWait, onError } = start.mock.calls[0]![0];
+      onPressureWait?.("still waiting for host IO");
+      expect(deps.logHealth.error).toHaveBeenCalledWith("still waiting for host IO");
+      onError("cleanup error");
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        "managed worktree cleanup failed: cleanup error",
+      );
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
+  });
+
+  it("samples interrupted creations in health logs and keeps the full receipt", async () => {
+    vi.useFakeTimers();
+    const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
+    const deps = createMaintenanceTimerDeps();
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      const progress = new WorktreeGcProgress();
+      for (let i = 0; i < 70; i++) {
+        const path = `worktrees/task-${i}`;
+        progress.result.retiredCheckoutPaths.push(path);
+        progress.record(
+          "orphans",
+          "failed",
+          `Interrupted creation at ${path}`,
+          `task-${i}`,
+          "retained-creation",
+        );
+      }
+      progress.record("snapshots", "failed", "snapshot unavailable", "latest");
+      const { result } = progress;
+      const original = structuredClone(result);
+      start.mock.calls[0]![0].onComplete(result);
+      const message = deps.logHealth.error.mock.calls[0]![0];
+      expect(message).toContain("preserved 70 checkout paths, first: worktrees/task-0");
+      expect(message).toContain("task-0: Interrupted creation");
+      expect(message).not.toContain("worktrees/task-1");
+      expect(message).toContain("latest: snapshot unavailable");
+      expect(message).toContain("orphans (70 failed)");
+      expect(message).toContain("plus 69 more");
+      expect(result).toEqual(original);
+      const full = formatWorktreeGcResult(result);
+      expect(full).toContain("preserved checkout: worktrees/task-69");
+      expect(full).toContain("task-1: Interrupted creation");
+      expect(full).toContain("plus 7 more");
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
+  });
+
   it("records partial managed worktree cleanup in health logs", async () => {
     vi.useFakeTimers();
     const deps = createMaintenanceTimerDeps();
@@ -599,13 +796,17 @@ describe("startGatewayMaintenanceTimers", () => {
       failedCount: 1,
       limitsSatisfied: false,
     });
-    const timers = startGatewayMaintenanceTimers(deps);
-
-    await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
-    expect(deps.logHealth.error).toHaveBeenCalledWith(
-      expect.stringContaining("retained: cleanup-failed"),
-    );
-    await stopMaintenanceTimers(timers);
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      maintenance.startBackground();
+      await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        expect.stringContaining("retained: cleanup-failed"),
+      );
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
   });
 
   it("updates attachment cleanup policy between sweeps without restarting maintenance", async () => {

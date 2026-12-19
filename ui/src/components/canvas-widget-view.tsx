@@ -66,7 +66,6 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       setObservedFrame(frame);
     };
     const scriptProperty = Object.getOwnPropertyDescriptor(host, "allowScripts")!;
-    // Even a false→true change within one commit must revoke the old private port.
     Object.defineProperty(host, "allowScripts", {
       ...scriptProperty,
       set(value: boolean) {
@@ -78,7 +77,6 @@ export const CanvasWidgetView = defineSolidBridge<CanvasWidgetViewProps, CanvasW
       },
     });
     const read = projection.read;
-    // Admit authenticated reads and retire stale sandbox authority when external identity changes.
     createEffect(
       () => [
         props.docId,

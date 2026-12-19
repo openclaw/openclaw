@@ -107,7 +107,6 @@ it.each(["progress", "required", "transient"] as const)(
     const admission = createSqliteWorkerOperationAdmission((request, grant) => {
       if (request.stage === "commit") {
         commits++;
-        // Bound the broken implementation without letting an infinite retry hang the suite.
         if (commits > 3) {
           throw new Error("update receipt retried beyond its bound");
         }
@@ -142,7 +141,6 @@ it.each(["progress", "required", "transient"] as const)(
     expect(saved?.steps.some((step) => step.step === command.input.step.step)).toBe(
       kind === "transient",
     );
-    // Every expired attempt rolled back and released the writer, including the last one.
     using competitor = new DatabaseSync(resolveOpenClawStateSqlitePath(options.env));
     competitor.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE; ROLLBACK;");
   },

@@ -1,4 +1,3 @@
-// Google Chat message-tool discovery stays read-only and account-isolated.
 import type { ChannelMessageActionAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import { inspectGoogleChatAccount, listGoogleChatAccountIds } from "./accounts.js";

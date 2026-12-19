@@ -346,7 +346,6 @@ async function settleHistoricalDelivery(
         }
         reason = `Undeliverable historical delivery: ${error.message}`;
       }
-      // Keep execution, ownership, and result bytes; failed delivery is already historical.
       executeSqliteQuerySync(
         db,
         sql
@@ -455,7 +454,6 @@ export const codexNativeTaskAssignmentMigration = {
           },
           nativeSubagentTaskImport: { version: 1, taskIds: [...marker.taskIds, task.task_id] },
         };
-        // The import marker and recovery payload share one compare-and-apply commit.
         const writer = store.withCurrent({
           assertCurrent: () => {
             prepareAssignment(task, stored, params, sessionStore);

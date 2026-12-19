@@ -8,8 +8,6 @@ import { isGatewayCapabilityAdvertised } from "../lib/gateway-methods.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
-// The dialog opens when proxy sign-in has expired, when every same-origin
-// chunk request redirects to the sign-in page, so its code loads up front.
 import RecoveryDialog from "./browser-auth-recovery-dialog.tsx";
 import {
   notifyBrowserAuthRestored,
@@ -32,8 +30,6 @@ function renewBrowserSession(url: URL, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const frame = document.createElement("iframe");
     frame.hidden = true;
-    // Navigation follows cookie-based SSO redirects without CORS/connect-src
-    // exceptions or Gateway credentials. The frame cannot run scripts or leave itself.
     frame.setAttribute("sandbox", "allow-same-origin");
     frame.referrerPolicy = "no-referrer";
     frame.src = url.href;
@@ -53,7 +49,6 @@ function renewBrowserSession(url: URL, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** The document owns proxy sign-in; a healthy WebSocket does not establish HTTP access. */
 export function startBrowserAuthRecovery(
   resourceBasePath: string,
   getAuth: () => ControlUiAuthSource = () => ({}),
@@ -69,8 +64,6 @@ export function startBrowserAuthRecovery(
         ? null
         : undefined;
   });
-  // Load the modal host while access is still valid; the dialog cannot fetch it
-  // later. Opening the dialog retries a failed preload.
   const modalHost = createIdleImport(() =>
     ensureCustomElementDefined(
       "openclaw-modal-dialog",
@@ -105,7 +98,6 @@ export function startBrowserAuthRecovery(
           const native = nativeGatewaysCapability();
           const currentId = native?.snapshot?.currentId;
           if (native?.reconnect && currentId) {
-            // The app owns a separate cookie store; a normal browser tab cannot renew it.
             native.reconnect(currentId);
             return;
           }
@@ -168,8 +160,6 @@ export function startBrowserAuthRecovery(
     };
     pending = (async () => {
       try {
-        // This canonical endpoint never redirects. Manual mode exposes an edge
-        // redirect without following it or forwarding Gateway credentials to it.
         const probeSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
         const probe = async () => {
           const signal = probeSignal();
@@ -187,9 +177,6 @@ export function startBrowserAuthRecovery(
             if (!isCurrent()) {
               throw error;
             }
-            // Credential-bearing requests reject redirects before fetch can
-            // expose an opaque redirect. Classify the proxy with no Gateway
-            // credential, while retaining its ambient cookie or Basic login.
             return fetch(probeUrl.href, init);
           }
         };
@@ -203,12 +190,8 @@ export function startBrowserAuthRecovery(
           if (!isCurrent()) {
             return;
           }
-          // Login/error pages can also finish loading (or refuse framing).
-          // Only a fresh authenticated probe establishes renewed HTTP access.
           response = await probe();
         }
-        // The Gateway answers `/healthz` before auth, so a 401/403 there too comes from
-        // a proxy or access policy in front of it, not from a refused Gateway credential.
         const refused =
           response.type === "opaqueredirect" ||
           ((response.status === 401 || response.status === 403) &&
@@ -277,7 +260,6 @@ export function startBrowserAuthRecovery(
       onFocus();
     }
   };
-  // The recovery lifetime owns both pending HTTP work and its document listeners.
   const options = { signal: lifetime.signal };
   if (serviceWorker) {
     listen(serviceWorker, "message", onWorkerMessage, options);

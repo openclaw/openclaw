@@ -13,7 +13,6 @@ export type GatewayApprovalEventSubscriber = {
   onResolved: (resolved: GatewayApprovalResolved) => void;
 };
 
-/** Gateway-owned authority and event transport for channel-native approval runtimes. */
 export type GatewayNativeApprovalRuntime = {
   getRuntimeConfig: () => OpenClawConfig;
   request: <T = unknown>(

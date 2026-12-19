@@ -26,7 +26,6 @@ export async function createCronModelCatalogOwnerFixture(
   const agentId = params.agentId ?? "default";
   return {
     agentId,
-    // Capture and execution must address the same fixture credential owner.
     agentDir: params.agentDir ?? deps.resolveAgentDir(params.config, agentId),
     workspaceDir: params.workspaceDir ?? deps.resolveAgentWorkspaceDir(params.config, agentId),
     config: params.config,

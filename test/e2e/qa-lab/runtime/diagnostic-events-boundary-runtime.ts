@@ -1,4 +1,3 @@
-// Diagnostic event boundary evidence composes the real model-call producer with SDK subscribers.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -95,7 +94,7 @@ function createWriter(options: RuntimeOptions) {
       sourcePath: "test/e2e/qa-lab/runtime/diagnostic-events-boundary-runtime.ts",
       docsRefs: [
         "docs/gateway/opentelemetry.md",
-        "docs/logging.md",
+        "docs/gateway/logging.md",
         "docs/plugins/sdk-subpaths.md",
       ],
       codeRefs: [

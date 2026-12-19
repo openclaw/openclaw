@@ -45,7 +45,6 @@ export function indexSessionActorReplicaCell(pool: ReplicaPool, cell: ReplicaCel
       cells = new Set();
       pool.cellsBySessionKey.set(key, cells);
     }
-    // Match the pool's LRU order when a publication reaches several aliases.
     cells.delete(cell);
     cells.add(cell);
   }
@@ -61,8 +60,6 @@ export function unindexSessionActorReplicaCell(pool: ReplicaPool, cell: ReplicaC
   }
 }
 
-// Residency is a heap estimate, not a wire-size limit. Trusted postimages are
-// acyclic plain data; count strings without allocating or scanning their JSON.
 export function estimateSessionActorReplicaBytes(
   value: unknown,
   sizes?: WeakMap<object, number>,

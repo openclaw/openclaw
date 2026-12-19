@@ -27,7 +27,6 @@ import {
 import { codexForkTurn, forkResponse } from "./upstream-session-fork.test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-/** External transport/discovery is synthetic; clients, metadata, handshakes and leases are real. */
 export async function createCanonicalForkNativeFixture(
   home: string,
   cwd: string,
@@ -49,7 +48,6 @@ export async function createCanonicalForkNativeFixture(
   const calls: Array<{ client: number; method: string; params: Record<string, unknown> }> = [];
   const clients: CodexAppServerClient[] = [];
   const subscriptions = new Set<string>();
-  // Codex rollout/src/writer_lock.rs: one loaded writer per thread across processes on a home.
   const writers = new Map<string, number>();
   let ignoreCut = false;
   let competingSubscriber = false;
@@ -283,10 +281,20 @@ export async function createCanonicalForkNativeFixture(
           ? { ...result, thread: { ...result.thread, turns: value.thread.turns } }
           : result;
       }
-      if (method === "thread/turns/list") {
-        const turns = [...(value.thread.turns ?? [])];
+      if (method === "thread/turns/list" || method === "thread/items/list") {
+        const turns = value.thread.turns ?? [];
+        const rows =
+          method === "thread/items/list"
+            ? turns
+                .filter((turn) => params.turnId == null || params.turnId === turn.id)
+                .flatMap((turn) => turn.items.map((item) => ({ turnId: turn.id, item })))
+            : turns.map((turn) =>
+                params.itemsView === "notLoaded"
+                  ? { id: turn.id, status: turn.status, itemsView: "notLoaded", items: [] }
+                  : turn,
+              );
         if (params.sortDirection === "desc") {
-          turns.reverse();
+          rows.reverse();
         }
         const offset = typeof params.cursor === "string" ? Number(params.cursor) : 0;
         const limit =
@@ -294,10 +302,10 @@ export async function createCanonicalForkNativeFixture(
             ? 1
             : typeof params.limit === "number"
               ? params.limit
-              : turns.length;
+              : rows.length;
         return {
-          data: turns.slice(offset, offset + limit),
-          nextCursor: offset + limit < turns.length ? String(offset + limit) : null,
+          data: rows.slice(offset, offset + limit),
+          nextCursor: offset + limit < rows.length ? String(offset + limit) : null,
         };
       }
       if (method === "thread/resume") {
@@ -370,7 +378,6 @@ export async function createCanonicalForkNativeFixture(
           throw new Error("Native unsubscribe fault");
         }
         subscriptions.delete(`${clientIndex}:${id}`);
-        // Unsubscribe keeps the thread loaded until its idle unload delay (default 60s) elapses.
         if (value.config?.thread_unload_delay_secs === 0) {
           unload(id);
           closedAfterUnsubscribe.add(id);
@@ -445,7 +452,6 @@ export async function createCanonicalForkNativeFixture(
       exitCode: null as number | null,
       kill: () => {},
     });
-    // Process exit drops every writer lock it held.
     process.on("exit", () => {
       for (const id of loaded) {
         unload(id);

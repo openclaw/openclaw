@@ -4,18 +4,19 @@ import type {
   ChatQueueDisplayItem,
   ChatQueueItem,
 } from "../../lib/chat/chat-types.ts";
-import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import {
-  type StoredChatOutboxScope,
-  storedChatOutboxScopeKey,
-} from "../../lib/chat/outbox-store-scope.ts";
+import { readStoredChatOutboxResult } from "../../lib/chat/outbox-store-projection.ts";
+import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
 type ChatQueueSessionHost = {
@@ -31,23 +32,18 @@ export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   if (item.serverQueued) {
     return Boolean(item.pendingRunId) && !item.cancelled && !item.removing;
   }
-  return (
-    isMovableChatQueueItem(item) &&
-    (item.sendState === undefined || item.sendState === "waiting-idle") &&
-    !item.localCommandName
-  );
+  return isMovableChatQueueItem(item) && item.sendState !== "failed" && !item.localCommandName;
 }
 
-export function steerableQueuedMessage(queue: readonly ChatQueueItem[]): ChatQueueItem | undefined {
-  return queue.toSorted(compareChatQueueOrder).find(isSteerableQueuedMessage);
+export function steerableQueuedMessage(
+  queue: readonly ChatQueueItem[],
+  pausedQueueIds: ReadonlySet<string> | undefined,
+): ChatQueueItem | undefined {
+  return queue
+    .toSorted(compareChatQueueOrder)
+    .find((item) => !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item));
 }
 
-/**
- * Every pane sharing an outbox also shares its drain, and any of them can own the
- * drain lane. A fact one pane records about a row — a delivery hold, say — has to
- * be read across all of them, or the pane that drains will not see it. Panes
- * registered with an owner are the same kind of chat host as the caller.
- */
 export function anyChatOutboxPaneMatches<T extends ChatQueueScopedSessionHost>(
   host: T,
   matches: (pane: T) => boolean,
@@ -62,8 +58,9 @@ export function keepVolatileQueuedMessage(
   agentId?: string,
   options: { retryable?: boolean } = {},
 ): ChatQueueItem {
-  const scope = resolveUiConversationIdentity(host, sessionKey, agentId ?? item.agentId);
-  return chatOutboxOwner(host).keep(host, scope, item, options.retryable);
+  const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId ?? item.agentId);
+  const owner = chatOutboxOwner(host);
+  return options.retryable ? owner.keep(host, scope, item, true) : owner.stage(host, scope, item);
 }
 
 export function enqueueChatMessage(
@@ -85,6 +82,7 @@ export function enqueueChatMessage(
     localCommandArgs: localCommand?.args,
     localCommandName: localCommand?.name,
     sessionKey: host.sessionKey,
+    routingSessionKey: resolveUiConversationIdentity(host, host.sessionKey).sessionKey,
     agentId: scopedAgentIdForSession(host, host.sessionKey),
     ...(sender ? { sender } : {}),
   };
@@ -96,8 +94,15 @@ export function readChatQueueForScope(
   sessionKey: string,
   agentId?: string,
 ): ChatQueueItem[] {
-  const scope = resolveUiConversationIdentity(host, sessionKey, agentId);
+  const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId);
   return chatOutboxOwner(host).snapshot(host, scope);
+}
+
+export function locateVisibleQueuedMessage(host: ChatQueueScopedSessionHost, id: string) {
+  const located = chatOutboxOwner(host).locate(host, id);
+  return located && chatOutboxItemMatchesPane(host, located.scope, located.item)
+    ? located
+    : undefined;
 }
 
 export function readQueuedMessageById(
@@ -111,8 +116,9 @@ export function updateQueuedMessage(
   host: ChatQueueScopedSessionHost,
   id: string,
   update: (item: ChatQueueItem) => ChatQueueItem,
+  onPersistence?: Parameters<ReturnType<typeof chatOutboxOwner>["update"]>[2],
 ): ChatQueueItem | null {
-  return chatOutboxOwner(host).update(host, [{ id, update }])?.[0] ?? null;
+  return chatOutboxOwner(host).update(host, [{ id, update }], onPersistence)?.[0] ?? null;
 }
 
 export function excludeComposerAttachments(
@@ -143,32 +149,39 @@ export function removeDeliveredQueuedChatSendForRun(
   host: ChatQueueScopedSessionHost,
   runId: string | undefined,
   scope: StoredChatOutboxScope,
-): ChatQueueItem | null {
+): "retired" | "stale" | "storage-failed" {
   const match = readDeliveredQueuedChatSendForRun(host, runId, scope);
-  if (!match) {
-    return null;
+  if (match === "storage-failed") {
+    return match;
   }
-  const removed = chatOutboxOwner(host).remove(host, match.id);
+  if (!match) {
+    return "retired";
+  }
+  let failed = false;
+  const removed = chatOutboxOwner(host).remove(host, match.id, {
+    onPersistence: (outcome) => {
+      failed = outcome === "failed" || outcome === "unverified";
+    },
+  });
   if (!removed) {
-    return null;
+    return failed ? "storage-failed" : "stale";
   }
   releaseChatAttachmentPayloads(excludeComposerAttachments(host, removed.attachments));
-  return removed;
+  return "retired";
 }
 
 export function readDeliveredQueuedChatSendForRun(
   host: ChatQueueScopedSessionHost,
   runId: string | undefined,
   scope: StoredChatOutboxScope,
-): ChatQueueItem | null {
+): ChatQueueItem | null | "storage-failed" {
   if (!runId) {
     return null;
   }
-  const scopeKey = storedChatOutboxScopeKey(scope);
-  const outbox = listStoredChatOutboxes(host).find(
-    (candidate) => storedChatOutboxScopeKey(candidate) === scopeKey,
-  );
-  return outbox?.queue.find((candidate) => candidate.sendRunId === runId) ?? null;
+  const result = readStoredChatOutboxResult(host, scope);
+  return result.status === "unavailable"
+    ? "storage-failed"
+    : (result.outbox?.queue.find((candidate) => candidate.sendRunId === runId) ?? null);
 }
 
 export function clearPendingQueueItemsForRun(

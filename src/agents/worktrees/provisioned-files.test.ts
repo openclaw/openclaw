@@ -59,7 +59,6 @@ it.each(["guard", "abort"] as const)(
       }),
     ).rejects.toBe(revoked);
     expect(await fs.readFile(path.join(destination, "a.local"), "utf8")).toBe("first");
-    // Copies already accepted by the worker may settle; no receipt may publish afterward.
     const settled = await fs.readdir(destination);
     await new Promise<void>((resolve) => {
       setImmediate(resolve);

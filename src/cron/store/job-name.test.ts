@@ -59,7 +59,6 @@ it("retains committed names across saves without caller SQL and refuses invalida
     await saveCronJobsStore(storePath, { version: 1, jobs: [] });
     expect(resolveName("report")).toBeUndefined();
     sql.expectIdle();
-    // Unknown/repair outcomes must discard the old name until an explicit read succeeds.
     noteCronJobsStoreCommit(storePath);
     expect(() => resolveName("report")).toThrow(/refresh/);
     resolveName = await prepareNames(["report"], storePath);

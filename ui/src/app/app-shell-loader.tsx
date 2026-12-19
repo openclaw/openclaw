@@ -15,7 +15,6 @@ import {
 
 type ShellLoaderProps = OpenClawShellProps & { fallback: SolidJSX.Element };
 
-/** Sign-in and standalone documents never acquire the workspace shell's graph. */
 export function ShellLoader(props: ShellLoaderProps): SolidJSX.Element {
   const LazyShell = lazy(
     async () => {

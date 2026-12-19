@@ -32,7 +32,6 @@ function stringLiteralUnionValues(schema: unknown): string[] | undefined {
   return new Set(values).size === values.length ? values : undefined;
 }
 
-// Cross-language clients cannot derive these compatibility floors at runtime.
 describe("native Gateway protocol levels", () => {
   it("keeps node and probe compatibility at N-1 without widening general clients", () => {
     expect([

@@ -148,7 +148,6 @@ describe("command-path-policy", () => {
     expectResolvedPolicy("gateway auth-token", {
       ...skip,
       loadPlugins: "never",
-      // Exec SecretRefs resolve through the CLI PATH.
       ensureCliPath: true,
     });
   });

@@ -21,12 +21,36 @@ DM pairing applies to channels that implement OpenClaw's pairing API. With DM
 policy `pairing`, unknown senders get a short code and their message is **not
 processed** until you approve.
 
-Default DM policies are documented in: [Security](/gateway/security)
+### DM policies
 
-`dmPolicy: "open"` is public only when the effective DM allowlist includes `"*"`.
-Setup and validation require that wildcard for public-open configs. If existing
-state contains `open` with concrete `allowFrom` entries, runtime still admits
-only those senders, and pairing-store approvals do not widen `open` access.
+This page owns the DM access rules shared by every DM-capable channel. Each
+channel page documents only its sender ID format, its config path, and its
+exceptions. Group access is separate; see [Groups](/channels/groups).
+
+Set `channels.<channel>.dmPolicy` (some channels use `channels.<channel>.dm.policy`).
+`channels.<channel>.allowFrom` is the DM allowlist.
+
+| `dmPolicy`          | Behavior                                                                                                         |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.                 |
+| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.                    |
+| `open`              | Anyone can DM. The effective `allowFrom` must include `"*"`. Concrete entries without `"*"` still narrow access. |
+| `disabled`          | Inbound DMs are ignored.                                                                                         |
+
+Shared rules:
+
+- `allowFrom` entries use the channel's stable sender IDs, or `accessGroup:<name>`
+  for a [reusable sender group](#reusable-sender-groups). Prefer IDs over names,
+  handles, or display names, which can change.
+- Setup and validation require the `"*"` wildcard for public `open` configs. If
+  existing state contains `open` with concrete `allowFrom` entries, runtime admits
+  only those senders, and pairing-store approvals do not widen `open` access.
+- For a one-owner bot, prefer `allowlist` with your own ID over relying on an
+  earlier pairing approval.
+- Pairing approval grants DM access only. It does not authorize group senders.
+  Command ownership is a separate opt-in (see [Approve from the CLI](#approve-from-the-cli)).
+- Policy changes apply to new messages. A turn that is already admitted keeps the
+  settings it was admitted with.
 
 Pairing codes:
 
@@ -80,7 +104,9 @@ CLI approval grants DM access only, matching the Control UI default. Add
 commands and exec approval prompts, using an entry such as
 `telegram:123456789`. Without `--owner`, an owner-less setup prints a reminder
 that the sender is not a command owner. After an owner exists, pairing approvals
-never replace or add owners, even with `--owner`.
+never replace or add owners, even with `--owner`. In that case, `--owner`
+prints the exact configuration command for the operator to run if they want
+to add the approved sender as an owner.
 
 Manually allowlisted senders are not automatically command owners. If an
 authorized sender has no owner access, owner-only commands reply with the exact
@@ -113,7 +139,7 @@ WhatsApp's login QR links a WhatsApp account to OpenClaw. DM access requests
 approve people who message that account. These are separate flows.
 </Note>
 
-Supported channels include: `discord`, `feishu`, `googlechat`, `imessage`, `irc`, `line`, `matrix`, `mattermost`, `msteams`, `nextcloud-talk`, `nostr`, `signal`, `slack`, `sms`, `synology-chat`, `telegram`, `twitch`, `whatsapp`, `zalo`, `zalouser`.
+Supported channels include: `discord`, `feishu`, `googlechat`, `imessage`, `irc`, `line`, `matrix`, `mattermost`, `msteams`, `nextcloud-talk`, `nostr`, `signal`, `slack`, `sms`, `telegram`, `twitch`, `whatsapp`, `zalo`, `zalouser`.
 
 Installed external plugins can also support DM pairing if they implement
 OpenClaw's pairing API. Check the plugin's documentation for version-specific

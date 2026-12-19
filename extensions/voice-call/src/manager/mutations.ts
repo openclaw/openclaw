@@ -8,7 +8,6 @@ type CallMutationContext = Pick<
   "activeCalls" | "storePath" | "stateRuntime" | "mutationQueue" | "onCallUpdated" | "isStopping"
 >;
 
-/** Commit one live call update while preserving the call identity held by its callbacks. */
 export function updateCall(
   ctx: CallMutationContext,
   call: CallRecord,

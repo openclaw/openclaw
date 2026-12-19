@@ -98,6 +98,38 @@ it("discovers credential-free text and vision metadata, with incomplete pricing 
   ]);
 });
 
+it.each([
+  { id: "gpt-oss-120b", capabilities: { tools: false }, expected: true },
+  { id: "gpt-oss-120b", capabilities: { tools: false, reasoning: false }, expected: false },
+  { id: "gpt-oss-120b", capabilities: { tools: false, reasoning: "true" }, expected: false },
+  { id: "gpt-oss-120b-preview", capabilities: { tools: false }, expected: false },
+])("resolves reasoning on $id with $capabilities", async ({ id, capabilities, expected }) => {
+  const result = await runCerebrasCatalog({ data: [{ ...NATIVE_TEXT_MODEL, id, capabilities }] });
+  assert(result && "provider" in result);
+  expect(result.provider.models).toMatchObject([
+    { id, reasoning: expected, compat: { supportsTools: false } },
+  ]);
+});
+
+it("updates the cache price of a bundled model while keeping its configured API", async () => {
+  const result = await runCerebrasCatalog({
+    data: [
+      {
+        ...NATIVE_TEXT_MODEL,
+        id: "gpt-oss-120b",
+        api: "anthropic-messages",
+        pricing: { ...NATIVE_TEXT_MODEL.pricing, input_cache_read: 0 },
+      },
+    ],
+  });
+  assert(result && "provider" in result);
+  const [model] = result.provider.models;
+  assert(model);
+  expect(model.id).toBe("gpt-oss-120b");
+  expect(model.api ?? result.provider.api).toBe("openai-completions");
+  expect(model.cost).toMatchObject({ input: expect.closeTo(0.35, 10), cacheRead: 0 });
+});
+
 it("reports unavailable discovery and recovers on the next request", async () => {
   await expect(runCerebrasCatalog({ error: "unavailable" }, { status: 503 })).resolves.toEqual({
     providers: {},

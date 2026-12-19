@@ -1,4 +1,3 @@
-// Report only completed real-Gateway captures; missing evidence is never reported as zero cost.
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { GatewayResourceSnapshot } from "../lib/gateway-bench-profile.ts";
@@ -27,6 +26,8 @@ type Telemetry = {
   lastSample: { memory: NodeJS.MemoryUsage; heapSpaces?: HeapSpaces };
 };
 type SoakResult = {
+  measurementStartedAt?: number;
+  workloadCutoffAt?: number;
   completedTurns: number;
   worktreeToolChurn?: boolean;
   teamStress: {
@@ -50,6 +51,7 @@ type RunOptions = {
   control?: boolean;
 };
 export type StressRun = RunOptions & {
+  workloadWindow?: { start: number; end: number };
   durationMs: number;
   metrics: Record<string, number | null>;
   rpc: Record<string, RpcSummary>;
@@ -178,6 +180,10 @@ export function summarizeStressRun(options: RunOptions): StressRun {
   const nativeOldGeneration = nativeOldGenerationSamples.at(-1)?.bytes;
   return {
     ...options,
+    ...(typeof result.measurementStartedAt === "number" &&
+    typeof result.workloadCutoffAt === "number"
+      ? { workloadWindow: { start: result.measurementStartedAt, end: result.workloadCutoffAt } }
+      : {}),
     durationMs: telemetry.durationMs,
     rpc,
     gc: telemetry.gc,
@@ -238,7 +244,6 @@ export function summarizeStressRun(options: RunOptions): StressRun {
   };
 }
 
-/** Mean signed paired deltas; never average percentages from tiny baselines or minute quantiles. */
 export function compareStressRuns(runs: StressRun[]) {
   const rows = [];
   const groups = new Map(

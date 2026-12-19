@@ -22,7 +22,6 @@ export function writtenIndexCustody() {
     filePath: options.filePath,
     lease: {
       databasePath: options.lease.databasePath,
-      // Metadata refresh wraps the guards but retains the original state lease owner.
       stateLease: expect.toSatisfy((lease: unknown) => lease === options.lease.stateLease),
       assertCurrent: expect.any(Function),
       assertOwned: expect.any(Function),

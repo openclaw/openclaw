@@ -3,7 +3,6 @@ import { removeOutboxPayloads } from "./outbox-payload-store.runtime.ts";
 import type { StoredComposerState } from "./outbox-store-codec.ts";
 import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
 
-// Cleanup follows a verified metadata commit, never a credential-filtered view.
 export function retireRemovedOutboxPayloads(
   storage: Storage,
   target: ComposerStorageTarget,
@@ -14,8 +13,6 @@ export function retireRemovedOutboxPayloads(
     return;
   }
   try {
-    // An unclassified, deferred, or undeletable source can still own these bytes.
-    // Keep bounded orphans rather than introduce a second garbage-collection store.
     if (
       [target.legacyKey, target.previousKey, target.blobKey].some(
         (key) => storage.getItem(key) !== null,
@@ -70,8 +67,6 @@ export function retireRemovedOutboxPayloads(
       });
     };
     const remaining = new Set(references(current).map((ref) => ref.key));
-    // Explicit recovery commits the destination before retiring the source. Both
-    // unscoped and account buckets can still own bytes after a partial transfer.
     for (let index = 0; index < storage.length; index += 1) {
       const key = storage.key(index);
       if (
@@ -89,9 +84,7 @@ export function retireRemovedOutboxPayloads(
     }
     const removed = references(JSON.parse(previous)).filter((ref) => !remaining.has(ref.key));
     if (removed.length) {
-      void removeOutboxPayloads(removed);
+      void removeOutboxPayloads(removed).catch(() => {});
     }
-  } catch {
-    // Missing/unreadable storage cannot authorize deletion; the Blob budget bounds retention.
-  }
+  } catch {}
 }

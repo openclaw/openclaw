@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Bootstrap a local Kind cluster.
-# Usage:
-#   ./scripts/k8s/create-kind.sh             # Create with auto-detected engine
-#   ./scripts/k8s/create-kind.sh --name mycluster
-#   ./scripts/k8s/create-kind.sh --delete
-#
-# After creation, deploy with:
-#   export <AI_PROVIDER>_API_KEY="..." && ./scripts/k8s/deploy.sh
+
+
+
+
+
+
+
+
 
 set -euo pipefail
 

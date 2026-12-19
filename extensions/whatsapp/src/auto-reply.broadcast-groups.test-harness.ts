@@ -1,4 +1,3 @@
-// Whatsapp plugin module implements auto reply.broadcast groups harness behavior.
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { vi } from "vitest";
 import {

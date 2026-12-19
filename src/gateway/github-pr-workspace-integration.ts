@@ -45,17 +45,6 @@ import {
   workerWorkspaceResultStaging,
 } from "./worker-environments/workspace-result-staging.js";
 
-/**
- * Host-side source integration for a sandboxed managed workspace.
- *
- * The Gateway fetches the selected commit into the host repository with the publisher's
- * credentials (they never enter the sandbox), merges with object-level Git under a trusted
- * config view (no repository hooks, fsmonitor or workspace config), and hands the resulting
- * files to the workspace owner, which applies them to the host worktree and the sandbox.
- * Conflicts stay in the files for the agent; the host's MERGE_HEAD records the pending
- * integration, and its files were applied once the workspace base commit matches it.
- */
-
 export type PreparationParams = Extract<
   SessionGitHubActionParams,
   { action: "prepare_pr" | "refresh_base" }
@@ -81,7 +70,6 @@ export async function refreshWorkspaceBase(
   target: { repository: string; branch: string; host: string },
   record?: (baseCommit: string) => Promise<void>,
 ) {
-  // A retry finishes its already accepted base, even after the target advances.
   const baseCommit =
     (await readPendingIntegration(workspace.owner)) ??
     (await readGitHubPublicationBaseSha(
@@ -139,14 +127,10 @@ export async function prepareWorkspacePullRequest(
       "Workspace base integration is pending. Finish refresh_base before preparing a PR; saved work was preserved.",
     );
   }
-  // A PR this conversation published continues from its published head, so commits
-  // another writer appended merge into the saved work like any advanced PR head.
   const preparedHead = binding ? binding.preparedHeadCommit : input.publishedHeadCommit;
-  // Finish an accepted head before admitting a newer one, including after a restart.
   const head = pendingImport ? binding.head : pr.head;
   let baseCommit = pr.base.commit;
   if (binding && binding.base.branch === pr.base.branch && binding.base.commit !== baseCommit) {
-    // GitHub can serve a stale base after refresh_base advanced the binding; read the live branch.
     baseCommit = await readGitHubPublicationBaseSha(
       createGitHubPublicationCommandRunner().run,
       pr.base.repository,
@@ -195,7 +179,6 @@ export async function prepareWorkspacePullRequest(
     );
   }
   if (emptySource && initial && !pending) {
-    // A cold full-history fetch into an empty workspace can exceed the execution limit.
     const project = await resolvePullRequestProjectSource(currentGitHubPublicationConfig(), {
       host: pr.host,
       repository: pr.base.repository,
@@ -221,7 +204,6 @@ export async function prepareWorkspacePullRequest(
   await fetchCommits(workspace, head.repository, pr.host, head.commit, true);
   await fetchCommits(workspace, pr.base.repository, pr.host, baseCommit, false);
   if (initial && !pending) {
-    // The initial import replaces the files; only published or empty history is disposable.
     const current = (await runGit(cwd, ["rev-parse", "HEAD"])).stdout.trim();
     const publishedIn = async (...candidates: string[]) => {
       for (const candidate of candidates) {
@@ -231,7 +213,6 @@ export async function prepareWorkspacePullRequest(
       }
       return false;
     };
-    // HEAD at the PR head is an import interrupted before recording completion.
     let disposable =
       current === head.commit ||
       (emptySource
@@ -239,7 +220,6 @@ export async function prepareWorkspacePullRequest(
         : await publishedIn(baseCommit, head.commit));
     const projectBranch = parseGitHubPublicationBaseBranch(owner.worktree.baseRef, "");
     if (!disposable && originRepository && projectBranch) {
-      // The selected project can be newer than the PR base; verify its recorded branch.
       const published = await readGitHubPublicationBaseSha(
         createGitHubPublicationCommandRunner().run,
         originRepository,
@@ -278,13 +258,9 @@ export async function prepareWorkspacePullRequest(
     return result;
   }
   const prepared = { ...next, preparedHeadCommit: head.commit };
-  // A retry cannot repeat an initial import's pristine check, so it records completion first;
-  // its missing review base restages on retry. A later head records completion after the
-  // review install, so a retry restages through an already integrated ("current") head.
   if (initial) {
     await writeBinding(workspace, prepared);
   }
-  // Review from the common ancestor, so an older PR head does not show newer base work as deleted.
   const reviewBase = (await runGit(cwd, ["merge-base", "HEAD", baseCommit])).stdout.trim();
   await fetchCommits(workspace, pr.base.repository, pr.host, reviewBase, true);
   const review = await installReviewBase(workspace, reviewBase, !unchanged);
@@ -294,10 +270,6 @@ export async function prepareWorkspacePullRequest(
   return { ...result, review };
 }
 
-/**
- * Merge `source` into the workspace. The pending integration is the host's MERGE_HEAD;
- * its files were applied once the workspace's base commit matches it.
- */
 async function integrate(
   workspace: PreparationWorkspace,
   input: {
@@ -317,7 +289,6 @@ async function integrate(
   const { owner, identity, signal } = workspace;
   const { action, source } = input;
   const cwd = owner.worktree.path;
-  // The guest's Git is read inside the sandbox, never by the host, and only to refuse.
   const guest = await readSandboxGitState(workspace);
   const hostHead = (await runGit(cwd, ["rev-parse", "HEAD"])).stdout.trim();
   if (
@@ -326,8 +297,6 @@ async function integrate(
     (guest.dirty || guest.head !== hostHead) &&
     !(await readPendingIntegration(owner))
   ) {
-    // Refuse before the lease synchronizes guest edits into the host worktree. A host HEAD
-    // already at the source is an interrupted import; the lease confirms it below.
     throw new Error(PRISTINE_ERROR);
   }
   const attribution = await resolveGitCoauthorAttribution({
@@ -348,7 +317,6 @@ async function integrate(
   };
   await assertSafeGitPublicationWorkspace(cwd, createGitHubPublicationCommandRunner().run);
   return await withLocalWorkspaceProjection(owner, async (state) => {
-    // Bring guest edits into the host worktree before reading it.
     await state.settle();
     await state.synchronize("canonical");
     return await withWorktreeGitConfig(cwd, true, { signal }, async (policy) => {
@@ -371,7 +339,6 @@ async function integrate(
         );
       }
       if (pending && state.current().base_commit !== pending) {
-        // Interrupted before its files were applied: start this integration again.
         await git(["merge", "--quit"]);
         pending = undefined;
       }
@@ -386,9 +353,6 @@ async function integrate(
         );
       }
       let head = await git(["rev-parse", "HEAD"]);
-      // The Gateway stages only objects from this repository. A staged object it lacks was
-      // written by the guest and exists nowhere else, so restaging would lose it; an
-      // uncommitted edit beside a Gateway-staged entry is kept in the working file.
       let indexOnlyWork = false;
       for (const { object } of guest.partiallyStaged) {
         if (
@@ -404,9 +368,6 @@ async function integrate(
         }
       }
       if (!pending) {
-        // A restart after an initial import installed the source, but before its completion
-        // was recorded, leaves host HEAD and the projection at the source. That import is
-        // current; the caller records it and restages, keeping later guest edits.
         const recovered = head === source && state.current().base_commit === source;
         if (input.initial && !recovered) {
           const headTree = await git(["rev-parse", "HEAD^{tree}"]);
@@ -414,7 +375,6 @@ async function integrate(
             throw new Error(PRISTINE_ERROR);
           }
         } else {
-          // Refuse before a current result too: a retried prepare_pr restages after it.
           if (indexOnlyWork) {
             throw new Error(STAGED_ERROR);
           }
@@ -423,7 +383,6 @@ async function integrate(
           }
           const workspaceTree = await snapshot();
           if (workspaceTree !== (await git(["rev-parse", "HEAD^{tree}"]))) {
-            // Save the workspace as a commit so the merge includes it; commit-tree runs no hooks.
             const saved = await git([
               "commit-tree",
               workspaceTree,
@@ -452,7 +411,6 @@ async function integrate(
       )
         .split("\0")
         .filter(Boolean);
-      // Completing a pending integration restages the workspace.
       if (pending && indexOnlyWork) {
         throw new Error(STAGED_ERROR);
       }
@@ -498,7 +456,6 @@ async function integrate(
   });
 }
 
-/** Stage the merged tree; the workspace owner applies it to the host worktree and the sandbox. */
 async function applyTree(
   owner: LocalWorkspaceOwner,
   state: ProjectionState,
@@ -515,7 +472,6 @@ async function applyTree(
   const stagedRef = localWorkspaceBaseRefreshRef(
     createHash("sha256").update(owner.worktree.id).digest("hex"),
   );
-  // Settlement finished reserved transfers; this lease owns the one remaining slot.
   await deleteStagedWorkerWorkspaceResult({
     root: cwd,
     stagedResultRef: stagedRef,
@@ -551,11 +507,8 @@ async function applyTree(
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }
-  // Record the accepted source only once its result fits the workspace limits.
   await input.beforeApply?.();
-  // ORIG_HEAD keeps the pre-integration commit reachable for manual recovery.
   await policy.require(cwd, ["update-ref", "ORIG_HEAD", input.head]);
-  // MERGE_HEAD is a native pseudoref; Git rejects updating it through update-ref.
   await writeTextAtomic(await resolveGitMetadataPath(cwd, "MERGE_HEAD"), input.source, {
     mode: 0o600,
     trailingNewline: true,
@@ -577,11 +530,6 @@ async function readPendingIntegration(owner: LocalWorkspaceOwner) {
   return merge.stdout.trim() || undefined;
 }
 
-/**
- * Fetch a commit with the publisher's credentials into the host repository. With
- * `contents`, also hydrate the commit's merge bases with HEAD (and their own common
- * ancestors), so object-level merges never need a lazy fetch.
- */
 async function fetchCommits(
   workspace: PreparationWorkspace,
   repository: string,
@@ -633,13 +581,15 @@ async function fetchCommits(
 }
 
 export async function writeBinding(
-  workspace: PreparationWorkspace,
+  workspace: {
+    owner: Pick<PreparationWorkspace["owner"], "agentId" | "sessionKey">;
+    storePath: string;
+  },
   binding: SessionGitHubPullRequestBinding,
 ) {
   const { owner, storePath } = workspace;
   const written = await patchSessionEntryCore(
     { agentId: owner.agentId, sessionKey: owner.sessionKey, storePath },
-    // Authority was checked when the request started; a reset during it applies to the next request.
     (entry) => {
       if (!entry.worktree) {
         throw new Error("This conversation has no managed workspace; retry prepare_pr.");
@@ -665,14 +615,10 @@ async function readSandboxGitState(workspace: PreparationWorkspace) {
   if (observed.code !== 0 || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(head)) {
     throw new Error("The sandbox Git head could not be verified; existing work was preserved.");
   }
-  // Porcelain v2 records: "1 XY ...", "2 XY ..." (then a NUL origPath), "u XY ...", "? path".
   const records = output
     .slice(head.length + 1)
     .split("\0")
     .filter(Boolean);
-  // Staged objects of files whose index differs from both the guest HEAD and the working
-  // file. The guest is untrusted, so only a well-formed object id reaches host Git; unmerged
-  // entries carry no single object and always count as guest work.
   const partiallyStaged: Array<{ object?: string }> = [];
   for (const record of records) {
     const fields = record.split(" ");
@@ -687,12 +633,6 @@ async function readSandboxGitState(workspace: PreparationWorkspace) {
   return { head, dirty: records.length > 0, partiallyStaged };
 }
 
-/**
- * Install the review base into the guest's Git as refs/openclaw/review-base and stage the
- * workspace, so the guest's diff against it shows the PR. Without `stage`, the guest index
- * is left alone unless no review base exists yet (an initial install failed). The pack
- * holds only the host-selected snapshot; the guest receives no host refs or credentials.
- */
 async function installReviewBase(
   workspace: PreparationWorkspace,
   reviewCommit: string,
@@ -772,7 +712,6 @@ const READ_REVIEW_BASE =
 git rev-parse --verify --quiet refs/openclaw/review-base || :
 `;
 
-// A full pack of the review commit; its missing parents are marked shallow.
 const IMPORT_REVIEW_BASE =
   SANDBOX_GIT +
   String.raw`

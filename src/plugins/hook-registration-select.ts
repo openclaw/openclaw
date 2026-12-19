@@ -7,7 +7,6 @@ import {
   type PluginToolMatcherScope,
 } from "./tool-hook-matcher.js";
 
-/** Get hooks for a specific hook name, sorted by priority (higher first). */
 export function getHooksForName<K extends PluginHookName>(
   registry: HookRunnerRegistry,
   hookName: K,
