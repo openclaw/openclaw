@@ -1,0 +1,1064 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { parseArgs, promisify } from "node:util";
+import { Worker } from "node:worker_threads";
+import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
+
+const { values } = parseArgs({
+  options: {
+    before: { type: "string" },
+    after: { type: "string" },
+    "before-sha256": { type: "string" },
+    "after-sha256": { type: "string" },
+    "after-only": { type: "boolean", default: false },
+    "assert-preparation-status": { type: "boolean", default: false },
+    stable: { type: "string", default: "2026.12.14" },
+    pairs: { type: "string", default: "5" },
+    sandboxes: { type: "string", default: "16" },
+    files: { type: "string", default: "2048" },
+    "large-bytes": { type: "string", default: "1073741824" },
+    "sandbox-image": { type: "string" },
+    "skip-interruption": { type: "boolean", default: false },
+    output: { type: "string" },
+  },
+});
+assert(values.after && values.output, "Required: --after --output");
+assert(values["after-only"] || values.before, "Required: --before unless --after-only");
+assert.match(values.stable, /^\d{4}\.\d{1,2}\.\d{1,2}(?:-[a-z0-9.-]+)?$/u);
+const integer = (name, min) => {
+  const value = Number(values[name]);
+  assert(Number.isSafeInteger(value) && value >= min, `Invalid --${name}`);
+  return value;
+};
+const pairs = integer("pairs", 1);
+const sandboxes = integer("sandboxes", 1);
+const files = integer("files", 1);
+const largeBytes = integer("large-bytes", 1024);
+const arms = values["after-only"] ? ["after"] : ["before", "after"];
+const packages = Object.fromEntries(arms.map((arm) => [arm, path.resolve(values[arm])]));
+const packageDigests = {};
+for (const arm of arms) {
+  assert.match(values[`${arm}-sha256`] ?? "", /^[a-f0-9]{64}$/u, `Required: --${arm}-sha256`);
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(packages[arm])) {
+    hash.update(bytes);
+  }
+  packageDigests[arm] = hash.digest("hex");
+  assert.equal(packageDigests[arm], values[`${arm}-sha256`], `${arm} package digest changed`);
+}
+const output = path.resolve(values.output);
+assert(!existsSync(output), "Output must be a new file");
+const endpoint = process.env.DOCKER_HOST;
+assert(endpoint?.startsWith("unix://"), "Set DOCKER_HOST to the disposable engine's Unix socket");
+const socket = endpoint.slice("unix://".length);
+assert.notEqual(socket, "/opt/mattermost/colima/clawframe/docker.sock");
+const environment = { ...process.env, DOCKER_HOST: endpoint };
+delete environment.DOCKER_CONTEXT;
+const run = (bin, args, options = {}) =>
+  execFileSync(bin, args, { env: environment, encoding: "utf8", timeout: 600_000, ...options });
+const docker = (args, options) => run("docker", args, options);
+const dockerAsync = (args, options = {}) =>
+  promisify(execFile)("docker", args, {
+    env: environment,
+    encoding: "utf8",
+    timeout: 600_000,
+    maxBuffer: 32 * 1024 * 1024,
+    ...options,
+  }).then(({ stdout }) => stdout);
+const json = (text) => {
+  const results = parseJsonOutputValues(text);
+  assert(results.length, "Expected JSON output");
+  return results.at(-1);
+};
+const inspect = (id) => JSON.parse(docker(["inspect", id]))[0];
+const identity = (file) => JSON.parse(run("tar", ["-xOf", file, "package/dist/build-info.json"]));
+const expected = Object.fromEntries(arms.map((arm) => [arm, identity(packages[arm])]));
+if (expected.before) {
+  assert.notEqual(
+    expected.before.commit,
+    expected.after.commit,
+    "Select distinct exact package builds",
+  );
+}
+const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-sandbox-upgrade-measure-"));
+const workloadId = randomUUID();
+const runtimePrefix = `ocum-${workloadId.slice(0, 8)}-`;
+const stableImage = `openclaw-upgrade-measure-${workloadId}:stable`;
+const sandboxImage = values["sandbox-image"] ?? `openclaw-upgrade-measure-${workloadId}:sandbox`;
+const samples = [];
+const owned = new Set();
+let gateway;
+let gatewayContainer;
+let data;
+let proof;
+let gatewayUrl;
+let token;
+let activeHealthSampler;
+let preparationNoticeSeen = false;
+
+const wrapper = `#!/usr/bin/env node
+const fs = require('node:fs');
+const {spawnSync} = require('node:child_process');
+const args = process.argv.slice(2);
+const commands = new Set(['context','info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','container']);
+const operation = args.find(value => commands.has(value)) || 'other';
+let target;
+try { target = JSON.parse(fs.readFileSync('/proof/migration-target.json','utf8')); } catch {}
+const migration = Boolean(target && ['update','stop','rename','pause','unpause','export','rm'].includes(operation) && (args.includes(target.id) || args.includes(target.name)));
+const began = Date.now();
+const result = spawnSync('/usr/bin/docker', args, {stdio:'inherit'});
+const finished = Date.now();
+if (fs.existsSync('/proof/measure')) fs.appendFileSync('/proof/commands.jsonl', JSON.stringify({operation,startedAtMs:began,finishedAtMs:finished,ms:finished-began,code:result.status,migration})+'\\n');
+let hook;
+try { hook = JSON.parse(fs.readFileSync('/proof/interrupt.json','utf8')); } catch {}
+if (result.status === 0 && hook && operation === hook.operation && args.includes(hook.id)) {
+  fs.writeFileSync('/proof/interrupted', JSON.stringify({operation,id:hook.id}));
+  while (!fs.existsSync('/proof/release')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+}
+if (result.error) { process.stderr.write(String(result.error)); process.exit(1); }
+process.exit(result.status ?? 1);
+`;
+
+const dexec = (args) => docker(["exec", "--workdir", "/app", gatewayContainer, ...args]);
+const cli = (args) => dexec(["node", "/app/openclaw.mjs", ...args]);
+const rpc = async (method, params = {}, admin = false) =>
+  json(
+    await dockerAsync([
+      "exec",
+      "--workdir",
+      "/app",
+      gatewayContainer,
+      "node",
+      "/app/openclaw.mjs",
+      "gateway",
+      "call",
+      method,
+      ...(admin ? ["--admin"] : []),
+      "--timeout",
+      "600000",
+      "--params",
+      JSON.stringify(params),
+      "--port",
+      "18789",
+      "--expect-url",
+      "ws://127.0.0.1:18789",
+      "--json",
+    ]),
+  );
+const list = () => json(cli(["sandbox", "list", "--json"])).containers;
+const sessionKey = (agent) => `agent:${agent}:workspace-upgrade-measure`;
+const pick = (entries, agent) => {
+  const entry = entries.find((value) =>
+    agent === "main"
+      ? value.sessionKey === "shared"
+      : value.sessionKey.startsWith(`agent:${agent}:`),
+  );
+  assert(entry, `Missing ${agent} runtime`);
+  return entry;
+};
+async function admit(agent) {
+  const key = sessionKey(agent);
+  await rpc("sessions.create", { key });
+  assert.equal((await rpc("projects.moveSessionOptions", { sessionKey: key })).available, true);
+  return pick(list(), agent);
+}
+function launchGateway(label) {
+  preparationNoticeSeen = false;
+  const began = performance.now();
+  const child = spawn(
+    "docker",
+    [
+      "exec",
+      "--workdir",
+      "/app",
+      gatewayContainer,
+      "sh",
+      "-c",
+      'echo $$ > /data/gateway.pid; exec "$@"',
+      "workspace-upgrade-measure",
+      "node",
+      "/app/openclaw.mjs",
+      "gateway",
+      "run",
+      "--port",
+      "18789",
+      "--bind",
+      "lan",
+      "--token",
+      token,
+      "--allow-unconfigured",
+    ],
+    { env: environment, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  gateway = child;
+  const ready = new Promise((resolve, reject) => {
+    let tail = "";
+    const timer = setTimeout(
+      () => reject(new Error(`${label} readiness deadline: ${tail}`)),
+      180_000,
+    );
+    const capture = (chunk) => {
+      tail = (tail + chunk.toString().replaceAll(token, "[task-token]")).slice(-12_000);
+      preparationNoticeSeen ||= tail.includes("Preparing shared sandbox workspaces.");
+      if (/\[gateway\] ready(?:\s|$)/u.test(tail)) {
+        clearTimeout(timer);
+        resolve(performance.now() - began);
+      }
+    };
+    child.stdout.on("data", capture);
+    child.stderr.on("data", capture);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      reject(new Error(`${label} exited ${code}/${signal}: ${tail}`));
+    });
+  });
+  void ready.catch(() => {});
+  return ready;
+}
+async function stopGateway(signal = "SIGTERM") {
+  const child = gateway;
+  gateway = undefined;
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  const closed = once(child, "exit");
+  dexec([
+    "node",
+    "-e",
+    "process.kill(Number(require('node:fs').readFileSync('/data/gateway.pid','utf8').trim()),process.argv[1])",
+    signal,
+  ]);
+  let timer;
+  try {
+    await Promise.race([
+      closed,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Gateway shutdown deadline")), 45_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function health() {
+  const began = performance.now();
+  const response = await fetch(`${gatewayUrl}/healthz`, { signal: AbortSignal.timeout(10_000) });
+  assert.equal(response.status, 200, "Unrelated Gateway health request failed");
+  await response.arrayBuffer();
+  return performance.now() - began;
+}
+async function startHealthSampler() {
+  const worker = new Worker(new URL("./sandbox-workspace-upgrade-health.mjs", import.meta.url), {
+    workerData: { url: `${gatewayUrl}/healthz` },
+  });
+  let resolveReady;
+  let rejectReady;
+  let resolveComplete;
+  let rejectComplete;
+  let completed = false;
+  let stopped;
+  const ready = new Promise((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const complete = new Promise((resolve, reject) => {
+    resolveComplete = resolve;
+    rejectComplete = reject;
+  });
+  void ready.catch(() => {});
+  void complete.catch(() => {});
+  worker.on("message", (message) => {
+    if (message.type === "ready") {
+      resolveReady();
+    } else if (message.type === "complete") {
+      completed = true;
+      resolveComplete(message.samples);
+    }
+  });
+  worker.once("error", (error) => {
+    rejectReady(error);
+    rejectComplete(error);
+  });
+  worker.once("exit", (code) => {
+    if (!completed) {
+      const error = new Error(`Independent health sampler exited before completion (${code})`);
+      rejectReady(error);
+      rejectComplete(error);
+    }
+  });
+  const sampler = {
+    stop() {
+      stopped ??= (async () => {
+        worker.postMessage("stop", []);
+        let timer;
+        try {
+          return await Promise.race([
+            complete,
+            new Promise((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error("Health sampler shutdown deadline")),
+                15_000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+          await worker.terminate();
+        }
+      })();
+      return stopped;
+    },
+  };
+  activeHealthSampler = sampler;
+  try {
+    await ready;
+  } catch (error) {
+    await sampler.stop().catch(() => {});
+    activeHealthSampler = undefined;
+    throw error;
+  }
+  return sampler;
+}
+async function until(predicate, label, timeout = 120_000) {
+  const deadline = performance.now() + timeout;
+  while (!(await predicate())) {
+    assert(performance.now() < deadline, `${label} timed out`);
+    await delay(20);
+  }
+}
+function commandRecords() {
+  const text = existsSync(path.join(proof, "commands.jsonl"))
+    ? readFileSync(path.join(proof, "commands.jsonl"), "utf8")
+    : "";
+  return text
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+function commandCounts(records = commandRecords()) {
+  const counts = {};
+  for (const { operation } of records) {
+    counts[operation] = (counts[operation] ?? 0) + 1;
+  }
+  return counts;
+}
+async function cleanupSample() {
+  const runtimeIds = new Set(owned);
+  if (activeHealthSampler) {
+    const sampler = activeHealthSampler;
+    activeHealthSampler = undefined;
+    await sampler.stop();
+  }
+  if (proof) {
+    await fs.writeFile(path.join(proof, "release"), "release").catch(() => {});
+  }
+  await stopGateway();
+  if (gatewayContainer) {
+    removeOwnedContainer(gatewayContainer);
+    gatewayContainer = undefined;
+  }
+  const matches = docker(["ps", "-aq", "--filter", `ancestor=${sandboxImage}`])
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  for (const candidate of matches) {
+    const container = inspect(candidate);
+    if (container.Name.startsWith(`/${runtimePrefix}`)) {
+      owned.add(container.Id);
+      removeOwnedContainer(container.Id);
+    }
+  }
+  const helpers = docker(["ps", "-aq", "--filter", "label=openclaw.sandbox.recovery"])
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  for (const candidate of helpers) {
+    const container = inspect(candidate);
+    if (runtimeIds.has(container.HostConfig.PidMode?.replace(/^container:/u, ""))) {
+      owned.add(container.Id);
+      removeOwnedContainer(container.Id);
+    }
+  }
+  for (const container of owned) {
+    removeOwnedContainer(container);
+  }
+  if (data) {
+    const directory = path.dirname(data);
+    assert.equal(path.dirname(directory), root);
+    if (process.getuid?.() === 0) {
+      await fs.rm(directory, { recursive: true, force: true });
+    } else {
+      run("sudo", ["rm", "-rf", "--", directory]);
+    }
+    data = undefined;
+    proof = undefined;
+  }
+}
+function removeOwnedContainer(id) {
+  try {
+    docker(["rm", "-f", id]);
+    owned.delete(id);
+  } catch (error) {
+    if (!docker(["ps", "-aq", "--no-trunc", "--filter", `id=${id}`]).trim()) {
+      owned.delete(id);
+      return;
+    }
+    throw error;
+  }
+}
+async function fixture(arm, sampleIndex) {
+  const sampleRoot = path.join(root, `${arm}-${sampleIndex}`);
+  data = path.join(sampleRoot, "data");
+  proof = path.join(sampleRoot, "proof");
+  for (const directory of [
+    data,
+    proof,
+    path.join(proof, "bin"),
+    ...["home", "state", "sandboxes", "workspace-main"].map((entry) => path.join(data, entry)),
+  ]) {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  }
+  await fs.writeFile(path.join(proof, "bin", "docker"), wrapper, { mode: 0o700 });
+  token = randomUUID();
+  const entries = {
+    main: { workspace: "/data/workspace-main", sandbox: { scope: "shared" } },
+  };
+  for (let index = 0; index < sandboxes; index++) {
+    entries[`private${index}`] = { workspace: `/data/workspace-private${index}` };
+  }
+  const config = {
+    gateway: { mode: "local", auth: { mode: "token", token } },
+    agents: {
+      ownership: "explicit",
+      entries,
+      defaults: {
+        workspace: "/data/workspace-main",
+        skipBootstrap: true,
+        sandbox: {
+          mode: "all",
+          backend: "docker",
+          scope: "agent",
+          workspaceAccess: "none",
+          workspaceRoot: "/data/sandboxes",
+          prune: { idleHours: 0, maxAgeDays: 0 },
+          browser: { enabled: false },
+          docker: {
+            image: sandboxImage,
+            containerPrefix: runtimePrefix,
+            network: "none",
+            readOnlyRoot: false,
+          },
+        },
+      },
+    },
+  };
+  await fs.writeFile(path.join(data, "state", "openclaw.json"), JSON.stringify(config), {
+    mode: 0o600,
+  });
+  const env = {
+    HOME: "/data/home",
+    OPENCLAW_HOME: "/data/home",
+    OPENCLAW_STATE_DIR: "/data/state",
+    OPENCLAW_CONFIG_PATH: "/data/state/openclaw.json",
+    OPENCLAW_GATEWAY_TOKEN: token,
+    OPENCLAW_SKIP_PROVIDERS: "1",
+    OPENCLAW_SKIP_CHANNELS: "1",
+    OPENCLAW_SKIP_STARTUP_MODEL_PREWARM: "1",
+    OPENCLAW_SKIP_CRON: "1",
+    OPENCLAW_DISABLE_BONJOUR: "1",
+    OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1",
+    OPENCLAW_PATH_BOOTSTRAPPED: "1",
+    DOCKER_HOST: "unix:///var/run/docker.sock",
+    DOCKER_CONTEXT: "",
+    PATH: "/proof/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+  };
+  gatewayContainer = docker([
+    "run",
+    "-d",
+    "--publish",
+    "127.0.0.1::18789",
+    "--mount",
+    `type=bind,src=${data},dst=/data`,
+    "--mount",
+    `type=bind,src=${proof},dst=/proof`,
+    "--mount",
+    `type=bind,src=${packages[arm]},dst=/candidate.tgz,readonly`,
+    "--mount",
+    `type=bind,src=${socket},dst=/var/run/docker.sock`,
+    ...Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+    stableImage,
+  ]).trim();
+  owned.add(gatewayContainer);
+  gatewayUrl = `http://127.0.0.1:${inspect(gatewayContainer).NetworkSettings.Ports["18789/tcp"][0].HostPort}`;
+  cli(["config", "validate"]);
+  await launchGateway("published release");
+  const privateRuntimes = [];
+  let privatePath;
+  for (let index = 0; index < sandboxes; index++) {
+    const entry = await admit(`private${index}`);
+    const container = inspect(entry.containerName);
+    assert.equal(container.State.Running, true, "Published private runtime is not running");
+    privateRuntimes.push({
+      id: container.Id,
+      name: container.Name,
+      containerName: entry.containerName,
+      sessionKey: entry.sessionKey,
+      createdAtMs: entry.createdAtMs,
+    });
+    owned.add(container.Id);
+    if (index === 0) {
+      privatePath = container.Mounts.find((mount) => mount.Destination === "/workspace").Source;
+    }
+  }
+  docker([
+    "exec",
+    privateRuntimes[0].id,
+    "sh",
+    "-c",
+    "printf %s private-data > /workspace/private-marker",
+  ]);
+  const old = inspect((await admit("main")).containerName);
+  owned.add(old.Id);
+  assert.equal(
+    old.Mounts.find((mount) => mount.Destination === "/workspace").Source,
+    path.join(data, "sandboxes"),
+  );
+  assert.equal(
+    docker([
+      "exec",
+      old.Id,
+      "cat",
+      `/workspace/${path.basename(privatePath)}/private-marker`,
+    ]).trim(),
+    "private-data",
+  );
+  const source = path.join(data, "sandboxes", "large.dat");
+  const large = await fs.open(source, "wx");
+  try {
+    await large.write(Buffer.from("large-begin"), 0, 11, 0);
+    await large.truncate(largeBytes);
+    await large.write(Buffer.from("large-end"), 0, 9, largeBytes - 9);
+  } finally {
+    await large.close();
+  }
+  await fs.writeFile(path.join(data, "sandboxes", "notes.md"), "shared-notes");
+  const tree = path.join(data, "sandboxes", "project");
+  await fs.mkdir(tree);
+  for (let index = 0; index < files; index++) {
+    await fs.writeFile(path.join(tree, `file-${index}`), `value-${index}`);
+  }
+  const sourceIdentity = await fs.stat(source, { bigint: true });
+  const refreshedAtMs = Date.now();
+  for (let index = 0; index < sandboxes; index++) {
+    assert.equal(
+      (await rpc("projects.moveSessionOptions", { sessionKey: sessionKey(`private${index}`) }))
+        .available,
+      true,
+    );
+  }
+  assertPrivateRuntimes(privateRuntimes, "published fixture", refreshedAtMs);
+  await stopGateway();
+  const npmMajor = Number(dexec(["npm", "--version"]).split(".")[0]);
+  dexec([
+    "npm",
+    "install",
+    "--global",
+    "--prefix",
+    "/opt/measure",
+    "--no-audit",
+    "--no-fund",
+    ...(npmMajor >= 12 ? ["--allow-scripts=openclaw"] : []),
+    "/candidate.tgz",
+  ]);
+  const actual = JSON.parse(
+    dexec([
+      "node",
+      "-e",
+      "process.stdout.write(require('node:fs').readFileSync('/app/dist/build-info.json','utf8'))",
+    ]),
+  );
+  assert.deepEqual(actual, expected[arm]);
+  for (const saved of privateRuntimes) {
+    const container = inspect(saved.containerName);
+    assert.equal(container.Id, saved.id, "Package installation changed a private generation");
+    assert.equal(container.Name, saved.name, "Package installation renamed a private runtime");
+    if (!container.State.Running) {
+      docker(["start", saved.id]);
+      assert.equal(inspect(saved.id).State.Running, true);
+    }
+  }
+  return { old, privateRuntimes, privatePath, source, sourceIdentity };
+}
+function assertPrivateRuntimes(privateRuntimes, stage, lastUsedSince) {
+  const entries = list();
+  for (const saved of privateRuntimes) {
+    const bindings = entries.filter((entry) => entry.containerName === saved.containerName);
+    assert.equal(bindings.length, 1, `${stage}: private registry binding changed`);
+    const binding = bindings[0];
+    assert.equal(binding.sessionKey, saved.sessionKey, `${stage}: private registry owner changed`);
+    assert.equal(
+      binding.createdAtMs,
+      saved.createdAtMs,
+      `${stage}: private registry generation changed`,
+    );
+    assert.equal(binding.running, true, `${stage}: private registry runtime is not running`);
+    if (lastUsedSince !== undefined) {
+      assert(binding.lastUsedAtMs >= lastUsedSince, `${stage}: private runtime was not refreshed`);
+    }
+    assert(
+      binding.runtimeState === undefined || binding.runtimeState === "ready",
+      `${stage}: private registry runtime is not ready`,
+    );
+    const container = inspect(saved.containerName);
+    assert.equal(
+      container.Id,
+      saved.id,
+      `${stage}: original private name resolves to a replacement`,
+    );
+    assert.equal(container.Name, saved.name, `${stage}: private runtime was renamed`);
+    assert.equal(container.State.Running, true, `${stage}: private runtime stopped`);
+  }
+}
+async function runSample(arm, sampleIndex, interrupt = false) {
+  const legacyBaseline = arm === "before";
+  const beforeLoad = os.loadavg();
+  const fixtureState = await fixture(arm, sampleIndex);
+  const { old, privateRuntimes, privatePath, source, sourceIdentity } = fixtureState;
+  await fs.writeFile(path.join(proof, "measure"), "measure");
+  await fs.writeFile(
+    path.join(proof, "migration-target.json"),
+    JSON.stringify({ id: old.Id, name: old.Name.replace(/^\//u, "") }),
+  );
+  if (interrupt) {
+    await fs.writeFile(
+      path.join(proof, "interrupt.json"),
+      JSON.stringify({ operation: "stop", id: old.Id }),
+    );
+    void launchGateway("interrupted candidate");
+    await until(() => existsSync(path.join(proof, "interrupted")), "real old-container stop");
+    assert.equal(inspect(old.Id).State.Running, false);
+    await stopGateway("SIGKILL");
+    await fs.writeFile(path.join(proof, "release"), "release");
+    await fs.rm(path.join(proof, "interrupt.json"));
+  }
+  const sampler = await startHealthSampler();
+  let readyMs;
+  let readyAtMs;
+  let healthRecords;
+  let firstFilesMs;
+  let firstFilesStartedAtMs;
+  let firstFilesFinishedAtMs;
+  try {
+    readyMs = await launchGateway(`${arm} candidate`);
+    readyAtMs = Date.now();
+    const began = performance.now();
+    firstFilesStartedAtMs = Date.now();
+    assert.equal(
+      (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
+        .content,
+      "shared-notes",
+    );
+    firstFilesMs = performance.now() - began;
+    firstFilesFinishedAtMs = Date.now();
+    await delay(Math.max(0, readyAtMs + 10_000 - Date.now()));
+  } finally {
+    healthRecords = await sampler.stop();
+    activeHealthSampler = undefined;
+  }
+  if (arm === "after" && values["assert-preparation-status"]) {
+    assert(preparationNoticeSeen, "The Gateway did not announce workspace preparation");
+  }
+  const migrationCommands = commandRecords().filter(
+    (command) => command.migration && command.code === 0,
+  );
+  await fs.appendFile(
+    output,
+    `${JSON.stringify({ type: "migration-observation", arm, index: sampleIndex, interrupt, readyAtMs, migrationCommands, healthRecords })}\n`,
+  );
+  const overlap = healthRecords.filter(
+    (request) =>
+      request.status === 200 &&
+      migrationCommands.some(
+        (command) =>
+          request.startedAtMs < command.finishedAtMs && request.finishedAtMs > command.startedAtMs,
+      ),
+  );
+  assert.equal(
+    healthRecords.filter((request) => request.startedAtMs >= readyAtMs && request.status !== 200)
+      .length,
+    0,
+    "Unrelated health request failed after Gateway readiness",
+  );
+  if (!interrupt && !legacyBaseline) {
+    assert(
+      overlap.length > 0,
+      "No successful health request overlapped a recorded migration operation",
+    );
+  }
+  const healthMs = overlap.map((request) => request.ms);
+  const postReadyRequests = healthRecords.filter(
+    (request) =>
+      request.status === 200 &&
+      request.startedAtMs >= readyAtMs &&
+      request.startedAtMs < readyAtMs + 10_000,
+  );
+  assert(postReadyRequests.length > 0, "No health requests in fixed post-readiness window");
+  const filesCutoverRequests = healthRecords.filter(
+    (request) =>
+      request.status === 200 &&
+      request.startedAtMs < firstFilesFinishedAtMs &&
+      request.finishedAtMs > firstFilesStartedAtMs,
+  );
+  if (!legacyBaseline) {
+    assert(
+      filesCutoverRequests.length > 0,
+      "No successful health request overlapped Files cutover",
+    );
+  }
+  const replacement = inspect((await admit("main")).containerName);
+  owned.add(replacement.Id);
+  const workspaceLeaf = legacyBaseline ? "" : "shared-a4d26868";
+  const workspacePath = path.join(data, "sandboxes", workspaceLeaf);
+  if (!legacyBaseline) {
+    assert.notEqual(replacement.Id, old.Id);
+  }
+  assert.equal(
+    replacement.Mounts.find((mount) => mount.Destination === "/workspace").Source,
+    workspacePath,
+  );
+  const readPrivateMarker = () =>
+    docker([
+      "exec",
+      replacement.Id,
+      "cat",
+      `/workspace/${path.basename(privatePath)}/private-marker`,
+    ]);
+  if (legacyBaseline) {
+    assert.equal(
+      readPrivateMarker(),
+      "private-data",
+      "Unpatched baseline no longer exposes private data",
+    );
+  } else {
+    assert.throws(readPrivateMarker);
+  }
+  assert.equal(await fs.readFile(path.join(privatePath, "private-marker"), "utf8"), "private-data");
+  assert.equal((await fs.readdir(path.join(workspacePath, "project"))).length, files);
+  assertPrivateRuntimes(privateRuntimes, "cutover");
+  const targetPath = path.join(workspacePath, "large.dat");
+  const target = await fs.stat(targetPath, { bigint: true });
+  assert.equal(target.size, BigInt(largeBytes));
+  const contents = JSON.parse(
+    dexec([
+      "node",
+      "-e",
+      "const fs=require('node:fs');const file=fs.openSync(process.argv[1],'r');try{const begin=Buffer.alloc(11);const end=Buffer.alloc(9);fs.readSync(file,begin,0,begin.length,0);fs.readSync(file,end,0,end.length,Number(process.argv[2])-end.length);process.stdout.write(JSON.stringify({begin:begin.toString(),end:end.toString()}));}finally{fs.closeSync(file)}",
+      path.posix.join("/data/sandboxes", workspaceLeaf, "large.dat"),
+      String(largeBytes),
+    ]),
+  );
+  assert.deepEqual(contents, { begin: "large-begin", end: "large-end" });
+  const fileIdentity = {
+    before: {
+      dev: String(sourceIdentity.dev),
+      ino: String(sourceIdentity.ino),
+      blocks: String(sourceIdentity.blocks),
+    },
+    after: { dev: String(target.dev), ino: String(target.ino), blocks: String(target.blocks) },
+    sourceRemains: existsSync(source),
+  };
+  if (arm === "after") {
+    assert.equal(target.dev, sourceIdentity.dev, "Large file crossed filesystems");
+    assert.equal(target.ino, sourceIdentity.ino, "Large file was copied instead of moved");
+    assert.equal(existsSync(source), false, "Ordinary source was duplicated");
+    const retained = inspect(old.Id);
+    assert.equal(retained.State.Running, false, "Old broad-mount runtime restarted");
+    assert(
+      ["", "no"].includes(retained.HostConfig.RestartPolicy.Name),
+      "Old runtime retains automatic restart",
+    );
+    assert.notEqual(retained.Name, old.Name, "Retained runtime blocks the original name");
+  } else {
+    assert.equal(target.dev, sourceIdentity.dev, "Unpatched baseline moved the ordinary file");
+    assert.equal(target.ino, sourceIdentity.ino, "Unpatched baseline replaced the ordinary file");
+    assert(existsSync(source), "Unpatched baseline removed the original shared file");
+  }
+  const coldCommands = commandCounts();
+  assert.equal(coldCommands.export ?? 0, 0, "Automatic cutover exported a whole container");
+  const warmHealthMs = [];
+  for (let index = 0; index < 10; index++) {
+    warmHealthMs.push(await health());
+  }
+  const preparedCommandStart = commandRecords().length;
+  const preparedSampler = await startHealthSampler();
+  const preparedFilesMs = [];
+  const preparedFilesIntervals = [];
+  let preparedHealthRecords;
+  try {
+    for (let index = 0; index < 5; index++) {
+      const began = performance.now();
+      const startedAtMs = Date.now();
+      assert.equal(
+        (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
+          .content,
+        "shared-notes",
+      );
+      preparedFilesMs.push(performance.now() - began);
+      preparedFilesIntervals.push({ startedAtMs, finishedAtMs: Date.now() });
+    }
+  } finally {
+    preparedHealthRecords = await preparedSampler.stop();
+    activeHealthSampler = undefined;
+  }
+  const preparedHealthOverlap = preparedHealthRecords.filter((request) =>
+    preparedFilesIntervals.some(
+      (interval) =>
+        request.startedAtMs < interval.finishedAtMs && request.finishedAtMs > interval.startedAtMs,
+    ),
+  );
+  assert(preparedHealthOverlap.length > 0, "No health requests during prepared Files access");
+  assert(
+    preparedHealthRecords.every((request) => request.status === 200),
+    "Prepared Files access interrupted unrelated health requests",
+  );
+  const preparedCommands = commandCounts(commandRecords().slice(preparedCommandStart));
+  await stopGateway();
+  const restartMs = await launchGateway(`${arm} restart`);
+  const restartFilesStarted = performance.now();
+  assert.equal(
+    (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
+      .content,
+    "shared-notes",
+  );
+  const restartFilesMs = performance.now() - restartFilesStarted;
+  assertPrivateRuntimes(privateRuntimes, "restart");
+  let workspacePreparation;
+  if (arm === "after" && values["assert-preparation-status"]) {
+    await until(async () => {
+      workspacePreparation = (await rpc("status", { includeChannelSummary: false }, true))
+        .sandboxWorkspacePreparation;
+      return workspacePreparation?.state === "completed";
+    }, "restored workspace preparation status");
+    assert.equal(workspacePreparation.remaining, 0);
+    assert(workspacePreparation.completed > 0);
+    assert.equal(
+      (await rpc("status", { includeChannelSummary: false })).sandboxWorkspacePreparation,
+      undefined,
+      "Read-only status disclosed admin-only workspace preparation",
+    );
+  }
+  const allCommands = commandCounts();
+  assert.equal(allCommands.export ?? 0, 0, "Restart exported a whole container");
+  const row = {
+    arm,
+    index: sampleIndex,
+    interrupt,
+    commit: expected[arm].commit,
+    stable: values.stable,
+    sandboxes,
+    files,
+    largeBytes,
+    readyMs,
+    firstFilesMs,
+    restartMs,
+    restartFilesMs,
+    ...(workspacePreparation ? { workspacePreparation } : {}),
+    coldCommands,
+    preparedCommands,
+    allCommands,
+    fileIdentity,
+    healthMs,
+    postReadyHealthMs: postReadyRequests.map((request) => request.ms),
+    preparedFilesMs,
+    preparedHealthMs: preparedHealthOverlap.map((request) => request.ms),
+    preparedFiles: { intervals: preparedFilesIntervals, healthRecords: preparedHealthOverlap },
+    migrationOverlap: { operations: migrationCommands, requests: overlap },
+    filesCutover: {
+      startedAtMs: firstFilesStartedAtMs,
+      finishedAtMs: firstFilesFinishedAtMs,
+      requests: filesCutoverRequests,
+    },
+    warmHealthMs,
+    hostLoadBefore: beforeLoad,
+    hostLoadAfter: os.loadavg(),
+  };
+  samples.push(row);
+  await fs.appendFile(output, `${JSON.stringify({ type: "sample", ...row })}\n`);
+  await cleanupSample();
+}
+const distribution = (measurements) => {
+  const sorted = measurements.toSorted((left, right) => left - right);
+  if (sorted.length === 0) {
+    return null;
+  }
+  return {
+    n: sorted.length,
+    min: sorted[0],
+    median: sorted[Math.floor(sorted.length / 2)],
+    p95: sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)],
+    max: sorted.at(-1),
+  };
+};
+const runFailures = [];
+try {
+  docker(["info", "--format", "{{.ID}}"]);
+  await fs.mkdir(path.dirname(output), { recursive: true });
+  await fs.writeFile(
+    output,
+    `${JSON.stringify({
+      type: "workload",
+      expected,
+      packageDigests,
+      stable: values.stable,
+      arms,
+      pairs,
+      sandboxes,
+      files,
+      largeBytes,
+      platform: process.platform,
+      arch: process.arch,
+      cpus: os.availableParallelism(),
+      memoryBytes: os.totalmem(),
+    })}\n`,
+    { flag: "wx" },
+  );
+  if (!values["sandbox-image"]) {
+    const context = path.resolve("scripts/docker/sandbox");
+    docker(["build", "-f", path.join(context, "Dockerfile"), "-t", sandboxImage, context], {
+      stdio: "inherit",
+    });
+  }
+  const context = path.join(root, "image");
+  await fs.mkdir(context);
+  await fs.writeFile(
+    path.join(context, "Dockerfile"),
+    `FROM node:24.22.1-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea\nRUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git docker-cli && rm -rf /var/lib/apt/lists/*\nRUN if [ "$(npm --version | cut -d. -f1)" -ge 12 ]; then npm install --global --prefix /opt/measure --no-audit --no-fund --allow-scripts=openclaw openclaw@${values.stable}; else npm install --global --prefix /opt/measure --no-audit --no-fund openclaw@${values.stable}; fi && ln -s /opt/measure/lib/node_modules/openclaw /app\nWORKDIR /app\nCMD ["sleep","infinity"]\n`,
+  );
+  docker(["build", "-t", stableImage, context], { stdio: "inherit" });
+  for (let index = 0; index < pairs; index++) {
+    for (const arm of arms) {
+      await runSample(arm, index);
+      process.stdout.write(`${JSON.stringify({ completed: { arm, index, pairs } })}\n`);
+    }
+  }
+  if (!values["skip-interruption"]) {
+    await runSample("after", "interruption", true);
+  }
+  const summary = {};
+  for (const arm of arms) {
+    const selected = samples.filter((sample) => sample.arm === arm && !sample.interrupt);
+    summary[arm] = Object.fromEntries(
+      ["readyMs", "firstFilesMs", "restartMs", "restartFilesMs"].map((key) => [
+        key,
+        distribution(selected.map((sample) => sample[key])),
+      ]),
+    );
+    summary[arm].duringUpgradeHealthMs = distribution(
+      selected.flatMap((sample) => sample.healthMs),
+    );
+    summary[arm].duringFilesCutoverHealthMs = distribution(
+      selected.flatMap((sample) => sample.filesCutover.requests.map((request) => request.ms)),
+    );
+    summary[arm].warmHealthMs = distribution(selected.flatMap((sample) => sample.warmHealthMs));
+    for (const metric of ["postReadyHealthMs", "preparedFilesMs", "preparedHealthMs"]) {
+      summary[arm][metric] = distribution(selected.flatMap((sample) => sample[metric]));
+    }
+    summary[arm].engineCalls = selected.map((sample) => sample.coldCommands);
+    summary[arm].preparedEngineCalls = selected.map((sample) => sample.preparedCommands);
+  }
+  const regressions = [];
+  for (const metric of [
+    "readyMs",
+    "firstFilesMs",
+    "restartMs",
+    "restartFilesMs",
+    "duringUpgradeHealthMs",
+    "duringFilesCutoverHealthMs",
+    "warmHealthMs",
+    "postReadyHealthMs",
+    "preparedFilesMs",
+    "preparedHealthMs",
+  ]) {
+    if (!summary.before?.[metric] || !summary.after?.[metric]) {
+      continue;
+    }
+    for (const percentile of ["median", "p95"]) {
+      const before = summary.before[metric][percentile];
+      const after = summary.after[metric][percentile];
+      if (after >= before * 1.2) {
+        regressions.push({ metric, percentile, before, after });
+      }
+    }
+  }
+  await fs.appendFile(output, `${JSON.stringify({ type: "summary", summary, regressions })}\n`);
+  process.stdout.write(`${JSON.stringify({ output, summary, regressions })}\n`);
+  if (regressions.length) {
+    process.exitCode = 1;
+  }
+} catch (error) {
+  runFailures.push(error);
+}
+try {
+  await cleanupAll();
+} catch (error) {
+  runFailures.push(error);
+}
+if (runFailures.length === 1) {
+  throw runFailures[0];
+}
+if (runFailures.length > 1) {
+  throw new AggregateError(runFailures, "Workspace upgrade measurement and cleanup failed");
+}
+
+async function cleanupAll() {
+  const failures = [];
+  try {
+    await cleanupSample();
+  } catch (error) {
+    failures.push(error);
+  }
+  for (const container of owned) {
+    try {
+      removeOwnedContainer(container);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (owned.size) {
+    process.stderr.write(`Retained task resources and fixture: ${root}\n`);
+    throw new AggregateError(failures, "Task-owned container cleanup did not settle");
+  }
+  try {
+    docker(["image", "rm", stableImage]);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (!values["sandbox-image"]) {
+    try {
+      docker(["image", "rm", sandboxImage]);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  assert(path.basename(root).startsWith("openclaw-sandbox-upgrade-measure-"));
+  if (process.getuid?.() === 0) {
+    await fs.rm(root, { recursive: true, force: true });
+  } else {
+    run("sudo", ["rm", "-rf", "--", root]);
+  }
+  if (failures.length) {
+    throw new AggregateError(failures, "Task-owned cleanup had failures");
+  }
+}

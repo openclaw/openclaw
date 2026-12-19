@@ -1,0 +1,92 @@
+# Shared sandbox workspace upgrade
+
+This workload compares exact installable packages through an actual Gateway
+and Docker daemon. Every sample starts with a pinned published OpenClaw release
+(2026.12.14 by default),
+package, creates one shared runtime and 16 private runtimes through Gateway RPC,
+and demonstrates the old shared-root exposure before installing the selected
+package. Before timing, it refreshes private runtimes through the published
+Gateway and verifies their original registry and physical generations. It then
+opens Files, checks the expected workspace layout, repeats ordinary Files access,
+and restarts the Gateway against the same state.
+
+Run only on a disposable Linux proof host with a development Docker daemon,
+Node 24 or newer, npm, Git, tar, and sufficient disk for the two packages and
+images. Set `DOCKER_HOST` explicitly to its Unix socket. The script refuses the
+production Mattermost socket, creates task-specific containers and images, and
+removes only those resources. Package tarballs must contain
+`dist/build-info.json`; their commits are recorded and compared. Supply each
+archive's SHA-256 digest so the measured artifacts cannot change unnoticed.
+
+Before the first run, put this acceptance rule in the PR:
+
+- Use five serial, interleaved before/after pairs with 16 private sandboxes,
+  2,048 ordinary workspace files, and one sparse 1 GiB file with content at both
+  ends. Record the actual host CPU, memory, and load.
+- The candidate must issue zero full-container exports. The ordinary large
+  file must keep its device/inode identity after migration and disappear from
+  its old location. File contents and the private-file isolation check must
+  survive the upgrade and restart. Each private runtime's original name must
+  still resolve to its saved, running physical container generation, with the
+  same active registry owner and creation timestamp.
+- Report cold Gateway readiness, first Files access, five subsequent Files
+  requests, warm Gateway restart, first Files after restart, and unrelated HTTP
+  health-request latency as separate measurements. Report
+  median, p95, spread, and actual engine operation counts. A 20% increase in
+  any measured median or p95 stops acceptance pending investigation or an
+  explicit owner decision.
+  An independent worker begins sending health requests before candidate
+  startup. Report separate latency distributions for successful requests that
+  overlap a real operation on the exact old shared container and those that
+  overlap the first Files request through completion of workspace preparation.
+  A repaired-layout timing sample without both observed overlaps fails
+  acceptance. An unpatched baseline may have no migration operation; that
+  distribution and any absent first-Files overlap are reported as null. Also compare the same first ten seconds
+  after readiness in both arms, and health latency during the five subsequent
+  Files requests, retaining only probes that overlap an actual request. The worker keeps sampling while the harness runs synchronous
+  Docker inspection commands. Record engine work during prepared Files access
+  separately from the initial cutover.
+- Kill the candidate Gateway after Docker has stopped the exact old shared
+  container but before the command returns to OpenClaw. Restart against the
+  same data and require the complete product flow to succeed. This covers one
+  externally observable interruption point; focused migration tests must cover
+  the other durable transitions.
+
+Prepare exact packages with `scripts/package-openclaw-for-docker.mjs`.
+The before package must use the original parent workspace mount and retain the
+ordinary shared file. The candidate must satisfy the isolation and preservation
+assertions.
+
+Run the unpatched comparison with:
+
+```bash
+DOCKER_HOST=unix:///var/run/docker.sock \
+  node scripts/perf/sandbox-workspace-upgrade-measure.mjs \
+  --before /proof/packages/before.tgz \
+  --before-sha256 <64-character-before-digest> \
+  --after /proof/packages/after.tgz \
+  --after-sha256 <64-character-after-digest> \
+  --output /proof/results/sandbox-workspace-upgrade.jsonl
+```
+
+`--sandboxes`, `--files`, `--large-bytes`, and `--pairs` select a different
+workload; record those values and its acceptance rule before running it.
+`--sandbox-image` reuses an already prepared image without removing it.
+`--stable` selects the exact published fixture release. `--after-only --pairs 1`
+exercises a candidate upgrade without an unrelated baseline installation or
+timing comparison; it still requires `--after` and its digest. For latest-release
+upgrade proof, verify the latest published release first, pass its exact version
+with `--stable <verified-version>`, and check the recorded workload's `stable`
+field against that version.
+`--assert-preparation-status` also requires the candidate to announce preparation
+and to reconstruct completed administrative status after a Gateway restart.
+`--skip-interruption` is for the measured timing pass when a separate run owns
+the interruption proof. A failed correctness assertion or a 20% timing
+regression returns a failing exit status. The JSONL file retains completed
+samples and the raw migration observations even when a later sample fails.
+
+The sparse file catches payload copying without consuming 1 GiB during fixture
+creation. It does not model fragmented or compressed storage. The workload
+proves the containerized Docker Gateway path; native Podman, cross-filesystem
+exceptions, persistent command drain, and other supported host filesystems need
+their own focused proof. It does not establish an arbitrary fleet-size limit.
