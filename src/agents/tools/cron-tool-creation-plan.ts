@@ -99,6 +99,16 @@ export function createCronCreationPlans(onePlanPerTurn = false) {
     },
     bindAdd(params: Record<string, unknown>) {
       let { planId, slotId } = params;
+      if (planId !== undefined && slotId === undefined) {
+        throw new Error(
+          "slotId is required with planId. Retry with position alone, or with both planId and slotId. Do not ask the user for IDs.",
+        );
+      }
+      if (slotId !== undefined && planId === undefined) {
+        throw new Error(
+          "planId is required with slotId. Retry with position alone, or with both planId and slotId. Do not ask the user for IDs.",
+        );
+      }
       if (planId === undefined && slotId === undefined) {
         if (!onePlanPerTurn || hasPluginCommandScheduleCreation()) {
           return undefined;

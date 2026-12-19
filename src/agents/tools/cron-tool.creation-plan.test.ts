@@ -113,3 +113,25 @@ it("declares all slots without a scheduler call and resolves only newly saved jo
     "scheduler-contract",
   );
 });
+
+it("names the missing slotId for a planId without slotId and keeps the slot usable", async () => {
+  const tool = createTestCronTool({ requireCreationPlan: true });
+  const job = structuredClone(brief);
+  const plan = readAutomationCreationEvent(
+    (await tool.execute("plan", { action: "plan", names: [job.name] })).details,
+  );
+  if (!plan) {
+    throw new Error("missing plan");
+  }
+  await expect(
+    tool.execute("mixed", { action: "add", planId: plan.planId, position: 1, job }),
+  ).rejects.toThrow(/slotId is required with planId/);
+  await expect(
+    tool.execute("slot-only", { action: "add", slotId: "1", position: 1, job }),
+  ).rejects.toThrow(/planId is required with slotId/);
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  callGatewayMock.mockResolvedValueOnce({ ...job, enabled: true, id: "saved" });
+  expect((await tool.execute("fixed", { action: "add", position: 1, job })).details).toMatchObject({
+    automationCreation: { slotId: "1", status: "created", jobId: "saved" },
+  });
+});
