@@ -69,9 +69,10 @@ const PROFILES = {
     contextWindow: 1_050_000,
     contextTokens: 922_000,
     maxTokens: 128_000,
-    compactThreshold: 700_000,
-    denseTurnChars: 900_000,
-    maxDenseTurns: 12,
+    // Disposable probe: cross the threshold before the observed second-turn reset.
+    compactThreshold: 350_000,
+    denseTurnChars: 1_200_000,
+    maxDenseTurns: 1,
     defaultToolBytes: 600_000,
     requestTimeoutMs: 10 * 60_000,
     suiteTimeoutMs: 60 * 60_000,

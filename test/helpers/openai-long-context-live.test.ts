@@ -29,6 +29,20 @@ it("fails closed on incomplete gates, missing keys, and malformed profiles", () 
     "must be reduced or full",
   );
 });
+it("sets the full probe below the observed first dense turn's prompt usage", () => {
+  const full = settings();
+  if (!full.enabled) {
+    throw new Error("expected enabled settings");
+  }
+  const { profile } = full;
+  // Run 50458263601, dense-1. Usage calibrates pressure, not provider output.
+  const observedPromptTokens = 419_672;
+  expect(profile.denseTurnChars).toBe(1_200_000);
+  expect(profile.compactThreshold).toBe(350_000);
+  expect(observedPromptTokens).toBeGreaterThan(profile.compactThreshold);
+  expect(observedPromptTokens).toBeLessThan(profile.contextTokens);
+  expect(profile.maxDenseTurns).toBe(1);
+});
 it("rejects a full-profile threshold mismatch", () => {
   const full = settings();
   if (!full.enabled) {
