@@ -75,6 +75,7 @@ type XaiTtsRequest = {
   speed?: number;
   responseFormat?: XaiSpeechResponseFormat;
   timeoutMs: number;
+  signal?: AbortSignal;
   maxBytes?: number;
 };
 
@@ -382,6 +383,7 @@ export async function xaiTTS(request: XaiTtsRequest): Promise<Buffer> {
       ...(params.speed != null && { speed: params.speed }),
     },
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     fetchFn: fetch,
     ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(ttsBaseUrl),
     auditContext: "xai tts",

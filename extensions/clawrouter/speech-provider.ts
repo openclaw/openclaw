@@ -199,6 +199,7 @@ export function buildClawRouterSpeechProvider(
     const offers = await fetchClawRouterCapabilityOffers({
       context: http,
       timeoutMs: remaining,
+      signal: req.signal,
       requireFreshProxyCatalog: gradium,
     });
     const offer = gradium
@@ -256,6 +257,7 @@ export function buildClawRouterSpeechProvider(
       url: offer.url,
       maxRedirects: 0,
       timeoutMs: remaining(),
+      signal: req.signal,
       init: {
         method: "POST",
         headers,

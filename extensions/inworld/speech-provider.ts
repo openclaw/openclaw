@@ -31,6 +31,7 @@ type InworldSynthesisRequest = {
   providerConfig: SpeechProviderConfig;
   providerOverrides?: SpeechProviderOverrides;
   timeoutMs: number;
+  signal?: AbortSignal;
   audioEncoding: InworldAudioEncoding;
   sampleRateHertz?: number;
 };
@@ -99,6 +100,7 @@ async function synthesizeInworld(req: InworldSynthesisRequest): Promise<Buffer> 
       config.speakingRate,
     deliveryMode: normalizeInworldDeliveryMode(overrides?.deliveryMode) ?? config.deliveryMode,
     timeoutMs: req.timeoutMs,
+    ...(req.signal ? { signal: req.signal } : {}),
   });
 }
 
