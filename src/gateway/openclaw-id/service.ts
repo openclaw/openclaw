@@ -196,9 +196,15 @@ export function createOpenClawIdService(params: {
                 return;
               }
               serving = true;
-              void owner.api.enrollment
-                .serve(enrolling.signal)
-                .catch(() => params.log.warn("openclaw-id: relayed enrollment failed"))
+              void Promise.allSettled([
+                owner.api.enrollment.serve(enrolling.signal),
+                owner.api.serveJoins(enrolling.signal),
+              ])
+                .then((results) => {
+                  if (results.some((result) => result.status === "rejected")) {
+                    params.log.warn("openclaw-id: relayed enrollment failed");
+                  }
+                })
                 .finally(() => {
                   serving = false;
                 });
@@ -226,14 +232,65 @@ export function createOpenClawIdService(params: {
     }
     const firstObserver = !stopAuthorityChanges;
     if (firstObserver) {
-      let revision = current.current()?.client_trust?.revision;
+      let priorTrust = current.current()?.client_trust;
+      let revision = priorTrust?.revision;
       stopAuthorityChanges = current.onPeopleChanged(() => {
         const trust = current.current()?.client_trust;
+        const previous = priorTrust;
+        priorTrust = trust;
+        if (previous && trust && previous.digest !== trust.digest) {
+          const gone = previous.subjects.flatMap((s) =>
+            s.devices
+              .filter(
+                (d) =>
+                  !trust.subjects.some(
+                    (n) =>
+                      n.registration.grantId === s.registration.grantId &&
+                      n.devices.some(
+                        (peer) => peer.peerKey === d.peerKey && peer.scopeDigest === d.scopeDigest,
+                      ),
+                  ),
+              )
+              .map((d) => d.peerKey),
+          );
+          const removedNodes = (previous.nodes ?? [])
+            .filter((n) => !trust.nodes?.some((other) => other.grantId === n.grantId))
+            .map((n) => n.peerKey);
+          const removed = [...gone, ...removedNodes];
+          if (removed.length) {
+            const effects = browserEffects;
+            const ids = effects?.captureConnections(removed) ?? [];
+            effects?.closeConnections(ids);
+            if (admittedBrowser && admittedBrowser.isCurrent()) {
+              admittedBrowser.admitted = admittedBrowser.admitted.filter(
+                (peer) => !removed.includes(peer),
+              );
+              runtime?.pushMembership(trust.revision, admittedBrowser.admitted);
+            }
+            void (async () => {
+              const sink = effects ?? (await getEffects());
+              if (!effects && sink) {
+                sink.closeConnections(sink.captureConnections(removed));
+              }
+              if (removedNodes.length) {
+                await sink?.removeNodePairings?.(removedNodes);
+              }
+              if (ids.length) {
+                await sink?.cancelRuns?.(ids);
+              }
+            })().catch(() => params.log.warn("openclaw-id: access removal cleanup unconfirmed"));
+          }
+        }
         refreshBrowserChannels();
         if (trust?.delivery && revision !== trust.revision && runtime && enabled()) {
           void publicationRetry
             .request()
             .catch(() => params.log.warn("openclaw-id: publication pending"));
+        }
+        if (trust && revision !== trust.revision) {
+          void armOwnerExpiry(current).catch(() =>
+            params.log.warn("openclaw-id: expiry scheduling failed"),
+          );
         }
         revision = trust?.revision;
         peopleChanged();
@@ -335,17 +392,21 @@ export function createOpenClawIdService(params: {
   const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {
     const { clawId, generation } = trust.binding;
     const lineage = trust.pendingReset?.lineage ?? { v: 2 as const, clawId, generation };
+    const nodes = (trust.nodes ?? []).map((node) => node.peerKey);
     const cancelRemoteRuns = async () => {
       const effects = await getEffects();
       if (effects?.cancelRuns) {
         const peers = trust.subjects.flatMap((subject) =>
           subject.devices.map((device) => device.peerKey),
         );
-        await effects.cancelRuns(effects.captureConnections(peers));
+        await effects.cancelRuns(effects.captureConnections([...peers, ...nodes]));
       }
     };
     const results = await Promise.allSettled([
       cancelRemoteRuns(),
+      nodes.length
+        ? getEffects()?.then((effects) => effects.removeNodePairings?.(nodes))
+        : undefined,
       params.resetScheduler?.()?.stopOpenClawIdRuns?.(lineage),
     ]);
     if (results.some((result) => result.status === "rejected")) {
@@ -488,8 +549,8 @@ export function createOpenClawIdService(params: {
       if (!browser) {
         await startMailbox();
         await revokeBoundTokens(await owner.orphanedTokens());
-        await reconcileNodePairings();
       }
+      await reconcileNodePairings();
       void publicationRetry
         .start()
         .catch((error: unknown) =>
@@ -677,7 +738,7 @@ export function createOpenClawIdService(params: {
     authority: getAuthority,
     current: () => authority,
     enabled,
-    scheduledOwner(peerKey) {
+    scheduledOwner(peerKey, recorded) {
       const current = admittedBrowser;
       if (!enabled() || !params.v2) {
         return undefined;
@@ -691,7 +752,23 @@ export function createOpenClawIdService(params: {
       if (!current?.isCurrent()) {
         return null;
       }
-      return current.admitted.some((key) => key === peerKey) ? current.authority : undefined;
+      const principal = current.principal(peerKey);
+      if (
+        !principal ||
+        principal.kind === "node" ||
+        principal.kind !== recorded.kind ||
+        !principal.authority ||
+        !("v" in principal.authority)
+      ) {
+        return undefined;
+      }
+      if (
+        principal.kind === "member" &&
+        (recorded.kind !== "member" || principal.accountId !== recorded.accountId)
+      ) {
+        return undefined;
+      }
+      return principal.authority;
     },
     status: () => status,
     warn: (message) => params.log.warn(message),
@@ -908,6 +985,8 @@ export function createOpenClawIdService(params: {
     },
 
     linkStatus: ownerLinkStatus,
+    describeMemberActivity: (keys: readonly string[]) =>
+      browserEffects?.describeActivity?.(keys) ?? {},
 
     async ownerBinding() {
       return (await getAuthority()).current()?.binding ?? null;
