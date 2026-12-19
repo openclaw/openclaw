@@ -4464,6 +4464,122 @@ describe("handleSendChat", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a later legacy Retry out of a case-distinct thread (target created: %s)",
+    async (created) => {
+      const sessionKey = "agent:main:main:thread:$ab";
+      const sibling = "agent:main:main:thread:$Ab";
+      const { attachments, dataUrls } = createDeliveryAttachmentBatch();
+      let targetCreated = false;
+      const item = queuedMessage("retry", "First turn", {
+        sessionKey,
+        attachments,
+        sendState: "waiting-idle",
+        sendRunId: "first-key",
+        sendAttempts: 0,
+        retryLifecycleRevision: null,
+      });
+      const host = makeChatHost({
+        sessionKey,
+        chatQueue: [item],
+        requestHandlers: {
+          "chat.startup": { messages: [] },
+          "chat.history": () =>
+            targetCreated ? retryHistory("new", "Next turn") : { messages: [] },
+          "chat.send": (params: unknown) => sendAck(params, "legacy first turn", "started"),
+        },
+      });
+      const payload = await prepareOutboxPayload(host, item);
+      expect(payload).toMatchObject({
+        status: "ready",
+        update: { attachmentPayload: expect.anything() },
+      });
+      if (payload.status !== "ready") {
+        throw new Error("Expected a recoverable attachment");
+      }
+      Object.assign(item, payload.update);
+      admitHostQueueItems(host);
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]).not.toHaveProperty("routingSessionKey");
+      await loadChatHistory(host, startupOptions);
+      const { readStarted, releaseRead } = holdNextPayloadRead();
+      const firstDrain = resumeStoredChatOutboxes(host);
+      try {
+        await awaitGateBeforeSettlement(readStarted.promise, firstDrain, "Missing attachment read");
+        host.sessionKey = sibling;
+        chatOutboxOwner(host).syncHost(host);
+        targetCreated = created;
+        await loadChatHistory(host, startupOptions);
+      } finally {
+        releaseRead.resolve();
+        await firstDrain;
+      }
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expectItems(listStoredChatOutboxes(host)[0]?.queue, { sendState: "waiting-idle" });
+      const priorHistoryReads = requestCalls(host.request, "chat.history").length;
+      await resumeStoredChatOutboxes(host);
+      expect(
+        requestCalls(host.request, "chat.history")
+          .slice(priorHistoryReads)
+          .map(([, params]) => requireRecord(params, "target history").sessionKey),
+      ).toContain(sessionKey);
+      if (created) {
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+        expectItems(listStoredChatOutboxes(host)[0]?.queue, {
+          sendState: "failed",
+          text: "First turn",
+        });
+      } else {
+        expect(findRequestPayload(host.request, "chat.send", "legacy first turn")).toMatchObject({
+          sessionKey,
+          idempotencyKey: "first-key",
+          attachments: wireAttachments(attachments, dataUrls),
+        });
+      }
+      expect(host.chatRunId).toBeNull();
+      expect(host.chatMessages).toEqual([]);
+    },
+  );
+
+  it("does not review a legacy Retry in a case-distinct sibling", async () => {
+    const sessionKey = "agent:main:main:thread:$ab";
+    const host = makeChatHost({
+      sessionKey: "agent:main:main:thread:$Ab",
+      chatQueue: [
+        queuedMessage("retry", "First turn", {
+          sessionKey,
+          sendState: "failed",
+          sendRunId: "original",
+        }),
+      ],
+      requestHandlers: {
+        "chat.startup": { messages: [] },
+        "chat.history": { messages: [] },
+        "chat.send": (params: unknown) => sendAck(params, "wrong reviewed thread", "started"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await loadChatHistory(host, startupOptions);
+    await retryQueuedChatMessage(host, "retry", { source: "user" });
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    expectItems(listStoredChatOutboxes(host)[0]?.queue, {
+      id: "retry",
+      sendState: "failed",
+    });
+    expect(host.chatRunId).toBeNull();
+    expect(host.chatError).toContain("conversation changed");
+
+    host.sessionKey = sessionKey;
+    chatOutboxOwner(host).syncHost(host);
+    await loadChatHistory(host, startupOptions);
+    await retryQueuedChatMessage(host, "retry", { source: "user" });
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    const sent = findRequestPayload(host.request, "chat.send", "original thread retry");
+    expect(sent).toMatchObject({ sessionKey });
+    expect(host.chatRunId).toBe(sent.idempotencyKey);
+  });
+
   it("keeps a held first-turn Retry usable when startup still confirms absence", async () => {
     const first = makeChatHost({
       chatQueue: [

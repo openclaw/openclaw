@@ -340,8 +340,11 @@ async function drainStoredChatOutbox(
     }
     const routingSessionKey = item.routingSessionKey;
     const route = routingSessionKey ?? outbox.sessionKey;
+    const reviewedRetry = item.retryLifecycleRevision !== undefined;
     const matches =
-      routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+      routingSessionKey === undefined && !reviewedRetry
+        ? visibleStoredSessionMatches
+        : visibleSessionMatches;
     const holdReason =
       routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
     const readReview =
@@ -535,7 +538,6 @@ async function drainStoredChatOutbox(
     }
     let acceptedItem = item;
     let offlineAdmission: QueuedChatSendOptions["offlineAdmission"];
-    const reviewedRetry = item.retryLifecycleRevision !== undefined;
     const backgroundRetry = !visible && reviewedRetry;
     const retryPane =
       visible && reviewedRetry ? (pendingOptions?.routingSessionKey ?? host.sessionKey) : undefined;

@@ -182,9 +182,15 @@ export async function retryChatDelivery(
     return;
   }
   if (
-    item.routingSessionKey !== undefined &&
-    !visibleSessionMatches(host, item.routingSessionKey, located.scope.agentId)
+    !visibleSessionMatches(
+      host,
+      item.routingSessionKey ?? located.scope.sessionKey,
+      located.scope.agentId,
+    )
   ) {
+    if (userInitiated) {
+      setChatError(host, t("chat.sendErrors.activeLeafChanged"));
+    }
     return;
   }
   if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
