@@ -211,9 +211,11 @@ export function resolveCommittedPendingInputRequestHash(
     sanitizeTranscriptMessageForStorage(prepared),
     committedMessage,
   );
-  const annotation = readUserTurnTranscriptAnnotation(committedMessage, options.runId);
+  const executionRunId = committedMessage.__openclaw?.runId;
+  const annotationRunId = typeof executionRunId === "string" ? executionRunId : options.runId;
+  const annotation = readUserTurnTranscriptAnnotation(committedMessage, annotationRunId);
   const { timestamp: _preparedTimestamp, ...stablePrepared } = annotation
-    ? prepareUserTurnTranscriptAnnotation(storedPrepared, annotation, options.runId)
+    ? prepareUserTurnTranscriptAnnotation(storedPrepared, annotation, annotationRunId)
     : storedPrepared;
   const { timestamp: _committedTimestamp, ...stableCommitted } = committedMessage;
   if (stableStringify(stablePrepared) !== stableStringify(stableCommitted)) {

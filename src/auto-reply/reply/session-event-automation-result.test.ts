@@ -1,8 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it, vi } from "vitest";
-import { loadScribes } from "../../../extensions/knowledge/src/scribes-state.js";
+import { assert, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import {
   createCronRegressionState,
@@ -26,6 +25,9 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
+import { guardSessionManager } from "../../agents/session-tool-result-guard-wrapper.js";
+import { SessionManager } from "../../agents/sessions/index.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../agents/test-helpers/agent-tool-stubs.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
@@ -1251,7 +1253,7 @@ it.for(["retained", "missing"] as const)(
         automatic: true,
         instructionsFromInput: true,
       };
-      const originalRunId = `knowledge:scribe:memory:${fixture.target.sessionKey}:first`;
+      const originalRunId = "original-memory-import";
       const inputIdempotencyKey = `${originalRunId}:user`;
       const instructions = "Keep notebook decisions.\n  Preserve uncertainty.";
       const owner = expectDefined(await fixture.restore(), "original requester");
@@ -1270,7 +1272,6 @@ it.for(["retained", "missing"] as const)(
         );
         await replaceSessionEntry(fixture.target, {
           ...fixture.entry,
-          displayName: "Scribe · Learn from Memory",
           permissionMode: "full",
           lifecycleRunId: originalRunId,
           activeWriterRunId: originalRunId,
@@ -1362,34 +1363,6 @@ it.for(["retained", "missing"] as const)(
           ),
         );
       };
-      const readScribe = async (history: Record<string, unknown>) => {
-        const request = async (method: string, params?: Record<string, unknown>) => {
-          if (method === "cron.list") {
-            return { jobs: [] };
-          }
-          if (method === "sessions.list") {
-            return {
-              sessions:
-                params?.search === "Scribe · Learn from Memory"
-                  ? [
-                      {
-                        ...asOptionalRecord(history.sessionInfo),
-                        key: fixture.target.sessionKey,
-                        displayName: "Scribe · Learn from Memory",
-                      },
-                    ]
-                  : [],
-            };
-          }
-          if (method === "chat.history") {
-            return history;
-          }
-          throw new Error(`Unexpected Scribes read: ${method}`);
-        };
-        return (await loadScribes({ request } as never, "main")).find(
-          (row) => row.scribe.id === "memory",
-        );
-      };
       model.mockReset().mockImplementation(async (params) => {
         await startEmbeddedTurn(params, "Memory restart turn");
         expect(params.toolBindings?.knowledge_scribe).toEqual(selection);
@@ -1424,8 +1397,24 @@ it.for(["retained", "missing"] as const)(
         if (index === 0) {
           throw createAgentRunRestartAbortError();
         }
+        const report = expectDefined(text, "import report");
+        const transcript = guardSessionManager(
+          await SessionManager.openAsync(fixture.target, state.workspaceDir),
+          {
+            agentId: fixture.target.agentId,
+            sessionKey: fixture.target.sessionKey,
+            runId: params.runId,
+          },
+        );
+        await transcript.appendMessageAsync(
+          makeAgentAssistantMessage({
+            content: [{ type: "text", text: report }],
+            stopReason: "stop",
+            timestamp: Date.now(),
+          }),
+        );
         return {
-          payloads: [{ text: expectDefined(text, "import report") }],
+          payloads: [{ text: report }],
           meta: { durationMs: 1 },
         };
       });
@@ -1457,10 +1446,21 @@ it.for(["retained", "missing"] as const)(
             runId: executionRunIds[0],
             sourceRunIds: [originalRunId],
           });
-          expect(await readScribe(running)).toMatchObject({
-            status: "importing",
-            importRunId: executionRunIds[0],
-          });
+          assert(Array.isArray(running.messages));
+          expect(running.messages).toMatchObject([
+            {
+              role: "user",
+              content: instructions,
+              provenance: { kind: "external_user" },
+              __openclaw: {
+                knowledgeMemorySources: selection.sources,
+                knowledgeMemoryAutomatic: true,
+                knowledgeMemoryInstructionsFromInput: true,
+              },
+            },
+          ]);
+          const humanInput = running.messages[0];
+          expect(asOptionalRecord(asOptionalRecord(humanInput)?.__openclaw)?.runId).toBeUndefined();
           await persistRunningSessionsForRestart({ cfg });
           const first = await readSessionEntryInWorker(fixture.target);
           expect(first?.resumeAfterRestart?.inputIdempotencyKey).toBe(inputIdempotencyKey);
@@ -1489,16 +1489,32 @@ it.for(["retained", "missing"] as const)(
             runId: executionRunIds[1],
             sourceRunIds: expect.arrayContaining([executionRunIds[0]]),
           });
-          expect(await readScribe(resumed)).toMatchObject({
-            status: "importing",
-            importRunId: executionRunIds[1],
-          });
+          expect(resumed.messages).toEqual(running.messages);
           release[1]!.resolve();
           await withinTest(secondReceipt.settled, signal);
-          expect(await readScribe(await readHistory())).toMatchObject({
-            status: "done",
-            result: { state: "done" },
-          });
+          const completed = await readHistory();
+          assert(Array.isArray(completed.messages));
+          expect(completed.messages).toMatchObject([
+            humanInput,
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "text",
+                  text: "Scribe status: done — Read 1 sources. Saved 0 facts. Already known: 1. Skipped: 0. Unfinished: 0.",
+                },
+              ],
+              __openclaw: {
+                runId: executionRunIds[1],
+                continuation: {
+                  source: "restart",
+                  runId: executionRunIds[1],
+                  sourceRunIds: [executionRunIds[0], originalRunId],
+                },
+              },
+            },
+          ]);
+          expect(completed.messages[0]).toEqual(humanInput);
           expect(handoff).toHaveBeenCalledTimes(2);
           expect(model).toHaveBeenCalledTimes(2);
           expect(execute.mock.calls.map((call) => call.slice(1, 2))).toEqual([

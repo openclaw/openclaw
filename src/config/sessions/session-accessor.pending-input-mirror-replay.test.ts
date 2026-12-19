@@ -29,8 +29,9 @@ afterEach(async () => {
   await closeOpenClawAgentDatabasesAsync();
 });
 
-async function commitMirroredInput() {
+async function commitMirroredInput(execution: "same" | "distinct") {
   const runId = "announce:settle-workers";
+  const executionRunId = execution === "same" ? runId : "native-execution";
   const scope = {
     agentId: "main",
     sessionKey: "agent:main:subagent:lead",
@@ -40,7 +41,7 @@ async function commitMirroredInput() {
   await upsertSessionEntryCore(scope, {
     sessionId: scope.sessionId,
     lifecycleRevision: "lead-lifecycle",
-    activeWriterRunId: runId,
+    activeWriterRunId: executionRunId,
     updatedAt: 1,
   });
   const recorder = createUserTurnTranscriptRecorder({
@@ -64,7 +65,12 @@ async function commitMirroredInput() {
     expectDefined(recorder.getPersistedMessage?.(), "admitted input"),
   );
   const annotate = expectDefined(
-    bindUserTurnTranscriptAnnotation({ recorder, target: scope, runId, assertCurrent: () => {} }),
+    bindUserTurnTranscriptAnnotation({
+      recorder,
+      target: scope,
+      runId: executionRunId,
+      assertCurrent: () => {},
+    }),
     "native annotation owner",
   );
   const upstreamUserText = "Native harness context\nWorker integration ready";
@@ -80,6 +86,10 @@ async function commitMirroredInput() {
   const committed = structuredClone(
     expectDefined(recorder.getPersistedMessage?.(), "native prompt"),
   );
+  expect(committed).toMatchObject({
+    idempotencyKey: `${runId}:user`,
+    __openclaw: { runId: executionRunId },
+  });
   const transcript = await loadTranscriptEvents(scope);
   recorder.finishPendingInput?.("interrupted", "failed");
   await closeOpenClawAgentDatabasesAsync();
@@ -100,49 +110,55 @@ async function commitMirroredInput() {
   return { scope, original, committed, transcript, replay };
 }
 
-it("replays a committed native prompt without duplicating the mirrored input", async () => {
-  const { scope, original, committed, transcript, replay } = await commitMirroredInput();
-  const receipt = await replay({
-    ...original,
-    provenance: { ...original.provenance, kind: "inter_session", sourceSessionKey: "worker-a" },
-  });
-  expect(receipt.state).toBe("queued");
-  expect(receipt.message).toEqual(committed);
-  const readForeign = await prepareForeignLiveSessionPendingInputEntries(scope);
-  expect(await readForeign()).toEqual(new Map([[receipt.inputId, committed.idempotencyKey]]));
-  expect(
-    await receipt.runAsync!(async () =>
-      (await prepareForeignLiveSessionPendingInputEntries(scope))(),
-    ),
-  ).toEqual(new Map());
-  expect(receipt.run(() => "continued")).toBe("continued");
-  const outcome = buildAgentRunTerminalOutcome({ status: "ok" });
-  await expect(receipt.completeAsync!(outcome)).resolves.toEqual(outcome);
-  expect(await loadTranscriptEvents(scope)).toEqual(transcript);
-  receipt.finish("interrupted", "failed");
-  await receipt.settled?.();
-  expect(await readForeign()).toEqual(new Map());
-});
-
-it("still rejects changed completion content and requester facts against a native prompt", async () => {
-  const { scope, original, transcript, replay } = await commitMirroredInput();
-  const requesterOrigin = expectDefined(
-    original["__openclaw"]?.requesterOrigin,
-    "requester origin",
-  );
-  const changed: PersistedUserTurnMessage[] = [
-    { ...original, content: "Different result" },
-    {
+it.each(["same", "distinct"] as const)(
+  "replays a committed native prompt with %s execution identity without duplication",
+  async (execution) => {
+    const { scope, original, committed, transcript, replay } = await commitMirroredInput(execution);
+    const receipt = await replay({
       ...original,
-      __openclaw: {
-        ...original["__openclaw"],
-        requesterOrigin: { ...requesterOrigin, operatorProfileId: "other" },
+      provenance: { ...original.provenance, kind: "inter_session", sourceSessionKey: "worker-a" },
+    });
+    expect(receipt.state).toBe("queued");
+    expect(receipt.message).toEqual(committed);
+    const readForeign = await prepareForeignLiveSessionPendingInputEntries(scope);
+    expect(await readForeign()).toEqual(new Map([[receipt.inputId, committed.idempotencyKey]]));
+    expect(
+      await receipt.runAsync!(async () =>
+        (await prepareForeignLiveSessionPendingInputEntries(scope))(),
+      ),
+    ).toEqual(new Map());
+    expect(receipt.run(() => "continued")).toBe("continued");
+    const outcome = buildAgentRunTerminalOutcome({ status: "ok" });
+    await expect(receipt.completeAsync!(outcome)).resolves.toEqual(outcome);
+    expect(await loadTranscriptEvents(scope)).toEqual(transcript);
+    receipt.finish("interrupted", "failed");
+    await receipt.settled?.();
+    expect(await readForeign()).toEqual(new Map());
+  },
+);
+
+it.each(["same", "distinct"] as const)(
+  "rejects changed native prompt content and requester facts with %s execution identity",
+  async (execution) => {
+    const { scope, original, transcript, replay } = await commitMirroredInput(execution);
+    const requesterOrigin = expectDefined(
+      original["__openclaw"]?.requesterOrigin,
+      "requester origin",
+    );
+    const changed: PersistedUserTurnMessage[] = [
+      { ...original, content: "Different result" },
+      {
+        ...original,
+        __openclaw: {
+          ...original["__openclaw"],
+          requesterOrigin: { ...requesterOrigin, operatorProfileId: "other" },
+        },
       },
-    },
-    { ...original, __openclaw: { ...original["__openclaw"], unexpected: "extra metadata" } },
-  ];
-  for (const message of changed) {
-    await expect(replay(message)).rejects.toThrow(/conflicts|does not match/);
-  }
-  expect(await loadTranscriptEvents(scope)).toEqual(transcript);
-});
+      { ...original, __openclaw: { ...original["__openclaw"], unexpected: "extra metadata" } },
+    ];
+    for (const message of changed) {
+      await expect(replay(message)).rejects.toThrow(/conflicts|does not match/);
+    }
+    expect(await loadTranscriptEvents(scope)).toEqual(transcript);
+  },
+);
