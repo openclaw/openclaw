@@ -157,6 +157,7 @@ export async function fetchPendingInputPage(
       toolResultMaxChars: 2_000,
       agentId: view.agentId,
       limit: 20,
+      maxBytes: 8 * 1024,
       ...(inputRunIds.length ? { inputRunIds } : {}),
       ...(request.before === undefined ? {} : { pendingBefore: request.before }),
     });
