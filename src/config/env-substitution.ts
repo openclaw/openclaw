@@ -75,6 +75,7 @@ type SubstituteOptions = {
   onMissing?: (warning: EnvSubstitutionWarning) => void;
   onPendingEnvSecretRef?: (id: string, configPath: string) => void;
   onResolvedEnvSecretRef?: (id: string, configPath: string) => void;
+  onEnvTemplateRef?: (id: string, configPath: string) => void;
 };
 
 function substituteString(
@@ -100,6 +101,7 @@ function substituteString(
       chunks.push(renderEnvTemplateToken(token));
       continue;
     }
+    opts?.onEnvTemplateRef?.(token.name, configPath);
     const envValue = env[token.name];
     if (envValue === undefined || envValue === "") {
       if (token.defaultValue !== undefined) {

@@ -277,10 +277,16 @@ export function resolveConfigForRead(
   const envWarnings: EnvSubstitutionWarning[] = [];
   const pendingEnvSecretRefs = new Map<string, string>();
   const resolvedEnvSecretRefs = new Map<string, string>();
+  const envTemplateRefs = new Map<string, Set<string>>();
   const resolvedConfigRaw = resolveConfigEnvVars(resolvedIncludes, env, {
     onMissing: (warning) => envWarnings.push(warning),
     onPendingEnvSecretRef: (id, configPath) => pendingEnvSecretRefs.set(configPath, id),
     onResolvedEnvSecretRef: (id, configPath) => resolvedEnvSecretRefs.set(configPath, id),
+    onEnvTemplateRef: (id, configPath) => {
+      const refs = envTemplateRefs.get(configPath) ?? new Set<string>();
+      refs.add(id);
+      envTemplateRefs.set(configPath, refs);
+    },
   });
   return {
     resolvedConfigRaw: normalizeLegacyWorkboardDatabaseConfig(
@@ -294,6 +300,7 @@ export function resolveConfigForRead(
       pendingEnvSecretRefs,
       coerceConfig(resolvedConfigRaw).secrets?.defaults?.env,
       resolvedEnvSecretRefs,
+      envTemplateRefs,
     ),
   };
 }
