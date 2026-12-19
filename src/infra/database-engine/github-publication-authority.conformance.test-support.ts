@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
-import { expect, onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { insertRepositoryGitHubPublicationAsync } from "../../gateway/github-publication-request-async.js";
 import { admitGitHubPublicationRequester } from "../../gateway/github-publication-requester.js";
+import * as publicationSource from "../../gateway/github-publication-source.js";
 import { publishOperatorRoleConfigChange } from "../../gateway/operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "../../gateway/operator-scopes.js";
 import { createOperatorWsClient } from "../../gateway/server/ws-connection/authenticated-request-dispatch.test-support.js";
@@ -15,6 +16,7 @@ import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.pa
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import { GatewayOperatorAccessDeniedError } from "../operator-authority-error.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../runtime-process-url.js";
 import { withRuntimeWorkerGeneration } from "../runtime-worker-generation.js";
 import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
@@ -51,8 +53,23 @@ export async function preparePublicationAuthority(
     }
   };
   publish(authorizedConfig);
-  let policyReads = 0;
+  let stopped = new AbortController();
   let hostAdmissionCheck: (() => void) | undefined;
+  const prepareSource = publicationSource.prepareGitHubPublicationSource;
+  const observeSource = vi
+    .spyOn(publicationSource, "prepareGitHubPublicationSource")
+    .mockImplementation((params) =>
+      prepareSource({
+        ...params,
+        assertCurrent() {
+          params.assertCurrent();
+          const check = hostAdmissionCheck;
+          hostAdmissionCheck = undefined;
+          check?.();
+        },
+      }),
+    );
+  onTestFinished(() => observeSource.mockRestore());
   const capture = async (profileId: string) => {
     const client = createOperatorWsClient({ connId: profileId, scopes });
     client.authenticatedUserProfile = {
@@ -65,18 +82,11 @@ export async function preparePublicationAuthority(
     prepareGatewayConnectOperatorAccess(client);
     const context = {
       getRuntimeConfig,
-      getCommittedRuntimeConfig: () => {
-        if (hostAdmissionCheck && ++policyReads === 2) {
-          const check = hostAdmissionCheck;
-          hostAdmissionCheck = undefined;
-          check();
-        }
-        return getRuntimeConfig();
-      },
+      getCommittedRuntimeConfig: getRuntimeConfig,
     };
     contexts.add(context);
     const captured = await admitGitHubPublicationRequester(session, {
-      request: { client, context, signal },
+      request: { client, context, signal: AbortSignal.any([signal, stopped.signal]) },
     });
     onTestFinished(captured.release);
     return captured.requester;
@@ -85,9 +95,12 @@ export async function preparePublicationAuthority(
     profileId: profile.id,
     capture: () => capture(profile.id),
     rejectForeign: () => expect(capture(foreign.id)).rejects.toThrow(/unavailable|authoriz/i),
-    restore: () => publish(authorizedConfig),
+    restore() {
+      stopped = new AbortController();
+      publish(authorizedConfig);
+    },
+    stop: () => stopped.abort(),
     observeHostAdmission(check: () => void) {
-      policyReads = 0;
       hostAdmissionCheck = check;
     },
     revoke: () =>
@@ -144,6 +157,10 @@ export async function denyWhileSourceReserved(
     expect(retry.hasRetried()).toBe(true);
     expect(settled).toBe(false);
     authority.revoke();
+    await expect(authority.capture()).rejects.toThrow(
+      new GatewayOperatorAccessDeniedError("access-record-inactive"),
+    );
+    authority.stop();
     retry.release();
     if (postgres) {
       await postgres.query("SELECT pg_advisory_unlock_all()");
