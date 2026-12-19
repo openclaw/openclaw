@@ -370,4 +370,29 @@ describe("importMemoryWikiOkfBundle", () => {
     expect(recovered.pagePaths).toEqual(first.pagePaths);
     await expect(read(pagePath)).resolves.toContain("Updated body.");
   });
+
+  it("imports UTF-8 BOM OKF index and concept frontmatter without duplicating pages", async () => {
+    const { bundlePath, config, run } = await createImport("bom-okf");
+    const indexPath = path.join(bundlePath, "index.md");
+    const index = '---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n';
+    await fs.writeFile(indexPath, index);
+    await writeConcept(path.join(bundlePath, "tables", "customers.md"), "Customers", "Rows.\n");
+    const first = await run();
+    await fs.writeFile(indexPath, `\uFEFF${index.replace(/\n/g, "\r\n")}`);
+    await fs.writeFile(
+      path.join(bundlePath, "tables", "orders.md"),
+      "\uFEFF---\r\ntype: BigQuery Table\r\ntitle: Orders\r\n---\r\n# Orders\r\n",
+    );
+    const second = await run(Date.UTC(2026, 5, 12, 11));
+    expect(second).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 2,
+      updatedCount: 0,
+      skippedCount: 0,
+      warnings: [],
+    });
+    expect(second.pagePaths).toContain(first.pagePaths[0]);
+    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
+    expect(files.filter((f) => f !== "index.md")).toHaveLength(2);
+  });
 });
