@@ -499,7 +499,7 @@ export async function createLiveAuthority(
           now &&
           !now.pendingReset &&
           ((now.delivery === stored.delivery && now.digest === stored.digest) ||
-            (now.revision > stored.revision &&
+            ((now.revision > stored.revision || now.digest === stored.digest) &&
               now.delivery?.accepted?.serverKey === serverKey &&
               equal(now.delivery.accepted.route, accepted.route) &&
               now.delivery.accepted.checkpoint.membershipRevision >= stored.revision &&

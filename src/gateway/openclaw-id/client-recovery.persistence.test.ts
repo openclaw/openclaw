@@ -2602,6 +2602,15 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     });
     await expect(gateway.finish(frame)).rejects.toThrow();
     expect(admitted.isCurrent()).toBe(true);
+    const unchanged = (await readStoredClaw())!.client_trust!;
+    await service.publish();
+    expect(await service.publish()).toMatchObject({ state: "published" });
+    const refreshed = (await readStoredClaw())!.client_trust!;
+    expect(refreshed.revision).toBe(unchanged.revision);
+    expect(refreshed.delivery?.accepted?.checkpoint.issuedAtMs).not.toBe(
+      unchanged.delivery?.accepted?.checkpoint.issuedAtMs,
+    );
+    expect(admitted.isCurrent()).toBe(true);
     f.route(peer(20));
     expect(admitted.isCurrent()).toBe(false);
     f.route(peer(18));
