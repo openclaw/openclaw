@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { InferResult } from "kysely";
 import { iterateSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
@@ -44,7 +45,19 @@ export type DoctorSessionScanScope = {
   agentId: string;
   env?: NodeJS.ProcessEnv;
   storePath: string;
+  /** `storePath` is this configured agent's own native database: its owner is not derived from the path. */
+  nativeAgentDatabase?: true;
 };
+
+export function resolveDoctorSessionScanScope(scope: DoctorSessionScanScope) {
+  return resolveSqliteScope(
+    { agentId: scope.agentId, env: scope.env, storePath: scope.storePath, sessionKey: "" },
+    undefined,
+    scope.nativeAgentDatabase
+      ? { agentId: normalizeAgentId(scope.agentId), path: scope.storePath }
+      : undefined,
+  );
+}
 
 type DoctorSessionEntrySummary = SessionEntrySummary & {
   recoveredFromProjections: boolean;
@@ -283,7 +296,7 @@ function loadCanonicalRepairEntriesFromDatabase(
 export function listCanonicalSessionRepairFacts(
   scope: DoctorSessionScanScope,
 ): CanonicalSessionRepairFact[] {
-  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
+  const resolved = resolveDoctorSessionScanScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly(
     scanCanonicalSessionFactsFromDatabase,
     toDatabaseOptions(resolved),
@@ -298,7 +311,7 @@ export function loadCanonicalSessionRepairEntries(
   if (facts.length === 0) {
     return [];
   }
-  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
+  const resolved = resolveDoctorSessionScanScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly(
     (database) => loadCanonicalRepairEntriesFromDatabase(database, facts),
     toDatabaseOptions(resolved),
@@ -313,7 +326,7 @@ export function scanDoctorSessionEntriesStrict(
   scope: DoctorSessionScanScope,
   visit: (summary: DoctorSessionEntrySummary) => void,
 ): number {
-  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
+  const resolved = resolveDoctorSessionScanScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
     let count = 0;
     scanCanonicalSqliteSessionEntries(database, ({ entry, sessionKey }) => {
@@ -332,7 +345,7 @@ export function scanDoctorSessionEntriesTolerant(
   scope: DoctorSessionScanScope,
   visit: (summary: DoctorSessionEntrySummary) => void,
 ): number {
-  const resolved = resolveSqliteScope({ ...scope, sessionKey: "" });
+  const resolved = resolveDoctorSessionScanScope(scope);
   const result = withOpenClawAgentDatabaseReadOnly((database) => {
     const eligible = new Set(
       scanCanonicalSessionFactsFromDatabase(database, false).map((fact) => fact.sessionKey),

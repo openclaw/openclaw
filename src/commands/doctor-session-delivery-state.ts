@@ -117,7 +117,12 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
   const inspectedTargets: Array<ExistingAgentDatabaseTarget & { canonicalPath: string }> = [];
   const pending: Array<{
     target: ExistingAgentDatabaseTarget;
-    scope: { agentId: string; env: NodeJS.ProcessEnv; storePath: string };
+    scope: {
+      agentId: string;
+      env: NodeJS.ProcessEnv;
+      storePath: string;
+      nativeAgentDatabase?: true;
+    };
     sessionKeys: string[];
     identity: ReturnType<typeof readDatabasePathIdentitySync>;
   }> = [];
@@ -125,7 +130,12 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
   for (const target of targets) {
     signal?.throwIfAborted();
     const sessionKeys: string[] = [];
-    const scope = { agentId: target.agentId, env: params.env, storePath: target.sqlitePath };
+    const scope = {
+      agentId: target.agentId,
+      env: params.env,
+      storePath: target.sqlitePath,
+      ...(target.nativeAgentDatabase ? { nativeAgentDatabase: true as const } : {}),
+    };
     const scan = async () => {
       const identity = readDatabasePathIdentitySync(target.sqlitePath);
       if (params.source === "raw") {

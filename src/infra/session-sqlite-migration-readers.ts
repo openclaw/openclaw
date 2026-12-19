@@ -41,7 +41,11 @@ import { executeSqliteQuerySync } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 
-type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
+type SessionStoreTarget = ResolvedSessionStoreTarget & {
+  sqlitePath?: string;
+  /** The database at `sqlitePath` is this configured agent's own native store. */
+  nativeAgentDatabase?: true;
+};
 
 export type ExistingAgentDatabaseTarget = SessionStoreTarget & { sqlitePath: string };
 
@@ -572,6 +576,10 @@ export function readOnlySqliteDbStats(
 }
 
 export function resolveTargetSqliteOptions(target: SessionStoreTarget, env?: NodeJS.ProcessEnv) {
+  if (target.nativeAgentDatabase && target.sqlitePath) {
+    // The configured owner decides; a path under another agent's directory name must not.
+    return toDatabaseOptions({ agentId: target.agentId, env, path: target.sqlitePath });
+  }
   return toDatabaseOptions(
     resolveSqliteReadScope({
       agentId: target.agentId,
@@ -613,7 +621,14 @@ export function projectExistingAgentDatabaseTargets(
       return [];
     }
     seenPaths.add(sqlitePath);
-    return [{ agentId: target.agentId, sqlitePath, storePath: target.storePath }];
+    return [
+      {
+        agentId: target.agentId,
+        sqlitePath,
+        storePath: target.storePath,
+        ...(target.nativeAgentDatabase ? { nativeAgentDatabase: true as const } : {}),
+      },
+    ];
   });
 }
 
