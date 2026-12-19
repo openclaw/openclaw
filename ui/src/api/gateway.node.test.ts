@@ -994,6 +994,7 @@ describe("GatewayBrowserClient", () => {
     const { connectFrame: retry } = await continueConnect(getLatestWebSocket(), "nonce-2");
     expect(retry.params.auth).toBeUndefined();
     expect(retry.params.scopes).toEqual(approvedScopes);
+    expect(retry.params.caps).toContain("operator-role-refresh");
     expectSignedPayloadFields(signDevicePayloadMock.mock.calls.at(-1)?.[1], {
       scopes: approvedScopes,
       token: "",

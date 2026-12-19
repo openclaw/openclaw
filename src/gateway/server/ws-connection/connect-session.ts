@@ -313,13 +313,13 @@ export async function attachAuthenticatedGatewayConnect(
     state.deviceToken &&
     connectParams.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP)
   ) {
-    const approvedScopes = applyConnectionScopeCap({
+    const cappedDeviceScopes = applyConnectionScopeCap({
       role,
       scopes: person.deviceScopes,
       upgradeReq: context.handler.upgradeReq,
     });
-    const { scopes: availableScopes } = capConnectionScopesByRole(approvedScopes, rolePolicy);
-    if (resolveMissingOperatorScope(availableScopes, state.deviceToken.scopes)) {
+    const { scopes: approvedScopes } = capConnectionScopesByRole(cappedDeviceScopes, rolePolicy);
+    if (resolveMissingOperatorScope(approvedScopes, state.deviceToken.scopes)) {
       markHandshakeFailure("operator-role-refresh");
       sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, "Sign in again to refresh your role", {
         retryable: true,

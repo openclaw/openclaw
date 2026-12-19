@@ -707,20 +707,20 @@ test.each(["trusted-proxy", "tailscale"])("refreshes browser roles via %s", asyn
     expectScopes((await connect(replay)).connected, limited);
     const capped = await connect(automatic, { "x-openclaw-scopes": "operator.read" });
     expectScopes(capped.connected, ["operator.read"]);
-    const refresh = await connect(automatic);
+    const writeCap = { "x-openclaw-scopes": "operator.write" };
+    const refresh = await connect(automatic, writeCap);
     expect(refresh.connected).toMatchObject({
       ok: false,
       error: {
         retryable: true,
-        details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes: deviceScopes },
+        details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes: READ_WRITE },
       },
     });
     expect((await getPairedDevice(deviceId))?.tokens?.operator?.scopes).toEqual(limited);
-    const renewed = await connect({
-      deviceIdentityPath: identityPath,
-      prePairDevice: false,
-      scopes: deviceScopes,
-    });
+    const renewed = await connect(
+      { ...automatic, deviceToken: undefined, scopes: READ_WRITE },
+      writeCap,
+    );
     expectScopes(renewed.connected, READ_WRITE);
     const renewedToken = responseAuth(renewed.connected)?.deviceToken;
     expect(renewedToken).toBeTruthy();

@@ -265,7 +265,7 @@ export async function buildBrowserGatewayConnectPlan({
   const webClient = !nativeAuth && !mobileHost && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI;
   const refreshRole =
     webClient &&
-    selectedAuth.usingStoredDeviceToken &&
+    (selectedAuth.usingStoredDeviceToken || roleRefreshScopes) &&
     opts.scopes === undefined &&
     !explicitGatewayToken;
   const inlineVideo =
