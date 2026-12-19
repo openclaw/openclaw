@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { MAX_CACHED_CHAT_SNAPSHOT_WEIGHT } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
@@ -105,11 +106,10 @@ describe("session message cache", () => {
     const { cache, write, read } = createCacheContext();
     const latest = { role: "assistant", content: "latest", __openclaw: { id: "reply", seq: 2 } };
     const messages = [
-      {
-        role: "assistant",
-        content: "x".repeat(MAX_CACHED_CHAT_SNAPSHOT_WEIGHT - 4096),
-        __openclaw: { id: "first", seq: 1 },
-      },
+      untimedMessage("assistant", "x".repeat(MAX_CACHED_CHAT_SNAPSHOT_WEIGHT - 4096), {
+        id: "first",
+        seq: 1,
+      }),
       { role: "assistant", content: "sibling", __openclaw: { id: "sibling", seq: 1 } },
       latest,
     ];
@@ -173,11 +173,9 @@ describe("session message cache", () => {
     const { cache, read, write, append } = createCacheContext();
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
     const image = { width: 480, height: 240, rendition: 480 as const, thumbnail };
-    const messages = Array.from({ length: 34 }, (_, index) => ({
-      role: "assistant",
-      content: "Synthetic image",
-      __openclaw: { id: `image-${index}`, seq: index + 1 },
-    }));
+    const messages = Array.from({ length: 34 }, (_, index) =>
+      untimedMessage("assistant", "Synthetic image", { id: `image-${index}`, seq: index + 1 }),
+    );
     const publish = vi.fn((_key: string, value: ChatSessionSnapshot, weight: number) => {
       expect(weight).toBe(JSON.stringify(value).length);
     });
@@ -194,11 +192,7 @@ describe("session message cache", () => {
     expect(
       Object.values(read()?.rowDisplay ?? {}).filter((row) => row.images?.source?.thumbnail),
     ).toHaveLength(32);
-    append("home", {
-      role: "assistant",
-      content: "Following message",
-      __openclaw: { id: "following", seq: 35 },
-    });
+    append("home", untimedMessage("assistant", "Following message", { id: "following", seq: 35 }));
     expect(publish).toHaveBeenCalledTimes(2);
     write(
       widgetSnapshot(

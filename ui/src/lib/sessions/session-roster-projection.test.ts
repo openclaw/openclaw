@@ -3,6 +3,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
 import { sessionChangedEvent, sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionCapability } from "./session-capability.ts";
@@ -14,18 +15,15 @@ const makeRow = (id: string, label: string) =>
   ({ key: `agent:main:${id}`, sessionId: id, kind: "direct", label, updatedAt: 1 }) as const;
 type Row = ReturnType<typeof makeRow>;
 const makeQuery = (limit: number) => ({ agentId: "main", search: "Shared", limit });
-const changed = (row: Row, reason: string, label: string, updatedAt = 1) => ({
-  type: "event" as const,
-  event: "sessions.changed",
-  payload: {
+const changed = (row: Row, reason: string, label: string, updatedAt = 1) =>
+  gatewayEventFrame("sessions.changed", {
     sessionKey: row.key,
     agentId: "main",
     sessionId: row.sessionId,
     reason,
     label,
     updatedAt,
-  },
-});
+  });
 function makeHarness(result: (params?: unknown) => SessionsListResult, ownerId?: string) {
   vi.useFakeTimers();
   const harness = rosterReadFixture(result, ownerId);

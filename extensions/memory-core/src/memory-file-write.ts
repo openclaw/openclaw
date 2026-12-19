@@ -30,7 +30,7 @@ export function extractPromotionKeys(content: string): string[] {
 }
 
 class MemoryWriteConflictError extends Error {
-  constructor(message = "MEMORY.md changed before the dreaming write could commit") {
+  constructor(message = "Memory file changed during the write") {
     super(message);
     this.name = "MemoryWriteConflictError";
   }
@@ -63,7 +63,7 @@ export async function resolveMemoryWritePath(
       return workspacePath;
     }
     if (path.resolve(filePath) !== path.join(path.resolve(workspaceDir), "MEMORY.md")) {
-      throw new Error("Memory promotion must write to the workspace's MEMORY.md.");
+      throw new Error("Memory write must target the workspace's MEMORY.md.");
     }
     const writePath = path.join(workspacePath, "MEMORY.md");
     await assertMemoryFileEntry(writePath);
@@ -140,7 +140,7 @@ function decodeMemoryContent(bytes: Buffer, filePath: string): string {
 }
 
 function isAtomicReplacePermissionError(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
+  const code = extractErrorCode(error);
   return code === "EACCES" || code === "EPERM" || code === "EEXIST" || code === "EROFS";
 }
 
