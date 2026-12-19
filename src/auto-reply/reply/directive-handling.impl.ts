@@ -8,6 +8,7 @@ import {
   formatFastModeValue,
   resolveFastModeState,
 } from "../../agents/fast-mode.js";
+import { resolveThinkingDefault } from "../../agents/model-selection.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
@@ -247,9 +248,19 @@ export async function handleDirectiveOnly(
 
   if (directives.hasThinkDirective && !directives.thinkLevel && !directives.clearThinkLevel) {
     if (!directives.rawThinkLevel) {
+      // The current default belongs to the previous model until a combined query commits.
+      const target =
+        modelSelection && !sessionEntry.thinkingLevel && thinkingRuntime
+          ? resolveThinkingDefault({
+              ...thinkingPolicy,
+              cfg: params.cfg,
+              agentId: activeAgentId,
+              catalogResolver: selectedCatalogEntry ? () => selectedCatalogEntry : undefined,
+            })
+          : currentThinkLevel;
       const level = resolveSupportedThinkingLevel({
         ...thinkingPolicy,
-        level: currentThinkLevel ?? "off",
+        level: target ?? "off",
       });
       return acknowledgeIgnoredDirective(
         withOptions(
