@@ -13,7 +13,7 @@ export type SessionCleanupReadInput = Pick<
   target: { agentId: string; storePath: string };
   env: NodeJS.ProcessEnv;
   fixMissing: boolean;
-  forRemoval: boolean;
+  removal?: { fixDmScope: boolean };
 };
 
 export type SessionCleanupReadResult = {

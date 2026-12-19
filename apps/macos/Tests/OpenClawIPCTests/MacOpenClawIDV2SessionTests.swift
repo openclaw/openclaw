@@ -127,7 +127,7 @@ struct MacOpenClawIDV2SessionTests {
         #expect(!store.needsSignIn(device))
     }
 
-    private final class Storage: OpenClawIDSessionStorage {
+    final class Storage: OpenClawIDSessionStorage {
         private let saved = Mutex<OpenClawIDDiscoverySession?>(nil)
         func load() -> OpenClawIDDiscoverySession? {
             self.saved.withLock { $0 }
