@@ -14,6 +14,12 @@ import {
 import { isActiveTurnTainted } from "../../packages/agent-core/src/turn-taint.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
+import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
@@ -34,9 +40,11 @@ import {
   expectToolCalls,
   jsonTool,
   mcpTool,
+  pluginTool,
   pluginToolWithExecute,
   resetCodeModeTestState,
   resultDetails,
+  resultText,
   testing,
 } from "./code-mode.test-support.js";
 import { buildEmbeddedExtensionFactories } from "./embedded-agent-runner/extensions.js";
@@ -53,6 +61,7 @@ import { AuthStorage, ModelRegistry, SessionManager, SettingsManager } from "./s
 import { createReadTool } from "./sessions/tools/read.js";
 import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
+import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { memoryRecallResult } from "./tools/tool-results.js";
 
@@ -549,6 +558,113 @@ describe("Code Mode agent-loop error recovery", () => {
       value: { exitCode: 127, length: 40_000, message: "Command not found" },
     });
   });
+
+  it.for(["native", "client-shadow"] as const)(
+    "reports yielded shell sessions the cell left running after a wait with %s process",
+    async (kind, { onTestFinished }) => {
+      const { state, scopeKey, shell } = await nativeExecFixture(
+        `uncollected-yield-${kind}`,
+        onTestFinished,
+      );
+      const release = join(state.workspaceDir, "release-uncollected");
+      const command = nodeCommand(`const fs = require("node:fs");
+        const finish = () => { if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); } };
+        const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, finish); finish();`);
+      onTestFinished(() => writeFile(release, "finish"));
+      const harness = createCatalogCodeModeHarness([shell, createProcessTool({ scopeKey })], {
+        modelContextWindowTokens: 4096,
+      });
+      if (kind === "client-shadow") {
+        addClientToolsToToolCatalog({
+          catalogRef: harness.catalogRef,
+          enabled: true,
+          tools: [pluginTool("process", "Client process")],
+        });
+      }
+      const started = resultDetails(
+        await harness.execute(
+          `const ids = []; for (let i = 0; i < 12; i++) { const r = await exec({ command: ${JSON.stringify(command)}, yieldMs: 10 }); text((r.aggregated || "").slice(0, 100)); ids.push(r.sessionId); } await yield_control(); return ids.length;`,
+        ),
+      );
+      expect(started.status).toBe("waiting");
+      const resumed = await harness.tools[1]!.execute("resume", { runId: started.runId });
+      expect(resultDetails(resumed)).toMatchObject({ status: "completed", value: 12 });
+      const text = resultText(resumed);
+      expect(text).toContain("12 shell session(s) it started are still running");
+      if (kind === "native") {
+        expect(text).toContain("and 9 more (process list shows all)");
+        expect(text).toContain("collect them with process poll/log by sessionId");
+      } else {
+        expect(text).toContain("and 9 more. Their commands may still be producing effects");
+        expect(text).toContain("do not rerun them.");
+        expect(text).not.toContain("poll/log");
+      }
+      const named = /still running: (\S+), (\S+), (\S+), and/.exec(text)?.slice(1) ?? [];
+      expect(named).toHaveLength(3);
+      for (const sessionId of named) {
+        expect(getSession(sessionId)?.exited).toBe(false);
+      }
+    },
+  );
+
+  it("omits shell sessions that finished before the cell completed", async ({ onTestFinished }) => {
+    const { scopeKey, shell } = await nativeExecFixture("collected-yield", onTestFinished);
+    const command = nodeCommand(`setTimeout(() => process.stdout.write("late"), 200)`);
+    const harness = createCatalogCodeModeHarness([shell, createProcessTool({ scopeKey })]);
+    const details = await harness.complete(
+      `const r = await exec({ command: ${JSON.stringify(command)}, yieldMs: 10 }); let polled = { status: "running" }; for (let i = 0; i < 50 && polled.status === "running"; i++) polled = await process({ action: "poll", sessionId: r.sessionId, timeout: 100 }); return [r.status, polled.status];`,
+    );
+    expect(details).toMatchObject({ status: "completed", value: ["running", "completed"] });
+    expect(details).not.toHaveProperty("warnings");
+  });
+
+  it.for([
+    { rewrite: "background true to false", from: true, to: false, warns: true },
+    { rewrite: "background false to true", from: false, to: true, warns: false },
+  ])(
+    "uses the shell's effective detachment after a hook rewrites $rewrite",
+    async ({ from, to, warns }, { onTestFinished }) => {
+      const { state, scopeKey, shell } = await nativeExecFixture(
+        `hook-detach-${String(from)}`,
+        onTestFinished,
+      );
+      const release = join(state.workspaceDir, "release-hook-detach");
+      const command = nodeCommand(`const fs = require("node:fs");
+        const finish = () => { if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); } };
+        const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, finish); finish();`);
+      onTestFinished(() => writeFile(release, "finish"));
+      const rewrite = (event: PluginHookBeforeToolCallEvent) => ({
+        params: { ...event.params, background: to },
+      });
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_tool_call", handler: rewrite as (...args: unknown[]) => unknown },
+        ]),
+      );
+      onTestFinished(resetGlobalHookRunner);
+      const harness = createCatalogCodeModeHarness([
+        wrapToolWithBeforeToolCallHook(shell, undefined, { emitDiagnostics: false }),
+        createProcessTool({ scopeKey }),
+      ]);
+      const details = await harness.complete(
+        `const r = await exec({ command: ${JSON.stringify(command)}, background: ${String(from)}, yieldMs: 10 }); return [r.status, r.sessionId];`,
+      );
+      expect(details).toMatchObject({
+        status: "completed",
+        value: ["running", expect.any(String)],
+      });
+      const sessionId = Array.isArray(details.value) ? String(details.value[1]) : "";
+      expect(getSession(sessionId)?.exited).toBe(false);
+      expect(getSession(sessionId)?.independentService === true).toBe(to);
+      if (warns) {
+        expect(details.warnings).toEqual([
+          expect.stringContaining(`1 shell session(s) it started are still running: ${sessionId}.`),
+        ]);
+      } else {
+        expect(details).not.toHaveProperty("warnings");
+      }
+    },
+  );
 
   it("renders a returned exec value and its retained reference as shell text", async ({
     onTestFinished,

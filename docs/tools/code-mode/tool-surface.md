@@ -118,6 +118,17 @@ long cell background sooner and return a process handle.
 `exec` returns `completed` only when the guest has no pending work and the final
 value is JSON-compatible.
 
+If nested shell `exec` calls backgrounded during the cell without running as a
+detached `background: true` service (judged by the launch the shell actually
+made, after any `before_tool_call` rewrite) and their processes are still
+running when the cell completes, the completed
+result adds one `warnings` entry with the count of those shell sessions and the
+first three `sessionId` values, so a completion with empty output is not mistaken
+for a finished command. The warning always says not to rerun those commands.
+When the native `process` tool is callable in the cell, it also says to collect
+the sessions with `process` `poll`/`log`, and, when more than three are running,
+that `process list` shows the rest.
+
 If a completed cell called a tool but showed no result, check for effects before
 retrying; the warning does not mean the tool failed. Return or emit the receipt
 with `json()` to make the outcome visible.

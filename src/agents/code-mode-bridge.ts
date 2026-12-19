@@ -224,6 +224,7 @@ export async function runBridgeRequest(params: {
   remainingMs: number;
   completionRequired?: boolean;
   onDeadline?: (deadlineAtMs: number) => void;
+  onShellYield?: (sessionId: string) => void;
   ctx: ToolSearchToolContext;
   request: PendingBridgeRequest;
   signal?: AbortSignal;
@@ -409,6 +410,14 @@ export async function runBridgeRequest(params: {
         }
         params.runtime.codeModeToolCallStarted = true;
         value = await params.runtime.callExactValue(binding.id, input, callOptions());
+        if (
+          binding.id === "openclaw:core:exec" &&
+          isRecord(value) &&
+          value.status === "running" &&
+          typeof value.sessionId === "string"
+        ) {
+          params.onShellYield?.(value.sessionId);
+        }
         break;
       }
       case "nodes": {
