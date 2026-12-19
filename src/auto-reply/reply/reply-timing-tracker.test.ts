@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { createAgentTurnTimingTracker } from "./agent-runner-turn-timing.js";
 import { createReplyHotPathTimingTracker } from "./dispatch-from-config.timing.js";
 import { createReplyTimingTracker, isReplyProfilerEnabled } from "./reply-timing-tracker.js";
@@ -22,10 +23,7 @@ beforeEach(() => {
   vi.spyOn(Date, "now").mockImplementation(() => nowMs);
   [subsystemWarn, subsystemInfo, warn].forEach((mock) => mock.mockReset());
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   [false, 5_000],

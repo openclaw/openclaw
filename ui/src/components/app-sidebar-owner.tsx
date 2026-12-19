@@ -155,6 +155,17 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     if (!snapshot) {
       return;
     }
+    const savedGrouping = snapshot.grouping;
+    const requestedSections = new Set(
+      snapshot.mode === "chip" && savedGrouping
+        ? snapshot.sections
+            .filter(({ id, visibleRowCount }) => {
+              const key = sidebarSessionPagination(savedGrouping, id).key;
+              return (this.sessionData.visibleSessionLimits.get(key) ?? 0) > visibleRowCount;
+            })
+            .map(({ id }) => id)
+        : [],
+    );
     const rows = this.reconciledSidebarZone().sessionRows;
     this.pinnedSessions.seed(
       snapshot.pinnedSessions.flatMap(({ key }) => {
@@ -187,6 +198,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         ? { entries: snapshot.entries, plugins: snapshot.plugins }
         : null;
     this.sidebarSnapshot = null;
+    if (requestedSections.size > 0 && this.sessionData.sessionsResult?.hasMore) {
+      void this.loadMoreSidebarSessions(requestedSections);
+    }
   }
 
   clearSidebarSnapshot(): void {
@@ -389,7 +403,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  async loadMoreSidebarSessions(): Promise<void> {
+  async loadMoreSidebarSessions(requestedSections?: ReadonlySet<string>): Promise<void> {
     const sessions = this.context.sessions;
     const scope = sessions.captureConnectionScope();
     if (!scope || this.sessionData.sessionsLoading) {
@@ -419,7 +433,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         }
       }));
     if (paging && isCurrent() && !this.sessionData.sessionsLoading) {
-      return paging.loadMoreSidebarSessions(this, isCurrent);
+      return paging.loadMoreSidebarSessions(this, isCurrent, requestedSections);
     }
   }
 

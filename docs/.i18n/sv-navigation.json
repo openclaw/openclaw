@@ -730,7 +730,8 @@
                 {
                   "group": "Uppdatering",
                   "pages": [
-                    "sv/cli/update/status-and-history"
+                    "sv/cli/update/repair-and-recovery",
+                    "sv/cli/update/how-updates-run"
                   ]
                 }
               ]

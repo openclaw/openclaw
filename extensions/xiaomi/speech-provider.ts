@@ -165,6 +165,7 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
           }),
         },
         timeoutMs: requestTimeoutMs,
+        signal: req.signal,
         policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
         auditContext: "xiaomi.tts",
       });

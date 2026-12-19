@@ -653,6 +653,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         return false;
       }
       await this.ensureProviderInitializedOrRefused();
+      this.cliSignal?.throwIfAborted();
       if (!this.provider) {
         this.vector.semanticAvailable = false;
         return false;
@@ -707,12 +708,14 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
   async probeEmbeddingAvailability(): Promise<MemoryEmbeddingProbeResult> {
     return await this.withManagerOperation(async () => {
+      this.cliSignal?.throwIfAborted();
       const cached = this.getCachedEmbeddingAvailability();
       const recordedRefusal = cached ? undefined : this.readOnlyRecordedRefusal();
       if (cached || recordedRefusal) {
         return cached ?? this.cacheProbeResult({ ok: false, error: recordedRefusal });
       }
       await this.ensureProviderInitialized({ recheckRefusal: true });
+      this.cliSignal?.throwIfAborted();
       await this.adoptPublishedFallbackProviderIfMatched();
       if (!this.provider) {
         return this.cacheProbeResult({
@@ -721,7 +724,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
             this.providerUnavailableReason ?? "No embedding provider available (FTS-only mode)",
         });
       }
-      const signal = getAsyncWorkSignal();
+      const signal = this.cliSignal ?? getAsyncWorkSignal();
       try {
         await this.probeEmbeddingProvider(this.provider, this.providerRuntime, signal);
         await this.forgetEmbeddingRefusal();
