@@ -10,6 +10,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   conversationIdentityFromSessionEntry,
   isInheritedGroupAddress,
+  resolveLinkedConversationTitle,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -39,6 +40,7 @@ type PreparedSessionConversation = {
 function preserveSessionConversationIdentity(params: {
   database: OpenClawAgentDatabase;
   identity: ConversationIdentity;
+  subject?: string;
   sessionIds: string[];
 }): ConversationIdentity {
   if (params.sessionIds.length === 0) {
@@ -75,7 +77,6 @@ function preserveSessionConversationIdentity(params: {
       .limit(1),
   ).rows[0];
   const metadata = row?.metadata_json ? safeParseJsonRecord(row.metadata_json) : undefined;
-  const label = params.identity.label ?? row?.label ?? params.identity.fallbackLabel;
   return row
     ? {
         conversationRef: row.conversation_id,
@@ -90,8 +91,11 @@ function preserveSessionConversationIdentity(params: {
         ...(row.thread_id ? { threadId: row.thread_id } : {}),
         ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
         ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
-        ...(label ? { label } : {}),
-        ...(metadata ? { metadata } : {}),
+        ...resolveLinkedConversationTitle(
+          params.identity,
+          { label: row.label, metadata },
+          params.subject,
+        ),
       }
     : params.identity;
 }
@@ -157,6 +161,7 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
         ? preserveSessionConversationIdentity({
             database: params.database,
             identity,
+            subject: params.entry.subject,
             sessionIds: [params.entry.sessionId, params.previousEntry?.sessionId].filter(
               (sessionId): sessionId is string => Boolean(sessionId),
             ),

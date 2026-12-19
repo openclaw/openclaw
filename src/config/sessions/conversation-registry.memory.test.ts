@@ -6,6 +6,7 @@ import {
   conversationEntry,
   conversationRef,
   importedForumThread,
+  recordForumMessage,
 } from "./conversation-delivery-store.test-support.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import * as registry from "./conversation-registry.js";
@@ -270,6 +271,42 @@ describe("memory conversation registry", () => {
     expect(rows[0]).not.toHaveProperty("sessionKey");
     expect(rows[0]).not.toHaveProperty("observedFromSession");
     expect(await read(identity.conversationRef)).toMatchObject({ sessionKey: key });
+  });
+
+  it("keeps an imported forum title when only the parent is named in memory", async () => {
+    const { identity, sessionKey: key } = importedForumThread();
+    const session = { ...scope, sessionKey: key };
+    await register([identity], 100, undefined, { preserveExisting: true });
+    const first = await recordForumMessage(session, "Build Team");
+    expect(first?.displayName).toBe("telegram:g-build-team");
+    expect(first?.topicName).toBeUndefined();
+    const imported = {
+      sessionKey: key,
+      label: "Build history",
+      importedThread: true,
+      role: "primary",
+    };
+    expect(await read(identity.conversationRef)).toMatchObject(imported);
+    const next = await recordForumMessage(session, "Release Team");
+    expect(next?.displayName).toBe("telegram:g-release-team");
+    expect(await read(identity.conversationRef)).toMatchObject(imported);
+    const renamed = await recordForumMessage(session, "Release Team", "Deployments");
+    expect(renamed?.topicName).toBe("Deployments");
+    const renamedRow = await read(identity.conversationRef);
+    expect(renamedRow?.label).toBe(renamed?.displayName);
+    expect(renamedRow).not.toHaveProperty("importedThread");
+  });
+
+  it("refreshes a generated forum name without an import in memory", async () => {
+    const { identity, sessionKey: key } = importedForumThread();
+    const session = { ...scope, sessionKey: key };
+    await recordForumMessage(session, "Build Team");
+    const next = await recordForumMessage(session, "Release Team");
+    expect(next?.displayName).toBe("telegram:g-release-team");
+    expect(await read(identity.conversationRef)).toMatchObject({
+      sessionKey: key,
+      label: next?.displayName,
+    });
   });
 
   it("retains an imported title on the first outbound forum session in memory", async () => {

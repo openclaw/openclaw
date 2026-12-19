@@ -15,7 +15,10 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import * as executionOwner from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
-import { importedForumThread } from "./conversation-delivery-store.test-support.js";
+import {
+  importedForumThread,
+  recordForumMessage,
+} from "./conversation-delivery-store.test-support.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import {
   listConversations,
@@ -315,6 +318,46 @@ describe("conversation registry", () => {
     expect(rows[0]).not.toHaveProperty("sessionKey");
     expect(rows[0]).not.toHaveProperty("observedFromSession");
     expect(await read(identity.conversationRef)).toMatchObject({ sessionKey: key });
+  });
+
+  it("keeps an imported forum title when only the parent is named across a database restart", async () => {
+    const { identity, sessionKey: key } = importedForumThread();
+    const session = sessionScope(key);
+    await registerConversationAddresses(registryScope(), [identity], 100, undefined, {
+      preserveExisting: true,
+    });
+    const first = await recordForumMessage(session, "Build Team");
+    expect(first?.displayName).toBe("telegram:g-build-team");
+    expect(first?.topicName).toBeUndefined();
+    const imported = {
+      sessionKey: key,
+      label: "Build history",
+      importedThread: true,
+      role: "primary",
+    };
+    expect(await read(identity.conversationRef)).toMatchObject(imported);
+    const next = await recordForumMessage(session, "Release Team");
+    expect(next?.displayName).toBe("telegram:g-release-team");
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(identity.conversationRef)).toMatchObject(imported);
+    const renamed = await recordForumMessage(session, "Release Team", "Deployments");
+    expect(renamed?.topicName).toBe("Deployments");
+    const current = await read(identity.conversationRef);
+    expect(current?.label).toBe(renamed?.displayName);
+    expect(current).not.toHaveProperty("importedThread");
+  });
+
+  it("refreshes a generated forum name without an import across a database restart", async () => {
+    const { identity, sessionKey: key } = importedForumThread();
+    const session = sessionScope(key);
+    await recordForumMessage(session, "Build Team");
+    const next = await recordForumMessage(session, "Release Team");
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(next?.displayName).toBe("telegram:g-release-team");
+    expect(await read(identity.conversationRef)).toMatchObject({
+      sessionKey: key,
+      label: next?.displayName,
+    });
   });
 
   it("retains an imported title on the first outbound forum session across a database restart", async () => {

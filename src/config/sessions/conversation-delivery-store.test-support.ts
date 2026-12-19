@@ -1,6 +1,10 @@
 import { buildConversationRef } from "../../routing/conversation-ref.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
+import {
+  recordInboundSessionMeta,
+  updateSessionLastRouteInScope,
+} from "./session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "./types.js";
 
 export function importedForumThread() {
@@ -39,6 +43,21 @@ export function importedForumThread() {
     },
   } as const;
   return { identity, sessionKey, route };
+}
+
+export async function recordForumMessage(
+  session: { storePath: string; sessionKey: string },
+  subject: string,
+  topicName?: string,
+) {
+  const { route } = importedForumThread();
+  const ctx = { ...route.ctx, IsForum: true, GroupSubject: subject, TopicName: topicName };
+  await recordInboundSessionMeta({
+    storePath: session.storePath,
+    sessionKey: session.sessionKey,
+    ctx,
+  });
+  return await updateSessionLastRouteInScope(session, { ...route, ctx });
 }
 
 export const conversationRef = buildConversationRef({

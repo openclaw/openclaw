@@ -162,6 +162,25 @@ it("keeps chosen thread labels separate from an address-only session display", (
   );
 });
 
+it("distinguishes a parent forum display from a chosen thread name", () => {
+  const forum = {
+    chatType: "group" as const,
+    groupId: "-1007:topic:82",
+    subject: "Build Team",
+    displayName: "telegram:g-build-team",
+    deliveryContext: route("telegram", "telegram:-1007:topic:82", "82"),
+  };
+  const generated = stored(forum);
+  expect(generated?.label).toBeUndefined();
+  expect(generated?.fallbackLabel).toBe(forum.displayName);
+  expect(stored({ ...forum, label: "Release plan" })?.label).toBe("Release plan");
+  expect(stored({ ...forum, displayName: "On call" })?.label).toBe("On call");
+  expect(stored({ ...forum, topicName: "Build Team" })?.label).toBe(forum.displayName);
+  expect(stored({ ...forum, deliveryContext: route("telegram", "telegram:-1007") })?.label).toBe(
+    forum.displayName,
+  );
+});
+
 it("keeps a Matrix room title when its slug also matches the thread parent", () => {
   const displayName = "matrix:g-ops-example.org";
   const identity = stored({

@@ -3,6 +3,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import {
   conversationIdentityFromSessionEntry,
   isInheritedGroupAddress,
+  resolveLinkedConversationTitle,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -129,7 +130,10 @@ export function syncSessionActorMemoryConversations(
           value.threadId === candidate.threadId,
       );
     if (observed) {
-      identity = { ...observed, label: identity.label ?? observed.label ?? identity.fallbackLabel };
+      identity = {
+        ...observed,
+        ...resolveLinkedConversationTitle(identity, observed, entry.subject),
+      };
     }
   }
   const now = entry.updatedAt;

@@ -14,7 +14,7 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
-import { buildGroupDisplayName, buildGroupDisplayTitle } from "./group-display.js";
+import { buildGroupDisplayName } from "./group-display.js";
 import {
   canonicalTelegramGeneralTopicAddress,
   isTelegramGroupDeliveryAddress,
@@ -182,6 +182,24 @@ export function buildConversationIdentity(params: {
   };
 }
 
+export function resolveLinkedConversationTitle(
+  current: ConversationIdentity,
+  previous: { label?: string | null; metadata?: Record<string, unknown> | null },
+  subject?: string,
+) {
+  const imported = previous.metadata?.threadSource === "imported";
+  // Parent renames can refresh a generated session label. An imported thread
+  // keeps its label and source until a name for the thread itself arrives.
+  const generated = subject && !imported ? current.fallbackLabel : undefined;
+  const label = current.label ?? generated ?? previous.label ?? current.fallbackLabel;
+  let metadata = previous.metadata;
+  if (imported && current.label) {
+    metadata = { ...metadata };
+    delete metadata.threadSource;
+  }
+  return { ...(label ? { label } : {}), ...(metadata ? { metadata } : {}) };
+}
+
 export function conversationIdentityFromSessionEntry(
   entry: SessionEntry,
   routeContext?: ConversationRouteContext | null,
@@ -204,14 +222,19 @@ export function conversationIdentityFromSessionEntry(
       })
     : undefined;
   const threadId = routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId;
-  // A first outbound send can generate a session name from the group address.
-  // That placeholder must not replace an imported topic title in the directory.
-  const addressOnly =
+  // A group address or a Telegram forum's subject can name the session
+  // without naming the topic. Neither should displace a title from an import.
+  const generated =
     kind !== "direct" &&
     threadId != null &&
     entry.groupId &&
-    !buildGroupDisplayTitle(entry) &&
-    entry.displayName === buildGroupDisplayName({ provider: channel, key: entry.groupId });
+    !normalizeText(entry.topicName) &&
+    !normalizeText(entry.groupChannel) &&
+    !normalizeText(entry.space) &&
+    (!normalizeText(entry.subject) ||
+      (kind === "group" && isTelegramGroupDeliveryAddress(channel, deliveryTarget))) &&
+    entry.displayName ===
+      buildGroupDisplayName({ provider: channel, subject: entry.subject, key: entry.groupId });
   const identity = buildConversationIdentity({
     channel,
     accountId: routeOwnsTarget ? deliveryContext?.accountId : origin?.accountId,
@@ -224,9 +247,9 @@ export function conversationIdentityFromSessionEntry(
       : {}),
     nativeChannelId: origin?.nativeChannelId,
     nativeDirectUserId: origin?.nativeDirectUserId,
-    label: addressOnly ? entry.label : (entry.displayName ?? entry.label),
+    label: generated ? entry.label : (entry.displayName ?? entry.label),
   });
-  if (identity && addressOnly && !identity.label) {
+  if (identity && generated && !identity.label) {
     identity.fallbackLabel = entry.displayName;
   }
   return identity;
