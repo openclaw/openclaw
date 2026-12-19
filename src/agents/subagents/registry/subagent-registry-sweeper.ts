@@ -218,7 +218,7 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           if (isDeliverySuspended(entry)) {
-            if (await settleSubagentCompletionInHistory({ subagent: entry })) {
+            if ((await settleSubagentCompletionInHistory({ subagent: entry })) === true) {
               params.startSubagentAnnounceCleanupFlow(runs.get(runId) ?? entry);
             }
             continue;
