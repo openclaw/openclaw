@@ -7,7 +7,7 @@ import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { Tooltip } from "../../../components/solid/tooltip.tsx";
 import { registerModelFavoritesEnglish } from "../../../i18n/locales/en-model-favorites.ts";
 import { formatDurationHuman } from "../../../lib/format-duration.ts";
-import { formatContextTokenCapacity } from "../../../lib/format.ts";
+import { formatContextTokenCapacity, formatNumber } from "../../../lib/format.ts";
 import "../../../components/tooltip.ts";
 import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -34,13 +34,17 @@ function formatModelContextMeta(option: ModelPickerOption): string {
   const active = option.contextTokens;
   const maximum = option.contextWindow;
   if (active && maximum && active < maximum) {
+    const decimalMaximum = formatContextTokenCapacity(maximum, "active");
+    const showExactCounts = decimalMaximum !== formatContextTokenCapacity(maximum);
     return t("chat.modelControls.contextActiveAndMax", {
-      active: formatContextTokenCapacity(active, 0),
-      maximum: formatContextTokenCapacity(maximum, 0),
+      active: showExactCounts ? formatNumber(active) : formatContextTokenCapacity(active, "active"),
+      maximum: showExactCounts ? formatNumber(maximum) : decimalMaximum,
     });
   }
   const capacity = active || maximum;
-  return capacity ? formatContextTokenCapacity(capacity, 0) : "";
+  return capacity
+    ? formatContextTokenCapacity(capacity, active && active !== maximum ? "active" : "window")
+    : "";
 }
 
 function formatModelLabel(label: string, groupLabel: string | undefined): string {

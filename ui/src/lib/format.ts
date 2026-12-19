@@ -311,9 +311,15 @@ export function formatCompactTokenCount(
   });
 }
 
-export function formatContextTokenCapacity(tokens: number, thousandsPrecision: 0 | 1 = 1): string {
+export function formatContextTokenCapacity(
+  tokens: number,
+  kind: "window" | "active" = "window",
+): string {
   if (tokens < 1_000_000) {
-    return formatCompactTokenCount(tokens, { thousandsPrecision });
+    if (kind === "window" && tokens >= 1_024 && tokens % 1_000 !== 0 && tokens % 1_024 === 0) {
+      return `${tokens / 1_024}k`;
+    }
+    return formatCompactTokenCount(tokens, { thousandsPrecision: 0 });
   }
   return `${Math.floor(tokens / 100_000) / 10}M`;
 }
