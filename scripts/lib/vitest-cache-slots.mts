@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { FileLockHandle } from "@openclaw/fs-safe/file-lock";
 import {
@@ -46,6 +46,7 @@ export function resolveVitestCacheSlotPath(
 async function withObservationCache<T extends CacheSpec, R extends { groupJoined: boolean }>(
   spec: T,
   run: (assigned: T) => Promise<R>,
+  cwd: string,
 ): Promise<R> {
   const configName = path.basename(spec.config);
   if (
@@ -56,9 +57,9 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
     return run(spec);
   }
   const directory = path.join(
-    findRepoRoot(process.cwd()) ?? process.cwd(),
+    findRepoRoot(cwd) ?? cwd,
     VITEST_OBSERVATION_CACHE_SUBDIR,
-    configCacheKey(spec.config),
+    configCacheKey(spec.config, cwd),
   );
   const assigned = {
     ...spec,
@@ -67,16 +68,7 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   if (!spec.env.OPENCLAW_VITEST_OBSERVATION_DIR) {
     return run(assigned);
   }
-  const clearRecords = () => {
-    const projects = path.join(directory, "vitest");
-    if (existsSync(projects)) {
-      for (const project of readdirSync(projects, { withFileTypes: true })) {
-        if (project.isDirectory()) {
-          rmSync(path.join(projects, project.name, "dependencies.json"), { force: true });
-        }
-      }
-    }
-  };
+  let clearRecords: () => Promise<void>;
   let lock: FileLockHandle | undefined;
   try {
     const [{ acquireFileLock }, { root }] = await Promise.all([
@@ -84,10 +76,15 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
       import("@openclaw/fs-safe/root"),
     ]);
     mkdirSync(path.dirname(directory), { recursive: true });
+    const cache = await root(path.dirname(directory), {
+      symlinks: "reject",
+      mutationSymlinks: "reject",
+    });
+    const cacheName = path.basename(directory);
     const lockPath = `${directory}.lock`;
     lock = await acquireFileLock(directory, {
       lockPath,
-      lockRoot: await root(path.dirname(directory)),
+      lockRoot: cache,
       payload: () => ({ pid: process.pid }),
       timeoutMs: 0,
       retry: { retries: 0 },
@@ -95,8 +92,18 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
       staleRecovery: "fail-closed",
       shouldReclaim: () => false,
     });
-    mkdirSync(directory, { recursive: true });
-    clearRecords();
+    await cache.mkdir(cacheName);
+    clearRecords = async () => {
+      const projects = `${cacheName}/vitest`;
+      if (await cache.exists(projects)) {
+        for await (const project of cache.entries(projects, { symlinks: "reject" })) {
+          if (project.isDirectory) {
+            await cache.remove(`${projects}/${project.name}/dependencies.json`, { force: true });
+          }
+        }
+      }
+    };
+    await clearRecords();
   } catch {
     await lock?.release().catch(() => {});
     return run(spec);
@@ -104,7 +111,7 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   const result = await run(assigned);
   if (result.groupJoined) {
     try {
-      clearRecords();
+      await clearRecords();
     } catch {
       console.warn("[vitest] completed observation cache could not be removed");
     }
@@ -115,7 +122,7 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   return result;
 }
 
-export function createVitestCacheSlots(platform = process.platform) {
+export function createVitestCacheSlots(platform = process.platform, cwd = process.cwd()) {
   const idleSlots = new Map<string, number[]>();
   const nextSlots = new Map<string, number>();
   return async <T extends CacheSpec, R extends { groupJoined: boolean }>(
@@ -131,8 +138,8 @@ export function createVitestCacheSlots(platform = process.platform) {
     if (platform === "win32" || spec.watchMode || spec.cacheAssignment?.kind !== "scheduler") {
       return run(spec);
     }
-    const configKey = configCacheKey(spec.config);
-    const cacheKey = path.join(path.resolve(spec.cacheAssignment.root), configKey);
+    const configKey = configCacheKey(spec.config, cwd);
+    const cacheKey = path.join(path.resolve(cwd, spec.cacheAssignment.root), configKey);
     const available = idleSlots.get(cacheKey) ?? [];
     idleSlots.set(cacheKey, available);
     let slot = available.pop();
@@ -155,6 +162,7 @@ export function createVitestCacheSlots(platform = process.platform) {
         },
       },
       run,
+      cwd,
     );
     if (result.groupJoined) {
       available.push(slot);

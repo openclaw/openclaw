@@ -16,9 +16,12 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--node", default="node")
 parser.add_argument("--samples", default=5, type=int)
 parser.add_argument("--output", required=True, type=Path)
+parser.add_argument("--isolated-workspace", action="store_true",
+                    help="confirm this is a dedicated disposable workspace; resets its Vite cache")
 args = parser.parse_args()
-if sys.platform != "linux" or args.samples < 5 or args.output.exists():
-    parser.error("Linux, at least five pairs, and a new output directory are required")
+if (not args.isolated_workspace or sys.platform != "linux"
+        or args.samples < 5 or args.output.exists()):
+    parser.error("An isolated Linux workspace, at least five pairs, and a new output directory are required")
 
 source = Path(__file__).resolve().parents[2]
 output = args.output.resolve()
@@ -60,7 +63,13 @@ vite_directory = (source / ".artifacts/vitest-observation-cache" /
 def discard_producer_vite_cache():
     if Path(str(vite_directory) + ".lock").exists():
         raise RuntimeError("A capture still owns the benchmark Vite directory")
-    shutil.rmtree(vite_directory, ignore_errors=True)
+    for directory in [source / ".artifacts", vite_directory.parent, vite_directory]:
+        if directory.is_symlink():
+            raise RuntimeError("Benchmark cache paths must not be symlinks")
+    if vite_directory.exists():
+        shutil.rmtree(vite_directory)
+    if vite_directory.exists():
+        raise RuntimeError("Producer Vite state survived removal")
 
 
 def persistent_root(mode, sample, cold=False):

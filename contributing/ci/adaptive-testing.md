@@ -81,12 +81,26 @@ not record dependencies or contribute prior snapshots, graph decisions, or model
 scores. An audit capture alone does not establish a full-versus-selected failure
 recall denominator.
 
-Each observed invocation uses a fresh Vite cache directory. This prevents native
-dependency records from leaking between configurations or runtimes, but also
-changes optimizer and transform-cache identity. Compare complete paired job
-times, including this cold-cache cost and artifact upload. `capturePreparationMs`
-excludes final serialization and file writing as well as native recording and
-cache misses; it is not the complete collection overhead.
+Scheduler-owned `unit-fast` and Markdown runs share a stable Vite cache directory
+per configuration with ordinary cache warming. Cloned transform slots retain
+that identity. Captures lease and clear native dependency records while keeping
+optimizer and result caches. Windows, watch mode, caller-owned or disabled caches,
+and unavailable leases retain per-capture isolation. Native dependency recording
+requested without OpenClaw export retains the caller's output location.
+
+Compare complete paired job times, including cold misses, recording, and artifact
+upload. `capturePreparationMs` excludes final serialization and file writing as
+well as native recording and cache misses; it is not the complete collection
+overhead. Cache reuse across different workspace layouts is not guaranteed.
+
+Run the producer/consumer benchmark only in a dedicated disposable Linux
+workspace: it resets that workspace's Vite cache. It uses collection-only seeds,
+archives and restores the transform cache, and tests the real slot-cloning path.
+
+```bash
+python3 scripts/perf/ci-observation-cache-measure.py \
+  --isolated-workspace --output <new-directory>
+```
 
 The `ci-test-observations-*` artifacts retain sanitized exports for seven days.
 Each file is bounded to 8 MiB, with at most one invocation per Vitest runtime per
