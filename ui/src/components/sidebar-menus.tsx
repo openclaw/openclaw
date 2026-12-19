@@ -126,14 +126,9 @@ export function createSidebarMenus(deps: {
   let pluginActionLifetime = new AbortController();
   let disposed = false;
   let catalogMenuView: CatalogMenuView | undefined;
-  const MenuRenderer = lazy(
-    async () => {
-      const [{ SidebarMenusRenderer, CatalogSessionMenu, createSessionMenuWork }] =
-        await Promise.all([import("./sidebar-menus-render.tsx"), PendingSessionCreate.preload()]);
-      return { SidebarMenusRenderer, CatalogSessionMenu, createSessionMenuWork };
-    },
-    { export: "SidebarMenusRenderer" },
-  );
+  const MenuRenderer = lazy(() => import("./sidebar-menus-render.tsx"), {
+    export: "SidebarMenusRenderer",
+  });
   const LazyCatalogMenu = lazy(MenuRenderer.preload, { export: "CatalogSessionMenu" });
   const menuRendererImport = createSidebarRendererLoader(async () => {
     const renderer = await MenuRenderer.preload();
@@ -165,7 +160,12 @@ export function createSidebarMenus(deps: {
     void commit();
   }
 
-  const loadMenuRenderer = () => void menuRendererImport.load().catch(() => undefined);
+  function loadMenuRenderer(menu?: "agent") {
+    void menuRendererImport.load().catch(() => undefined);
+    if (menu === "agent") {
+      void PendingSessionCreate.preload().catch(() => undefined);
+    }
+  }
 
   function openPositionedMenu<Menu extends PositionedMenu>(
     menu: Menu,
@@ -180,7 +180,7 @@ export function createSidebarMenus(deps: {
 
   function openAgentMenu(trigger: HTMLElement, mode: "hover" | "click") {
     clearAgentMenuHoverTimers();
-    loadMenuRenderer();
+    loadMenuRenderer("agent");
     const rect = trigger.getBoundingClientRect();
     const rail = !trigger.closest(".shell--mobile-nav") ? trigger.closest(".sidebar-rail") : null;
     menus.closeSessionMenu();
@@ -305,7 +305,11 @@ export function createSidebarMenus(deps: {
     },
 
     async preloadMenuRenderer() {
-      await Promise.all([menuRendererImport.load(), LazyCatalogMenu.preload()]);
+      const [, renderer] = await Promise.all([
+        menuRendererImport.load(),
+        LazyCatalogMenu.preload(),
+      ]);
+      await renderer.SidebarAgentMenu.preload();
     },
 
     closePositionedMenu(menu: PositionedMenu, options: { restoreFocus?: boolean } = {}) {
@@ -326,14 +330,17 @@ export function createSidebarMenus(deps: {
       };
     },
 
-    dismissTransientMenus(): boolean {
-      const hadTransientMenu = Boolean(
-        positionedMenus.some((menu) => state[`${menu}MenuPosition`]) ||
+    hasTransientMenu(): boolean {
+      return Boolean(
         state.sessionMenu ||
-        catalogMenu.isOpen() ||
         state.sessionGroupMenu ||
-        state.agentMenuPosition,
+        state.agentMenuPosition ||
+        positionedMenus.some((menu) => state[`${menu}MenuPosition`]),
       );
+    },
+
+    dismissTransientMenus(): boolean {
+      const hadTransientMenu = menus.hasTransientMenu() || catalogMenu.isOpen();
       for (const menu of positionedMenus) {
         menus.closePositionedMenu(menu);
       }
@@ -506,7 +513,7 @@ export function createSidebarMenus(deps: {
       ) {
         return;
       }
-      loadMenuRenderer();
+      loadMenuRenderer("agent");
       agentMenuHoverOpenTimer = globalThis.setTimeout(() => {
         agentMenuHoverOpenTimer = null;
         openAgentMenu(trigger, "hover");
@@ -594,19 +601,7 @@ export function createSidebarMenus(deps: {
       const projection = projectOwner(menus, (owner) => owner);
       return [
         <Show
-          when={
-            projection.read().railPinMenuPosition ||
-            projection.read().pluginNavigationMenuPosition ||
-            projection.read().agentMenuPosition ||
-            projection.read().agentCreateDialogOpen ||
-            projection.read().identityMenuPosition ||
-            projection.read().sessionMenu ||
-            projection.read().sessionGroupMenu ||
-            projection.read().sessionSortMenuPosition ||
-            projection.read().peopleFilterMenuPosition ||
-            projection.read().automationsFilterMenuPosition ||
-            projection.read().catalogViewMenuPosition
-          }
+          when={projection.read().hasTransientMenu() || projection.read().agentCreateDialogOpen}
         >
           <Boundary>
             <MenuRenderer

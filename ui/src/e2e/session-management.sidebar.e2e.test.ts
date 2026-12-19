@@ -10,7 +10,11 @@ import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { revealSidebarTarget } from "../test-helpers/control-ui-sidebar-window.ts";
 import { expectRequestCountStable } from "./chat-flow.test-support.ts";
-import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eContextOptions,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import { replaceGatewayClient } from "./new-session-page.test-support.ts";
 import { withSessionPage } from "./session-management.compact.test-support.ts";
 import {
@@ -344,6 +348,10 @@ suite.define(() => {
     });
 
     try {
+      const renderer = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/components/sidebar-menus-render.tsx"),
+      );
       await page.goto(`${suite.server.baseUrl}chat`);
       const sidebar = page.locator("openclaw-app-sidebar");
       const row = sidebar.locator(
@@ -355,6 +363,13 @@ suite.define(() => {
       const drawerToggle = navigationDrawerToggle(page);
       const sessionMenu = page.getByRole("menu", { name: "Actions for Research notes" });
       await row.waitFor({ state: "visible", timeout: 10_000 });
+
+      await row.click({ button: "right" });
+      await renderer.request;
+      await page.keyboard.press("Escape");
+      const trigger = row.locator("[data-sidebar-session-menu]");
+      await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
+      renderer.release();
 
       const openSessionMenu = async () => {
         await row.locator(".sidebar-recent-session__link").focus();
@@ -469,7 +484,7 @@ suite.define(() => {
         .toBe(true);
       await expectHiddenShortcutsInert(beforeDrawerCollapse);
     } finally {
-      await context.close();
+      await suite.closeBrowserContext(context);
     }
   });
 
@@ -859,17 +874,38 @@ suite.define(() => {
             sessionRow("agent:main:review", "Design review", 1, { category: "Planning" }),
           ],
         });
+        const pending = await holdModuleResponse(
+          page,
+          controlUiE2eBuiltModuleRequest("ui/src/pages/chat/pending-session-create.tsx"),
+        );
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         const pinned = page.locator('[data-session-section="pinned"]');
         const planning = page.locator('[data-session-section="category:Planning"]');
         const label = "Release checklist";
-        await pinned.getByText(label, { exact: true }).click({ button: "right" });
+        const trigger = pinned.getByText(label, { exact: true });
+        const destination = page.getByRole("menuitemradio", { name: "Planning", exact: true });
+        await trigger.click({ button: "right" });
         await openSessionMenuSubmenu(page, "Move to group");
-        await page.getByRole("menuitemradio", { name: "Planning", exact: true }).click();
+        await destination.waitFor();
+        await page.keyboard.press("Escape");
+        await destination.waitFor({ state: "hidden" });
+        const move = page.getByRole("menuitem", { name: "Move to group", exact: true });
+        await expect
+          .poll(() => move.evaluate((item) => item === document.activeElement))
+          .toBe(true);
+        await page.keyboard.press("Escape");
+        await move.waitFor({ state: "hidden" });
+        await expect
+          .poll(() => trigger.evaluate((item) => item.closest("a") === document.activeElement))
+          .toBe(true);
+        expect(pending.requests()).toBe(0);
+        pending.release();
+        expect(await gateway.getRequests("sessions.patch")).toEqual([]);
+        await trigger.click({ button: "right" });
+        await openSessionMenuSubmenu(page, "Move to group");
+        await destination.click();
         await expect.poll(() => gateway.getSessionRow(key)).toMatchObject({ category: "Planning" });
-        await page
-          .getByRole("menuitemradio", { name: "Planning", exact: true })
-          .waitFor({ state: "hidden" });
+        await destination.waitFor({ state: "hidden" });
         await captureUiProof(suite, page, "group-menu-result.png");
         await expect.poll(() => pinned.getByText(label, { exact: true }).count()).toBe(0);
         await planning.getByText(label, { exact: true }).waitFor();

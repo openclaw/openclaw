@@ -1,6 +1,6 @@
 import { getObserver } from "@solidjs/signals";
 import { dynamic, type JSX } from "@solidjs/web";
-import { createMemo, lazy, Loading, Show } from "solid-js";
+import { createMemo, lazy, Loading, onSettled, Show } from "solid-js";
 import { isRailSectionPin } from "../app-navigation.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
@@ -33,13 +33,14 @@ import {
 } from "../lib/sessions/session-menu-navigation.ts";
 import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import { showToast } from "../lib/toast.ts";
+import { PendingSessionCreate } from "../pages/chat/pending-session-create-lazy.ts";
 import { shareAgentAsTemplate } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
 import {
   pluginSessionMenuActions,
   runControlUiPluginAction,
 } from "../plugins/control-ui-actions.ts";
-import { renderSidebarAgentMenu as SidebarAgentMenu } from "./app-sidebar-agent-menu.tsx";
+import { renderSidebarAgentMenu } from "./app-sidebar-agent-menu.tsx";
 import { renderSidebarAutomationsFilterMenuForMenus } from "./app-sidebar-automations-filter.tsx";
 import { SidebarDropdown, renderSidebarMenuAction } from "./app-sidebar-dropdown.tsx";
 import { renderSidebarIdentityMenu as SidebarIdentityMenu } from "./app-sidebar-identity-menu.tsx";
@@ -68,6 +69,7 @@ import { isUpdateAttentionForced } from "./sidebar-attention-dismissals.ts";
 import { isReleaseUpdateAvailable } from "./sidebar-attention-update.ts";
 import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 import type { SidebarMenus } from "./sidebar-menus.tsx";
+import { createSidebarRendererLoader } from "./sidebar-renderer-loader.tsx";
 import { useAvatarGatewayContext } from "./solid/identity-avatar-view.ts";
 import type { MenuEntry } from "./solid/menu.tsx";
 
@@ -77,6 +79,24 @@ export { createSessionMenuWork } from "./session-menu-work.ts";
 const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
   export: "OpenClawIdIdentityMenu",
 });
+
+export const SidebarAgentMenu = lazy(async () => {
+  await PendingSessionCreate.preload();
+  return { default: renderSidebarAgentMenu };
+});
+
+function AgentMenu(props: Parameters<typeof SidebarAgentMenu>[0]) {
+  const renderer = createSidebarRendererLoader(SidebarAgentMenu.preload);
+  onSettled(() => {
+    void renderer.load().catch(() => undefined);
+    return renderer.dispose;
+  });
+  return (
+    <renderer.Boundary>
+      <SidebarAgentMenu {...props} />
+    </renderer.Boundary>
+  );
+}
 
 const AgentCreateDialog = lazy(() => import("./agent-create-dialog.tsx"), {
   export: "AgentCreateDialog",
@@ -207,7 +227,7 @@ function renderSidebarMenus(
               : undefined;
           });
           return (
-            <SidebarAgentMenu
+            <AgentMenu
               {...{
                 position: menu,
                 ref: menuRef,

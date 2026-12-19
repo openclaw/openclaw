@@ -213,12 +213,13 @@ function AppSidebarContent(
         listen(host.ownerDocument, "click", dismissOutside, true),
         listen(host.ownerDocument, "contextmenu", dismissOutside, true),
         listen(host.ownerDocument, "keydown", (event) => {
-          if (
-            event.key === "Escape" &&
-            !event.defaultPrevented &&
-            !event.isComposing &&
-            current.selectedSessionKeys.size
-          ) {
+          if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) {
+            return;
+          }
+          if (current.sidebarMenus.sessionMenu || current.sidebarMenus.agentMenuPosition) {
+            event.preventDefault();
+            current.sidebarMenus.dismissTransientMenus();
+          } else if (current.selectedSessionKeys.size) {
             current.clearSessionSelection();
           }
         }),
