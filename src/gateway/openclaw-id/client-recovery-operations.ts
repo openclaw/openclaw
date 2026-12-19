@@ -35,13 +35,6 @@ import type { GenerationLineage } from "./schedule-lineage.js";
 type Binding = RecoveryAuthority["binding"];
 type Registration = NonNullable<RecoveryAuthority["registration"]>;
 type Grant = NonNullable<RecoveryAuthority["liveGrant"]>;
-type Reset = {
-  operationId: string;
-  predecessor: Binding;
-  predecessorRevision: number;
-  predecessorDigest: string;
-  successor: Registration;
-};
 export type ClientRecoveryTrustSource = {
   exclusiveRegistration?: ExclusiveRegistration;
   binding?: LocalBindingOwner;
@@ -50,7 +43,6 @@ export type ClientRecoveryTrustSource = {
   authenticatedAccount(connection: object): string | null;
   approvedRegistration(accountId: string): Registration | null;
   liveGrant(binding: Binding, accountId: string): Grant | null;
-  approvedReset(): Reset | null;
   resetInventory?(
     binding: Binding,
     nowMs: number,
@@ -63,7 +55,6 @@ export type ClientRecoveryTrustSource = {
     openInvites: number | null;
     pendingApprovals: number | null;
   } | null;
-  publishedReset(operationId: string, binding: Binding, revision: number, digest: string): boolean;
   notifyOwners(clawId: string, notice: ClientTrust["notices"][number]): Promise<boolean>;
 };
 
@@ -682,48 +673,26 @@ export function createClientRecoveryOperations(owner: {
         resetPlan = null;
       }
     },
-    async commitReset(signed?: { proof: string; signal: AbortSignal; requestId?: string }) {
+    async commitReset(signed: { proof: string; signal: AbortSignal; requestId?: string }) {
       const plan = resetPlan;
-      if (signed) {
-        if (!plan || plan.attempted) {
-          return false;
-        }
-        plan.attempted = true;
+      if (!plan || plan.attempted) {
+        return false;
       }
-      const verified = signed && plan ? await plan.verify(signed.proof, signed.signal) : null;
-      if (signed && (!verified || !plan || plan !== resetPlan)) {
+      plan.attempted = true;
+      const verified = await plan.verify(signed.proof, signed.signal);
+      if (!verified || plan !== resetPlan) {
         return false;
       }
       return serialize(async () => {
         const current = await load();
         const trust = current?.client_trust;
-        if (Boolean(trust?.delivery) !== Boolean(signed)) {
-          return false;
-        }
-        if (
-          signed &&
-          (!plan || plan !== resetPlan || plan.trust !== trust || plan.cron !== owner.scheduler?.())
-        ) {
-          return false;
-        }
-        const reset =
-          signed && plan
-            ? {
-                operationId: plan.approval.request.operationId,
-                predecessor: plan.trust.binding,
-                predecessorRevision: plan.trust.revision,
-                predecessorDigest: plan.trust.digest,
-                successor: plan.registration,
-              }
-            : structuredClone(source?.approvedReset());
         if (
           !current ||
-          !trust ||
+          !trust?.delivery ||
           trust.pendingReset ||
-          !reset ||
-          !isDeepStrictEqual(reset.predecessor, trust.binding) ||
-          reset.predecessorRevision !== trust.revision ||
-          reset.predecessorDigest !== trust.digest
+          plan !== resetPlan ||
+          plan.trust !== trust ||
+          plan.cron !== owner.scheduler?.()
         ) {
           return false;
         }
@@ -731,7 +700,8 @@ export function createClientRecoveryOperations(owner: {
         if (!registered) {
           return false;
         }
-        const { successor, operationId } = reset;
+        const successor = plan.registration;
+        const operationId = plan.approval.request.operationId;
         const binding = bindingOf(successor);
         const previous = trust.subjects.find((s) => s.registration.role === "owner")?.registration;
         if (
@@ -762,20 +732,18 @@ export function createClientRecoveryOperations(owner: {
           throw new Error("OpenClaw ID reset requires a current automation inventory");
         }
         const storeKey = cron.getStoreKey();
-        const next = await advance(signed ? undefined : trust, binding, [
+        const next = await advance(undefined, binding, [
           { registration: successor, devices: [], pending: null },
         ]);
-        if (signed && verified && plan && trust.delivery) {
-          next.notices = trust.notices;
-          next.publicBinding = plan.binding;
-          next.delivery = {
-            accepted: trust.delivery.accepted,
-            pending: { target: verified.target, evidence: verified.evidence },
-          };
-        }
+        next.notices = trust.notices;
+        next.publicBinding = plan.binding;
+        next.delivery = {
+          accepted: trust.delivery.accepted,
+          pending: { target: verified.target, evidence: verified.evidence },
+        };
         next.pendingReset = {
-          ...(verified ? { publication: verified.publication } : {}),
-          ...(signed?.requestId ? { requestId: signed.requestId } : {}),
+          publication: verified.publication,
+          ...(signed.requestId ? { requestId: signed.requestId } : {}),
           operationId,
           predecessor: trust.binding,
           predecessorRevision: trust.revision,
@@ -786,14 +754,9 @@ export function createClientRecoveryOperations(owner: {
         await commit({ ...current, client_trust: next }, () => {
           assertOwner(cron, storeKey);
           assertSame(cron.openClawIdResetImpact?.(lineage), inventory);
-          if (signed && plan) {
-            signed.signal.throwIfAborted();
-            assertSame(plan === resetPlan, true);
-            plan.guard();
-          } else {
-            assertSame(source?.approvedReset(), reset);
-            assertSame(registered(), true);
-          }
+          signed.signal.throwIfAborted();
+          assertSame(plan === resetPlan, true);
+          plan.guard();
         });
         resetPlan = null;
         const committed = owner.current();
@@ -801,44 +764,6 @@ export function createClientRecoveryOperations(owner: {
           throw new Error("OpenClaw ID reset was not installed");
         }
         await suspend(committed);
-        return true;
-      });
-    },
-    confirmPublication() {
-      return serialize(async () => {
-        const current = await load();
-        const trust = current?.client_trust;
-        if (
-          !current ||
-          !trust?.pendingReset ||
-          trust.delivery ||
-          trust.pendingReset.publication ||
-          trust.pendingReset.suspension?.stopRequested !== 0 ||
-          !source
-        ) {
-          return false;
-        }
-        const { pendingReset, ...next } = trust;
-        const cron = owner.scheduler?.();
-        if (!cron?.prepareStoreKey || (await cron.prepareStoreKey()) !== pendingReset.storeKey) {
-          return false;
-        }
-        const registered = registrationFor(trust.binding);
-        const published = () =>
-          registered?.() === true &&
-          source.publishedReset(
-            pendingReset.operationId,
-            trust.binding,
-            trust.revision,
-            trust.digest,
-          );
-        if (!published()) {
-          return false;
-        }
-        await commit({ ...current, client_trust: next }, () => {
-          assertOwner(cron, pendingReset.storeKey);
-          assertSame(published(), true);
-        });
         return true;
       });
     },

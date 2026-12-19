@@ -72,6 +72,7 @@ import {
   scheduleLineageOfBinding,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
+import type { DeliveryHead } from "./client-trust.js";
 import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
@@ -211,8 +212,6 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
         : id === member.grant.accountId
           ? member.grant
           : null,
-    approvedReset: () => null,
-    publishedReset: () => false,
     notifyOwners: async () => false,
   };
   const store = { read: readStoredClaw, write: writeStoredClaw, clientRecovery: source };
@@ -305,6 +304,7 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
     local,
     registration: lease,
     host,
+    signer: () => signing,
     prepareUpgrade,
     connection,
     source,
@@ -393,6 +393,119 @@ function previewService(authority: ReturnType<typeof createOpenClawIdAuthority>,
   });
 }
 
+function discoveryStub() {
+  const discovery = { head: null as DeliveryHead | null, revision: 1 };
+  const publication: GrantPublisher = {
+    inputs: () => ({
+      membershipRevision: discovery.revision,
+      inventory: { subjects: [], nodes: [] },
+      members: [],
+      owners: [],
+      nodes: [],
+      serverKey: peer(1),
+    }),
+    sign: async () => {
+      throw new Error("unexpected signer");
+    },
+    read: async () => discovery.head,
+    send: async () => {
+      discovery.head = (await readStoredClaw())!.client_trust!.delivery!.pending!.target;
+      return discovery.head;
+    },
+  };
+  async function publish(authority: ReturnType<typeof createOpenClawIdAuthority>) {
+    discovery.revision = authority.current()!.client_trust!.revision;
+    await authority.clientRecovery.publish(new AbortController().signal);
+  }
+  return { discovery, publication, publish };
+}
+
+async function armSignedReset(
+  context: Awaited<ReturnType<typeof setup>>,
+  discovery: ReturnType<typeof discoveryStub>["discovery"],
+) {
+  const signal = new AbortController().signal;
+  const successor = await gatewaySigner();
+  const issued = await issueOwnerKit(
+    { clawId: "claw", generation: "g2", accountId: "owner" },
+    await gatewayKeyId(successor.publicKey),
+    nativeRecoveryMlDsa87,
+  );
+  const fresh = await provision("owner", 2, issued.context.rootPin, issued.kit);
+  const current = context.signer();
+  context.source.publication!.sign = async (_, bytes) =>
+    base64urlToBytes(await successor.sign(bytes));
+  let outcome: Awaited<
+    ReturnType<NonNullable<ClientRecoveryTrustSource["resetOwner"]>["readOutcome"]>
+  > = "unapplied";
+  context.source.resetOwner = {
+    inputs: () => ({
+      replacement: {
+        generation: "g2",
+        rootPin: issued.context.rootPin,
+        ownerKey: issued.publicKey,
+        gatewayKey: successor.publicKey,
+        recoveryKey: fresh.registration.recoveryKey,
+        grantId: fresh.grant.grantId,
+        scopeDigest: fresh.grant.scopeDigest,
+      },
+      audience: "gateway.local",
+      serverKey: peer(2),
+      inviteIds: [],
+      approvalIds: [],
+      sessionIds: [],
+    }),
+    directLocalOwner: () => true,
+    verifiesPublishedListing: () => true,
+    confirmsImpact: () => true,
+    acknowledgesSavedKit: () => true,
+    approvesAccount: () => true,
+    verifiesKeyCustodyAndFreshness: () => true,
+    readOutcome: async () => outcome,
+    async publishIfApproved(record) {
+      const plan = await prepareClawReset(record.request);
+      const proof = await plan.prepareProof(record.evidence, nativeMlDsa87);
+      const verified = await proof.verify(record.proof);
+      if (!verified) {
+        throw new Error("unverified reset publication");
+      }
+      discovery.head = {
+        checkpoint: verified.checkpoint,
+        route: verified.route,
+        serverKey: verified.serverKey,
+      };
+      outcome = {
+        operationId: record.request.operationId,
+        resetDigest: proof.resetDigest,
+        head: discovery.head,
+      };
+    },
+  };
+  async function prepare(recovery = context.recovery) {
+    const approval = await recovery.prepareReset("local_operator", signal);
+    if (!approval) {
+      return null;
+    }
+    const plan = await prepareClawReset(approval.request);
+    const proof = await plan.prepareProof(approval.evidence, nativeMlDsa87);
+    const text = canonicalize({
+      binding: plan.binding,
+      owner: await proveOwnership(issued.kit, proof.owner, nativeRecoveryMlDsa87),
+      gateway: await successor.sign(proof.gateway),
+      currentGateway: await current.sign(proof.currentGateway),
+    });
+    return { approval, commit: () => recovery.commitReset({ proof: text, signal }) };
+  }
+  async function commit(recovery = context.recovery) {
+    const prepared = await prepare(recovery);
+    if (!prepared) {
+      throw new Error("missing reset plan");
+    }
+    return { approval: prepared.approval, committed: await prepared.commit() };
+  }
+  return { prepare, commit, fresh, issued, signal };
+}
+
 function resetCron(
   stateDir: string,
   scheduler: ReturnType<typeof createTestGatewayScheduler>,
@@ -424,27 +537,20 @@ it("keeps a committed reset closed across restart until exact successor publicat
   const scheduler = createTestGatewayScheduler();
   let cron = resetCron(state.stateDir, scheduler);
   try {
-    const { source, connection, owner, open, recovery, request, authority } = await setup(
-      () => cron,
-    );
-    const first = await request();
-    expect(await recovery.complete(connection, first.pending.operationId, first.proof)).toBe(true);
+    const { discovery, publication, publish } = discoveryStub();
+    const context = await setup(() => cron, publication);
+    const { connection, owner, open, recovery, request, authority } = context;
+    await publish(authority);
     const { pending, proof } = await request();
-    const next = await provision("owner", 2);
-    const trust = authority.current()!.client_trust!;
-    const reset = {
-      operationId: "reset-1",
-      predecessor: trust.binding,
-      predecessorRevision: trust.revision,
-      predecessorDigest: trust.digest,
-      successor: next.registration,
-    };
-    source.approvedReset = () => ({ ...reset, predecessorRevision: 0 });
-    expect(await recovery.commitReset()).toBe(false);
-    source.approvedReset = () => reset;
-    await expect(recovery.commitReset()).rejects.toThrow(/current automation inventory/);
+    const reset = await armSignedReset(context, discovery);
     await cron.status();
-    expect(await recovery.commitReset()).toBe(true);
+    const stale = await reset.prepare();
+    expect(stale).not.toBeNull();
+    await request();
+    expect(await stale!.commit()).toBe(false);
+    const trust = authority.current()!.client_trust!;
+    const { approval, committed } = await reset.commit();
+    expect(committed).toBe(true);
     expect(recovery.status()?.suspension).toEqual({ enabled: 0, disabled: 0, stopRequested: 0 });
     cron.stop();
     await cron.waitForIdle();
@@ -462,25 +568,31 @@ it("keeps a committed reset closed across restart until exact successor publicat
     }
     cron = resetCron(state.stateDir, scheduler, api.resumeSuspension);
     await cron.start();
-    expect(api.status()).toMatchObject({ generation: "g2", pendingResetOperationId: "reset-1" });
+    expect(api.status()).toMatchObject({
+      generation: "g2",
+      pendingResetOperationId: approval.request.operationId,
+    });
     expect(reopened.current()?.client_trust?.pendingReset).toMatchObject({
       predecessor: trust.binding,
       predecessorDigest: trust.digest,
       predecessorRevision: trust.revision,
     });
+    const successor = reopened.current()!.client_trust!.binding;
     expect(reopened.current()?.client_trust?.subjects).toEqual([
-      { registration: next.registration, pending: null, devices: [] },
+      {
+        registration: { ...reset.fresh.registration, bindingDigest: successor.bindingDigest },
+        pending: null,
+        devices: [],
+      },
     ]);
     expect(await api.complete(connection, pending.operationId, proof)).toBe(false);
-    expect(await api.commitReset()).toBe(false);
-    expect(await api.confirmPublication()).toBe(false);
-    owner.grant = next.grant;
+    expect(await api.commitReset({ proof: "{}", signal: reset.signal })).toBe(false);
+    reset.fresh.registration.bindingDigest = successor.bindingDigest;
+    Object.assign(owner, reset.fresh);
     expect(
       await api.prepare(connection, pending.keys, { method: "kit", peerKey: peer(19) }),
     ).toBeNull();
-    source.publishedReset = (id, binding) =>
-      id === reset.operationId && binding.bindingDigest === next.registration.bindingDigest;
-    expect(await api.confirmPublication()).toBe(true);
+    await expect(api.publish(reset.signal)).resolves.toMatchObject({ state: "published" });
     cron.stop();
     await cron.waitForIdle();
     await closeOpenClawStateDatabaseAsync();
@@ -491,14 +603,13 @@ it("keeps a committed reset closed across restart until exact successor publicat
       await published.prepare(connection, pending.keys, { method: "kit", peerKey: peer(19) }),
     ).toMatchObject({
       generation: "g2",
-      recoveryKey: next.registration.recoveryKey,
+      recoveryKey: reset.fresh.registration.recoveryKey,
     });
   } finally {
     cron.stop();
     await scheduler.stop();
   }
 });
-
 it("requires the active registration through device enrollment admission", async ({ state }) => {
   state.applyEnv();
   const { recovery, connection, request, registration } = await setup();
@@ -629,7 +740,9 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
   const executed = vi.fn(async () => ({ status: "ok" as const }));
   let installed = true;
   try {
-    const { source, authority, recovery, open } = await setup(() => (installed ? cron : undefined));
+    const { discovery, publication, publish } = discoveryStub();
+    const recoveryContext = await setup(() => (installed ? cron : undefined), publication);
+    const { authority, recovery, open } = recoveryContext;
     cron = resetCron(
       state.stateDir,
       scheduler,
@@ -638,7 +751,6 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
       () => authority.current()?.client_trust?.pendingReset?.lineage,
     );
     const trust = authority.current()!.client_trust!;
-    const next = await provision("owner", 2);
     const lineage = {
       v: 2,
       clawId: trust.binding.clawId,
@@ -647,14 +759,12 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
     const local = await cron.add(timer);
     const remote = await addRemote(cron, lineage);
     await cron.start();
-    source.approvedReset = () => ({
-      operationId: "reset-2",
-      predecessor: trust.binding,
-      predecessorRevision: trust.revision,
-      predecessorDigest: trust.digest,
-      successor: next.registration,
-    });
-    source.publishedReset = () => true;
+    await publish(authority);
+    const reset = await armSignedReset(recoveryContext, discovery);
+    const prepared = await reset.prepare();
+    if (!prepared) {
+      throw new Error("missing reset plan");
+    }
     const admission = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, admit) => {
       if (request.stage === "commit" && recovery.status()?.pendingResetOperationId) {
         installed = false;
@@ -662,16 +772,16 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
       return admit(request, grant);
     });
     try {
-      await expect(recovery.commitReset()).rejects.toThrow(/scheduler changed/);
+      await expect(prepared.commit()).rejects.toThrow(/scheduler changed/);
     } finally {
       admission.mockRestore();
     }
     expect((await readStoredClaw())?.client_trust?.pendingReset).toMatchObject({
       lineage,
-      operationId: "reset-2",
+      operationId: prepared.approval.request.operationId,
       storeKey: cron.getStoreKey(),
     });
-    expect(await recovery.confirmPublication()).toBe(false);
+    await expect(recovery.publish(reset.signal)).rejects.toThrow();
     expect((await cron.readJob(remote.id))?.enabled).toBe(true);
     expect(await cron.run(remote.id, "force")).toMatchObject({ ran: false, reason: "disabled" });
     expect(executed).not.toHaveBeenCalled();
@@ -681,7 +791,6 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
     await cron.waitForIdle();
     await closeOpenClawStateDatabaseAsync();
     const reopened = (await open()).clientRecovery;
-    source.approvedReset = () => null;
     cron = resetCron(state.stateDir, scheduler, reopened.resumeSuspension);
     await expect(cron.start()).rejects.toThrow(/suspension pending/);
     await expect(cron.run(remote.id, "force")).rejects.toThrow(/suspension pending/);
@@ -703,7 +812,7 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
       interrupted.mockRestore();
     }
     expect((await cron.readJob(remote.id))?.enabled).toBe(false);
-    expect(await reopened.confirmPublication()).toBe(false);
+    await expect(reopened.publish(reset.signal)).rejects.toThrow();
     cron.stop();
     await cron.waitForIdle();
     await closeOpenClawStateDatabaseAsync();
@@ -768,9 +877,10 @@ it("reports active stop requests until the retiring run has actually settled", a
     return { status: "error", error: "stopped" };
   });
   try {
-    const { source, recovery, authority } = await setup(() => cron);
-    const trust = authority.current()!.client_trust!;
-    const next = await provision("owner", 2);
+    const { discovery, publication, publish } = discoveryStub();
+    const context = await setup(() => cron, publication);
+    const { recovery, authority } = context;
+    await publish(authority);
     const remote = await addRemote(cron, { v: 2, clawId: "claw", generation: "g1" }, false);
     const run = cron.run(remote.id, "force");
     const signal = await Promise.race([
@@ -779,30 +889,22 @@ it("reports active stop requests until the retiring run has actually settled", a
         throw new Error("job did not start");
       }),
     ]);
-    source.approvedReset = () => ({
-      operationId: "active-reset",
-      predecessor: trust.binding,
-      predecessorRevision: trust.revision,
-      predecessorDigest: trust.digest,
-      successor: next.registration,
-    });
-    source.publishedReset = () => true;
-    expect(await recovery.commitReset()).toBe(true);
+    const reset = await armSignedReset(context, discovery);
+    expect((await reset.commit()).committed).toBe(true);
     expect(signal.aborted).toBe(true);
     expect(recovery.status()?.suspension).toEqual({ enabled: 0, disabled: 1, stopRequested: 1 });
-    expect(await recovery.confirmPublication()).toBe(false);
+    await expect(recovery.publish(reset.signal)).rejects.toThrow();
     finish.resolve();
     await run;
     await recovery.resumeSuspension();
     expect(recovery.status()?.suspension?.stopRequested).toBe(0);
-    expect(await recovery.confirmPublication()).toBe(true);
+    await expect(recovery.publish(reset.signal)).resolves.toMatchObject({ state: "published" });
   } finally {
     finish.resolve();
     cron.stop();
     await scheduler.stop();
   }
 });
-
 it("previews a v2-only claw without treating recovery registrations as the complete inventory", async ({
   state,
 }) => {
@@ -925,9 +1027,7 @@ it("distinguishes an unavailable v2 trust owner from an empty inventory after re
   }
 });
 
-it("retains a scheduled grant across a jointly signed key change but not a new generation", async ({
-  state,
-}) => {
+it("retains a scheduled grant across a jointly signed key change", async ({ state }) => {
   state.applyEnv();
   const config = {
     gateway: { openclawId: { enabled: true } },
@@ -984,8 +1084,8 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
       { ...timer, enabled: false, schedule: { kind: "stream", command: ["echo"] } },
       { streamOperatorSource: fixture.snapshot },
     );
-    const local = await cron.add(timer);
-    const unrelated = await addRemote(cron, {
+    await cron.add(timer);
+    await addRemote(cron, {
       v: 2,
       clawId: original.clawId,
       generation: "different",
@@ -994,7 +1094,7 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
     const rootPub = formatEd25519PublicKey(
       new Uint8Array(await crypto.subtle.exportKey("raw", legacyRoot.publicKey)),
     );
-    const legacy = await cron.add(timer, {
+    await cron.add(timer, {
       operatorSource: {
         kind: "gateway",
         version: 1,
@@ -1098,17 +1198,90 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
     } finally {
       await service.stop();
     }
-    const trust = restored.current()!.client_trust!;
-    const successor = await provision("owner", 2);
-    source.approvedReset = () => ({
-      operationId: "reset-keys",
-      predecessor: trust.binding,
-      predecessorRevision: trust.revision,
-      predecessorDigest: trust.digest,
-      successor: successor.registration,
+  } finally {
+    setOpenClawIdTunnelPrincipalLookup(undefined);
+    cron.stop();
+    await scheduler.stop();
+    clearRuntimeConfigSnapshot();
+  }
+});
+
+it("suspends only the retiring generation's scheduled work after a signed reset", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const config = {
+    gateway: { openclawId: { enabled: true } },
+    agents: { defaults: { workspace: path.join(state.stateDir, "workspace") } },
+  };
+  setRuntimeConfigSnapshot(config);
+  const scheduler = createTestGatewayScheduler();
+  const cron = resetCron(state.stateDir, scheduler);
+  const { discovery, publication, publish } = discoveryStub();
+  const context = await setup(() => cron, publication);
+  const { owner, authority } = context;
+  const original = authority.current()!.client_trust!.binding;
+  const peerKey = `iroh:${"7c".repeat(32)}`;
+  let verified = original;
+  const principal = () => ({
+    kind: "owner" as const,
+    peerKey,
+    authority: { ...scheduleLineageOfBinding(verified), grantId: owner.grant.grantId },
+  });
+  setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
+  const gateway = createContext([], () => config);
+  gateway.resolveGatewayContext = () => gateway;
+  gateway.cron = cron;
+  try {
+    await publish(authority);
+    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const fixture = await recoveryFixture(state.stateDir, profile.id, {
+      config,
+      context: gateway,
+      openclawIdPrincipal: principal(),
     });
-    expect(await restored.clientRecovery.commitReset()).toBe(true);
-    verified = restored.current()!.client_trust!.binding;
+    const job = await cron.add(timer, {
+      operatorSource: {
+        kind: "gateway",
+        version: 1,
+        agentId: "main",
+        sourceRunId: "captured",
+        snapshot: fixture.snapshot,
+      },
+    });
+    const stream = await cron.add(
+      { ...timer, enabled: false, schedule: { kind: "stream", command: ["echo"] } },
+      { streamOperatorSource: fixture.snapshot },
+    );
+    const local = await cron.add(timer);
+    const unrelated = await addRemote(cron, {
+      v: 2,
+      clawId: original.clawId,
+      generation: "different",
+    });
+    const legacyRoot = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+    const rootPub = formatEd25519PublicKey(
+      new Uint8Array(await crypto.subtle.exportKey("raw", legacyRoot.publicKey)),
+    );
+    const legacy = await cron.add(timer, {
+      operatorSource: {
+        kind: "gateway",
+        version: 1,
+        agentId: "main",
+        sourceRunId: "v1",
+        snapshot: makeCronStreamOperatorSnapshot({
+          openclawIdPrincipal: {
+            kind: "owner",
+            peerKey,
+            authority: { clawId: original.clawId, rootPub, listedSeq: 1 },
+          },
+        }),
+      },
+    });
+    const reset = await armSignedReset(context, discovery);
+    expect((await reset.commit()).committed).toBe(true);
+    verified = authority.current()!.client_trust!.binding;
+    expect(verified.generation).toBe("g2");
     setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
     await expect(fixture.restore()).rejects.toThrow();
     for (const id of [job.id, stream.id]) {
@@ -1655,8 +1828,6 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     await cron.start();
     expect((await cron.readJob(other.id))?.enabled).toBe(false);
     expect((await cron.readJob(local.id))?.enabled).toBe(true);
-    source.publishedReset = () => true;
-    expect(await reopened.confirmPublication()).toBe(false);
     const { signer } = await createBrowserDevice(nativeMlDsa87);
     expect(
       await reopened.prepare(connection, signer.keys, { method: "kit", peerKey: peer(19) }),

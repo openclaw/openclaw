@@ -213,9 +213,7 @@ export async function createLiveAuthority(
         ? (relayedAccounts.get(connection) ?? inputs.authenticatedAccount(connection))
         : null,
     approvedRegistration: () => null,
-    approvedReset: () => null,
     resetInventory,
-    publishedReset: () => false,
     liveGrant(binding, id) {
       const subject = subjectFor(binding);
       if (!subject || subject.registration.accountId !== id) {
