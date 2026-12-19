@@ -26,7 +26,7 @@ export type TrackedWatchdogTool = SessionWatchdogSnapshot["tools"][number] & {
 };
 
 export type SessionWatchdogWait = {
-  close: () => void;
+  close: (completed?: boolean) => void;
   updateDeadline(deadlineAtMs: number): void;
 };
 export type SessionControllerWatchdogAttempt = {

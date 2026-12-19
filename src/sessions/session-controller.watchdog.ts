@@ -136,8 +136,24 @@ export function createSessionControllerWatchdog(params: {
     }
     waits.add(wait);
     return {
-      close() {
-        waits.delete(wait);
+      close(completed = false) {
+        if (
+          waits.delete(wait) &&
+          completed &&
+          wait.kind === "retry" &&
+          wait.isCurrent() &&
+          !recovery
+        ) {
+          const resumedAt = Math.min(
+            now(),
+            wait.deadlineAtMs!,
+            retryAllowanceAt ?? wait.deadlineAtMs!,
+          );
+          requestRecoveryAt = Math.max(
+            requestRecoveryAt ?? 0,
+            resumedAt + SESSION_WATCHDOG_WARNING_MS,
+          );
+        }
       },
       updateDeadline(deadlineAtMs) {
         if (waits.has(wait) && wait.isCurrent() && Number.isFinite(deadlineAtMs)) {
@@ -604,8 +620,8 @@ export function createSessionControllerWatchdog(params: {
         },
         beginWait(input) {
           const wait = beginWait(input, valid);
-          const close = () => {
-            wait.close();
+          const close = (completed = false) => {
+            wait.close(completed);
             ownedReleases.delete(close);
           };
           ownedReleases.add(close);
