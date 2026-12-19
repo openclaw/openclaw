@@ -96,6 +96,53 @@ describe("memory forget line ending properties", () => {
     },
   );
 
+  it.each([
+    "- Keep bullet",
+    "* Keep star",
+    "+ Keep plus",
+    "1. Keep numbered",
+    "23) Keep ordered",
+    "<!-- openclaw-memory-promotion:keep -->\r\n- Keep promoted note",
+    "<!-- openclaw-memory-lineage:keep -->\r\n<!-- openclaw-memory-promotion:keep -->\r\n- Keep lineage",
+  ])("keeps an adjacent entry after a plain session: %s", (entry) => {
+    const content = [
+      "Session ID: target",
+      "Forget prose",
+      "  - Forget nested detail",
+      entry,
+      "",
+    ].join("\r\n");
+    expect(
+      scrubMemoryContent({
+        content,
+        sessionIds: new Set(["target"]),
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+        agentId: "main",
+      }),
+    ).toEqual({ content: `${entry}\r\n`, removedEntries: 1, removedLines: 0 });
+  });
+
+  it("processes a selected promotion separately after a plain session", () => {
+    const content = [
+      "Session ID: target",
+      "<!-- openclaw-memory-lineage:old -->",
+      "<!-- openclaw-memory-promotion:old -->",
+      "- Forget promoted note",
+      "  More detail",
+      "Keep prose",
+    ].join("\n");
+    expect(
+      scrubMemoryContent({
+        content,
+        sessionIds: new Set(["target"]),
+        entryKeys: new Set(["old"]),
+        corpusSnippets: new Set(),
+        agentId: "main",
+      }),
+    ).toEqual({ content: "Keep prose", removedEntries: 2, removedLines: 0 });
+  });
+
   it("stops scrubbing plain Session ID blocks at blank lines and thematic breaks", () => {
     const content = [
       "# Long-Term Memory",
