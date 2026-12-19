@@ -34,15 +34,18 @@ function createScenario(providerConfig: Record<string, unknown> = { apiKey: "fix
   const sessionOptions = lastOptions!;
   const sent: unknown[] = [];
   let ready = false;
-  const transport: RealtimeTranscriptionWebSocketTransport = {
-    callbacks,
-    closeNow: vi.fn(),
-    failConnect: vi.fn(),
-    isOpen: () => true,
-    isReady: () => ready,
+  const transportMocks = {
+    closeNow: vi.fn<RealtimeTranscriptionWebSocketTransport["closeNow"]>(),
+    failConnect: vi.fn<RealtimeTranscriptionWebSocketTransport["failConnect"]>(),
     markReady: vi.fn(() => {
       ready = true;
     }),
+  };
+  const transport: RealtimeTranscriptionWebSocketTransport = {
+    ...transportMocks,
+    callbacks,
+    isOpen: () => true,
+    isReady: () => ready,
     sendBinary: () => true,
     sendJson: (payload: unknown) => sent.push(payload) > 0,
   };
@@ -51,7 +54,7 @@ function createScenario(providerConfig: Record<string, unknown> = { apiKey: "fix
       sessionOptions.onMessage?.(event, transport);
     }
   };
-  return { ...callbacks, options: sessionOptions, transport, sent, receive };
+  return { ...callbacks, ...transportMocks, options: sessionOptions, transport, sent, receive };
 }
 
 const interim = (text: string) => ({ serverContent: { interimInputTranscription: { text } } });
@@ -66,7 +69,7 @@ afterEach(() => {
 });
 
 it("asks Gemini Live for input transcription and is ready on setupComplete", async () => {
-  const { options, transport, sent, receive } = createScenario({
+  const { options, transport, markReady, sent, receive } = createScenario({
     providers: { google: { apiKey: "fixture-key", model: "models/gemini-transcribe-live-1" } },
   });
   expect(options.url).toMatch(/^wss:\/\/generativelanguage\.googleapis\.com\/ws\//);
@@ -77,9 +80,9 @@ it("asks Gemini Live for input transcription and is ready on setupComplete", asy
   expect(sent).toEqual([
     { setup: { model: "models/gemini-transcribe-live-1", inputAudioTranscription: {} } },
   ]);
-  expect(transport.markReady).not.toHaveBeenCalled();
+  expect(markReady).not.toHaveBeenCalled();
   receive({ setupComplete: {} });
-  expect(transport.markReady).toHaveBeenCalledOnce();
+  expect(markReady).toHaveBeenCalledOnce();
 });
 
 it("normalizes a model configured in nested Google settings", () => {
@@ -153,19 +156,19 @@ it("reports an interrupted utterance once on reconnect without promoting a parti
 
 it("drains every confirmed utterance when the caller stops mid-sentence", () => {
   vi.useFakeTimers();
-  const { options, transport, sent, onTranscript, receive } = createScenario();
+  const { options, transport, closeNow, sent, onTranscript, receive } = createScenario();
   receive({ setupComplete: {} }, activity("ACTIVITY_START"), interim("Allume la"));
   options.onClose?.(transport);
   expect(sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } });
-  expect(transport.closeNow).not.toHaveBeenCalled();
+  expect(closeNow).not.toHaveBeenCalled();
   receive(activity("ACTIVITY_END"));
-  expect(transport.closeNow).not.toHaveBeenCalled();
+  expect(closeNow).not.toHaveBeenCalled();
   receive(final("Allume la lumière."));
-  expect(transport.closeNow).not.toHaveBeenCalled();
+  expect(closeNow).not.toHaveBeenCalled();
   receive(final("Merci."));
   expect(onTranscript.mock.calls).toEqual([["Allume la lumière."], ["Merci."]]);
   vi.advanceTimersByTime(2_500);
-  expect(transport.closeNow).toHaveBeenCalledOnce();
+  expect(closeNow).toHaveBeenCalledOnce();
 });
 
 it("reports unfinished speech at the drain deadline if the socket has already closed", () => {
@@ -183,7 +186,7 @@ it("reports unfinished speech at the drain deadline if the socket has already cl
 
 it("reports a missing second confirmation instead of silently completing", () => {
   vi.useFakeTimers();
-  const { options, transport, receive, onTranscript, onError } = createScenario();
+  const { options, transport, closeNow, receive, onTranscript, onError } = createScenario();
   receive(
     { setupComplete: {} },
     activity("ACTIVITY_START"),
@@ -195,38 +198,39 @@ it("reports a missing second confirmation instead of silently completing", () =>
   vi.advanceTimersByTime(2_500);
   expect(onTranscript).toHaveBeenCalledExactlyOnceWith("First.");
   expect(onError).toHaveBeenCalledOnce();
-  expect(transport.closeNow).toHaveBeenCalledOnce();
+  expect(closeNow).toHaveBeenCalledOnce();
 });
 
 it("closes without a transcript when Gemini never confirms an interim result", () => {
   vi.useFakeTimers();
-  const { options, transport, onTranscript, onError, receive } = createScenario();
+  const { options, transport, closeNow, onTranscript, onError, receive } = createScenario();
   receive(interim("Allume la"));
   options.onClose?.(transport);
   vi.advanceTimersByTime(2_500);
   expect(onTranscript).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledOnce();
-  expect(transport.closeNow).toHaveBeenCalledOnce();
+  expect(closeNow).toHaveBeenCalledOnce();
 });
 
 it("reports a drain error after the shared transport clears readiness", () => {
   vi.useFakeTimers();
-  const { options, transport, receive, onError, onTranscript } = createScenario();
+  const { options, transport, closeNow, failConnect, receive, onError, onTranscript } =
+    createScenario();
   receive({ setupComplete: {} }, interim("Allume la"));
   transport.isReady = () => false;
   options.onClose?.(transport);
   receive({ error: { message: "finalization failed" } });
   expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("finalization failed"));
-  expect(transport.failConnect).not.toHaveBeenCalled();
+  expect(failConnect).not.toHaveBeenCalled();
   expect(onTranscript).not.toHaveBeenCalled();
   vi.runAllTimers();
-  expect(transport.closeNow).toHaveBeenCalledOnce();
+  expect(closeNow).toHaveBeenCalledOnce();
 });
 
 it("fails the connection on a setup error and reports later errors", () => {
-  const { transport, onError, receive } = createScenario();
+  const { failConnect, onError, receive } = createScenario();
   receive({ error: { message: "model not found" } });
-  expect(transport.failConnect).toHaveBeenCalledExactlyOnceWith(new Error("model not found"));
+  expect(failConnect).toHaveBeenCalledExactlyOnceWith(new Error("model not found"));
   receive({ setupComplete: {} }, { error: { message: "quota exceeded" } });
   expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("quota exceeded"));
 });
