@@ -12,7 +12,7 @@ import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
-import { isTelegramCloudApiRoot } from "./api-root.js";
+import { isTelegramCloudApiRoot, usesLocalTelegramMedia } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import { TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB } from "./bot-handlers.media.js";
 import {
@@ -31,6 +31,7 @@ import {
   getTelegramSpooledReplayLifecycle,
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
+  resolveTelegramSpooledReplayHeartbeatIntervalMs,
   type TelegramMessageProcessingResult,
   type TelegramSpooledReplayDeferredParticipant,
   type TelegramSpooledReplaySettlementHold,
@@ -63,6 +64,7 @@ import {
   resolveTelegramInboundMediaUri,
   resolveTelegramPromptMediaPath,
 } from "./prompt-media-path.js";
+import { TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS } from "./request-timeouts.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 
@@ -72,12 +74,14 @@ const HOUR_MS = 60 * 60_000;
 const SENDER_MEDIA_MAX_AGE_MS = 2 * 60_000;
 const SENDER_MEDIA_LIMIT = 4;
 const TELEGRAM_MEDIA_BATCH_BUDGET_MS = 2 * 60_000;
+const TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS =
+  4 * TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS + 30_000;
 
-function createMediaBatchBudget(): AbortSignal {
+function createMediaBatchBudget(timeoutMs: number): AbortSignal {
   const budget = new AbortController();
   setTimeout(
     () => budget.abort(new Error("Telegram media budget for this message ran out")),
-    TELEGRAM_MEDIA_BATCH_BUDGET_MS,
+    timeoutMs,
   ).unref?.();
   return budget.signal;
 }
@@ -149,18 +153,50 @@ export function createTelegramMessagePipeline({
     token,
     transport: telegramTransport,
   });
-  const resolveMediaRuntime = (...explicitSignals: AbortSignal[]) => {
+  const isConfiguredLocalBotApi = usesLocalTelegramMedia(
+    mediaRuntimeOptions.apiRoot,
+    mediaRuntimeOptions.trustedLocalFileRoots,
+  );
+  // Buffered media outlives the original async context. Bind cancellation and
+  // liveness to the same group of claims for the lifetime of this batch.
+  const resolveMediaRuntime = (
+    participants: readonly TelegramSpooledReplayDeferredParticipant[] = [],
+    explicitSignal?: AbortSignal,
+  ) => {
+    const lifecycle = getTelegramSpooledReplayLifecycle();
+    const intervalMs = resolveTelegramSpooledReplayHeartbeatIntervalMs(participants);
+    const localBackendHeartbeat = intervalMs
+      ? {
+          intervalMs,
+          heartbeat: () => {
+            for (const participant of participants) {
+              participant.heartbeat();
+            }
+          },
+        }
+      : lifecycle?.onDeferredHeartbeat && lifecycle.deferredHeartbeatIntervalMs
+        ? {
+            heartbeat: lifecycle.onDeferredHeartbeat,
+            intervalMs: lifecycle.deferredHeartbeatIntervalMs,
+          }
+        : undefined;
     const abortSignals = [
       opts.mediaAbortSignal,
       opts.fetchAbortSignal,
-      getTelegramSpooledReplayLifecycle()?.abortSignal,
-      ...explicitSignals,
+      lifecycle?.abortSignal,
+      ...participants.map((participant) => participant.abortSignal),
+      explicitSignal,
     ].filter((signal): signal is AbortSignal => signal !== undefined);
     return {
       ...mediaRuntimeOptions,
       resolveLimit: resolveInboundMediaLimit,
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
-      budget: createMediaBatchBudget(),
+      budget: createMediaBatchBudget(
+        isConfiguredLocalBotApi
+          ? TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS
+          : TELEGRAM_MEDIA_BATCH_BUDGET_MS,
+      ),
+      localBackendHeartbeat,
     };
   };
   const sessionRuntime = createTelegramMessageSessionRuntime({
@@ -504,8 +540,8 @@ export function createTelegramMessagePipeline({
       };
       const replyCtx = params.ctx;
       const mediaRuntime = resolveMediaRuntime(
-        ...spooledReplayParticipants.map((participant) => participant.abortSignal),
-        ...(params.spooledReplayAbortSignal ? [params.spooledReplayAbortSignal] : []),
+        spooledReplayParticipants,
+        params.spooledReplayAbortSignal,
       );
       const replyMedia: TelegramMediaRef[] = [];
       const replyChain: TelegramReplyChainEntry[] = [];

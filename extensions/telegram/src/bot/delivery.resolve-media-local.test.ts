@@ -367,6 +367,51 @@ describe("Telegram media acquisition through grammY and the media store", () => 
     },
   );
 
+  it.each([true, false])(
+    "renews the claim on slow HTTP progress only for trusted local media (trusted=%s)",
+    async (trusted) => {
+      const bytes = await readFile(fixture.photoPath);
+      expect(bytes.length).toBeGreaterThan(18);
+      const start = Date.now();
+      let now = start;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const beats: number[] = [];
+      const sourceFetch = async () => {
+        let offset = 0;
+        return new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                now += 20_000;
+                const end = offset === 17 ? bytes.length : offset + 1;
+                controller.enqueue(bytes.subarray(offset, end));
+                offset = end;
+                if (offset === bytes.length) {
+                  controller.close();
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { headers: { "content-type": "image/png" } },
+        );
+      };
+      const saved = await resolveMedia({
+        budget: new AbortController().signal,
+        ctx: context(),
+        token: fixture.cfg.channels.telegram.botToken,
+        apiRoot: fixture.cfg.channels.telegram.apiRoot,
+        trustedLocalFileRoots: trusted ? [state.stateDir] : undefined,
+        maxBytes: 1024,
+        localBackendHeartbeat: { heartbeat: () => beats.push(now - start), intervalMs: 100_000 },
+        transport: { fetch: sourceFetch, sourceFetch, close: async () => {} },
+      });
+      expect(saved?.contentType).toBe("image/png");
+      expect(now - start).toBe(360_000);
+      expect(beats).toEqual(trusted ? [0, 20_000, 120_000, 220_000, 320_000] : []);
+    },
+  );
+
   it("cancels an in-progress media body rather than saving partial bytes", async () => {
     const reading = createDeferred<ReadableStreamDefaultController<Uint8Array>>();
     const abort = new AbortController();

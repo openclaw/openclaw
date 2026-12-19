@@ -12,7 +12,11 @@ import {
   getTelegramRequestAuthority,
   withoutTelegramRequestAuthority,
 } from "./request-authority.js";
-import { getTelegramUploadBytes, resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
+import {
+  getTelegramUploadBytes,
+  resolveTelegramRequestTimeoutMs,
+  TelegramLocalGetFileDeadlineError,
+} from "./request-timeouts.js";
 
 type TelegramFetchInput = Parameters<NonNullable<ApiClientOptions["fetch"]>>[0];
 type TelegramFetchInit = Parameters<NonNullable<ApiClientOptions["fetch"]>>[1];
@@ -59,6 +63,7 @@ export function createTelegramClientFetch(params: {
   timeoutSeconds?: unknown;
   shutdownSignal?: unknown;
   transport?: Partial<Pick<TelegramTransport, "forceFallback" | "sourceFetch">>;
+  localBotApi?: boolean;
 }): TelegramCompatFetch {
   const callFetch = params.fetchImpl as unknown as TelegramCompatFetch;
   const isRawSourceFetch =
@@ -72,6 +77,7 @@ export function createTelegramClientFetch(params: {
       method,
       params.timeoutSeconds,
       getTelegramUploadBytes(),
+      params.localBotApi,
     );
     const shutdownSignal = isTelegramAbortSignalLike(params.shutdownSignal)
       ? params.shutdownSignal
@@ -89,9 +95,14 @@ export function createTelegramClientFetch(params: {
       let requestTimeout: ReturnType<typeof setTimeout> | undefined;
       const timeoutError =
         requestTimeoutMs !== undefined
-          ? Object.assign(new Error(`Telegram ${method} timed out after ${requestTimeoutMs}ms`), {
-              code: "ETIMEDOUT",
-            })
+          ? Object.assign(
+              method === "getfile" && params.localBotApi
+                ? new TelegramLocalGetFileDeadlineError(
+                    `Telegram ${method} timed out after ${requestTimeoutMs}ms`,
+                  )
+                : new Error(`Telegram ${method} timed out after ${requestTimeoutMs}ms`),
+              { code: "ETIMEDOUT" },
+            )
           : undefined;
 
       const abortListeners = [shutdownSignal, requestSignal].flatMap((signal) => {
@@ -112,7 +123,6 @@ export function createTelegramClientFetch(params: {
         }, requestTimeoutMs);
         requestTimeout.unref?.();
       }
-
       const releaseRequest = async () => {
         if (requestTimeout) {
           clearTimeout(requestTimeout);

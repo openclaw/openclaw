@@ -105,6 +105,8 @@ type SaveResponseMediaOptions = {
 };
 
 type SaveRemoteMediaOptions = FetchMediaOptions & {
+  /** @remarks Called on non-empty response body reads, not on completion or publication. */
+  onBodyProgress?: () => void;
   assertCurrent?: () => void;
   fallbackContentType?: string;
   subdir?: string;
@@ -457,6 +459,7 @@ async function* responseBodyChunks(
   body: ReadableStream<Uint8Array>,
   readIdleTimeoutMs?: number,
   bodyDeadline?: AbortSignal,
+  onBodyProgress?: () => void,
 ): AsyncIterable<Uint8Array> {
   const readScope = captureChannelReadScope();
   const reader = body.getReader();
@@ -480,6 +483,7 @@ async function* responseBodyChunks(
         return;
       }
       if (value?.byteLength) {
+        onBodyProgress?.();
         yield value;
       }
     }
@@ -494,13 +498,14 @@ async function* responseBodyChunks(
 }
 
 async function saveOkMediaResponse(
-  params: SaveResponseMediaOptions & {
-    res: Response;
-    finalUrl: string;
-    sourceUrl: string;
-    maxBytes: number;
-    bodyDeadline?: AbortSignal;
-  },
+  params: SaveResponseMediaOptions &
+    Pick<SaveRemoteMediaOptions, "onBodyProgress"> & {
+      res: Response;
+      finalUrl: string;
+      sourceUrl: string;
+      maxBytes: number;
+      bodyDeadline?: AbortSignal;
+    },
 ): Promise<SavedRemoteMedia> {
   assertMediaContentLength({
     res: params.res,
@@ -522,7 +527,12 @@ async function saveOkMediaResponse(
   try {
     const body = expectDefined(params.res.body, "media response body");
     const saved = await saveMediaStream(
-      responseBodyChunks(body, params.readIdleTimeoutMs, params.bodyDeadline),
+      responseBodyChunks(
+        body,
+        params.readIdleTimeoutMs,
+        params.bodyDeadline,
+        params.onBodyProgress,
+      ),
       contentType ?? undefined,
       params.subdir ?? "inbound",
       params.maxBytes,

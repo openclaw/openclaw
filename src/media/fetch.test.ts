@@ -282,6 +282,35 @@ describe("readRemoteMediaBuffer", () => {
     },
   );
 
+  it("reports body progress without extending the whole-download deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const onBodyProgress = vi.fn();
+      let canceled = false;
+      const result = saveMedia({
+        fetchImpl: tricklingBodyFetch(20, () => {
+          canceled = true;
+        }),
+        readIdleTimeoutMs: 50,
+        bodyTimeoutMs: 200,
+        onBodyProgress,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(150);
+      expect(onBodyProgress).toHaveBeenCalled();
+      expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(result).resolves.toMatchObject({
+        name: "MediaFetchError",
+        code: "fetch_failed",
+        cause: { name: "TimeoutError" },
+      });
+      expect(canceled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps an unbounded body read when no caller budget is set", async () => {
     vi.useFakeTimers();
     try {
