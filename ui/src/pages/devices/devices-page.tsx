@@ -674,8 +674,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
           void dialogs.confirmInventoryRemoval({ kind: "stale", entries });
         }
       },
-      onDeviceRotate: (device, role, scopes) =>
-        void dialogs.reportRotationOutcome(device, role, scopes),
+      onDeviceRotate: (device, role) => void dialogs.reportRotationOutcome(device, role),
       onDeviceRevoke: (device, role) => void dialogs.confirmTokenRevoke(device, role),
       onDeviceRename: (device) => void dialogs.editAlias(device),
       onLoadConfig: () => void context.runtimeConfig.discardDraft({ reloadOnly: true }),

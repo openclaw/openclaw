@@ -15,7 +15,10 @@ import type {
   ScopeUpgradeBinding,
 } from "@openclaw/gateway-client/scope-upgrade";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { CONTROL_UI_OPERATOR_SCOPES } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import {
+  CONTROL_UI_OPERATOR_SCOPES,
+  CONTROL_UI_ROLE_REFRESH_CAP,
+} from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
@@ -86,6 +89,7 @@ export class GatewayBrowserClient {
   private maxInboundSilenceMs: number | null = null;
   private inboundSilenceTimer: ReturnType<typeof setInterval> | null = null;
   private inboundSilenceProbe: SilenceProbe | null = null;
+  private roleRefreshScopes?: string[];
   private pendingDeviceTokenRetry = false;
   private deviceTokenRetryBudgetUsed = false;
   private readonly remoteIngress = isRemoteControlUiIngress();
@@ -181,7 +185,7 @@ export class GatewayBrowserClient {
         this.scopeUpgradeBinding = null;
         const error = decision.pendingError;
         this.pendingPairing = null;
-        if (decision.notify) {
+        if (decision.notify && !this.roleRefreshScopes) {
           const info = {
             code: context.code,
             reason: context.reason,
@@ -314,6 +318,7 @@ export class GatewayBrowserClient {
     this.client.stop();
     this.cancelScopeUpgrade();
     this.scopeUpgradeBinding = null;
+    this.roleRefreshScopes = undefined;
     this.pendingDeviceTokenRetry = false;
     this.deviceTokenRetryBudgetUsed = false;
   }
@@ -422,7 +427,10 @@ export class GatewayBrowserClient {
     this.recovery = { ...this.recovery, generation, resolved: false };
     this.nativeAuthAbort?.abort();
     this.nativeAuthAbort = new AbortController();
+    const roleRefreshScopes = this.roleRefreshScopes;
+    this.roleRefreshScopes = undefined;
     const plan = await buildBrowserGatewayConnectPlan({
+      roleRefreshScopes,
       opts: this.opts,
       connectNonce,
       connectChallengeTs,
@@ -665,6 +673,21 @@ export class GatewayBrowserClient {
     ) {
       this.pendingDeviceTokenRetry = true;
       this.deviceTokenRetryBudgetUsed = true;
+    }
+    if (
+      connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE &&
+      err.retryable &&
+      plan.params.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP) &&
+      isRecord(err.details) &&
+      Array.isArray(err.details.approvedScopes) &&
+      err.details.approvedScopes.every((scope) => typeof scope === "string")
+    ) {
+      this.roleRefreshScopes = err.details.approvedScopes;
+      return {
+        closeCode: CONNECT_FAILED_CLOSE_CODE,
+        closeReason: "operator role changed",
+        reconnectDelayMs: 0,
+      };
     }
     const usedStoredDeviceToken =
       Boolean(plan.selectedAuth.storedToken) &&

@@ -410,14 +410,11 @@ revoking accepted work, including restart recovery and subagent completions.
 Completion delivery keeps its existing retry policy; definite denial or a changed
 original grant still cancels retained work.
 
-When `gateway.roles.default` is set, identity-authenticated operator connections do not
-receive reusable device or bootstrap tokens: those tokens are not bound to a
-person and could bypass the role ceiling. Device-token or bootstrap-token
-authentication without a verified user identity is rejected for operator
-Gateway connections and HTTP requests. Reconnect through the trusted proxy or
-another supported verified identity, such as Tailscale. A device-token operator
-connection that arrives through Tailscale Serve carries the verified Tailscale
-identity. Node connections,
+With `gateway.roles.default`, operator device and bootstrap tokens require a
+verified identity over WebSocket and HTTP. For trusted proxy and Tailscale Serve
+sign-ins, the Control UI signs in again when a promotion unlocks approved device
+scopes. The old token gains no permissions. A promotion cannot restore scopes
+removed by rotating a personal token with narrower explicit scopes. Node connections,
 shared-secret/password access, and Gateways without named-role enforcement retain
 their existing behavior.
 

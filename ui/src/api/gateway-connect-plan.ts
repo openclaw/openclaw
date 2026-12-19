@@ -21,6 +21,7 @@ import {
 import {
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT,
+  CONTROL_UI_ROLE_REFRESH_CAP,
   type ControlUiBootstrapProfileHint,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
@@ -156,6 +157,7 @@ export async function buildBrowserGatewayConnectPlan({
   connectChallengeTs,
   generation,
   serverCapabilities,
+  roleRefreshScopes,
   nativeSignal,
   selectAuth,
 }: {
@@ -164,6 +166,7 @@ export async function buildBrowserGatewayConnectPlan({
   connectChallengeTs: number | null | undefined;
   generation: number;
   serverCapabilities: readonly string[];
+  roleRefreshScopes?: string[];
   nativeSignal: AbortSignal;
   selectAuth: (input: { role: string; deviceId: string }) => GatewayConnectAuthSelection;
 }): Promise<ConnectPlan> {
@@ -213,13 +216,14 @@ export async function buildBrowserGatewayConnectPlan({
   };
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
   if (deviceIdentity) {
-    selectedAuth = selectAuth({ role, deviceId: deviceIdentity.deviceId });
+    selectedAuth = roleRefreshScopes ? {} : selectAuth({ role, deviceId: deviceIdentity.deviceId });
   }
   if (!nativeAuth) {
     selectedAuth.authPassword ??= selectedAuth.authToken;
   }
   const scopes =
     nativeAuth?.scopes ??
+    roleRefreshScopes ??
     resolveGatewayConnectScopes({
       requestedScopes: selectedAuth.authBootstrapToken
         ? opts.bootstrapProfile === CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT
@@ -258,6 +262,11 @@ export async function buildBrowserGatewayConnectPlan({
   }
   const mobileHost = isNativeMobileHost();
   const webClient = !nativeAuth && !mobileHost && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+  const refreshRole =
+    webClient &&
+    (selectedAuth.usingStoredDeviceToken || roleRefreshScopes) &&
+    opts.scopes === undefined &&
+    !explicitGatewayToken;
   const inlineVideo =
     webClient && typeof window !== "undefined" && !isNativeEmbedHost() && !isNativeWebChromeHost();
   return {
@@ -278,6 +287,7 @@ export async function buildBrowserGatewayConnectPlan({
         },
         serverCapabilities,
         caps: [
+          ...(refreshRole ? [CONTROL_UI_ROLE_REFRESH_CAP] : []),
           "agent-kind",
           "approvals",
           "approval-review-evidence",
