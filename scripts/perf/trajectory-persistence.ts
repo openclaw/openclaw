@@ -186,8 +186,8 @@ async function measureGuardedRoll(cold: boolean) {
     return Number(match[1]);
   };
   const payloads = Array.from({ length: 8 }, (_, index) =>
-    Array.from({ length: 2 }, (_, part) =>
-      Array.from({ length: 960 }, (_, chunk) =>
+    Array.from({ length: 2 }, (_pair, part) =>
+      Array.from({ length: 960 }, (_value, chunk) =>
         hash("sha256", [index, part, chunk].join("-")),
       ).join(""),
     ),
@@ -201,7 +201,7 @@ async function measureGuardedRoll(cold: boolean) {
       // A different session's lifecycle change invalidates the writer's window facts.
       const sessionId = "sibling-" + turn;
       await replaceSessionEntry(
-        { ...target, sessionKey: "agent:main:sibling", sessionId },
+        { ...target, sessionKey: "agent:main:sibling" },
         { sessionId, updatedAt: turn + 2 },
       );
     }
@@ -497,6 +497,7 @@ async function measureIndependentTurns() {
       }
     }
     visit(profile.head);
+    assert("samples" in profile && Array.isArray(profile.samples));
     fs.writeFileSync(path.join(root, "allocation.heapprofile"), JSON.stringify(profile));
     allocation = {
       sampledBytes: bytes,
