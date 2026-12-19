@@ -469,7 +469,9 @@ struct OnboardingWizardView: View {
             Section {
                 self.connectPhaseView
                 self.onboardingLabeledContent("Mode", value: selectedMode.title)
-                self.onboardingLabeledContent("Discovery", value: self.gatewayController.discoveryStatusText)
+                if self.stagedGatewaySetupLink == nil {
+                    self.onboardingLabeledContent("Discovery", value: self.gatewayController.discoveryStatusText)
+                }
             } header: {
                 Text("Status")
                     .font(OpenClawType.footnoteSemiBold)
