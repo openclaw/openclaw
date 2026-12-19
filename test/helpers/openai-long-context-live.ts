@@ -69,11 +69,10 @@ const PROFILES = {
     contextWindow: 1_050_000,
     contextTokens: 922_000,
     maxTokens: 128_000,
-    compactThreshold: 700_000,
-    // Pressure fell after each pair of 900k-character turns. Target the threshold
-    // within one pair rather than sending more turns after the drop.
+    // Disposable probe: cross the threshold before the observed second-turn reset.
+    compactThreshold: 350_000,
     denseTurnChars: 1_200_000,
-    maxDenseTurns: 2,
+    maxDenseTurns: 1,
     defaultToolBytes: 600_000,
     requestTimeoutMs: 10 * 60_000,
     suiteTimeoutMs: 60 * 60_000,
