@@ -66,6 +66,7 @@ const target = (index) => {
     storePath: fixture.databasePath,
   };
 };
+const resetWindowFile = "src/config/sessions/session-accessor.sqlite-reset-window.ts";
 const ownerFiles = {
   identity: [
     "src/config/sessions/session-accessor.sqlite-entry-availability.ts",
@@ -73,10 +74,7 @@ const ownerFiles = {
   ],
   hydration: ["src/config/sessions/session-accessor.sqlite-active-context.ts"],
   accounting: [
-    // Cold revision runs can pin the query. Existing bundles have two files unless first-read is set.
-    ...(values["first-read"] || (values.cold && !values["baseline-file"])
-      ? ["src/config/sessions/session-accessor.sqlite-reset-window.ts"]
-      : []),
+    resetWindowFile,
     "src/config/sessions/session-transcript-accounting.ts",
     "src/config/sessions/session-transcript-accounting-policy.ts",
   ],
@@ -128,12 +126,19 @@ if (values.flow === "repeat") {
             values["baseline-sha256"],
           );
           const sources = JSON.parse(source);
+          // Older accounting bundles leave the reset query on the working tree.
+          const bundleFiles =
+            values.operation === "accounting" &&
+            !values["first-read"] &&
+            !Object.hasOwn(sources, resetWindowFile)
+              ? ownerFiles.filter((filename) => filename !== resetWindowFile)
+              : ownerFiles;
           assert.deepEqual(
             Object.keys(sources).toSorted((a, b) => a.localeCompare(b)),
-            ownerFiles.toSorted((a, b) => a.localeCompare(b)),
+            bundleFiles.toSorted((a, b) => a.localeCompare(b)),
           );
           return Object.fromEntries(
-            ownerFiles.map((filename) => {
+            bundleFiles.map((filename) => {
               assert.equal(typeof sources[filename], "string");
               return [pathToFileURL(path.resolve(filename)).href, sources[filename]];
             }),
@@ -151,6 +156,7 @@ if (values.flow === "repeat") {
             }),
           )
         : undefined;
+    const partialBaseline = baseline && Object.keys(baseline).length !== ownerFiles.length;
     let expectedDigest;
     for (let sample = 0; sample < samples; sample++) {
       for (const label of sample % 2 ? ["B", "A2", "A1"] : ["A1", "A2", "B"]) {
@@ -171,7 +177,9 @@ if (values.flow === "repeat") {
         assert(record, "worker did not publish a measurement");
         expectedDigest ??= record.digest;
         assert.equal(record.digest, expectedDigest, "baseline/candidate results differ");
-        console.log(JSON.stringify(record));
+        console.log(
+          JSON.stringify(partialBaseline ? { ...record, partialBaseline: true } : record),
+        );
       }
     }
   }
