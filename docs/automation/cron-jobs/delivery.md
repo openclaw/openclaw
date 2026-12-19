@@ -222,6 +222,8 @@ Failure notification routes resolve in this order:
 | `delivery.bestEffort: true`           | Suppresses inherited/default execution-failure alerts; an explicit per-job `failureAlert` still applies |
 | `delivery.failureDestination`         | Only on `sessionTarget="isolated"` jobs, unless primary delivery is `webhook`                           |
 
+When a run is skipped or does not start, the owner conversation gets a "did not start" notice. `job.failureAlert: false` and an inherited `cron.failureAlert.enabled: false` turn that notice off too.
+
 Local-provider preflight skips use the normal threshold, deduplication, and cooldown even without `includeSkipped`. Start the provider or check its endpoint in automation history; recurring jobs resume after a later preflight succeeds. For a paused job or a one-shot with no remaining run, restore the provider and use **Run Now** or reschedule. These skips do not request owner-conversation repair.
 
 `openclaw automations edit` tunes alerts per job: `--failure-alert`/`--no-failure-alert`, `--failure-alert-after <n>`, `--failure-alert-channel`, `--failure-alert-to`, `--failure-alert-cooldown`, `--failure-alert-include-skipped`/`--failure-alert-exclude-skipped`, `--failure-alert-mode`, and `--failure-alert-account-id`. Switching `--failure-alert-channel` to another channel, or clearing it when the inherited channel differs, clears the old account; pass `--failure-alert-to` with the new destination in the same edit and `--failure-alert-account-id` to choose an account. A `cron.update` that moves `delivery.failureDestination` to another channel also clears its account unless the patch sets one; set `delivery.failureDestination.accountId` or clear it with `null`.
