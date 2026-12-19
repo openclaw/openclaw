@@ -48,7 +48,7 @@ import { workerWorkspaceResultStaging } from "./workspace-result-staging.js";
 import { REMOTE_WORKSPACE_MANIFEST_JS } from "./workspace-sync-scripts.js";
 
 function workspaceTunnel(
-  overrides: Partial<WorkerWorkspaceTunnelHandle> = {},
+  overrides: Partial<WorkerWorkspaceTunnelHandle>,
 ): WorkerWorkspaceTunnelHandle {
   return {
     environmentId: ENVIRONMENT_ID,

@@ -8,7 +8,7 @@ import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { sessionProgressHoverTargetFromEvent } from "./session-progress-hovercard-target.ts";
 import { createHovercard } from "./session-progress-hovercard.test-support.ts";
 
-function mountHovercard(sessionKey = "global", holdProgress = false) {
+function mountHovercard(sessionKey: string, holdProgress = false) {
   const h = createHovercard({ sessionKey, holdProgress });
   document.body.append(h.provider);
   flush();

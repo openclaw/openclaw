@@ -108,6 +108,7 @@ export type RedemptionSender = {
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
+    clear?: (assertCurrent: () => void) => Promise<void>;
     write: (
       record: StoredClaw,
       assertCurrent?: () => void,
@@ -193,6 +194,46 @@ export function createOpenClawIdAuthority(
     return next;
   };
 
+  const reconcileRejectedWrite = async (
+    error: unknown,
+    previous: StoredClaw | undefined,
+    next: StoredClaw | undefined,
+  ) => {
+    const failure = new Error(
+      "OpenClaw ID storage outcome is uncertain; restart to reload authority",
+      {
+        cause: error,
+      },
+    );
+    writeFailure = failure;
+    const withdraw = () => {
+      record = undefined;
+      notifyListeners(peopleListeners, undefined);
+    };
+    if (next) {
+      withdraw();
+    }
+    try {
+      const stored = await store.read();
+      const rows = stored && clawStoreRows(stored);
+      if (isDeepStrictEqual(rows, next && clawStoreRows(next))) {
+        writeFailure = undefined;
+        return;
+      }
+      if (isDeepStrictEqual(rows, previous && clawStoreRows(previous))) {
+        record = previous;
+        writeFailure = undefined;
+      }
+    } catch {
+      throw failure;
+    } finally {
+      if (writeFailure && record) {
+        withdraw();
+      }
+    }
+    throw error;
+  };
+
   const commit = async (
     candidate: StoredClaw,
     assertCurrent?: () => void,
@@ -239,28 +280,7 @@ export function createOpenClawIdAuthority(
         if (committed) {
           return;
         }
-        writeFailure = new Error(
-          "OpenClaw ID storage outcome is uncertain; restart to reload authority",
-          { cause: error },
-        );
-        record = undefined;
-        notifyListeners(peopleListeners, undefined);
-        let stored: StoredClaw | undefined;
-        try {
-          stored = await store.read();
-        } catch {
-          throw writeFailure;
-        }
-        if (!stored || !isDeepStrictEqual(clawStoreRows(stored), clawStoreRows(next))) {
-          if (
-            isDeepStrictEqual(stored && clawStoreRows(stored), previous && clawStoreRows(previous))
-          ) {
-            record = previous;
-            writeFailure = undefined;
-          }
-          throw error;
-        }
-        writeFailure = undefined;
+        await reconcileRejectedWrite(error, previous, next);
         recoveredCommit = true;
       }
       install();
@@ -327,6 +347,30 @@ export function createOpenClawIdAuthority(
 
   return {
     load,
+
+    retireClientTrust(clawId: string, assertRetired: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        if (!store.clear || !current?.client_trust || current.claw_id !== clawId) {
+          return false;
+        }
+        const guard = () => {
+          assertRetired();
+          if (record !== current) {
+            throw new Error("The OpenClaw ID installation changed");
+          }
+        };
+        guard();
+        try {
+          await store.clear(guard);
+        } catch (error) {
+          await reconcileRejectedWrite(error, current, undefined);
+        }
+        record = undefined;
+        notifyListeners(peopleListeners, undefined);
+        return true;
+      });
+    },
 
     clientRecovery: createClientRecoveryOperations({
       serialize,

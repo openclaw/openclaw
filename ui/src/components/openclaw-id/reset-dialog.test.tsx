@@ -201,6 +201,14 @@ it("resumes an active reset and follows owner approval through publication witho
   expect(dialog.actions).toHaveLength(7);
 });
 
+it("dismisses the completed reset when unlink retires the installation", async () => {
+  const dialog = open({ state: "published" });
+  await shows("Set up a device again");
+  dialog.change({ state: "idle" });
+  await expect(dialog.result).resolves.toBe(true);
+  expect(dialog.actions).toEqual(["status", "status"]);
+});
+
 it("shows the owner’s paused work only after publication on the first-device screen", async () => {
   const dialog = open({ state: "publication_pending" });
   dialog.h.setScopes(["operator.cron"]);
