@@ -42,7 +42,7 @@ The Skill Workshop curator job (declaration key `skill-collection-review:<agentI
   On `automations edit`, removes the per-job fallback override so the job follows configured fallback precedence. Cannot combine with `--fallbacks`.
 </ParamField>
 <ParamField path="--clear-model" type="boolean">
-  On `automations edit`, removes the per-job model override so the job follows normal automation model precedence (stored automation-session override, else agent/default model). Cannot combine with `--model`.
+  On `automations edit`, removes the per-job model override so the job follows normal automation model precedence (stored automation-session override, else subagent/agent/default model selection). Cannot combine with `--model`.
 </ParamField>
 <ParamField path="--thinking" type="string">
   Thinking level override (`off|minimal|low|medium|high|xhigh|adaptive|max|ultra`). Available levels depend on the selected model and agent runtime.
@@ -134,7 +134,19 @@ Model-selection precedence for isolated jobs, highest first:
 1. Per-job payload `model` (a disallowed model fails the run)
 2. Gmail hook model override (only when the run came from Gmail and that override is allowed)
 3. User-selected stored automation-session model override
-4. Agent/default model selection
+4. The agent's `subagents.model` (`agents.entries.*.subagents.model`)
+5. The global subagent default (`agents.defaults.subagents.model`)
+6. The agent's own `model` (`agents.entries.*.model`)
+7. Default model selection (`agents.defaults.model`, then the built-in default)
+
+Isolated jobs share the subagent model selector with native subagent spawning, so a configured `subagents.model` wins over the agent's own `model`.
+
+Fallbacks resolve separately from the primary model. When step 4 or 5 selects the model and the job has no per-job `model`, the subagent fallback policy applies:
+
+- A fallback override on the agent's own `subagents.model` (`agents.entries.*.subagents.model.fallbacks`) wins first, even when the primary came from `agents.defaults.subagents.model`. A fallback-only entry such as `agents.entries.main.subagents.model: { "fallbacks": [] }` keeps the global primary but disables inherited fallbacks for that agent.
+- Otherwise the fallbacks configured on the selected entry apply: the agent's `subagents.model` entry, else the global `agents.defaults.subagents.model` entry.
+
+Explicit per-job `--fallbacks` always win, and a per-job `model` keeps its own candidate chain. When step 6 or 7 selects the model, the job uses normal fallback resolution instead of the subagent policy.
 
 A user-selected stored session model is an exact selection ([selection source policy](/concepts/model-failover#selection-source-policy)): if it fails, the run reports the failure instead of using configured fallbacks. This also applies to main and custom (`session:<key>`) sessions. Per-job `--fallbacks` still apply.
 
