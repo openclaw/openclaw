@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import * as sessionEventContext from "../auto-reply/reply/session-event-context.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -12,15 +13,19 @@ import {
   listSessionPendingInputs,
   readSessionPendingInput,
 } from "../config/sessions/session-pending-input-history.js";
+import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import * as operatorAdmission from "./operator-admission.js";
+import * as operatorRecovery from "./operator-run-recovery.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
 it(
-  "recovers a completed script's follow-up before the queued chat message after restart",
-  { timeout: 90_000 },
+  "recovers the accepted script wake and queued chat message when requester admission returns after restart",
+  { timeout: 165_000 },
   async ({ signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("queued-input-restart"), async () => {
       const parent = "agent:main:dashboard:queued-restart";
@@ -32,7 +37,34 @@ it(
       const wakeAnswer = "The garden check is complete.";
       const human = "OWNER_QUEUED";
       const reached = createDeferred();
+      const unavailable = createDeferred();
+      const recovered = createDeferred();
       let restarted = false;
+      let requesterAvailable = false;
+      let unavailableAttempts = 0;
+      using stageWake = vi.spyOn(sessionEventContext, "stageSessionEventInput");
+      const assertRequesterAvailable = () => {
+        if (restarted && !requesterAvailable) {
+          if (++unavailableAttempts === 11) {
+            unavailable.resolve();
+          }
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+      };
+      const admitRequester = operatorAdmission.admitScheduledRequesterGrant;
+      const restoreRequester = operatorRecovery.restoreScheduledAutomationOperator;
+      using legacy = vi
+        .spyOn(operatorAdmission, "admitScheduledRequesterGrant")
+        .mockImplementation(async (...args) => {
+          assertRequesterAvailable();
+          return admitRequester(...args);
+        });
+      using stamped = vi
+        .spyOn(operatorRecovery, "restoreScheduledAutomationOperator")
+        .mockImplementation(async (...args) => {
+          assertRequesterAvailable();
+          return restoreRequester(...args);
+        });
       const fixture = createChatFixture("queued-input-restart", {
         caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
         configure: (cfg) => ({
@@ -42,8 +74,11 @@ it(
           plugins: { slots: { memory: "none" } },
           tools: { profile: "minimal" },
         }),
-        async respond(body) {
+        async respond(body, _sessionId, response) {
           if (restarted) {
+            if (body.includes(human)) {
+              response.once("finish", () => recovered.resolve());
+            }
             return body.includes(wake) && !body.includes(human) ? wakeAnswer : answer;
           }
           reached.resolve();
@@ -126,6 +161,21 @@ it(
           const before = fixture.requests.length;
           restarted = true;
           await fixture.restart();
+          await expect(
+            withinTest(unavailable.promise, AbortSignal.any([signal, AbortSignal.timeout(85_000)])),
+            "startup retains ownership past ten unavailable admissions",
+          ).resolves.toBeUndefined();
+          expect(
+            fixture.requests
+              .slice(before)
+              .some((body) => body.includes(wake) || body.includes(human)),
+          ).toBe(false);
+          expect(legacy.mock.calls.length + stamped.mock.calls.length).toBeGreaterThanOrEqual(11);
+          requesterAvailable = true;
+          await expect(
+            withinTest(recovered.promise, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),
+            "the provider finishes the queued human turn without a request kick",
+          ).resolves.toBeUndefined();
           await vi.waitFor(
             async () =>
               expect(
@@ -136,6 +186,19 @@ it(
               ).toMatchObject({ status: "ok" }),
             { timeout: 30_000 },
           );
+          expect(stageWake).toHaveBeenCalledWith(
+            expect.anything(),
+            queuedWake.runId,
+            expect.any(Function),
+            expect.any(Number),
+            expect.objectContaining({
+              recoverQueuedInput: expect.objectContaining({
+                input_id: queuedWake.id,
+                run_id: queuedWake.runId,
+                idempotency_key: inputKey,
+              }),
+            }),
+          );
           const history = await fixture.client.request<{ messages: unknown[] }>(
             "chat.history",
             target,
@@ -145,10 +208,16 @@ it(
             { ...target, sessionId: entry.sessionId },
             queuedWake.id,
           );
+          expect(remaining).toBeUndefined();
+          expect(messages.filter((message) => message.includes(wake))).toHaveLength(1);
           expect(
-            messages.filter((message) => message.includes(wake)),
-            `Accepted wake: ${remaining?.state ?? "no pending row"} (${remaining?.endCause ?? "no end cause"})`,
-          ).toHaveLength(1);
+            await findTranscriptEvent(
+              { ...target, sessionId: entry.sessionId },
+              { kind: "idempotency", key: inputKey },
+            ),
+          ).toMatchObject({
+            event: { id: queuedWake.id, message: { content: queuedWake.message.content } },
+          });
           const completedWake = messages.findIndex((message) => message.includes(wakeAnswer));
           expect(completedWake).toBeGreaterThan(
             messages.findIndex((message) => message.includes(wake)),

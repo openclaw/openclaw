@@ -581,6 +581,7 @@ export function enqueueSessionEventForHost(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
       recoveringScriptWake: recovery ? true : undefined,
+      recoveryGrant: recovery?.origin.gatewayAccessGrant,
     });
     leaseTarget = target;
     const admittedOperatorAuthority = readSessionEventTargetOperatorAuthority(target);
@@ -598,11 +599,14 @@ export function enqueueSessionEventForHost(
     const requester = scriptWake && readSessionEventTargetScheduledRequester(target);
     const access = operatorAuthority ?? requester;
     const recordableWake =
-      access && access.gatewayAccessGrant === undefined ? undefined : scriptWake;
+      access?.gatewayAccessGrant !== undefined && (operatorAuthority || requester?.principal)
+        ? scriptWake
+        : undefined;
     const scriptOrigin: ScriptWakeOrigin | undefined = recordableWake && {
       kind: "script-wake",
       jobId: recordableWake.jobId,
       jobRevision: recordableWake.jobRevision,
+      ...(access?.gatewayAccessGrant ? { gatewayAccessGrant: access.gatewayAccessGrant } : {}),
       policy: sha256Base64Url(
         stableStringify({
           lifecycleRevision: target.lifecycleRevision,
@@ -613,6 +617,7 @@ export function enqueueSessionEventForHost(
           toolsAllow,
           grant: access?.grant,
           ...(access ? { gatewayAccessGrant: access.gatewayAccessGrant } : {}),
+          ...(requester ? { requester: requester.principal } : {}),
           scopes: operatorAuthority?.scopes.toSorted(),
           rolePolicy: operatorAuthority?.rolePolicy,
           hasCaller: hasSessionEventOriginatingCaller(target),

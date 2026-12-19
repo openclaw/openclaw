@@ -16,6 +16,7 @@ import {
 } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -61,7 +62,7 @@ async function failQueuedInput(
   }
 }
 
-type QueuedInputReplayFailure = { error: unknown };
+type QueuedInputReplayFailure = { error: unknown; retryScriptWake: boolean };
 type DeferredQueuedInputReplay = QueuedInputReplayFailure & { resume: () => Promise<void> };
 
 async function recoverScriptWake(
@@ -166,6 +167,7 @@ export async function continueSessionQueuedInputs(
     }
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
+    let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
         const source = owedSource;
@@ -217,12 +219,26 @@ export async function continueSessionQueuedInputs(
               joinWith: "\n",
               normalizeText: (value) => value,
             }) || MEDIA_ONLY_USER_TEXT;
+          const grant = asOptionalRecord(origin.gatewayAccessGrant);
+          if (
+            origin.gatewayAccessGrant !== undefined &&
+            (typeof grant?.pluginId !== "string" ||
+              typeof grant.grantId !== "string" ||
+              !grant.pluginId ||
+              !grant.grantId)
+          ) {
+            throw new Error("The automation follow-up has an invalid saved access grant.");
+          }
           const source: ScriptWakeOrigin = {
             kind: "script-wake",
             jobId: origin.jobId,
             jobRevision: origin.jobRevision,
             policy: origin.policy,
+            ...(typeof grant?.pluginId === "string" && typeof grant.grantId === "string"
+              ? { gatewayAccessGrant: { pluginId: grant.pluginId, grantId: grant.grantId } }
+              : {}),
           };
+          recoveringScriptWake = true;
           await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
             recoverScriptWake(context, target, row, source, text, options.signal, assertCurrent),
           );
@@ -335,7 +351,10 @@ export async function continueSessionQueuedInputs(
         context.logGateway.warn(
           `Queued input ${row.run_id} is waiting for restart authority: ${String(error)}`,
         );
-        return { error };
+        return {
+          error,
+          retryScriptWake: recoveringScriptWake && isOperatorAuthorityUnavailable(error),
+        };
       }
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
@@ -365,20 +384,23 @@ export async function continueSessionQueuedInputs(
     }
     return undefined;
   };
-  const deferred = await continuePage();
+  let deferred = await continuePage();
   if (!deferred) {
     return undefined;
   }
   let flight: Promise<void> | undefined;
   return {
     error: deferred.error,
+    get retryScriptWake() {
+      return deferred?.retryScriptWake === true;
+    },
     resume: () => {
       flight ??= runWithGatewayIndependentRootWorkAdmission(
         () =>
           withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
-            const remaining = await continuePage();
-            if (remaining) {
-              throw remaining.error;
+            deferred = await continuePage();
+            if (deferred) {
+              throw deferred.error;
             }
           }),
         "startup:queued-input-resume",

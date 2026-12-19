@@ -409,6 +409,7 @@ export async function prepareSessionEventTargetForHost(
     createIfMissing?: true;
     assertAcceptanceCurrent?: () => void;
     recoveringScriptWake?: true;
+    recoveryGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
   } = {},
 ) {
   assertSessionEventTargetCurrent(target);
@@ -482,7 +483,13 @@ export async function prepareSessionEventTargetForHost(
       restored = await restore({
         agentId: target.agentId,
         source: scope.operatorSource
-          ? { kind: "gateway", snapshot: scope.operatorSource.snapshot }
+          ? {
+              kind: "gateway",
+              snapshot:
+                options.recoveryGrant && !scope.operatorSource.snapshot.grant
+                  ? { ...scope.operatorSource.snapshot, grant: options.recoveryGrant }
+                  : scope.operatorSource.snapshot,
+            }
           : scope.queuedRequester?.source,
         liveAuthority: scope.queuedRequester?.liveAuthority,
         requiredQueuedStartScope: target.requiredQueuedStartScope,
@@ -497,6 +504,7 @@ export async function prepareSessionEventTargetForHost(
         getSessionEventRuntimeConfig(),
         target.agentId,
         requester,
+        options.recoveryGrant,
       ).catch((error: unknown) => {
         if (options.recoveringScriptWake) {
           if (error instanceof GatewayOperatorAccessUnavailableError) {
@@ -515,6 +523,7 @@ export async function prepareSessionEventTargetForHost(
         requester,
         grant: admission?.grant,
         gatewayAccessGrant: admission?.gatewayAccessGrant,
+        principal: admission?.principal,
       };
     }
     if (scope?.commandOwner) {
@@ -657,6 +666,7 @@ export type SessionEventScheduledRequester = Readonly<{
   requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
   grant?: TurnGrant;
   gatewayAccessGrant?: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
+  principal?: NonNullable<Awaited<ReturnType<typeof admitScheduledRequesterGrant>>>["principal"];
 }>;
 
 export function readSessionEventTargetScheduledRequester(

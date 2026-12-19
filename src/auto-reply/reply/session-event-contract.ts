@@ -101,6 +101,7 @@ export type ScriptWakeOrigin = {
   jobId: string;
   jobRevision: string;
   policy: string;
+  gatewayAccessGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
 };
 
 type RestartProgressTarget = {
