@@ -378,7 +378,11 @@ it.each([
   "PUP_LIMITED_DISABLED",
 ])("reports %s as a typed generation failure", async (reason) => {
   const chunk = partialFinish(FinishReason.OTHER, "Model output could not be parsed");
-  Object.assign(chunk.candidates[0], { finishReason: reason });
+  const candidate = chunk.candidates[0];
+  if (!candidate) {
+    throw new Error("Expected a candidate in the partial finish fixture");
+  }
+  Object.assign(candidate, { finishReason: reason });
   const { result } = await runFixture([chunk]);
   expect(result).toMatchObject({
     stopReason: "error",
