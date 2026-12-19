@@ -29,9 +29,7 @@ function normalizeAvatar(value?: string | null): string | null {
   return trimmed.length <= MAX_LOCAL_USER_TEXT_AVATAR ? trimmed : null;
 }
 
-export function normalizeLocalUserIdentity(
-  input?: Partial<LocalUserIdentity> | null,
-): LocalUserIdentity {
+function normalizeLocalUserIdentity(input?: Partial<LocalUserIdentity> | null): LocalUserIdentity {
   const name = normalizeOptionalString(input?.name);
   return {
     name: name ? truncateUtf16Safe(name, MAX_LOCAL_USER_NAME) : null,

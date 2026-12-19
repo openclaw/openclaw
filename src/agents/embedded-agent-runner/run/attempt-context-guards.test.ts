@@ -96,7 +96,6 @@ const cacheModel = makeProviderModelFixture({
 function assistant(
   text: string,
   stopReason: AssistantMessage["stopReason"] = "stop",
-  timestamp = 1,
 ): AssistantMessage {
   return makeAgentAssistantMessage({
     content: [{ type: "text", text }],
@@ -104,7 +103,7 @@ function assistant(
     provider: cacheModel.provider,
     model: cacheModel.id,
     stopReason,
-    timestamp,
+    timestamp: 1,
   });
 }
 

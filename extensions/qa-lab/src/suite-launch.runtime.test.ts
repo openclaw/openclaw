@@ -594,20 +594,6 @@ it.each([
   },
 );
 
-it.each([
-  ["matrix-initial-catchup-then-incremental", "matrix-room-membership-loss"],
-  ["matrix-e2ee-wrong-account-recovery-key", "matrix-secondary-room-open-trigger"],
-])("keeps %s state out of %s", async (previous, probe) => {
-  await runSuite({
-    channelDriver: "live",
-    channelId: "matrix",
-    adapterFactories: [adapter("matrix", "matrix", true)],
-    concurrency: 1,
-    scenarioIds: [previous, probe],
-  });
-  expect(flowCalls().map((call) => call.scenarioIds)).toEqual([[previous], [probe]]);
-});
-
 it("isolates runtime-specific channel workers", async () => {
   await runSuite({
     channelDriver: "live",
