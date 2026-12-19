@@ -23,6 +23,7 @@ import {
   registerInvite,
   ROOT_EPOCH,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
 import { verifyBinding } from "./binding-check.js";
@@ -43,6 +44,11 @@ import {
   type OpenClawIdAccount,
   type StoredClaw,
 } from "./claw-store.js";
+import {
+  createClientRecoveryOperations,
+  type ClientRecoveryTrustSource,
+} from "./client-recovery-operations.js";
+import type { ResetScheduler } from "./client-trust.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
   deleteEndedInvitePlaceholders,
@@ -70,6 +76,7 @@ import {
 } from "./membership-views.js";
 import { createNodeInviteOperations } from "./node-invites.js";
 import { createRebindOperations } from "./rebind-operations.js";
+import { clientResetImpact, resetImpact } from "./remote-access-inventory.js";
 import { createTokenBindingOperations, type DeviceTokenRef } from "./token-binding-operations.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 import { createUnlinkOperations } from "./unlink-operations.js";
@@ -101,6 +108,7 @@ export type RedemptionSender = {
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
+    clear?: (assertCurrent: () => void) => Promise<void>;
     write: (
       record: StoredClaw,
       assertCurrent?: () => void,
@@ -108,12 +116,14 @@ export function createOpenClawIdAuthority(
       onCommitted?: () => void,
     ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
+    clientRecovery?: ClientRecoveryTrustSource;
   } = {
     read: readStoredClaw,
     write: writeStoredClaw,
   },
   memberRolesEnabled: () => boolean = () => true,
   onMemberAccessReduced?: (profileId: string) => Promise<void>,
+  resetScheduler?: () => ResetScheduler | undefined,
 ) {
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
   let record: StoredClaw | undefined;
@@ -184,6 +194,46 @@ export function createOpenClawIdAuthority(
     return next;
   };
 
+  const reconcileRejectedWrite = async (
+    error: unknown,
+    previous: StoredClaw | undefined,
+    next: StoredClaw | undefined,
+  ) => {
+    const failure = new Error(
+      "OpenClaw ID storage outcome is uncertain; restart to reload authority",
+      {
+        cause: error,
+      },
+    );
+    writeFailure = failure;
+    const withdraw = () => {
+      record = undefined;
+      notifyListeners(peopleListeners, undefined);
+    };
+    if (next) {
+      withdraw();
+    }
+    try {
+      const stored = await store.read();
+      const rows = stored && clawStoreRows(stored);
+      if (isDeepStrictEqual(rows, next && clawStoreRows(next))) {
+        writeFailure = undefined;
+        return;
+      }
+      if (isDeepStrictEqual(rows, previous && clawStoreRows(previous))) {
+        record = previous;
+        writeFailure = undefined;
+      }
+    } catch {
+      throw failure;
+    } finally {
+      if (writeFailure && record) {
+        withdraw();
+      }
+    }
+    throw error;
+  };
+
   const commit = async (
     candidate: StoredClaw,
     assertCurrent?: () => void,
@@ -209,6 +259,7 @@ export function createOpenClawIdAuthority(
       committed = true;
       if (
         previous?.authority !== next.authority ||
+        previous?.client_trust !== next.client_trust ||
         previous?.invite_reports !== next.invite_reports ||
         previous?.member_browser_requests !== next.member_browser_requests ||
         previous?.owner_profile !== next.owner_profile ||
@@ -229,28 +280,7 @@ export function createOpenClawIdAuthority(
         if (committed) {
           return;
         }
-        writeFailure = new Error(
-          "OpenClaw ID storage outcome is uncertain; restart to reload authority",
-          { cause: error },
-        );
-        record = undefined;
-        notifyListeners(peopleListeners, undefined);
-        let stored: StoredClaw | undefined;
-        try {
-          stored = await store.read();
-        } catch {
-          throw writeFailure;
-        }
-        if (!stored || !isDeepStrictEqual(clawStoreRows(stored), clawStoreRows(next))) {
-          if (
-            isDeepStrictEqual(stored && clawStoreRows(stored), previous && clawStoreRows(previous))
-          ) {
-            record = previous;
-            writeFailure = undefined;
-          }
-          throw error;
-        }
-        writeFailure = undefined;
+        await reconcileRejectedWrite(error, previous, next);
         recoveredCommit = true;
       }
       install();
@@ -318,6 +348,39 @@ export function createOpenClawIdAuthority(
   return {
     load,
 
+    retireClientTrust(clawId: string, assertRetired: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        if (!store.clear || !current?.client_trust || current.claw_id !== clawId) {
+          return false;
+        }
+        const guard = () => {
+          assertRetired();
+          if (record !== current) {
+            throw new Error("The OpenClaw ID installation changed");
+          }
+        };
+        guard();
+        try {
+          await store.clear(guard);
+        } catch (error) {
+          await reconcileRejectedWrite(error, current, undefined);
+        }
+        record = undefined;
+        notifyListeners(peopleListeners, undefined);
+        return true;
+      });
+    },
+
+    clientRecovery: createClientRecoveryOperations({
+      serialize,
+      load,
+      commit,
+      current: () => record,
+      source: store.clientRecovery,
+      scheduler: resetScheduler,
+    }),
+
     initializeMemberProfileRoles(): Promise<void> {
       return serialize(async () => {
         const current = await load();
@@ -379,7 +442,7 @@ export function createOpenClawIdAuthority(
     }): Promise<LinkPreparation | AuthorityRefusal> {
       return serialize(async () => {
         const current = await load();
-        if (current?.authority) {
+        if (current?.authority || current?.client_trust) {
           return { ok: false, code: "already_linked", detail: "this claw is already linked" };
         }
         const next = current ?? emptyRecord(bytesToHex(randomBytes(16)));
@@ -411,7 +474,7 @@ export function createOpenClawIdAuthority(
         if (!current?.hostname) {
           return { ok: false, code: "not_prepared", detail: "prepare the link first" };
         }
-        if (current.authority) {
+        if (current.authority || current.client_trust) {
           return { ok: false, code: "already_linked", detail: "this claw is already linked" };
         }
         const linked = linkClaw({ claw_id: current.claw_id, root_pub: input.root_pub }, channel);
@@ -551,6 +614,23 @@ export function createOpenClawIdAuthority(
     ...createTokenBindingOperations({ serialize, load, commit }),
 
     ...createRebindOperations({ serialize, load, commit }),
+    resetImpact(scheduledWorkImpact?: ScheduledWorkImpact) {
+      return serialize(async () => {
+        if (!loading) {
+          return {
+            ok: false,
+            code: "not_ready",
+            detail: "OpenClaw ID has not loaded yet",
+          } satisfies AuthorityRefusal;
+        }
+        await loading;
+        assertReadable();
+        if (record?.client_trust) {
+          return clientResetImpact(record.client_trust, store.clientRecovery, resetScheduler?.());
+        }
+        return resetImpact(record, nowSeconds(), scheduledWorkImpact);
+      });
+    },
     ...createUnlinkOperations({ serialize, load, commit, emptyRecord }),
 
     redeem(
@@ -660,7 +740,7 @@ export function createOpenClawIdAuthority(
 
     isCurrentNodeListing(source: {
       peerKey: string;
-      authority: NonNullable<OpenClawIdTunnelPrincipal["authority"]>;
+      authority: NonNullable<Extract<OpenClawIdTunnelPrincipal, { kind: "node" }>["authority"]>;
     }): boolean {
       const current = currentPeer(source.peerKey);
       return (

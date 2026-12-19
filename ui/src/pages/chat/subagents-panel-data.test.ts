@@ -12,6 +12,7 @@ import {
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createGatewayHarness } from "../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
@@ -1529,10 +1530,8 @@ describe("subagent roster pages and selected membership", () => {
     };
     let primaryReads = 0;
     const deliver = (changed: boolean) =>
-      f.deliverPanelEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: {
+      f.deliverPanelEvent(
+        gatewayEventFrame("sessions.changed", {
           session: {
             ...listed,
             get updatedAt() {
@@ -1542,8 +1541,8 @@ describe("subagent roster pages and selected membership", () => {
           },
           ancestorSessions: changed ? [selected] : [],
           ancestorSessionRefs: changed ? [] : [reference],
-        },
-      });
+        }),
+      );
     deliver(false);
     expect(reads).toBe(0);
     expect(primaryReads).toBe(1);

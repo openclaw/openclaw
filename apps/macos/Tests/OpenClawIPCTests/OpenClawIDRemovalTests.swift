@@ -7,9 +7,10 @@ import Testing
 struct OpenClawIDRemovalTests {
     static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    @Test(arguments: [MacOpenClawIDRemoval.Origin.here, .elsewhere])
-    func `removal retires local state and new enrollment clears recovery`(origin: MacOpenClawIDRemoval
-        .Origin) async throws
+    @Test(arguments: [MacOpenClawIDRemoval.Origin.here, .elsewhere], [MacOpenClawIDDevice.Approval.device, .recoveryV2])
+    func `removal retires local state and new enrollment clears recovery`(
+        origin: MacOpenClawIDRemoval.Origin,
+        approval: MacOpenClawIDDevice.Approval) async throws
     {
         let suite = "ocid-removal-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -22,7 +23,7 @@ struct OpenClawIDRemovalTests {
             discoveryOrigin: #require(URL(string: "https://id.example.test")),
             deviceEnrollmentID: UUID(),
             nodeEnrollmentID: nil,
-            approvedWith: .device)
+            approvedWith: approval)
         store.save(device)
         var effects: [String] = []
         await store.remove(

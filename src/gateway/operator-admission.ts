@@ -68,6 +68,8 @@ import {
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
 import {
+  browserChannelGuard,
+  isOpenClawIdScheduledPrincipalCurrent,
   isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
@@ -283,7 +285,7 @@ export async function prepareOperatorAdmission(
         : facts.kind === "recorded"
           ? facts.snapshot.openclawIdPrincipal
           : gateway?.openclawIdPrincipal;
-    if (principal) {
+    if (principal && !browserChannelGuard(principal)) {
       await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
         throw new GatewayOperatorAccessUnavailableError();
       });
@@ -507,13 +509,23 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         throw new OperatorRefusalError("sign-in-ended");
       }
       try {
-        if (readOpenClawIdTunnelPrincipal(principal.peerKey) === null) {
+        if (
+          !browserChannelGuard(principal) &&
+          readOpenClawIdTunnelPrincipal(principal.peerKey) === null
+        ) {
           if (config.gateway?.openclawId?.enabled) {
             throw new GatewayOperatorAccessUnavailableError();
           }
           throw new OperatorRefusalError("sign-in-ended");
         }
-        if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {
+        const current =
+          facts.originStartGrant === "operator.cron"
+            ? isOpenClawIdScheduledPrincipalCurrent(principal)
+            : isOpenClawIdTunnelPrincipalCurrent(principal);
+        if (current === null) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        if (!current) {
           throw new OperatorRefusalError("sign-in-ended");
         }
       } catch (error) {

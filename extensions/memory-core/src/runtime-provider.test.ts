@@ -28,8 +28,8 @@ vi.mock("./session-search-visibility.js", () => ({
   filterMemorySearchHitsBySessionVisibility: filterMemorySearchHitsBySessionVisibilityMock,
 }));
 
-vi.mock("./dreaming-state.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./dreaming-state.js")>()),
+vi.mock("./memory-core-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./memory-core-state.js")>()),
   configureMemoryCoreState: configureMemoryCoreStateMock,
 }));
 

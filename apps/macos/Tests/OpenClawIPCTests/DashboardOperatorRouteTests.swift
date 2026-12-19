@@ -6,7 +6,10 @@ import WebKit
 @Suite(.testWaitLimit)
 @MainActor
 struct DashboardOperatorRouteTests {
-    @Test func `ready notifications prepare the operator cookie before returning a dashboard route`() async throws {
+    @Test(arguments: [false, true])
+    func `ready notifications bind the operator cookie and choose the admitted dashboard channel`(
+        usesBrowserChannel: Bool) async throws
+    {
         let defaultsName = "DashboardOperatorRouteTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: defaultsName))
         defer { defaults.removePersistentDomain(forName: defaultsName) }
@@ -18,7 +21,14 @@ struct DashboardOperatorRouteTests {
                 Issue.record("An operator route must not discover browser sign-in")
                 return nil
             },
-            controlUiBasePathProvider: { _, _ in "/control/" })
+            controlUiBasePathProvider: { _, _ in
+                #expect(!usesBrowserChannel)
+                return "/control/"
+            },
+            legacyCredentialsProvider: { _, _ in
+                #expect(!usesBrowserChannel)
+                return .init(credentials: [:], isCurrent: { true }, waitForInvalidation: nil)
+            })
         let gatewayURL = try #require(URL(string: "wss://claw.example/"))
         // Endpoint ready notifications carry no native session, unlike an explicit Reload.
         let endpoint = GatewayConnection.EndpointSnapshot(
@@ -40,13 +50,16 @@ struct DashboardOperatorRouteTests {
                 token: nil,
                 operatorDashboardProvider: { url in
                     #expect(url == gatewayURL)
-                    return (proxyURL, cookie)
+                    return (proxyURL, cookie, usesBrowserChannel)
                 }).configuration
             let store = try #require(configuration.operatorDataStore)
             #expect(store !== regularStore)
             #expect(!store.isPersistent)
             #expect(configuration.operatorCookieRule != nil)
-            #expect(configuration.url.absoluteString == "http://127.0.0.1:\(port)/control/")
+            let path = usesBrowserChannel ? "/" : "/control/"
+            #expect(configuration.url.absoluteString == "http://127.0.0.1:\(port)\(path)")
+            #expect(configuration.auth.usesBrowserIdentity == usesBrowserChannel)
+            #expect((configuration.nativeAuthProvider == nil) == usesBrowserChannel)
             #expect(configuration.auth.gatewayUrl == "ws://127.0.0.1:\(port)/")
             #expect(configuration.auth.token == nil)
             let cookies = await store.httpCookieStore.allCookies()

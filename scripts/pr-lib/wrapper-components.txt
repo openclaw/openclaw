@@ -173,6 +173,7 @@ packages/openclaw-id-protocol/src/crypto.ts
 packages/openclaw-id-protocol/src/keys.ts
 packages/openclaw-id-protocol/src/statements/types.ts
 packages/openclaw-id-protocol/src/statements/validate.ts
+packages/openclaw-id-protocol/src/v2/generation.ts
 packages/openclaw-id-protocol/src/version.ts
 packages/plugin-package-contract/package.json
 packages/plugin-package-contract/src/categories.ts
@@ -1008,6 +1009,8 @@ src/gateway/github-repository-publication-snapshot.ts
 src/gateway/model-account-connect-errors.ts
 src/gateway/operator-scopes.ts
 src/gateway/openclaw-id/member-role-presets.ts
+src/gateway/openclaw-id/schedule-lineage.ts
+src/gateway/openclaw-id/tunnel-channel-owner.ts
 src/gateway/openclaw-id/tunnel-principal-schema.ts
 src/gateway/openclaw-id/tunnel-principal.ts
 src/gateway/operator-refusal.ts
