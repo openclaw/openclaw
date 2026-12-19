@@ -281,8 +281,9 @@ export function createEventHandlers(context: EventHandlerContext) {
             evt.message,
             state.showThinking,
             evt.errorMessage,
+            isLocalRunId?.(evt.runId) ?? false,
           );
-          displayedFinal = finalText !== "(no output)" || Boolean(isLocalRunId?.(evt.runId));
+          displayedFinal = Boolean(finalText);
           if (displayedFinal) {
             projectTuiSessionFinal(state, evt, finalText, hasStreamedText);
           }

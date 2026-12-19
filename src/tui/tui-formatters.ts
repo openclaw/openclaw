@@ -148,7 +148,7 @@ export function resolveFinalAssistantText(params: {
   const contentText =
     (params.finalText?.trim() && params.finalText) ||
     (params.errorMessage?.trim() ? formatRawAssistantErrorForUi(params.errorMessage) : "");
-  return formatTuiAssistantContent(params.message, contentText) || "(no output)";
+  return formatTuiAssistantContent(params.message, contentText);
 }
 
 export function composeThinkingAndContent(params: {
