@@ -12,6 +12,11 @@ import {
   resolveGitReleasePrefix,
   servingGitReleaseSlot,
 } from "../infra/git-release-paths.js";
+import { readInstallOwnerSync } from "../infra/install-owner.js";
+import {
+  resolveOpenClawPackageRoot,
+  resolveOpenClawPackageRootSync,
+} from "../infra/openclaw-root.js";
 import { resolveRuntimeArgs } from "../infra/runtime-worker-url.js";
 import { hasReleaseUpdateOwner } from "../update/store.js";
 import {
@@ -78,7 +83,6 @@ async function resolveCliEntrypointPathForService(
   const normalized = path.resolve(argv1);
   const resolvedPath = await fs.realpath(normalized).catch(() => normalized);
   if (resolvedPath.includes(`${path.sep}.pnpm${path.sep}`)) {
-    const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
     const { resolvePnpmGlobalInstallOwner } = await import("../infra/update-global.js");
     const packageRoot = await resolveOpenClawPackageRoot({ argv1: normalized });
     const owner = packageRoot ? await resolvePnpmGlobalInstallOwner(packageRoot) : null;
@@ -249,6 +253,7 @@ async function resolveCliProgramArguments(params: {
     };
   }
 
+  const prefix = resolveGitReleasePrefix(params.env);
   const launcher =
     params.service === "node"
       ? null
@@ -256,15 +261,14 @@ async function resolveCliProgramArguments(params: {
         ? resolveGitReleaseEntrypointForLauncher(params.cliEntrypoint)
           ? params.cliEntrypoint
           : null
-        : (await hasReleaseUpdateOwner(params.env))
-          ? path.join(resolveGitReleasePrefix(params.env), GIT_RELEASE_LAUNCHER)
-          : resolveGitReleaseLauncherForEntrypoint(
-              path.join(
-                servingGitReleaseSlot(resolveGitReleasePrefix(params.env)),
-                "dist",
-                "index.js",
-              ),
-            );
+        : readInstallOwnerSync(servingGitReleaseSlot(prefix)) &&
+            !readInstallOwnerSync(resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url }))
+          ? null
+          : (await hasReleaseUpdateOwner(params.env))
+            ? path.join(prefix, GIT_RELEASE_LAUNCHER)
+            : resolveGitReleaseLauncherForEntrypoint(
+                path.join(servingGitReleaseSlot(prefix), "dist", "index.js"),
+              );
   const cliEntrypointPath =
     launcher && (await canAccessEntrypoint(launcher))
       ? launcher

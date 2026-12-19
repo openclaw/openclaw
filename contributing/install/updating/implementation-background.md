@@ -87,7 +87,10 @@ are reconciled by the existing post-core plugin owner before activation reload.
 Once the resident launcher owns an installation, `gateway install` keeps that
 state directory's selected launcher as its service entry, including before the
 first pending trial replaces an unmodified npm fallback. Checked durable CLI
-reuse follows the same selection as a new install. Explicit retained-CLI
+reuse follows the same selection as a new install. When the selected release
+belongs to a desktop app (`openclaw-install-owner.json`) and the installing CLI
+does not, the service uses that CLI's own entry instead, so an independent npm
+installation can take over an app-managed Gateway. Explicit retained-CLI
 recovery still uses the requested recovery entry. Dry runs keep the existing
 read-only preview. Immutable activation and switches that need the in-place
 installer refuse with a next step; they never replace a launcher-owned

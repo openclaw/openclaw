@@ -10,8 +10,18 @@ import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   buildServiceEnvironment: vi.fn(),
+  cliPackageRoot: undefined as string | undefined,
   resolveGatewayProgramArguments: vi.fn(),
 }));
+vi.mock("../infra/openclaw-root.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../infra/openclaw-root.js")>();
+  return {
+    ...actual,
+    resolveOpenClawPackageRootSync: (
+      opts: Parameters<typeof actual.resolveOpenClawPackageRootSync>[0],
+    ) => mocks.cliPackageRoot ?? actual.resolveOpenClawPackageRootSync(opts),
+  };
+});
 // mock-isolation: Executable-path planning excludes host credentials and their service-env effects.
 vi.mock("./daemon-install-auth-profiles-source.runtime.js", () => ({
   hasAnyAuthProfileStoreSourceAsync: async () => false,
@@ -51,6 +61,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  mocks.cliPackageRoot = undefined;
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });
@@ -66,7 +77,7 @@ function buildPlan(params: Partial<Parameters<typeof buildGatewayInstallPlan>[0]
 }
 
 describe("Gateway install resident entrypoint", () => {
-  it.each(["release", "pending", "legacy", "orphan"] as const)(
+  it.each(["release", "pending", "legacy", "orphan", "app", "app-cli"] as const)(
     "selects the resident owner from the captured install environment (%s)",
     async (layout) => {
       const originalArgv = process.argv;
@@ -87,9 +98,22 @@ describe("Gateway install resident entrypoint", () => {
           const release = path.join(prefix, "releases", "active", "openclaw");
           const launcher = path.join(prefix, "openclaw-launcher.mjs");
           fs.mkdirSync(release, { recursive: true });
+          const appOwned = layout === "app" || layout === "app-cli";
+          if (appOwned) {
+            fs.writeFileSync(
+              path.join(release, "openclaw-install-owner.json"),
+              JSON.stringify({
+                schemaVersion: 1,
+                owner: "macos-app",
+                displayName: "OpenClaw.app",
+                updateHint: "Update OpenClaw.app to update this Gateway.",
+              }),
+            );
+          }
+          mocks.cliPackageRoot = layout === "app-cli" ? release : npmRoot;
           if (layout !== "orphan") {
             fs.symlinkSync(
-              layout === "release" ? release : npmRoot,
+              layout === "release" || appOwned ? release : npmRoot,
               path.join(prefix, "openclaw"),
               "junction",
             );
@@ -123,7 +147,9 @@ describe("Gateway install resident entrypoint", () => {
             config: {},
           });
           expect(plan.programArguments.at(-4)).toBe(
-            layout === "orphan" ? path.join(npmRoot, "dist", "index.js") : launcher,
+            layout === "orphan" || layout === "app"
+              ? path.join(npmRoot, "dist", "index.js")
+              : launcher,
           );
           expect(process.env.OPENCLAW_STATE_DIR).toBe(originalState);
         }
