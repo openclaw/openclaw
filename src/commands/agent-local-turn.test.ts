@@ -35,14 +35,15 @@ afterEach(() => {
   process.exitCode = undefined;
 });
 
-it("fails and names a subagent that survives cancellation", async () => {
+it.each([false, true])("reports unfinished child work (retired: %s)", async (retired) => {
   const sessionKey = "agent:main:main";
+  let pending = true;
   const child = {
     runId: "run-child",
     childSessionKey: "agent:main:subagent:child",
     label: "stuck-child-7\n\u001b[31mforged (cancelled)",
-    state: "running",
-    wakeArmed: false,
+    state: retired ? "completing" : "running",
+    wakeArmed: retired,
   };
   mocks.agentCommand.mockResolvedValue(
     recordAgentRunTerminalOutcome(
@@ -50,13 +51,16 @@ it("fails and names a subagent that survives cancellation", async () => {
       "completed",
     ),
   );
-  mocks.listUnsettledRequesterChildren.mockImplementation(async () => [
-    { ...child, startedAt: Date.now() },
-  ]);
-  mocks.killSubagentRunAdmin.mockResolvedValue({
-    found: true,
-    killed: false,
-    error: "authority mismatch",
+  mocks.listUnsettledRequesterChildren.mockImplementation(async () =>
+    pending ? [{ ...child, startedAt: Date.now() }] : [],
+  );
+  mocks.killSubagentRunAdmin.mockImplementation(async () => {
+    pending = !retired;
+    return {
+      found: true,
+      killed: false,
+      ...(retired ? { continuationRetired: true } : { error: "authority mismatch" }),
+    };
   });
   const errors: string[] = [];
   const runtime: RuntimeEnv = {
@@ -71,11 +75,15 @@ it("fails and names a subagent that survives cancellation", async () => {
   );
 
   expect(mocks.killSubagentRunAdmin).toHaveBeenCalledWith(
-    expect.objectContaining({ expectedRunId: "run-child", expectedOwnerKey: sessionKey }),
+    expect.objectContaining({
+      expectedRunId: "run-child",
+      expectedOwnerKey: sessionKey,
+      suppressTaskDelivery: true,
+    }),
   );
   expect(process.exitCode).toBe(1);
   expect(errors).toEqual([
-    "Stopped unfinished work this run started: stuck-child-7\\nforged (cancelled) (still running)",
+    `Stopped unfinished work this run started: stuck-child-7\\nforged (cancelled) (${retired ? "cancelled" : "still running"})`,
   ]);
 });
 
