@@ -22,7 +22,7 @@ jobs:
       - name: Checkout proof candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 3
+          fetch-depth: 8
           fetch-tags: false
           persist-credentials: false
           submodules: false
@@ -115,7 +115,7 @@ jobs:
           import time
 
           BASE = "a9c603b0714380801c4f5ec2e855f15c344d32ad"
-          FIXED = "fad94e616e9d59d8ead209362ab689ef69b477dd"
+          FIXED = "a66d32f759e8520ac34bb922bb2eb710cbb54ba4"
           BROWSER = "apps/macos/Tests/OpenClawIPCTests/BrowserTunnelStatusTests.swift"
           ACTIVITY = "apps/macos/Tests/OpenClawIPCTests/WorkActivityStoreTests.swift"
           PROBE = Path("apps/macos/Tests/OpenClawIPCTests/ActivityIsolationForcedOverlapProofTests.swift")
@@ -129,7 +129,7 @@ jobs:
           fixed = Path(BROWSER).read_bytes()
           activity = Path(ACTIVITY).read_bytes()
           assert digest(baseline) == "8d5e0b8797f960544e5a794768d36549c7deba3cbefd413494d58b0698c3316a"
-          assert digest(fixed) == "0ab0ee234c1fc33e2b57b38488b3da99c17f1688d6c45d735c6c1bbad98a8897"
+          assert digest(fixed) == "c3000559483afceec7928465c41e21e3f16fb1cc2f67eaef4485bfc1cc4d25ee"
           assert digest(activity) == "68018436f84ae60173bf603f003c21f3c02bc0dcbd72ada70fb9fa55ec17e89f"
           assert git("show", f"{BASE}:{ACTIVITY}") == activity
           assert git("show", f"{FIXED}:{BROWSER}") == fixed
