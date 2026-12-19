@@ -1082,6 +1082,7 @@ export function createHookRunner(
       const result = await runModifyingHook("message_sending", event, ctx, {
         mergeResults: (acc, next) => ({
           content: next.content ?? acc?.content,
+          presentation: next.presentation ?? acc?.presentation,
           cancel: stickyTrue(acc?.cancel, next.cancel),
           cancelReason: next.cancelReason ?? acc?.cancelReason,
           metadata: next.metadata ?? acc?.metadata,

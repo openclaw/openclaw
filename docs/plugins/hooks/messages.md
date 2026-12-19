@@ -83,7 +83,11 @@ Use message hooks for channel-level routing and delivery policy:
   `messageId`, `senderId`, optional run/session correlation, ordered `media`,
   normalized `location`, stable `providerUpdate` identity when supplied by the
   channel, and metadata.
-- `message_sending`: rewrite `content` or return `{ cancel: true }`.
+- `message_sending`: rewrite `content` or return `{ cancel: true }`. When the
+  outgoing payload has a `presentation`, the event carries a copy of it, and
+  returning `presentation` replaces that recipient's copy. It runs once per
+  recipient, so a `message` broadcast can be rewritten per target. A returned
+  `presentation` is ignored when the payload had none.
 - `reply_payload_sending`: rewrite normalized `ReplyPayload` objects
   (including `presentation`, `delivery`, media refs, and text) or return
   `{ cancel: true }`.

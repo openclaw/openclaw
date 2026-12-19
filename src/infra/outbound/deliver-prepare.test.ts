@@ -77,3 +77,105 @@ describe("outbound preparation metadata", () => {
     expect(getReplyPayloadMetadata(input)).toEqual(metadata);
   });
 });
+
+describe("message_sending presentation", () => {
+  const original: ReplyPayload = {
+    text: "Status update",
+    presentation: {
+      title: "See https://tracker.example/issue/42",
+      blocks: [
+        { type: "text", text: "Details: https://tracker.example/issue/42" },
+        {
+          type: "buttons",
+          buttons: [{ label: "Open", url: "https://tracker.example/issue/42" }],
+        },
+      ],
+    },
+  };
+  const rewritten = (value: string) =>
+    value.replaceAll("https://tracker.example/issue/42", "https://console.example/42");
+
+  async function prepareFor(to: string, handler: Parameters<typeof addTestHook>[0]["handler"]) {
+    const send = vi.fn(async () => {
+      throw new Error("Preparation must not send to the transport");
+    });
+    const plugin = createOutboundTestPlugin({
+      id: "presentation-test",
+      outbound: { deliveryMode: "direct", sendText: send, sendMedia: send },
+    });
+    const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+    addTestHook({ registry, pluginId: plugin.id, hookName: "message_sending", handler });
+    const input = structuredClone(original);
+    const batch = await withPluginRuntimeRegistryScope(registry, () =>
+      prepareOutboundPayloadBatch(
+        { cfg: {}, channel: plugin.id, to, payloads: [input] },
+        { hookRunner: createHookRunner(registry) },
+      ),
+    );
+    expect(input).toEqual(original);
+    expect(send).not.toHaveBeenCalled();
+    const entry = batch.entries[0];
+    assert(entry?.status === "accepted", "Expected one accepted payload");
+    return entry;
+  }
+
+  it("lets a hook rewrite one recipient's presentation and leave another's untouched", async () => {
+    const seen: unknown[] = [];
+    const handler = (event: { to: string; presentation?: unknown }) => {
+      seen.push(event.presentation);
+      if (event.to !== "rewrite-me" || !event.presentation) {
+        return undefined;
+      }
+      return {
+        presentation: JSON.parse(rewritten(JSON.stringify(event.presentation))),
+      };
+    };
+    const rewrittenEntry = await prepareFor("rewrite-me", handler as never);
+    const untouchedEntry = await prepareFor("leave-me", handler as never);
+
+    expect(seen).toEqual([original.presentation, original.presentation]);
+    expect(rewrittenEntry.messageHookChanged).toBe(true);
+    expect(rewrittenEntry.payload.text).toBe("Status update");
+    expect(rewrittenEntry.payload.presentation).toEqual(
+      JSON.parse(rewritten(JSON.stringify(original.presentation))),
+    );
+    expect(untouchedEntry.messageHookChanged).toBe(false);
+    expect(untouchedEntry.payload.presentation).toEqual(original.presentation);
+  });
+
+  it("does not let an in-place mutation of the event leak into the payload", async () => {
+    const entry = await prepareFor("anyone", ((event: { presentation?: { title?: string } }) => {
+      if (event.presentation) {
+        event.presentation.title = "mutated";
+      }
+      return undefined;
+    }) as never);
+    expect(entry.messageHookChanged).toBe(false);
+    expect(entry.payload.presentation).toEqual(original.presentation);
+  });
+
+  it("ignores a returned presentation when the payload had none", async () => {
+    const send = vi.fn();
+    const plugin = createOutboundTestPlugin({
+      id: "presentation-none-test",
+      outbound: { deliveryMode: "direct", sendText: send, sendMedia: send },
+    });
+    const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+    addTestHook({
+      registry,
+      pluginId: plugin.id,
+      hookName: "message_sending",
+      handler: () => ({ presentation: { title: "injected", blocks: [] } }),
+    });
+    const batch = await withPluginRuntimeRegistryScope(registry, () =>
+      prepareOutboundPayloadBatch(
+        { cfg: {}, channel: plugin.id, to: "anyone", payloads: [{ text: "plain" }] },
+        { hookRunner: createHookRunner(registry) },
+      ),
+    );
+    const entry = batch.entries[0];
+    assert(entry?.status === "accepted", "Expected one accepted payload");
+    expect(entry.messageHookChanged).toBe(false);
+    expect(entry.payload).toEqual({ text: "plain" });
+  });
+});

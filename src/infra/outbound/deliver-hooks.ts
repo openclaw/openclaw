@@ -14,6 +14,7 @@ import {
   resolveInboundReplyHookTarget,
   toPluginMessageContext,
 } from "../../hooks/message-hook-mappers.js";
+import { normalizeMessagePresentation } from "../../interactive/payload.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
@@ -156,6 +157,9 @@ export async function applyMessageSendingHook(params: {
       {
         to: params.to,
         content: params.payloadSummary.hookContent ?? params.payloadSummary.text,
+        ...(params.payload.presentation
+          ? { presentation: structuredClone(params.payload.presentation) }
+          : {}),
         replyToId: params.replyToId ?? undefined,
         threadId: params.threadId ?? undefined,
         metadata: {
@@ -186,13 +190,20 @@ export async function applyMessageSendingHook(params: {
             : undefined,
       };
     }
-    if (sendingResult?.content == null) {
+    const presentation =
+      params.payload.presentation && sendingResult?.presentation
+        ? normalizeMessagePresentation(sendingResult.presentation)
+        : undefined;
+    if (sendingResult?.content == null && !presentation) {
       return unchanged();
     }
     const spokenOnly = params.payloadSummary.hookContent && !params.payloadSummary.text;
     const payload = copyReplyPayloadMetadata(params.payload, {
       ...params.payload,
-      [spokenOnly ? "spokenText" : "text"]: sendingResult.content,
+      ...(sendingResult?.content == null
+        ? {}
+        : { [spokenOnly ? "spokenText" : "text"]: sendingResult.content }),
+      ...(presentation ? { presentation } : {}),
     });
     return {
       cancelled: false,

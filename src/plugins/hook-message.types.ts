@@ -1,5 +1,6 @@
 import type { MessageHookMediaFact } from "../hooks/message-hook-media.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import type { MessagePresentation } from "../interactive/payload.js";
 import type { PluginConversationBinding } from "./conversation-binding.types.js";
 import type { AsyncPluginHook } from "./hook-handler.types.js";
 
@@ -140,6 +141,8 @@ export type PluginHookMessageReceivedEvent = PluginHookInboundMessageFacts & {
 export type PluginHookMessageSendingEvent = {
   to: string;
   content: string;
+  /** Structured presentation (title, blocks, buttons) of this recipient's copy, when it has one. */
+  presentation?: MessagePresentation;
   replyToId?: string | number;
   threadId?: string | number;
   metadata?: Record<string, unknown>;
@@ -147,6 +150,8 @@ export type PluginHookMessageSendingEvent = {
 
 type PluginHookMessageSendingResult = {
   content?: string;
+  /** Replaces this recipient's presentation. Only applied when the payload already had one. */
+  presentation?: MessagePresentation;
   cancel?: boolean;
   cancelReason?: string;
   metadata?: Record<string, unknown>;
