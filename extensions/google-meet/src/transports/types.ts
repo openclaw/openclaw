@@ -18,6 +18,7 @@ type GoogleMeetManualActionReason =
   | "meet-audio-choice-required"
   | "meet-locale-required"
   | "meet-session-conflict"
+  | "meet-product-page-redirect"
   | "browser-control-unavailable";
 
 type GoogleMeetSpeechBlockedReason =

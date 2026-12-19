@@ -389,6 +389,8 @@ export function meetStatusScript(params: {
   let manualAction;
   if (!inCall && googleLoginRequired) {
     manualAction = manualActionFor("google-login-required", "Sign in to Google in the OpenClaw browser profile, then retry the Meet join.");
+  } else if (!inCall && host === "workspace.google.com" && location.pathname.replace(/[/]$/, "") === "/products/meet") {
+    manualAction = manualActionFor("meet-product-page-redirect", "The Meet tab was redirected to the Google Meet product page. Reopen the meeting link in the same Chrome tab, finish joining there, then check OpenClaw status.");
   } else if (!inCall && joinElsewhere) {
     manualAction = manualActionFor("meet-session-conflict", "Meet is already active in another tab or device. Leave that session or reuse an English-pinned tab before retrying.");
   } else if (!inCall && /asking to be let in|you.?ll join when someone lets you in|waiting to be let in|ask to join/i.test(pageText)) {

@@ -124,6 +124,61 @@ it("falls back from a tracked target that identifies another meeting", async () 
   expect(recovered).toMatchObject({ found: true, targetId: "matching-meet-tab" });
 });
 
+it.each([
+  ["https://workspace.google.com/products/meet/", "meet-product-page-redirect"],
+  ["https://workspace.google.com/products/meet?hl=en", "meet-product-page-redirect"],
+  ["https://workspace.google.com/products/meet/features/", undefined],
+  ["https://example.com/products/meet/", undefined],
+  ["https://accounts.google.com/signin", "google-login-required"],
+  [MEET_URL_EN, undefined],
+])("reports the tracked Meet tab status at %s", async (url, expectedReason) => {
+  const targetId = "tracked-meet-tab";
+  const gatewayRequest: TestGatewayRequest = async (_method, params) => {
+    if (params.path === "/tabs") {
+      return { tabs: [meetTab(targetId, url)] };
+    }
+    if (params.path === "/tabs/focus") {
+      expect(params.body).toMatchObject({ targetId });
+      return { ok: true };
+    }
+    if (params.path === "/act") {
+      expect(params.body).toMatchObject({ targetId });
+      const body = params.body as { fn: string };
+      return {
+        result: await runInNewContext(`(${body.fn})()`, {
+          location: new URL(url),
+          document: {
+            body: { textContent: "Google Meet" },
+            title: "Google Meet",
+            querySelector: () => null,
+            querySelectorAll: () => [],
+          },
+          window: {},
+        }),
+      };
+    }
+    return unexpected();
+  };
+
+  const recovered = await recover(gatewayRequest, {
+    trackedMeetingUrl: MEET_URL,
+    trackedTargetId: targetId,
+    url: MEET_URL_EN,
+  });
+
+  expect(recovered).toMatchObject({
+    found: true,
+    targetId,
+    browser: { browserUrl: url, inCall: false },
+  });
+  expect(recovered.browser?.manualAction?.reason).toBe(expectedReason);
+  if (expectedReason === "meet-product-page-redirect") {
+    expect(recovered.browser?.manualAction?.message).toMatch(
+      /same Chrome tab, finish joining there, then check OpenClaw status/,
+    );
+  }
+});
+
 it("wraps malformed browser status JSON through tab recovery", async () => {
   const gatewayRequest = recoveryGateway([meetTab("meet-tab")], "{not json");
   await expect(recover(gatewayRequest)).rejects.toThrow(
