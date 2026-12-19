@@ -261,14 +261,23 @@ export async function buildProbeTargets(params: {
     ];
   };
   const audioOnlyProfiles = new Map<string, Set<string>>();
+  const mediaProfileProviders = new Set<string>();
+  let mediaProbeContext:
+    | Pick<
+        Parameters<typeof isAudioOnlyProbeProfile>[0],
+        "cfg" | "providerRegistry" | "modelCandidates" | "workspaceDir"
+      >
+    | undefined;
   if (cfg.tools?.media?.models?.some((entry) => entry.profile)) {
     const { buildMediaUnderstandingCapabilityRegistry } =
       await import("../../media-understanding/provider-capability-registry.js");
     const providerRegistry = buildMediaUnderstandingCapabilityRegistry(cfg);
-    const sharingCandidates = configuredProbeModelRefs(
+    mediaProbeContext = {
       cfg,
-      params.agentId ?? resolveDefaultAgentId(cfg),
-    );
+      providerRegistry,
+      modelCandidates: configuredProbeModelRefs(cfg, params.agentId ?? resolveDefaultAgentId(cfg)),
+      workspaceDir,
+    };
     for (const provider of requestedProviders) {
       const providerKey = normalizeProviderId(provider);
       const binding = resolveProviderEntryApiKeyProfileReference({
@@ -277,17 +286,17 @@ export async function buildProbeTargets(params: {
         store,
       });
       for (const profileId of profilesForProvider(providerKey)) {
+        if (cfg.tools?.media?.models?.some((entry) => entry.profile?.trim() === profileId)) {
+          mediaProfileProviders.add(providerKey);
+        }
         if (
           await isAudioOnlyProbeProfile({
-            cfg,
+            ...mediaProbeContext,
             provider: providerKey,
             profileId,
             profile: store.profiles[profileId],
             configBound: binding.kind === "profile" && binding.profileId === profileId,
-            providerRegistry,
             model: candidates.get(providerKey),
-            modelCandidates: sharingCandidates,
-            workspaceDir,
           })
         ) {
           const excluded = audioOnlyProfiles.get(providerKey) ?? new Set<string>();
@@ -299,6 +308,9 @@ export async function buildProbeTargets(params: {
   }
   const catalogProviders = requestedProviders.filter((provider) => {
     const providerKey = normalizeProviderId(provider);
+    if (mediaProfileProviders.has(providerKey) && cfg.models?.mode === "replace") {
+      return false;
+    }
     if (candidates.has(providerKey)) {
       return false;
     }
@@ -312,12 +324,23 @@ export async function buildProbeTargets(params: {
     const profiles = profilesForProvider(providerKey);
     return options.includeDirectKeys || profiles.some((id) => !excluded.has(id));
   });
-  const catalog = await loadProbeModelCatalog(
+  let catalog = await loadProbeModelCatalog(
     { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
     catalogProviders,
     store,
     audioOnlyProfiles,
   );
+  if (mediaProfileProviders.size && cfg.models?.providers) {
+    const { overlayConfiguredModelCatalog } = await import("../../agents/model-catalog.js");
+    catalog = [
+      ...catalog.filter((row) => !mediaProfileProviders.has(normalizeProviderId(row.provider))),
+      ...overlayConfiguredModelCatalog({ catalog, config: cfg, workspaceDir }).filter(
+        (row) =>
+          mediaProfileProviders.has(normalizeProviderId(row.provider)) &&
+          row.inference?.chat !== false,
+      ),
+    ];
+  }
   const targets: AuthProbeTarget[] = [];
   const results: AuthProbeResult[] = [];
   const appendTarget = (target: AuthProbeTarget) => {
@@ -454,7 +477,27 @@ export async function buildProbeTargets(params: {
         source: "profile",
         mode,
       };
-      if (audioOnlyProfiles.get(providerKey)?.has(profileId)) {
+      const profileModel = selectProbeModel({
+        provider: providerKey,
+        candidates,
+        catalog,
+        config: cfg,
+        profile,
+      });
+      const isConfigBoundProfile =
+        configuredReference.kind === "profile" && profileId === configuredReference.profileId;
+      const mediaSkipped =
+        mediaProbeContext && profileModel && !candidates.has(providerKey)
+          ? await isAudioOnlyProbeProfile({
+              ...mediaProbeContext,
+              provider: providerKey,
+              profileId,
+              profile,
+              configBound: isConfigBoundProfile,
+              model: profileModel.model,
+            })
+          : audioOnlyProfiles.get(providerKey)?.has(profileId);
+      if (mediaSkipped) {
         results.push(
           buildProbeResult(target, {
             status: "skipped",
@@ -464,16 +507,7 @@ export async function buildProbeTargets(params: {
         );
         continue;
       }
-      const profileModel = selectProbeModel({
-        provider: providerKey,
-        candidates,
-        catalog,
-        config: cfg,
-        profile,
-      });
       target.model = profileModel;
-      const isConfigBoundProfile =
-        configuredReference.kind === "profile" && profileId === configuredReference.profileId;
       const excludedFromOrder = allowedProfiles && !allowedProfiles.has(profileId);
       const eligibility =
         !isConfigBoundProfile && (selectedProfileApi || excludedFromOrder)

@@ -82,7 +82,7 @@ export async function isAudioOnlyProbeProfile(params: {
   workspaceDir?: string;
 }): Promise<boolean> {
   const { cfg, provider, profileId, profile, modelCandidates } = params;
-  if (profile?.type !== "api_key" || params.configBound) {
+  if ((profile?.type !== "api_key" && profile?.type !== "token") || params.configBound) {
     return false;
   }
   if (
@@ -138,7 +138,15 @@ export async function isAudioOnlyProbeProfile(params: {
   }
   const routes =
     resolution?.kind === "routes"
-      ? resolution.routes.filter((route) => route.authRequirement === "api-key")
+      ? resolution.routes.filter((route) => {
+          const policy = resolveProviderModelAuthPolicy({
+            provider,
+            mode: profile.type,
+            api: route.api,
+            baseUrl: route.baseUrl,
+          });
+          return policy.compatible && route.authRequirement === policy.authRequirement;
+        })
       : !surface?.resolveModelRoutes
         ? observedRoutes.filter((route) => {
             const policy = resolveProviderModelAuthPolicy({
@@ -146,7 +154,7 @@ export async function isAudioOnlyProbeProfile(params: {
               mode: profile.type,
               ...route,
             });
-            return policy.compatible && policy.authRequirement === "api-key";
+            return policy.compatible && policy.authRequirement !== null;
           })
         : [];
   return (
@@ -189,23 +197,9 @@ export async function loadProbeModelCatalog(
   const ordinaryProviders = new Set(ordinary.map(normalizeProviderId));
   const entries = catalog.filter((row) => ordinaryProviders.has(normalizeProviderId(row.provider)));
   const config = scope.config ?? {};
-  if (config.models?.mode === "replace") {
-    const { overlayConfiguredModelCatalog } = await import("../../agents/model-catalog.js");
-    return [
-      ...entries,
-      ...overlayConfiguredModelCatalog({
-        catalog: [],
-        config,
-        workspaceDir: scope.workspaceDir,
-      }).filter(
-        (row) =>
-          scoped.includes(normalizeProviderId(row.provider)) && row.inference?.chat !== false,
-      ),
-    ];
-  }
   const [
     { cloneAuthProfileStore },
-    { resolveAuthProfileOrder },
+    { resolveAuthProfileOrderWithMetadata },
     { createProviderAuthResolver },
     { planOpenClawModelsJsonSourceWithInput },
     { discoverModelsFromCapturedSources },
@@ -231,17 +225,22 @@ export async function loadProbeModelCatalog(
   for (const provider of scoped) {
     const authStore = cloneAuthProfileStore(store);
     const authProvider = resolveProviderIdForAuth(provider, { config, env: process.env });
-    authStore.order = {
-      ...authStore.order,
-      [authProvider]: resolveAuthProfileOrder({
-        cfg: config,
-        store,
-        provider,
-        authAliasLookupParams: { config, env: process.env },
-        cooldownScope: "all-models",
-        readinessMode: "read-only",
-      }).filter((profileId) => !excludedProfiles.get(provider)?.has(profileId)),
-    };
+    const order = resolveAuthProfileOrderWithMetadata({
+      cfg: config,
+      store,
+      provider,
+      authAliasLookupParams: { config, env: process.env },
+      cooldownScope: "all-models",
+      readinessMode: "read-only",
+    });
+    if (order.hasExplicitOrder) {
+      authStore.order = {
+        ...authStore.order,
+        [authProvider]: order.profileIds.filter(
+          (profileId) => !excludedProfiles.get(provider)?.has(profileId),
+        ),
+      };
+    }
     for (const profileId of excludedProfiles.get(provider) ?? []) {
       delete authStore.profiles[profileId];
     }

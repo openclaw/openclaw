@@ -302,6 +302,7 @@ it.each<{
   candidate: boolean;
   replace?: boolean;
   allowed?: boolean;
+  declaredOnly?: boolean;
 }>([
   { name: "provider", mixed: false, named: false, candidate: true },
   { name: "provider without candidate", mixed: false, named: false, candidate: false },
@@ -309,9 +310,16 @@ it.each<{
   { name: "mixed without candidate", mixed: true, named: false, candidate: false },
   { name: "mixed replace mode", mixed: true, named: false, candidate: false, replace: true },
   { name: "excluded normal account", mixed: true, named: false, candidate: false, allowed: false },
+  {
+    name: "declared profile preference",
+    mixed: true,
+    named: false,
+    candidate: false,
+    declaredOnly: true,
+  },
 ])(
   "does not use an audio-only credential for $name checks",
-  async ({ mixed, named, candidate, replace = false, allowed = true }) => {
+  async ({ mixed, named, candidate, replace = false, allowed = true, declaredOnly = false }) => {
     await state.writeAuthProfiles({
       version: 1,
       profiles: {
@@ -326,7 +334,9 @@ it.each<{
             }
           : {}),
       },
-      order: { openai: [audioProfileId, ...(mixed && allowed ? ["openai:profile"] : [])] },
+      ...(declaredOnly
+        ? {}
+        : { order: { openai: [audioProfileId, ...(mixed && allowed ? ["openai:profile"] : [])] } }),
     });
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
       const url =
@@ -338,15 +348,18 @@ it.each<{
       });
     });
     const cfg = privateAudioConfig();
-    if (replace) {
+    if (replace || declaredOnly) {
       cfg.models = {
-        mode: "replace",
+        mode: replace ? "replace" : "merge",
         providers: {
           openai: providerConfig({
             models: [configuredChatModel("gpt-5.5", "https://api.openai.com/v1")],
           }),
         },
       };
+    }
+    if (declaredOnly) {
+      cfg.auth = { profiles: { [audioProfileId]: { provider: "openai", mode: "api_key" } } };
     }
     const input = probeInput(
       cfg,
@@ -376,59 +389,102 @@ it.each<{
   },
 );
 
-it.each(["discovery", "public target", "shared target"] as const)(
-  "uses the inferred audio binding for %s",
-  async (scenario) => {
-    await state.writeAuthProfiles({
-      version: 1,
-      profiles: {
-        "groq:transcription": { type: "api_key", provider: "groq", key: "test-audio-only-key" },
-      },
-    });
-    const cfg = privateAudioConfig();
-    cfg.tools!.media!.models = [
-      { provider: "groq", profile: "groq:transcription", baseUrl: audioBaseUrl },
-    ];
-    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
-    const input = probeInput(cfg, { provider: "groq", profileIds: ["groq:transcription"] });
-    input.providers = ["groq"];
-    input.modelCandidates = [];
-    const shared = scenario === "shared target";
-    if (scenario !== "discovery") {
-      cfg.models = {
-        providers: {
-          groq: {
-            baseUrl: "https://api.groq.com/openai/v1",
-            api: "openai-completions",
-            models: [
-              configuredChatModel("public-chat", "https://api.groq.com/openai/v1"),
-              configuredChatModel("private-chat", audioBaseUrl),
-            ],
-          },
+it.each([
+  "discovery",
+  "public target",
+  "shared target",
+  "token public target",
+  "token shared target",
+] as const)("uses the inferred audio binding for %s", async (scenario) => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      "groq:transcription": scenario.startsWith("token ")
+        ? { type: "token", provider: "groq", token: "test-audio-only-token" }
+        : { type: "api_key", provider: "groq", key: "test-audio-only-key" },
+    },
+  });
+  const cfg = privateAudioConfig();
+  cfg.tools!.media!.models = [
+    { provider: "groq", profile: "groq:transcription", baseUrl: audioBaseUrl },
+  ];
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const input = probeInput(cfg, { provider: "groq", profileIds: ["groq:transcription"] });
+  input.providers = ["groq"];
+  input.modelCandidates = [];
+  const shared = scenario.endsWith("shared target");
+  if (scenario !== "discovery") {
+    cfg.models = {
+      providers: {
+        groq: {
+          baseUrl: "https://api.groq.com/openai/v1",
+          api: "openai-completions",
+          models: [
+            configuredChatModel("public-chat", "https://api.groq.com/openai/v1"),
+            configuredChatModel("private-chat", audioBaseUrl),
+          ],
         },
-      };
-      input.modelCandidates = [shared ? "groq/private-chat" : "groq/public-chat"];
-    }
-    expect((await probe.runAuthProbes(input)).results).toMatchObject([
-      {
-        profileId: "groq:transcription",
-        ...(shared ? { status: "ok" } : { status: "skipped", reasonCode: "media_endpoint" }),
       },
-    ]);
-    expect(fetch).not.toHaveBeenCalled();
-    if (shared) {
-      expect(mocks.runner).toHaveBeenCalledWith(
-        expect.objectContaining({
-          authProfileId: "groq:transcription",
-          provider: "groq",
-          model: "private-chat",
-        }),
-      );
-    } else {
-      expect(mocks.runner).not.toHaveBeenCalled();
-    }
-  },
-);
+    };
+    input.modelCandidates = [shared ? "groq/private-chat" : "groq/public-chat"];
+  }
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    {
+      profileId: "groq:transcription",
+      ...(shared ? { status: "ok" } : { status: "skipped", reasonCode: "media_endpoint" }),
+    },
+  ]);
+  expect(fetch).not.toHaveBeenCalled();
+  if (shared) {
+    expect(mocks.runner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authProfileId: "groq:transcription",
+        provider: "groq",
+        model: "private-chat",
+      }),
+    );
+  } else {
+    expect(mocks.runner).not.toHaveBeenCalled();
+  }
+});
+
+it.each([false, true])("checks the catalog-selected endpoint (shared=%s)", async (shared) => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      [audioProfileId]: { type: "api_key", provider: "openai", key: "test-audio-only-key" },
+    },
+  });
+  const cfg = privateAudioConfig();
+  cfg.models = {
+    mode: "replace",
+    providers: {
+      openai: providerConfig({
+        baseUrl: shared ? "https://api.openai.com/v1" : audioBaseUrl,
+        models: [
+          configuredChatModel("declared-chat", shared ? audioBaseUrl : "https://api.openai.com/v1"),
+        ],
+      }),
+    },
+  };
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected discovery"));
+  const input = probeInput(cfg, { profileIds: [audioProfileId] });
+  input.modelCandidates = [];
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    {
+      profileId: audioProfileId,
+      ...(shared ? { status: "ok" } : { status: "skipped", reasonCode: "media_endpoint" }),
+    },
+  ]);
+  expect(fetch).not.toHaveBeenCalled();
+  if (shared) {
+    expect(mocks.runner).toHaveBeenCalledWith(
+      expect.objectContaining({ authProfileId: audioProfileId, model: "declared-chat" }),
+    );
+  } else {
+    expect(mocks.runner).not.toHaveBeenCalled();
+  }
+});
 
 it("skips private audio SecretRefs before resolving them", async () => {
   await state.writeAuthProfiles({
