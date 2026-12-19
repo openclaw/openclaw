@@ -135,7 +135,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       if (!isCurrent()) {
         return;
       }
-      host.agents.loadIdentities(
+      host().agents.loadIdentities(
         guestCodeModeAgents(next.link.roles ?? []).map((agent) => agent.agentId),
       );
       await motion.leaveRequests(
@@ -293,7 +293,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   const switchToQuickjs: QuickjsSwitch = async (agentIds) => {
     let roles: Role[];
     try {
-      roles = (await host.request<{ link: Link }>("openclawId.people", {})).link.roles ?? [];
+      roles = (await host().request<{ link: Link }>("openclawId.people", {})).link.roles ?? [];
     } catch {
       return { saved: false, error: roleText("codeModeSwitchCheckFailed") };
     }
@@ -307,7 +307,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
         ? { saved: false, error: roleText("codeModeSwitchQuickjsUnavailable"), unavailable: true }
         : { saved: false, error: roleText("codeModeSwitchAgentsChanged") };
     }
-    const result = await host.config.patch((base) => {
+    const result = await host().config.patch((base) => {
       const raw = quickjsExecutorPatch(base, agentIds);
       return raw ? { raw } : { error: roleText("codeModeSwitchAgentsChanged") };
     }, "Use QuickJS so invited guests get Code Mode");
@@ -398,7 +398,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
                   <Show when={latest(ownDevicePub) && !props.params?.member && !request()}>
                     <InviteForm
                       sandboxSetup={canManage() ? sandboxSetup : undefined}
-                      switchToQuickjs={host.config.canPatch ? switchToQuickjs : undefined}
+                      switchToQuickjs={host().config.canPatch ? switchToQuickjs : undefined}
                       motion={motion}
                       roles={current().link.roles ?? []}
                       disabled={!canManage() || latest(creatingInvite)}

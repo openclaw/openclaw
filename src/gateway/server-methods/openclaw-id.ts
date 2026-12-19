@@ -511,7 +511,7 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
       if (opts.params.action === "list" && Object.keys(opts.params).length === 1) {
         const roles =
           actor.kind === "owner"
-            ? (await service.linkStatus({ includeSandboxReadiness: true })).roles
+            ? (await service.linkStatus({ includeRoleReadiness: true })).roles
             : undefined;
         const inventory = await live.membership.list(
           actor,
