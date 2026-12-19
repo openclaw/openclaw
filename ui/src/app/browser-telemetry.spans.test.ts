@@ -161,7 +161,7 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
     for (let event = 0; event < 200; event += 1) {
       faro.api.pushEvent("retry", { index: String(event) });
     }
-    const exportGate = createDeferred<void>();
+    const exportGate = createDeferred();
     let heldExport = false;
     exportBatch = async () => {
       heldExport = true;
