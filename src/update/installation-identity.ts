@@ -406,5 +406,14 @@ export async function resolveInstalledPackageFrontend(
   const automatic = !followSelection && !opts.tag && !opts.channel && !opts.sha;
   const newer = order === 1 || (order === 0 && !sameBuild && !action);
   const installedTarget = automatic && newer ? `file:${path.resolve(root)}` : undefined;
-  return { root, ...target, selectedVersion, buildId, order, sameBuild, installedTarget };
+  return {
+    root,
+    ...target,
+    selectedRoot: active.releaseRoot,
+    selectedVersion,
+    buildId,
+    order,
+    sameBuild,
+    installedTarget,
+  };
 }

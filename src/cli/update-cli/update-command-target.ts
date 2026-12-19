@@ -339,14 +339,17 @@ export async function resolveUpdateCommandTarget(
           rebind: prepared.shouldRestart,
         });
         const serviceRoot = managedServicePlan.rootRedirect?.root ?? managedServicePlan.serviceRoot;
-        if (serviceRoot && previewPackage) {
+        // Without a Gateway service the real run still hands the installed package to the
+        // resident launcher, so the preview must start from the same selected release.
+        const serviceless = !serviceRoot && !managedServicePlan.service;
+        if ((serviceRoot || serviceless) && previewPackage) {
           installedUpdate = await resolveInstalledPackageFrontend(discoveredRoot, {
-            serviceRoot,
+            ...(serviceRoot ? { serviceRoot } : {}),
             tag: resolveReleasePackageTag(explicitTag),
             channel: requestedChannel ?? undefined,
             sha: opts.sha,
           });
-          if (installedUpdate && managedServicePlan.serviceRoot) {
+          if (installedUpdate && serviceRoot && managedServicePlan.serviceRoot) {
             managedServicePlan = {
               ...managedServicePlan,
               rootRedirect: { previousRoot: discoveredRoot, root: serviceRoot },
@@ -354,11 +357,14 @@ export async function resolveUpdateCommandTarget(
             };
           }
         }
-        await pkgOwnership.assertUnowned(managedServicePlan.rootRedirect?.root ?? root);
+        const selectedRoot = serviceless ? installedUpdate?.selectedRoot : undefined;
+        await pkgOwnership.assertUnowned(
+          managedServicePlan.rootRedirect?.root ?? selectedRoot ?? root,
+        );
         managedServiceRootRedirect = managedServicePlan.rootRedirect;
         managedServiceRoot = managedServicePlan.serviceRoot;
         managedServiceNodeRunner = managedServicePlan.nodeRunner;
-        root = managedServiceRootRedirect?.root ?? discoveredRoot;
+        root = managedServiceRootRedirect?.root ?? selectedRoot ?? discoveredRoot;
         if (managedServiceRootRedirect) {
           warn(formatGatewayServiceRootRedirect(managedServiceRootRedirect));
         }
