@@ -202,6 +202,11 @@ export function resolveOpenClawPluginToolInputs(params: {
         : getCurrentUserMessages &&
           ((excerpt: string) =>
             captureUserMessageExcerptResolver(getCurrentUserMessages())(excerpt)),
+      matchesCurrentUserMessage:
+        getCurrentUserMessages && !options?.memoryFlush
+          ? (text: string) =>
+              captureUserMessageExcerptResolver(getCurrentUserMessages(), "whole")(text) === text
+          : undefined,
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,

@@ -64,8 +64,10 @@ it("routes repeated changes to the active claim and keeps new saves separate", (
   expect(prompt(["knowledge_correct"])).not.toContain("correctionRef");
   expect(available).toContain("currently active claim for that subject and task");
   expect(available).toContain("even if it replaced an earlier claim");
-  expect(available).toContain("If the quote is rejected, recopy it and retry the correction");
-  expect(available).toContain("capitalization even on the first letter");
+  expect(available).toMatch(
+    /old statement → new statement.*exact line alone.*previousExcerpt,userExcerpt/,
+  );
+  expect(available).toContain("On cancellation or mismatch, leave memory unchanged");
   for (const text of [available, prompt(tools)]) {
     expect(text).toContain("Do not save a second claim");
     expect(text).toContain("For a genuinely new fact, use knowledge_remember");

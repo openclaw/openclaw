@@ -7,7 +7,10 @@ export type UserExcerptSource =
   | AgentMessage
   | { transcriptMessage: AgentMessage; timestampedExcerpt?: string };
 
-export function captureUserMessageExcerptResolver(messages: readonly UserExcerptSource[]) {
+export function captureUserMessageExcerptResolver(
+  messages: readonly UserExcerptSource[],
+  match: "excerpt" | "whole" = "excerpt",
+) {
   const timestamped = new Map<string, string>();
   const passages = messages.flatMap((source) => {
     const message = "role" in source ? source : source.transcriptMessage;
@@ -33,6 +36,9 @@ export function captureUserMessageExcerptResolver(messages: readonly UserExcerpt
       typeof message.content === "string"
         ? [message.content]
         : message.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    if (match === "whole" && Array.isArray(message.content) && message.content.length !== 1) {
+      return [];
+    }
     if (!("role" in source) && source.timestampedExcerpt && texts[0]) {
       timestamped.set(source.timestampedExcerpt, texts[0]);
     }
@@ -41,6 +47,9 @@ export function captureUserMessageExcerptResolver(messages: readonly UserExcerpt
   return (excerpt: string) => {
     if (!excerpt.trim()) {
       return undefined;
+    }
+    if (match === "whole") {
+      return messages.length === 1 && passages[0] === excerpt ? excerpt : undefined;
     }
     if (passages.some((text) => text.includes(excerpt))) {
       return excerpt;

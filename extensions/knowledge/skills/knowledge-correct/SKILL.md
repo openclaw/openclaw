@@ -40,11 +40,13 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   and the selected hit's `correctionRef` copied unchanged. Omit the ID and
   expected fields when using this reference. If using explicit fields, supply
   the exact ID, observed `expectedRevision`, `expectedHash`, vault UUID and
-  ontology fingerprint together. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
-  exact new statement (up to 500 characters). Keep its original capitalization,
-  including the first letter of a passage copied mid-sentence. Knowledge verifies
-  the quotation, saves it as the replacement body and evidence, and keeps the
-  claim kind and subject links. Use a complete replacement for a belief or when fields such
+  ontology fingerprint together. For a plain claim, show the exact change as
+  `old statement → new statement` and ask the user to send that line alone.
+  Copy the complete original body and new text into
+  `replacement: {kind: "claim", previousExcerpt, userExcerpt}` (up to 500
+  characters each). If they cancel or the original is ambiguous, leave it
+  unchanged. Never bypass confirmation with a separate save or full write.
+  Knowledge keeps the claim kind and subject links. Use a complete replacement for a belief or when fields such
   as the owner, deadline or dependencies must change or carry forward.
   For a date-only claim correction, send
   `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves

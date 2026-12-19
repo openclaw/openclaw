@@ -756,12 +756,16 @@ it("binds a correction reference to the selected active record and its search sc
   const [hit] = (await s.tool("knowledge_grep", query)).hits;
   expect(hit.correctionRef).toEqual(expect.any(String));
   const excerpt = "Alex chose option C.";
-  s.context.resolveUserMessageExcerpt = (text: string) => (text === excerpt ? text : undefined);
+  const previousExcerpt = "Alex chose the bluebird option.";
+  const confirmation = `${previousExcerpt} → ${excerpt}`;
+  s.context.resolveUserMessageExcerpt = (text: string) =>
+    confirmation.includes(text) ? text : undefined;
+  s.context.matchesCurrentUserMessage = (text: string) => text === confirmation;
   const input = {
     requestId: randomUUID(),
     correctionRef: hit.correctionRef,
     reason: "Alex changed the decision.",
-    replacement: { kind: "claim", userExcerpt: excerpt },
+    replacement: { kind: "claim", previousExcerpt, userExcerpt: excerpt },
   };
   const correct = (overrides = {}) => s.tool("knowledge_correct", { ...input, ...overrides });
   const tool = s.registeredTools().find((t) => t.name === "knowledge_correct");
@@ -786,11 +790,15 @@ it("binds a correction reference to the selected active record and its search sc
   await expect(correct()).rejects.toThrow(/Lifecycle conflict|different vault/);
   s.context.memoryAudience = audience;
 
+  await expect(correct({ replacement: { kind: "claim", userExcerpt: excerpt } })).rejects.toThrow(
+    /whole message/,
+  );
   const receipt = await correct();
   expect((await s.detail(hit.id)).lifecycle).toBe("superseded");
   expect((await s.detail(receipt.id)).body).toContain(excerpt);
   await expect(correct({ requestId: randomUUID() })).rejects.toThrow(/Lifecycle conflict/);
   s.context.resolveUserMessageExcerpt = () => undefined;
+  s.context.matchesCurrentUserMessage = () => false;
   expect((await correct()).id).toBe(receipt.id);
   const historical = await s.tool("knowledge_grep", { ...query, lifecycle: "superseded" });
   expect(historical.hits[0]).not.toHaveProperty("correctionRef");
