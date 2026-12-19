@@ -167,6 +167,9 @@ export function authorizeGatewayMethod(
           ),
     };
   }
+  if (context.unavailableGatewayMethods?.size && !methodRegistry.getHandler(method)) {
+    return { error: gatewayStartupUnavailableError(method) };
+  }
   if (scopes.includes(ADMIN_SCOPE)) {
     return { error: null };
   }
@@ -205,9 +208,6 @@ export function authorizeGatewayMethod(
     const cronScope = runtimeIdentity && resolveAgentRuntimeCronScope(method);
     if (cronScope && operatorScopeSatisfied(cronScope, scopes)) {
       return { error: null };
-    }
-    if (context.unavailableGatewayMethods?.size && !methodRegistry.getHandler(method)) {
-      return { error: gatewayStartupUnavailableError(method) };
     }
     const resolvedRequiredScopes = isOperatorScope(registeredScope)
       ? [registeredScope]

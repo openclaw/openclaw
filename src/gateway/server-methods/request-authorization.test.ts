@@ -99,35 +99,38 @@ it.each([true, false])(
   },
 );
 
-it("asks callers to retry an unregistered method until startup methods unlock, then refuses it", async () => {
-  const unavailableGatewayMethods = new Set(["chat.send"]);
-  const request = () =>
-    sendAuthorizationRequest(
-      "github.detail",
-      {},
-      { scopes: ["operator.read"], context: { unavailableGatewayMethods } },
+it.each([
+  [["operator.read"], { code: "FORBIDDEN", message: "missing scope: operator.admin" }],
+  [["operator.admin"], { code: "INVALID_REQUEST", message: "unknown method: github.detail" }],
+])(
+  "asks %j callers to retry an unregistered method until startup methods unlock",
+  async (scopes, afterStartup) => {
+    const unavailableGatewayMethods = new Set(["chat.send"]);
+    const request = () =>
+      sendAuthorizationRequest(
+        "github.detail",
+        {},
+        { scopes, context: { unavailableGatewayMethods } },
+      );
+
+    expectRpcError(await request(), {
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "startup-sidecars", method: "github.detail" },
+    });
+    expectRpcError(
+      await sendAuthorizationRequest(
+        "github.detail",
+        {},
+        { scopes: [], connect: { role: "node" }, context: { unavailableGatewayMethods } },
+      ),
+      { code: "INVALID_REQUEST", message: "unauthorized role: node" },
     );
 
-  expectRpcError(await request(), {
-    code: "UNAVAILABLE",
-    retryable: true,
-    details: { reason: "startup-sidecars", method: "github.detail" },
-  });
-  expectRpcError(
-    await sendAuthorizationRequest(
-      "github.detail",
-      {},
-      { scopes: [], connect: { role: "node" }, context: { unavailableGatewayMethods } },
-    ),
-    { code: "INVALID_REQUEST", message: "unauthorized role: node" },
-  );
-
-  unavailableGatewayMethods.clear();
-  expectRpcError(await request(), {
-    code: "FORBIDDEN",
-    message: "missing scope: operator.admin",
-  });
-});
+    unavailableGatewayMethods.clear();
+    expectRpcError(await request(), afterStartup);
+  },
+);
 
 it("keeps admitted method authority after preparation; refuses the next request", async () => {
   const client = authorizationClient("method-check-once", ["operator.admin"]);
