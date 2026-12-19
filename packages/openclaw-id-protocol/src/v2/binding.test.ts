@@ -38,7 +38,7 @@ async function gateway(byte: number) {
   const signer = await provider.derive(new Uint8Array(32).fill(byte));
   return {
     publicKey: bytesToBase64url(signer.publicKey),
-    signPublication: signer.sign,
+    signPublication: signer.sign.bind(signer),
     sign: async (message: Bytes) => bytesToBase64url(await signer.sign(message)),
   };
 }

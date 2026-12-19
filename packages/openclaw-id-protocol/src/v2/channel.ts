@@ -163,9 +163,9 @@ export async function answerBrowserChannel(
         ),
       );
       const message = await plan.accepted(proof);
-      requireProof(admit() === true);
+      requireProof(admit());
       const receipt = await sign(message);
-      requireProof(receipt.length === PQ && admit() === true);
+      requireProof(receipt.length === PQ && admit());
       return receipt;
     },
   };

@@ -46,13 +46,13 @@ async function setup() {
     initial,
     vector.publication,
     empty,
-    old.sign,
+    old.sign.bind(old),
     verifier,
   );
   const confirmed = await verifyDiscoveryProjection(initial, vector.publication, first, verifier);
   const server = await verifyDiscoveryRoute(
     initial,
-    await signDiscoveryRoute(initial, serverKey, old.sign),
+    await signDiscoveryRoute(initial, serverKey, old.sign.bind(old)),
     verifier,
   );
   if (!confirmed || !server) {
@@ -94,13 +94,13 @@ async function setup() {
       membershipRevision: 2,
       issuedAtMs: confirmed.checkpoint.issuedAtMs + 1,
     },
-    old.sign,
+    old.sign.bind(old),
   );
   const projection = await signDiscoveryProjection(
     live,
     publication,
     { ...empty, members: [{ accountId: "member", role: "operator" }] },
-    old.sign,
+    old.sign.bind(old),
     verifier,
   );
   const listed = await verifyDiscoveryProjection(live, publication, projection, verifier);
@@ -146,12 +146,12 @@ async function setup() {
       membershipRevision: 1,
       issuedAtMs: current.checkpoint.issuedAtMs + 1,
     },
-    host.sign,
+    host.sign.bind(host),
   );
   const evidence = {
     publication: next,
-    projection: await signDiscoveryProjection(state, next, empty, host.sign, verifier),
-    route: await signDiscoveryRoute(state, serverKey, host.sign),
+    projection: await signDiscoveryProjection(state, next, empty, host.sign.bind(host), verifier),
+    route: await signDiscoveryRoute(state, serverKey, host.sign.bind(host)),
   };
   const proof = await plan.prepareProof(evidence, verifier);
   const signatures = {
@@ -253,7 +253,7 @@ describe("v2 full reset evidence", () => {
       });
       expect(await proof.verify(mixed)).toBeNull();
     }
-    const route = await signDiscoveryRoute(state, `iroh:${"cd".repeat(32)}`, host.sign);
+    const route = await signDiscoveryRoute(state, `iroh:${"cd".repeat(32)}`, host.sign.bind(host));
     expect(
       await (await plan.prepareProof({ ...evidence, route }, verifier)).verify(text),
     ).toBeNull();
@@ -261,7 +261,7 @@ describe("v2 full reset evidence", () => {
       state,
       evidence.publication,
       { ...empty, members: [{ accountId: "member", role: "operator" }] },
-      host.sign,
+      host.sign.bind(host),
       verifier,
     );
     await expect(plan.prepareProof({ ...evidence, projection }, verifier)).rejects.toThrow();

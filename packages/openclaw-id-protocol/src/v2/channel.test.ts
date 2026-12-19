@@ -24,7 +24,8 @@ async function fixture() {
     initial: { ...r.initial, role: "owner" },
   });
   expect(await plan.verify(vector.receipt, nativeMlDsa87)).toBe(true);
-  const { sign } = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(1));
+  const recovery = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(1));
+  const sign = recovery.sign.bind(recovery);
   const state = { binding: plan.binding, bindingDigest: plan.bindingDigest, previous: null };
   const serverKey = formatIrohEndpointKey(randomBytes(32));
   const route = await verifyDiscoveryRoute(
@@ -54,7 +55,7 @@ it("requires a distinct positive receipt for this connection after live device a
   expect(BROWSER_CHANNEL_ALPN).toBe("openclaw/tunnel/2");
   expect(TUNNEL_ALPN).toBe("openclaw/tunnel/1");
   const { context, sign, signer } = await fixture();
-  const browser = await beginBrowserChannel(context, nativeMlDsa87, signer.sign);
+  const browser = await beginBrowserChannel(context, nativeMlDsa87, signer.sign.bind(signer));
   const server = await answerBrowserChannel(context, browser.hello, sign, nativeMlDsa87);
   const device = await browser.respond(server.challenge);
   const accept = vi.fn(() => true);
@@ -68,7 +69,7 @@ it("requires a distinct positive receipt for this connection after live device a
 
 it("does not sign for another connection, endpoint, route, grant or enrollment", async () => {
   const { context, sign, signer } = await fixture();
-  const device = vi.fn(signer.sign);
+  const device = vi.fn(signer.sign.bind(signer));
   const other = await createBrowserDevice(nativeMlDsa87);
   for (const change of [
     { channelBinding: randomBytes(32) },
@@ -104,7 +105,7 @@ it("does not sign for another connection, endpoint, route, grant or enrollment",
 it("refuses a partial proof, revoked grant, and a challenge substituted for acceptance", async () => {
   const { context, sign, signer } = await fixture();
   for (const valid of [false, true]) {
-    const browser = await beginBrowserChannel(context, nativeMlDsa87, signer.sign);
+    const browser = await beginBrowserChannel(context, nativeMlDsa87, signer.sign.bind(signer));
     const server = await answerBrowserChannel(context, browser.hello, sign, nativeMlDsa87);
     const response = await browser.respond(server.challenge);
     const admit = vi.fn(() => false);
@@ -116,7 +117,7 @@ it("refuses a partial proof, revoked grant, and a challenge substituted for acce
 
 it("withholds the receipt if access ends while the Gateway signs it", async () => {
   const { context, sign, signer } = await fixture();
-  const browser = await beginBrowserChannel(context, nativeMlDsa87, signer.sign);
+  const browser = await beginBrowserChannel(context, nativeMlDsa87, signer.sign.bind(signer));
   let admitted = true;
   let sendingReceipt = false;
   const server = await answerBrowserChannel(

@@ -54,7 +54,7 @@ describe("v2 client recovery enrollment", () => {
         request,
         {
           keys: { ...signer.keys, mlDsa87: request.recoveryKey },
-          sign: signer.sign,
+          sign: signer.sign.bind(signer),
         },
         nativeRecoveryMlDsa87,
       ),

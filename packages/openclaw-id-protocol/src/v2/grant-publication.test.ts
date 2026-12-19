@@ -41,7 +41,7 @@ async function fixture() {
     throw new Error("Expected verified checkpoint");
   }
   const gateway = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(1));
-  return { initial, current: { ...initial, previous }, sign: gateway.sign };
+  return { initial, current: { ...initial, previous }, sign: gateway.sign.bind(gateway) };
 }
 
 function field(index: number, size = 32) {
@@ -105,7 +105,7 @@ describe("v2 grant publication", () => {
   it("requires an authenticated binding, its Gateway and exact canonical evidence", async () => {
     const { initial } = await fixture();
     const owner = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(2));
-    const wrong = await signGrantPublication(initial, vector.checkpoint, owner.sign);
+    const wrong = await signGrantPublication(initial, vector.checkpoint, owner.sign.bind(owner));
     for (const text of [
       wrong,
       vector.publication.replace("ML-DSA-87", "other"),
@@ -290,7 +290,7 @@ describe("v2 Discovery listing and relay evidence", () => {
       initial,
       vector.publication,
       listing,
-      other.sign,
+      other.sign.bind(other),
       nativeMlDsa87,
     );
     for (const text of [
@@ -339,7 +339,7 @@ describe("v2 Discovery listing and relay evidence", () => {
     }
     expect(route.checkpoint.revision).toBe(0);
     const other = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(2));
-    const wrong = await signDiscoveryRoute(initial, endpoint(11), other.sign);
+    const wrong = await signDiscoveryRoute(initial, endpoint(11), other.sign.bind(other));
     expect(await verifyDiscoveryRoute(initial, wrong, nativeMlDsa87)).toBeNull();
     const state = { ...initial, previous: route.checkpoint };
     const next = await signDiscoveryRoute(state, endpoint(12), sign);

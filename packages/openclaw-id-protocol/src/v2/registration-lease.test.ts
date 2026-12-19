@@ -22,7 +22,10 @@ async function fixture() {
   });
   const gateway = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(1));
   expect(bytesToBase64url(gateway.publicKey)).toBe(plan.binding.gatewayKey);
-  return { pin: { binding: plan.binding, bindingDigest: plan.bindingDigest }, sign: gateway.sign };
+  return {
+    pin: { binding: plan.binding, bindingDigest: plan.bindingDigest },
+    sign: gateway.sign.bind(gateway),
+  };
 }
 
 const challenge = bytesToBase64url(new Uint8Array(32).fill(7));
