@@ -444,7 +444,7 @@ export class Stores {
           },
           ...input,
         ),
-      caller.signal,
+      { signal: caller.signal, finishInFlight: op === "memoryIndex" },
     );
   }
   private provision(binding: string): Promise<RegistrySnapshot> {
