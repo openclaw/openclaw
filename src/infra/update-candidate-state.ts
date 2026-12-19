@@ -108,8 +108,8 @@ export async function collectStateDatabasePaths(
   const shared = path.resolve(input.stateDir, "state", "openclaw.sqlite");
   const stateRoot = path.resolve(input.stateDir);
   const files = new Map<string, StateDatabaseDiscovery>();
-  const queue = (file: string, owner?: UpdateStateDatabaseOwner) => {
-    queueStateDatabaseSpelling(files, stateRoot, file, owner);
+  const queue = (file: string, owner?: UpdateStateDatabaseOwner, inferred = false) => {
+    queueStateDatabaseSpelling(files, stateRoot, file, owner, undefined, inferred);
   };
   queue(shared, { role: "global" });
   for (const file of resolveStatePortRoots({ ...input, env: input.env ?? process.env })) {
@@ -128,7 +128,9 @@ export async function collectStateDatabasePaths(
     queue(file);
   }
   const projected = (input.config.agents?.list ?? []).map((agent) => [agent.id, agent] as const);
-  for (const [id, agent] of [...configured, ...projected]) {
+  const agents = [...configured, ...projected];
+  const canonicalIds = new Set(["main", ...agents.map(([id]) => id)]);
+  for (const [id, agent] of agents) {
     directories.push(id);
     if (agent.agentDir) {
       queue(path.join(resolveUserPath(agent.agentDir, input.env), "openclaw-agent.sqlite"), {
@@ -138,10 +140,11 @@ export async function collectStateDatabasePaths(
     }
   }
   for (const id of new Set(["main", ...directories])) {
-    queue(path.resolve(input.stateDir, "agents", id, "agent", "openclaw-agent.sqlite"), {
-      role: "agent",
-      agentId: id,
-    });
+    queue(
+      path.resolve(input.stateDir, "agents", id, "agent", "openclaw-agent.sqlite"),
+      { role: "agent", agentId: id },
+      !canonicalIds.has(id),
+    );
   }
   return new Map(
     [...files.entries()].toSorted(([, a], [, b]) =>
