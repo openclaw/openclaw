@@ -16,9 +16,10 @@ Pass absolute paths for a Node binary and pnpm's `bin/pnpm.mjs`; the recorded
 campaign used Node 26.10.0 and pnpm 12.15.0. Run with the repository's pinned
 fs-safe dependency available to `clone.mjs`. On a separate host, copy that helper
 to a task-owned tooling directory, install the pinned fs-safe version there with
-scripts disabled and a task-owned store, and pass `--tool-dir`. Copy the current
-`src/agents/sandbox/config-contract.ts` unchanged and pass its path as `--owner`.
-The owner module has only erased type imports and runs with native Node.
+scripts disabled and a task-owned store, and pass `--tool-dir`. Pass the absolute
+path to `src/agents/sandbox/config-contract.ts` in the checkout being measured
+as `--owner`. Prepare that checkout with its workspace dependencies on the
+measurement host so Node can resolve `@openclaw/normalization-core/string-coerce`.
 
 Every command takes `--root`, `--node`, and `--pnpm`. Run under
 `TMPDIR=<root>/tmp nice -n 10 ionice -c3`:
