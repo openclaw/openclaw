@@ -584,4 +584,33 @@ describe("CodexAppServerEventProjector native tool finalization", () => {
       }),
     );
   });
+
+  it("keeps a completed silent reply healthy when a native tool call has no matching result", async () => {
+    const { events } = await createProjection(await createParams());
+
+    await events.started(
+      createNativeCommandItem({
+        id: "cmd-orphaned",
+        command: "node scripts/lookup.js",
+        status: "inProgress",
+        exitCode: null,
+        durationMs: null,
+      }),
+    );
+    await events.complete([{ type: "agentMessage", id: "msg-silent", text: "NO_REPLY" }]);
+
+    const result = events.result();
+
+    expect(readAttemptTerminal(result)).toMatchObject({
+      promptError: null,
+      promptErrorSource: null,
+    });
+    expect(result.lastToolError).toBeUndefined();
+    const toolResultMessage = requireRecord(
+      result.messagesSnapshot.find((message) => message.role === "toolResult"),
+      "tool result message",
+    );
+    expect(toolResultMessage).toMatchObject({ toolCallId: "cmd-orphaned", isError: true });
+    expect(toolResultMessage.details).toEqual({ reason: "missing_tool_result" });
+  });
 });
