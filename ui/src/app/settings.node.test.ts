@@ -162,25 +162,6 @@ describe("gateway settings and layout persistence", () => {
     );
   });
 
-  it("loads page-bound destination appearance without writing settings", () => {
-    const target = expectedGatewayUrl("");
-    const source = makeUiSettings("wss://other.example.test", {
-      theme: "rose",
-      themeMode: "dark",
-      token: "source-only",
-    });
-    writeStored({ gatewayUrl: target, theme: "user/ink", themeMode: "light", accent: "#abcdef" });
-    const before = readStored();
-    expect(resolvePageGatewaySettings(source)).toMatchObject({
-      gatewayUrl: target,
-      theme: "user/ink",
-      themeMode: "light",
-      accent: "#abcdef",
-      token: "",
-    });
-    expect(readStored()).toEqual(before);
-  });
-
   it("keeps development credentials scoped to the upstream when the Vite target changes", () => {
     setTestLocation({ protocol: "http:", host: "localhost:5173", pathname: "/" });
     vi.stubGlobal("OPENCLAW_UI_DEV_SERVER", true);

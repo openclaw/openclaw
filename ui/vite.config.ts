@@ -52,7 +52,7 @@ const CONTROL_UI_GIT_READ_TIMEOUT_MS = 2_000;
 const require = createRequire(import.meta.url);
 const json5EsmPath = require.resolve("json5/dist/index.mjs");
 
-function inlineControlUiThemePresentation(html: string, inputs: Set<string>): string {
+function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean): Plugin {
   const base = path.join(here, "src/styles/base.css");
   inputs.add(base);
   const tokens = postcss.parse(fs.readFileSync(base, "utf8"));
@@ -84,7 +84,8 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
     stdin: {
       contents:
         'export { applyControlUiAccent, clearControlUiThemeColors, syncControlUiThemeLinks } from "./src/app/control-ui-presentation.ts";' +
-        'export { parseImportedCustomTheme, syncCustomThemeStyleTag } from "./src/app/custom-theme.ts";',
+        'export { parseImportedCustomTheme, syncCustomThemeStyleTag } from "./src/app/custom-theme.ts";' +
+        `export const baseTokens = ${JSON.stringify(css)};`,
       resolveDir: here,
       loader: "ts",
     },
@@ -92,7 +93,7 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
     write: false,
     metafile: true,
     format: "iife",
-    globalName: "bootPresentation",
+    globalName: "__OPENCLAW_BOOT_PRESENTATION__",
     platform: "browser",
     target: "es2020",
     minify: true,
@@ -104,15 +105,30 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
     }
   }
   const source = bundled.outputFiles[0]!.text;
-  const cssLiteral = JSON.stringify(css).replaceAll("<", "\\u003c");
-  return html.replace(
-    "/* control-ui-theme-presentation */",
-    `${source}
-    var themeTokens = document.createElement("style");
-    themeTokens.id = "openclaw-theme-base-tokens";
-    themeTokens.textContent = ${cssLiteral};
-    document.head.appendChild(themeTokens);`,
-  );
+  const digest = createHash("sha256").update(source).digest();
+  const fileName = `assets/theme-presentation-${digest.toString("hex")}.js`;
+  const integrity = `sha256-${digest.toString("base64")}`;
+  return {
+    name: "control-ui-theme-presentation",
+    buildStart() {
+      if (isBuild) this.emitFile({ type: "asset", fileName, source });
+    },
+    transformIndexHtml: {
+      order: "pre",
+      handler: (html) =>
+        html.replace(
+          "/* control-ui-theme-presentation */",
+          `bootPresentationAsset = ${JSON.stringify([fileName, integrity])};`,
+        ),
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url?.split("?")[0] !== `/${fileName}`) return next();
+        res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+        res.end(source);
+      });
+    },
+  };
 }
 
 type ControlUiViteAlias = {
@@ -1020,12 +1036,12 @@ export default function controlUiViteConfig(
       controlUiBootPreloadsPlugin(),
       controlUiNavigationPreloadsPlugin(),
       controlUiPrecompressedAssetsPlugin(),
+      controlUiThemePresentationPlugin(copiedInputs, options.command === "build"),
       {
         name: "control-ui-status-sidebar",
         transformIndexHtml: {
           order: "pre",
-          handler: (html) =>
-            inlineControlUiThemePresentation(inlineControlUiStatusSidebar(html), copiedInputs),
+          handler: inlineControlUiStatusSidebar,
         },
       },
       controlUiBuildOutputPlugin(buildInfo, copiedInputs),

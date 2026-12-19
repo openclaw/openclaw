@@ -815,7 +815,11 @@ it("captures effective accent provenance after projection without overwriting a 
       accentOverride: "#654321",
       colors: { "--accent": "#654321" },
     });
-    const newer = JSON.stringify({ ...read(), savedAt: read().savedAt + 1 });
+    const newer = JSON.stringify({
+      ...read(),
+      accentOverride: "#aabbcc",
+      colors: { ...read().colors, "--accent": "#aabbcc" },
+    });
     localStorage.setItem(key, newer);
     applyControlUiOperatorSeamColor("#112233");
     expect(localStorage.getItem(key)).toBe(newer);

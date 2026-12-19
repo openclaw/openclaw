@@ -218,6 +218,7 @@ async function checkStartup({
       await page.addInitScript({ content: themeFrameObserver });
       const expectedAppearance = appearance(theme, resolvedMode);
       let appScriptsReady = Promise.resolve();
+      let presentationRequests = 0;
       const appAssets = new URL("assets/", suite.server.baseUrl);
       await page.route(
         (url) =>
@@ -225,13 +226,16 @@ async function checkStartup({
           url.pathname.startsWith(appAssets.pathname) &&
           url.pathname.endsWith(".js"),
         async (route) => {
-          if (route.request().resourceType() === "script") {
+          if (new URL(route.request().url()).pathname.includes("/theme-presentation-")) {
+            presentationRequests++;
+          } else if (route.request().resourceType() === "script") {
             await appScriptsReady;
           }
           await route.fallback();
         },
       );
       for (const reload of [false, true]) {
+        presentationRequests = 0;
         appScriptsReady = new Promise<void>((resolve) => {
           releaseAppScripts = resolve;
         });
@@ -275,6 +279,7 @@ async function checkStartup({
           ).toEqual([]);
         }
         await assertThemeFrames(page, expectedAppearance);
+        if (reload && saved) expect(presentationRequests).toBe(0);
       }
     },
     async () => releaseAppScripts(),
@@ -517,6 +522,13 @@ suite.define(() => {
           const reader = await context.newPage();
           await reader.emulateMedia({ colorScheme: mode });
           const paletteGate = createDeferred();
+          const presentationGate = createDeferred();
+          const presentationUrl = /\/assets\/theme-presentation-[^/]+\.js$/u;
+          const requestedPresentation = reader.waitForRequest(presentationUrl);
+          await reader.route(presentationUrl, async (route) => {
+            await presentationGate.promise;
+            await route.continue();
+          });
           const paletteUrl = /\/themes\/rose\.css(?:\?|$)/u;
           const requestedPalette = theme === "rose" ? reader.waitForRequest(paletteUrl) : undefined;
           await reader.route(paletteUrl, async (route) => {
@@ -576,8 +588,9 @@ suite.define(() => {
             await reader.goto(new URL(readerPath, suite.server.baseUrl).href, {
               waitUntil: "commit",
             });
-            await requestedPalette;
+            await Promise.all([requestedPalette, requestedPresentation]);
             paletteGate.resolve();
+            presentationGate.resolve();
             await reader.locator("[data-entry-pending]").waitFor({ state: "visible" });
             await reader.waitForFunction(
               () => Reflect.get(window, "canonicalPaletteFrames")?.length >= 2,
@@ -588,6 +601,7 @@ suite.define(() => {
             ).toBe(raw);
           } finally {
             paletteGate.resolve();
+            presentationGate.resolve();
             gate.resolve();
             await reader.unrouteAll({ behavior: "wait" });
           }

@@ -21,7 +21,13 @@ import {
   GATEWAY_STORE_TEST_HELLO,
 } from "./gateway-store.test-support.ts";
 import * as gatewayStore from "./gateway-store.ts";
-import { loadSettings, loadUiPreferences, patchSettings, persistSessionToken } from "./settings.ts";
+import {
+  loadSettings,
+  loadUiPreferences,
+  patchSettings,
+  persistSessionToken,
+  settingsKeyForGateway,
+} from "./settings.ts";
 import * as staleChunkReload from "./stale-chunk-reload.ts";
 
 const NATIVE_AUTH_KEY = "__OPENCLAW_NATIVE_CONTROL_AUTH__";
@@ -481,6 +487,10 @@ describe("pending Gateway credentials", () => {
     const currentGatewayUrl = "wss://gateway.example/openclaw";
     const nextGatewayUrl = "wss://other-gateway.example/openclaw";
     patchSettings({ theme: "rose", themeMode: "dark", accent: "#00ff00", textScale: 125 });
+    const appearance = { theme: "user/ink", themeMode: "light", accent: "#abcdef", textScale: 90 };
+    const settingsKey = settingsKeyForGateway(currentGatewayUrl);
+    const stored = JSON.stringify({ gatewayUrl: currentGatewayUrl, ...appearance });
+    localStorage.setItem(settingsKey, stored);
     persistSessionToken(nextGatewayUrl, "next-token");
     setNativeAuth({
       gatewayUrl: currentGatewayUrl,
@@ -489,9 +499,8 @@ describe("pending Gateway credentials", () => {
     });
     window.history.replaceState({}, "", `/#gatewayUrl=${encodeURIComponent(nextGatewayUrl)}`);
     runtime = bootstrapApplication();
-    expect(runtime.context.theme.settings).toMatchObject({ theme: "claw", themeMode: "system" });
-    expect(runtime.context.theme.settings.accent ?? "theme").toBe("theme");
-    expect(runtime.context.theme.settings.textScale ?? 100).toBe(100);
+    expect(runtime.context.theme.settings).toMatchObject(appearance);
+    expect(localStorage.getItem(settingsKey)).toBe(stored);
 
     runtime.confirmPendingGatewayConnection();
 

@@ -268,10 +268,11 @@ const ENTRY_SCRIPT_HASH = createHash("sha256").update(PUBLIC_SESSION_ENTRY_SCRIP
 export const PUBLIC_SESSION_CONTENT_SECURITY_POLICY = `default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'sha256-${ENTRY_SCRIPT_HASH}'; connect-src 'self'; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
 
 export function buildPublicSessionContentSecurityPolicy(themeScript?: string): string {
+  const presentationIntegrity = themeScript?.match(/\bsha256-[A-Za-z0-9+/]{43}=/u)?.[0];
   return themeScript
     ? PUBLIC_SESSION_CONTENT_SECURITY_POLICY.replace(
         "script-src ",
-        `script-src 'sha256-${createHash("sha256").update(themeScript).digest("base64")}' `,
+        `script-src 'sha256-${createHash("sha256").update(themeScript).digest("base64")}' ${presentationIntegrity ? `'${presentationIntegrity}' ` : ""}`,
       )
     : PUBLIC_SESSION_CONTENT_SECURITY_POLICY;
 }

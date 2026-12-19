@@ -113,7 +113,13 @@ describe("canonical anonymous HTTP entry", () => {
   it.each([200, 404])(
     "shares the raw boot script and strict CSP in the %s document",
     async (status) => {
-      const index = fs.readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8");
+      const integrity = "sha256-" + "A".repeat(43) + "=";
+      const index = fs
+        .readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8")
+        .replace(
+          "/* control-ui-theme-presentation */",
+          `bootPresentationAsset = ["assets/theme-presentation-fixture.js", "${integrity}"];`,
+        );
       const script = index.match(/<script\b[^>]*id="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/)?.[1];
       expect(script).toBeTruthy();
       if (status === 404) {
@@ -130,6 +136,7 @@ describe("canonical anonymous HTTP entry", () => {
       const header = (name: string) =>
         response.setHeader.mock.calls.findLast(([headerName]) => headerName === name)?.[1];
       const csp = String(header("Content-Security-Policy"));
+      expect(csp).toContain(`'${integrity}'`);
       expect(csp.split("script-src ")[1]?.split(";")[0]).not.toMatch(
         /unsafe-inline|unsafe-eval|'self'/,
       );

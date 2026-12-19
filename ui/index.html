@@ -48,6 +48,7 @@
 
       (function () {
         var bootPresentation;
+        var bootPresentationAsset;
         /* control-ui-theme-presentation */
         function activateBootStyles(event) {
           var link = event.target;
@@ -358,20 +359,14 @@
             document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
         } catch (e) {}
-        if (reader && !nativeIOS && !s) {
-          document.getElementById("openclaw-theme-base-tokens")?.remove();
-          return;
-        }
+        if (reader && !nativeIOS && !s) return;
         try {
           var t = nativeIOS ? "claw" : s && s.theme;
           var m = nativeIOS ? "system" : s && s.themeMode;
           if (typeof t !== "string") t = "";
           if (typeof m !== "string") m = "";
           var legacy = LEGACY[t];
-          var imported =
-            t === "custom" && bootPresentation?.parseImportedCustomTheme(s?.customTheme);
-          var theme = imported ? "custom" : THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
-          if (imported) bootPresentation.syncCustomThemeStyleTag(imported);
+          var theme = t === "custom" || THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
           var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
           var media = mode === "system" && window.matchMedia("(prefers-color-scheme: light)");
           if (media) mode = media.matches ? "light" : "dark";
@@ -395,13 +390,16 @@
               document.getElementById("openclaw-theme-base-tokens"),
             );
           }
-          if (!nativeIOS && (bootPresentation || (s && (THEMES[t] || LEGACY[t])))) {
-            document.documentElement.setAttribute("data-theme-id", theme);
-          }
           function applyMode(nextMode) {
             cancelBootPalette?.();
             cancelBootPalette = undefined;
             bootPresentation?.clearControlUiThemeColors();
+            if (bootPresentation && t === "custom") {
+              var imported = bootPresentation.parseImportedCustomTheme(s?.customTheme);
+              theme = family = imported ? "custom" : "claw";
+              bootPresentation.syncCustomThemeStyleTag(imported);
+            }
+            if (!nativeIOS) root.setAttribute("data-theme-id", theme);
             var resolved =
               theme === "claw" ? nextMode : family + (nextMode === "light" ? "-light" : "");
             root.setAttribute("data-theme", resolved);
@@ -424,6 +422,28 @@
                 bootPresentation.syncControlUiThemeLinks();
               }
             }
+            if (!cacheComputed && !bootPresentation && bootPresentationAsset) {
+              var script = document.createElement("script");
+              script.src = bootBase + "/" + bootPresentationAsset[0];
+              script.integrity = bootPresentationAsset[1];
+              script.crossOrigin = "anonymous";
+              script.setAttribute("blocking", "render");
+              script.onload = function () {
+                bootPresentation = window.__OPENCLAW_BOOT_PRESENTATION__;
+                var tokens = document.createElement("style");
+                tokens.id = "openclaw-theme-base-tokens";
+                tokens.textContent = bootPresentation.baseTokens;
+                document.head.appendChild(tokens);
+                applyMode(nextMode);
+              };
+              cancelBootPalette = function () {
+                script.onload = null;
+                script.remove();
+              };
+              document.head.appendChild(script);
+              return;
+            }
+            if (bootPresentation) root.style.backgroundColor = "var(--bg)";
             if (palette?.isConnected && !palette.sheet) {
               var finishPalette = function () {
                 applyMode(nextMode);
@@ -437,7 +457,6 @@
             }
           }
           applyMode(mode);
-          if (bootPresentation) root.style.backgroundColor = "var(--bg)";
           if (reader && media) {
             media.onchange = function () {
               applyMode(media.matches ? "light" : "dark");

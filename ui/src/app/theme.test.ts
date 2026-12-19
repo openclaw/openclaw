@@ -107,6 +107,12 @@ async function bootPage(options: {
   return new JSDOM(
     html
       .replace(
+        "/* control-ui-theme-presentation */",
+        'bootPresentationAsset = ["assets/theme-presentation-fixture.js", "sha256-' +
+          "A".repeat(43) +
+          '="];',
+      )
+      .replace(
         '<html lang="en">',
         `<html lang="en" data-openclaw-control-ui-base-path="/control" ${options.attributes ?? ""}>`,
       )
@@ -178,6 +184,7 @@ it("uses the selected Gateway in app and reader documents while preserving bound
       expect(root.dataset.theme).toBe(expected);
       if (expected === "custom-light") {
         expect(page.window.getComputedStyle(root).getPropertyValue("--accent")).toBe("#abcdef");
+        expect(root.querySelector('script[src*="theme-presentation-"]')).toBeNull();
       }
       const pending = root.querySelector("link[id^=openclaw-theme-palette-]");
       if (pending) {
@@ -267,6 +274,9 @@ it("updates cached standalone system appearance", async () => {
   try {
     const root = page.window.document.documentElement;
     expect(root.dataset.theme).toBe("custom");
+    const pending = root.querySelector<HTMLScriptElement>('script[src*="theme-presentation-"]');
+    expect(pending?.getAttribute("blocking")).toBe("render");
+    expect(pending?.integrity).toBe("sha256-" + "A".repeat(43) + "=");
     Object.defineProperty(mediaQuery, "matches", { value: true });
     mediaQuery.onchange?.(
       Object.assign(new page.window.Event("change"), {
@@ -275,6 +285,9 @@ it("updates cached standalone system appearance", async () => {
       }),
     );
     expect(root.dataset.theme).toBe("custom-light");
+    pending?.dispatchEvent(new page.window.Event("load"));
+    expect(root.querySelector("#openclaw-theme-base-tokens")).toBeNull();
+    expect(root.querySelector('script[src*="theme-presentation-"]')).toBeNull();
     expect(page.window.getComputedStyle(root).getPropertyValue("--bg")).toBe("#ffeecc");
   } finally {
     page.window.close();
