@@ -1,4 +1,6 @@
 import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
+import { commandGlyph } from "../../components/command-glyph.ts";
+import type { IconName } from "../../components/icon-data.ts";
 import { listen } from "../reactive/listener.ts";
 import {
   getSkillDisplayName,
@@ -6,7 +8,6 @@ import {
   subscribeSlashCommands,
   type SlashCommandDef,
 } from "./commands.ts";
-import type { IconName } from "../../components/icon-data.ts";
 import {
   LEADING_SKILL_COMMAND_ARGUMENT,
   LEADING_SKILL_COMMAND_TOKEN,
@@ -25,7 +26,7 @@ export type ComposerSkillReference = {
   label: string;
   /** Offset of the leading `/` when the reference is a slash invocation. */
   invocation?: number;
-  /** Icon the slash menu shows for this command; skills keep the default. */
+  /** The glyph the slash and `$` menus show for this command (`commandGlyph`). */
   icon?: IconName;
 };
 
@@ -70,6 +71,7 @@ export function readLeadingSkillCommand(
           name: command.name,
           label: getSkillDisplayName(command),
           invocation,
+          icon: commandGlyph(command),
         }
       : undefined;
   }
@@ -86,6 +88,7 @@ export function readLeadingSkillCommand(
         name: command.name,
         label: getSkillDisplayName(command),
         invocation,
+        icon: commandGlyph(command),
       }
     : undefined;
 }
@@ -120,7 +123,7 @@ function readLeadingRegisteredCommand(
     name: command.name,
     label: value.slice(start, end),
     invocation: start,
-    icon: command.icon ?? "terminal",
+    icon: commandGlyph(command),
   };
 }
 
@@ -180,7 +183,13 @@ export function readComposerSkillReferences(
           item.name.replaceAll("_", "-") === lookup,
       );
     if (command) {
-      references.push({ start, end, name: command.name, label: getSkillDisplayName(command) });
+      references.push({
+        start,
+        end,
+        name: command.name,
+        label: getSkillDisplayName(command),
+        icon: commandGlyph(command),
+      });
     }
   }
   if (!references.length) {
@@ -200,8 +209,8 @@ export function transcriptSkillReferences(
     ? readComposerSkillReferences(markdown, undefined, commands).map(
         // Leading invocations keep their `/` (and any `/skill ` prefix) so the
         // Markdown rule can anchor them to the start of the message.
-        ({ start, end, label, invocation }) =>
-          [markdown.slice(invocation ?? start, end), label] as const,
+        ({ start, end, label, invocation, icon }) =>
+          [markdown.slice(invocation ?? start, end), label, icon] as const,
       )
     : undefined;
 }

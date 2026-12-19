@@ -119,7 +119,7 @@ describe("readComposerSkillReferences", () => {
     ["/canvas_show details", "/canvas_show"],
   ])("pills only the leading registered slash command in %j", (value, token) => {
     expect(spans(value)).toEqual([[token, token]]);
-    expect(transcriptSkillReferences(value, commands)).toEqual([[token, token]]);
+    expect(transcriptSkillReferences(value, commands)).toEqual([[token, token, "terminal"]]);
   });
 
   it("returns the leading slash pill and keeps $ references in command arguments literal", () => {
@@ -131,14 +131,16 @@ describe("readComposerSkillReferences", () => {
     expect(spans("/usr/local/bin $technical_documentation")).toEqual([]);
   });
 
-  it("carries the slash menu icon on registered command pills and leaves skills default", () => {
+  it("carries the slash menu glyph on every pill: catalog icon or terminal, sparkles for skills", () => {
     const icons = (value: string) =>
       readComposerSkillReferences(value, undefined, commands).map(
         ({ name, icon }) => [name, icon] as const,
       );
     expect(icons("/steer ")).toEqual([["steer", "send"]]);
     expect(icons("/status")).toEqual([["status", "terminal"]]);
-    expect(icons("/review-pr now")).toEqual([["review-pr", undefined]]);
+    expect(icons("/review-pr now")).toEqual([["review-pr", "sparkles"]]);
+    expect(icons("/skill review-pr now")).toEqual([["review-pr", "sparkles"]]);
+    expect(icons("Use $review-pr")).toEqual([["review-pr", "sparkles"]]);
   });
 
   it("keeps inline $ references outside slash commands", () => {
@@ -178,15 +180,21 @@ describe("readComposerSkillReferences", () => {
 describe("transcriptSkillReferences", () => {
   it("anchors leading invocations with their slash prefix and $ references by literal", () => {
     expect(transcriptSkillReferences("/review-pr fix it", commands)).toEqual([
-      ["/review-pr", "Review PR"],
+      ["/review-pr", "Review PR", "sparkles"],
     ]);
     expect(transcriptSkillReferences("  /skill review_pr fix", commands)).toEqual([
-      ["/skill review_pr", "Review PR"],
+      ["/skill review_pr", "Review PR", "sparkles"],
     ]);
     expect(transcriptSkillReferences("Use $review-pr", commands)).toEqual([
-      ["$review-pr", "Review PR"],
+      ["$review-pr", "Review PR", "sparkles"],
     ]);
-    expect(transcriptSkillReferences("/new $review-pr", commands)).toEqual([["/new", "/new"]]);
+    expect(transcriptSkillReferences("/new $review-pr", commands)).toEqual([
+      ["/new", "/new", "terminal"],
+    ]);
+    // The sent pill carries the same glyph the slash menu row shows.
+    expect(transcriptSkillReferences("/steer now", commands)).toEqual([
+      ["/steer", "/steer", "send"],
+    ]);
     expect(transcriptSkillReferences("/review-pr", undefined)).toBeUndefined();
   });
 });

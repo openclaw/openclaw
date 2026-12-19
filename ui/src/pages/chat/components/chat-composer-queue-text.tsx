@@ -1,11 +1,17 @@
 import { For, createMemo } from "solid-js";
+import { COMMAND_GLYPH_STROKE } from "../../../components/command-glyph.ts";
 import { AgentReferenceLabel } from "../../../components/solid/agent-reference.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PersonReferenceLabel } from "../../../components/solid/person-reference-label.tsx";
+import { PluginReference } from "../../../components/solid/plugin-reference.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { readAgentMentionSpans, type AgentReference } from "../../../lib/chat/agent-references.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import {
+  readLeadingPluginMention,
+  type LeadingPluginMention,
+} from "../../../lib/chat/plugin-mentions.ts";
 import {
   readComposerSkillReferences,
   subscribeSlashCommands,
@@ -37,11 +43,21 @@ export function QueueMessageText(props: {
       ...(props.mentions ?? []),
       ...readComposerSkillReferences(raw),
       ...(readAgentMentionSpans(raw, props.agentMentions) ?? []),
+      // Last, so an agent or person already owning the start keeps it (stable sort).
+      ...(props.mentions?.some((mention) => mention.start === 0)
+        ? []
+        : [readLeadingPluginMention(raw)].filter((value) => value !== undefined)),
     ].toSorted((left, right) => left.start - right.start);
     if (!ranges.length) {
       return [props.text];
     }
-    const result: (string | HumanMention | ComposerSkillReference | AgentReference)[] = [];
+    const result: (
+      | string
+      | HumanMention
+      | ComposerSkillReference
+      | AgentReference
+      | LeadingPluginMention
+    )[] = [];
     let cursor = raw.length - raw.trimStart().length;
     for (const range of ranges) {
       if (range.start < cursor) {
@@ -59,6 +75,8 @@ export function QueueMessageText(props: {
         {(part) =>
           typeof part === "string" ? (
             part
+          ) : "pluginId" in part ? (
+            <PluginReference pluginId={part.pluginId} class="chat-queue__mention" />
           ) : "agentId" in part ? (
             <span class="markdown-agent-reference chat-queue__mention">
               <AgentReferenceLabel agentId={part.agentId} />
@@ -72,7 +90,10 @@ export function QueueMessageText(props: {
             </span>
           ) : (
             <span class="chat-composer-skill">
-              <Icon name={part.icon ?? "sparkles"} />
+              <Icon
+                name={part.icon ?? "sparkles"}
+                style={{ "stroke-width": String(COMMAND_GLYPH_STROKE) }}
+              />
               {part.label}
             </span>
           )

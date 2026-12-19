@@ -295,6 +295,7 @@ export function messageMarkdownRenderOptions(
       markdown,
       role === "user" ? opts.skillCommands : undefined,
     ),
+    pluginReferences: role === "user" && markdown === preparation.displayMarkdown,
     interactiveImages: opts.onOpenImage !== undefined,
     sessionLinks: true,
     tableInteractions: "enabled",
