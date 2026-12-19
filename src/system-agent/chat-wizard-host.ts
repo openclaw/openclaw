@@ -26,6 +26,7 @@ type SystemAgentChatReplyAction = "none" | "exit" | "open-tui" | "open-setup";
 export type SystemAgentChatReply = {
   text: string;
   action: SystemAgentChatReplyAction;
+  policyBlocked?: true;
   applied?: boolean;
   agentDraft?: "hatch";
   sensitive?: boolean;

@@ -307,7 +307,7 @@ export class SystemAgentChatEngine {
 
   private completeTurn(reply: SystemAgentChatReply, userHistoryText: string): SystemAgentChatReply {
     const completed = this.decorateReply(reply);
-    this.history.appendTurn(userHistoryText, completed.text);
+    this.history.appendTurn(reply.policyBlocked ? undefined : userHistoryText, completed.text);
     return completed;
   }
 
@@ -332,15 +332,18 @@ export class SystemAgentChatEngine {
           verifiedInference: this.inferenceRuntime.binding,
         }),
       );
-    const requesterAgentId = this.options.requesterAgentId?.trim();
-    const plan =
-      requesterAgentId && requesterAgentId !== this.inferenceRuntime.binding.execution.agentId
-        ? await runOutsidePreparedModelRuntimePluginGenerationScope(runPlanner)
-        : await runPlanner();
+    const plan = await this.runInRequesterGenerationScope(runPlanner);
     if (plan) {
       await this.requireVerifiedInference();
     }
     return plan;
+  }
+
+  private runInRequesterGenerationScope<T>(run: () => T): T {
+    const requesterAgentId = this.options.requesterAgentId?.trim();
+    return requesterAgentId && requesterAgentId !== this.inferenceRuntime.binding.execution.agentId
+      ? runOutsidePreparedModelRuntimePluginGenerationScope(run)
+      : run();
   }
 
   private async requireVerifiedInference() {
@@ -522,7 +525,6 @@ export class SystemAgentChatEngine {
     uiContext?: SystemAgentChatParams["context"],
   ): Promise<SystemAgentChatReply> {
     await this.requireVerifiedInference();
-    const agentTurn = this.options.runAgentTurn ?? runSystemAgentTurn;
     const loopInput = formatSystemAgentTurnInput(
       text,
       this.pending,
@@ -531,21 +533,20 @@ export class SystemAgentChatEngine {
       this.inferenceRuntime.session.templateResult,
     );
     const runTurn = () =>
-      agentTurn({
+      (this.options.runAgentTurn ?? runSystemAgentTurn)({
         input: loopInput,
         surface: this.options.surface ?? "cli",
         approvalArmed,
         ...(this.options.operatorApprovalOnly ? { operatorApprovalOnly: true } : {}),
         session: this.inferenceRuntime.session,
       });
-    const requesterAgentId = this.options.requesterAgentId?.trim();
-    const loopReply =
-      requesterAgentId &&
-      requesterAgentId !== this.inferenceRuntime.session.verifiedInference.execution.agentId
-        ? await runOutsidePreparedModelRuntimePluginGenerationScope(runTurn)
-        : await runTurn();
+    const loopReply = await this.runInRequesterGenerationScope(runTurn);
     if (!loopReply?.text) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
+    }
+    if (loopReply.policyBlocked) {
+      await this.requireVerifiedInference();
+      return { text: loopReply.text, action: "none", policyBlocked: true };
     }
     this.proposalResolution = undefined;
     if (loopReply.directive) {
