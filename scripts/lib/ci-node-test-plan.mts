@@ -5315,6 +5315,9 @@ function createCompactNodeTestShardBundles(
       for (const entry of combined) {
         const facts = prepareStripe(entry);
         stripeSeconds += facts.seconds;
+        if (stripeSeconds > maximumInitialBinSeconds) {
+          return false;
+        }
         if (distinctFamilies && facts.family !== undefined) {
           if (families.has(facts.family)) {
             distinctFamilies = false;
@@ -5323,6 +5326,9 @@ function createCompactNodeTestShardBundles(
           }
         }
         sharesSerialCliBudget &&= facts.serialCli && facts.seconds <= COMPACT_EXCLUSIVE_JOB_SECONDS;
+        if (!distinctFamilies && !sharesSerialCliBudget) {
+          return false;
+        }
         sharesHostedBuild &&= facts.hostedBuild;
         allTooling &&= facts.tooling;
         toolingSecondsLimit = Math.min(toolingSecondsLimit, facts.toolingSecondsLimit);
@@ -5345,17 +5351,16 @@ function createCompactNodeTestShardBundles(
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;
-      return admitsCompactBin(
-        combined,
-        Math.min(secondsCap, maximumInitialBinSeconds),
-        estimateBinSeconds,
-        {
-          sharedFamily: sharesSerialCliBudget,
-          parallel,
-          distinctFamilies,
-          stripeSeconds,
-        },
-      );
+      const limit = Math.min(secondsCap, maximumInitialBinSeconds);
+      if (stripeSeconds > limit) {
+        return false;
+      }
+      return admitsCompactBin(combined, limit, estimateBinSeconds, {
+        sharedFamily: sharesSerialCliBudget,
+        parallel,
+        distinctFamilies,
+        stripeSeconds,
+      });
     };
     const bins = packNodeTestGroups(anchorGroups, canShareCompactJob, true);
     if (options.runnerBackend === "github") {
