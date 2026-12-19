@@ -170,8 +170,11 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
 
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
   const { intent } = await host.request<{
-    intent: { id: string; agents: string[]; rollback?: string } | null;
+    intent?: { id: string; agents: string[]; rollback?: string } | null;
   }>("memory.knowledgeImport.state", { operation: "read" });
+  if (intent === null) {
+    return;
+  }
   if (!intent || intent.rollback) {
     throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
   }
@@ -204,6 +207,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         surface: "plugin-dock",
         idempotencyKey: `knowledge:memory-switch:${intent.id}:${id}`,
       });
+      const snapshot: ScribeSnapshot = { scribe, jobs: [], status: "available", session };
       const runId = setupIdempotencyKey("memory", session.key, intent.id);
       const receiptHistory = await host.request<{
         inputReceipts: { runId: string; cancelled?: boolean }[];
@@ -216,15 +220,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         throw incomplete();
       }
       if (!accepted) {
-        await startScribe(
-          host,
-          base,
-          { scribe, jobs: [], status: "available", session },
-          id,
-          setup,
-          text,
-          intent.id,
-        );
+        await startScribe(host, base, snapshot, id, setup, text, intent.id);
       }
       while (true) {
         const result = await host.request<{
@@ -240,6 +236,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
           continue;
         }
         if (result.status === "timeout" && result.endedAt === undefined) {
+          await sendScribeOnce(host, snapshot, session.key, id, setup, text, intent.id);
           continue;
         }
         if (result.status !== "ok") {
@@ -275,6 +272,33 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
   }
 }
 
+function sendScribeOnce(
+  host: ScribeHost,
+  snapshot: ScribeSnapshot,
+  sessionKey: string,
+  agentId: string,
+  setup: ScribeSetup,
+  text: string,
+  attempt: string,
+) {
+  const scope =
+    setup.scribe === "memory" && "sources" in setup.options
+      ? { kind: "memory", sources: setup.options.sources }
+      : setup.scribe;
+  return host.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    agentId,
+    ...(setup.scribe === "memory" && snapshot.session?.sessionId
+      ? { expectedSessionId: snapshot.session.sessionId }
+      : {}),
+    message: text,
+    ...(setup.scribe === "conversations" || setup.scribe === "memory"
+      ? { toolBindings: { knowledge_scribe: scope } }
+      : {}),
+    idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
+  });
+}
+
 export async function startScribe(
   host: ScribeHost,
   base: Page["base"],
@@ -297,22 +321,7 @@ export async function startScribe(
   }
   if (setup.mode === "once") {
     const sessionKey = await conversation(host, snapshot, agentId);
-    const scope =
-      setup.scribe === "memory" && "sources" in setup.options
-        ? { kind: "memory", sources: setup.options.sources }
-        : setup.scribe;
-    return host.request<{ runId: string }>("chat.send", {
-      sessionKey,
-      agentId,
-      ...(setup.scribe === "memory" && snapshot.session?.sessionId
-        ? { expectedSessionId: snapshot.session.sessionId }
-        : {}),
-      message: text,
-      ...(setup.scribe === "conversations" || setup.scribe === "memory"
-        ? { toolBindings: { knowledge_scribe: scope } }
-        : {}),
-      idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
-    });
+    return sendScribeOnce(host, snapshot, sessionKey, agentId, setup, text, attempt);
   }
   const expr = "schedule" in setup.options ? setup.options.schedule : undefined;
   if (!expr) {

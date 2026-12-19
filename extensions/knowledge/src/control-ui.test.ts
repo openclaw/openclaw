@@ -221,6 +221,12 @@ it.each([
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
   const sessions = new Map<string, { key: string; sessionId: string }>();
   const sends: Record<string, unknown>[] = [];
+  const inputs: Record<string, unknown>[] = [];
+  const liveWait = Promise.withResolvers<unknown>();
+  let recovery: "live" | "failed" | undefined;
+  let recoveryWaits = 0;
+  let failureReplays = 0;
+  let preflights = 0;
   let queued = resume;
   let disconnected = !resume;
   let stopped = false;
@@ -230,6 +236,9 @@ it.each([
       return { intent: { id: "switch-attempt", agents: ["ember", "birch"] } };
     }
     if (method === "plugins.sessionAction") {
+      if (params.actionId === "scribe_preflight") {
+        preflights += 1;
+      }
       return {
         ok: true,
         result:
@@ -255,7 +264,7 @@ it.each([
       return sessions.get(key);
     }
     if (method === "chat.history") {
-      const runId = sends.find((send) => send.sessionKey === params.sessionKey)?.idempotencyKey;
+      const runId = inputs.find((input) => input.sessionKey === params.sessionKey)?.idempotencyKey;
       return {
         inputReceipts: runId ? [{ runId, cancelled: stopped && params.agentId === "birch" }] : [],
         messages: runId
@@ -281,6 +290,19 @@ it.each([
     }
     if (method === "chat.send") {
       sends.push(params);
+      const accepted = inputs.find((input) => input.idempotencyKey === params.idempotencyKey);
+      if (accepted) {
+        expect(params).toEqual(accepted);
+        if (recovery === "failed" && params.agentId === "birch") {
+          failureReplays += 1;
+          throw Object.assign(new Error("This message failed."), {
+            gatewayCode: "UNAVAILABLE",
+            details: { reason: "chat-input-failed" },
+          });
+        }
+        return { runId: params.idempotencyKey, status: recovery === "live" ? "in_flight" : "ok" };
+      }
+      inputs.push(params);
       return { runId: params.idempotencyKey };
     }
     if (method === "agent.wait") {
@@ -291,6 +313,16 @@ it.each([
       if (!disconnected) {
         disconnected = true;
         throw new Error("Connection closed");
+      }
+      if (recovery && String(params.runId).includes("agent:birch:")) {
+        recoveryWaits += 1;
+        if (recoveryWaits === 1) {
+          return { status: "timeout" };
+        }
+        if (recovery === "failed") {
+          throw new Error("Accepted failed import waited again without native reconciliation.");
+        }
+        return liveWait.promise;
       }
       if (terminalLost) {
         return { status: "ok" };
@@ -315,7 +347,7 @@ it.each([
   }
   await expect(invoke()).rejects.toThrow(`${label} couldn’t finish copying memories`);
   expect(sessions.size).toBe(2);
-  expect(sends).toMatchObject(
+  expect(inputs).toMatchObject(
     ["ember", "birch"].map((agentId, index) => ({
       agentId,
       sessionKey: `agent:${agentId}:dock:${index}`,
@@ -331,9 +363,80 @@ it.each([
     stopped = false;
     terminalLost = true;
     await expect(invoke()).rejects.toThrow(`${label} couldn’t finish copying memories`);
+    terminalLost = false;
+    recovery = "live";
+    let settled = false;
+    const pending = Promise.resolve(invoke())
+      .catch((error: unknown) => error)
+      .finally(() => {
+        settled = true;
+      });
+    await vi.waitFor(() => expect(recoveryWaits).toBe(2));
+    expect(settled).toBe(false);
+    expect(inputs).toHaveLength(2);
+    liveWait.resolve({
+      status: "ok",
+      terminalReply: { text: "Scribe status: needs attention — Files checked." },
+    });
+    expect(await pending).toMatchObject({
+      name: "MemoryImportError",
+      message: expect.stringContaining(`${label} couldn’t finish copying memories`),
+    });
+    recovery = "failed";
+    recoveryWaits = 0;
+    await expect(invoke()).rejects.toMatchObject({
+      name: "MemoryImportError",
+      message: expect.stringContaining(`${label} couldn’t finish copying memories`),
+    });
+    expect(failureReplays).toBe(1);
+    expect(recoveryWaits).toBe(1);
   }
-  expect(sends).toHaveLength(2);
+  expect(sessions.size).toBe(2);
+  expect(inputs).toHaveLength(2);
+  expect(preflights).toBe(2);
+  expect(sends).toHaveLength(resume ? 4 : 2);
   expect(sends.every((send) => send.model === undefined)).toBe(true);
+  expect(sends.every((send) => send.requireIdle === undefined)).toBe(true);
+  expect(sends.every((send) => send.retryAbortedAttempt === undefined)).toBe(true);
+});
+
+it("settles only an explicitly cleared memory import intent without import effects", async () => {
+  const { host, registerAction } = mountView({});
+  const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
+  let answer: unknown = { intent: null };
+  const request = vi.fn(async (method: string) => {
+    if (method !== "memory.knowledgeImport.state") {
+      throw new Error(`Unexpected import request: ${method}`);
+    }
+    if (answer instanceof Error) {
+      throw answer;
+    }
+    return answer;
+  });
+  const target = Object.assign(Object.create(host), {
+    request,
+    connection: { ...host.connection, canWrite: true },
+  });
+  const invoke = () =>
+    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal });
+  await expect(invoke()).resolves.toBeUndefined();
+  expect(request).toHaveBeenCalledExactlyOnceWith("memory.knowledgeImport.state", {
+    operation: "read",
+  });
+  for (answer of [
+    undefined,
+    {},
+    { intent: undefined },
+    { intent: false },
+    { intent: { id: "switch-attempt", agents: ["ember"], rollback: "Import failed." } },
+    new Error("Intent read failed"),
+  ]) {
+    request.mockClear();
+    await expect(invoke()).rejects.toThrow();
+    expect(request).toHaveBeenCalledExactlyOnceWith("memory.knowledgeImport.state", {
+      operation: "read",
+    });
+  }
 });
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {
