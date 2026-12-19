@@ -212,6 +212,44 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
   };
 }
 
+it("merges an adjacent warm copy of the primary row once", () => {
+  let reads = 0;
+  const primary = {
+    ...makeRow("held", "Primary"),
+    get derivedTitle() {
+      reads += 1;
+      return "Saved title";
+    },
+  };
+  const { observations, list } = observationFixture(() => sessionsResult([primary]));
+  list("warm", [primary]);
+  const fresh = { ...makeRow("held", "New"), updatedAt: 2 };
+  expect(observations.projectFields(fresh)).toEqual({ ...fresh, derivedTitle: "Saved title" });
+  expect(reads).toBe(1);
+});
+
+it("keeps primary precedence when a different list comes before the warm copy", () => {
+  const primary = { ...makeRow("held", "Primary"), derivedTitle: "Primary title" };
+  const { observations, list } = observationFixture(() => sessionsResult([primary]));
+  list("other", [{ ...primary, derivedTitle: "Other title" }]);
+  list("warm", [primary]);
+  const fresh = { ...makeRow("held", "New"), updatedAt: 2 };
+  expect(observations.projectFields(fresh).derivedTitle).toBe("Primary title");
+});
+
+it("keeps primary child links when publishing history across archive scopes", () => {
+  const primary = { ...makeRow("held", "Primary"), childSessions: ["active"] };
+  const { observations, list } = observationFixture(() => sessionsResult([primary]));
+  list("warm", [primary]);
+  const history = { ...makeRow("held", "New"), updatedAt: 2, childSessions: ["archived"] };
+  observations.observeReadRow(primary, 1, "main", false);
+  observations.observeReadRow(history, 2, "main", "all");
+  expect(observations.projectFields(history, "main", true)).toEqual({
+    ...history,
+    childSessions: ["active"],
+  });
+});
+
 it("reads each requested session ID once and preserves its exact scope", () => {
   const row = { ...makeRow("selected", "Selected"), sessionId: " selected " };
   const other = { ...row, sessionId: "selected" };

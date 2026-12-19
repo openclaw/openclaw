@@ -1401,10 +1401,12 @@ export class CodexNativeSubagentSubmissionOwner {
         ? Boolean(observation.completion || nativeState === "interrupted")
         : Array.isArray(turn.items));
     const liveResult = !history && hasTerminalPayload;
+    const currentIsPredecessor = known.assignment.runId === receipt.predecessorRunId;
+    const currentIsSubmission = known.assignment.runId === runId;
     if (
       !liveResult &&
-      known.assignment.runId !== receipt.predecessorRunId &&
-      known.assignment.runId !== runId &&
+      !currentIsPredecessor &&
+      !currentIsSubmission &&
       !known.pendingTurns.some((pending) => pending.turnId === receipt.submissionId)
     ) {
       if (!history || !known.assignment.nativeTurnId) {
@@ -1436,26 +1438,23 @@ export class CodexNativeSubagentSubmissionOwner {
         !completion ||
         isNoFinalCompletion(completion) ||
         currentChild?.cancellationRequested ||
-        known.assignment.runId === runId
+        currentIsSubmission
       ) {
         return false;
       }
     }
-    if (
-      known.assignment.runId === receipt.predecessorRunId &&
-      known.assignment.nativeTurnId !== receipt.predecessorNativeTurnId
-    ) {
+    if (currentIsPredecessor && known.assignment.nativeTurnId !== receipt.predecessorNativeTurnId) {
       return false;
     }
     if (
       !history &&
       nativeState === "active" &&
-      known.assignment.runId !== runId &&
+      !currentIsSubmission &&
       currentChild?.nativeTurnState === "interrupted"
     ) {
       return false;
     }
-    if (known.assignment.runId === runId) {
+    if (currentIsSubmission) {
       const child =
         currentChild ??
         this.dependencies.registerChild(

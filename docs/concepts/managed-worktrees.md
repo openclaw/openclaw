@@ -189,7 +189,7 @@ A checkout that keeps reporting progress can run past five minutes; five minutes
 
 Agent shells on the Gateway host disable Git auto-maintenance and auto-GC. Gateway-cloned projects also store `maintenance.auto=false`, `gc.auto=0`, `pack.threads=1`, and `pack.windowMemory=64m`. Registered repositories keep their own settings. Sandboxes, nodes, and external app-server peers keep their own policy.
 
-Instead, the Gateway maintains shared repositories hourly (and sooner when 512 or more small packs pile up): it consolidates small packs, runs commit-graph and loose-object tasks, and on Linux removes abandoned temporary packs older than 24 hours. It keeps unique objects and reflogs and never runs full GC. A pack crash or memory refusal defers that repository for 15 minutes; other pack failures suspend it until restart. After a repair, run `openclaw worktrees gc --retry-deferred`.
+Instead, the Gateway maintains shared repositories hourly (and sooner when 512 or more small packs pile up): it consolidates small packs, runs commit-graph and loose-object tasks, and on Linux removes abandoned temporary packs older than 24 hours. It keeps unique objects and reflogs and never runs full GC. A locked commit-graph waits for the next hourly pass. A pack crash or memory refusal defers that repository for 15 minutes; other pack failures suspend it until restart. After a repair, run `openclaw worktrees gc --retry-deferred`.
 
 #### Repositories a sandbox can write
 

@@ -70,6 +70,7 @@ export function markServiceCronJobActive(
       ? toAgentStoreSessionKey({ agentId: runReceipt.agentId, requestKey: sessionKey })
       : undefined,
     stateIdentityKey: context.admission.identity.key,
+    storeKey: runReceipt.storeKey,
     preserveAcrossGenerationAdvance: !runsDetachedFromMainSession(job),
   });
   return marker;
