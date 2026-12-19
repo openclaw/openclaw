@@ -11,7 +11,6 @@ def stage_onboarding_runtime(runtime):
     manifest = json.loads(manifest_path.read_text())
     if manifest["runtime"]["flavor"] != "jit":
         raise ValueError("The synthetic onboarding CLI requires the JIT runtime")
-    # Cargo copies resources without removing files from a previous package.
     copied = runtime.parent / "debug/desktop-runtime"
     if copied.exists():
         shutil.rmtree(copied)
