@@ -119,11 +119,12 @@ type SessionEntryPatchStep = (
     }
   | {
       kind: "last-route";
+      threadOwnerId?: string | null;
       route: Omit<Parameters<typeof projectLastRoutePatch>[0], "existing">;
       creation: ReturnType<typeof buildSessionCreationStamp>;
     }
   | { kind: "lifecycle"; lifecycle: SessionLifecyclePatchInput }
-  | { kind: "public-fields"; patch: Partial<SessionEntry> }
+  | { kind: "public-fields"; patch: Partial<SessionEntry>; editCopiedTitleSource?: boolean }
   | {
       kind: "observer-digest";
       digest: NonNullable<SessionEntry["observerDigest"]>;
@@ -153,6 +154,7 @@ export type SessionEntryPatchOperation =
   | { kind: "compound"; operations: readonly SessionEntryPatchStep[] };
 
 export type SessionEntryPatchWriteIntent = {
+  threadOwnerId?: string | null;
   invalidateArchiveUndo?: true;
   shellCallMutation?: true;
   authoringPresentationMutation?: true;
@@ -202,6 +204,11 @@ export function projectSessionEntryPatch(
     );
     if (patch === null) {
       continue;
+    }
+    // The session key and delivery fields can stay identical when only the
+    // remote namespace changes. Relink without authorizing inbound routing.
+    if (params.writeIntent && operation.kind === "last-route") {
+      params.writeIntent.threadOwnerId = operation.threadOwnerId;
     }
     if (params.writeIntent && operation.kind === "shell-call") {
       params.writeIntent.shellCallMutation = true;
@@ -427,7 +434,11 @@ export function reduceSessionEntryPatch(
     case "fields":
       return operation.patch;
     case "public-fields":
-      return preserveGenerationPrivateFields(entry, operation.patch);
+      return preserveGenerationPrivateFields(
+        entry,
+        operation.patch,
+        operation.editCopiedTitleSource,
+      );
     case "observer-digest": {
       const { digest, sessionId } = operation;
       const hasSessionIdentity = sessionId !== undefined || digest.sessionId !== undefined;

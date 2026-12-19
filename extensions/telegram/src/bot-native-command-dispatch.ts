@@ -17,7 +17,7 @@ import type { TelegramBotOptions } from "./bot.types.js";
 import {
   buildTelegramThreadParams,
   extractTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  resolveTelegramDmTopicMode,
   resolveTelegramForumFlag,
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
@@ -37,8 +37,11 @@ import {
   resolveTelegramCommandIngressAuthorization,
   telegramConversation,
 } from "./ingress.js";
+import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { getTelegramRuntime } from "./runtime.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
+import { observeTelegramTopic } from "./topic-name-cache.js";
 
 const loadTelegramNativeCommandDeliveryRuntime = createLazyRuntimeModule(
   () => import("./bot/delivery.js"),
@@ -79,6 +82,8 @@ export type TelegramCommandExecutorParams = {
   runtime: RuntimeEnv;
   accountId: string;
   mediaMaxBytes?: number;
+  explicitBotUserId?: number;
+  botApiEndpointId?: string;
   resolveGroupPolicy: (chatId: string | number, cfg: OpenClawConfig) => ChannelGroupPolicy;
   resolveTelegramGroupConfig: TelegramGroupConfigResolver;
   opts: Pick<
@@ -146,6 +151,8 @@ async function resolveTelegramCommandAuth(params: {
   cfg: OpenClawConfig;
   accountId: string;
   telegramCfg: TelegramAccountConfig;
+  explicitBotUserId?: number;
+  botApiEndpointId?: string;
   allowFrom?: Array<string | number>;
   groupAllowFrom?: Array<string | number>;
   resolveGroupPolicy: TelegramCommandExecutorParams["resolveGroupPolicy"];
@@ -157,7 +164,26 @@ async function resolveTelegramCommandAuth(params: {
     await resolveTelegramNativeCommandThreadContext({ msg, bot });
   const senderId = msg.from?.id ? String(msg.from.id) : "";
   const scopedConfig = params.resolveTelegramGroupConfig(chatId, threadSpec.id, cfg);
+  const { isTopicMessage: isDmTopic, botHasTopicsEnabled } = resolveTelegramDmTopicMode(
+    params.botUser,
+    msg,
+  );
+  const ownsTopic = () =>
+    isGroup ||
+    !isDmTopic ||
+    !threadSpec.id ||
+    isTelegramTopicBotCurrent(
+      cfg,
+      accountId,
+      params.botUser.id,
+      params.explicitBotUserId,
+      params.botApiEndpointId,
+    );
+  if (!ownsTopic()) {
+    return null;
+  }
   const inspectedRoute = await inspectTelegramConversationRouteAsync({
+    isDmTopic,
     cfg,
     accountId,
     chatId,
@@ -175,7 +201,7 @@ async function resolveTelegramCommandAuth(params: {
     isGroup,
     senderId,
     dmThreadId: threadSpec.scope === "dm" ? threadSpec.id : undefined,
-    botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(params.botUser),
+    botHasTopicsEnabled,
   });
   const ingressParams = {
     cfg,
@@ -351,10 +377,25 @@ async function resolveTelegramCommandAuth(params: {
   if (requireAuth && !commandAuthorized) {
     return await rejectNotAuthorized();
   }
+  // Native menus can finish before ordinary message dispatch. Only an admitted
+  // command in a confirmed topic can establish a directory entry.
+  if (commandAuthorized) {
+    await observeTelegramTopic({
+      cfg,
+      accountId,
+      chatId,
+      thread: threadSpec,
+      isDmTopic,
+      botUserId: params.botUser.id,
+      explicitBotUserId: params.explicitBotUserId,
+      defaultAgentId: route.agentId,
+    });
+  }
   return {
     chatId,
     isGroup,
     senderId,
+    isDmTopic,
     threadSpec,
     threadParams,
     storeAllowFrom,
@@ -363,6 +404,7 @@ async function resolveTelegramCommandAuth(params: {
     route,
     targetSessionKey,
     inspectedRoute,
+    ownsTopic,
     ownerContext,
   };
 }
@@ -393,6 +435,9 @@ export async function prepareTelegramCommandDispatch(
   }
   const { route, bindingMode } = auth.inspectedRoute;
   const nativeCommandRuntime = await loadTelegramNativeCommandRuntime();
+  if (!auth.ownsTopic()) {
+    return null;
+  }
   await touchTelegramConversationRoute(auth.inspectedRoute);
   if (bindingMode.kind === "configured") {
     const ensured = await nativeCommandRuntime.ensureConfiguredBindingRouteReady({
@@ -445,6 +490,37 @@ export async function prepareTelegramCommandDispatch(
     replyToMode: turnSettings.replyToMode,
     textLimit: turnSettings.textLimit,
     thread: auth.threadSpec,
+    ...(auth.isDmTopic && auth.threadSpec.scope === "dm" && auth.threadSpec.id !== undefined
+      ? {
+          onMenuMessage: async (message) => {
+            if (
+              message.chat?.type !== "private" ||
+              message.chat.id !== auth.chatId ||
+              message.message_thread_id !== auth.threadSpec.id
+            ) {
+              return;
+            }
+            // Keep only the routing receipt. Login menus and command arguments
+            // must not enter the message history through callback recovery.
+            await recordOutboundMessageForPromptContext({
+              cfg: runtimeCfg,
+              account: { accountId: route.accountId },
+              ownerAgentId: params.opts.ownerAgentId,
+              botUserId: params.botUser.id,
+              chatId: auth.chatId,
+              messageId: message.message_id,
+              message: {
+                chat: { id: auth.chatId, type: "private" },
+                date: message.date,
+                message_thread_id: message.message_thread_id,
+              },
+              contextThread: auth.threadSpec,
+              inboundDmTopicId: auth.threadSpec.id,
+              historyEligible: false,
+            });
+          },
+        }
+      : {}),
     tableMode,
     chunkMode,
     linkPreview: runtimeTelegramCfg.linkPreview,

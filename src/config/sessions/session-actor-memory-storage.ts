@@ -236,11 +236,19 @@ export function createSessionActorMemoryStorage(options: {
           for (const [sessionKey, state] of changed) {
             const previous = sessions.get(sessionKey)?.state;
             if (state) {
-              if (!isDeepStrictEqual(previous?.hot.entry, state.hot.entry)) {
+              // The patch applies to the target only. Maintenance can also touch
+              // other sessions in this transaction. Relink each session once.
+              const threadOwnerId =
+                sessionKey === target.sessionKey ? context.entryPatchThreadOwnerId : undefined;
+              if (
+                threadOwnerId !== undefined ||
+                !isDeepStrictEqual(previous?.hot.entry, state.hot.entry)
+              ) {
                 syncSessionActorMemoryConversations(
                   state,
                   context.editConversations(),
                   previous?.hot.entry,
+                  { threadOwnerId },
                 );
               }
               options.prepareInstall(state);

@@ -68,7 +68,8 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
   const target = readTelegramChatId(params);
   if (
     (target && parseTelegramTarget(target).directMessagesTopicId !== undefined) ||
-    params.directMessagesTopicId !== undefined || params.direct_messages_topic_id !== undefined
+    params.directMessagesTopicId !== undefined ||
+    params.direct_messages_topic_id !== undefined
   ) {
     throw new Error("Telegram topic edits require a forum or private topic, not a channel inbox.");
   }
@@ -76,16 +77,27 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
 }
 
 export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
-  const raw = params.threadId;
-  if (typeof raw !== "string" || !raw.includes(":")) {
+  const raw = readStringOrNumberParam(params, "threadId");
+  if (!raw?.includes(":")) {
     return readTelegramThreadId(params);
   }
+  // Native sends and polls prefer messageThreadId even when a second ID
+  // names a different chat. Validate the scope only if it actually wins.
+  const native = readTelegramPositiveIntegerParam(params, "messageThreadId");
+  if (native !== undefined) {
+    return native;
+  }
   const id = parseTelegramThreadId(raw);
-  const target = readStringParam(params, "target", { required: true });
-  if (!id || id < 0 || parseTelegramTarget(raw).chatId !== parseTelegramTarget(target).chatId) {
+  if (!id || id < 0 || !Number.isSafeInteger(id)) {
     throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
   }
-  return readTelegramThreadId({ ...params, threadId: id });
+  const chatId = parseTelegramTarget(raw).chatId;
+  return (to: string) => {
+    if (chatId !== parseTelegramTarget(to).chatId) {
+      throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
+    }
+    return id;
+  };
 }
 
 export function readTelegramThreadControlTarget(
@@ -137,25 +149,6 @@ export function readTelegramThreadControlTarget(
     );
   }
   return { chatId, threadId };
-}
-
-export function assertTelegramTopicDeleteConfirmation(
-  params: Record<string, unknown>,
-  accountId: string,
-  target: { chatId: string; threadId: number },
-  botUserId?: number,
-) {
-  const direct = !target.chatId.startsWith("-");
-  if (direct && !botUserId) {
-    throw new Error("Check the configured bot account before deleting a private topic.");
-  }
-  const actor = direct ? `${accountId}:bot:${botUserId}` : accountId;
-  const confirmation = `${actor}:${target.chatId}:topic:${target.threadId}`;
-  if (readStringParam(params, "confirmDelete") !== confirmation) {
-    throw new Error(
-      `Deleting this topic permanently removes every message in it. Verify the account and destination, then pass --confirm-delete ${confirmation}.`,
-    );
-  }
 }
 
 export function readTelegramReplyToMessageId(params: Record<string, unknown>) {

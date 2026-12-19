@@ -2,18 +2,21 @@ import type { Message } from "grammy/types";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import { resolveChannelGroupPolicy } from "openclaw/plugin-sdk/channel-policy";
 import { hasControlCommand } from "openclaw/plugin-sdk/command-detection";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
+import {
+  expandTelegramAllowFromWithAccessGroups,
+  resolveTelegramDmAllow,
+} from "./access-groups.js";
 import { mergeTelegramAccountConfig } from "./account-config.js";
-import { normalizeAllowFrom } from "./bot-access.js";
-import { getTelegramTextParts } from "./bot/helpers.js";
+import { normalizeAllowFrom, resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
+import { getTelegramTextParts, resolveTelegramGroupAllowFromContext } from "./bot/helpers.js";
 import {
   evaluateTelegramGroupBaseAccess,
   evaluateTelegramGroupPolicyAccess,
 } from "./group-access.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
-import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
+import { decideTelegramDmAccess, resolveTelegramCommandIngressAuthorization } from "./ingress.js";
 import {
   isTelegramMessageFromCurrentBot,
   type TelegramCachedMessageNode,
@@ -66,6 +69,63 @@ export async function isTelegramHistoryNodeAllowed(
     senderId: msg.from?.id == null ? "" : String(msg.from.id),
     message: msg,
   });
+}
+
+export async function assertTelegramDmListingAllowed(
+  params: TelegramHistoryScope & { senderId: string; telegramCfg: TelegramAccountConfig },
+) {
+  const { cfg, accountId, chatId, threadId, senderId, telegramCfg } = params;
+  const context = await resolveTelegramGroupAllowFromContext({
+    cfg,
+    accountId,
+    chatId,
+    senderId,
+    isGroup: false,
+    messageThreadId: threadId,
+    dmPolicy: telegramCfg.dmPolicy,
+    allowFrom: telegramCfg.allowFrom,
+    resolveTelegramGroupConfig: (id, topic) =>
+      resolveTelegramScopedGroupConfig(telegramCfg, id, topic),
+  });
+  params.assertCurrent?.();
+  const base = evaluateTelegramGroupBaseAccess({
+    ...context,
+    senderId,
+    enforceAllowOverride: true,
+    requireSenderForAllowOverride: true,
+  });
+  const blocked = "The Telegram DM policy blocks this chat. Try an enabled conversation.";
+  if (!base.allowed) {
+    if (base.reason === "group-disabled") {
+      throw new Error("This Telegram chat is disabled. Try an enabled conversation.");
+    }
+    if (base.reason === "topic-disabled") {
+      throw new Error("This private Telegram topic is disabled. Switch to an enabled topic.");
+    }
+    throw new Error(blocked);
+  }
+  const dmPolicy = resolveTelegramEffectiveDmPolicy({
+    isGroup: false,
+    groupConfig: context.groupConfig,
+    dmPolicy: telegramCfg.dmPolicy,
+  });
+  const { effectiveAllow } = await resolveTelegramDmAllow({
+    cfg,
+    accountId,
+    senderId,
+    allowFrom: telegramCfg.allowFrom,
+    groupAllowOverride: context.groupAllowOverride,
+    storeAllowFrom: context.storeAllowFrom,
+    dmPolicy,
+  });
+  params.assertCurrent?.();
+  const access = await decideTelegramDmAccess(
+    { accountId, dmPolicy, effectiveDmAllow: effectiveAllow },
+    senderId,
+  );
+  if (access.decision !== "allow") {
+    throw new Error(blocked);
+  }
 }
 
 export async function isTelegramHistorySenderAllowed(

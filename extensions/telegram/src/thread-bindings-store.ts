@@ -10,6 +10,11 @@ type TelegramBindingTargetKind = "subagent" | "acp" | "session";
 export type TelegramThreadBindingRecord =
   AccountScopedConversationBindingRecord<TelegramBindingTargetKind> & {
     botUserId?: number;
+    topicEndpoint?: string;
+    // Process-local visibility follows the live record through touches. The
+    // stored row stays account-owned and sanitizeStoredBinding omits this.
+    topicVisibility?: { key: string; deleted?: true };
+    unverifiedPrivateTopic?: true;
     idleTimeoutMs?: number;
     maxAgeMs?: number;
     metadata?: Record<string, unknown>;
@@ -17,6 +22,8 @@ export type TelegramThreadBindingRecord =
 
 export type TelegramThreadBindingManager = {
   accountId: string;
+  readonly topicEndpoint: string;
+  currentBotUserId: () => number | undefined;
   shouldPersistMutations: () => boolean;
   getIdleTimeoutMs: () => number;
   getMaxAgeMs: () => number;
@@ -52,17 +59,39 @@ export type TelegramThreadBindingManager = {
   stop: () => Promise<void>;
 };
 
-/** Bind cleanup to the captured generation, without persisting the session key in progress. */
 export function telegramBindingRevision(record: TelegramThreadBindingRecord) {
   const { accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey } = record;
-  return sha256Hex(JSON.stringify([accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey]));
+  return sha256Hex(
+    JSON.stringify([
+      accountId,
+      conversationId,
+      record.topicEndpoint,
+      botUserId,
+      boundAt,
+      targetKind,
+      targetSessionKey,
+    ]),
+  );
 }
 
 export function resolveStoredBindingKey(params: {
   accountId: string;
   conversationId: string;
+  topicEndpoint?: string;
+  botUserId?: number;
 }): string {
-  return sha256Hex(`${params.accountId}\0${params.conversationId}`).slice(0, 32);
+  // Separate overlapping topic IDs on disk, including private topics on different bots.
+  // Shipped bindings have no endpoint and keep their original account/address keys.
+  const address = `${params.accountId}\0${params.conversationId}`;
+  const key = params.topicEndpoint
+    ? JSON.stringify([
+        params.accountId,
+        params.conversationId,
+        params.topicEndpoint,
+        params.botUserId,
+      ])
+    : address;
+  return sha256Hex(key).slice(0, 32);
 }
 
 export function normalizeMetadataForStore(
@@ -106,8 +135,15 @@ export function sanitizeStoredBinding(
     boundAt,
     lastActivityAt,
   };
-  if (entry?.botUserId !== undefined && Number.isSafeInteger(entry.botUserId) && entry.botUserId > 0) {
+  if (
+    entry?.botUserId !== undefined &&
+    Number.isSafeInteger(entry.botUserId) &&
+    entry.botUserId > 0
+  ) {
     record.botUserId = entry.botUserId;
+  }
+  if (typeof entry?.topicEndpoint === "string") {
+    record.topicEndpoint = entry.topicEndpoint;
   }
   if (typeof entry?.idleTimeoutMs === "number" && Number.isFinite(entry.idleTimeoutMs)) {
     record.idleTimeoutMs = Math.max(0, Math.floor(entry.idleTimeoutMs));

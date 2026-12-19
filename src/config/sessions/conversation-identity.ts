@@ -14,6 +14,7 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
+import { buildGroupDisplayName } from "./group-display.js";
 import {
   canonicalTelegramGeneralTopicAddress,
   isTelegramGroupDeliveryAddress,
@@ -34,6 +35,7 @@ export type ConversationIdentity = {
   nativeChannelId?: string;
   nativeDirectUserId?: string;
   label?: string;
+  fallbackLabel?: string;
   metadata?: Record<string, unknown>;
 };
 
@@ -120,7 +122,7 @@ export function buildConversationIdentity(params: {
   }
   const accountId = normalizeOptionalAccountId(params.accountId) ?? "default";
   const rawParent = normalizeText(params.parentConversationRef);
-  const parentConversationRef = rawParent
+  const parent = rawParent
     ? rawParent.startsWith("conv_")
       ? rawParent
       : buildConversationRef({
@@ -131,13 +133,27 @@ export function buildConversationIdentity(params: {
         })
     : undefined;
   const threadId = normalizeThreadId(params.threadId);
+  // The remote account or endpoint can own a thread namespace. Include that
+  // parent in both the public ref and SQLite's unique address so reusing a
+  // topic number never reassigns existing session links to another owner.
+  const owner = normalizeText(params.metadata?.threadOwnerId);
+  const parentConversationRef = owner
+    ? buildConversationRef({
+        channel,
+        accountId,
+        kind: params.kind,
+        peerId: owner,
+        parentConversationRef: parent,
+      })
+    : parent;
   const general = canonicalTelegramGeneralTopicAddress({
     channel,
     kind: params.kind,
     peerId: routedPeerId,
     deliveryTarget: routedTarget,
     threadId,
-    parentConversationRef,
+    // An owner scopes the reference but does not make General a nested conversation.
+    parentConversationRef: parent,
   });
   const peerId = general?.peerId ?? routedPeerId;
   const deliveryTarget = general?.deliveryTarget ?? routedTarget;
@@ -167,6 +183,55 @@ export function buildConversationIdentity(params: {
   };
 }
 
+export function resolveLinkedConversationTitle(
+  current: ConversationIdentity,
+  previous: { label?: string | null; metadata?: Record<string, unknown> | null },
+  subject?: string,
+) {
+  const imported = previous.metadata?.threadSource === "imported";
+  // Parent renames can refresh a generated session label. An imported thread
+  // keeps its label and source until a name for the thread itself arrives.
+  const generated = subject && !imported ? current.fallbackLabel : undefined;
+  const label = current.label ?? generated ?? previous.label ?? current.fallbackLabel;
+  let metadata = previous.metadata;
+  if (imported && current.label) {
+    metadata = { ...metadata };
+    delete metadata.threadSource;
+  }
+  return { ...(label ? { label } : {}), ...(metadata ? { metadata } : {}) };
+}
+
+export function prepareSessionConversationIdentity(params: {
+  entry: SessionEntry;
+  previousEntry?: SessionEntry | null;
+  routeContext?: ConversationRouteContext | null;
+  threadOwnerId?: string | null;
+}) {
+  const { entry, previousEntry, routeContext, threadOwnerId } = params;
+  const identity = conversationIdentityFromSessionEntry(
+    entry,
+    routeContext ?? (threadOwnerId ? { threadOwnerId } : undefined),
+  );
+  // A route write can reuse the same session key on another server. Neither
+  // the send nor a later projection of the unchanged title names this topic.
+  const addressOnly =
+    threadOwnerId !== undefined ||
+    Boolean(
+      identity?.kind === "group" &&
+      identity.threadId &&
+      entry.topicName &&
+      previousEntry?.topicName === entry.topicName &&
+      previousEntry.displayName === entry.displayName,
+    );
+  if (identity && addressOnly) {
+    delete identity.label;
+    if (entry.subject) {
+      delete identity.fallbackLabel;
+    }
+  }
+  return { identity, addressOnly };
+}
+
 export function conversationIdentityFromSessionEntry(
   entry: SessionEntry,
   routeContext?: ConversationRouteContext | null,
@@ -188,15 +253,36 @@ export function conversationIdentityFromSessionEntry(
         kind,
       })
     : undefined;
-  return buildConversationIdentity({
+  const threadId = routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId;
+  // A group address or a Telegram forum's subject can name the session
+  // without naming the topic. Neither should displace a title from an import.
+  const generated =
+    kind !== "direct" &&
+    threadId != null &&
+    entry.groupId &&
+    !normalizeText(entry.topicName) &&
+    !normalizeText(entry.groupChannel) &&
+    !normalizeText(entry.space) &&
+    (!normalizeText(entry.subject) ||
+      (kind === "group" && isTelegramGroupDeliveryAddress(channel, deliveryTarget))) &&
+    entry.displayName ===
+      buildGroupDisplayName({ provider: channel, subject: entry.subject, key: entry.groupId });
+  const identity = buildConversationIdentity({
     channel,
     accountId: routeOwnsTarget ? deliveryContext?.accountId : origin?.accountId,
     kind,
     peerId: routeContext?.peerId ?? pairedOriginPeerId ?? deliveryTarget,
     deliveryTarget,
-    threadId: routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId,
+    threadId,
+    ...(routeContext?.threadOwnerId
+      ? { metadata: { threadOwnerId: routeContext.threadOwnerId } }
+      : {}),
     nativeChannelId: origin?.nativeChannelId,
     nativeDirectUserId: origin?.nativeDirectUserId,
-    label: entry.displayName ?? entry.label,
+    label: generated ? entry.label : (entry.displayName ?? entry.label),
   });
+  if (identity && generated && !identity.label) {
+    identity.fallbackLabel = entry.displayName;
+  }
+  return identity;
 }
