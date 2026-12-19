@@ -26,7 +26,11 @@ import {
   transcribeOpenAiCompatibleAudio,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { classifyOpenAIBaseUrl, OPENAI_API_BASE_URL } from "./base-url.js";
+import {
+  classifyOpenAIBaseUrl,
+  OPENAI_API_BASE_URL,
+  resolveOpenAIAudioBaseUrl,
+} from "./base-url.js";
 import { OPENAI_DEFAULT_AUDIO_TRANSCRIPTION_MODEL } from "./default-models.js";
 import { OPENAI_BATCH_TRANSCRIPTION_DEFAULTS } from "./model-profiles/batch-transcription.generated.js";
 
@@ -245,7 +249,7 @@ async function resolveOpenAiAudioAuth(context: AudioTranscriptionConfigContext) 
   } catch (error) {
     return { ok: false as const, error };
   }
-  return { ok: true as const, value: { auth, credential, nativeEndpoint } };
+  return { ok: true as const, value: { auth, credential } };
 }
 
 export const isOpenAiAudioConfigured: NonNullable<
@@ -259,11 +263,11 @@ export const transcribeOpenAiAudioWithContext: NonNullable<
   if (!prepared.ok) {
     return prepared;
   }
-  const { auth, credential, nativeEndpoint } = prepared.value;
+  const { auth, credential } = prepared.value;
   const transcribe = (apiKey: string) =>
     transcribeOpenAiAudio({
       ...context,
-      baseUrl: nativeEndpoint ? OPENAI_API_BASE_URL : context.baseUrl,
+      baseUrl: resolveOpenAIAudioBaseUrl(context.baseUrl),
       apiKey,
       ...(auth.mode === "api-key" ? { auth: { kind: "api-key" as const, apiKey } } : {}),
     });

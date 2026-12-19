@@ -1,5 +1,8 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const OPENAI_CODEX_RESPONSES_BASE_URL = "https://chatgpt.com/backend-api/codex";
 
@@ -88,6 +91,26 @@ export function classifyOpenAIBaseUrl(baseUrl: unknown): OpenAIEndpointKind {
   } catch {
     return "invalid";
   }
+}
+
+export function resolveOpenAIAudioBaseUrl(baseUrl?: string): string | undefined {
+  const kind = classifyOpenAIBaseUrl(baseUrl);
+  return kind === "unresolved" || kind === "platform" || kind === "chatgpt"
+    ? OPENAI_API_BASE_URL
+    : baseUrl;
+}
+
+export function resolveOpenAICatalogBaseUrl(ctx: {
+  config?: { models?: { providers?: Record<string, { baseUrl?: unknown } | undefined> } };
+  env?: Readonly<Record<string, string | undefined>>;
+}): string {
+  const configuredProvider = Object.entries(ctx.config?.models?.providers ?? {}).find(
+    ([providerId]) => normalizeLowercaseStringOrEmpty(providerId) === "openai",
+  )?.[1];
+  return (
+    normalizeOptionalString(configuredProvider?.baseUrl) ??
+    resolveOpenAIDefaultBaseUrl(ctx.env ?? process.env)
+  );
 }
 
 export function resolveOpenAIDefaultBaseUrl(

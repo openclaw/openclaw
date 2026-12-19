@@ -224,6 +224,28 @@ describe("catalog credentials for audio endpoints", () => {
     },
   );
 
+  it("uses the catalog destination for an API-only completion overlay", () => {
+    const cfg = audioConfig();
+    cfg.models = {
+      providers: { openai: { api: "openai-chatgpt-responses", baseUrl: "", models: [] } },
+    };
+    for (const resolve of resolvers) {
+      const store = audioStore();
+      expect(resolve({}, store, cfg)("openai").profileId).toBe(second);
+      delete store.profiles[second];
+      expect(resolve({}, store, cfg)("openai").apiKey).toBeUndefined();
+      expect(resolve({ OPENAI_BASE_URL: audioEndpoint }, store, cfg)("openai").profileId).toBe(
+        first,
+      );
+      const configured = structuredClone(cfg);
+      configured.models!.providers!.openai!.baseUrl =
+        "https://transcription.example.test/another/v1";
+      expect(
+        resolve({ OPENAI_BASE_URL: audioEndpoint }, store, configured)("openai").apiKey,
+      ).toBeUndefined();
+    }
+  });
+
   it.each([{ order: [] }, { order: [first] }])(
     "does not widen an explicit order after filtering ($order)",
     ({ order }) => {
@@ -251,6 +273,14 @@ describe("catalog credentials for audio endpoints", () => {
     for (const resolve of resolvers) {
       expect(resolve({}, audioStore(), cfg)("openai").profileId).toBe(second);
       const shared = structuredClone(cfg);
+      shared.tools!.media!.models![0]!.baseUrl = "https://api.openai.com";
+      expect(
+        resolve(
+          {},
+          createAuthProfileStoreFixture({ [first]: createApiKeyCredential("openai", "audio-key") }),
+          shared,
+        )("openai"),
+      ).toMatchObject({ profileId: first, discoveryApiKey: "audio-key" });
       shared.models!.providers!.openai!.baseUrl = audioEndpoint;
       delete shared.tools!.media!.models![0]!.baseUrl;
       expect(resolve({}, audioStore(), shared)("openai").profileId).toBe(first);

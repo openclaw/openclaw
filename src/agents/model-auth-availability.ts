@@ -434,12 +434,27 @@ export function createModelAuthAvailabilityResolver(
       )
     );
   };
-  const firstProfileEvidenceId = (provider: string): string | undefined => {
+  const firstProfileEvidenceId = (
+    provider: string,
+    targetForProfile: (profileId: string) => AuthTarget,
+  ): string | undefined => {
     const normalized = normalizeProvider(provider);
     const configuredOrder = findNormalizedProviderValue(params.cfg.auth?.order, normalized);
     const storedOrder = findNormalizedProviderValue(store.order, normalized);
     const candidates = configuredOrder ?? storedOrder ?? Object.keys(store.profiles);
-    return candidates.find((profileId) => hasMatchingProfileEvidence(normalized, profileId));
+    return candidates.find((profileId) => {
+      const target = targetForProfile(profileId);
+      return (
+        hasMatchingProfileEvidence(normalized, profileId) &&
+        acceptsProfile({
+          provider: normalized,
+          profileId,
+          profile: store.profiles[profileId],
+          model: target.modelId,
+          route: target,
+        })
+      );
+    });
   };
   const prepareDirectAuth = (provider: string, ref: ModelAuthAvailabilityRef) => {
     const { providerConfig: configured, ref: apiKeyRef } = resolveProviderConfigSecretInput(
@@ -969,7 +984,7 @@ export function createModelAuthAvailabilityResolver(
     const policy = directRoute ? directPolicy(auth, targetForRoute(directRoute)) : basePolicy;
     let profileIds = orderResolution.profileIds;
     if (profileIds.length === 0 && !modelLock && !routedBindingId && !policy.required) {
-      const evidenceProfileId = firstProfileEvidenceId(provider);
+      const evidenceProfileId = firstProfileEvidenceId(provider, targetForProfile);
       if (evidenceProfileId) {
         profileIds = [evidenceProfileId];
       }

@@ -5,23 +5,19 @@ import {
   DEFAULT_CONTEXT_TOKENS,
   findCatalogTemplate,
   matchesExactOrPrefix,
-  normalizeProviderId,
 } from "openclaw/plugin-sdk/provider-model-metadata";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
   ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { OPENAI_UNKNOWN_MODEL_COST } from "./account-models.js";
 import {
   isOpenAIApiBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
+  resolveOpenAICatalogBaseUrl,
   resolveOpenAICodexModelsEndpoint,
-  resolveOpenAIDefaultBaseUrl,
 } from "./base-url.js";
 import {
   normalizeOpenAICodexCatalogModel,
@@ -274,19 +270,6 @@ async function buildOpenAICodexLiveProviderConfig(params: {
 
 export function isCodexCatalogAuthMode(mode: string): boolean {
   return mode === "oauth" || mode === "token";
-}
-
-function resolveOpenAICatalogBaseUrl(ctx: {
-  config?: { models?: { providers?: Record<string, { baseUrl?: string } | undefined> } };
-  env?: Record<string, string | undefined>;
-}): string {
-  const configuredProvider = Object.entries(ctx.config?.models?.providers ?? {}).find(
-    ([providerId]) => normalizeProviderId(providerId) === PROVIDER_ID,
-  )?.[1];
-  return (
-    normalizeOptionalString(configuredProvider?.baseUrl) ??
-    resolveOpenAIDefaultBaseUrl(ctx.env ?? process.env)
-  );
 }
 
 async function applyPlatformModelDefaults(

@@ -419,6 +419,7 @@ describe("provider-owned audio transcription", () => {
   );
 
   it.each([
+    ["https://api.openai.com", "https://api.openai.com/v1/audio/transcriptions"],
     ["https://api.openai.com/v1", "https://api.openai.com/v1/audio/transcriptions"],
     ["https://chatgpt.com/backend-api/codex", "https://api.openai.com/v1/audio/transcriptions"],
     ["https://custom.example/v1", "https://custom.example/v1/audio/transcriptions"],

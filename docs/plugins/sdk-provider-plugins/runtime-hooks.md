@@ -19,25 +19,13 @@ The lightweight `provider-policy-api` artifact resolves model routes through
 `resolveModelRoutes`. Its context and result types are exported by
 `openclaw/plugin-sdk/provider-model-types`.
 
-`ProviderResolveModelRoutesContext.routeIntent` carries prepared, secret-free
-consumer intent: an optional `runtimeId`, an optional `authRequirement`
-(`"subscription"` or `"api-key"`), and `source` (`"explicit"` or `"inherited"`).
-The host projects existing model/provider policy and inherited agent defaults;
-plugins must not reload config or credentials to reconstruct it. This fact does
-not grant credential access or change which runtimes can execute a route.
+`ProviderResolveModelRoutesContext.routeIntent` carries prepared, secret-free intent: optional `runtimeId` and `authRequirement` (`"subscription"` or `"api-key"`), and `source` (`"explicit"` or `"inherited"`). The host derives it from model/provider policy and inherited agent defaults. Plugins must not reconstruct it from config or credentials. It grants neither credential access nor runtime eligibility.
 
-A `ProviderModelRouteResolution` with `kind: "routes"` can set
-`preferredAuthRequirement`. Core applies that preference only when both
-authentication classes have eligible profiles and selection is automatic.
-Preparation and availability apply the same precedence: required consumer or
-provider profile bindings select the account; configured provider authentication
-constrains automatic selection to that billing route; explicit auth order ranks
-the remaining eligible profiles. Inherited `routeIntent` and
-`preferredAuthRequirement` only break ties after those choices. An environment
-credential supplies fallback material without clearing configured authentication;
-its mode is inferred only when no mode is configured. A preference does not create
-a credential or make an unavailable or cooldown-blocked profile eligible.
-Single-class selection keeps its existing behavior.
+For `kind: "routes"`, `preferredAuthRequirement` breaks ties only during automatic selection with eligible profiles for both authentication classes. Required consumer/provider bindings select the account; configured authentication constrains automatic billing routes; explicit auth order ranks remaining eligible profiles. Inherited intent is also a tie-breaker. Environment credentials cannot clear configured authentication; infer their mode only when none is configured. Preferences cannot create credentials or revive unavailable/cooldown-blocked profiles. Single-class behavior is unchanged.
+
+Providers can export pure, synchronous `normalizeMediaRequestBaseUrl({ provider, capability, baseUrl })` for `capability: "audio"`. Return the exact execution base URL, or `undefined` to preserve it. Perform no I/O or auth lookup, and preserve distinctions between custom endpoints.
+
+`capability: "catalog"` resolves the API-key catalog endpoint using its configured, environment and default URL precedence.
 
 Candidate order remains separate from credential precedence, and
 `runtimePolicy.compatibleIds` continues to describe execution compatibility.

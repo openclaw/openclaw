@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import {
+  resolveAgentCredentialMapFromStore,
+  resolveUsableAgentCredentialModes,
+} from "../../agents/agent-auth-credentials.js";
+import { createApiKeyCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { configForProviders } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -16,6 +21,7 @@ import {
   listModels,
   providerCatalogEntry,
   createModelsListTestContext,
+  modelAuthStore,
 } from "./models-list-result.openai-routes.test-support.js";
 import * as runtimeChoices from "./models-list-runtime-choices.js";
 
@@ -35,6 +41,42 @@ const IMPLICIT_OPENCLAW_RUNTIME = {
 } as const;
 
 describe("models.list OpenAI routes", () => {
+  it("does not promote a private audio profile into provider-wide runtime readiness", async () => {
+    const profileId = "openai:audio";
+    const cfg: OpenClawConfig = {
+      tools: {
+        media: {
+          audio: { baseUrl: "https://transcription.example.test/v1" },
+          models: [{ provider: "openai", profile: profileId, capabilities: ["audio"] }],
+        },
+      },
+    };
+    const store = modelAuthStore({
+      [profileId]: createApiKeyCredential("openai", "synthetic-private-key"),
+    });
+    const selectedProfileIds = new Map<string, string>();
+    const credentials = resolveAgentCredentialMapFromStore(store, {
+      config: cfg,
+      selectedProfileIds,
+    });
+    await withEnvAsync(WITHOUT_OPENAI_ENV_AUTH, async () => {
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: [catalogEntry("gpt-5.5", "openai-responses")],
+        catalogComplete: true,
+        preparedAuthStore: store,
+        preparedAuthModes: resolveUsableAgentCredentialModes(credentials, selectedProfileIds),
+      });
+      const result = await buildModelsListResult({
+        source: { kind: "gateway", context },
+        params: { view: "all", includeDefaultModels: false },
+      });
+      expect(result.models).toMatchObject([
+        { provider: "openai", id: "gpt-5.5", available: false },
+      ]);
+    });
+  });
+
   it("only prepares the requested provider's rows in a full catalog refresh", async () => {
     const context = createModelsListTestContext({
       catalog: [

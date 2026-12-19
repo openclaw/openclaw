@@ -8,6 +8,10 @@ import type { SecretRef } from "../config/types.secrets.js";
 import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
+  resolveAgentCredentialMapFromStore,
+  resolveUsableAgentCredentialModes,
+} from "./agent-auth-credentials.js";
+import {
   createApiKeyCredential,
   createUnresolvedOAuthCredential,
   createOAuthRefreshCredential,
@@ -712,20 +716,35 @@ it("does not advertise public model availability from a private audio profile or
   };
   const store = authStore({ [profileId]: keyProfile("private-key") });
   const ref = { modelId: "gpt-5.5", ...platformRoute };
+  const selectedProfileIds = new Map<string, string>();
+  const preparedRuntimeAuthModes = resolveUsableAgentCredentialModes(
+    resolveAgentCredentialMapFromStore(store, { config: cfg, selectedProfileIds }),
+    selectedProfileIds,
+  );
   expectAuth({ cfg, store, ref }).toMatchObject({ availability: false });
+  expectAuth({ cfg, store, ref, env: {}, preparedRuntimeAuthModes }).toMatchObject({
+    availability: false,
+  });
   expectAuth({
     cfg,
     store,
     ref,
     preparedRuntimeAuthMaterializations: [materialization("gpt-5.5", "api-key", profileId)],
   }).toMatchObject({ availability: false });
+  const env = { OPENAI_API_KEY: "environment-key" };
+  expectAuth({ cfg, store, ref, env }).toMatchObject({
+    availability: true,
+    evidence: "environment",
+  });
   store.profiles["openai:chat"] = keyProfile("chat-key");
-  expectAuth({ cfg, store, ref }).toMatchObject({
+  expectAuth({ cfg, store, ref, preparedRuntimeAuthModes }).toMatchObject({
     availability: true,
     selectedProfileId: "openai:chat",
   });
+  store.order = { openai: [] };
+  expectAuth({ cfg, store, ref, env }).toMatchObject({ availability: false });
   store.order = { openai: [profileId] };
-  expectAuth({ cfg, store, ref }).toMatchObject({ availability: false });
+  expectAuth({ cfg, store, ref, env }).toMatchObject({ availability: false });
   expectAuth({ cfg, store, ref: { ...ref, pinnedProfileId: profileId } }).toMatchObject({
     availability: true,
     selectedProfileId: profileId,

@@ -145,7 +145,10 @@ vi.mock("./prepared-model-catalog-worker.js", async (importOriginal) => ({
           getPreparedModelFullCatalogAuth(catalog) ?? {
             providerAuthLabels: new Map(),
             authStore: factoryArgs[0].agentFacts.authStore,
-            authModes: resolveUsableAgentCredentialModes(factoryArgs[0].agentFacts.credentials),
+            authModes: resolveUsableAgentCredentialModes(
+              factoryArgs[0].agentFacts.credentials,
+              factoryArgs[0].agentFacts.selectedProfileIds,
+            ),
             credentials: factoryArgs[0].agentFacts.credentials,
           },
         );

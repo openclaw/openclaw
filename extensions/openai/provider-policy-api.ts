@@ -7,6 +7,7 @@ import type {
   ModelApi,
   ModelProviderConfig,
   ProviderFastModePolicyContext,
+  ProviderModelAuthPolicyContext,
   ProviderModelRouteCandidate,
   ProviderModelRouteResolution,
   ProviderModelRouteSource,
@@ -20,6 +21,8 @@ import {
   classifyOpenAIBaseUrl,
   OPENAI_API_BASE_URL,
   OPENAI_CODEX_RESPONSES_BASE_URL,
+  resolveOpenAIAudioBaseUrl,
+  resolveOpenAICatalogBaseUrl,
 } from "./base-url.js";
 import {
   isOpenAIDualRouteModelId,
@@ -35,6 +38,14 @@ import { resolveOpenAIServiceTierPolicy } from "./service-tier-policy.js";
 import { resolveUnifiedOpenAIThinkingProfile } from "./thinking-policy.js";
 
 export { resolveModelAuthPolicy } from "./model-auth-policy.js";
+
+export function normalizeMediaRequestBaseUrl(
+  ctx: Pick<ProviderModelAuthPolicyContext, "provider" | "capability" | "baseUrl">,
+): string | undefined {
+  return ctx.provider.trim().toLowerCase() === "openai" && ctx.capability === "audio"
+    ? resolveOpenAIAudioBaseUrl(ctx.baseUrl)
+    : undefined;
+}
 
 export function resolveServiceTiers(
   ctx: ProviderFastModePolicyContext,
@@ -565,6 +576,26 @@ function resolveModelRouteCandidates(
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution {
+  if (
+    context.capability === "catalog" &&
+    context.provider.trim().toLowerCase() === OPENAI_PROVIDER_ID
+  ) {
+    const baseUrl = resolveOpenAICatalogBaseUrl({
+      config: { models: { providers: { [context.provider]: context.configuredProvider } } },
+      env: context.env,
+    });
+    return {
+      kind: "routes",
+      routes: [
+        {
+          api: OPENAI_RESPONSES_API,
+          baseUrl: classifyOpenAIBaseUrl(baseUrl) === "platform" ? OPENAI_API_BASE_URL : baseUrl,
+          authRequirement: "api-key",
+          requestTransportOverrides: context.requestTransportOverrides ?? "none",
+        },
+      ],
+    };
+  }
   if (context.capability === "decision") {
     const baseUrl =
       firstRouteBaseUrl(context.configuredModel?.baseUrl) ??

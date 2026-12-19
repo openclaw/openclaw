@@ -228,7 +228,7 @@ async function runCatalogRequest(
         kind: "auth-refresh",
         authStore,
         credentials,
-        authModes: resolveUsableAgentCredentialModes(credentials),
+        authModes: resolveUsableAgentCredentialModes(credentials, selectedProfileIds),
       };
     }
     const { prepareAgentCatalogSource } =
@@ -510,7 +510,7 @@ async function runCatalogRequest(
               }),
             ),
       authStore,
-      authModes: resolveUsableAgentCredentialModes(catalogCredentials),
+      authModes: resolveUsableAgentCredentialModes(catalogCredentials, selectedProfileIds),
     };
     work.beginClose();
     await work.runWhenIdle(() => undefined);

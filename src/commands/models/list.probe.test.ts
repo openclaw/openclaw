@@ -481,3 +481,21 @@ it("recognizes inferred audio capabilities without treating a token as public ch
   ]);
   expect(mocks.runner).not.toHaveBeenCalled();
 });
+
+it("keeps native audio subscription credentials available for a chat check", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      [audioProfileId]: { type: "token", provider: "openai", token: "native-audio-token" },
+    },
+  });
+  const cfg = privateAudioConfig();
+  cfg.tools!.media!.models![0]!.baseUrl = "https://api.openai.com/v1";
+  const report = await probe.runAuthProbes(probeInput(cfg, { profileIds: [audioProfileId] }));
+  expect(report.results).toMatchObject([
+    { profileId: audioProfileId, model: "openai/gpt-5.5", status: "ok" },
+  ]);
+  expect(mocks.runner).toHaveBeenCalledWith(
+    expect.objectContaining({ authProfileId: audioProfileId }),
+  );
+});

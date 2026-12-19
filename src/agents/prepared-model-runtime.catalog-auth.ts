@@ -460,7 +460,10 @@ export async function prepareInitialModelCatalogAuth(
   return {
     authStore: agentFacts.authStore,
     credentials: agentFacts.credentials,
-    authModes: resolveUsableAgentCredentialModes(agentFacts.credentials),
+    authModes: resolveUsableAgentCredentialModes(
+      agentFacts.credentials,
+      agentFacts.selectedProfileIds,
+    ),
     providerAuthLabels,
   };
 }
@@ -540,16 +543,20 @@ export function createNativeLoginRecheck(
         signal.throwIfAborted();
         owner.assertCurrent();
         const current = owner.readAuth();
+        const selectedProfileIds = new Map<string, string>();
         Object.assign(
           credentials,
-          resolveAgentCredentialMapFromStore(current.authStore, { config: input.config }),
+          resolveAgentCredentialMapFromStore(current.authStore, {
+            config: input.config,
+            selectedProfileIds,
+          }),
         );
         const auth = replacePreparedModelCatalogAuth(
           current,
           {
             authStore: current.authStore,
             credentials,
-            authModes: resolveUsableAgentCredentialModes(credentials),
+            authModes: resolveUsableAgentCredentialModes(credentials, selectedProfileIds),
           },
           (provider) => providerIds.includes(owner.normalizeProvider(provider)),
         );

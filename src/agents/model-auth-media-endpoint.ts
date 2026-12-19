@@ -6,7 +6,10 @@ import { normalizeMediaProviderId } from "../../packages/media-understanding-com
 import { MODEL_APIS } from "../config/model-config-vocabulary.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveEffectiveMediaEntryCapabilities } from "../media-understanding/entry-capabilities.js";
+import {
+  resolveConfiguredMediaEntryCapabilities,
+  resolveEffectiveMediaEntryCapabilities,
+} from "../media-understanding/entry-capabilities.js";
 import { buildMediaUnderstandingCapabilityRegistry } from "../media-understanding/provider-capability-registry.js";
 import { resolveProviderRequestEndpoint } from "../media-understanding/provider-request-endpoint.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
@@ -40,7 +43,9 @@ export function createMediaEndpointProfileFilter(params: {
     (entry) =>
       (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" && entry.profile?.trim(),
   );
-  const registry = bindings.length ? buildMediaUnderstandingCapabilityRegistry(cfg) : new Map();
+  const registry = bindings.some((entry) => !resolveConfiguredMediaEntryCapabilities(entry))
+    ? buildMediaUnderstandingCapabilityRegistry(cfg)
+    : new Map();
   const selection = {
     cfg,
     agentId: params.agentId,
@@ -76,16 +81,14 @@ export function createMediaEndpointProfileFilter(params: {
       : undefined;
     const configured = findNormalizedProviderValue(cfg.models?.providers, provider);
     const surface = resolveProviderModelPolicySurface(provider);
-    const resolveRoutes = createProviderModelRoutesResolver({
-      provider,
-      config: cfg,
-      env: params.env,
-      surface,
-    });
-    const initial =
+    const resolveRoutes =
       model || observed
-        ? resolveRoutes({ modelId: model, observedRoutes: observed ? [observed] : undefined })
-        : null;
+        ? createProviderModelRoutesResolver({ provider, config: cfg, env: params.env, surface })
+        : undefined;
+    const initial = resolveRoutes?.({
+      modelId: model,
+      observedRoutes: observed ? [observed] : undefined,
+    });
     if (initial && initial.kind !== "indeterminate") {
       return initial.kind === "routes" ? initial.routes : [];
     }
@@ -114,17 +117,17 @@ export function createMediaEndpointProfileFilter(params: {
         alias?.baseUrl ??
         defaults?.baseUrl,
     };
-    const resolution =
-      model || observed
-        ? resolveRoutes({ modelId: model, observedRoutes: [route] })
-        : surface?.resolveModelRoutes?.({
-            provider,
-            configuredProvider: configured
-              ? { api: configured.api, baseUrl: configured.baseUrl }
-              : undefined,
-            observedRoutes: [route],
-            env: params.env ?? process.env,
-          });
+    const resolution = resolveRoutes
+      ? resolveRoutes({ modelId: model, observedRoutes: [route] })
+      : surface?.resolveModelRoutes?.({
+          provider,
+          capability: "catalog",
+          configuredProvider: configured
+            ? { api: configured.api, baseUrl: configured.baseUrl }
+            : undefined,
+          observedRoutes: [route],
+          env: params.env ?? process.env,
+        });
     return resolution?.kind === "routes"
       ? resolution.routes
       : !surface?.resolveModelRoutes
@@ -165,6 +168,13 @@ export function createMediaEndpointProfileFilter(params: {
     ) {
       return true;
     }
+    const declaredPolicy = resolveProviderModelPolicySurface(provider)?.resolveModelAuthPolicy?.({
+      provider,
+      mode: target.profile.type,
+    });
+    if (declaredPolicy?.compatible && declaredPolicy.authRequirement === "subscription") {
+      return true;
+    }
     const routes = routesFor(provider, target.model, target.route).filter((route) => {
       const policy = resolveProviderModelAuthPolicy({
         provider,
@@ -185,16 +195,23 @@ export function createMediaEndpointProfileFilter(params: {
       return true;
     }
     const elsewhere = uses.every((entry) => {
+      const providerId = normalizeMediaProviderId(entry.provider ?? "");
       const { baseUrl } = resolveProviderRequestEndpoint({
         cfg,
         entry,
         config: cfg.tools?.media?.audio,
-        providerId: normalizeMediaProviderId(entry.provider ?? ""),
+        providerId,
       });
+      const endpoint =
+        resolveProviderModelPolicySurface(providerId)?.normalizeMediaRequestBaseUrl?.({
+          provider: providerId,
+          capability: "audio",
+          baseUrl,
+        }) ?? baseUrl;
       return Boolean(
-        baseUrl?.trim() &&
-        URL.parse(baseUrl) &&
-        routes.every((route) => !modelTransportRoutesPhysicallyMatch(route, { baseUrl })),
+        endpoint?.trim() &&
+        URL.parse(endpoint) &&
+        routes.every((route) => !modelTransportRoutesPhysicallyMatch(route, { baseUrl: endpoint })),
       );
     });
     if (!elsewhere) {

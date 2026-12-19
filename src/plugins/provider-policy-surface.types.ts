@@ -52,6 +52,9 @@ export type InspectEmbeddingProviderSetup = (params: {
 }) => EmbeddingProviderSetupInspection | null | Promise<EmbeddingProviderSetupInspection | null>;
 
 export type ProviderPolicySurface = ProviderModelProfilePolicy & {
+  normalizeMediaRequestBaseUrl?: (
+    ctx: Pick<ProviderModelAuthPolicyContext, "provider" | "capability" | "baseUrl">,
+  ) => string | undefined;
   resolveModelAuthPolicy?: (
     ctx: ProviderModelAuthPolicyContext,
   ) => ProviderModelAuthPolicy | undefined;

@@ -26,6 +26,7 @@ const PROVIDER_POLICY_HOOK_KEYS = [
   "resolveModelProfileClasses",
   "prepareModelProfileExtraParams",
   "resolveModelAuthPolicy",
+  "normalizeMediaRequestBaseUrl",
   "resolveFastModeSupport",
   "resolveServiceTiers",
   "normalizeConfig",

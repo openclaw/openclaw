@@ -34,11 +34,12 @@ const AGENT_SECRET_REF_CONFIGURED_MARKER = "openclaw-secret-ref-configured";
 
 export function resolveUsableAgentCredentialModes(
   credentials: Readonly<AuthStorageData>,
+  selectedProfileIds?: ReadonlyMap<string, string>,
 ): PreparedAgentCredentialModes {
   const modes: Record<string, PreparedAgentCredentialMode> = {};
   for (const [rawProvider, credential] of Object.entries(credentials)) {
     const provider = normalizeProviderId(rawProvider);
-    if (!provider) {
+    if (!provider || selectedProfileIds?.has(provider)) {
       continue;
     }
     if (
