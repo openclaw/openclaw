@@ -28,6 +28,7 @@ import type {
   SessionMessageRewriteCommitted,
   SessionMessageRewriteSelection,
 } from "./session-transcript-mutation.types.js";
+import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import type { SessionLifecycleRevisionExpectation } from "./session-transcript-turn-lifecycle.types.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
@@ -171,7 +172,10 @@ async function rewritePreparedTranscriptMessage<T>(
         }),
       );
     },
-    onCommitted: ({ result }) => {
+    onCommitted: ({ result, projectionNeedsReconcile }) => {
+      if (projectionNeedsReconcile) {
+        startSessionTranscriptIndexReconcile({ ...database, preferredSessionId: scope.sessionId });
+      }
       // SAFETY: The typed preparer or closed projection owns the replacement message.
       return result as MessageRewriteResult<T> | null;
     },
