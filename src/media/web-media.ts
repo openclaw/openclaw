@@ -510,6 +510,18 @@ export async function optimizeImageBufferForWebMedia(params: {
   });
 }
 
+export function resolveWebMediaSourceReadCap(
+  maxBytes: number | undefined,
+  optimizeImages = true,
+): number {
+  if (maxBytes === undefined) {
+    return maxBytesForKind("document");
+  }
+  return optimizeImages
+    ? Math.max(maxBytes, IMAGE_OPTIMIZE_HEADROOM_FACTOR * maxBytesForKind("image"))
+    : maxBytes;
+}
+
 async function loadWebMediaInternal(
   mediaUrlInput: string,
   options: WebMediaOptions = {},
@@ -579,14 +591,7 @@ async function loadWebMediaInternal(
     };
   };
 
-  const defaultSourceReadCap = maxBytesForKind("document");
-  const imageOptimizeHeadroom = IMAGE_OPTIMIZE_HEADROOM_FACTOR * maxBytesForKind("image");
-  const sourceReadCap =
-    maxBytes === undefined
-      ? defaultSourceReadCap
-      : optimizeImages
-        ? Math.max(maxBytes, imageOptimizeHeadroom)
-        : maxBytes;
+  const sourceReadCap = resolveWebMediaSourceReadCap(maxBytes, optimizeImages);
 
   if (hasHttpUrlPrefix(mediaUrl)) {
     const dispatcherPolicy: PinnedDispatcherPolicy | undefined = proxyUrl
