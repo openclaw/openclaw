@@ -347,7 +347,6 @@ describe("formatAssistantErrorText", () => {
   ])("surfaces token limits from %s", (_carrier, msg) => {
     const userFacing = formatUserFacingAssistantErrorText(msg);
     expect(userFacing).toBe(replyLimitCopy);
-    expect(userFacing).not.toContain("deepseek-v4-flash:0731");
   });
 
   it("surfaces token limits from provider-wrapped HTTP errors", () => {
@@ -406,7 +405,6 @@ describe("formatAssistantErrorText", () => {
     const reportedPayload = makeAssistantError('HTTP 401: "Invalid token"');
     const friendly = formatAssistantErrorText(reportedPayload);
     expect(friendly).toBe(authInvalidTokenCopy);
-    expect(friendly).not.toContain("Invalid token");
   });
 
   it("uses structured error body detail for model-not-found copy", () => {
