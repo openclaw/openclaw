@@ -171,3 +171,35 @@ export function resolveProviderIdForAuth(
     )?.target ?? normalized
   );
 }
+
+/**
+ * Collect configured provider ids whose only credential route is an auth alias to
+ * another provider in the already-derived direct credential set (the output of
+ * `collectPreparedModelRuntimeProviderIds` with credential providers included).
+ * Reusing that set keeps one source of truth for "holds a usable discovery
+ * credential"; alias eligibility itself stays with the existing
+ * `resolveProviderIdForAuth` trust and endpoint rules.
+ */
+export function collectConfiguredAuthAliasCredentialProviderIds(params: {
+  config: OpenClawConfig;
+  directCredentialProviderIds: readonly string[];
+  lookup?: ProviderAuthAliasLookupParams;
+}): string[] {
+  const directCredentialProviderIds = new Set(
+    params.directCredentialProviderIds
+      .map((providerId) => normalizeProviderId(providerId))
+      .filter((providerId) => providerId !== ""),
+  );
+  const providerIds = new Set<string>();
+  for (const rawProviderId of Object.keys(params.config.models?.providers ?? {})) {
+    const providerId = normalizeProviderId(rawProviderId);
+    if (!providerId || directCredentialProviderIds.has(providerId)) {
+      continue;
+    }
+    const target = resolveProviderIdForAuth(providerId, params.lookup);
+    if (target !== providerId && directCredentialProviderIds.has(target)) {
+      providerIds.add(providerId);
+    }
+  }
+  return [...providerIds].toSorted((left, right) => left.localeCompare(right));
+}
