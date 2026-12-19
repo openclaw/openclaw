@@ -61,8 +61,10 @@ Global discovery diagnostics go to stderr, including with `--json`. This explain
 SDK import failures appear in the existing plugin error output and Doctor's
 plugin diagnostics. The diagnostic names the plugin, imported
 `openclaw/plugin-sdk/*` API, running core version, and build version when known.
-For an official plugin, run `openclaw plugins update <id>`. A running Gateway applies
-the update before the command completes; otherwise it loads the update at its next start.
+For an official plugin, stop the Gateway through its service owner.
+Run `openclaw plugins update <id>` with the same config and state directory, then
+start the Gateway again to load the updated plugin.
+See [Update](/cli/plugins/uninstall-and-update#update).
 If the error identifies a nested SDK, the plugin bundles an incompatible
 OpenClaw SDK; update the plugin or contact its author.
 
