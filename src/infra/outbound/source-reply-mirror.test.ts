@@ -156,6 +156,44 @@ it.each([
   expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
 });
 
+type QuotedReplyCase = {
+  quoted?: string;
+  chatType?: "direct" | "group";
+  threadTs?: string;
+  deliveredTo?: string;
+};
+it.each<[string, QuotedReplyCase, boolean]>([
+  ["direct chat quoting a steered message", {}, true],
+  ["direct chat quoting the run's own message", { quoted: "wa-run" }, true],
+  ["group quoting another message", { chatType: "group" }, false],
+  ["direct chat inside a thread", { threadTs: "thread-1" }, false],
+  ["quote sent to another recipient", { deliveredTo: "+15550002222" }, false],
+])("mirrors a quoted reply in a %s", async (_name, variant, expected) => {
+  const { quoted = "wa-steered", chatType = "direct", threadTs, deliveredTo } = variant;
+  const params = source("whatsapp", "+15550001111", {
+    actionParams: { target: "+15550001111", message: "answer", replyTo: quoted },
+    toolContext: {
+      currentChatType: chatType,
+      currentMessageId: "wa-run",
+      ...(threadTs ? { currentThreadTs: threadTs } : {}),
+    },
+    deliveredPayload: {
+      ok: true,
+      messageId: "wa-out",
+      ...(deliveredTo ? { toJid: deliveredTo, channelId: deliveredTo } : {}),
+      receipt: { replyToId: quoted, parts: [{ replyToId: quoted }] },
+    },
+  });
+  expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(expected);
+  expect(transcriptMocks.append).toHaveBeenCalledTimes(expected ? 1 : 0);
+  if (expected) {
+    expect(transcriptMocks.append).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionKey: params.sessionKey, text: "answer" }),
+    );
+  }
+});
+
 it("keeps a non-send action outside transcript ownership", async () => {
   const params = source("testchat", "direct:user-1", {
     action: "thread-reply",
