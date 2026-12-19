@@ -32,6 +32,7 @@ import {
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
 import { admitScheduledRequesterGrant } from "../../gateway/operator-admission.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import type {
   QueuedOperatorRecoverySource,
   RestartRecoveryOperatorSource,
@@ -404,7 +405,11 @@ export function assertSessionEventTargetCurrent(target: SessionEventTarget): voi
 
 export async function prepareSessionEventTargetForHost(
   target: SessionEventTarget,
-  options: { createIfMissing?: true; assertAcceptanceCurrent?: () => void } = {},
+  options: {
+    createIfMissing?: true;
+    assertAcceptanceCurrent?: () => void;
+    recoveringScriptWake?: true;
+  } = {},
 ) {
   assertSessionEventTargetCurrent(target);
   if (!target.agentId || !target.sessionKey || !target.storePath) {
@@ -492,7 +497,20 @@ export async function prepareSessionEventTargetForHost(
         getSessionEventRuntimeConfig(),
         target.agentId,
         requester,
-      ).catch(() => undefined);
+      ).catch((error: unknown) => {
+        if (options.recoveringScriptWake) {
+          if (error instanceof GatewayOperatorAccessUnavailableError) {
+            throw error;
+          }
+          if (
+            error instanceof OperatorRefusalError &&
+            error.refusal === "access-check-unavailable"
+          ) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        }
+        return undefined;
+      });
       scope.scheduledRequester = {
         requester,
         grant: admission?.grant,

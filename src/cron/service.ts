@@ -340,6 +340,12 @@ export class CronService implements CronServiceContract {
     return runOps.wakeNow(this.state, opts);
   }
 
+  async resolveOriginDeliveryContext(
+    opts: Parameters<NonNullable<CronServiceDeps["resolveOriginDeliveryContext"]>>[0],
+  ) {
+    return await this.state.deps.resolveOriginDeliveryContext?.(opts);
+  }
+
   async deferHookWake(opts: Parameters<DeferredHookWake>[0]): ReturnType<DeferredHookWake> {
     const generation = this.state.lifecycleGeneration;
     const commitGuard = () => {

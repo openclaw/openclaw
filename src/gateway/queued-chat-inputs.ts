@@ -15,7 +15,7 @@ import {
   readOwedKind,
 } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
-import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -75,11 +75,7 @@ async function recoverScriptWake(
 ) {
   const job = await context.cron.readJob(origin.jobId);
   assertCurrent();
-  if (
-    !job ||
-    job.payload.kind !== "script" ||
-    resolveCronJobConfigRevision(job) !== origin.jobRevision
-  ) {
+  if (!job || job.payload.kind !== "script") {
     throw new Error("The automation for this follow-up changed or no longer exists.");
   }
   const { captureCronJobTurnTarget } = await import("./cron-job-turn-target.js");
@@ -98,6 +94,23 @@ async function recoverScriptWake(
   ) {
     throw new Error("The automation or its original conversation changed.");
   }
+  if (expectedTarget.storePath !== target.storePath) {
+    const [capturedStore, queuedStore] = await Promise.all([
+      preparePhysicalSessionStorePath(expectedTarget),
+      preparePhysicalSessionStorePath(target),
+    ]);
+    assertCurrent();
+    if (capturedStore !== queuedStore) {
+      throw new Error("The automation's original conversation store changed.");
+    }
+  }
+  const deliveryContext =
+    expectedTarget.deliveryContext ??
+    (await context.cron.resolveOriginDeliveryContext({
+      agentId: expectedTarget.agentId,
+      sessionKey: job.sessionKey,
+    }));
+  assertCurrent();
   const { enqueueSessionEventForHost } =
     await import("../auto-reply/reply/session-event-handoff.js");
   const receipt = enqueueSessionEventForHost(text, {
@@ -105,6 +118,7 @@ async function recoverScriptWake(
     sessionKey: target.sessionKey,
     source: "cron",
     expectedTarget,
+    deliveryContext,
     recoverScriptWake: { row, origin },
     assertCurrent,
     abortSignal: signal,
@@ -196,8 +210,7 @@ export async function continueSessionQueuedInputs(
           origin?.kind === "script-wake" &&
           typeof origin.jobId === "string" &&
           typeof origin.jobRevision === "string" &&
-          typeof origin.policy === "string" &&
-          row.run_id === row.idempotency_key
+          typeof origin.policy === "string"
         ) {
           const text =
             extractTextFromChatContent(message.content, {

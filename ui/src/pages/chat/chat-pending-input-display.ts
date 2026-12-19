@@ -140,9 +140,10 @@ export function preparePendingInputItems(
 ): ChatItem[] {
   const items: ChatItem[] = [];
   for (const input of inputs) {
+    const human = hasHumanPendingInput(input.message);
     if (
       asNullableRecord(input.message)?.display === false ||
-      input.endCause === "revoked" ||
+      (input.endCause === "revoked" && human) ||
       (input.state !== "queued" && input.state !== "cancelled")
     ) {
       continue;
@@ -161,7 +162,7 @@ export function preparePendingInputItems(
       ).flatMap((item) =>
         preparation.projectChatSystemNotice({ ...item, startsTurn: true }, undefined, {
           status: pendingStatus,
-          canResend: options.canResend && hasHumanPendingInput(input.message),
+          canResend: options.canResend && human,
           key: `pending-input:${input.id}:state`,
           timestamp: input.acceptedAt,
           endCause: input.endCause,

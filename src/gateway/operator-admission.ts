@@ -839,7 +839,7 @@ export async function admitScheduledRequesterGrant(
 ): Promise<
   | {
       grant: TurnGrant;
-      gatewayAccessGrant: Exclude<AdmittedRunOperatorAuthority["gatewayAccessGrant"], undefined>;
+      gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
       ceiling?: ScheduledRequesterCeiling;
     }
   | undefined
@@ -892,7 +892,7 @@ export async function admitScheduledRequesterGrant(
     );
     admitted.release();
     const { grant, scopes, profileId, gatewayAccessGrant } = admitted.authority;
-    const access = { grant, gatewayAccessGrant: gatewayAccessGrant ?? null };
+    const access = { grant, gatewayAccessGrant };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
     if (grant.owner) {
       return access;
