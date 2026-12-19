@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { openSameOriginWindow } from "../open-external-url.ts";
 import { listen } from "../reactive/listener.ts";
 import type { Membership } from "./membership.ts";
+import { openSameOriginWindow } from "./same-origin-window.ts";
 
 export function openMemberKit(inventory: Membership, receive: (key: string | null) => void) {
   const member = inventory.members.find((row) => row.accountId === inventory.accountId);
