@@ -1086,6 +1086,89 @@ async function withSharedOwner(
   );
 }
 
+it.each(["command", "on-exit", "stream"] as const)(
+  "keeps the original device for a passive %s rename",
+  async (kind) => {
+    await withSharedOwner(async ({ cron, writer, rpc, context, source, readJobs }) => {
+      const second = { ...principal, peerKey: `iroh:${"ac".repeat(32)}` };
+      const editor = { ...writer, internal: { ...writer.internal, openclawIdPrincipal: second } };
+      const lookup = (key: string) => (key === second.peerKey ? second : undefined);
+      setOpenClawIdTunnelPrincipalLookup((key) =>
+        key === principal.peerKey ? principal : lookup(key),
+      );
+      const { id } = await cron.add(
+        {
+          ...(kind === "command" ? commandJob : jobInput),
+          enabled: true,
+          schedule:
+            kind === "command"
+              ? commandJob.schedule
+              : kind === "stream"
+                ? { kind, command: ["fixture"] }
+                : { kind, command: "fixture" },
+        },
+        {
+          createdActor: { type: "human", source: "profile", id: "gateway-owner" },
+          operatorSource: source,
+        },
+      );
+      const current = () => expectDefined(cron.getJob(id), "scheduled job");
+      const admit = () =>
+        restoreCronOperatorSource({
+          job: current(),
+          context,
+          executionHost: "gateway",
+          deliveryAttemptFence: null,
+          sourceGuard: () => {},
+        });
+      const original = expectDefined(current().operatorSource, "original source");
+      expectDefined(await admit(), "original admission").release();
+      await rpc(editor, { id, patch: { name: "New name" } });
+      const saved = expectDefined((await readJobs()).jobs[0], "renamed job");
+      expect(saved.name).toBe("New name");
+      expect.soft(saved.operatorSource?.source).toEqual(original.source);
+      expect(saved.operatorSource?.executionRevision).not.toBe(original.executionRevision);
+      expectDefined(await admit(), "renamed admission").release();
+      setOpenClawIdTunnelPrincipalLookup(lookup);
+      await expect(admit().then((grant) => grant?.release())).rejects.toThrow();
+    });
+  },
+);
+
+it("rejects a passive rename racing an administrator's command change", async () => {
+  await withSharedOwner(async ({ cron, writer, admin, rpc, source }) => {
+    const replacement = { ...principal, peerKey: `iroh:${"ac".repeat(32)}` };
+    const editor = { ...admin, internal: { ...admin.internal, openclawIdPrincipal: replacement } };
+    setOpenClawIdTunnelPrincipalLookup((key) =>
+      key === principal.peerKey ? principal : key === replacement.peerKey ? replacement : undefined,
+    );
+    const { id } = await cron.add(
+      { ...commandJob, enabled: true },
+      {
+        createdActor: { type: "human", source: "profile", id: "gateway-owner" },
+        operatorSource: source,
+      },
+    );
+    const patch = { payload: { kind: "command", argv: ["different"] } };
+    await expect(rpc(writer, { id, patch })).rejects.toThrow("operator.admin");
+    const update = cron.updateWithPrecondition.bind(cron);
+    vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
+      await rpc(editor, { id, patch });
+      expect(cron.getJob(id)).toMatchObject(patch);
+      await rpc(editor, { id, patch: { payload: commandJob.payload } });
+      return update(...args);
+    });
+    await expect(rpc(writer, { id, patch: { name: "Outdated" } })).rejects.toThrow(
+      "loaded version",
+    );
+    expect(cron.getJob(id)).toMatchObject({
+      payload: commandJob.payload,
+      name: commandJob.name,
+      operatorSource: { source: { snapshot: { openclawIdPrincipal: replacement } } },
+    });
+  });
+});
+
 it("checks the Shared owner generation and host approval on each reset review item", async () => {
   const previous = { v: 2 as const, clawId: "schedule", generation: "previous" };
   const current = {
@@ -1290,10 +1373,15 @@ it.each(["on-exit", "stream"] as const)(
       expectDenied(await update({ agentId: "changed", enabled: false }), "operator.admin");
       expect(await read()).toEqual(before);
       for (const echo of [{ agentId: job.agentId }, { payload: job.payload }]) {
-        const response = await update({ ...echo, enabled: false, description: "Paused" });
+        const response = await update({
+          ...echo,
+          name: "Renamed",
+          enabled: false,
+          description: "Paused",
+        });
         expect(response[0], response[2]?.message).toBe(true);
         const saved = await read();
-        expect(saved.description).toBe("Paused");
+        expect(saved).toMatchObject({ name: "Renamed", description: "Paused" });
         expect.soft(saved.payload).toEqual(before.payload);
         expect.soft(saved.scheduledToolPolicy).toBeUndefined();
         expect.soft(resolveCronRunToolsAllow(saved)).toEqual(["read"]);
@@ -1805,7 +1893,9 @@ it("offers an ownerless automation to the verified Shared recipient", async () =
     expect(cron.getJob(job.id)?.ownerProfileId).toBeUndefined();
     const accept = await expectSharedOfferAccess(context, admin, job.id, true);
     await expectSharedOfferAccess(context, tokenAdmin, job.id, false);
-    await expect(rpc(tokenAdmin, accept)).rejects.toThrow();
+    await expect(rpc(tokenAdmin, accept)).rejects.toThrow(
+      "Ask that administrator to open this automation and accept the transfer.",
+    );
     await rpc(admin, accept);
     const saved = cron.getJob(job.id);
     expect(saved?.pendingOwnerProfileId).toBeUndefined();
@@ -2123,7 +2213,9 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
           const before = await readJobs();
           const denied = await invoke("cron.update", request, undefined, undefined, tokenAdmin);
           expectDenied(denied, "OpenClaw ID owner");
-          expect(denied[2]?.message).toContain("Ask the current owner to cancel the offer");
+          expect(denied[2]?.message).toContain(
+            "Ask that administrator to open this automation and accept the transfer.",
+          );
           expect(denied[2]?.code).toBe("FORBIDDEN");
           expect(readOperatorRefusalCause(denied[2]?.message)).toBe(
             "automation-shared-acceptance-required",

@@ -68,7 +68,7 @@ const SENTENCES = {
   "automation-shared-owner-required":
     "OpenClaw did not start this request. Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way. Select an available personal profile instead.",
   "automation-shared-acceptance-required":
-    "OpenClaw did not start this request. Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer. Ask the current owner to cancel the offer and send it to an available personal profile.",
+    "OpenClaw did not start this request. Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer. Ask that administrator to open this automation and accept the transfer.",
   "automation-agent-admin-only":
     "OpenClaw did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
   "automation-create-agent-scope":

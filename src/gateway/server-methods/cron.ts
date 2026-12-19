@@ -204,7 +204,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    const patch = humanCronUpdatePatch(human, currentJob, normalizedPatch);
+    const { patch, passiveHost } = humanCronUpdatePatch(human, currentJob, normalizedPatch);
     const singleField = Object.keys(normalizedPatch).length === 1;
     const acceptingOwner =
       candidate.expectedConfigRevision &&
@@ -248,7 +248,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
-    let keepExecutionSource = false;
+    let keepExecutionSource = passiveHost;
     let editorProfileId =
       callerScope?.personalProfileId ??
       client?.internal?.operatorRunAuthority?.recoverySnapshot?.profileId ??
@@ -533,6 +533,16 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       const sealed = currentJob.operatorSource;
+      if (passiveHost && sealed) {
+        if (sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
+          throw new AutomationEditError("changed");
+        }
+        const revision = resolveCronJobConfigRevision(currentJob);
+        if (expectedRevision !== undefined && expectedRevision !== revision) {
+          throw new CronJobConfigRevisionConflictError(expectedRevision, revision);
+        }
+        expectedRevision = revision;
+      }
       const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
       if (ownerDevice && !agentTurnRenamed && !scriptExecutionChanged()) {
         ownerDeviceAction = "control";

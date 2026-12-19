@@ -266,10 +266,14 @@ export function humanCronUpdatePatch(
   human: HumanCronAccess,
   job: CronStoredJob,
   submitted: CronJobPatch,
-): CronJobPatch {
-  return !human.canManageAny && isHostCommand(job, submitted)
-    ? Object.fromEntries(Object.entries(submitted).filter(isPassiveControl))
-    : submitted;
+): { patch: CronJobPatch; passiveHost: boolean } {
+  const passiveHost = !human.canManageAny && isHostCommand(job, submitted);
+  return {
+    patch: passiveHost
+      ? Object.fromEntries(Object.entries(submitted).filter(isPassiveControl))
+      : submitted,
+    passiveHost,
+  };
 }
 
 export function assertHumanCronExecutionAccess(

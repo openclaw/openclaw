@@ -134,8 +134,7 @@ const refusalCauses = {
   },
   "automation-shared-acceptance-required": {
     why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer.",
-    nextStep:
-      "Ask the current owner to cancel the offer and send it to an available personal profile.",
+    nextStep: "Ask that administrator to open this automation and accept the transfer.",
   },
   "automation-agent-admin-only": {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
