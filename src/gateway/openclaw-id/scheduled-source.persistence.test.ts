@@ -1253,6 +1253,7 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         );
       const { jobs } = await list();
       expect(jobs).toHaveLength(4);
+      expect(jobs).toContainEqual(expect.objectContaining({ id: sandbox.id, recreate: true }));
       expect(jobs).toContainEqual({
         id: job.id,
         revision: expectedConfigRevision,

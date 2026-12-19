@@ -90,6 +90,9 @@ export async function openSidebarAttentionItem(
     onNavigate?.(item.action.routeId);
     return;
   }
+  if (item.action.kind === "openClawIdStandby") {
+    return;
+  }
   if (
     item.action.kind === "openClawIdBrowserApproval" ||
     item.action.kind === "openClawIdRecovery"

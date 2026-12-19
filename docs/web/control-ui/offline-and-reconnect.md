@@ -64,6 +64,10 @@ after acceptance. For long operations such as downloads or workspace restores,
 older Gateways use only the silence check. Ordinary chat sends still use the
 60-second limit.
 
+If the Gateway takes at least five seconds to acknowledge a send and the visible
+chat stays quiet, the chat checks the run status sooner than usual. If the run
+has finished, the chat loads the saved reply without resending your message.
+
 The browser does not automatically replay a one-time approval command sent
 during another turn. Its reply deadline is 60 seconds, or five minutes on an
 older Gateway, including when you attach audio. If the command times out, check

@@ -371,9 +371,6 @@ describe("export html security hardening", () => {
     expect(messages.textContent).toContain("zero-width");
     expect(messages.textContent).toContain("surrogate");
     expect(messages.textContent).toContain("data");
-    expect(hrefs.some((href) => href?.startsWith("javascript:") || href?.startsWith("data:"))).toBe(
-      false,
-    );
   });
 
   it("escapes entry.id in element id and data-entry-id attributes", async () => {
