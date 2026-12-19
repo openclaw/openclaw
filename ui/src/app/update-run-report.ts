@@ -1,0 +1,249 @@
+import { readNodeSecurityWarning } from "../../../node-version.mjs";
+import {
+  UPDATE_RUN_CAUSES,
+  UPDATE_RUN_PHASES,
+} from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import {
+  formatSharedInstallGatewayFailure,
+  formatUpdateFailureFact,
+} from "../../../src/infra/update-failure-facts-format.ts";
+import {
+  classifyUpdateRunCause,
+  type UpdateRunCause,
+} from "../../../src/infra/update-run-cause.ts";
+import { updateRunFailureObservation } from "../../../src/infra/update-run-notice.ts";
+import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
+import { updateRunWarningMessages } from "../../../src/infra/update-run-step.ts";
+import { t } from "../i18n/index.ts";
+import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
+import { registerUpdateHistoryEnglish } from "../i18n/locales/en-update-history.ts";
+import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
+
+registerUpdateActionsEnglish();
+registerUpdateHistoryEnglish();
+
+export function visibleUpdateSteps(run: UpdateRunRecord) {
+  return run.steps.filter(
+    ({ step }) => !step.startsWith("notice:") && !step.startsWith("finalize:doctor-lint:"),
+  );
+}
+
+export function updateAdvisories(steps: UpdateRunStep[]) {
+  const warnings = updateRunWarningMessages(steps);
+  const advisories = warnings
+    .filter((message) => !readNodeSecurityWarning(message))
+    .map((message) => ({ title: t("updates.run.warning"), message }));
+  for (const step of steps) {
+    const node =
+      (step.stderrTail && readNodeSecurityWarning(step.stderrTail)) ||
+      (step.detail && readNodeSecurityWarning(step.detail)) ||
+      step.failureFacts
+        ?.map((fact) => fact.message && readNodeSecurityWarning(fact.message))
+        .find(Boolean);
+    if (node) {
+      advisories.unshift({
+        title: t("updates.run.nodeSecurityWarning"),
+        message: node.version
+          ? t("updates.run.nodeSecurityRecommendation", {
+              version: node.version,
+              recommended: node.recommended,
+            })
+          : t("updates.run.nodeSecurityDetails"),
+      });
+      break;
+    }
+  }
+  return advisories;
+}
+
+export function pluginRetryMessage(run: UpdateRunRecord) {
+  return run.steps
+    .find((step) => step.step === "plugins" && step.status === "failed")
+    ?.failureFacts?.find(
+      (fact) => fact.check === "plugins" && fact.code === "plugin-maintenance-retry",
+    )?.message;
+}
+
+function recoveryMessage(
+  run: UpdateRunRecord,
+  historical: boolean,
+  { phase, serving }: ReturnType<typeof updateRunFailureObservation>,
+) {
+  const { rollbackOutcome, recovery, serviceRunning, runningVersion } = run.verification;
+  if (rollbackOutcome?.status === "failed") {
+    return t("updates.run.restoreFailed");
+  }
+  const restored =
+    rollbackOutcome?.status === "succeeded" ||
+    recovery?.packageRollbackVerified ||
+    run.status === "rolled-back";
+  const uncertain =
+    recovery?.serviceRestartSafe === false ||
+    recovery?.service === "failed" ||
+    run.steps.some(
+      (step) => step.step === "gateway recovery verification" && step.status === "failed",
+    );
+  const version = serving ?? (restored && serviceRunning ? runningVersion : undefined);
+  if (version && !uncertain && serviceRunning !== false && version === run.before.version) {
+    return t(historical ? "updates.run.recordedServing" : "updates.run.serving", { version });
+  }
+  const restoredMessage = restored
+    ? run.before.version
+      ? t("updates.history.wentBack", { version: run.before.version })
+      : t("updates.run.restored")
+    : "";
+  const mayHaveChanged =
+    restored ||
+    recovery ||
+    rollbackOutcome?.status === "not-attempted" ||
+    ["activating", "restarting", "verifying"].includes(phase);
+  const health =
+    serviceRunning === false
+      ? t("updates.run.serviceDown")
+      : uncertain || (mayHaveChanged && !serving)
+        ? t("updates.run.unverified")
+        : "";
+  return [restoredMessage, health].filter(Boolean).join(" ");
+}
+
+function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
+  if (run.target.installationMethod === "ocm") {
+    return t("updates.run.ocm");
+  }
+  const { rollbackOutcome, serviceRunning, recovery } = run.verification;
+  if (
+    rollbackOutcome?.status === "failed" ||
+    serviceRunning === false ||
+    recovery?.serviceRestartSafe === false ||
+    recovery?.service === "failed"
+  ) {
+    return t("updates.run.checkService");
+  }
+  if (cause === "disk-full") {
+    return t("updates.run.disk");
+  }
+  if (cause === "node-unsupported") {
+    return t("updates.run.node");
+  }
+  if (cause === "plugin-failed") {
+    return pluginRetryMessage(run) ?? t("updates.history.next.plugin");
+  }
+  return (
+    resolveKnownUpdateGuidance(run.reason) ??
+    (cause === "network" ? t("updates.history.next.retry") : undefined)
+  );
+}
+
+function primaryFailureCause(
+  run: UpdateRunRecord,
+  failed: UpdateRunStep[],
+  facts: NonNullable<UpdateRunStep["failureFacts"]>,
+): UpdateRunCause {
+  const reason = run.reason && /^[a-z0-9_:-]+$/iu.test(run.reason) ? run.reason : null;
+  const classified = classifyUpdateRunCause({ status: run.status, reason, facts });
+  const engine =
+    reason === "node-engine-mismatch" || facts.some((fact) => fact.code === "node-engine-mismatch");
+  const primary = engine
+    ? "node-unsupported"
+    : UPDATE_RUN_CAUSES.includes(classified)
+      ? classified
+      : "unknown";
+  const recorded = run.origin.cause;
+  if (!recorded || recorded === "none" || recorded === "unknown" || recorded === primary) {
+    return primary;
+  }
+  const secondary = run.steps
+    .filter((step) => !failed.includes(step))
+    .flatMap((step) => step.failureFacts ?? []);
+  if (classifyUpdateRunCause({ status: run.status, facts: secondary }) === recorded) {
+    return primary;
+  }
+  return primary === "unknown" || primary === "install-failed" ? recorded : "unknown";
+}
+
+export function describeUpdateFailure(run: UpdateRunRecord, historical = false) {
+  const observation = updateRunFailureObservation(run);
+  const { phase } = observation;
+  const failed = visibleUpdateSteps(run).filter(
+    (step) =>
+      step.status === "failed" &&
+      step.step !== "gateway recovery verification" &&
+      !step.step.startsWith("warning:"),
+  );
+  const facts = failed.flatMap((step) => step.failureFacts ?? []);
+  const shared = formatSharedInstallGatewayFailure({ reason: run.reason, steps: failed });
+  const cause = primaryFailureCause(run, failed, facts);
+  const plugin = facts.find((fact) => fact.check === "plugins" && fact.pluginId)?.pluginId;
+  const stopped =
+    UPDATE_RUN_PHASES.some((name) => name === phase) && phase !== "finished"
+      ? t(`updates.run.stopped.${phase}`)
+      : "";
+  const explanation =
+    shared ||
+    (cause === "plugin-failed" && plugin
+      ? t("updates.history.cause.pluginNamed", { plugin })
+      : cause === "unknown" || cause === "none"
+        ? ""
+        : t(`updates.history.cause.${cause}`));
+  const recovery = recoveryMessage(run, historical, observation);
+  const next = shared ? undefined : failureGuidance(run, cause);
+  const summary =
+    [stopped, explanation, recovery].filter(Boolean).join(" ") ||
+    t("updates.history.cause.unknown");
+  return { cause, phase, summary, next, explanation, recovery };
+}
+
+export function updateDiagnostics(
+  run: UpdateRunRecord,
+  steps: UpdateRunStep[],
+  shownAction?: string,
+) {
+  const parts: string[] = [];
+  const seen = new Set([shownAction]);
+  const add = (label: string, value?: string | null) => {
+    if (value && !seen.has(value)) {
+      seen.add(value);
+      parts.push(`[${label}]\n${value}`);
+    }
+  };
+  const failures = steps.filter((step) => step.status === "failed");
+  const diagnostics = steps.filter(
+    (step) =>
+      step.status !== "failed" &&
+      (step.step.startsWith("diagnostic:") ||
+        step.step === "outcome" ||
+        step.step === "finalize:repaired-run" ||
+        step.step.startsWith("finalize:owed:") ||
+        (step.detail && readNodeSecurityWarning(step.detail)) ||
+        step.stderrTail ||
+        step.failureFacts?.length),
+  );
+  for (const step of [...failures, ...diagnostics]) {
+    const lines = (step.failureFacts ?? []).flatMap((fact) =>
+      fact.code === "plugin-maintenance-retry" && shownAction && fact.message === shownAction
+        ? []
+        : [
+            [formatUpdateFailureFact(fact), fact.npmErrorCode, fact.packageSpec]
+              .filter(Boolean)
+              .join(" · "),
+          ],
+    );
+    if (step.detail && !step.stderrTail?.includes(step.detail)) {
+      lines.push(step.detail);
+    }
+    if (step.stderrTail) {
+      lines.push(step.stderrTail);
+    }
+    if (lines.length) {
+      parts.push(`[${step.step}]\n${lines.join("\n")}`);
+      for (const line of lines) {
+        seen.add(line);
+      }
+    }
+  }
+  add(t("updates.run.reason"), run.reason);
+  add(t("updates.run.rollback"), run.verification.rollbackOutcome?.reason);
+  add(t("updates.run.recovery"), run.verification.recovery?.reason);
+  add(t("updates.run.recordedAction"), run.origin.nextAction);
+  return parts.join("\n\n");
+}

@@ -16,8 +16,8 @@ const enUpdateHistory = {
       failed: "Update to {version} didn’t finish",
       skipped: "Update to {version} skipped",
       partialTitle: "Updated to {version}, but some plugins need attention",
-      partial: "OpenClaw is running the new version. Show details to see which plugins to fix.",
-      partialNext: "OpenClaw is running the new version. Next: {next}",
+      partial: "Show details to see which plugins to fix.",
+      followUp: "A follow-up step failed. Select Show details to review it.",
       untargeted: {
         succeeded: "Updated OpenClaw",
         "rolled-back": "Update rolled back",
@@ -75,19 +75,16 @@ const enUpdateHistory = {
         "state-migration-failed": "The new version couldn’t move your saved data to its format.",
         "plugin-failed": "A plugin didn’t load in the new version.",
         pluginNamed: "The {plugin} plugin didn’t load in the new version.",
-        "service-failed": "The Gateway service didn’t start the new version.",
+        "service-failed": "The Gateway service check failed.",
         interrupted: "The update was interrupted.",
         refused: "OpenClaw didn’t start the update.",
         unknown: "The update stopped before it finished.",
       },
       wentBack: "OpenClaw went back to {version}.",
-      wentBackEarly: "OpenClaw went back to {version} before restarting. Your chats kept running.",
-      nothingChanged: "Nothing changed, and your chats kept running.",
       next: {
         plugin:
           "Retrying runs into the same problem. Ask OpenClaw to look into the plugin, or update the plugin and then retry.",
         retry: "Try again.",
-        other: "Try again. If it fails again, ask OpenClaw to look into it.",
       },
       now: {
         upToDate: "Up to date",

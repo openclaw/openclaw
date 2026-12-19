@@ -455,6 +455,31 @@ describe("renderUpdates", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps cleanup warnings and command output separate from a failure (full: %s)",
+    async (full) => {
+      const raw = "npm warn old package";
+      const run = createUpdateRunFixture({
+        status: "failed",
+        phase: "finished",
+        reason: "update-failed",
+        origin: { nextAction: raw },
+        steps: [
+          { step: "staging", status: "failed", failureFacts: [{ check: "npm", code: "ENOSPC" }] },
+          { step: "warning:cleanup", status: "completed", detail: "Temporary files remain." },
+        ],
+      });
+      const entry = await renderHistoryEntry(run, { current: true, full });
+      const summary = entry.querySelector("p.updates-event__body")?.textContent;
+      expect(summary).toContain("disk");
+      expect(summary).not.toMatch(/npm warn|ENOSPC|Temporary files/);
+      expect(entry.querySelector("aside")?.textContent).toContain("Temporary files remain.");
+      const output = entry.querySelector(".updates-output pre")?.textContent;
+      expect(output).toContain(raw);
+      expect(output).toContain("ENOSPC");
+    },
+  );
+
   it("warns about a follow-up step that failed after core updated", async () => {
     const run = createUpdateRunFixture({
       status: "succeeded",
@@ -482,7 +507,9 @@ describe("renderUpdates", () => {
     expect(entry.querySelector(".updates-event__title")?.textContent).toBe(
       "Updated to 2026.9.2, but some plugins need attention",
     );
-    expect(entry.textContent).toContain("Next: Run openclaw update plugins.");
+    expect(entry.querySelector(".updates-event__body")?.textContent).toBe(
+      "Run openclaw update plugins.",
+    );
     expect(entry.textContent!.split("Run openclaw update plugins.")).toHaveLength(2);
     expect(entry.textContent).toContain("discord: install failed");
     expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
@@ -746,7 +773,10 @@ describe("renderUpdates", () => {
           status: "failed",
           startedAtMs: 20_000,
           endedAtMs: 26_000,
-          failureFacts: [{ check: "plugins", code: "plugin-load-failed", pluginId: "discord" }],
+          failureFacts:
+            cause === "plugin-failed"
+              ? [{ check: "plugins", code: "plugin-load-failed", pluginId: "discord" }]
+              : [{ check: "npm", code: "ECONNRESET" }],
         },
       ],
     });
@@ -754,9 +784,7 @@ describe("renderUpdates", () => {
       update: { updateRun: run, diagnosableUpdateFailureId: run.runId },
     });
     expect(now().textContent).toContain(sentence);
-    expect(now().textContent).toContain(
-      "OpenClaw went back to 2026.8.1 before restarting. Your chats kept running.",
-    );
+    expect(now().textContent).toContain("OpenClaw went back to 2026.8.1.");
     const lead = now().querySelector<HTMLButtonElement>(".updates-actions .btn.primary");
     expect(lead?.textContent?.trim()).toBe(primary);
     expect(

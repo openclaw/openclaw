@@ -586,7 +586,7 @@ const startupEnglish = {
     error: "Couldn’t update OpenClaw. {error}",
     checkError: "Couldn’t check for updates. {error}",
     runStatusReadError: "Couldn’t check the update status. {error}",
-    status: "Update {status}: {reason}. {guidance}",
+    skippedGuidance: "Update skipped. {guidance}",
     outcomeUnknown:
       "Couldn’t confirm the update outcome. Check the update status when connected, or ask whoever runs the Gateway to check it.",
     triage: {
@@ -633,7 +633,6 @@ const startupEnglish = {
         "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
       default: "See the Gateway logs for the exact failure and retry once the cause is fixed.",
     },
-    failedAtStep: "Couldn’t complete {step}: {cause}.",
   },
   devices: {
     readOnly: {},

@@ -129,7 +129,7 @@ export function UpdateRunView(props: {
     container: () => details,
     content: () => props.run,
     identity,
-    enabled: () => true,
+    enabled: () => props.run?.status === "running",
   });
   const stepsFollow = useStreamAutoFollow({
     container: () => steps,
@@ -208,7 +208,16 @@ export function UpdateRunView(props: {
             <details
               class="update-run-view__diagnostics"
               open={!current().terminal}
-              onToggle={(event) => event.currentTarget.open && logFollow.schedule(true)}
+              onToggle={(event) => {
+                if (!event.currentTarget.open) {
+                  return;
+                }
+                if (current().terminal && details) {
+                  details.scrollTop = 0;
+                } else {
+                  logFollow.schedule(true);
+                }
+              }}
             >
               <summary>
                 {t("updates.run.details")}{" "}

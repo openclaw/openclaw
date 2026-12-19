@@ -183,7 +183,8 @@
   line-height: 1.5;
 }
 
-.update-run-view__report--rollback .update-run-view__report-body {
+.update-run-view:is([data-run-status="failed"], [data-run-status="rolled-back"])
+  .update-run-view__report-body {
   height: auto;
   min-height: 9em;
   max-height: 15em;

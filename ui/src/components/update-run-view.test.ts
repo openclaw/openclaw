@@ -152,7 +152,8 @@ it("shows recorded serving health without treating absent checks as failures aft
   expect(diagnostics.open).toBe(false);
   diagnostics.querySelector("summary")!.click();
   expect(diagnostics.open).toBe(true);
-  expect(output()).toBe(startup);
+  expect(output()).toContain(startup);
+  expect(output()).toContain("startup timed out");
   expect(element.querySelectorAll('[data-step="diagnostic:startup"]')).toHaveLength(0);
 });
 
@@ -394,7 +395,8 @@ it.each([
     verification: { versionMatch: false, ...observed },
   });
   expect(find('[data-oracle="version"]')?.getAttribute("data-state")).toBe(state);
-  expect(text('[aria-label="Update report"]')).toContain("restart-revision-unavailable");
+  expect(text('[aria-label="Update report"]')).toContain("Check the service install root");
+  expect(text(".update-run-view__details")).toContain("restart-revision-unavailable");
 });
 
 it("names a silent Git build and shows how long it has been running", () => {
@@ -514,9 +516,9 @@ it("shows plugin failure and the recorded recovery without failing the core upda
     steps: [makeStep("plugin updates", "failed", "Plugin download failed.")],
   });
   expect(text('[aria-label="Update report"]')).toContain("OpenClaw updated to 2026.9.2.");
-  expect(text('[aria-label="Update report"]')).toContain("Failed step: plugin updates.");
-  expect(text('[aria-label="Update report"]')).toContain(`Next: ${nextAction}`);
-  expect(output()).toBe("Plugin download failed.");
+  expect(text('[aria-label="Update report"]')).toContain("A follow-up step failed");
+  expect(output()).toContain(nextAction);
+  expect(output()).toContain("Plugin download failed.");
   expect(element.querySelector('[data-step="plugin updates"]')?.getAttribute("data-status")).toBe(
     "failed",
   );
@@ -536,8 +538,8 @@ it("preserves early failure phases and renders diagnostic markup as text", () =>
       makeStep("build", "failed", failure),
     ],
   });
-  expect(text('[aria-label="Update report"]')).toContain("openclaw update status");
-  expect(output()).toBe(failure);
+  expect(text('[aria-label="Update report"]')).toContain("Couldn’t build the update");
+  expect(output()).toContain(failure);
   const phaseStates = Object.fromEntries(
     [...element.querySelectorAll(".update-run-view__phases [data-status]")].map((phase) => [
       phase.getAttribute("data-step"),
@@ -554,4 +556,145 @@ it("preserves early failure phases and renders diagnostic markup as text", () =>
   expect(element.querySelectorAll("[data-oracle]")).toHaveLength(0);
   expect(find("img")).toBeNull();
   expect(find('[data-step="build"]')).toMatchObject({ ariaLabel: "Building OpenClaw: Failed" });
+});
+
+it("keeps installer output in Step details even when cleanup warns last", () => {
+  const raw = "npm warn deprecated dependency";
+  const { find, output } = mount({
+    phase: "finished",
+    status: "failed",
+    reason: "global-install-failed",
+    origin: { nextAction: raw },
+    steps: [
+      makeStep("staging", "failed"),
+      {
+        ...makeStep("install", "failed", "Install exited"),
+        stderrTail: raw,
+        failureFacts: [
+          {
+            check: "install",
+            code: "install-failed",
+            npmErrorCode: "ENOSPC",
+            packageSpec: "example@1",
+          },
+        ],
+      },
+      makeStep("warning:cleanup", "completed", "Temporary files remain."),
+    ],
+  });
+  const report = find('[aria-label="Update report"]')!;
+  expect(report.textContent).toContain("disk");
+  expect(report.textContent).toContain("Free up space");
+  expect(report.textContent).not.toMatch(/npm warn|ENOSPC|Install exited|global-install-failed/);
+  expect(report.querySelector("aside")?.textContent).toContain("Temporary files remain.");
+  expect(output()).toContain(raw);
+  expect(output()).toContain("Install exited");
+  expect(output()).toContain("ENOSPC");
+  expect(output()).toContain("example@1");
+});
+
+it("keeps unknown causes neutral and distinguishes a failed rollback from unverified recovery", () => {
+  const patch = {
+    status: "failed",
+    phase: "finished",
+    reason: "npm warn package notice",
+    origin: { nextAction: "fatal: clone failed" },
+    steps: [
+      makeStep("activating", "failed"),
+      makeStep("gateway recovery verification", "failed", "recovery trace"),
+    ],
+  } as const;
+  const { text, output, update } = mount({
+    ...patch,
+    steps: [...patch.steps],
+    verification: { rollbackOutcome: { status: "failed", reason: "restore trace" } },
+  });
+  const report = () => text('[aria-label="Update report"]');
+  expect(report()).toContain("activat");
+  expect(report()).toContain("couldn’t restore");
+  expect(report()).not.toMatch(/npm warn|fatal:|trace|still running/);
+  expect(output()).toContain("restore trace");
+  expect(output()).toContain("fatal: clone failed");
+  update({ ...patch, steps: [...patch.steps] });
+  expect(report()).toContain("couldn’t confirm");
+  expect(report()).not.toContain("couldn’t restore");
+  update({
+    ...patch,
+    steps: [...patch.steps],
+    verification: {
+      rollbackOutcome: { status: "succeeded", reason: "restored" },
+      serviceRunning: true,
+      runningVersion: "2026.9.1",
+      recovery: { serviceRestartSafe: true, service: "failed", version: "2026.9.1" },
+    },
+  });
+  expect(report()).toContain("went back to 2026.9.1");
+  expect(report()).toContain("couldn’t confirm");
+  expect(report()).not.toMatch(/still running|wasn’t running/);
+});
+
+it("checks every failed step for a runtime blocker before describing a security advisory", () => {
+  const warning = "openclaw: SECURITY WARNING: " + formatNodeSecurityWarning("26.12.1");
+  const view = project({
+    phase: "finished",
+    status: "failed",
+    verification: { rollbackOutcome: { status: "succeeded", reason: "restored" } },
+    steps: [
+      makeStep("validating"),
+      {
+        ...makeStep("install", "failed"),
+        failureFacts: [{ check: "update", code: "update-failed" }],
+      },
+      {
+        ...makeStep("engine", "failed"),
+        failureFacts: [{ check: "node-runtime", code: "node-runtime-preflight" }],
+      },
+      makeStep("restarting", "failed"),
+      makeStep("diagnostic:startup", "completed", warning),
+    ],
+  });
+  expect(view.report.lines.join(" ")).toContain("Node.js");
+  expect(view.report.advisories[0]?.message).not.toMatch(/didn’t block|is supported/);
+  expect(view.details).toContain("node-runtime-preflight");
+});
+
+it("doesn’t blame a primary failure on a later recovery check or conflicting runtime evidence", () => {
+  const validation = makeStep("validating", "failed");
+  const attempt = run({
+    status: "failed",
+    phase: "finished",
+    origin: { cause: "disk-full" },
+    steps: [
+      validation,
+      {
+        ...makeStep("gateway recovery verification", "failed"),
+        failureFacts: [{ check: "recovery", code: "ENOSPC" }],
+      },
+    ],
+  });
+  const first = project(attempt);
+  expect(first.report.lines.join(" ")).not.toContain("space");
+  expect(first.details).toContain("ENOSPC");
+  const conflicting = project({ ...attempt, steps: [validation], reason: "node-engine-mismatch" });
+  expect(conflicting.report.lines.join(" ")).toContain("validation");
+  expect(conflicting.report.lines.join(" ")).not.toMatch(/Node.js|space/);
+  const inconsistent = project({
+    ...attempt,
+    origin: { cause: "network" },
+    steps: [
+      {
+        ...validation,
+        failureFacts: [{ check: "plugins", code: "plugin-load-failed", pluginId: "discord" }],
+      },
+    ],
+  });
+  expect(inconsistent.report.lines.join(" ")).toContain("validation");
+  expect(inconsistent.report.lines.join(" ")).not.toMatch(/download|discord/);
+  const engine = project({
+    ...attempt,
+    origin: { cause: "unknown" },
+    steps: [validation],
+    reason: "node-engine-mismatch",
+  });
+  expect(engine.report.lines.join(" ")).toContain("Upgrade the Node.js runtime");
 });

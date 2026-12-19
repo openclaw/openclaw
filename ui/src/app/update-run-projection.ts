@@ -1,19 +1,13 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { readNodeSecurityWarning } from "../../../node-version.mjs";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
   formatDurationCompact,
   formatDurationPrecise,
 } from "../../../src/infra/format-time/format-duration.ts";
-import { formatUpdateFailureFact } from "../../../src/infra/update-failure-facts-format.ts";
-import {
-  projectUpdateRunHistory,
-  type UpdateRunServingIdentity,
-} from "../../../src/infra/update-run-history-projection.ts";
+import type { UpdateRunServingIdentity } from "../../../src/infra/update-run-history-projection.ts";
 import {
   renderUpdateRunSummary,
   UPDATE_RUN_HEADLINES,
-  updateFailureReportSteps,
 } from "../../../src/infra/update-run-notice.ts";
 import {
   formatUpdateOwedStep,
@@ -25,10 +19,17 @@ import {
   type UpdateRunRecord,
   type UpdateRunStep,
 } from "../../../src/infra/update-run-record.ts";
-import { updateRunWarningMessages } from "../../../src/infra/update-run-step.ts";
 import { isReleaseUpdateRun } from "../../../src/infra/update-run-timing.ts";
 import { t } from "../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
+import { historicalUpdateHeadline, resolveKnownUpdateGuidance } from "./update-guidance.ts";
+import {
+  describeUpdateFailure,
+  pluginRetryMessage,
+  updateAdvisories,
+  updateDiagnostics,
+  visibleUpdateSteps,
+} from "./update-run-report.ts";
 
 registerUpdateActionsEnglish();
 
@@ -76,95 +77,90 @@ function isServingUpdateTarget(
         );
 }
 
-function projectStartupRollback(run: UpdateRunRecord) {
-  const { rollbackOutcome, runningVersion, serviceRunning } = run.verification;
-  if (
-    run.status !== "failed" ||
-    rollbackOutcome?.status !== "succeeded" ||
-    !run.steps.some((step) => step.step === "restarting" && step.status === "failed")
-  ) {
-    return null;
-  }
-  const startup = run.steps.findLast((step) => step.step === "diagnostic:startup");
-  if (!startup) {
-    return null;
-  }
-  const output = startup.stderrTail || startup.detail || "";
-  const node = readNodeSecurityWarning(output);
-  const failures = updateFailureReportSteps(run.steps).flatMap((step) => step.failureFacts ?? []);
-  const validated = run.steps.some(
-    (step) => step.step === "validating" && step.status === "completed",
-  );
-  return {
-    startup,
-    message:
-      serviceRunning && runningVersion
-        ? t("updates.run.restartRolledBack", { version: runningVersion })
-        : t("updates.run.restartRestored"),
-    details: [
-      run.reason || rollbackOutcome.reason,
-      ...failures.map(formatUpdateFailureFact),
-      output,
-    ]
-      .filter(Boolean)
-      .join("\n"),
-    advisory: node && {
-      title: t("updates.run.nodeSecurityWarning"),
-      message:
-        node.version && validated && !failures.some((fact) => fact.check === "node-runtime")
-          ? t("updates.run.nodeSecurityRecommendation", {
-              version: node.version,
-              recommended: node.recommended,
-            })
-          : t("updates.run.nodeSecurityDetails"),
-    },
-  };
-}
-
 export function projectUpdateRun(
   run: UpdateRunRecord,
   connected = true,
   serving?: UpdateRunServingIdentity,
 ) {
   const terminal = run.status !== "running";
-  const visibleSteps = run.steps.filter(
-    ({ step }) => !step.startsWith("notice:") && !step.startsWith("finalize:doctor-lint:"),
-  );
+  const visibleSteps = visibleUpdateSteps(run);
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
   const releaseRun = isReleaseUpdateRun(run);
-  const historical = connected ? projectUpdateRunHistory(run, serving) : null;
+  const historical = connected ? historicalUpdateHeadline(run, serving) : null;
   const targetNote =
     historical && serving && isServingUpdateTarget(run, serving)
       ? t("updates.run.servingTarget")
       : null;
-  const rollback = historical ? null : projectStartupRollback(run);
-  const summary = historical
-    ? targetNote
-      ? `${historical}\n\n${targetNote}`
-      : historical
-    : rollback
-      ? [UPDATE_RUN_HEADLINES.get(run.status), rollback.message, run.origin.nextAction]
-          .filter(Boolean)
-          .join("\n")
-      : renderUpdateRunSummary(run);
+  const reconciled = isAcknowledgedAbandonedUpdateRun(run);
+  const failure =
+    !reconciled && (run.status === "failed" || run.status === "rolled-back")
+      ? describeUpdateFailure(run, Boolean(historical))
+      : null;
+  const partial =
+    !failure && !reconciled && terminal && visibleSteps.some((step) => step.status === "failed");
+  const rollback =
+    !historical &&
+    failure?.phase === "restarting" &&
+    run.verification.rollbackOutcome?.status === "succeeded";
+  const next = failure?.next ?? (partial ? pluginRetryMessage(run) : undefined);
+  const diagnosticText = terminal ? updateDiagnostics(run, visibleSteps, next) : "";
+  const summary =
+    historical ??
+    (failure
+      ? repairRun
+        ? `⚠️ ${t("updates.run.repairFailed")}`
+        : UPDATE_RUN_HEADLINES.get("failed")!
+      : renderUpdateRunSummary({
+          ...run,
+          origin: {},
+          steps: visibleSteps.filter(
+            (step) => step.status !== "failed" && step.step !== "finalize:repaired-run",
+          ),
+        }));
   const [headline = summary, ...summaryLines] = summary.split("\n");
-  const warnings = historical ? [] : updateRunWarningMessages(visibleSteps);
+  const reportLines: string[] = [];
+  if (historical) {
+    if (targetNote) {
+      reportLines.push(targetNote);
+    }
+  } else if (failure) {
+    reportLines.push(
+      rollback
+        ? [failure.explanation, failure.recovery].filter(Boolean).join(" ")
+        : failure.summary,
+    );
+    if (next) {
+      reportLines.push(next);
+    } else if (!failure.explanation && diagnosticText) {
+      reportLines.push(t("updates.run.inspect"));
+    }
+  } else if (partial) {
+    reportLines.push(next ?? t("updates.run.followUp"));
+  } else if (managedByOcm) {
+    reportLines.push(t("updates.run.ocm"));
+  } else if (run.status === "skipped") {
+    const guidance = resolveKnownUpdateGuidance(run.reason);
+    if (guidance) {
+      reportLines.push(guidance);
+    }
+  } else {
+    reportLines.push(...summaryLines.filter(Boolean));
+  }
+  if (!historical) {
+    for (const step of listUpdateOwedSteps(run)) {
+      reportLines.push(formatUpdateOwedStep({ ...step, reason: t("updates.run.step.skipped") }));
+    }
+  }
+  if (run.downtimeMs != null) {
+    reportLines.push(`Gateway downtime: ${formatDurationPrecise(run.downtimeMs)}.`);
+  }
   const report = {
-    startupRollback: Boolean(rollback),
+    startupRollback: rollback,
     headline: rollback ? `× ${t("updates.run.restartFailed")}` : headline,
-    lines: [
-      ...summaryLines.filter(Boolean),
-      ...(historical ? [] : listUpdateOwedSteps(run).map(formatUpdateOwedStep)),
-      ...(run.downtimeMs == null
-        ? []
-        : [`Gateway downtime: ${formatDurationPrecise(run.downtimeMs)}.`]),
-    ],
-    advisories: [
-      ...(rollback?.advisory ? [rollback.advisory] : []),
-      ...warnings.map((message) => ({ title: t("updates.run.warning"), message })),
-    ],
-    markdown: summary,
+    lines: reportLines,
+    advisories: terminal ? updateAdvisories(visibleSteps) : [],
+    markdown: [headline, ...reportLines].join("\n"),
   };
   const currentIndex = UPDATE_RUN_PHASES.indexOf(run.phase);
   const phases = UPDATE_RUN_PHASES.flatMap((phase, index) => {
@@ -208,7 +204,10 @@ export function projectUpdateRun(
       !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
   );
   const detailStep =
-    rollback?.startup ??
+    (diagnosticText
+      ? (visibleSteps.find((step) => step.step === "diagnostic:startup") ??
+        visibleSteps.find((step) => step.status === "failed"))
+      : undefined) ??
     steps.findLast((step) => step.status === "in_progress") ??
     visibleSteps.findLast((step) => step.status === "in_progress" && step.detail) ??
     visibleSteps.findLast((step) => step.detail);
@@ -229,7 +228,7 @@ export function projectUpdateRun(
     ]),
   );
   const details =
-    rollback?.details ??
+    diagnosticText ||
     (detailStep ? (stepDetails.get(updateRunStepOwner(detailStep.step)) ?? "") : "");
   const facts = run.verification;
   const identityMismatch =
@@ -273,7 +272,7 @@ export function projectUpdateRun(
   return {
     report,
     terminal,
-    reconciled: isAcknowledgedAbandonedUpdateRun(run),
+    reconciled,
     headline:
       !connected &&
       !terminal &&
