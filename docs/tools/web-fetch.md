@@ -225,8 +225,12 @@ Provider selection:
 - Without it, OpenClaw uses the first ready provider from configured
   credentials. Enabled plugins such as Firecrawl provide one by declaring
   `contracts.webFetchProviders`.
-- If sandbox tool policy allows `web_fetch`, the same providers are eligible.
-  Provider plugins run on the Gateway, outside the agent's sandbox.
+- On releases that include [#226471](https://github.com/openclaw/openclaw/pull/226471),
+  sandboxed `web_fetch` calls can use the same providers as non-sandboxed
+  sessions. Releases before that change, including
+  `2026.12.15`, allow bundled providers and installed providers with verified
+  official npm or ClawHub provenance; third-party external fetch plugins stay
+  excluded. Provider plugins run on the Gateway, outside the agent's sandbox.
 - With Readability disabled, `web_fetch` goes straight to the provider. If no
   provider is available, the request fails.
 - Providers follow redirects outside the host policy. When
