@@ -118,7 +118,7 @@ function dependencyIdentityFixture() {
       {
         input: bootstrapSource().replace(
           "materializeDependencies(...process.argv.slice(2));",
-          "process.stdout.write(dependencyKey(...JSON.parse(readFileSync(process.argv[2], 'utf8'))));",
+          "process.stdout.write(dependencyKey(...JSON.parse(readFileSync(process.argv[2], 'utf8'))).key);",
         ),
         encoding: "utf8",
       },
@@ -935,6 +935,31 @@ process.stdout.write(JSON.stringify({ error, code, callbacks, attempts, inspecti
 }
 
 describePosix("frozen PR dependency identity", () => {
+  it("reports conservative key scope without changing key bytes", () => {
+    const result = spawnSync(
+      requireNodeTool("node"),
+      ["--test", resolve("test/scripts/pr-dependency-key.node.mjs")],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+  });
+
+  it.each(["frozen installs", "shared tooling", "capacity uses"])(
+    "checks dependency capacity: %s",
+    (name) => {
+      const result = spawnSync(
+        requireNodeTool("node"),
+        [
+          "--test",
+          `--test-name-pattern=${name}`,
+          resolve("test/scripts/pr-dependency-capacity.node.mjs"),
+        ],
+        { encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024 },
+      );
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    },
+  );
+
   it("imports the shared input projection without entering either materializer CLI", () => {
     const moduleUrl = pathToFileURL(resolve("scripts/pr-lib/materialize-dependencies.mjs")).href;
     const result = spawnSync(

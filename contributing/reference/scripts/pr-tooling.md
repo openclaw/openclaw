@@ -166,8 +166,40 @@ read set. SQL schemas are executable inputs too: the generator passes them to
 SQLite. To renew an audit, trace the root/workspace hooks and allowed dependency
 builds, update the read set, then set `auditSha256` to SHA-256 of the selected
 `git ls-tree -r -z <revision>` rows (without the final NUL).
-The current audit qualifies Darwin arm64 and its recorded Node ABI; other
-platforms retain full-tree isolation until their dependency builds are audited.
+The audit records Darwin arm64 and a Node ABI. Reuse requires both the recorded
+runtime and input digest to match. Other runtime combinations retain full-tree
+isolation until their dependency builds are audited.
+
+When a frozen installation must be created, its existing install message names
+the key scope. `audited-inputs` permits reuse across source-only revisions.
+`full-tree` keeps each source tree isolated. The full-tree reason distinguishes
+`audit-missing`, `runtime-mismatch`, `audit-inputs-changed`, and `tracked-dist`.
+Installation validation remains required. A tracked `dist/` tree keeps full-tree
+isolation. Use an audited source-only installation for cross-revision reuse.
+Cache hits and direct tooling-root reuse do not add a diagnostic.
+
+Repeated full-tree installations can consume more disk as source revisions
+advance. Before renewing the audit, trace the complete lifecycle read set,
+including child generators, runtime loaders, data files, workspace hooks, and
+allowed dependency builds. For example, a prepare hook that starts a protocol
+validator generator also brings that generator's inputs and TSX loader into the
+audit. Updating only the digest does not prove that the read set is complete.
+Keep full-tree isolation until that review and runtime qualification are complete.
+
+Cold dependency preparation requires at least 8 GiB available on the destination
+volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowance
+and 4 GiB reserve. Frozen installs check before exporting a stage and again
+immediately before pnpm. Shared-tooling replacements check before creating their
+checkout and again before pnpm. Matching installed donors and cache hits skip
+these checks. Unavailable or invalid capacity readings refuse a new installation.
+A late shared-tooling refusal uses the staging cleanup path. Any cleanup failure
+reports the retained path for inspection.
+
+Each check measures the space available at that moment. Another writer can still
+consume space afterward. Lifecycle hooks and a pnpm store on another volume can
+also require additional space. Collection limits, dependency keys, and cache
+ownership remain unchanged.
+
 The current wrapper can prepare dependencies for older retained workflows without
 changing their binding or executing newer workflow code in their place.
 
@@ -179,15 +211,26 @@ installation, and hold identities before releasing that anchor's holds in SQLite
 The installation becomes settled only when no holds remain. Failed settlement
 retains the recorded holds even if the anchor is already absent.
 
-By default, each ordinary invocation collects before acquiring dependencies, including when
-an installed checkout can supply them. Discovery and explicit recovery commands
+By default, ordinary wrappers collect once per Bash process. Frozen dependency
+bootstrap excludes its requested installation from idle eviction and acquires its
+hold under the same metadata lock. Interrupted transitions can finish first, and
+an older matching install remains reusable when space is too low for a new one.
+Installed checkouts and matching donors also collect. Same-process anchor handoff
+keeps the collection marker. Supervised reentry uses its own process marker while
+the existing installation hold protects reuse. Discovery and explicit recovery commands
 retain their independent bootstrap behavior. Collection keeps the four most recently used
 settled installations with no holds. Reuse order comes from the ledger's
 sequence, not filesystem modification times. Held or unsettled installations
 remain protected until their lifetime evidence permits settlement. Collection
-retires at most four anchor, stage, or entry directories per invocation; subsequent
-invocations drain a larger backlog. This bounds deletion count, not the time to
-inspect or remove one directory. It rechecks physical identities and never follows
+retires at most four anchor, stage, or entry directories per sweep. Subsequent
+sweeps drain a larger backlog. When more than four settled, unheld,
+noncurrent installations are eligible at the start, one of those four retirement
+slots is reserved for installation eviction. Housekeeping can use the other
+three. The installation phase reselects under the same lock after settlement,
+so it preserves the newest four eligible installations and the current entry.
+Without an initial excess, housekeeping retains the full budget. The four-retirement
+limit bounds deletion count. Reclaimed bytes and per-directory inspection and
+removal time depend on the selected entries. It rechecks physical identities and never follows
 aliases. The metadata critical section also has an inherited kernel lock, so a
 killed owner cannot strand its mutex or abandon a still-running deletion helper.
 

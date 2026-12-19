@@ -11,12 +11,41 @@ import {
   readlinkSync,
   realpathSync,
   statSync,
+  statfsSync,
   symlinkSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+
+export function assertDependencyInstallSpace(directory) {
+  const required = 8n * 1024n ** 3n;
+  let available;
+  try {
+    const { bavail, bsize } = statfsSync(directory, { bigint: true });
+    if (typeof bavail !== "bigint" || typeof bsize !== "bigint" || bavail < 0n || bsize <= 0n) {
+      throw new Error("Invalid filesystem capacity");
+    }
+    available = bavail * bsize;
+  } catch (cause) {
+    throw Object.assign(
+      new Error(
+        `Cannot determine disk space for dependency installation at ${directory}. Check the volume before preparing dependencies.`,
+        { cause },
+      ),
+      { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
+    );
+  }
+  if (available < required) {
+    throw Object.assign(
+      new Error(
+        `Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`,
+      ),
+      { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
+    );
+  }
+}
 
 // Cache admission and recovery equivalence must select the same immutable inputs.
 // This projection grants no cache reuse: the caller still owns audit/runtime checks.

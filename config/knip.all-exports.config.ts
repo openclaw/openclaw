@@ -60,6 +60,9 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/scripts/pr-review-artifacts.node.mjs!",
   // The PR cache suite launches this standalone Node regression by path.
   "test/scripts/pr-cache-deferral.node.mjs!",
+  "test/scripts/pr-cache-budget.node.mjs!",
+  "test/scripts/pr-dependency-key.node.mjs!",
+  "test/scripts/pr-dependency-capacity.node.mjs!",
   "test/scripts/pr-baseline-input.node.mjs!",
   // Compiler tests launch these dependency-hook fixtures by exact path.
   "test/scripts/fixtures/vitest-worker-build-identity.cjs!",

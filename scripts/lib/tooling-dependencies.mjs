@@ -12,6 +12,7 @@ import {
 import module, { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { assertDependencyInstallSpace } from "../pr-lib/materialize-dependencies.mjs";
 import { resolveConfiguredModulesDir } from "./local-check-runtime.mts";
 
 const sharedPrefix = "shared-pr-tooling-";
@@ -263,6 +264,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         }
         if (!chosen) {
           // Install beside the published path so a concurrent launch never sees a partial tree.
+          assertDependencyInstallSpace(parent);
           const staging = mkdtempSync(join(parent, `${sharedPrefix}staging-`));
           const remove = (directory) => {
             const removed = git(canonical, ["worktree", "remove", "--force", directory], 600_000);
@@ -283,6 +285,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           }
           try {
             qualify(staging);
+            assertDependencyInstallSpace(staging);
           } catch (error) {
             remove(staging);
             throw error;
@@ -364,6 +367,9 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       utimesSync(join(root, sharedMarker), now, now);
     }
   } catch (error) {
+    if (error.code === "ERR_DEPENDENCY_INSTALL_SPACE") {
+      throw error;
+    }
     throw new Error(
       `Cannot resolve tooling dependencies at ${root}. ${error.message} Install dependencies in this checkout or set OPENCLAW_PR_TOOLING_ROOT to an installed checkout of this repository.`,
       { cause: error },
