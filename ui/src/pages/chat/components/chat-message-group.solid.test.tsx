@@ -191,6 +191,7 @@ it.each([false, true])(
               input: 50,
               output: 50,
               cost: { total: 2 },
+              contextUsage: { state: "available", promptTokens: 50, totalTokens: 100 },
               ...(unavailable ? { usageReport: { state: "unavailable" } } : {}),
             },
           },
