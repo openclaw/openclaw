@@ -16,7 +16,7 @@ import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-sou
 import { createGatewayCredentialPlan } from "../gateway/credential-planner.js";
 import { isInvalidGatewaySecret } from "../gateway/known-weak-gateway-secrets.js";
 import { resolveDefaultGatewayHttpDeny } from "../gateway/tool-resolution-authority.js";
-import { isAuditGatewayBindLoopback, isAuditGatewayRemotelyExposed } from "./audit-gateway-bind.js";
+import { classifyAuditGatewayBind, type AuditGatewayBind } from "./audit-gateway-bind.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { collectCoreInsecureOrDangerousFlags } from "./core-dangerous-config-flags.js";
 import { DEFAULT_GATEWAY_HTTP_TOOL_DENY } from "./dangerous-tools.js";
@@ -26,6 +26,7 @@ type CollectDangerousConfigFlags = (cfg: OpenClawConfig) => string[];
 type CollectGatewayConfigFindingsOptions = {
   collectDangerousConfigFlags?: CollectDangerousConfigFlags;
   gatewayAuthOverride?: Pick<GatewayAuthConfig, "mode" | "token" | "password">;
+  gatewayBind?: AuditGatewayBind;
 };
 
 export function collectGatewayConfigFindings(
@@ -36,8 +37,13 @@ export function collectGatewayConfigFindings(
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
 
-  const isLoopbackBind = isAuditGatewayBindLoopback(cfg.gateway);
-  const remotelyExposed = isAuditGatewayRemotelyExposed(cfg.gateway);
+  const {
+    isLoopback: isLoopbackBind,
+    remotelyExposed,
+    configuredRemoteExposure,
+    inference,
+  } = options.gatewayBind ?? classifyAuditGatewayBind(cfg.gateway);
+  const bindContext = inference ? ` ${inference}` : "";
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
   const auth = resolveGatewayAuthForConfig({
     config: cfg,
@@ -114,11 +120,12 @@ export function collectGatewayConfigFindings(
   if (reenabledOverHttp.length > 0) {
     findings.push({
       checkId: "gateway.tools_invoke_http.dangerous_allow",
-      severity: remotelyExposed ? "critical" : "warn",
+      severity: configuredRemoteExposure ? "critical" : "warn",
       title: "Gateway HTTP /tools/invoke re-enables dangerous tools",
       detail:
         `gateway.tools.allow includes ${reenabledOverHttp.join(", ")} which removes them from the default HTTP deny list. ` +
-        "This can allow remote session spawning / control-plane actions via HTTP and increases the damage from remote code execution if the gateway is reachable.",
+        "This can allow remote session spawning / control-plane actions via HTTP and increases the damage from remote code execution if the gateway is reachable." +
+        bindContext,
       remediation:
         "Remove these entries from gateway.tools.allow (recommended). " +
         "If you keep them enabled, keep gateway.bind loopback-only (or tailnet-only), restrict network exposure, and treat the gateway token/password as full-admin.",
@@ -127,9 +134,13 @@ export function collectGatewayConfigFindings(
   if (!isLoopbackBind && !hasGatewayAuth) {
     findings.push({
       checkId: "gateway.bind_no_auth",
-      severity: "critical",
-      title: "Gateway binds beyond loopback without auth",
-      detail: `gateway.bind="${cfg.gateway?.bind}" but no gateway.auth token/password is configured.`,
+      severity: inference ? "warn" : "critical",
+      title: inference
+        ? "Gateway may listen beyond loopback without auth"
+        : "Gateway binds beyond loopback without auth",
+      detail: inference
+        ? `${inference} If this Gateway listens on a non-loopback address without auth, network clients could reach it without authentication.`
+        : `gateway.bind="${cfg.gateway?.bind}" but no gateway.auth token/password is configured.`,
       remediation: `Set gateway.auth (token recommended) or bind to loopback.`,
     });
   }
@@ -151,7 +162,9 @@ export function collectGatewayConfigFindings(
       severity: "warn",
       title: "Reverse proxy headers are not trusted",
       detail:
-        "The Gateway binds to loopback and gateway.trustedProxies is empty. " +
+        (inference
+          ? `${inference} gateway.trustedProxies is empty. `
+          : "The Gateway binds to loopback and gateway.trustedProxies is empty. ") +
         "If you expose the Control UI through a reverse proxy, configure trusted proxies " +
         "so local-client checks cannot be spoofed.",
       remediation:
@@ -162,10 +175,14 @@ export function collectGatewayConfigFindings(
   if (isLoopbackBind && controlUiEnabled && !hasLoopbackAuth) {
     findings.push({
       checkId: "gateway.loopback_no_auth",
-      severity: "critical",
-      title: "Gateway auth missing on loopback",
+      severity: inference ? "warn" : "critical",
+      title: inference
+        ? "Gateway auth missing with an unset bind"
+        : "Gateway auth missing on loopback",
       detail:
-        "The Gateway binds to loopback but no gateway auth secret is configured. " +
+        (inference
+          ? `${inference} No gateway auth secret is configured. If this Gateway listens on a non-loopback address without auth, network clients could reach it without authentication. `
+          : "The Gateway binds to loopback but no gateway auth secret is configured. ") +
         "If the Control UI is exposed through a reverse proxy, unauthenticated access is possible.",
       remediation: "Set gateway.auth (token recommended) or keep the Control UI local-only.",
     });
@@ -178,10 +195,14 @@ export function collectGatewayConfigFindings(
   ) {
     findings.push({
       checkId: "gateway.control_ui.allowed_origins_required",
-      severity: "critical",
-      title: "Non-loopback Control UI missing allowed origins",
+      severity: inference ? "warn" : "critical",
+      title: inference
+        ? "Control UI may need allowed origins"
+        : "Non-loopback Control UI missing allowed origins",
       detail:
-        "Control UI is enabled on a non-loopback bind without an effective browser-origin allowlist. " +
+        (inference
+          ? `${inference} If the Gateway listens on a non-loopback address, the Control UI needs an effective browser-origin allowlist. `
+          : "Control UI is enabled on a non-loopback bind without an effective browser-origin allowlist. ") +
         "Set explicit allowed origins, or omit the list to use gateway.publicOrigin.",
       remediation:
         "Set gateway.publicOrigin with gateway.controlUi.allowedOrigins omitted, or configure a list of full trusted origins (for example https://control.example.com). " +
@@ -191,10 +212,11 @@ export function collectGatewayConfigFindings(
   if (controlUiAllowedOrigins.includes("*")) {
     findings.push({
       checkId: "gateway.control_ui.allowed_origins_wildcard",
-      severity: remotelyExposed ? "critical" : "warn",
+      severity: configuredRemoteExposure ? "critical" : "warn",
       title: "Control UI allowed origins contains wildcard",
       detail:
-        'gateway.controlUi.allowedOrigins includes "*" which means allow any browser origin for Control UI/WebChat requests. This disables origin allowlisting and should be treated as an intentional allow-all policy.',
+        'gateway.controlUi.allowedOrigins includes "*" which means allow any browser origin for Control UI/WebChat requests. This disables origin allowlisting and should be treated as an intentional allow-all policy.' +
+        bindContext,
       remediation:
         'Replace wildcard origins with explicit trusted origins (for example https://control.example.com). Do not use "*" outside tightly controlled local testing.',
     });
@@ -202,11 +224,12 @@ export function collectGatewayConfigFindings(
   if (dangerouslyAllowHostHeaderOriginFallback) {
     findings.push({
       checkId: "gateway.control_ui.host_header_origin_fallback",
-      severity: remotelyExposed ? "critical" : "warn",
+      severity: configuredRemoteExposure ? "critical" : "warn",
       title: "DANGEROUS: Host-header origin fallback enabled",
       detail:
         "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true enables Host-header origin fallback " +
-        "for Control UI/WebChat websocket checks and weakens DNS rebinding protections.",
+        "for Control UI/WebChat websocket checks and weakens DNS rebinding protections." +
+        bindContext,
       remediation:
         "Disable gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback and configure explicit gateway.controlUi.allowedOrigins.",
     });
@@ -217,14 +240,15 @@ export function collectGatewayConfigFindings(
       (proxy) => !isStrictLoopbackTrustedProxyEntry(proxy),
     );
     const exposed =
-      remotelyExposed || (auth.mode === "trusted-proxy" && hasNonLoopbackTrustedProxy);
+      configuredRemoteExposure || (auth.mode === "trusted-proxy" && hasNonLoopbackTrustedProxy);
     findings.push({
       checkId: "gateway.real_ip_fallback_enabled",
       severity: exposed ? "critical" : "warn",
       title: "X-Real-IP fallback is enabled",
       detail:
         "gateway.allowRealIpFallback=true trusts X-Real-IP when trusted proxies omit X-Forwarded-For. " +
-        "Misconfigured proxies that forward client-supplied X-Real-IP can spoof source IP and local-client checks.",
+        "Misconfigured proxies that forward client-supplied X-Real-IP can spoof source IP and local-client checks." +
+        bindContext,
       remediation:
         "Keep gateway.allowRealIpFallback=false (default). Only enable this when your trusted proxy " +
         "always overwrites X-Real-IP and cannot provide X-Forwarded-For.",
@@ -234,11 +258,12 @@ export function collectGatewayConfigFindings(
   if (mdnsMode === "full") {
     findings.push({
       checkId: "discovery.mdns_full_mode",
-      severity: isLoopbackBind ? "warn" : "critical",
+      severity: isLoopbackBind || inference ? "warn" : "critical",
       title: "mDNS full mode can leak host metadata",
       detail:
         'discovery.mdns.mode="full" publishes cliPath/sshPort in local-network TXT records. ' +
-        "This can reveal usernames, filesystem layout, and management ports.",
+        "This can reveal usernames, filesystem layout, and management ports." +
+        bindContext,
       remediation:
         'Prefer discovery.mdns.mode="minimal" (recommended) or "off", especially when gateway.bind is not loopback.',
     });
@@ -453,7 +478,9 @@ export function collectGatewayConfigFindings(
         severity: "warn",
         title: "Auth rate limits are weaker than the defaults",
         detail:
-          "The Gateway is reachable beyond loopback and gateway.auth.rateLimit weakens the default brute-force protection: " +
+          (inference
+            ? `${inference} If the Gateway is reachable beyond loopback, these gateway.auth.rateLimit values weaken the default brute-force protection: `
+            : "The Gateway is reachable beyond loopback and gateway.auth.rateLimit weakens the default brute-force protection: ") +
           weakenedFields
             .map((field) => `${field}=${policy[field]} (default: ${defaults[field]})`)
             .join(", ") +
