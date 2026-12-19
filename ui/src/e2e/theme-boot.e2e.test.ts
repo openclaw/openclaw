@@ -485,11 +485,7 @@ suite.define(() => {
           }),
         );
       };
-      const index = await fetch(suite.server.baseUrl).then((response) => response.text());
-      const themeScript = index.match(
-        /<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u,
-      )?.[1];
-      expect(themeScript).toBeDefined();
+      const themeScript = await readThemeScript();
       await suite.withPage(
         { ...browserOptions, colorScheme: writerMode },
         async ({ context, page }) => {
