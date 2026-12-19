@@ -18,7 +18,7 @@ jobs:
       - name: Checkout exact product candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7e3bb3011d41ad53acde973c53376bb52949ee58
+          ref: 6603f8ebec224020090b1b6fd306af8150642c96
           fetch-depth: 1
           persist-credentials: false
       - name: Checkout proof harness separately
