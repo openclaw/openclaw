@@ -345,8 +345,15 @@ export function* assembleOpenClawCodingTools(
     channel: resolveGatewayMessageChannel(options?.messageChannel ?? options?.messageProvider),
   });
   let messageToolAvailable = true;
+  let sessionExec: AnyAgentTool | undefined;
   const pluginToolOptions = {
     ...options,
+    resolveSessionExec:
+      !sandbox?.enabled &&
+      options?.pluginExecutionAuthority &&
+      options.wrapBeforeToolCallHook !== false
+        ? () => sessionExec
+        : undefined,
     spillOwner,
     toolBindings: bindMemoryImportWorkspace(options?.toolBindings, sandbox),
     listingClientCaps,
@@ -742,7 +749,7 @@ export function* assembleOpenClawCodingTools(
       ? exactToolGrant(sourceNames().filter(createExactToolMatcher(runGrant)))
       : sourceNames(),
   };
-  return finalizedTools.map(
+  const boundTools = finalizedTools.map(
     createCodingToolsGatewayCaller({
       options,
       agentId: executionAgentId,
@@ -754,4 +761,13 @@ export function* assembleOpenClawCodingTools(
       sessionEventSourcePolicy,
     }),
   );
+  if (
+    pluginToolOptions.resolveSessionExec &&
+    (!runGrant || createExactToolMatcher(runGrant)("exec"))
+  ) {
+    sessionExec = boundTools.find(
+      (tool) => tool.name === "exec" && !getPluginToolMeta(tool) && turnAuthorized(tool),
+    );
+  }
+  return boundTools;
 }

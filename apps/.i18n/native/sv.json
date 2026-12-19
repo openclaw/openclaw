@@ -4870,6 +4870,7 @@
     "native.apple.d4015177cb634fc6": "Läste och ändrade filer",
     "native.apple.d401f81314492cec": "Dölj plan",
     "native.apple.d40597f2d391f8cf": "Den valda ljudingången har inget användbart Float32-format",
+    "native.apple.d40aee7f93a6d731": "En bilaga kunde inte läsas in. Granska meddelandet och bifoga filen igen innan du skickar det.",
     "native.apple.d41a945dcaad4944": "Den sparade TLS-certifikatbindningen för %@ matchar inte längre Gateway-certifikatet. Den här enheten litar på det nya certifikatet; detta beror vanligtvis på certifikatrotation.",
     "native.apple.d4585ebba758679a": "Det gick inte att öppna den här sessionen.",
     "native.apple.d45ae0bafb4079af": "Kunde inte läsa upp svaret. Läs det i Chatten.",

@@ -4870,6 +4870,7 @@
     "native.apple.d3e1d54154887d17": "Demandez au propriétaire une invitation privée pour le nœud.",
     "native.apple.d4015177cb634fc6": "Fichiers lus et modifiés",
     "native.apple.d40597f2d391f8cf": "L’entrée audio sélectionnée ne dispose d’aucun format Float32 utilisable",
+    "native.apple.d40aee7f93a6d731": "Une pièce jointe n’a pas pu être chargée. Vérifiez le message et joignez à nouveau le fichier avant l’envoi.",
     "native.apple.d41a945dcaad4944": "L’empreinte du certificat TLS enregistrée pour %@ ne correspond plus au certificat du Gateway. Cet appareil considère le nouveau certificat comme fiable ; cela est généralement dû à une rotation des certificats.",
     "native.apple.d45ae0bafb4079af": "Impossible de lire la réponse à voix haute. Lisez-la dans Discussion.",
     "native.apple.d4693fe5e971933d": "Impossible de mettre à jour les compétences.",

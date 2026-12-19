@@ -97,6 +97,7 @@ export type OpenClawToolsOptions = {
   githubPublicationPreview?: true;
   sandbox?: import("./sandbox/types.js").SandboxContext | null;
   abortSignal?: AbortSignal;
+  resolveSessionExec?: () => import("./agent-tools.types.js").AnyAgentTool | undefined;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
   sandboxSessionRenameOnly?: boolean;
