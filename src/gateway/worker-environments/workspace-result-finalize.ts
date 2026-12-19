@@ -24,6 +24,7 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
 import type { PreparedWorkerComputer } from "./computer-transport.js";
+import { projectWorkerSessionPlacement } from "./placement-projector.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
@@ -40,6 +41,7 @@ import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelHandle,
 } from "./tunnel-contract.js";
+import type { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import { latestDurableWorkspaceConflict, waitForTurnOperation } from "./worker-turn-admission.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";
 import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
@@ -135,15 +137,25 @@ export async function recoverWorkspaceBeforeTurn(params: {
       beforeTurn: true,
     });
   } catch (error) {
+    const disconnected = collectNestedErrorCandidates(error).some(
+      (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
+    );
     if (params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
-      await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
+      const cancelled =
+        disconnected &&
+        (await params.placements
+          .cancelWorkspaceResultAndReleaseTurn(params.turnClaim, { reason: "node-disconnect" })
+          .then(
+            () => true,
+            () => false,
+          ));
+      if (!cancelled && params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
+        await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
+      }
     }
     if (params.signal?.aborted && error === params.signal.reason) {
       throw error;
     }
-    const disconnected = collectNestedErrorCandidates(error).some(
-      (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
-    );
     throw disconnected
       ? new WorkerRunnerUnavailableError()
       : new WorkerWorkspaceReconciliationError(
@@ -412,6 +424,11 @@ export async function executeRemoteExecTurn(params: {
   assertRunCurrent?: () => void;
   prepareAcceptedWorkspacePublication?: (claim: WorkerSessionTurnClaim) => Promise<void>;
   publishAcceptedWorkspace?: (claim: WorkerSessionTurnClaim) => Promise<void>;
+  /** Places sessions_spawn children on this placement's exact profile. */
+  childPlacement?: Pick<
+    Parameters<typeof placeChildOnParentProfile>[0],
+    "dispatchChild" | "waitForInitialPlacement"
+  >;
 }): Promise<EmbeddedAgentRunResult> {
   const environment = params.environments.get(params.placement.environmentId);
   if (
@@ -494,10 +511,47 @@ export async function executeRemoteExecTurn(params: {
       params.turn.transcriptPrompt ??= originalPrompt;
       params.turn.prompt = `${originalPrompt}\n\n${attachmentNote}`;
     }
+    const childPlacement = params.childPlacement;
+    const inheritedChildPlacement = childPlacement && {
+      parentSessionKey: params.placement.sessionKey,
+      place: async (
+        child: { sessionId: string; sessionKey: string; agentId: string },
+        assertActive: () => void,
+        signal?: AbortSignal,
+      ) => {
+        const assertSource = () => {
+          assertActive();
+          params.assertRunCurrent?.();
+          const current = params.environments.get(environment.environmentId);
+          if (
+            !executionActive ||
+            !params.placements.validateTurnClaim(params.turnClaim) ||
+            current?.state !== "attached" ||
+            current.ownerEpoch !== environment.ownerEpoch
+          ) {
+            throw new Error("Cloud child placement lost its parent turn");
+          }
+        };
+        assertSource();
+        const { placeChildOnParentProfile: placeChild } =
+          await import("./worker-session-tool-executor.js");
+        await placeChild(
+          { ...childPlacement, placements: params.placements, environments: params.environments },
+          { ...child, sourceEnvironment: environment, assertSource, signal },
+        );
+        const record = params.placements.get(child.sessionId);
+        const placement = record && projectWorkerSessionPlacement(record);
+        if (placement?.state !== "active") {
+          throw new Error("Cloud child placement did not become active");
+        }
+        return { ok: true as const, key: child.sessionKey, sessionId: child.sessionId, placement };
+      },
+    };
     const result = await withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => false,
         ...getPluginRuntimeGatewayRequestScope(),
+        ...(inheritedChildPlacement ? { inheritedChildPlacement } : {}),
         assertNodeExecutionCurrent: (request) => {
           params.assertRunCurrent?.();
           const placement = params.placements.get(params.placement.sessionId);
@@ -514,7 +568,7 @@ export async function executeRemoteExecTurn(params: {
             request.workspace.ownerEpoch !== params.placement.activeOwnerEpoch ||
             request.workspace.workspaceDir !== params.placement.remoteWorkspaceDir ||
             placement?.state !== "active" ||
-            placement.executionMode !== "remote-exec" ||
+            placement.executionMode !== params.placement.executionMode ||
             placement.generation !== params.turnClaim.placementGeneration ||
             placement.sessionKey !== params.placement.sessionKey ||
             placement.agentId !== params.placement.agentId ||

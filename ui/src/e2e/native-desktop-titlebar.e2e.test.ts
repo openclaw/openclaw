@@ -32,12 +32,7 @@ async function drag(page: Page, x: number, y: number) {
 
 function installChat(page: Page, content: string) {
   return installMockGateway(page, {
-    featureMethods: [
-      "chat.metadata",
-      "chat.startup",
-      "sessions.companion.state",
-      "sessions.create",
-    ],
+    featureMethods: ["chat.metadata", "chat.startup", "sessions.files.list", "sessions.create"],
     historyMessages: [{ role: "assistant", content }],
   });
 }
@@ -231,7 +226,7 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   expect(await actions()).toEqual(beforeNavigation);
   await attribute(page.locator(".shell"), "class").toContain("shell--nav-collapsed");
   await assertChromeClear();
-  await openChatSidePanelType(page, "Side chat");
+  await openChatSidePanelType(page, "Files");
   await assertChromeClear();
   if (width > 900) {
     for (const dock of ["left", "bottom", "right"] as const) {
@@ -297,7 +292,7 @@ async function keepsHomeActionsClearOfCaption(page: Page) {
       "chat.startup",
       "chat.history",
       "chat.send",
-      "sessions.companion.state",
+      "sessions.files.list",
       "sessions.create",
     ],
     historyMessages: [{ role: "assistant", content: "Home panel caption regression." }],

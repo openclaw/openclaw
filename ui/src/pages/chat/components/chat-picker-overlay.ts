@@ -163,7 +163,10 @@ function connectChatComposerPickerDismissal(ownerDocument: Document): () => void
     for (const { element } of invocationMenus.get(ownerDocument) ?? []) {
       if (element.isConnected && !path.includes(element)) {
         element.parentElement?.dispatchEvent(
-          new CustomEvent(CHAT_COMPOSER_DISMISS_INVOCATIONS_EVENT, { bubbles: true }),
+          new CustomEvent(CHAT_COMPOSER_DISMISS_INVOCATIONS_EVENT, {
+            bubbles: true,
+            detail: "outside",
+          }),
         );
       }
     }
@@ -194,7 +197,10 @@ function connectChatComposerPickerDismissal(ownerDocument: Document): () => void
     event.preventDefault();
     event.stopPropagation();
     menu.element.parentElement?.dispatchEvent(
-      new CustomEvent(CHAT_COMPOSER_DISMISS_INVOCATIONS_EVENT, { bubbles: true }),
+      new CustomEvent(CHAT_COMPOSER_DISMISS_INVOCATIONS_EVENT, {
+        bubbles: true,
+        detail: "escape",
+      }),
     );
     focusComposerInput(menu.getTextarea(), { preventScroll: true });
   }

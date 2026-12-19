@@ -296,6 +296,7 @@ export function createOpenAiCompatibleSpeechProvider<
           ...buildExtraJsonBodyFields(config, options.extraJsonBodyFields),
         },
         timeoutMs: req.timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         allowPrivateNetwork,
         dispatcherPolicy,

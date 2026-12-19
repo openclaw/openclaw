@@ -522,12 +522,12 @@ describe("CI changed lint", () => {
     "extensions/whatsapp/browser/settings.tsx",
     "extensions/clawrouter/src/control-ui.tsx",
     "extensions/x/src/control-ui.tsx",
-    "scripts/check-control-ui-controllers.mts",
+    "config/plugin-ui-createEffect-baseline.txt",
   ])("retains the controller guard and staged scope when CI splits lint for %s", (file) => {
     for (const staged of [false, true]) {
       expect(controllerCommand(file, "unavailable-base", staged)?.args).toEqual([
         "check:control-ui-controllers",
-        ...(staged ? ["--staged"] : []),
+        ...(staged ? ["--staged"] : ["--base", "unavailable-base", "--no-merge-base"]),
       ]);
     }
   });
@@ -549,6 +549,21 @@ describe("CI changed lint", () => {
           },
         ).trim();
       write("ui/src/view.ts", "export {};\n");
+      for (const pattern of [
+        "createEffect",
+        "untrack",
+        "addEventListener",
+        "querySelector",
+        "flush",
+        "getOwner",
+        "runWithOwner",
+        "onCleanup",
+        "manualImport",
+      ]) {
+        for (const surface of ["control-ui", "plugin-ui"]) {
+          write(`config/${surface}-${pattern}-baseline.txt`, "");
+        }
+      }
       git(source, ["init"]);
       git(source, ["add", "."]);
       git(source, ["commit", "-m", "base"]);

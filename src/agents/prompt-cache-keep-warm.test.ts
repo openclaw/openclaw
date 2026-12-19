@@ -1426,6 +1426,11 @@ describe("keep-warm eligibility", () => {
       slot: "summary",
     },
     { name: "a large session after two pings", slot: "summary", persists: true },
+    {
+      name: "a session above the history guard threshold",
+      firstAnswer: { provider: "openai", bytes: 14_000_000 },
+      slot: "none",
+    },
     // The switch turn's runner opens the session by its logical store locator.
     {
       name: "a large session whose switch turn opens it by its store locator",
