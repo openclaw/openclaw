@@ -161,7 +161,8 @@ suite.define(() => {
         });
         await page.addInitScript(() => {
           const open = indexedDB.open.bind(indexedDB);
-          const put = IDBObjectStore.prototype.put;
+          const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
+            ?.value as IDBObjectStore["put"];
           let hold = false;
           let recovered = false;
           let writesRecovered = false;
