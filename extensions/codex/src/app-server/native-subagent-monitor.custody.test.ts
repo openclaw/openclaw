@@ -1910,6 +1910,72 @@ it("keeps a queued completion when an earlier read reports an interruption", asy
   expect(custody.live()).toEqual([]);
 });
 
+it.each([
+  { status: "completed", detail: "result B" },
+  { status: "completed", detail: undefined },
+  { status: "failed", detail: "failure B" },
+] as const)(
+  "routes $status with $detail after the next start when the item page is offline",
+  async ({ status, detail }) => {
+    const { client, history, custody, runtime, consume, submissionStore } =
+      await startQueuedWorker();
+    client.setThreadRead("child-thread", {
+      thread: { ...history.thread, historyMode: "paginated", turns: [] },
+    });
+    client.setThreadTurns("child-thread", {
+      data: [
+        { id: "turn-b", status, error: status === "failed" ? { message: "" } : null, items: [] },
+        { id: "turn-a", status: "completed", items: [] },
+      ],
+    });
+    const request = client.request.getMockImplementation();
+    assert(request);
+    client.request.mockImplementation(async (method, params, options) => {
+      if (method === "thread/items/list") {
+        throw new Error("Worker unloaded");
+      }
+      return request(method, params, options);
+    });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(client.request).toHaveBeenCalledWith(
+      "thread/items/list",
+      expect.objectContaining({ turnId: "turn-b" }),
+      expect.anything(),
+    );
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    await startTurn(client, "turn-c");
+    await completeTurn(client, "turn-c", "result C");
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    if (status === "failed") {
+      // An incomplete duplicate must not finalize the placeholder first.
+      await client.completeTurn({ turnId: "turn-b", status });
+      await client.completeTurn({ turnId: "turn-b", status, error: detail });
+    } else if (detail) {
+      await completeTurn(client, "turn-b", detail);
+    } else {
+      await client.finishTurn("turn-b");
+    }
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.status,
+        event.result,
+      ]),
+    ).toEqual([
+      [
+        followupRunId,
+        status === "failed" ? "failed" : "succeeded",
+        detail ?? "Subagent completed without a final assistant message.",
+      ],
+      ["codex-thread:child-thread:turn:turn-c", "succeeded", "result C"],
+    ]);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 async function recoverEmptyB(state: "attached" | "detached") {
   const fixture = await startQueuedWorker(state);
   const { client, read } = fixture;

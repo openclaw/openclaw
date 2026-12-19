@@ -646,6 +646,13 @@ function readTurnErrorMessage(value: unknown): string | undefined {
   );
 }
 
+export function readTurnFailure(turn: CodexTurn | JsonObject, source: "history" | "notification") {
+  return (
+    readTurnErrorMessage(turn.error) ??
+    (source === "history" ? readLastAgentMessage(turn) : undefined)
+  );
+}
+
 export function readTurnCompletion(
   turn: CodexTurn | JsonObject,
   childThreadId: string,
@@ -682,9 +689,7 @@ export function readTurnCompletion(
     };
   }
   if (status === "failed") {
-    const result =
-      readTurnErrorMessage(turn.error) ??
-      (source === "history" ? readLastAgentMessage(turn) : undefined);
+    const result = readTurnFailure(turn, source);
     if (!result && recordedCompletion) {
       return recordedCompletion;
     }

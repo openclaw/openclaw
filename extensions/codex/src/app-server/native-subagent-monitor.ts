@@ -41,6 +41,7 @@ import {
   awaitsTurnDetails,
   readNativeTurnEnd,
   readTurnCompletion,
+  readTurnFailure,
   retainTurnCompletion,
   systemErrorFallbackCompletion,
 } from "./native-subagent-history-recovery.js";
@@ -1572,8 +1573,11 @@ class Monitor {
           child.parentThreadId === known.parent.parentThreadId &&
           child.deliveryReceipts === known.deliveryReceipts &&
           !child.terminal &&
+          !child.settledWithoutCompletion &&
           !child.cancellationRequested &&
-          awaitsTurnDetails(child)
+          // A completed header can promote the next worker before its item
+          // page loads. The original turn still owns its live reply.
+          (awaitsTurnDetails(child) || child.nativeTurnState === "completed")
         ) {
           return child;
         }
@@ -1615,12 +1619,19 @@ class Monitor {
     if (childState.terminalHandling || childState !== observedChild) {
       const fallback = childState.fallbackCompletion;
       const incoming =
-        turnId && turnId === childState.nativeTurnId && fallback && isNoFinalCompletion(fallback)
+        turnId && turnId === childState.nativeTurnId
           ? history
             ? history.completion
             : readTurnCompletion(turn, childThreadId, source)
           : undefined;
-      if (!incoming || isNoFinalCompletion(incoming) || childState.cancellationRequested) {
+      if (
+        !incoming ||
+        childState.cancellationRequested ||
+        (childState.terminalHandling && !awaitsTurnDetails(childState)) ||
+        (fallback && isNoFinalCompletion(incoming)) ||
+        (fallback?.statusLabel === "task_failed" &&
+          (incoming.status !== "failed" || !readTurnFailure(turn, source)))
+      ) {
         return childState.terminalHandling ?? Promise.resolve();
       }
     }
