@@ -101,7 +101,29 @@ export async function createThreadBindingManager(input: {
     await manager.stop();
     return await createThreadBindingManager(params);
   }
-  return manager;
+  return leaseThreadBindingManager(manager);
+}
+
+// Overlapping provider lifetimes (a restart after a timed-out channel stop) share one account
+// manager. Each caller gets its own handle; stopping a handle releases only that caller's lease,
+// so an obsolete lifetime cannot retire the adapter its replacement still uses. Everything but
+// stop() reads and writes through to the shared manager.
+function leaseThreadBindingManager(manager: ThreadBindingManager): ThreadBindingManager {
+  const leases = (THREAD_BINDINGS_STATE.managerLeases ??= new WeakMap());
+  leases.set(manager, (leases.get(manager) ?? 0) + 1);
+  let released: Promise<void> | undefined;
+  const stop = () => {
+    if (!released) {
+      const remaining = (leases.get(manager) ?? 1) - 1;
+      leases.set(manager, remaining);
+      released = remaining > 0 ? Promise.resolve() : manager.stop();
+    }
+    return released;
+  };
+  return new Proxy(manager, {
+    get: (target, property, receiver) =>
+      property === "stop" ? stop : Reflect.get(target, property, receiver),
+  });
 }
 
 function createLoadedThreadBindingManager(
