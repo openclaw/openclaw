@@ -624,19 +624,17 @@ export function reconcileParsedSessionChangedRow(
     },
     project && existing
       ? {
-          project: (row) =>
-            project(
-              row,
-              existing,
-              fullSnapshot
-                ? [
-                    ...fields,
-                    "childSessions",
-                    ...Object.keys(existing).filter((field) => !Object.hasOwn(row, field)),
-                  ]
-                : fields,
-              info,
-            ),
+          project: (row) => {
+            if (fullSnapshot) {
+              fields.push("childSessions");
+              for (const field of Object.keys(existing)) {
+                if (!Object.hasOwn(row, field)) {
+                  fields.push(field);
+                }
+              }
+            }
+            return project(row, existing, fields, info);
+          },
         }
       : undefined,
   );
