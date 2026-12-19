@@ -5,6 +5,7 @@ import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
+import { readInstallOwner } from "../../infra/install-owner.js";
 import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { listPackageReleases } from "../../infra/package-release-retention.js";
 import { readPackageReleaseIdentity } from "../../infra/package-release-slot.js";
@@ -62,11 +63,14 @@ export async function inspectUpdateReleaseStatus({
         "resident status",
         async () => {
           const localGateway = await isImplicitLocalGatewayTarget({ config });
-          const [cliIdentity, trial, gateway] = await Promise.all([
+          const [cliIdentity, trial, releaseOwner, gateway] = await Promise.all([
             root
               ? inspect("CLI identity", () => readPackageReleaseIdentity(root), undefined)
               : undefined,
             inspect("release trial", readTrial, null),
+            update.installKind === "host"
+              ? null
+              : inspect("release owner", () => readInstallOwner(selectedRelease.path), null),
             !localGateway
               ? Promise.resolve({ kind: "unavailable" as const })
               : confirmGatewayReachable({
@@ -102,9 +106,11 @@ export async function inspectUpdateReleaseStatus({
               : trialGitDir;
           const action = progressUnavailable
             ? ""
-            : olderCli
-              ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
-              : ` Run: ${formatCliCommand("openclaw update")}`;
+            : releaseOwner
+              ? ` ${releaseOwner.displayName} selected this release, so openclaw update cannot replace it from this CLI. To let this installation own updates, move ${resolvePrefix()} aside, then run: ${formatCliCommand("openclaw update")}`
+              : olderCli
+                ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
+                : ` Run: ${formatCliCommand("openclaw update")}`;
           const notice = split
             ? olderCli
               ? `The selected resident release is newer than this CLI. It was not downgraded.${action}`

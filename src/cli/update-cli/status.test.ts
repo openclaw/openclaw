@@ -161,6 +161,7 @@ it.each([
   { name: "unknown build", selected: VERSION, build: undefined },
   { name: "pending", selected: VERSION, build: "cli-build", phase: "pending" },
   { name: "remote", selected: "0.0.1", build: "resident-build", remote: true },
+  { name: "app-owned", selected: "0.0.1", build: "resident-build" },
 ] as const)("separates CLI, selected release and observed Gateway: $name", async (variant) => {
   const fixture = { phase: undefined, remote: false, ...variant };
   const state = process.env.OPENCLAW_STATE_DIR!;
@@ -179,6 +180,17 @@ it.each([
     await fs.writeFile(path.join(root, "dist", "build-info.json"), JSON.stringify({ buildId }));
   }
   await fs.symlink(selected, path.join(prefix, "openclaw"), "dir");
+  if (fixture.name === "app-owned") {
+    await fs.writeFile(
+      path.join(selected, "openclaw-install-owner.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        owner: "macos-app",
+        displayName: "OpenClaw.app",
+        updateHint: "Update OpenClaw.app to update this Gateway.",
+      }),
+    );
+  }
   const trial = fixture.phase
     ? {
         v: 2,
@@ -232,6 +244,10 @@ it.each([
       `openclaw --profile work update --tag ${VERSION}`,
     );
     expectOutput("not downgraded");
+  } else if (fixture.name === "app-owned") {
+    expect(result.releaseStatus.notice).toContain(
+      `OpenClaw.app selected this release, so openclaw update cannot replace it from this CLI. To let this installation own updates, move ${prefix} aside`,
+    );
   } else if (fixture.name === "newer npm" || fixture.name === "unknown build") {
     expect(result.releaseStatus.notice).toContain("openclaw --profile work update");
   }
