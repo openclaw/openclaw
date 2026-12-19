@@ -121,6 +121,10 @@ describe("config gateway operations", () => {
     await expect(applied).resolves.toBe(true);
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
 
+    expect(request).toHaveBeenCalledWith("config.apply", {
+      raw: expect.any(String),
+      baseHash: "hash-1",
+    });
     expect(server.submissions).toHaveLength(2);
     expect(server.submissions[1]?.baseHash).toBe("hash-2");
     expect(server.submissions.map(({ raw }) => JSON.parse(raw))).toEqual([
@@ -204,6 +208,11 @@ describe("config gateway operations", () => {
     const second = runtimeConfig.patch({ raw: { second: true }, note: "second test patch" });
 
     await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+    expect(request).toHaveBeenCalledWith("config.patch", {
+      raw: JSON.stringify({ first: true }),
+      baseHash: "hash-1",
+      note: "first test patch",
+    });
     expect(store.submissions.map(({ baseHash }) => baseHash)).toEqual(["hash-1", "hash-2"]);
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-3");
     expect(runtimeConfig.state.configForm).toEqual({ count: 1, first: true, second: true });

@@ -370,7 +370,6 @@ export function createConfigWriteCoordinator({
     pluginGeneration = nextPluginGeneration;
     state.client = snapshot.client;
     state.connected = snapshot.phase === "connected";
-    state.applySessionKey = snapshot.sessionKey;
     if (clientChanged || connectionChanged || accessLost) {
       const unacknowledged = unacknowledgedDraftWrite();
       fieldDiscard.invalidate();

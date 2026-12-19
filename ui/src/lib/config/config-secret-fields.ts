@@ -188,7 +188,6 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
         return client.request<ConfigPatchAck>("config.patch", {
           baseHash: snapshot.hash,
           raw: JSON.stringify(patch),
-          sessionKey: runtime.state.applySessionKey,
           note: `settings: update ${path.map(String).join(".")}`,
           ...(replacePaths.length > 0 ? { replacePaths } : {}),
         });
