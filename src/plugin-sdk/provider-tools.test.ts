@@ -6,6 +6,8 @@ import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
+import { parseDecisionEvaluateInput } from "../agents/tools/decision-tool-contract.js";
+import { DecisionEvaluateInput } from "../agents/tools/decision-tool-schema.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
@@ -590,6 +592,131 @@ it("pools literal discriminators in oneOf with disjoint const and enum", () => {
     expect(() =>
       validateDeepSeekTool(normalized, { parent: { kind, database_id: "database-1" } }),
     ).toThrow(/Validation failed for tool "literal-parent"/);
+  }
+});
+
+it("keeps every decision_evaluate question type callable for the deepseek family", () => {
+  const hooks = buildProviderToolCompatFamilyHooks("deepseek");
+  const normalized = hooks.normalizeToolSchemas(
+    deepSeekContext([tool(DecisionEvaluateInput, "decision_evaluate")]),
+  );
+  expect(hooks.inspectToolSchemas(deepSeekContext(normalized as never))).toStrictEqual([]);
+
+  const state = { status: "error", error: "command exited with code 1" };
+  const calls = [
+    { state, questions: { q: { type: "boolean", instructions: "Did the command fail?" } } },
+    {
+      state,
+      questions: {
+        q: { type: "choice", instructions: "Which area?", criteria: { build: "b", test: "t" } },
+      },
+    },
+    {
+      state,
+      questions: {
+        q: { type: "score", instructions: "How urgent?", criteria: ["low", "medium", "high"] },
+      },
+    },
+    {
+      contractVersion: 2,
+      state: { type: "json", value: state },
+      questions: { q: { type: "tags", instructions: "Which apply?", criteria: { flaky: "f" } } },
+    },
+  ];
+  for (const call of calls) {
+    const args = validateDeepSeekTool(normalized, call);
+    expect(parseDecisionEvaluateInput(args)).toEqual(parseDecisionEvaluateInput(call));
+  }
+
+  const mismatched = validateDeepSeekTool(normalized, {
+    state,
+    questions: { q: { type: "score", criteria: { low: "l", high: "h" } } },
+  });
+  expect(() => parseDecisionEvaluateInput(mismatched)).toThrow(/Invalid decision_evaluate input/);
+});
+
+it("decodes JSON-encoded decision_evaluate criteria for the deepseek family", () => {
+  const normalized = normalizeDeepSeek(DecisionEvaluateInput, "decision_evaluate");
+  const question = { type: "boolean", instructions: "Did the job fail?" };
+  const args = validateDeepSeekTool(normalized, {
+    state: "job failed",
+    questions: { q: { ...question, criteria: '{"true":"failed","false":"passed"}' } },
+  });
+
+  expect(parseDecisionEvaluateInput(args)).toEqual(
+    parseDecisionEvaluateInput({
+      state: "job failed",
+      questions: { q: { ...question, criteria: { true: "failed", false: "passed" } } },
+    }),
+  );
+});
+
+it("merges deepseek unions that mix object or array types without dropping branch constraints", () => {
+  const normalized = normalizeDeepSeek(
+    objectSchema({
+      target: {
+        description: "Name or reference",
+        anyOf: [
+          { type: "string", minLength: 1 },
+          objectVariant({ id: string }, ["id"]),
+          { type: "null" },
+        ],
+      },
+      options: {
+        anyOf: [
+          objectVariant({ kind: { const: "one" }, value: objectVariant({ x: string }, ["x"]) }, []),
+          objectVariant({ kind: { const: "many" }, value: { type: "array", minItems: 1 } }, []),
+        ],
+      },
+      legacy: { anyOf: [{ type: "string", enum: ["a", "b"] }, { type: "object" }] },
+    }),
+    "mixed-union",
+  );
+  const parameters = normalized[0]?.parameters as { properties: Record<string, unknown> };
+  const properties = parameters.properties;
+
+  expect(properties.target).toEqual({
+    description: "Name or reference",
+    type: ["string", "object", "null"],
+    minLength: 1,
+    properties: { id: string },
+    required: ["id"],
+    additionalProperties: false,
+  });
+  expect(properties.options).toMatchObject({
+    properties: {
+      value: {
+        type: ["object", "array"],
+        properties: { x: string },
+        required: ["x"],
+        additionalProperties: false,
+        minItems: 1,
+      },
+    },
+  });
+  expect(properties.legacy).toEqual({ type: "string", enum: ["a", "b"] });
+  expect(inspectDeepSeekToolSchemas(deepSeekContext(normalized as never))).toStrictEqual([]);
+
+  for (const args of [
+    { target: "name" },
+    { target: { id: "ref" } },
+    { target: null },
+    { options: { kind: "one", value: { x: "y" } } },
+    { options: { kind: "many", value: ["y"] } },
+  ]) {
+    expect(validateDeepSeekTool(normalized, args)).toEqual(args);
+  }
+  for (const args of [
+    { target: "" },
+    { target: {} },
+    { target: { id: "ref", extra: true } },
+    { target: [] },
+    { options: { kind: "one", value: {} } },
+    { options: { kind: "many", value: [] } },
+  ]) {
+    expect(() => validateDeepSeekTool(normalized, args)).toThrow(
+      /Validation failed for tool "mixed-union"/,
+    );
   }
 });
 
