@@ -472,8 +472,21 @@ export function applyJobPatch(
         delivery: authoredDelivery,
       });
     }
-    const failureDestination = job.delivery?.failureDestination;
-    job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    const keepWatcherDelivery =
+      job.payload.kind === "systemEvent" &&
+      job.delivery?.mode === "none" &&
+      (job.schedule.kind === "on-exit" || (job.schedule.kind === "stream" && !job.streamSandbox)) &&
+      Object.keys(patch).every(
+        (key) =>
+          key === "displayName" ||
+          key === "description" ||
+          key === "ownerProfileId" ||
+          (key === "enabled" && patch.enabled === false),
+      );
+    if (!keepWatcherDelivery) {
+      const failureDestination = job.delivery?.failureDestination;
+      job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    }
   }
   if (patch.state) {
     if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {

@@ -11,6 +11,7 @@ import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
 import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
+import { retainCronTransferDraft } from "../../lib/cron/editor-status.ts";
 import { hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
 import {
   canManageCronJob,
@@ -215,6 +216,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
           canManage: undefined,
         });
         cron.cronJobs = cron.cronJobs.map(retireViewer);
+        retainCronTransferDraft(cron, null);
         if (cron.cronEditingJob) {
           cron.cronEditingJob = retireViewer(cron.cronEditingJob);
         }
@@ -709,7 +711,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
 
   function submitForm(): void {
     const view = presentation.capture();
-    if (!presentation.isCurrent(view) || !canManageCron()) {
+    if (
+      !presentation.isCurrent(view) ||
+      !canManageCron() ||
+      cron.cronTransferConflict !== undefined
+    ) {
       return;
     }
     eventSource.sync();
@@ -771,12 +777,20 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onOpenJobSettings: (job: CronJob) =>
       context().navigate("cron", { search: `?job=${encodeURIComponent(job.id)}&tab=settings` }),
     onCancelEdit: () => {
-      if (cron.cronEditingJob && canManageJob(cron.cronEditingJob)) {
-        startCronEdit(cron, cron.cronEditingJob);
+      const current = cron.cronTransferConflict;
+      if (current && !current.configRevision) {
+        void presentation.refreshStatus({});
+        return;
+      }
+      const job = current ?? cron.cronEditingJob;
+      if (job && (current || canManageJob(job))) {
+        startCronEdit(cron, job);
         deliveryDirectory.reconcileRoute(cron, gateway.capture(), deliveryDirectory.generation);
         publishCronState();
       }
-      cronRoute.closeJobSettings(context(), cron);
+      if (!current) {
+        cronRoute.closeJobSettings(context(), cron);
+      }
     },
     onFormChange: patchForm,
     onRefresh: () => {
@@ -786,13 +800,18 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onSubmit: submitForm,
     get onAcceptTransfer() {
       const selected = cron.cronEditingJob;
-      if (!selected || !canAcceptCronTransfer(context().gateway, selected, sharedOwner === true)) {
+      if (
+        cron.cronTransferConflict !== undefined ||
+        !selected ||
+        !canAcceptCronTransfer(context().gateway, selected, sharedOwner === true)
+      ) {
         return undefined;
       }
       return (job: CronJob) => {
         const identity = context().gateway.snapshot.selfUser?.identity;
         if (
           job !== cron.cronEditingJob ||
+          cron.cronTransferConflict !== undefined ||
           identity?.type !== "profile" ||
           !canAcceptCronTransfer(context().gateway, job, sharedOwner === true)
         ) {

@@ -264,16 +264,24 @@ describe("cron ownership access matrix", () => {
       });
     });
 
-    it("blocks a raw name change when an ordinary job becomes a host agent turn", async () => {
-      await expectHostRefusal((ownerProfileId) => {
-        const job = createCronJob({ ownerProfileId });
-        return {
-          job,
-          changed: { ...job, schedule: { kind: "on-exit", command: "fixture" } },
-          patch: { name: "Renamed" },
-        };
-      });
-    });
+    it.each(["agentTurn", "systemEvent"] as const)(
+      "blocks a raw name change when an ordinary %s becomes a host watcher",
+      async (kind) => {
+        await expectHostRefusal((ownerProfileId) => {
+          const job = createCronJob({
+            ownerProfileId,
+            ...(kind === "systemEvent"
+              ? { sessionTarget: "main" as const, payload: { kind, text: "Fixture" } }
+              : {}),
+          });
+          return {
+            job,
+            changed: { ...job, schedule: { kind: "on-exit", command: "fixture" } },
+            patch: { name: "Renamed" },
+          };
+        });
+      },
+    );
 
     it("rechecks captured host tool provenance", async () => {
       await expectHostRefusal((ownerProfileId) => {

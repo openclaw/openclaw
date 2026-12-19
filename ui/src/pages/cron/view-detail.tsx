@@ -44,7 +44,8 @@ export function DetailView(
 ) {
   const phoneLayout = createMediaQuery("(max-width: 640px)");
   const selectedJob = createMemo(
-    () => (props.mode === "job" ? (props.editingJob ?? undefined) : undefined),
+    () =>
+      props.mode === "job" ? (props.transferConflict ?? props.editingJob ?? undefined) : undefined,
     { equals: false },
   );
   const editing = () => props.mode !== "job" || props.detailTab !== "history";
@@ -240,10 +241,16 @@ function DetailHeader(
       >
         {(job) => (
           <div class="cron-detail-actions">
-            {props.canManage ? <EnabledSwitch {...props} job={job} /> : undefined}
+            {props.canManage ? (
+              <EnabledSwitch
+                {...props}
+                canManage={props.transferConflict === undefined}
+                job={job}
+              />
+            ) : undefined}
             {props.editing ? (
               <EditorActions {...props} mode="job" onCancel={() => props.onCancelEdit()} />
-            ) : props.canManage ? (
+            ) : props.canManage && !props.transferConflict ? (
               <>
                 <Show
                   when={

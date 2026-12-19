@@ -77,7 +77,7 @@ openclaw automations create "*/15 * * * *" \
 `--command <shell>` stores the Gateway host's shell: `argv: ["sh", "-lc", <shell>]` on macOS and Linux, or `argv: ["cmd.exe", "/d", "/s", "/c", <shell>]` on Windows, where the command uses `cmd.exe` syntax such as `%VAR%`. If the Gateway cannot report its platform, the command fails and asks for `--command-argv`. A Windows job that fails with `spawn sh ENOENT` has a stored `sh -lc` argv; rerun `openclaw cron edit <job-id> --command <shell>` to store the Windows shell. Use `--command-argv '["node","scripts/report.mjs"]'` for exact argv execution. Command jobs capture stdout/stderr, record normal run history, and route output through the same `announce`, `webhook`, or `none` delivery modes as isolated jobs. A command that prints only `NO_REPLY` is suppressed.
 
 `automations add|edit --display-name <name>` labels list and detail views.
-For on-exit and Gateway-hosted stream agent turns, `--name` changes only this label for non-admin owners.
+For on-exit and Gateway-hosted stream prompts, a non-admin owner's `--name` changes only this label.
 Run `automations edit <job-id> --clear-display-name` separately to remove it.
 
 ## Schedule types

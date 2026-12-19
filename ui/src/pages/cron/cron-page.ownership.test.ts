@@ -275,6 +275,157 @@ it.each(["local", "owner", "member", "unavailable", "sender", "linked", "v2", "d
   },
 );
 
+it.each(["alex", "sam"])(
+  "uses the full refreshed offer in clean Settings for %s",
+  async (viewer) => {
+    const original = scheduledJob("weekly", { ownerProfileId: "alex", configRevision: "old" });
+    let current = original;
+    const request = cronRpc({
+      "cron.list": () => cronListResponse([current]),
+      "cron.get": () => current,
+      "cron.update": () => ({ ...current, pendingOwnerProfileId: undefined }),
+    });
+    const { page, gateway } = mountOwner(request, viewer, [
+      viewer === "alex" ? "operator.write" : "operator.admin",
+    ]);
+    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    page.selectJob(original, undefined, true);
+    await page.settle();
+    const action = () =>
+      page.querySelector<HTMLButtonElement>('[data-test-id="cron-accept-transfer"]');
+    for (const revision of ["offered", "revised"]) {
+      current = {
+        ...original,
+        pendingOwnerProfileId: "sam",
+        description: revision,
+        configRevision: revision,
+      };
+      emitEvent(gateway);
+      await waitForCronPage(() => expect(page.cron.cronForm.description).toBe(revision));
+      expect(action()).not.toBeNull();
+    }
+    action()?.click();
+    await waitForCronPage(() =>
+      expect(request).toHaveBeenCalledWith("cron.update", {
+        id: original.id,
+        expectedConfigRevision: "revised",
+        patch: { ownerProfileId: viewer },
+      }),
+    );
+  },
+);
+
+it.each(["alex", "sam"])(
+  "preserves %s's transfer draft through a conflicting Save until Cancel",
+  async (viewer) => {
+    const original = scheduledJob("weekly", {
+      ownerProfileId: "alex",
+      pendingOwnerProfileId: "sam",
+      configRevision: "old",
+    });
+    const latest = { ...original, name: "New settings", configRevision: "new" };
+    let current = original;
+    let unavailable = false;
+    const request = cronRpc({
+      "cron.list": () => cronListResponse([current]),
+      "cron.get": () => {
+        if (unavailable) {
+          throw new Error("Unavailable");
+        }
+        return current;
+      },
+      "cron.update": () => {
+        if (current === original) {
+          current = latest;
+          unavailable = viewer === "sam";
+          throw Object.assign(new Error("Changed"), { details: { code: "CRON_JOB_CHANGED" } });
+        }
+        return { ...latest, pendingOwnerProfileId: undefined };
+      },
+    });
+    const { page } = mountOwner(request, viewer, [
+      viewer === "alex" ? "operator.write" : "operator.admin",
+    ]);
+    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    page.selectJob(original, undefined, true);
+    await page.settle();
+    page.patchForm({ name: "Local draft" });
+    const button = (id: string) =>
+      page.querySelector<HTMLButtonElement>(`[data-test-id="cron-${id}"]`);
+    button("submit")!.click();
+    const updates = () => request.mock.calls.filter(([method]) => method === "cron.update");
+    await waitForCronPage(() => expect(updates()).toHaveLength(1));
+    await waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
+    expect(updates()[0]?.[1]).toHaveProperty("expectedConfigRevision", "old");
+    expect(page.cron.cronForm.name).toBe("Local draft");
+    expect(page.cron.cronEditingJob?.configRevision).toBe("old");
+    expect(button("accept-transfer")).toBeNull();
+    expect(button("submit")?.disabled).toBe(true);
+    page.submitForm();
+    await page.settle();
+    expect(updates()).toHaveLength(1);
+    if (unavailable) {
+      expect(page.textContent).toContain("retry loading");
+      unavailable = false;
+      button("cancel")!.click();
+    }
+    await waitForCronPage(() =>
+      expect(page.textContent).toContain("discard your edits and review"),
+    );
+    expect(page.cron.cronForm.name).toBe("Local draft");
+    expect(
+      page.querySelector<HTMLInputElement>('[data-test-id="cron-toggle-enabled"] input')?.disabled,
+    ).toBe(true);
+    button("cancel")!.click();
+    await waitForCronPage(() =>
+      expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe(latest.name),
+    );
+    expect(page.cron.cronFormEdited).toBe(false);
+    expect(page.cron.cronEditingJob?.configRevision).toBe("new");
+    button("accept-transfer")!.click();
+    await waitForCronPage(() => expect(updates()).toHaveLength(2));
+    expect(updates()[1]?.[1]).toEqual({
+      id: original.id,
+      expectedConfigRevision: "new",
+      patch: { ownerProfileId: viewer },
+    });
+  },
+);
+
+it("retires a changed transfer draft when opening a different job", async () => {
+  const first = scheduledJob("first", { ownerProfileId: "alex", configRevision: "old" });
+  const other = scheduledJob("other", {
+    ownerProfileId: "alex",
+    configRevision: "other",
+    pendingOwnerProfileId: "sam",
+  });
+  let current = first;
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([current, other]),
+    "cron.get": () => current,
+    "cron.update": () => ({ ...other, pendingOwnerProfileId: undefined }),
+  });
+  const { page, gateway } = mountOwner(request, "alex");
+  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(2));
+  page.selectJob(first, undefined, true);
+  page.patchForm({ name: "Draft" });
+  current = { ...first, pendingOwnerProfileId: "sam", configRevision: "changed" };
+  emitEvent(gateway);
+  await waitForCronPage(() => expect(page.textContent).toContain("discard your edits and review"));
+  current = other;
+  page.selectJob(other, undefined, true);
+  await page.settle();
+  expect(page.textContent).not.toContain("discard your edits and review");
+  page.querySelector<HTMLButtonElement>('[data-test-id="cron-accept-transfer"]')!.click();
+  await waitForCronPage(() =>
+    expect(request).toHaveBeenCalledWith("cron.update", {
+      id: other.id,
+      expectedConfigRevision: "other",
+      patch: { ownerProfileId: "alex" },
+    }),
+  );
+});
+
 it.each([
   "sender",
   "recipient",
@@ -351,15 +502,19 @@ it.each([
     );
     expect(page.textContent).not.toContain("Ask the agent to save");
     expect(page.cron.cronEditingJob?.configRevision).toBe("paused");
-    expect(action()).not.toBeNull();
-    action()?.click();
+    expect(action()).toBeNull();
+    expect(page.textContent).not.toContain("Save or discard");
+    expect(page.textContent).toContain("choose Cancel");
+    expect(page.querySelector<HTMLButtonElement>('[data-test-id="cron-submit"]')?.disabled).toBe(
+      true,
+    );
+    page.submitForm();
     await page.settle();
-    expect(page.textContent).toContain("Save or discard");
     const restored = current;
     if (sender) {
       current = blocked;
       emitEvent(gateway);
-      await waitForCronPage(() => expect(action()).toBeNull());
+      await waitForCronPage(() => expect(page.textContent).toContain("needs reauthorization"));
     }
     current = {
       ...current,
@@ -375,7 +530,10 @@ it.each([
     expect(page.cron.cronEditingJob?.configRevision).toBe("paused");
     expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
     current = restored;
-    page.selectJob(current);
+    emitEvent(gateway);
+    await waitForCronPage(() => expect(page.textContent).toContain("pending. The current owner"));
+    page.querySelector<HTMLButtonElement>('[data-test-id="cron-cancel"]')!.click();
+    await waitForCronPage(() => expect(page.cron.cronEditingJob?.configRevision).toBe("restored"));
   }
   await waitForCronPage(() => expect(action()).not.toBeNull());
   action()?.click();
@@ -695,9 +853,16 @@ it.each(["verified", "unavailable"])(
   },
 );
 
-it.each(["on-exit", "stream", "system-event", "administrator"] as const)(
-  "renames an active %s job without requesting activation",
-  async (kind) => {
+it.each([
+  ["on-exit", "agentTurn", false],
+  ["stream", "agentTurn", false],
+  ["on-exit", "systemEvent", false],
+  ["stream", "systemEvent", false],
+  ["on-exit", "agentTurn", true],
+  ["on-exit", "systemEvent", true],
+] as const)(
+  "renames an active %s %s without requesting activation (admin=%s)",
+  async (kind, payload, admin) => {
     const job = scheduledJob("watch", {
       ownerProfileId: "alex",
       configRevision: "initial",
@@ -709,14 +874,14 @@ it.each(["on-exit", "stream", "system-event", "administrator"] as const)(
             state: { streamRestartExhausted: true },
           }
         : { schedule: { kind: "on-exit", command: "fixture" } }),
-      ...(kind === "system-event"
+      ...(payload === "systemEvent"
         ? {
             sessionTarget: "main" as const,
             payload: { kind: "systemEvent" as const, text: "digest" },
           }
         : {}),
     });
-    const labelOnly = kind === "on-exit" || kind === "stream";
+    const labelOnly = !admin;
     const saved = {
       ...job,
       ...(labelOnly ? { displayName: "Renamed" } : { name: "Renamed" }),
@@ -726,10 +891,11 @@ it.each(["on-exit", "stream", "system-event", "administrator"] as const)(
     const request = cronRpc({
       "cron.list": () => cronListResponse([current]),
       "cron.get": () => current,
-      "cron.update": () => (current = saved),
+      "cron.update": () =>
+        (current = current === job ? saved : { ...job, configRevision: "cleared" }),
     });
     const { page, gateway } = mountOwner(request, "alex", [
-      kind === "administrator" ? "operator.admin" : "operator.write",
+      admin ? "operator.admin" : "operator.write",
     ]);
     await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
     page.selectJob(job, undefined, true);
@@ -748,7 +914,7 @@ it.each(["on-exit", "stream", "system-event", "administrator"] as const)(
     expect(patch).toHaveProperty(labelOnly ? "patch.displayName" : "patch.name", "Renamed");
     if (labelOnly) {
       expect(patch).not.toHaveProperty("patch.name");
-      page.patchForm({ name: job.name });
+      page.patchForm({ name: kind === "stream" ? job.name : "  " });
       if (kind === "stream") {
         gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
         await page.settle();
@@ -761,9 +927,13 @@ it.each(["on-exit", "stream", "system-event", "administrator"] as const)(
           patch: expect.objectContaining({ displayName: null }),
         }),
       );
-      expect(
-        request.mock.calls.filter(([method]) => method === "cron.update")[1]?.[1],
-      ).not.toHaveProperty("patch.name");
+      const cleared = request.mock.calls.filter(([method]) => method === "cron.update")[1]?.[1];
+      expect(JSON.stringify(cleared)).toContain('"displayName":null');
+      expect(cleared).not.toHaveProperty("patch.name");
+      await waitForCronPage(() => expect(page.cron.cronEditingJob?.configRevision).toBe("cleared"));
+      page.selectJob(current, undefined, true);
+      await page.settle();
+      expect(page.querySelector<HTMLInputElement>("#cron-name")?.value).toBe(job.name);
     }
     expect(patch).not.toHaveProperty("patch.enabled");
     expect(patch).not.toHaveProperty("patch.payload");

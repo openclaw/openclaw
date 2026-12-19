@@ -17,6 +17,8 @@ type CronStatusState = Pick<
   | "canRefresh"
   | "cronAgentId"
   | "cronEditingJob"
+  | "cronTransferConflict"
+  | "cronFormEdited"
   | "cronStatus"
   | "cronStatusError"
   | "cronError"
@@ -30,6 +32,28 @@ type CronStatusRequest = {
   queued?: Deferred;
 };
 const activeCronStatusRequests = new WeakMap<CronStatusState, CronStatusRequest>();
+
+export function retainCronTransferDraft(state: CronStatusState, current: CronJob | null) {
+  const selected = state.cronEditingJob;
+  if (
+    !selected ||
+    !state.cronFormEdited ||
+    (!selected.pendingOwnerProfileId &&
+      !current?.pendingOwnerProfileId &&
+      state.cronTransferConflict === undefined)
+  ) {
+    return false;
+  }
+  state.cronTransferConflict =
+    current?.id === selected.id && current.configRevision
+      ? current
+      : {
+          ...retireSharedTransferAccess(state.cronTransferConflict ?? selected),
+          configRevision: undefined,
+          canManage: undefined,
+        };
+  return true;
+}
 
 export function retireCronStatusRequest(state: CronStatusState) {
   activeCronStatusRequests.get(state)?.queued?.resolve();
@@ -75,6 +99,7 @@ export async function loadCronStatus(
         (fresh) => {
           if (ownsSelectedJob()) {
             if (fresh?.id !== selectedJob.id) {
+              retainCronTransferDraft(state, null);
               state.cronEditingJob = retireSharedTransferAccess(selectedJob);
               return;
             }
@@ -84,24 +109,27 @@ export async function loadCronStatus(
               fresh.ownerProfileId !== selectedJob.ownerProfileId;
             if (changed) {
               opts?.onDefinitionChanged?.(fresh);
-              if (!ownsSelectedJob()) {
-                return;
+              if (ownsSelectedJob()) {
+                retainCronTransferDraft(state, fresh);
+                state.cronEditingJob = retireSharedTransferAccess(selectedJob);
               }
+              return;
             }
-            const canManage = changed ? selectedJob.canManage : fresh.canManage;
-            const { canAcceptTransfer } = changed ? retireSharedTransferAccess(fresh) : fresh;
+            if (!fresh.configRevision) {
+              return;
+            }
+            state.cronTransferConflict = undefined;
             if (
-              (changed || fresh.configRevision) &&
-              (canManage !== selectedJob.canManage ||
-                canAcceptTransfer !== selectedJob.canAcceptTransfer ||
-                fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
-                fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
-                fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId)
+              fresh.canManage !== selectedJob.canManage ||
+              fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
+              fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
+              fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
+              fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId
             ) {
               state.cronEditingJob = {
                 ...selectedJob,
-                canManage,
-                canAcceptTransfer,
+                canManage: fresh.canManage,
+                canAcceptTransfer: fresh.canAcceptTransfer,
                 reauthorizationRequired: fresh.reauthorizationRequired,
                 transferBlockedBySuspension: fresh.transferBlockedBySuspension,
                 pendingOwnerProfileId: fresh.pendingOwnerProfileId,
@@ -111,6 +139,7 @@ export async function loadCronStatus(
         },
         (error: unknown) => {
           if (ownsSelectedJob()) {
+            retainCronTransferDraft(state, null);
             state.cronEditingJob = retireSharedTransferAccess(selectedJob);
             if (request.reportErrors && (!opts?.coalesce || !request.queued)) {
               state.cronError = formatUiError(error);

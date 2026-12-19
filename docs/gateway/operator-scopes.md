@@ -67,7 +67,7 @@ to start conversations. Neither read nor session access grants `operator.cron`.
 
 Verified owners need `operator.write` in their role and paired device grant
 to edit, pause, resume, run, or remove jobs and change scratch data.
-A shared Gateway profile alone doesn't prove ownership. Admins can reassign jobs.
+Shared Gateway profiles don't prove ownership. Admins can reassign jobs.
 
 Command jobs, on-exit jobs, and Gateway-hosted streams require `operator.admin`
 for executable changes, enabling, and manual runs. Owners can still rename,
@@ -80,14 +80,13 @@ pause, delete, or transfer eligible jobs with `operator.write`.
 | Cross-conversation management                        | Fresh Control UI or native app admin turn with `operator.admin` |
 | Restrict everyone, including admins, to caller scope | `tools.gatewayPolicy.automations.scope: "caller"`               |
 
-Owners and admins edit **Agent** > **Owner**. Paused jobs stay paused.
-Active jobs transfer immediately when admins select their personal profile
-or changing only the owner preserves the recipient's existing authorization
-for a personal profile.
+Change **Agent** > **Owner**. Paused jobs stay paused.
+Active jobs transfer immediately when admins choose their personal profile
+or changing only the owner preserves the recipient's personal authorization.
 Otherwise, ownership and schedule stay unchanged pending acceptance.
-Save or discard edits first. Owners can cancel. **Accept and use my account**
-preserves the next run without starting one. Suspended offers remain visible
-but require reauthorization before acceptance or cancellation.
+Save or discard edits. For conflicts, copy edits and choose **Cancel** to review current settings.
+Owners can cancel. **Accept and use my account** preserves the next run without starting one.
+Suspended offers stay visible. Reauthorize before accepting or canceling.
 
 Only the OpenClaw ID owner signed in as **Shared owner** with admin access
 can accept for that profile. Tokens and passwords alone don't qualify.

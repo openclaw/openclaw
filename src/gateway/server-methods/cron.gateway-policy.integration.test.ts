@@ -1087,9 +1087,26 @@ async function withSharedOwner(
   );
 }
 
-it.each(["command", "on-exit", "stream"] as const)(
-  "keeps the original device for a passive %s rename",
-  async (kind) => {
+it.each([
+  ["command", "command", commandJob.delivery],
+  ["on-exit", "agentTurn", jobInput.delivery],
+  ["stream", "agentTurn", jobInput.delivery],
+  ["on-exit", "systemEvent", jobInput.delivery],
+  ["stream", "systemEvent", jobInput.delivery],
+  ["stream", "systemEvent", undefined],
+  ["on-exit", "systemEvent", { mode: "none", failureDestination: {} }],
+  [
+    "stream",
+    "systemEvent",
+    {
+      mode: "webhook",
+      to: "https://example.org/done",
+      failureDestination: { mode: "webhook", to: "https://example.org/failed" },
+    },
+  ],
+] as const)(
+  "keeps the original device for a passive %s %s rename with delivery %j",
+  async (kind, payload, delivery) => {
     await withSharedOwner(async ({ cron, writer, rpc, context, source, readJobs }) => {
       const second = { ...principal, peerKey: `iroh:${"ac".repeat(32)}` };
       const editor = { ...writer, internal: { ...writer.internal, openclawIdPrincipal: second } };
@@ -1100,6 +1117,13 @@ it.each(["command", "on-exit", "stream"] as const)(
       const { id } = await cron.add(
         {
           ...(kind === "command" ? commandJob : jobInput),
+          delivery,
+          ...(payload === "systemEvent"
+            ? {
+                sessionTarget: "main" as const,
+                payload: { kind: payload, text: "Check the report" },
+              }
+            : {}),
           enabled: true,
           schedule:
             kind === "command"
@@ -1126,7 +1150,12 @@ it.each(["command", "on-exit", "stream"] as const)(
         buildCronCommandBody({
           job,
           cfg: {},
-          message: job.payload.kind === "agentTurn" ? job.payload.message : "",
+          message:
+            job.payload.kind === "agentTurn"
+              ? job.payload.message
+              : job.payload.kind === "systemEvent"
+                ? job.payload.text.trim()
+                : "",
           baseSessionKey: "main",
           formattedTime: "now",
           timeLine: "now",
@@ -1142,14 +1171,23 @@ it.each(["command", "on-exit", "stream"] as const)(
         expect(saved.name).toBe("New name");
         expect(saved.operatorSource?.executionRevision).not.toBe(original.executionRevision);
       } else {
+        expect(before.delivery).toEqual(delivery);
+        expect.soft(saved.delivery).toEqual(before.delivery);
         expect.soft(prompt(saved)).toBe(prompt(before));
         expect.soft(saved.operatorSource?.executionRevision).toBe(original.executionRevision);
         expect.soft(saved.name).toBe(before.name);
+        expect(saved.payload).toEqual(before.payload);
+        expect(saved.scheduledToolPolicy).toEqual(before.scheduledToolPolicy);
+        expect(saved.inferenceBinding).toEqual(before.inferenceBinding);
+        if (payload === "systemEvent") {
+          expect(saved.systemEventAccount).toBe("session");
+        }
         expect(resolveCronJobConfigRevision(saved)).not.toBe(resolveCronJobConfigRevision(before));
         await rpc(editor, { id, patch: { displayName: null } });
         const cleared = expectDefined((await readJobs()).jobs[0], "cleared label");
         expect(cleared.displayName).toBeUndefined();
         expect(prompt(cleared)).toBe(prompt(before));
+        expect.soft(cleared.delivery).toEqual(before.delivery);
         expect(cleared.operatorSource).toEqual(original);
       }
       expectDefined(await admit(), "renamed admission").release();
@@ -1159,34 +1197,44 @@ it.each(["command", "on-exit", "stream"] as const)(
   },
 );
 
-it("distinguishes passive labels from explicit watcher definition edits", async () => {
-  await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {
-    const { id, name } = await cron.add(
-      { ...jobInput, displayName: "Old label", schedule: { kind: "on-exit", command: "fixture" } },
-      {
-        createdActor: { type: "human", source: "profile", id: "gateway-owner" },
-        operatorSource: source,
-      },
-    );
-    const before = await readJobs();
-    for (const displayName of ["Different", null]) {
-      await expect(rpc(writer, { id, patch: { name: "New name", displayName } })).rejects.toThrow(
-        "operator.admin",
+it.each(["agentTurn", "systemEvent"] as const)(
+  "distinguishes passive labels from explicit %s watcher definition edits",
+  async (kind) => {
+    await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {
+      const { id, name } = await cron.add(
+        {
+          ...jobInput,
+          displayName: "Old label",
+          schedule: { kind: "on-exit", command: "fixture" },
+          ...(kind === "systemEvent"
+            ? { sessionTarget: "main" as const, payload: { kind, text: "Fixture" } }
+            : {}),
+        },
+        {
+          createdActor: { type: "human", source: "profile", id: "gateway-owner" },
+          operatorSource: source,
+        },
       );
-    }
-    expect(await readJobs()).toEqual(before);
-    await rpc(writer, { id, patch: { name: " Label ", displayName: "Label" } });
-    expect(cron.getJob(id)).toMatchObject({ name, displayName: "Label" });
-    await rpc(writer, { id, patch: { name, displayName: null } });
-    expect(cron.getJob(id)?.displayName).toBeUndefined();
-    expect(cron.getJob(id)?.operatorSource).toEqual(before.jobs[0]?.operatorSource);
-    await rpc(admin, { id, patch: { name: "New name", displayName: "Different" } });
-    expect((await readJobs()).jobs[0]).toMatchObject({
-      name: "New name",
-      displayName: "Different",
+      const before = await readJobs();
+      for (const displayName of ["Different", null]) {
+        await expect(rpc(writer, { id, patch: { name: "New name", displayName } })).rejects.toThrow(
+          "operator.admin",
+        );
+      }
+      expect(await readJobs()).toEqual(before);
+      await rpc(writer, { id, patch: { name: " Label ", displayName: "Label" } });
+      expect(cron.getJob(id)).toMatchObject({ name, displayName: "Label" });
+      await rpc(writer, { id, patch: { name, displayName: null } });
+      expect(cron.getJob(id)?.displayName).toBeUndefined();
+      expect(cron.getJob(id)?.operatorSource).toEqual(before.jobs[0]?.operatorSource);
+      await rpc(admin, { id, patch: { name: "New name", displayName: "Different" } });
+      expect((await readJobs()).jobs[0]).toMatchObject({
+        name: "New name",
+        displayName: "Different",
+      });
     });
-  });
-});
+  },
+);
 
 it("rejects a passive rename racing an administrator's command change", async () => {
   await withSharedOwner(async ({ cron, writer, admin, rpc, source }) => {

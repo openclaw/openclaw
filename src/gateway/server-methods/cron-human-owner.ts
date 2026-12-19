@@ -273,6 +273,10 @@ function isPassiveControl([key, value]: [string, unknown]) {
   );
 }
 
+function nameEntersPrompt(job: CronStoredJob) {
+  return job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent";
+}
+
 export function humanCronUpdatePatch(
   human: HumanCronAccess,
   job: CronStoredJob,
@@ -285,7 +289,7 @@ export function humanCronUpdatePatch(
   const patch: CronJobPatch = Object.fromEntries(
     Object.entries(submitted).filter(isPassiveControl),
   );
-  if (job.payload.kind === "agentTurn" && patch.name !== undefined) {
+  if (nameEntersPrompt(job) && patch.name !== undefined) {
     const label = patch.name.trim();
     if (label !== job.name && patch.displayName === undefined) {
       patch.displayName = label;
@@ -315,7 +319,7 @@ export function assertHumanCronExecutionAccess(
   const passivePatch =
     patch &&
     !replacesToolAuthority &&
-    (job.payload.kind !== "agentTurn" ||
+    (!nameEntersPrompt(job) ||
       (applied?.name === undefined &&
         (patch.name === undefined ||
           patch.name.trim() === job.name ||
