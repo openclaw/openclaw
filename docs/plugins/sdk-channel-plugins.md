@@ -688,14 +688,15 @@ when initialization must finish before the child runs.
     Call `prepareDispatch(rawArgs)` only on that winner and execute the returned
     dispatch with `dispatch.execute(context)`. Carry an explicit
     `{ kind: "non-plugin" }` decision for retained built-in and skill winners.
-    This keeps the advertised command and
-    its executable plugin registration on the same registry generation.
+    This keeps the advertised command bound to its exact plugin registration
+    across retained reloads.
 
     Candidates expose only immutable display/auth/progress metadata plus an
     opaque process-local dispatch. They do not expose handlers, plugin roots,
-    or registry rows. Dispatches cannot cross runtime factories or channels,
-    and a registry replacement makes new executions return an unavailable
-    result instead of rematching command text against the replacement registry.
+    or registry rows. Dispatches cannot cross runtime factories or channels;
+    dispatches prepared before a registry replacement, or from a replaced or
+    removed registration, return an unavailable result instead of rematching
+    command text against the replacement registry.
     A command already admitted before retirement may finish on its captured
     generation. Do not serialize candidates or dispatches; project only their
     display fields into provider API payloads.

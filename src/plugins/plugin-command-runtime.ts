@@ -13,8 +13,8 @@ import {
   pluginCommandSupportsChannel,
   projectPluginCommandNativeMetadata,
 } from "./plugin-command-metadata.js";
-import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
-import { isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { toRegisteredPluginCommand } from "./plugin-command-registry.js";
+import { getPluginRegistryGatewayOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginCommandRegistration, PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
@@ -124,10 +124,15 @@ export type PluginCommandRuntime = Readonly<{
   retainNativeCatalog: (provider: string) => void;
 }>;
 
+type PluginCommandRuntimeEntry = Readonly<{
+  command: RegisteredPluginCommand;
+  registration: PluginCommandRegistration;
+}>;
+
 type PluginCommandRuntimeState = Readonly<{
   registry: PluginRegistry;
   commands: readonly RegisteredPluginCommand[];
-  registrations: readonly PluginCommandRegistration[];
+  entries: readonly PluginCommandRuntimeEntry[];
 }>;
 
 type SelectedCommand = {
@@ -186,12 +191,13 @@ const RETIRED_SELECTION_REPLY = {
 
 function resolveNativeCandidateRegistry(
   registry: PluginRegistry,
-  registration: PluginCommandRegistration | undefined,
+  registration: PluginCommandRegistration,
 ): PluginRegistry {
-  if (!isPluginRegistryRetired(registry) || !registration) {
+  if (!isPluginRegistryRetired(registry)) {
     return registry;
   }
-  const current = getPluginRegistryForContext();
+  const owner = getPluginRegistryGatewayOwner(registry);
+  const current = owner ? owner.current() : getPluginRegistryForContext();
   if (current && !isPluginRegistryRetired(current) && current.commands.includes(registration)) {
     return current;
   }
@@ -303,11 +309,14 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
   if (!registry) {
     throw new Error("Plugin command runtime requires an active or request-scoped registry.");
   }
-  const registrations = [...registry.commands];
+  const entries: readonly PluginCommandRuntimeEntry[] = registry.commands.map((registration) => ({
+    command: toRegisteredPluginCommand(registration),
+    registration,
+  }));
   const state: PluginCommandRuntimeState = {
     registry,
-    commands: listRegisteredPluginCommands(registry),
-    registrations,
+    commands: entries.map(({ command }) => command),
+    entries,
   };
 
   const assertCurrent = () => {
@@ -321,8 +330,7 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
       assertCurrent();
       const channel = normalizeOptionalLowercaseString(provider) ?? "";
       return Object.freeze(
-        state.commands
-          .map((command, index) => ({ command, registration: state.registrations[index] }))
+        state.entries
           .filter(({ command }) => pluginCommandSupportsChannel(command, channel))
           .map(({ command, registration }) => {
             const metadata = projectPluginCommandNativeMetadata(command, channel);

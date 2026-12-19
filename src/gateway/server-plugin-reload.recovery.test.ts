@@ -1,5 +1,6 @@
 import "./server-startup-module-mocks.test-support.js";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTranscriptsTool } from "../agents/tools/transcripts-tool.js";
@@ -505,6 +506,7 @@ it("keeps native command channels running when an unrelated plugin reloads", asy
   const starts: string[] = [];
   const context = { channel: "native", isAuthorizedSender: true, commandBody: "/go", config: {} };
   let runRetained = async (): Promise<unknown> => undefined;
+  let nativeAbortSignal: AbortSignal | undefined;
   const fixture = await createRecoveryFixture({
     abortOnCandidateStart: false,
     register(api, owner) {
@@ -519,11 +521,14 @@ it("keeps native command channels running when an unrelated plugin reloads", asy
           assert(candidate);
           starts.push(id);
           if (id === "native") {
-            runRetained = async () => {
-              const cmd = candidate.prepareDispatch();
-              assert(cmd.kind === "plugin");
-              return await cmd.execute(context);
-            };
+            nativeAbortSignal = abortSignal;
+            const runInStartupScope = AsyncLocalStorage.snapshot();
+            runRetained = () =>
+              runInStartupScope(async () => {
+                const cmd = candidate.prepareDispatch();
+                assert(cmd.kind === "plugin");
+                return await cmd.execute(context);
+              });
           }
           await waitForChannelAbort(abortSignal);
         };
@@ -534,12 +539,16 @@ it("keeps native command channels running when an unrelated plugin reloads", asy
   });
   const manager = createRecoveryChannelManager(fixture);
   fixture.runtime.channelManager = manager;
-  await manager.startChannel("plain");
-  await manager.startChannel("native");
-  await fixture.reload();
-  await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
-  expect(starts).toEqual(["plain", "native"]);
-  await expect(runRetained()).resolves.toEqual({ text: "ok" });
+  try {
+    await manager.startChannel("plain");
+    await manager.startChannel("native");
+    await fixture.reload();
+    expect(starts).toEqual(["plain", "native"]);
+    expect(nativeAbortSignal?.aborted).toBe(false);
+    await expect(runRetained()).resolves.toEqual({ text: "ok" });
+  } finally {
+    await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
+  }
 });
 
 it("keeps cold accounts isolated while replacing their plugin and healthy accounts", () =>
