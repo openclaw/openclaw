@@ -308,6 +308,23 @@ describe("openai plugin", () => {
     expectOpenAIPromptContribution(provider, {});
   });
 
+  it("reads the last configured personality across plugin ID spellings", () => {
+    const { provider } = registerOpenAIPluginWithHook({ personality: "friendly" });
+    const off = { config: { personality: "off" } };
+    const friendly = { config: { personality: "friendly" } };
+    for (const entries of [
+      { openai: friendly, OpenAI: off },
+      { OpenAI: off, openai: { enabled: true } },
+    ]) {
+      expectOpenAIPromptContribution(provider, {}, { config: { plugins: { entries } } });
+    }
+    expectOpenAIPromptContribution(
+      provider,
+      { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY },
+      { config: { plugins: { entries: { OpenAI: off, openai: friendly } } } },
+    );
+  });
+
   it("uses live plugin config for GPT-5 prompt overlay mode", () => {
     const { provider } = registerOpenAIPluginWithHook({ personality: "off" });
     expectOpenAIPromptContribution(
