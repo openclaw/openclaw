@@ -7,6 +7,7 @@ import type {
   WorktreeRegistryPredicate,
   WorktreeWorkerAuthority,
 } from "../../agents/worktrees/types.js";
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
@@ -105,7 +106,9 @@ export const localWorkspaceOperations = {
         input.diagnostic.correlation,
       );
     }
-    return runOpenClawStateWriteTransaction(
+    const database = open();
+    return retryBusyWorkerBegin(
+      database,
       ({ db }) => {
         const committed =
           mutateLocalWorkspaceProjection(db, input.id, mutation, input.preparationEpoch) ?? null;
@@ -131,7 +134,10 @@ export const localWorkspaceOperations = {
         deferSqliteWorkerCommitReceipt(db, committed);
         return committed;
       },
-      { database: open() },
+      (operation, busyTimeoutMs) =>
+        runOpenClawStateWriteTransaction(operation, { database }, { busyTimeoutMs }),
+      // Lease renewal can hold the writer for another 400 ms after the first BEGIN times out.
+      "extended",
     );
   },
 };
