@@ -326,11 +326,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               }).catch(preparationFailed)
             : undefined;
           releaseSession = selected?.release;
-          const session = selected
-            ? selected.entry
-            : harness
+          const session =
+            harness && !selected
               ? await readResolvedSessionEntryInWorker({ cfg, sessionKey })
-              : undefined;
+              : selected?.entry;
           if (
             harness &&
             (!session || isAgentHarnessSessionStoreEntryProtected(sessionKey, session))
@@ -353,30 +352,30 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             return;
           }
           async function prepareAttachedMessage() {
-            const origin = sessionDeliveryOrigin(selected?.entry);
-            if (
-              !store ||
-              !selected ||
-              !session ||
-              origin?.provider !== "telegram" ||
-              !origin.from
-            ) {
+            const origin = sessionDeliveryOrigin(session);
+            if (!store || !selected?.entry || origin?.provider !== "telegram" || !origin.from) {
               return;
             }
+            const { sessionId } = selected.entry;
             const row = await resolveCurrentSessionPrimaryConversation({
               ...store,
               sessionKey,
-              sessionId: session.sessionId,
+              sessionId,
             });
-            if (!isAttachCurrent?.()) {
+            const scope = getPluginRuntimeGatewayRequestScope();
+            if (
+              !isAttachCurrent?.() ||
+              !scope ||
+              row?.channel !== "telegram" ||
+              !row.routeContextObserved
+            ) {
               return;
             }
-            const scope = getPluginRuntimeGatewayRequestScope();
             const messaging = getLoadedChannelPlugin("telegram")?.messaging;
             const currentThreadTs = origin.threadId?.toString();
             const { parentConversationId: chat, conversationId: currentChannelId } =
               messaging?.resolveInboundConversation?.({
-                conversationId: "telegram:" + (row?.routeContext?.peerId ?? ""),
+                conversationId: "telegram:" + (row.routeContext?.peerId ?? ""),
                 threadId: currentThreadTs,
                 isGroup: origin.chatType === "group",
               }) ?? {};
@@ -388,9 +387,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             };
             const requesterAccountId = normalizeAccountId(origin.accountId);
             if (
-              scope &&
-              row?.channel === "telegram" &&
-              row.routeContextObserved &&
               normalizeAccountId(row.accountId) === requesterAccountId &&
               row.threadId === currentThreadTs &&
               chat &&
@@ -409,22 +405,24 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               const assertCurrent = (args?: Record<string, unknown>) => {
                 if (
                   !authorizeToolCall() ||
-                  binding.currentSessionKey(row.conversationRef, session.sessionId) !== sessionKey
+                  binding.currentSessionKey(row.conversationRef, sessionId) !== sessionKey
                 ) {
                   throw new Error("MCP tool grant is no longer current");
                 }
                 requestAbort.signal.throwIfAborted();
                 selected.source();
+                if (!args) {
+                  return;
+                }
+                const targets = ["target", "to", "channelId", "channel_id", "chatId", "chat_id"];
+                const threads = ["threadId", "thread_id", "messageThreadId", "message_thread_id"];
                 if (
-                  args &&
-                  ([args.to, args.channelId, args.channel_id, args.chat_id].some(
-                    (id) => id != null && !matchesTarget(String(id)),
+                  targets.some((k) => args[k] != null && !matchesTarget(String(args[k]))) ||
+                  threads.some(
+                    (k) => args[k] != null && String(args[k]).trim() !== currentThreadTs,
                   ) ||
-                    [args.thread_id, args.message_thread_id].some(
-                      (id) => id != null && String(id).trim() !== currentThreadTs,
-                    ) ||
-                    (args.account_id != null &&
-                      normalizeAccountId(String(args.account_id)) !== requesterAccountId))
+                  (args.account_id != null &&
+                    normalizeAccountId(String(args.account_id)) !== requesterAccountId)
                 ) {
                   throw new Error(
                     "Message selector does not match the attached Telegram conversation",

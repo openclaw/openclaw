@@ -19,7 +19,7 @@ import {
 } from "./history-policy.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
-import { resolveCurrentTelegramConversation } from "./message-topic-binding.js";
+import { parseTelegramTarget } from "./targets.js";
 
 type TelegramHistoryReadContext = Pick<
   ChannelMessageActionContext,
@@ -47,18 +47,53 @@ function resolveReadScope(
     (requestedAccount !== undefined && requestedAccount !== accountId) ||
     !senderId ||
     !/^\d+$/.test(senderId) ||
-    !toolContext ||
+    toolContext?.currentChannelProvider?.trim().toLowerCase() !== "telegram" ||
     (toolContext.currentChatType !== undefined && toolContext.currentChatType !== "group")
   ) {
     throw new Error(HISTORY_SCOPE_ERROR);
   }
-  const { chatId, threadId, directTopic } = resolveCurrentTelegramConversation(
-    toolContext,
-    params,
-    HISTORY_SCOPE_ERROR,
-  );
-  if (directTopic || !/^-\d+$/.test(chatId)) {
+  const currentTargets = [toolContext.currentChannelId, toolContext.currentMessagingTarget]
+    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
+    .map(parseTelegramTarget);
+  const chatId = currentTargets[0]?.chatId;
+  const contextThread = parseStrictPositiveInteger(toolContext.currentThreadTs);
+  if (toolContext.currentThreadTs != null && contextThread === undefined) {
     throw new Error(HISTORY_SCOPE_ERROR);
+  }
+  const threadIds = [
+    ...currentTargets.map((target) => target.messageThreadId),
+    contextThread,
+  ].filter((value): value is number => value !== undefined);
+  const threadId = threadIds[0];
+  if (
+    !chatId ||
+    !/^-\d+$/.test(chatId) ||
+    currentTargets.some(
+      (target) => target.chatId !== chatId || target.directMessagesTopicId !== undefined,
+    ) ||
+    threadIds.some((id) => id !== threadId || id <= 0)
+  ) {
+    throw new Error(HISTORY_SCOPE_ERROR);
+  }
+  for (const key of ["target", "to", "chatId", "channelId"]) {
+    const requested = readStringOrNumberParam(params, key);
+    if (requested === undefined) {
+      continue;
+    }
+    const target = parseTelegramTarget(requested);
+    if (
+      target.chatId !== chatId ||
+      target.directMessagesTopicId !== undefined ||
+      (target.messageThreadId !== undefined && target.messageThreadId !== threadId)
+    ) {
+      throw new Error(HISTORY_SCOPE_ERROR);
+    }
+  }
+  for (const key of ["threadId", "messageThreadId"]) {
+    const requested = readPositiveIntegerParam(params, key);
+    if (requested !== undefined && requested !== threadId) {
+      throw new Error(HISTORY_SCOPE_ERROR);
+    }
   }
   return {
     accountId,

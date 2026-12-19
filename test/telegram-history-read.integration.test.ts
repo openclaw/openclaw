@@ -933,22 +933,54 @@ it.each([
     ).toBe(401);
     if (chatType === "direct") {
       const shared = { ...scope, sessionKey: "agent:main:main" };
-      const snapshot = await loadReplySessionInitializationSnapshot(shared);
-      expect(
-        await commitReplySessionInitialization({
+      const recordShared = async (direct: boolean) => {
+        const state = await loadReplySessionInitializationSnapshot(shared);
+        expect(
+          await commitReplySessionInitialization({
+            ...shared,
+            activeSessionKey: shared.sessionKey,
+            expectedRevision: state.revision,
+            snapshotEntry: state.currentEntry,
+            sessionEntry: {
+              sessionId: "shared-dm",
+              updatedAt: Date.now(),
+              ...(direct ? { chatType } : {}),
+              delivery: delivery(),
+            },
+            routeContext: { peerId: peer },
+          }),
+        ).toMatchObject({ ok: true });
+      };
+      await recordShared(false);
+      const primary = () =>
+        conversations.resolveCurrentSessionPrimaryConversation({
           ...shared,
-          activeSessionKey: shared.sessionKey,
-          expectedRevision: snapshot.revision,
-          snapshotEntry: snapshot.currentEntry,
-          sessionEntry: {
-            sessionId: "shared-dm",
-            updatedAt: Date.now(),
-            chatType,
-            delivery: delivery(),
-          },
-          routeContext: { peerId: peer },
-        }),
-      ).toMatchObject({ ok: true });
+          sessionId: "shared-dm",
+        });
+      expect(await primary()).toMatchObject({ role: "primary", routeContextObserved: true });
+      const pending = await attach(shared.sessionKey);
+      if (typeof expectedBot !== "string") {
+        throw new Error("missing synthetic token");
+      }
+      await releaseAccountThrottler(expectedBot);
+      let demoted = false;
+      getOrCreateAccountThrottler(expectedBot, () => async (prev, method, payload, signal) => {
+        if (method === "getChat") {
+          await recordShared(true);
+          demoted = true;
+        }
+        return prev(method, payload, signal);
+      });
+      try {
+        const result = await invoke("emoji-list", {}, pending);
+        expect(demoted).toBe(true);
+        expect(await primary()).toBeUndefined();
+        expect.soft(calls.slice(callCount)).toEqual([]);
+        expect.soft(result).toMatchObject({ result: { isError: true } });
+      } finally {
+        await releaseAccountThrottler(expectedBot);
+        await gateway.client.request("attach.revoke", { token: pending.token });
+      }
       const participant = await attach(shared.sessionKey);
       for (const action of ["react", "emoji-list"] as const) {
         expect(await invoke(action, {}, participant)).toMatchObject(denied);

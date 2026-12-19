@@ -4,6 +4,7 @@ import {
   jsonResult,
   readReactionParams,
   readStringArrayParam,
+  readStringOrNumberParam,
   readStringParam,
   resolvePollMaxSelections,
   resolveReactionMessageId,
@@ -184,7 +185,10 @@ export async function handleTelegramAction(
       throw new Error("Telegram reactions are disabled via actions.reactions.");
     }
     const chatId = resolveTelegramConversationReadChatId({
-      args: params,
+      chatId:
+        readStringOrNumberParam(params, "chatId") ??
+        readStringOrNumberParam(params, "channelId") ??
+        readStringOrNumberParam(params, "to"),
       cfg,
       accountId,
       context: options,
@@ -276,7 +280,7 @@ export async function handleTelegramAction(
     };
     try {
       authorizedChatId = await resolveTelegramMessageMutationChatId({
-        reaction: params,
+        reaction: true,
         chatId: chatId ?? "",
         messageId,
         cfg,
