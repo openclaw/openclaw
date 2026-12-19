@@ -1771,7 +1771,9 @@ export function sweepDependencyCaches() {
       failures.push(error);
     }
   }
-  if (failures.length === 1) throw failures[0];
+  if (failures.length === 1) {
+    throw failures[0];
+  }
   if (failures.length) {
     throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
   }
