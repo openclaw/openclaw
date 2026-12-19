@@ -172,13 +172,37 @@ async function loginPage(tab: BrowserLoginRequest["tab"]) {
 
 function trackManualEntry(id: string) {
   const edited = new Set<HTMLInputElement>();
+  const passwords = new WeakSet<HTMLInputElement>();
+  const types = new MutationObserver((changes) => {
+    for (const change of changes) {
+      if (
+        change.oldValue?.toLowerCase() === "password" &&
+        change.target instanceof HTMLInputElement
+      ) {
+        passwords.add(change.target);
+      }
+    }
+  });
+  types.observe(document, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["type"],
+    attributeOldValue: true,
+  });
   const record = (event: Event) => {
     const input = event.composedPath()[0];
     if (!event.isTrusted || !(input instanceof HTMLInputElement)) {
       return;
     }
     const form = input.form;
-    const password = form?.querySelector("input[type=password]");
+    const password = Array.from(form?.elements ?? []).find(
+      (element): element is HTMLInputElement =>
+        element instanceof HTMLInputElement &&
+        (passwords.has(element) ||
+          element.matches(
+            'input[type=password], [autocomplete~="current-password"], [autocomplete~="new-password"]',
+          )),
+    );
     const identity =
       form &&
       password &&
@@ -189,13 +213,15 @@ function trackManualEntry(id: string) {
           Array.from(form.elements).filter(
             (element) =>
               element instanceof HTMLInputElement &&
+              element !== password &&
               ["email", "text"].includes(element.type) &&
               element.checkVisibility(),
           ).length === 1));
     if (
       identity ||
+      passwords.has(input) ||
       input.matches(
-        'input[type=password], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]:is([type=tel],[type=number],[inputmode=numeric])',
+        'input[type=password], [autocomplete~="current-password"], [autocomplete~="new-password"], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]:is([type=tel],[type=number],[inputmode=numeric])',
       )
     ) {
       edited.add(input);
@@ -206,6 +232,7 @@ function trackManualEntry(id: string) {
     id,
     () => {
       document.removeEventListener("input", record, true);
+      types.disconnect();
       for (const input of edited) {
         if (input.isConnected) {
           input.value = "";

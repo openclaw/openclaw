@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { useAutoCleanupTempDirTracker } from "../test-support.js";
 import { withChromiumPage } from "./browser/pw-chromium.test-support.js";
+import { respondToObservedDialogOnPage } from "./browser/pw-session-state.js";
 import { ensurePageState, getPageForTargetId } from "./browser/pw-session.js";
 import { initializeBrowserSessionTabStore } from "./browser/session-tab-store.js";
 
@@ -21,7 +22,8 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
       await withChromiumPage(
         dirs.make("private-"),
         "",
-        async ({ target: { cdpUrl, targetId } }) => {
+        async ({ page: driverPage, target: { cdpUrl, targetId } }) => {
+          driverPage.context().on("dialog", () => {});
           const runtime = initializeBrowserSessionTabStore({
             state: {
               openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options),
@@ -40,6 +42,13 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
               }, 0);
             }, marker);
             await error;
+            const opened = tab.waitForEvent("dialog");
+            await tab.evaluate((name) => {
+              setTimeout(() => prompt(name, name), 0);
+            }, marker);
+            const dialog = await opened;
+            expect(dialog.message()).toBe(marker);
+            await respondToObservedDialogOnPage({ page: tab, accept: false });
           };
           await visit("before-entry");
           const capture = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
@@ -62,6 +71,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           const activity = ensurePageState(other);
           expect.soft(activity.console.at(-1)?.text).toBe("other-tab");
           expect.soft(activity.errors.at(-1)?.message).toBe("other-tab");
+          expect.soft(activity.recentDialogs.at(-1)?.message).toBe("other-tab");
           await other.close();
           runtime.loginRequests.delete(targetId);
           await visit("after-entry");
@@ -69,6 +79,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
             observed.console,
             observed.errors,
             observed.readNetworkRequests?.(),
+            observed.recentDialogs,
           ]) {
             const text = JSON.stringify(records);
             expect(text).toContain("before-entry");

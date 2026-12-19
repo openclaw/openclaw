@@ -153,6 +153,14 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           await page
             .locator("[name=user]")
             .evaluate((input) => input.setAttribute("name", "email"));
+          await page.locator("[name=pass]").evaluate((input) => {
+            input.removeAttribute("autocomplete");
+            input.setAttribute("type", "text");
+          });
+          await page
+            .locator("[name=identifier] + input")
+            .evaluate((input) => input.setAttribute("type", "text"));
+          await page.locator("[name=identifier] + input").fill("revealed-password");
           await page.locator("[name=email]").fill("member@example.test");
           await page.locator("[name=identifier]").fill("member@example.test");
           await page.locator("[name=pass]").fill("test-only");
@@ -168,6 +176,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect.soft(await page.getByPlaceholder("Discount").inputValue()).toBe("discount");
           expect.soft(await page.locator("[name=email]").inputValue()).toBe("");
           expect.soft(await page.locator("[name=identifier]").inputValue()).toBe("");
+          expect.soft(await page.locator("[name=identifier] + input").inputValue()).toBe("");
           expect.soft(await page.locator("[name=otp]").inputValue()).toBe("");
           expect.soft(await page.locator("[name=shipping]").inputValue()).toBe("Sample Street");
 

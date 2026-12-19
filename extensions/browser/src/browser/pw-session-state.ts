@@ -197,15 +197,15 @@ export function ensurePageState(page: Page): PageState {
   page.on("dialog", (dialog: Dialog) => {
     state.nextObservedDialogId += 1;
     const type = dialog.type();
-    const defaultValue = dialog.defaultValue();
+    const privateDialog = privateEntry();
     const pending: PendingObservedDialog = {
       id: `d${state.nextObservedDialogId}`,
       type,
-      message: dialog.message(),
+      message: privateDialog ? "" : dialog.message(),
       openedAt: new Date().toISOString(),
       dialog,
       observationSource: currentBrowserObservationSource("dialog"),
-      ...(type === "prompt" ? { defaultValue } : {}),
+      ...(!privateDialog && type === "prompt" ? { defaultValue: dialog.defaultValue() } : {}),
     };
     state.pendingDialogs.push(pending);
 

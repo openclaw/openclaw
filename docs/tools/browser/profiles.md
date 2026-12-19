@@ -186,7 +186,9 @@ when it next refreshes the tab list.
 
 While the request is open, the browser tool hides that tab from the agent and
 stops existing live views and recordings. Once the tab returns, the agent can
-see what the site displays, including any account information on the page.
+see what the site displays, including any account information on the page. A site can
+keep its own copies of what you enter in hidden fields or scripts. OpenClaw
+cannot erase those copies, which may become readable after you hand back the tab.
 
 ### When to use it
 
