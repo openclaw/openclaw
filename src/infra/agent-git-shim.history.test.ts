@@ -352,7 +352,45 @@ it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standa
   }),
 );
 
-it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holding up stdin", () =>
+it.skipIf(process.platform === "win32")(
+  "bounds a shared tip fetch without taking the history lock or moving refs",
+  () =>
+    withHistoryFixture(async ({ root, origin, git, reader }) => {
+      const { base, linked, invoke } = await reader();
+      const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+      const trackingRef = () => git(linked, ["rev-parse", "refs/remotes/origin/main"]).trim();
+      const before = trackingRef();
+      const readTip = () =>
+        invoke(["cat-file", "-t", tip], linked, { GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" });
+      const fetchTip = async (name: string, config: string[] = []) => {
+        const trace = path.join(root, `tip-${name}.json`);
+        const result = await invoke(
+          [...config, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", tip],
+          linked,
+          { GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE", GIT_TRACE2_EVENT: trace },
+        );
+        expect(result.code, result.stderr).toBe(0);
+        const events = await fs.readFile(trace, "utf8");
+        expect(events).not.toContain("OPENCLAW_GIT_LOG_ACTIVE");
+        expect(trackingRef()).toBe(before);
+        return events;
+      };
+      expect((await readTip()).code).not.toBe(0);
+      const cold = await fetchTip("cold");
+      expect(cold).toContain("core.packedGitLimit=256m");
+      expect(cold).toContain("core.packedGitWindowSize=32m");
+      expect((await readTip()).stdout.trim()).toBe("commit");
+
+      git(base, ["config", "core.packedGitLimit", "96m"]);
+      const local = await fetchTip("local");
+      expect(local).not.toContain("core.packedGitLimit=256m");
+      expect(local).toContain("core.packedGitWindowSize=32m");
+      const explicit = await fetchTip("explicit", ["-c", "core.packedGitWindowSize=8m"]);
+      expect(explicit).not.toContain("core.packedGitWindowSize=32m");
+    }),
+);
+
+it.skipIf(skipHistoryLock)("bounds fetch packs and paces ref walks without holding up stdin", () =>
   withHistoryFixture(async ({ root, reader, git, env, shim, origin }) => {
     const { linked } = await reader();
     const tip = git(linked, ["rev-parse", "HEAD"]).trim();
@@ -439,7 +477,12 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
         encoding: "utf8",
       });
       expect(result.status, result.stderr).toBe(0);
-      expect((await fs.readFile(trace, "utf8")).includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      const events = await fs.readFile(trace, "utf8");
+      expect(events.includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      if (args[0] === "fetch") {
+        expect(events.includes("core.packedGitLimit=256m")).toBe(!input);
+        expect(events.includes("core.packedGitWindowSize=32m")).toBe(!input);
+      }
       const destination = args.includes("tag")
         ? "refs/tags/probe-tag"
         : args.find((arg) => arg.includes(":refs/remotes/probe/"))?.split(":")[1];
