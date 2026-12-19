@@ -915,7 +915,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     ["missing without help", ["--pool", "--no-help"], "error", true],
     ["named run version", ["--version"], "tests", true],
     ["negated version", ["--no-version"], "tests", false],
-    ["wrapper consumes separators", ["--", "--help"], "help", true],
+    ["native separator preserves execution", ["--", "--help"], "tests", true],
     ["list tags", ["--listTags"], "native-error", true],
     ["clear cache", ["--clearCache"], "idle", true],
     ["standalone", ["--standalone"], "native-error", true],
