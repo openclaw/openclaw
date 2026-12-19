@@ -268,7 +268,7 @@ function storedCompletion(text: string) {
 
 test("keeps both results when a poll acknowledges the first during storage", async () => {
   prepareBatch();
-  const stored = createDeferredCore<void>();
+  const stored = createDeferredCore();
   using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
   const first = storedCompletion("first");
   const second = storedCompletion("second");
@@ -284,7 +284,7 @@ test("keeps both results when a poll acknowledges the first during storage", asy
 
 test("releases the lane when every stored result is acknowledged", async () => {
   prepareBatch();
-  const stored = createDeferredCore<void>();
+  const stored = createDeferredCore();
   using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
   const first = storedCompletion("first");
   const second = storedCompletion("second");
@@ -303,7 +303,7 @@ test("releases the lane when every stored result is acknowledged", async () => {
 
 test("honors individual acknowledgements if combining stored results fails", async () => {
   prepareBatch();
-  const stored = createDeferredCore<void>();
+  const stored = createDeferredCore();
   using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
   const first = storedCompletion("first");
   const second = storedCompletion("second");
