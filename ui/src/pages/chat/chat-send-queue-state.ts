@@ -306,7 +306,10 @@ export async function settleDeliverySettings(
   storageMode: QueuedChatStorageMode,
   queueSessionKey: string,
   options: QueuedChatSendOptions | undefined,
-  deliver: (item: ChatQueueItem) => QueuedChatSendResult | Promise<QueuedChatSendResult>,
+  deliver: (
+    item: ChatQueueItem,
+    backgroundRetryLeaf?: string | null,
+  ) => QueuedChatSendResult | Promise<QueuedChatSendResult>,
   checkRetry?: () => boolean,
 ): Promise<QueuedChatSendResult> {
   const routingSessionKey = item.routingSessionKey;
@@ -395,5 +398,27 @@ export async function settleDeliverySettings(
     return reportStorageFailure();
   }
   // A later pass may use the confirmed settings and saved state; this pass must stop on its write failure.
-  return barrierWriteFailed ? "storage-failed" : deliver(current);
+  if (barrierWriteFailed) {
+    return "storage-failed";
+  }
+  if (options?.verifyBackgroundRetry) {
+    const verified = await options.verifyBackgroundRetry(current);
+    if (typeof verified === "string" || verified.backgroundRetryLeaf === undefined) {
+      return verified === "stop" ? "storage-failed" : "pending";
+    }
+    const next = readPending(host, route, current.agentId);
+    if (next && !consumed.has(next)) {
+      return settleDeliverySettings(
+        host,
+        current,
+        storageMode,
+        queueSessionKey,
+        { ...options, pendingSettings: next },
+        deliver,
+        checkRetry,
+      );
+    }
+    return deliver(current, verified.backgroundRetryLeaf);
+  }
+  return deliver(current);
 }

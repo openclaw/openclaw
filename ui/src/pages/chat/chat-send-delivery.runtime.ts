@@ -116,7 +116,7 @@ export async function sendPreparedChatQueueItem(
     storageMode,
     queued.sessionKey ?? queuedSessionKey,
     options,
-    async function deliver(settledItem): Promise<QueuedChatSendResult> {
+    async function deliver(settledItem, backgroundRetryLeaf): Promise<QueuedChatSendResult> {
       const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
       if (checkRetry && host.chatLoading) {
         const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
@@ -142,16 +142,12 @@ export async function sendPreparedChatQueueItem(
       if (!retryOwnerIsCurrent()) {
         return "failed";
       }
-      let expectedLeafEntryId = checkRetry
-        ? resolveQueuedChatLeaf(host, settledItem, options)
-        : initialLeafEntryId;
-      if (options?.verifyBackgroundRetry) {
-        const verified = await options.verifyBackgroundRetry(settledItem);
-        if (typeof verified === "string" || verified.backgroundRetryLeaf === undefined) {
-          return verified === "stop" ? "storage-failed" : "pending";
-        }
-        expectedLeafEntryId = verified.backgroundRetryLeaf;
-      }
+      const expectedLeafEntryId =
+        backgroundRetryLeaf !== undefined
+          ? backgroundRetryLeaf
+          : checkRetry
+            ? resolveQueuedChatLeaf(host, settledItem, options)
+            : initialLeafEntryId;
       const routingSessionKey = queued.routingSessionKey;
       const route = routingSessionKey ?? queueSessionKey;
       let prepared = finishChatDeliveryAdmission(host, settledItem, storageMode, options);

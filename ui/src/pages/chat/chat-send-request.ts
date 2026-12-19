@@ -89,6 +89,7 @@ export async function requestChatSend(
     { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
+  let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
   try {
@@ -111,6 +112,9 @@ export async function requestChatSend(
           }
           if (state.chatLoading || !reviewedChatRetryMatches(state, params)) {
             throw new Error(t("chat.sendErrors.activeLeafChanged"));
+          }
+          if (expectedLeafEntryId !== undefined && !params.expectedSessionId) {
+            expectedLeafEntryId = resolveDisplayedLeafEntryId(state) ?? null;
           }
         }
       }
@@ -139,9 +143,7 @@ export async function requestChatSend(
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.queueMode ? { queueMode: params.queueMode } : {}),
         ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
-        ...(params.expectedLeafEntryId !== undefined
-          ? { expectedLeafEntryId: params.expectedLeafEntryId }
-          : {}),
+        ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
         idempotencyKey: params.runId,
         attachments,
       },
