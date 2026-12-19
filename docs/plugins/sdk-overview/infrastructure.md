@@ -37,6 +37,13 @@ background services, plus the SDK helpers those surfaces depend on. Part of the
 | `api.registerNodeInvokePolicy(policy)`            | Allowlist/approval policy for node-invoked commands                    |
 | `api.registerSecurityAuditCollector(collector)`   | Findings collector for `openclaw security audit`                       |
 
+Telegram handlers registered with `api.registerInteractiveHandler(...)` can set
+`textMode: "markdown"` or `textMode: "html"` on `respond.editMessage` and
+`respond.reply` to format the response. Omitting `textMode` preserves literal
+text. Older OpenClaw hosts ignore the option and display the supplied text
+literally. If your plugin requires formatting, require a host that supports
+`textMode`. A successful edit or reply alone cannot confirm support.
+
 `api.registerLearnContribution(...)` adds a plugin to `/learn` turns. The
 contribution names its `medium` (`"skills"` or `"memory"`), the `toolNames` it
 writes with, and optional `requiredToolNames` that must all be allowed. OpenClaw
