@@ -352,25 +352,34 @@ it.each(["push", "pull_request", "workflow_dispatch"] as const)(
   },
 );
 
-it("keeps baseline memory and retry routing independent", () => {
-  const baseline = readCiWorkflow().jobs["checks-baseline-ratchets"];
-  for (const attempt of [1, 2]) {
-    expect(
-      evaluateWorkflowExpression(baseline["runs-on"], {
-        eventName: "pull_request",
-        repository: "openclaw/openclaw",
-        headRepository: "openclaw/openclaw",
-        runAttempt: attempt,
-        runnerBackend: "boat",
-        preflightOutputs: {
-          effective_runner_backend: "boat",
-          placement_runner_backend: "hybrid",
-          node_runner_backend: "boat",
-        },
-      }),
-    ).toBe(attempt === 1 ? "boat-large" : "ubuntu-24.04");
-  }
-});
+it.each(["boat", "hybrid", "blacksmith"] as const)(
+  "keeps baseline memory and retry routing independent for %s",
+  (backend) => {
+    const baseline = readCiWorkflow().jobs["checks-baseline-ratchets"];
+    for (const attempt of [1, 2]) {
+      expect(
+        evaluateWorkflowExpression(baseline["runs-on"], {
+          eventName: "pull_request",
+          repository: "openclaw/openclaw",
+          headRepository: "openclaw/openclaw",
+          runAttempt: attempt,
+          runnerBackend: backend,
+          preflightOutputs: {
+            effective_runner_backend: backend,
+            placement_runner_backend: backend === "boat" ? "hybrid" : backend,
+            node_runner_backend: backend === "boat" ? "boat" : "blacksmith",
+          },
+        }),
+      ).toBe(
+        attempt === 2 && backend !== "blacksmith"
+          ? "ubuntu-24.04"
+          : backend === "boat"
+            ? "boat-large"
+            : "blacksmith-16vcpu-ubuntu-2404",
+      );
+    }
+  },
+);
 
 it.each(["boat", "hybrid"] as const)(
   "keeps the %s lint shell aligned with its matrix",
