@@ -218,13 +218,14 @@ export function BrowserSignIn(props: {
                   : t("browser.signIn")
             }
             subtitle={error()}
+            inline={!login.publicKey}
           >
             <form
               class="chat-sign-in"
               autocomplete="off"
               onSubmit={(event) => {
                 event.preventDefault();
-                void act(false, event.currentTarget);
+                void act(false, login.publicKey ? event.currentTarget : undefined);
               }}
             >
               <Show when={login.publicKey}>
@@ -245,6 +246,16 @@ export function BrowserSignIn(props: {
                 </label>
               </Show>
               <div class="filters">
+                <Show when={login.publicKey}>
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost"
+                    disabled={busy()}
+                    onClick={() => void act(false)}
+                  >
+                    {t("browser.signInInstead")}
+                  </button>
+                </Show>
                 <button
                   type="button"
                   class="btn btn--sm"
@@ -253,22 +264,12 @@ export function BrowserSignIn(props: {
                 >
                   {t(login.closed ? "common.retry" : "browser.signInSkip")}
                 </button>
-                <Show when={login.publicKey}>
+                <Show when={!login.closed}>
                   <button type="submit" class="btn primary btn--sm" disabled={busy()}>
-                    {t("browser.signIn")}
+                    {t(login.publicKey ? "browser.signIn" : "browser.signInOpen")}
                   </button>
                 </Show>
               </div>
-              <Show when={!login.closed}>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  disabled={busy()}
-                  onClick={() => void act(false)}
-                >
-                  {t(login.publicKey ? "browser.signInInstead" : "browser.signInOpen")}
-                </button>
-              </Show>
             </form>
           </ChatActionCard>
         )}
