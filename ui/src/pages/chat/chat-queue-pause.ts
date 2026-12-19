@@ -58,6 +58,10 @@ export function parkedChatQueueRows(
   return parkedRows.get(pauseKey(host, scope));
 }
 
+export function chatOutboxRequiresIdle(item: ChatQueueItem): boolean {
+  return !item.sendAttempts && item.sendRequestStartedAtMs === undefined && !item.queueMode;
+}
+
 export function chatOutboxHead(
   host: Host,
   queue: readonly ChatQueueItem[],

@@ -51,7 +51,7 @@ import {
   chatProviderReviewRow,
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
-import { chatOutboxHead } from "./chat-queue-pause.ts";
+import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -183,7 +183,7 @@ async function reconcileStoredChatOutboxHead(
   ) {
     return "blocked";
   }
-  if (item.sendAttempts || item.sendRequestStartedAtMs !== undefined || item.queueMode) {
+  if (!chatOutboxRequiresIdle(item)) {
     return { status: "send", item };
   }
   if (!reconcileActiveRun) {

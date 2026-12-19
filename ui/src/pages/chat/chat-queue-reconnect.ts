@@ -12,7 +12,7 @@ import {
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { chatOutboxConversationKey } from "./chat-outbox-scopes.ts";
-import { chatOutboxHead } from "./chat-queue-pause.ts";
+import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
 import { updateQueuedMessage, type ChatQueueScopedSessionHost } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
@@ -31,6 +31,14 @@ export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
   if (host.connected && binding && binding.owner.ownerGatewayKey !== outboxOwnerKey(host)) {
     return null;
   }
+  const active =
+    row && isSessionRunStateActive(row) ? (row.activeRunIds?.[0] ?? row.lastRunId) : undefined;
+  const reply =
+    active &&
+    active !== host.lastLocalTerminalReconcile?.runId &&
+    active !== host.chatRunStatus?.runId
+      ? active
+      : undefined;
   const item = chatOutboxHead(host, host.chatQueue, (entry) => {
     const scope = { sessionKey: entry.sessionKey ?? host.sessionKey, agentId: entry.agentId };
     const route = chatOutboxConversationKey(host, scope, entry);
@@ -46,19 +54,9 @@ export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
       item.sendState === "waiting-idle") &&
     !isQueuedMessageBeingEdited(host, item.id)
   ) {
-    return item.sendRunId;
+    return reply && chatOutboxRequiresIdle(item) ? reply : item.sendRunId;
   }
-  if (row && isSessionRunStateActive(row)) {
-    const active = row.activeRunIds?.[0] ?? row.lastRunId;
-    if (
-      active &&
-      active !== host.lastLocalTerminalReconcile?.runId &&
-      active !== host.chatRunStatus?.runId
-    ) {
-      return active;
-    }
-  }
-  return undefined;
+  return reply;
 }
 
 function disconnectedSend(item: ChatQueueItem): ChatQueueItem {

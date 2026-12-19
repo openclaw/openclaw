@@ -297,6 +297,60 @@ it("does not consult a disconnected queue owner while recovery scope is being re
   expect(reconnectChatRunId(host)).toBeUndefined();
 });
 
+it.each(["waiting-idle", "waiting-reconnect"] as const)(
+  "releases reads when the server reply ahead of a %s follow-up finishes",
+  async (sendState) => {
+    const host = makeChatHost({
+      connected: false,
+      requestHandlers: {},
+      chatQueue: [{ ...pending(), sendState, sendAttempts: 0 }],
+    });
+    const client = host.client!;
+    const row = {
+      key: host.sessionKey,
+      kind: "direct" as const,
+      activeRunIds: ["server-run"],
+      hasActiveRun: true,
+    };
+    const coordinator = createConnectionBootstrapCoordinator();
+    onTestFinished(() => coordinator.reset());
+    coordinator.setForegroundRoute(host.sessionKey);
+    coordinator.setForegroundPane(host, {
+      sessionKey: host.sessionKey,
+      client,
+      ready: true,
+      replyRunId: () => reconnectChatRunId(host, row),
+    });
+    coordinator.prioritizeReconnect(client);
+    coordinator.synchronize({ client, connected: true });
+    const read = vi.fn(async () => {});
+    const refresh = coordinator.run("roster", read, { background: true });
+    expect(read).not.toHaveBeenCalled();
+    row.hasActiveRun = false;
+    coordinator.reconcileReply(host);
+    expect(reconnectChatRunId(host, row)).toBe("run-next");
+    expect(read).toHaveBeenCalledOnce();
+    await refresh;
+  },
+);
+
+it.each([
+  { sendAttempts: 1 },
+  { sendRequestStartedAtMs: 12 },
+  { queueMode: "steer" as const },
+  { queueMode: "interrupt" as const },
+])("does not demote a send that bypasses the idle check: %o", (item) => {
+  const host = makeChatHost({ chatQueue: [{ ...pending(), ...item }] });
+  expect(
+    reconnectChatRunId(host, {
+      key: host.sessionKey,
+      kind: "direct",
+      hasActiveRun: true,
+      activeRunIds: ["server-run"],
+    }),
+  ).toBe("run-next");
+});
+
 it("uses an identified direct run from the selected session, not an idle or child run", () => {
   const host = makeChatHost({});
   const row = {
