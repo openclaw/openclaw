@@ -286,7 +286,7 @@
         var s;
         try {
           var remote = root.getAttribute("data-openclaw-remote-ingress") === "true";
-          var pageBound = reader || remote || /^\/(?:approve|ask)(?:\/|$)/.test(bootPath);
+          var pageBound = remote || /^\/(?:approve|ask)(?:\/|$)/.test(bootPath);
           var devGateway = !remote && document.querySelector('meta[name="openclaw-dev-gateway"]');
           var defaultGateway = devGateway
             ? devGateway.content ||

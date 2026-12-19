@@ -99,6 +99,7 @@ async function bootPage(options: {
   devGateway?: string;
   hash?: string;
   native?: boolean;
+  selectedGateway?: string;
   settings?: object;
   cached?: object | string;
   mediaQuery?: MediaQueryList;
@@ -138,7 +139,10 @@ async function bootPage(options: {
           "openclaw.control.settings.v1:" + otherScope,
           JSON.stringify({ gatewayUrl: otherScope, theme: "rose", themeMode: "dark" }),
         );
-        window.localStorage.setItem("openclaw.control.currentGateway.v1:" + pageScope, otherScope);
+        window.localStorage.setItem(
+          "openclaw.control.currentGateway.v1:" + pageScope,
+          options.selectedGateway ?? otherScope,
+        );
         if (options.settings) {
           window.localStorage.setItem(
             "openclaw.control.settings.v1:" + pageScope,
@@ -156,13 +160,13 @@ async function bootPage(options: {
   );
 }
 
-it("uses the selected Gateway, but binds native and reader documents to their destination", async () => {
+it("uses the selected Gateway in app and reader documents while preserving bound destinations", async () => {
   for (const [options, expected] of [
     [{}, "rose"],
     [{ devGateway: "" }, "rose"],
     [{ devGateway: pageScope }, "custom-light"],
     [{ hash: "#nativeControlAuth=" + encodeURIComponent(pageScope + "/?route=1") }, "custom-light"],
-    [{ attributes: "data-openclaw-public-reader" }, "custom-light"],
+    [{ attributes: "data-openclaw-public-reader" }, "rose"],
     [{ attributes: 'data-openclaw-remote-ingress="true"' }, "custom-light"],
   ] as const) {
     const page = await bootPage({
@@ -204,6 +208,7 @@ it("uses the correct colour mode without borrowing another theme or unsafe CSS",
   ] as const) {
     const page = await bootPage({
       attributes: "data-openclaw-public-reader",
+      selectedGateway: pageScope,
       settings: { theme: "user/ink", themeMode },
       cached,
     });
@@ -249,6 +254,7 @@ it("updates cached standalone system appearance", async () => {
   const mediaQuery = createMediaQueryList("(prefers-color-scheme: light)", false);
   const page = await bootPage({
     attributes: "data-openclaw-public-reader",
+    selectedGateway: pageScope,
     settings: { theme: "user/ink", themeMode: "system" },
     cached: palette,
     mediaQuery,
