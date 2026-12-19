@@ -245,8 +245,10 @@ describe("private subagent completion processing receipts", () => {
   async function verifyChatSuccessor(signal: AbortSignal, onExecution?: () => Promise<void>) {
     const successorRunId = `chat-after-private-${sequence}`;
     const entered = createDeferred();
+    let enteredAt: number | undefined;
     // Lazy reply modules retain this spy: keep its identity until the suite closes.
     execution.mockClear().mockImplementation(async () => {
+      enteredAt = performance.now();
       entered.resolve();
       if (onExecution) {
         await onExecution();
@@ -263,21 +265,33 @@ describe("private subagent completion processing receipts", () => {
         mode: "webchat",
       },
     });
-    const terminal = onceMessage(
-      ws,
-      (frame) =>
-        frame.type === "event" &&
-        frame.event === "chat" &&
-        frame.payload?.runId === successorRunId &&
-        ["final", "error", "aborted"].includes(String(frame.payload?.state)),
-    );
-    void terminal.catch(() => undefined);
+    const startedAt = performance.now();
+    let acknowledgedAt: number | undefined;
+    let frameCount = 0;
+    const elapsed = () => Math.round(performance.now() - startedAt);
+    const terminal = onceMessage(ws, (frame) => {
+      if (
+        frame.type !== "event" ||
+        frame.event !== "chat" ||
+        frame.payload?.runId !== successorRunId
+      ) {
+        return false;
+      }
+      frameCount++;
+      return ["final", "error", "aborted"].includes(String(frame.payload?.state));
+    });
+    void terminal.catch(() => {
+      console.warn(
+        `[test] public successor wait failed: elapsedMs=${elapsed()} ackMs=${acknowledgedAt ?? "pending"} embeddedMs=${enteredAt === undefined ? "pending" : Math.round(enteredAt - startedAt)} chatFrames=${frameCount} wsState=${ws.readyState}`,
+      );
+    });
     try {
       const acknowledged = await rpcReq(ws, "chat.send", {
         sessionKey,
         message: "Please answer after the retained child completion.",
         idempotencyKey: successorRunId,
       });
+      acknowledgedAt = elapsed();
       expect(acknowledged).toMatchObject({
         ok: true,
         payload: { runId: successorRunId, status: "started" },

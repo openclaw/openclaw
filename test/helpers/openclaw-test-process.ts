@@ -71,10 +71,13 @@ export async function createOpenClawTestProcess(params: {
         // Let the Gateway drain its own workers before the custody owner cancels the tree.
         if (!shutdownTimer) {
           process.kill(adapter.pid, signal);
-          shutdownTimer = setTimeout(
-            () => adapter.kill("SIGKILL"),
-            params.gracefulShutdownTimeoutMs,
-          );
+          const graceMs = params.gracefulShutdownTimeoutMs;
+          shutdownTimer = setTimeout(() => {
+            stderr.write(
+              `[test] Gateway fixture requesting SIGKILL after ${graceMs}ms of SIGTERM grace\n`,
+            );
+            adapter.kill("SIGKILL");
+          }, graceMs);
         }
         return true;
       }

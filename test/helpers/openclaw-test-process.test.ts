@@ -52,7 +52,10 @@ it.for([false, true])(
       onSpawnCleanup() {},
     });
     owner.process.stdout.resume();
-    owner.process.stderr.resume();
+    let stderr = "";
+    owner.process.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
     expect(owner.process.memoryRootPid).toBe(12344);
     expect(owner.process.kill("SIGTERM")).toBe(true);
     expect(signal).toHaveBeenCalledWith(12345, "SIGTERM");
@@ -65,6 +68,7 @@ it.for([false, true])(
       kill.mockClear();
       await vi.advanceTimersByTimeAsync(GATEWAY_RESTART_TEST_STOP_MS);
       expect(kill).not.toHaveBeenCalled();
+      expect(stderr).toBe("");
       expect(vi.getTimerCount()).toBe(0);
       return;
     }
@@ -72,6 +76,9 @@ it.for([false, true])(
     expect(kill).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+    expect(stderr).toContain(
+      `Gateway fixture requesting SIGKILL after ${GATEWAY_RESTART_TEST_KILL_MS}ms`,
+    );
     expect(GATEWAY_RESTART_TEST_KILL_MS).toBeLessThan(GATEWAY_RESTART_TEST_STOP_MS);
     onExit(null, "SIGKILL");
     completion.resolve({ code: null, signal: "SIGKILL" });

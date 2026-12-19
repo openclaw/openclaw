@@ -397,7 +397,16 @@ export async function measureRestartLaneFlood(options: {
     if (options.output) {
       await writeFile(`${options.output}.failure.log`, instance.logs());
     }
-    throw new Error(`${String(error)}\n${instance.logs().slice(-16_000)}`, { cause: error });
+    // The combined tail can drop stdout entirely during a burst of abort errors on stderr.
+    const pending = instance.stdout
+      .join("")
+      .split("\n")
+      .findLast((line) => line.includes("shutdown pending:"));
+    const snapshot = pending ? `${pending.slice(-1_000)}\n` : "";
+    throw new Error(
+      `${String(error)}\n${snapshot}${instance.logs().slice(snapshot.length - 16_000)}`,
+      { cause: error },
+    );
   } finally {
     release.resolve();
     await runQaGatewayFixture(
