@@ -12882,9 +12882,10 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "package_sha256: ${{ needs.resolve_target.outputs.package_acceptance_package_spec == '' && needs.prepare_release_package.outputs.package_sha256 || '' }}",
       "suite_profile: custom",
     ]);
-    expect(releaseChecks.job("prepare_release_package").outputs?.package_acceptance_lanes).toBe(
-      "${{ steps.upgrade_survivor_profile.outputs.package_acceptance_lanes }}",
-    );
+    expect(
+      workflowJob(RELEASE_CHECKS_WORKFLOW, "prepare_release_package").outputs
+        ?.package_acceptance_lanes,
+    ).toBe("${{ steps.upgrade_survivor_profile.outputs.package_acceptance_lanes }}");
     expect(packageAcceptanceJob.with?.docker_lanes).toBe(
       "${{ needs.prepare_release_package.outputs.package_acceptance_lanes }}",
     );
