@@ -1,0 +1,2 @@
+54
+# Android Dashboard microphone (https://github.com/openclaw/openclaw/issues/176325): ControlUiWebView regression proving the embedded Gateway page gets audio capture only with the app microphone permission, other origins, ports and mixed audio/video requests are denied, and the page's capture is stopped in place when the app stops.

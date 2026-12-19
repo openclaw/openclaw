@@ -9,11 +9,13 @@ import ai.openclaw.app.gateway.DeviceIdentityStore
 import ai.openclaw.app.gateway.GatewayClientInfo
 import ai.openclaw.app.gateway.NativeControlUiCredential
 import ai.openclaw.app.gateway.buildNativeControlUiConnectAuth
+import android.Manifest
 import android.content.Context
 import android.net.Uri
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebMessage
 import android.webkit.WebResourceRequest
@@ -38,6 +40,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -560,6 +563,38 @@ class ControlUiWebViewAuthTest {
       override fun getRequestHeaders(): Map<String, String> = emptyMap()
     }
 
+  @Test
+  fun gatewayPageRecordsAudioWithTheAppPermissionAndStopsItWhenTheAppStops() {
+    val mounted = mount { _, _ -> JsonObject(emptyMap()) }
+    try {
+      val gateway = "https://gateway.example:8443"
+      val audio = PermissionRequest.RESOURCE_AUDIO_CAPTURE
+      val chrome = requireNotNull(mounted.view.webChromeClient)
+      val answer = { origin: String, resources: Array<String> -> WebPermissionRequest(origin, resources).also(chrome::onPermissionRequest).granted }
+      assertEquals(emptyList<String>(), answer(gateway, arrayOf(audio)))
+      shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+      assertEquals(listOf(audio), answer("$gateway/", arrayOf(audio)))
+      assertEquals(emptyList<String>(), answer("https://gateway.example", arrayOf(audio)))
+      assertEquals(emptyList<String>(), answer("https://gateway.example.evil:8443", arrayOf(audio)))
+      assertEquals(emptyList<String>(), answer(gateway, arrayOf(audio, PermissionRequest.RESOURCE_VIDEO_CAPTURE)))
+      mounted.controller.pause().stop()
+      shadowOf(Looper.getMainLooper()).idle()
+      assertSame(
+        mounted.view,
+        findWebView(
+          mounted.controller
+            .get()
+            .window.decorView,
+        ),
+      )
+      assertTrue(shadowOf(mounted.view).lastEvaluatedJavascript.orEmpty().endsWith("?.stop()"))
+      assertEquals(emptyList<String>(), answer(gateway, arrayOf(audio)))
+    } finally {
+      mounted.controller.destroy()
+      shadowOf(Looper.getMainLooper()).idle()
+    }
+  }
+
   private fun mount(
     baseUrl: String = "https://gateway.example:8443/openclaw/",
     path: String = "dashboard",
@@ -711,5 +746,24 @@ class ControlUiAuthWebViewShadow : ShadowWebView() {
     targetOrigin: Uri,
   ) {
     transfers.add(message to targetOrigin)
+  }
+}
+
+private class WebPermissionRequest(
+  private val origin: String,
+  private val requested: Array<String>,
+) : PermissionRequest() {
+  var granted: List<String>? = null
+
+  override fun getOrigin(): Uri = Uri.parse(origin)
+
+  override fun getResources(): Array<String> = requested
+
+  override fun grant(resources: Array<String>) {
+    granted = resources.toList()
+  }
+
+  override fun deny() {
+    granted = emptyList()
   }
 }

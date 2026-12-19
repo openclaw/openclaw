@@ -2,10 +2,12 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.R
+import ai.openclaw.app.hasPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawTheme
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
@@ -14,7 +16,11 @@ import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
@@ -52,6 +58,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebSettingsCompat
@@ -136,6 +145,7 @@ internal fun ControlUiWebView(
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
   val darkAppearance = LocalResolvedAppearanceIsDark.current
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
   var rendererGeneration by remember { mutableIntStateOf(0) }
   val currentExternalLink by rememberUpdatedState(onExternalLink)
   var currentUrl by remember(page, url) { mutableStateOf(url) }
@@ -187,6 +197,7 @@ internal fun ControlUiWebView(
             onRendererGone = { rendererGeneration += 1 },
           )
         webView.webViewClient = client
+        webView.webChromeClient = ControlUiWebChromeClient(webView, client, lifecycle)
         if (client.installAuth(webView) && client.isGatewayPage(currentUrl)) {
           webView.loadUrl(client.authenticatedUrl(currentUrl))
         } else {
@@ -209,6 +220,7 @@ internal fun ControlUiWebView(
         webView.isFocusableInTouchMode = interactive
       },
       onRelease = { webView ->
+        (webView.webChromeClient as? ControlUiWebChromeClient)?.detach()
         (webView.webViewClient as? ControlUiWebViewClient)?.release(webView)
       },
     )
@@ -241,6 +253,50 @@ private fun controlUiWebViewContext(
 }
 
 private const val NATIVE_GATEWAY_AUTH_BRIDGE = "OpenClawNativeGatewayAuth"
+
+private const val CONTROL_UI_CAPTURE_KEY = "openclaw.controlUiCapture"
+
+private val controlUiCaptureScript =
+  """
+  (() => {
+    const key = Symbol.for(${JsonPrimitive(CONTROL_UI_CAPTURE_KEY)});
+    let captures;
+    if (window.top === window) {
+      const streams = new Set();
+      let stopped = false;
+      const end = (stream) => {
+        for (const track of stream.getAudioTracks()) {
+          if (track.readyState === "live") {
+            track.stop();
+            track.dispatchEvent(new Event("ended"));
+          }
+        }
+      };
+      captures = {
+        add: (stream) => (stopped ? end(stream) : streams.add(stream)),
+        stop: () => {
+          stopped = true;
+          streams.forEach(end);
+          streams.clear();
+        },
+        resume: () => {
+          stopped = false;
+        },
+      };
+      Object.defineProperty(window, key, { value: captures });
+    } else {
+      try { captures = window.top[key]; } catch {}
+    }
+    const devices = navigator.mediaDevices;
+    if (!captures || !devices?.getUserMedia) return;
+    const getUserMedia = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = (constraints) =>
+      getUserMedia(constraints).then((stream) => {
+        captures.add(stream);
+        return stream;
+      });
+  })();
+  """.trimIndent()
 
 internal fun controlUiFocusUrlBuilder(
   baseUrl: String,
@@ -309,6 +365,8 @@ private class ControlUiWebViewClient(
   private var authInstalled = false
   private var documentStarted = false
   private var authScript: ScriptHandler? = null
+  var stopsCapture = false
+    private set
   private var usesMessagePort = false
   private var authPort: WebMessagePort? = null
   private val gatewayUrl = page.baseUrl.replaceFirst("http", "ws")
@@ -320,6 +378,8 @@ private class ControlUiWebViewClient(
     val root = basePath ?: return false
     return path == root || path.startsWith("$root/")
   }
+
+  fun isGatewayOrigin(origin: String): Boolean = sameControlUiOrigin(origin, page.baseUrl)
 
   fun authenticatedUrl(url: String): String {
     if (!usesMessagePort) return url
@@ -365,6 +425,8 @@ private class ControlUiWebViewClient(
           }
         }
         authInstalled = true
+        WebViewCompat.addDocumentStartJavaScript(view, controlUiCaptureScript, setOf(origin))
+        stopsCapture = true
         val payload = controlUiStartupAuth(page)
         authScript =
           WebViewCompat.addDocumentStartJavaScript(
@@ -391,7 +453,7 @@ private class ControlUiWebViewClient(
     return true
   }
 
-  private fun isActiveDocument(view: WebView): Boolean = !released && !navigationRetired && isGatewayPage(view.url)
+  fun isActiveDocument(view: WebView): Boolean = !released && !navigationRetired && isGatewayPage(view.url)
 
   private fun respondToChallenge(data: String?): String? {
     val request = runCatching { Json.parseToJsonElement(data.orEmpty()) as? JsonObject }.getOrNull()
@@ -496,6 +558,14 @@ private class ControlUiWebViewClient(
     documentStarted = true
   }
 
+  fun setCaptureAllowed(
+    view: WebView,
+    allowed: Boolean,
+  ) {
+    val action = if (allowed) "resume" else "stop"
+    if (!released) view.evaluateJavascript("window[Symbol.for(${JsonPrimitive(CONTROL_UI_CAPTURE_KEY)})]?.$action()", null)
+  }
+
   fun release(view: WebView) {
     if (released) return
     released = true
@@ -516,6 +586,71 @@ private class ControlUiWebViewClient(
     (view.parent as? ViewGroup)?.removeView(view)
     view.destroy()
     onRendererGone()
+    return true
+  }
+}
+
+private class ControlUiWebChromeClient(
+  private val view: WebView,
+  private val client: ControlUiWebViewClient,
+  private val lifecycle: Lifecycle,
+) : WebChromeClient() {
+  private val stopCapture: LifecycleEventObserver =
+    LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_START -> client.setCaptureAllowed(view, true)
+        Lifecycle.Event.ON_STOP -> client.setCaptureAllowed(view, false)
+        else -> Unit
+      }
+    }
+
+  fun detach() {
+    lifecycle.removeObserver(stopCapture)
+  }
+
+  override fun onPermissionRequest(request: PermissionRequest) {
+    val audioOnly = request.resources.toList() == listOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+    if (audioOnly && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && client.stopsCapture && client.isActiveDocument(view) && client.isGatewayOrigin(request.origin.toString()) &&
+      view.context.hasPermission(Manifest.permission.RECORD_AUDIO)
+    ) {
+      lifecycle.addObserver(stopCapture)
+      request.grant(request.resources)
+    } else {
+      request.deny()
+    }
+  }
+
+  override fun onJsAlert(
+    view: WebView,
+    url: String?,
+    message: String?,
+    result: JsResult,
+  ): Boolean = cancelDialog(result)
+
+  override fun onJsConfirm(
+    view: WebView,
+    url: String?,
+    message: String?,
+    result: JsResult,
+  ): Boolean = cancelDialog(result)
+
+  override fun onJsPrompt(
+    view: WebView,
+    url: String?,
+    message: String?,
+    defaultValue: String?,
+    result: JsPromptResult,
+  ): Boolean = cancelDialog(result)
+
+  override fun onJsBeforeUnload(
+    view: WebView,
+    url: String?,
+    message: String?,
+    result: JsResult,
+  ): Boolean = cancelDialog(result)
+
+  private fun cancelDialog(result: JsResult): Boolean {
+    result.cancel()
     return true
   }
 }
