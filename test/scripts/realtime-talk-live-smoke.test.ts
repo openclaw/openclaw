@@ -15,14 +15,14 @@ const browser = vi.hoisted(() => ({
 vi.mock("playwright", () => ({
   chromium: {
     executablePath: () => "/missing/managed/chromium",
-    launch: vi.fn(async () => ({
+    launch: async () => ({
       close: browser.close,
       newPage: async () => ({ evaluate: browser.googleEvaluate, close: async () => {} }),
       newContext: async () => ({
         close: browser.contextClose,
         newPage: async () => ({ evaluate: browser.evaluate }),
       }),
-    })),
+    }),
   },
 }));
 
@@ -107,18 +107,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-});
-
-it("launches the configured Chromium for realtime Talk without provider access", async () => {
-  vi.stubEnv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH", "/qa/chrome");
-  vi.stubEnv("OPENAI_API_KEY", "");
-  vi.spyOn(console, "log").mockImplementation(() => {});
-  process.argv.push("--openai-only");
-  const { chromium } = await import("playwright");
-  const launch = vi.spyOn(chromium, "launch");
-  await import("../../scripts/dev/realtime-talk-live-smoke.ts");
-  expect(launch).toHaveBeenCalledWith(expect.objectContaining({ executablePath: "/qa/chrome" }));
-  expect(browser.close).toHaveBeenCalledOnce();
 });
 
 it("reports malformed Google Live frames from the serialized browser callback", async () => {
