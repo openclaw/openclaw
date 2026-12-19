@@ -457,7 +457,9 @@ describe("preserved update activation with real version guards", () => {
         "ok",
       );
       expect(startupReads).toBe(1);
-      expect(mocks.child.mock.calls.map(([argv]) => argv[3])).toEqual(["install"]);
+      expect(mocks.child.mock.calls.map(([argv]) => argv[compilerArgs.length + 3])).toEqual([
+        "install",
+      ]);
       expect(mocks.restart).not.toHaveBeenCalled();
       expect(completeUpdateCommandRun(result, run)).toMatchObject({
         status: "ok",
