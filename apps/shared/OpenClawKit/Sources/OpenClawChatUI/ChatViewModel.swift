@@ -236,6 +236,13 @@ public final class OpenClawChatViewModel {
                 ? self.explicitSessionAgentID ?? self.activeAgentId : nil)
     }
 
+    var fullMessageHistoryRevision = UUID()
+    var fullMessageRevisions: [String: UUID] = [:]
+
+    func fullMessageRevision(for messageID: String) -> UUID {
+        self.fullMessageRevisions[messageID] ?? self.fullMessageHistoryRevision
+    }
+
     var readerHistoryDeletionRevision: UInt64 = 0
 
     public private(set) var streamingAssistantText: String?
