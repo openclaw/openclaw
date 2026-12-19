@@ -43,6 +43,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
+import { getRoomPostBeforeInput } from "../in-process-session-run.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
@@ -433,9 +434,15 @@ export async function prepareAgentRunDispatch(
       }
     }
   };
-  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept);
+  let onRoomInputRefused: (() => void) | undefined;
+  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept, (failure) => {
+    if (!(failure instanceof AgentRunUserTurnCleanupError)) {
+      onRoomInputRefused?.();
+    }
+  });
   const revalidateAdmission = createAgentRunAdmissionRevalidator({
     source: params,
+    onStoppedBeforeAcceptance: () => onRoomInputRefused?.(),
     activeRunAbort,
     parentResume,
     rejectPreaccept,
@@ -625,6 +632,28 @@ export async function prepareAgentRunDispatch(
   }
   try {
     assertInputAdmissionCurrent?.();
+    const post = getRoomPostBeforeInput(params.request);
+    if (post || params.inputProvenance?.sourceTool === "message.send.run") {
+      if (!post) {
+        throw new Error("Room handoff requires a host-bound post.");
+      }
+      const assertCurrent = () => {
+        assertInputOwnerCurrent();
+        activeRunAbort.controller.signal.throwIfAborted();
+      };
+      assertCurrent();
+      onRoomInputRefused = await post({
+        agentId: params.activeSessionAgentId,
+        sessionKey: params.resolvedSessionKey,
+        sessionId: params.getAdmittedSessionId(),
+        channel: params.delivery.resolvedChannel,
+        accountId: params.delivery.resolvedAccountId,
+        to: params.delivery.resolvedTo,
+        threadId: resolvedThreadId,
+        deliver: params.delivery.deliver,
+        assertCurrent,
+      });
+    }
     userTurn = await prepareAgentRunUserTurn({
       ...params,
       admittedOperatorAuthority: capturedOperator.authority,
@@ -661,7 +690,7 @@ export async function prepareAgentRunDispatch(
         return failedAdmission;
       }
     }
-    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
+    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure), failure);
   }
   const inputAdmission = revalidateAdmission(userTurn);
   if (inputAdmission !== true) {
@@ -702,7 +731,7 @@ export async function prepareAgentRunDispatch(
       error,
       activeRunAbort.controller.signal,
     );
-    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
+    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure), failure);
   }
   try {
     const trustedInternalHandoff =
@@ -733,7 +762,10 @@ export async function prepareAgentRunDispatch(
           err,
           activeRunAbort.controller.signal,
         );
-        return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
+        return rejectPreaccept(
+          resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure),
+          failure,
+        );
       }
     }
     cronCreatorAuthority = prepareGatewayCronCreatorAuthorityAdmission(

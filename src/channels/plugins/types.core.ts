@@ -366,6 +366,11 @@ type ChannelDirectTargetResolution =
     };
 
 export type ChannelMessagingAdapter = {
+  verifyRoomHandoffGroup?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    target: string;
+  }) => Promise<boolean>;
   resolveDirectTarget?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;

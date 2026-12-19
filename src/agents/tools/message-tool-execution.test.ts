@@ -397,6 +397,18 @@ function sentIdempotencyKey(
 }
 
 describe("message tool queued gateway delivery", () => {
+  it("never downgrades a refused or malformed run to a plain send", async () => {
+    const { tool, runMessageAction } = createFailingMessageTool(new Error("unexpected send"));
+    const args = { action: "send", message: "hello", target: "room" };
+    await expect(tool.execute("restricted", { ...args, run: true })).resolves.toMatchObject({
+      details: { post: "not_attempted", turn: "not_started" },
+    });
+    await expect(tool.execute("invalid", { ...args, run: "true" })).rejects.toThrow("boolean");
+    await expect(tool.execute("other", { ...args, action: "react", run: true })).rejects.toThrow(
+      "boolean",
+    );
+    expect(runMessageAction).not.toHaveBeenCalled();
+  });
   it.each([true, false])("preserves retry ownership for queued=%s", async (queued) => {
     const error = new GatewayClientRequestError({
       code: ErrorCodes.UNAVAILABLE,
@@ -417,7 +429,7 @@ describe("message tool queued gateway delivery", () => {
           "Delivery is pending: connect ECONNREFUSED. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.",
       },
     });
-    await tool.execute("send-again", { action: "send", message: "hello" });
+    await tool.execute("send-again", { action: "send", run: false, message: "hello" });
     expect(sentIdempotencyKey(runMessageAction, 0)).toBeDefined();
     expect(sentIdempotencyKey(runMessageAction, 1)).toBe(sentIdempotencyKey(runMessageAction, 0));
   });

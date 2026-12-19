@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
@@ -20,7 +21,7 @@ function observe(pending: Promise<unknown>) {
   return state;
 }
 
-function send(operation: Operation, baseUrl: string) {
+function send(operation: Operation, baseUrl: string, roomHandoff?: true) {
   const account = {
     baseUrl,
     botSecret: "test-secret",
@@ -30,7 +31,7 @@ function send(operation: Operation, baseUrl: string) {
     network: { dangerouslyAllowPrivateNetwork: true },
   };
   const cfg: CoreConfig = { channels: { "nextcloud-talk": account } };
-  const opts = { cfg };
+  const opts = { cfg, roomHandoff };
   return operation === "preflight"
     ? probeNextcloudTalkBotResponseFeature({ account: resolveNextcloudTalkAccount({ cfg }) })
     : operation === "message"
@@ -186,6 +187,41 @@ it.each(["message", "reaction", "preflight"] as const)(
   },
   15_000,
 );
+
+it.each([400, 401, 403, 404])(
+  "reports a definitive HTTP %i refusal without retrying",
+  async (status) => {
+    await withServer(
+      (request, response) => {
+        request.resume();
+        response.writeHead(status);
+        response.end();
+      },
+      async (baseUrl) => {
+        const error = await observe(send("message", baseUrl, true)).result;
+        expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
+        expect(error).toMatchObject({ retryable: false });
+        const ordinary = await observe(send("message", baseUrl)).result;
+        expect(ordinary).toBeInstanceOf(Error);
+        expect(ordinary).not.toBeInstanceOf(PlatformMessageNotDispatchedError);
+      },
+    );
+  },
+);
+
+it("does not turn a lost response into a definitive refusal", async () => {
+  await withServer(
+    (request, response) => {
+      request.resume();
+      response.destroy();
+    },
+    async (baseUrl) => {
+      const error = await observe(send("message", baseUrl, true)).result;
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(PlatformMessageNotDispatchedError);
+    },
+  );
+});
 
 it("keeps send error body snippets UTF-16 safe", async () => {
   const prefix = "e".repeat(199);

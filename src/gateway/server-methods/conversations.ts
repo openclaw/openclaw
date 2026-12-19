@@ -17,6 +17,7 @@ import {
 import { runGatewayConversationList } from "../conversation-list.js";
 import { runGatewayConversationSend } from "../conversation-send.js";
 import { runGatewayConversationTurn } from "../conversation-turn.js";
+import { getRoomPostFence, type RoomPostFence } from "../in-process-room-post.js";
 import { readGatewayRequestAdmission } from "../operator-admission.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { formatForLog } from "../ws-log.js";
@@ -27,6 +28,7 @@ import {
   type GatewayInflightResult,
 } from "./inflight.js";
 import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
@@ -36,7 +38,11 @@ async function handleConversationWrite(
     client,
     respond,
   }: Pick<GatewayRequestHandlerOptions, "context" | "client" | "respond">,
-  request: ConversationSendParams & ({ method: "send" } | { method: "turn"; timeoutMs: number }),
+  request: ConversationSendParams &
+    (
+      | { method: "send"; fence?: RoomPostFence & { assertBeforeClaim: () => void } }
+      | { method: "turn"; timeoutMs: number }
+    ),
 ): Promise<void> {
   const readCurrentConfig = () => context.getRuntimeConfig();
   const config = readCurrentConfig();
@@ -63,7 +69,8 @@ async function handleConversationWrite(
       }
     }
   }
-  const operationKey = `conversations.${request.method}:${JSON.stringify([request.agentId, request.operationId])}`;
+  const namespace = request.method === "send" && request.fence ? "roomHandoff" : request.method;
+  const operationKey = `conversations.${namespace}:${JSON.stringify([request.agentId, request.operationId])}`;
   const identityKey = `${operationKey}:identity`;
   const requestIdentity = sha256Hex(
     JSON.stringify([
@@ -115,7 +122,12 @@ async function handleConversationWrite(
         message: request.message,
       };
       const payload = await (request.method === "send"
-        ? runGatewayConversationSend({ ...command, operationId: request.operationId })
+        ? runGatewayConversationSend({
+            ...command,
+            operationId: request.operationId,
+            fence: request.fence,
+            signal: request.fence?.signal,
+          })
         : runGatewayConversationTurn({
             ...command,
             turnId: request.operationId,
@@ -185,7 +197,17 @@ export const conversationHandlers: GatewayRequestHandlers = {
   "conversations.send": defineValidatedGatewayMethod(
     "conversations.send",
     validateConversationSendParams,
-    (options) => handleConversationWrite(options, { ...options.params, method: "send" }),
+    (options) => {
+      const fence = getRoomPostFence(options.params);
+      return handleConversationWrite(options, {
+        ...options.params,
+        method: "send",
+        fence: fence && {
+          ...fence,
+          assertBeforeClaim: readGatewayRequestMutationAuthority(options).assertCurrent,
+        },
+      });
+    },
   ),
   "conversations.turn.cancel": defineValidatedGatewayMethod(
     "conversations.turn.cancel",

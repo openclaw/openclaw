@@ -56,6 +56,30 @@ async function conversationStore() {
   };
 }
 
+it("settles an ordinary send and a room handoff independently for the same operation ID", async () => {
+  const { scope, conversationRef, begin, get, send } = await conversationStore();
+  const operationId = "room-post-" + "a".repeat(64);
+  const handoff = { ...scope, roomHandoff: true as const };
+  const input = { operationId, operationKind: "send" as const, conversationRef, message: "hello" };
+  expect((await begin(" " + operationId)).created).toBe(true);
+  await send(operationId, "ordinary");
+  expect(await getConversationDeliveryOperation(handoff, operationId)).toBeUndefined();
+  expect((await beginConversationDeliveryOperation(handoff, input)).created).toBe(true);
+  await markConversationDeliveryQueued(handoff, operationId, "test-queue");
+  await markConversationDeliveryRejected(handoff, operationId, "refused");
+  expect(await getConversationDeliveryOperation(handoff, operationId)).toMatchObject({
+    operationId,
+    status: "rejected",
+  });
+  expect(await get(operationId)).toMatchObject({
+    operationId,
+    status: "sent",
+    platformMessageId: "ordinary",
+  });
+  expect((await begin(operationId)).created).toBe(false);
+  expect((await beginConversationDeliveryOperation(handoff, input)).created).toBe(false);
+});
+
 it("preserves input conflicts without waiting for reader retirement that needs the next writer", async () => {
   const { scope, conversationRef, begin, get } = await conversationStore();
   const options = toDatabaseOptions(resolveSqliteReadScope(scope));

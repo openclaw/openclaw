@@ -133,6 +133,19 @@ describe("conversations.list Gateway handler", () => {
   });
 });
 
+it("delivers and replays ordinary sends with handoff-shaped operation IDs", async () => {
+  runConversationSend.mockResolvedValue(sendResult);
+  const operationId = "room-post-" + "a".repeat(64);
+  const { query } = caller("conversations.send", { ...sendRequest, operationId });
+  for (const respond of [await query(), await query()]) {
+    expect(respond).toHaveBeenCalledWith(true, sendResult, undefined, expect.anything());
+  }
+  expect(runConversationSend).toHaveBeenCalledOnce();
+  expect(runConversationSend).toHaveBeenCalledWith(
+    expect.objectContaining({ operationId, fence: undefined }),
+  );
+});
+
 it("conversations.send rejects operation-id reuse with different source input", async () => {
   runConversationSend.mockResolvedValue(sendResult);
   const { query } = caller("conversations.send", sendRequest);

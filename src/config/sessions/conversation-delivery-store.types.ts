@@ -48,12 +48,14 @@ export type ConversationDeliveryInput = {
 };
 
 export type ConversationDeliveryBegin = ConversationDeliveryInput & {
+  roomHandoff?: true;
   operationId: string;
   preparedMessageId?: string;
   authority?: ConversationAuthority;
 };
 
 export type ConversationDeliveryTransition = {
+  roomHandoff?: true;
   operationId: string;
   status: ConversationDeliveryStatus;
   queueId?: string | null;
@@ -65,5 +67,5 @@ export type ConversationDeliveryTransition = {
 };
 
 export type ConversationDeliveryLookup =
-  | { operationId: string; expectedInput?: ConversationDeliveryInput }
+  | { operationId: string; roomHandoff?: true; expectedInput?: ConversationDeliveryInput }
   | { conversationRef: string; replyToId: string };

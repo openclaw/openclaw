@@ -40,10 +40,16 @@ export class ConversationDeliveryRejectedError extends Error {
   }
 }
 
-function buildConversationDeliveryIntentId(agentId: string, operationId: string): string {
+function buildConversationDeliveryIntentId(
+  agentId: string,
+  operationId: string,
+  roomHandoff?: true,
+): string {
   const digest = crypto
     .createHash("sha256")
-    .update(JSON.stringify([agentId, operationId]))
+    .update(
+      JSON.stringify(roomHandoff ? [agentId, operationId, "room-handoff"] : [agentId, operationId]),
+    )
     .digest("hex")
     .slice(0, 32);
   return `convq_${digest}`;
@@ -92,8 +98,9 @@ export function resultFromExistingOperation(
 }
 
 export async function sendGatewayConversationMessage(params: {
-  scope: PreparedConversationRegistryScope;
+  scope: PreparedConversationRegistryScope & { roomHandoff?: true };
   context: ConversationDeliveryContext;
+  roomOrigin?: string;
   conversation: ConversationRecord;
   message: string;
   operationId: string;
@@ -139,6 +146,15 @@ export async function sendGatewayConversationMessage(params: {
     const action = await runMessageAction({
       cfg: params.context.config,
       action: "send",
+      ...(params.roomOrigin
+        ? {
+            toolContext: {
+              currentChannelId: params.roomOrigin,
+              currentChannelProvider: params.conversation.channel,
+              currentChatType: "group" as const,
+            },
+          }
+        : {}),
       params: {
         channel: params.conversation.channel,
         to: params.conversation.target,
@@ -156,9 +172,11 @@ export async function sendGatewayConversationMessage(params: {
       deliveryIntentId: buildConversationDeliveryIntentId(
         params.context.agentId,
         record.operationId,
+        scope.roomHandoff,
       ),
       deliveryCompletion: {
         kind: "conversation",
+        ...(scope.roomHandoff ? { roomHandoff: true as const } : {}),
         agentId: scope.agentId,
         operationId: record.operationId,
         storePath: scope.storePath,

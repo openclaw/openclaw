@@ -25,7 +25,7 @@ import { createSessionWorkerExecutionSource } from "./session-worker-execution-s
 
 export { ConversationDeliveryInputError, ConversationDeliveryMissingError };
 export type { ConversationDeliveryRecord } from "./conversation-delivery-store.types.js";
-export type ConversationDeliveryStoreScope = ConversationRegistryScope;
+export type ConversationDeliveryStoreScope = ConversationRegistryScope & { roomHandoff?: true };
 
 async function deliveryResult<T>(operation: () => Promise<T>): Promise<T> {
   try {
@@ -91,7 +91,11 @@ export async function getConversationDeliveryOperation(
   operationId: string,
   expectedInput?: ConversationDeliveryInput,
 ): Promise<ConversationDeliveryRecord | undefined> {
-  return readConversationDelivery(scope, { operationId, expectedInput });
+  return readConversationDelivery(scope, {
+    operationId,
+    expectedInput,
+    ...(scope.roomHandoff ? { roomHandoff: true } : {}),
+  });
 }
 
 export async function findConversationTurnDeliveryByReplyTarget(
@@ -210,7 +214,12 @@ export async function beginConversationDeliveryOperation(
   params: ConversationDeliveryBegin,
   assertCurrent?: () => void,
 ): Promise<{ created: boolean; record: ConversationDeliveryRecord }> {
-  return writeConversationDelivery(scope, "conversation.delivery.begin", params, assertCurrent);
+  return writeConversationDelivery(
+    scope,
+    "conversation.delivery.begin",
+    scope.roomHandoff ? { ...params, roomHandoff: true } : params,
+    assertCurrent,
+  );
 }
 
 export async function markConversationDeliveryQueued(
@@ -219,6 +228,7 @@ export async function markConversationDeliveryQueued(
   queueId: string,
 ): Promise<ConversationDeliveryRecord> {
   return writeConversationDelivery(scope, "conversation.delivery.transition", {
+    ...(scope.roomHandoff ? { roomHandoff: true } : {}),
     operationId,
     status: "queued",
     queueId,
@@ -232,6 +242,7 @@ export async function markConversationDeliverySent(
   platformMessageId?: string,
 ): Promise<ConversationDeliveryRecord> {
   return writeConversationDelivery(scope, "conversation.delivery.transition", {
+    ...(scope.roomHandoff ? { roomHandoff: true } : {}),
     operationId,
     status: "sent",
     ...(platformMessageId ? { platformMessageId } : {}),
@@ -244,6 +255,7 @@ export async function markConversationDeliverySuppressed(
   operationId: string,
 ): Promise<ConversationDeliveryRecord> {
   return writeConversationDelivery(scope, "conversation.delivery.transition", {
+    ...(scope.roomHandoff ? { roomHandoff: true } : {}),
     operationId,
     status: "suppressed",
     allowedFrom: ["created", "queued"],
@@ -260,6 +272,7 @@ export async function markConversationDeliveryRejected(
     throw new Error("Conversation delivery rejection error is required");
   }
   return writeConversationDelivery(scope, "conversation.delivery.transition", {
+    ...(scope.roomHandoff ? { roomHandoff: true } : {}),
     operationId,
     status: "rejected",
     rejectionError: normalizedError,
@@ -272,6 +285,7 @@ export async function markConversationDeliveryUnknown(
   operationId: string,
 ): Promise<ConversationDeliveryRecord> {
   return writeConversationDelivery(scope, "conversation.delivery.transition", {
+    ...(scope.roomHandoff ? { roomHandoff: true } : {}),
     operationId,
     status: "unknown",
     allowedFrom: ["created", "queued"],

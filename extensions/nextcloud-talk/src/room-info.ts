@@ -8,6 +8,7 @@ import type { ResolvedNextcloudTalkAccount } from "./accounts.js";
 import { resolveNextcloudTalkApiCredentials } from "./api-credentials.js";
 import { buildNextcloudTalkOcsOptions } from "./guarded-response.js";
 
+const INVALID_ROOM_METADATA = "Invalid Talk room metadata";
 const ROOM_CACHE_TTL_MS = 5 * 60 * 1000;
 const ROOM_CACHE_ERROR_TTL_MS = 30 * 1000;
 const ROOM_CACHE_MAX_ENTRIES = 1000;
@@ -41,6 +42,7 @@ export async function resolveNextcloudTalkRoomKind(params: {
   roomToken: string;
   runtime?: RuntimeEnv;
   timeoutMs?: number;
+  verifyGroup?: boolean;
 }): Promise<NextcloudTalkRoomKind | undefined> {
   const { account, roomToken, runtime } = params;
   const apiCredentials = resolveNextcloudTalkApiCredentials({
@@ -52,23 +54,29 @@ export async function resolveNextcloudTalkRoomKind(params: {
   if (!apiCredentials || !baseUrl) {
     return undefined;
   }
-  const key = JSON.stringify([
-    account.accountId,
-    baseUrl,
-    roomToken,
-    apiCredentials.apiUser,
-    sha256Hex(apiCredentials.apiPassword),
-    account.config.network?.dangerouslyAllowPrivateNetwork === true,
-  ]);
-  const cached = roomCache.get(key);
-  if (cached && performance.now() < cached.expiresAt) {
-    return cached.kind;
+  const key = params.verifyGroup
+    ? undefined
+    : JSON.stringify([
+        account.accountId,
+        baseUrl,
+        roomToken,
+        apiCredentials.apiUser,
+        sha256Hex(apiCredentials.apiPassword),
+        account.config.network?.dangerouslyAllowPrivateNetwork === true,
+      ]);
+  if (key !== undefined) {
+    const cached = roomCache.get(key);
+    if (cached && performance.now() < cached.expiresAt) {
+      return cached.kind;
+    }
+    roomCache.delete(key);
   }
-  roomCache.delete(key);
+  const remember = (kind: NextcloudTalkRoomKind | undefined, ttl: number) =>
+    key === undefined ? kind : cacheRoomInfo(key, kind, ttl);
 
   const fallback = (error: unknown) => {
     runtime?.error?.(`nextcloud-talk: room lookup error: ${String(error)}`);
-    return cacheRoomInfo(key, undefined, ROOM_CACHE_ERROR_TTL_MS);
+    return remember(undefined, ROOM_CACHE_ERROR_TTL_MS);
   };
   const parsedBaseUrl = URL.parse(baseUrl);
   if (!parsedBaseUrl || !["http:", "https:"].includes(parsedBaseUrl.protocol)) {
@@ -102,15 +110,38 @@ export async function resolveNextcloudTalkRoomKind(params: {
         throw new Error(`Nextcloud Talk room lookup failed (${status})`);
       }
       runtime?.log?.(`nextcloud-talk: room lookup failed (${status}) token=${roomToken}`);
-      return cacheRoomInfo(key, undefined, ROOM_CACHE_ERROR_TTL_MS);
+      return remember(undefined, ROOM_CACHE_ERROR_TTL_MS);
     }
     try {
       const payload = await readProviderJsonResponse<{
-        ocs?: { data?: { type?: number | string } };
-      }>(response, "Nextcloud Talk room info failed");
-      const kind = resolveRoomKindFromType(parseStrictPositiveInteger(payload.ocs?.data?.type));
-      return kind ? cacheRoomInfo(key, kind, ROOM_CACHE_TTL_MS) : undefined;
+        ocs?: { data?: { type?: number | string; token?: string }; meta?: { status?: string } };
+      }>(
+        response,
+        "Nextcloud Talk room info failed",
+        params.verifyGroup
+          ? {
+              malformedResponseError: INVALID_ROOM_METADATA,
+              onOverflow: () => new Error(INVALID_ROOM_METADATA),
+            }
+          : undefined,
+      );
+      const type = parseStrictPositiveInteger(payload?.ocs?.data?.type);
+      if (params.verifyGroup) {
+        return payload?.ocs?.meta?.status === "ok" &&
+          payload.ocs.data?.token === roomToken &&
+          (type === 2 || type === 3)
+          ? "group"
+          : undefined;
+      }
+      const kind = resolveRoomKindFromType(type);
+      return kind ? remember(kind, ROOM_CACHE_TTL_MS) : undefined;
     } catch (error) {
+      if (
+        params.verifyGroup &&
+        !(error instanceof Error && error.message === INVALID_ROOM_METADATA)
+      ) {
+        throw error;
+      }
       return fallback(error);
     }
   } finally {

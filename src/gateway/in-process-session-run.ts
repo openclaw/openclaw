@@ -8,12 +8,25 @@ export type FreshChildSession = Readonly<{
   entry: SessionEntry;
 }>;
 
+export type RoomPostBeforeInput = (admission: {
+  agentId: string;
+  sessionKey?: string;
+  sessionId: string;
+  channel?: string;
+  accountId?: string;
+  to?: string;
+  threadId?: string | number;
+  deliver: boolean;
+  assertCurrent: () => void;
+}) => Promise<() => void>;
+
 export type PreparedSessionRun = Readonly<{
   sessionKey: string;
   sessionId: string;
   lifecycleRevision: string | null;
   runId: string;
   freshChild?: FreshChildSession;
+  postBeforeInput?: RoomPostBeforeInput;
 }>;
 
 const runs = resolveGlobalSingleton<WeakMap<object, PreparedSessionRun>>(
@@ -47,6 +60,10 @@ export function takeInProcessFreshChildSession(params: object): FreshChildSessio
   const { freshChild, ...identity } = launch;
   runs.set(params, identity);
   return freshChild;
+}
+
+export function getRoomPostBeforeInput(request: object): RoomPostBeforeInput | undefined {
+  return getInProcessSessionRun("agent", request)?.postBeforeInput;
 }
 
 export function isInProcessSessionRun(method: string, params: unknown): boolean {

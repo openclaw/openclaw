@@ -16,7 +16,7 @@ type AgentPreacceptRefusalPorts = {
   io: { emitAcceptance: (acceptance: readonly [false, undefined, ErrorShape]) => void };
 };
 type AgentPreacceptRefusal = {
-  (error: ErrorShape): Promise<undefined>;
+  (error: ErrorShape, inputFailure?: unknown): Promise<undefined>;
   stage: AgentAdmissionStage;
 };
 
@@ -51,13 +51,17 @@ export function readAgentSelfHeldRefusal(error: unknown) {
 export function createAgentPreacceptRefusal(
   params: AgentPreacceptRefusalPorts,
   cleanup: (released?: boolean, failure?: string) => Promise<void>,
+  onRefused?: (inputFailure: unknown) => void,
 ): AgentPreacceptRefusal {
   const initialStage: AgentAdmissionStage = "runtime-preparation";
   const reject: AgentPreacceptRefusal = Object.assign(
-    async (error: ErrorShape): Promise<undefined> => {
+    async (error: ErrorShape, inputFailure?: unknown): Promise<undefined> => {
       let released = false;
       try {
         await cleanup(false, error.message);
+        if (inputFailure !== undefined) {
+          onRefused?.(inputFailure);
+        }
         if (readPreparedRuntimeSelfHold(error)) {
           released = params.releaseUnacceptedReservation();
         }

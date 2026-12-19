@@ -1,5 +1,6 @@
 import type { ConversationSendResult } from "../../packages/gateway-protocol/src/schema/agent.js";
 import {
+  beginConversationDeliveryOperation,
   ConversationDeliveryInputError,
   getConversationDeliveryOperation,
   type ConversationDeliveryRecord,
@@ -23,6 +24,7 @@ import {
   withAuthorizedConversationDelivery,
   prepareConversationDeliveryRouteAuthorization,
 } from "./conversation-route-ownership.js";
+import type { RoomPostFence } from "./in-process-room-post.js";
 
 export async function runGatewayConversationSend(params: {
   config: OpenClawConfig;
@@ -34,20 +36,27 @@ export async function runGatewayConversationSend(params: {
   conversationRef: string;
   message: string;
   signal?: AbortSignal;
+  fence?: RoomPostFence & { assertBeforeClaim: () => void };
 }): Promise<ConversationSendResult> {
-  const scope = await prepareConversationRegistryScope(params);
+  const scope = {
+    ...(await prepareConversationRegistryScope(params)),
+    ...(params.fence ? { roomHandoff: true as const } : {}),
+  };
   params.signal?.throwIfAborted();
   let routeAuthority:
     | Awaited<ReturnType<typeof prepareConversationDeliveryRouteAuthorization>>
     | undefined;
   try {
-    const operation: ConversationDeliveryRecord | undefined =
-      await getConversationDeliveryOperation(scope, params.operationId, {
+    let operation: ConversationDeliveryRecord | undefined = await getConversationDeliveryOperation(
+      scope,
+      params.operationId,
+      {
         operationKind: "send",
         conversationRef: params.conversationRef,
         ...(params.sourceSessionKey ? { sourceSessionKey: params.sourceSessionKey } : {}),
         message: params.message,
-      });
+      },
+    );
 
     const conversation = await readConversation(scope, params.conversationRef);
     params.signal?.throwIfAborted();
@@ -61,6 +70,7 @@ export async function runGatewayConversationSend(params: {
     const authority = {
       conversationRef: conversation.conversationRef,
       expectedRouteFingerprint: routeFingerprint,
+      ...params.fence?.authority,
     };
     routeAuthority = await prepareConversationDeliveryRouteAuthorization({
       ...authority,
@@ -70,11 +80,33 @@ export async function runGatewayConversationSend(params: {
       conversation,
     });
     routeAuthority.assertRequestEligible();
+    if (params.fence) {
+      const fence = params.fence;
+      routeAuthority.assertCurrent(conversation, authority);
+      const claim = await beginConversationDeliveryOperation(
+        scope,
+        {
+          operationKind: "send",
+          conversationRef: params.conversationRef,
+          operationId: params.operationId,
+          sourceSessionKey: params.sourceSessionKey,
+          message: params.message,
+          authority,
+        },
+        fence.assertBeforeClaim,
+      );
+      if (!claim.created) {
+        throw new ConversationOperationConflictError("This room post already has an owner.");
+      }
+      operation = claim.record;
+      fence.onClaimed();
+    }
     const completed = operation ? resultFromExistingOperation(operation) : undefined;
     const sent =
       completed ??
       (await sendGatewayConversationMessage({
         scope,
+        roomOrigin: params.fence?.origin,
         context: {
           agentId: params.agentId,
           ...(params.sourceSessionKey ? { sourceSessionKey: params.sourceSessionKey } : {}),

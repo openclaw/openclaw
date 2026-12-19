@@ -18,6 +18,7 @@ import {
   runMessageActionDiscoveryAsync,
 } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
+import { getLoadedChannelPluginById } from "../../channels/plugins/registry-loaded.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { isDashboardDiscordRead } from "../../channels/scheduled-discord-read.js";
 import { listRouteBindings } from "../../config/bindings.js";
@@ -529,9 +530,10 @@ function* resolveMessageToolActionSchemaActionsSteps(
     return { actions: sortUniqueStrings(discoveredActions), available: discovered.available };
   }
   const allow = new Set(allowedActions);
+  allow.delete("send_and_run");
   const filtered = discoveredActions.filter((action) => allow.has(action));
   return {
-    actions: sortUniqueStrings(filtered.length > 0 ? filtered : allowedActions),
+    actions: sortUniqueStrings(filtered.length > 0 ? filtered : [...allow]),
     available: discovered.available,
   };
 }
@@ -607,7 +609,21 @@ function* buildMessageToolSchemaSteps(
           resolveDiscoveryAccountId(params, channel, contextualAccountId)
       : undefined,
   });
+  const channel = normalizeMessageChannel(params.currentChannelProvider);
+  const includeRoomHandoff = Boolean(
+    channel &&
+    !params.isScheduledRun &&
+    params.currentChatType !== "direct" &&
+    actions.includes("send") &&
+    resolveAllowedMessageActions({ cfg: params.cfg, agentId: params.agentId })?.includes(
+      "send_and_run",
+    ) &&
+    (params.preparedMessageToolCatalog
+      ? params.preparedMessageToolCatalog.getChannel(channel)?.roomHandoff
+      : getLoadedChannelPluginById(channel)?.messaging?.verifyRoomHandoffGroup),
+  );
   return buildMessageToolSchemaFromActions(schemaActions, {
+    includeRoomHandoff,
     includeClawHub:
       normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
     includePresentation,

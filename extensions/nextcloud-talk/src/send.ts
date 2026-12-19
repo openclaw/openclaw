@@ -1,4 +1,5 @@
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -100,6 +101,7 @@ export async function sendMessageNextcloudTalk(
   text: string,
   opts: NextcloudTalkSendOpts & {
     silent?: boolean;
+    roomHandoff?: true;
     onPlatformSendDispatch?: () => Promise<void>;
     assertDirectAdapterHandoff?: () => void;
   },
@@ -152,6 +154,15 @@ export async function sendMessageNextcloudTalk(
         errorMsg = `Nextcloud Talk send failed: ${errorBody}`;
       }
 
+      if (
+        opts.roomHandoff &&
+        (status === 400 || status === 401 || status === 403 || status === 404)
+      ) {
+        throw new PlatformMessageNotDispatchedError(errorMsg, {
+          cause: undefined,
+          retryable: false,
+        });
+      }
       throw new Error(errorMsg);
     }
 

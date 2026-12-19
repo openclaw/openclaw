@@ -98,6 +98,7 @@ export function resolveConversationDeliveryScope(
 ): ConversationRegistryScope {
   const scope = {
     agentId: completion.agentId,
+    ...(completion.roomHandoff ? { roomHandoff: true as const } : {}),
     ...(completion.storePath ? { storePath: completion.storePath } : {}),
     env: resolveDeliveryQueueStateEnv(stateDir, target ?? stateContext),
   };

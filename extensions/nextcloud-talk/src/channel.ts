@@ -61,6 +61,7 @@ import {
   resolveNextcloudTalkGroupRequireMention,
   resolveNextcloudTalkGroupToolPolicy,
 } from "./policy.js";
+import { resolveNextcloudTalkRoomKind } from "./room-info.js";
 import { getNextcloudTalkRuntime } from "./runtime.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
 import { sendMessageNextcloudTalk } from "./send.js";
@@ -97,6 +98,7 @@ function sendNextcloudTalkMessage(
     silent: ctx.silent,
     cfg: ctx.cfg,
     onPlatformSendDispatch: ctx.onPlatformSendDispatch,
+    roomHandoff: ctx.roomHandoff,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
   });
 }
@@ -262,6 +264,19 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         resolveToolPolicy: resolveNextcloudTalkGroupToolPolicy,
       },
       messaging: {
+        verifyRoomHandoffGroup: async ({ cfg, accountId, target }) => {
+          const roomToken = stripNextcloudTalkTargetPrefix(target);
+          if (!roomToken || !/^[a-z0-9]+$/i.test(roomToken)) {
+            return false;
+          }
+          return (
+            (await resolveNextcloudTalkRoomKind({
+              account: resolveNextcloudTalkAccount({ cfg, accountId }),
+              roomToken,
+              verifyGroup: true,
+            })) === "group"
+          );
+        },
         targetPrefixes: ["nextcloud-talk", "nc-talk", "nc"],
         normalizeTarget: normalizeNextcloudTalkMessagingTarget,
         inferTargetChatType: ({ to }) =>

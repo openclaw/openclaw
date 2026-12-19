@@ -695,6 +695,19 @@ async function drainQueuedEntry(
     return "already-gone";
   }
   owner.claimId = recoveryPlatformAttemptId(entry, producerClaimId);
+  if (entry.deliveryCompletion?.kind === "conversation" && entry.deliveryCompletion.roomHandoff) {
+    const error = "Room handoff interrupted; check the destination before starting a new request.";
+    opts.onFailed?.(entry, error);
+    return settleQueuedFailure(
+      {
+        ...opts,
+        error,
+        claimedAttemptId: producerClaimId,
+        ...(needsUnknownSendReconciliation(entry) ? {} : { rejectionError: error }),
+      },
+      stateContext,
+    );
+  }
   const persistPostSendState = () =>
     persistQueuedPostSendState(
       {

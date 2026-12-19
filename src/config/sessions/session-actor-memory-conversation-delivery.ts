@@ -23,7 +23,7 @@ export function readSessionActorMemoryConversationDelivery(
 ): ConversationDeliveryRecord | undefined {
   if ("operationId" in lookup) {
     const record = context.conversations.deliveries.get(
-      normalizeConversationDeliveryOperationId(lookup.operationId),
+      normalizeConversationDeliveryOperationId(lookup.operationId, lookup.roomHandoff),
     );
     if (record && lookup.expectedInput) {
       assertConversationDeliveryInput(record, lookup.expectedInput);
@@ -60,7 +60,10 @@ export function beginSessionActorMemoryConversationDelivery(
   if (params.authority) {
     assertConversationAuthority(conversation, params.authority);
   }
-  const operationId = normalizeConversationDeliveryOperationId(params.operationId);
+  const operationId = normalizeConversationDeliveryOperationId(
+    params.operationId,
+    params.roomHandoff,
+  );
   const existing = context.conversations.deliveries.get(operationId);
   if (existing) {
     assertConversationDeliveryInput(existing, params);
@@ -74,7 +77,7 @@ export function beginSessionActorMemoryConversationDelivery(
   const sourceSessionKey = params.sourceSessionKey?.trim() || undefined;
   const now = Date.now();
   const record: ConversationDeliveryRecord = {
-    operationId,
+    operationId: operationId.trimStart(),
     operationKind: params.operationKind,
     conversationRef: params.conversationRef,
     channel: conversation.channel,
@@ -103,7 +106,10 @@ export function transitionSessionActorMemoryConversationDelivery(
       throw new Error(`session changed before captured reply persistence: ${sessionKey}`);
     }
   }
-  const operationId = normalizeConversationDeliveryOperationId(params.operationId);
+  const operationId = normalizeConversationDeliveryOperationId(
+    params.operationId,
+    params.roomHandoff,
+  );
   const current = context.conversations.deliveries.get(operationId);
   if (!current) {
     throw new ConversationDeliveryMissingError(

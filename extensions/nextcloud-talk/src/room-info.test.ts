@@ -196,3 +196,99 @@ describe("probeNextcloudTalkBotResponseFeature", () => {
     expect(fetchWithSsrFGuard).not.toHaveBeenCalled();
   });
 });
+
+it("requires a fresh response for the exact group, independent of the ingress fallback", async () => {
+  const account = lookupAccount("handoff");
+  const roomToken = "handoffgroup";
+  const verify = () => resolveNextcloudTalkRoomKind({ account, roomToken, verifyGroup: true });
+  const response = (type: number, token = roomToken, status = "ok") =>
+    Response.json({ ocs: { meta: { status }, data: { token, type } } });
+  mockResponse(
+    roomResponse(2),
+    response(1),
+    response(2),
+    response(5),
+    response(6),
+    response(3),
+    response(4),
+    response(99),
+    response(2, "another"),
+    response(2, roomToken, "failure"),
+  );
+  expect(await resolveNextcloudTalkRoomKind({ account, roomToken })).toBe("group");
+  for (const expected of [
+    undefined,
+    "group",
+    undefined,
+    undefined,
+    "group",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]) {
+    expect(await verify()).toBe(expected);
+  }
+  expect(
+    await resolveNextcloudTalkRoomKind({
+      account: { ...account, config: {} },
+      roomToken,
+      verifyGroup: true,
+    }),
+  ).toBeUndefined();
+  expect(fetchWithSsrFGuard).toHaveBeenCalledTimes(10);
+});
+
+it.each([429, 503])(
+  "distinguishes transient HTTP %i from a negative group lookup",
+  async (status) => {
+    mockResponse(new Response(null, { status }));
+    await expect(
+      resolveNextcloudTalkRoomKind({
+        account: lookupAccount("busy"),
+        roomToken: "group",
+        verifyGroup: true,
+      }),
+    ).rejects.toThrow(String(status));
+  },
+);
+
+it("distinguishes an interrupted group metadata body from malformed JSON", async () => {
+  const lookupGroup = () =>
+    resolveNextcloudTalkRoomKind({
+      account: lookupAccount("interrupted"),
+      roomToken: "room",
+      verifyGroup: true,
+    });
+  const disconnect = new TypeError("response disconnected");
+  const release = mockResponse(
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(disconnect);
+        },
+      }),
+    ),
+    malformedResponse(),
+  );
+  await expect(lookupGroup()).rejects.toThrow("response disconnected");
+  await expect(lookupGroup()).resolves.toBeUndefined();
+  expect(release).toHaveBeenCalledTimes(2);
+});
+
+it("keeps valid ingress metadata through strict refusal and unavailable room API", async () => {
+  const account = lookupAccount("independent");
+  const roomToken = "privategroup";
+  const verify = () => resolveNextcloudTalkRoomKind({ account, roomToken, verifyGroup: true });
+  const ingress = () => resolveNextcloudTalkRoomKind({ account, roomToken });
+  mockResponse(
+    roomResponse(2),
+    new Response(null, { status: 403 }),
+    new Response(null, { status: 503 }),
+  );
+  expect(await ingress()).toBe("group");
+  expect(await verify()).toBeUndefined();
+  await expect(verify()).rejects.toThrow("503");
+  expect(await ingress()).toBe("group");
+  expect(fetchWithSsrFGuard).toHaveBeenCalledTimes(3);
+});

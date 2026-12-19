@@ -27,6 +27,7 @@ export const FINAL_TEXT_RECOVERY_MAX_ATTEMPTS = 2;
 export type DurableDeliveryCompletion =
   | {
       kind: "conversation";
+      roomHandoff?: true;
       agentId: string;
       operationId: string;
       storePath?: string;

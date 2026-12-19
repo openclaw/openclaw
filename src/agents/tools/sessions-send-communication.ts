@@ -6,7 +6,10 @@ import { resolveSessionFullAccessConsent } from "../../config/sessions/permissio
 import { sessionIsolationProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { bindInProcessSessionRun } from "../../gateway/in-process-session-run.js";
+import {
+  bindInProcessSessionRun,
+  type RoomPostBeforeInput,
+} from "../../gateway/in-process-session-run.js";
 import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
@@ -71,6 +74,7 @@ export async function prepareSessionsSendCommunication(params: {
   senderPermissionLabel?: string;
   allowWorkerMessage?: boolean;
   inputProvenance?: InputProvenance;
+  roomHandoff?: { postBeforeInput: RoomPostBeforeInput; isClaimed: () => boolean };
   access?: {
     sandboxed?: boolean;
     requesterOwned?: boolean;
@@ -155,7 +159,7 @@ export async function prepareSessionsSendCommunication(params: {
         "Child is controlled by another active session; wait for that work to finish before continuing it.",
       );
     }
-    if (currentPolicyConfig() !== currentConfig) {
+    if (!params.roomHandoff?.isClaimed() && currentPolicyConfig() !== currentConfig) {
       throw new Error("Communication policy changed; send the message again for a new decision.");
     }
     if (
@@ -177,6 +181,9 @@ export async function prepareSessionsSendCommunication(params: {
       return;
     }
     if ("all" in change) {
+      if (change.scope === "config" && params.roomHandoff?.isClaimed()) {
+        return;
+      }
       if (
         creatingTarget &&
         typeof change.scope === "object" &&
@@ -627,6 +634,7 @@ export async function prepareSessionsSendCommunication(params: {
           sessionId: endpoint.entry.sessionId,
           lifecycleRevision: endpoint.entry.lifecycleRevision ?? null,
           runId,
+          ...(params.roomHandoff ? { postBeforeInput: params.roomHandoff.postBeforeInput } : {}),
         });
       }
       const expectedInput = structuredClone(input);

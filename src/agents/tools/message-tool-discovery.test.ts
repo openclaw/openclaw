@@ -263,6 +263,23 @@ describe("message tool discovery cache stability", () => {
     ).toBe(JSON.stringify(multi));
   });
 
+  it.each(["direct", "group"] as const)(
+    "discloses handoff only for eligible rooms: %s",
+    (currentChatType) => {
+      const result = discover({
+        cfg: { tools: { message: { actions: { allow: ["send", "send_and_run"] } } } },
+        currentChannelProvider: "nextcloud-talk",
+        currentChatType,
+        preparedMessageToolCatalog: catalog([
+          { ...channel("nextcloud-talk", ["send"]), roomHandoff: true },
+        ]),
+      });
+      expect(result.actions).toEqual(["send"]);
+      expect(Object.hasOwn(result.properties, "run")).toBe(currentChatType === "group");
+      expect(Object.hasOwn(result.properties, "requestId")).toBe(currentChatType === "group");
+    },
+  );
+
   it("falls back to the normalized allowlist when no discovered action matches", () => {
     const result = discover({
       cfg: { tools: { message: { actions: { allow: ["read", "edit", "read"] } } } },

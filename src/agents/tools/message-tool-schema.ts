@@ -11,6 +11,7 @@ import {
 } from "../schema/typebox.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 type MessageToolSchemaOptions = {
+  includeRoomHandoff?: boolean;
   includeClawHub?: boolean;
   includePresentation: boolean;
   includeDeliveryPin: boolean;
@@ -500,6 +501,7 @@ const messageToolSchemas = createCachedToolSchema({
   key: ({ actions, options }: { actions: readonly string[]; options: MessageToolSchemaOptions }) =>
     JSON.stringify([
       actions,
+      options.includeRoomHandoff === true,
       options.includeClawHub === true,
       options.includePresentation,
       options.includeDeliveryPin,
@@ -526,6 +528,22 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
     ...gatewayCallOptionSchemaProperties(),
   };
   const activeActions = new Set(actions);
+  if (options.includeRoomHandoff && activeActions.has("send")) {
+    properties.run = Type.Optional(
+      Type.Boolean({
+        description:
+          'Only with action="send": post plain text to a different verified group and run its bound session. The final answer goes to that group. Omit for an ordinary send.',
+      }),
+    );
+    properties.requestId = Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 128,
+        description:
+          "send with run=true: stable request ID. Reuse with the exact room and text to inspect the outcome without posting twice.",
+      }),
+    );
+  }
   for (const group of MESSAGE_SCHEMA_GROUPS) {
     if (group.actions.some((action) => activeActions.has(action))) {
       Object.assign(properties, group.build());

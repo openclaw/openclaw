@@ -369,6 +369,56 @@ describe("conversation completion through the real delivery queue", () => {
     },
   );
 
+  it("settles an interrupted room handoff without starting a new transport attempt", async () => {
+    const stateDir = fixtures.tmpDir();
+    const scope = { ...(await openScope({}, stateDir)), roomHandoff: true as const };
+    const operationId = "room-post-interrupted";
+    const queueId = "interrupted-handoff";
+    const message = "interrupted";
+    const completion = {
+      kind: "conversation" as const,
+      agentId: "main",
+      operationId,
+      roomHandoff: true as const,
+      storePath: scope.storePath,
+      routeFingerprint: resolveConversationRouteFingerprint(conversation),
+    };
+    await beginConversationDeliveryOperation(scope, {
+      operationId,
+      operationKind: "send",
+      conversationRef: conversation.conversationRef,
+      message,
+    });
+    await enqueueDeliveryOnce(
+      {
+        channel: "reef",
+        to: conversation.target,
+        payloads: [{ text: message }],
+        queuePolicy: "required",
+        deliveryCompletion: completion,
+      },
+      queueId,
+      stateDir,
+    );
+    await markDurableDeliveryQueued(completion, queueId, undefined, stateDir);
+    const deliver = vi.fn(async () => [{ channel: "reef" as const, messageId: "unexpected" }]);
+    await drainPendingDeliveriesCore({
+      drainKey: `reef:interrupted:${stateDir}`,
+      logLabel: "Interrupted handoff",
+      cfg: {},
+      log: createRecoveryLog(),
+      stateDir,
+      deliver,
+      selectEntry: (entry) => ({ match: entry.id === queueId, bypassBackoff: true }),
+    });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await getConversationDeliveryOperation(scope, operationId)).toMatchObject({
+      status: "rejected",
+      rejectionError: expect.stringContaining("Room handoff interrupted"),
+    });
+    expect(await loadUnfinishedDelivery(queueId, stateDir)).toBeNull();
+  });
+
   it.each(["omitted-default", "legacy-marker"] as const)(
     "resumes created operation custody with a retained %s completion locator",
     async (locator) => {
