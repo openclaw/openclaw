@@ -282,25 +282,55 @@ describe("buildProbeTargets", () => {
   it("keeps sharing scoped to the effective order and current agent", async () => {
     mockStore = {
       version: 1,
-      profiles: { audio: createApiKeyCredential("anthropic", "synthetic-audio") },
-      order: { anthropic: [] },
+      profiles: { audio: createApiKeyCredential("byteplus", "synthetic-audio") },
+      order: { byteplus: [] },
     };
     const cfg: OpenClawConfig = {
-      auth: { order: { anthropic: ["audio"] } },
+      auth: { order: { "byteplus-plan": ["audio"] } },
       agents: {
-        defaults: { models: { "anthropic/chat": { alias: "fast" } } },
+        defaults: { models: { "byteplus-plan/ark-code-latest": { alias: "fast" } } },
         entries: { writer: {}, other: { model: "fast@audio" } },
       },
       tools: {
-        media: { models: [{ provider: "anthropic", profile: "audio", capabilities: ["audio"] }] },
+        media: { models: [{ provider: "byteplus", profile: "audio", capabilities: ["audio"] }] },
       },
     };
-    expect((await plan({ cfg, agentId: "writer" })).results[0]?.status).toBe("skipped");
-    mockStore.order = { anthropic: ["audio"] };
-    expect((await plan({ cfg, agentId: "writer" })).targets[0]?.profileId).toBe("audio");
+    const probe = {
+      cfg,
+      agentId: "writer",
+      providers: ["byteplus-plan"],
+      modelCandidates: ["byteplus-plan/ark-code-latest"],
+    };
+    const skipped = {
+      targets: [],
+      results: [
+        {
+          provider: "byteplus-plan",
+          profileId: "audio",
+          label: "audio",
+          source: "profile",
+          mode: "api_key",
+          status: "skipped",
+        },
+      ],
+    };
+    const shared = target("byteplus-plan", "ark-code-latest", "profile", {
+      profileId: "audio",
+      label: "audio",
+    });
+    expect(await plan(probe)).toStrictEqual(skipped);
+    mockStore.order = { "byteplus-plan": ["audio"] };
+    cfg.auth = { order: { byteplus: [] } };
+    expectTargets(await plan(probe), shared);
+    mockStore.order.byteplus = [];
+    expect(await plan(probe)).toStrictEqual(skipped);
     mockStore.order = {};
+    cfg.auth = { order: { "byteplus-plan": ["audio"] } };
+    expectTargets(await plan(probe), shared);
+    cfg.auth = { order: { byteplus: [], "byteplus-plan": ["audio"] } };
+    expect(await plan(probe)).toStrictEqual(skipped);
     cfg.auth = {};
-    expect((await plan({ cfg, agentId: "other" })).targets[0]?.profileId).toBe("audio");
+    expectTargets(await plan({ ...probe, agentId: "other" }), shared);
   });
 
   it("uses only the effective current agent's exec reviewer pin", async () => {

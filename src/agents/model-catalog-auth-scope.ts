@@ -67,6 +67,25 @@ export function scopeModelCatalogAuth(params: {
       },
     },
   });
+  const sharedProfileIds = new Set<string>();
+  for (const providerKey of new Set([
+    ...Object.keys(store.order ?? {}),
+    ...Object.keys(config.auth?.order ?? {}),
+  ])) {
+    const providerAuthKey = providerForAuth(providerKey);
+    const { order } = resolveExplicitAuthOrderSelection({
+      storeOrder: store.order,
+      configuredOrder: config.auth?.order,
+      providerKey,
+      providerAuthKey,
+    });
+    for (const id of order ?? []) {
+      const credential = store.profiles[id];
+      if (credential && providerForAuth(credential.provider) === providerAuthKey) {
+        sharedProfileIds.add(id);
+      }
+    }
+  }
   const profiles = Object.fromEntries(
     Object.entries(store.profiles).filter(([id, credential]) => {
       const provider = providerForAuth(credential.provider);
@@ -83,13 +102,7 @@ export function scopeModelCatalogAuth(params: {
       ) {
         return true;
       }
-      const { order } = resolveExplicitAuthOrderSelection({
-        storeOrder: store.order,
-        configuredOrder: config.auth?.order,
-        providerKey: credential.provider,
-        providerAuthKey: provider,
-      });
-      if (order?.includes(id) || params.selectedProfileIds?.includes(id)) {
+      if (sharedProfileIds.has(id) || params.selectedProfileIds?.includes(id)) {
         return true;
       }
       if (
