@@ -307,6 +307,7 @@ function* openClientCredentialCustodySteps(
     };
     const cached = admittedFiles.get(custodyKey);
     let initialized = false;
+    let uncommittedBootstrap = false;
     let needsMetadataUpgrade = false;
     yield {
       database,
@@ -327,6 +328,11 @@ function* openClientCredentialCustodySteps(
               version === 0 &&
               !database.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").get() // sqlite-allow-raw -- Bootstrap only an empty native catalog.
             ) {
+              if (!createIfMissing && !options.migration) {
+                // A creator stopped before its schema committed; readers see no store yet.
+                uncommittedBootstrap = true;
+                return;
+              }
               if (!createIfMissing) {
                 throw new Error("Client credential store is empty; run openclaw doctor --fix.");
               }
@@ -361,6 +367,11 @@ function* openClientCredentialCustodySteps(
           }
         }),
     };
+    if (uncommittedBootstrap) {
+      physicalClose();
+      assertMissingClientCredentialStoreReady(env);
+      return undefined;
+    }
     if (initialized && execute) {
       yield {
         database,
