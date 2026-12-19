@@ -50,6 +50,7 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_WORKER_PORTAL_STREAM: "node-worker-portal-stream-v1",
   NODE_WORKER_PROMPT_CONTEXT: "node-worker-prompt-context-v1",
   NODE_WORKER_REQUESTER_PROCESS_STOP: "node-worker-requester-process-stop-v1",
+  NODE_WORKER_SANDBOX_EXEC: "node-worker-sandbox-exec-v1",
   NODE_WORKER_STATUS_WAIT: "node-worker-status-wait-v1",
   SKILL_PLUGIN_CATALOG_NAMES: "skill-plugin-catalog-names",
   PUBLISHED_MODEL_CATALOG: "published-model-catalog",

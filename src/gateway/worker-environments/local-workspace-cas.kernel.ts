@@ -178,6 +178,10 @@ export function prepareLocalWorkspaceContentInDatabase(
 }
 
 export function readLocalWorkspaceSourcePaths(db: EngineConnection, digest: Uint8Array): string {
+  return decodeLocalWorkspaceSourcePathSet(readLocalWorkspaceSourcePathsZstd(db, digest));
+}
+
+export function readLocalWorkspaceSourcePathsZstd(db: EngineConnection, digest: Uint8Array) {
   const row = executeSqliteQueryTakeFirstSync(
     db,
     query(db)
@@ -188,7 +192,7 @@ export function readLocalWorkspaceSourcePaths(db: EngineConnection, digest: Uint
   if (!row) {
     throw new Error("Local workspace source path set is missing");
   }
-  return decodeLocalWorkspaceSourcePathSet(row.paths_zstd);
+  return row.paths_zstd;
 }
 
 export function readLocalWorkspaceTree(
