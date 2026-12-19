@@ -593,8 +593,8 @@ it.each(["local", "repository"] as const)(
     );
     expect(result).toMatchObject({
       status: "failed",
-      code: "github_rejected",
-      nextAction: expect.stringContaining("does not allow it"),
+      code: "workflow_changes_forbidden",
+      nextAction: expect.stringMatching(/does not allow it.*saved changes are intact/u),
     });
     expect(f.local?.effects ?? f.repository!.runtime.effects).toEqual([]);
   },

@@ -51,8 +51,10 @@ const createFixture = async (baseFiles: Record<string, string> = {}, requestedRe
 };
 const rejected = {
   status: "failed",
-  code: "github_rejected",
-  nextAction: expect.stringMatching(/Ask a (Gateway admin to do it|maintainer to publish)/),
+  code: "workflow_changes_forbidden",
+  nextAction: expect.stringMatching(
+    /Ask a Gateway admin to do it.*contributor-owned fork.*exclude the workflow edits/u,
+  ),
 };
 const writes = () =>
   mocks.runCommand.mock.calls.filter(([args]) => args.includes("POST") || args.includes("push"));
