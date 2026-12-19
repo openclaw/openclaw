@@ -239,6 +239,34 @@ describe("CI changed Node test plan", () => {
   });
 
   it.each([
+    {
+      input: "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
+      readers: ["src/agents/cli-output-jsonl.test.ts", "src/agents/cli-output-reasoning.test.ts"],
+    },
+    {
+      input: "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl",
+      readers: ["src/agents/cli-output-jsonl.test.ts"],
+    },
+  ])("keeps the parser fixture readers when $input changes", ({ input, readers }) => {
+    const cwd = createSourceFixture("changed-parser-fixture-", {
+      "test/fixtures/cli/claude-2.1-thinking-progress.jsonl": "{}\n",
+      "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl": "{}\n",
+      "src/agents/cli-output-jsonl.test.ts": 'import "node:fs"; export {};\n',
+      "src/agents/cli-output-reasoning.test.ts": 'import "node:fs"; export {};\n',
+      "src/agents/unrelated.test.ts": 'import "node:fs"; export {};\n',
+    });
+    expectFiles(
+      createChangedNodeTestShards([input], {
+        cwd,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+      readers,
+    );
+  });
+
+  it.each([
     ["extensions/copilot/index.ts", ["extensions/copilot/index.test.ts"]],
     ["extensions/copilot/harness.ts", ["extensions/copilot/harness.test.ts"]],
     [
@@ -284,8 +312,8 @@ describe("CI changed Node test plan", () => {
 
   it.each([
     {
-      source: "scripts/check-lint-disables.mts",
-      targets: ["test/scripts/check-lint-disables.test.ts"],
+      source: "scripts/check-test-timeout-race-ratchet.mts",
+      targets: ["test/scripts/check-test-timeout-race-ratchet.test.ts"],
       areas: ["scripts", "src/scripts", "test/scripts"],
     },
     {

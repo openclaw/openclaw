@@ -1,19 +1,12 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createTestTranscript, renderChatView } from "./chat-view.test-helpers.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 import { saveChatSessionScrollPosition } from "./scroll.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 type Startup = NonNullable<NonNullable<Parameters<typeof renderChatView>[0]>["placementStartup"]>;
 function startup(phase: Startup["phase"], overrides: Partial<Startup> = {}): Startup {

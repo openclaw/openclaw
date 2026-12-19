@@ -71,7 +71,7 @@ pnpm release:check
 ```
 
 `release:check` runs generated config/docs and plugin checks (config schema,
-config docs hash, Plugin SDK exports and shipped API compatibility, plugin
+config docs baseline, plugin SDK exports and surface budget, plugin
 versions/inventory), writes the package dist inventory, runs
 `npm pack --dry-run`, rejects forbidden packed files, installs the tarball into
 a temp prefix, runs postinstall, and smokes bundled channel entrypoints.
@@ -606,7 +606,7 @@ separate npm overrides retain the candidate-relative predecessor and previous
 scenario set. Published qualification does not prepare the registry required
 by the new operator-state scenario. Historical soak keeps every preexisting reported-issue
 fixture; it does not automatically enable frozen-target scenario omissions.
-See [release qualification](https://docs.openclaw.ai/ci/release-validation#suite-profiles) for the exact
+See [release qualification](../ci/release-validation.md#suite-profiles) for the exact
 boundary. The candidate remains the selected package-under-test tarball. The per-PR
 `docker-seed-e2e` tripwire stays limited to `latest` and `legacy-operator-state`
 and also runs on every upstream `main` push that runs CI. Docs-only pushes

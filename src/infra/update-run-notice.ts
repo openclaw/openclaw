@@ -161,6 +161,27 @@ export function renderUpdateRunSummary(
     diagnostics.add(rollbackReason);
   }
   const detail = [...diagnostics].join(" ");
+  const migrations =
+    run.status === "succeeded" || (run.status === "skipped" && run.reason === "already-current")
+      ? [
+          ...new Set(
+            run.steps?.flatMap((step) =>
+              step.status === "completed" &&
+              step.configChange?.kind === "migration" &&
+              step.configChange.message !==
+                "Saved a config migration stage; remaining repairs are still pending."
+                ? [step.configChange.message]
+                : [],
+            ),
+          ),
+        ]
+      : [];
+  const settingsChanges = migrations.length
+    ? [
+        "Settings changed:",
+        ...migrations.map((message) => `- ${message.replace(/\s+/gu, " ").trim()}`),
+      ]
+    : [];
   if (failedStep && (run.status === "succeeded" || run.status === "skipped")) {
     const pluginRetry =
       failedStep.step === "plugins"
@@ -169,6 +190,7 @@ export function renderUpdateRunSummary(
     return [
       success ? `⚠️ ${success}.` : headline,
       `Failed step: ${failedStep.step}.${detail ? ` ${detail}` : ""}`,
+      ...settingsChanges,
       run.origin?.nextAction
         ? `Next: ${run.origin.nextAction}`
         : pluginRetry && !options.manualCommand
@@ -213,6 +235,7 @@ export function renderUpdateRunSummary(
     )
       ? [SANDBOX_WORKSPACE_PREPARATION_NOTICE]
       : []),
+    ...settingsChanges,
     nextStep,
   ].join("\n");
 }

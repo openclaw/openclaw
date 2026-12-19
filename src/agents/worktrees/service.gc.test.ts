@@ -597,7 +597,9 @@ describe("ManagedWorktreeService garbage collection", () => {
           presentFirst,
           admitRemoval: (alreadyRemoved) => (alreadyRemoved ? remaining-- > 0 : physical),
         },
-        (_error, id) => failures.push(id),
+        (_error, id) => {
+          failures.push(id);
+        },
       ).then(() => failures);
     };
 
@@ -665,6 +667,67 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(idle.removed).toEqual([parent.id]);
   });
 
+  it.each([
+    ["ordinary", "continue"],
+    ["ordinary", "reject"],
+    ["retired", "continue"],
+    ["retired", "reject"],
+  ] as const)(
+    "reports a failed %s template removal before proceeding when checkpoints %s",
+    async (kind, action) => {
+      const blocked = path.join(root, "blocked-templates");
+      await fs.writeFile(blocked, "marker");
+      for (const id of ["first", "second"]) {
+        await reserveTemplateAsync(
+          env,
+          {
+            id,
+            cacheKey: kind === "retired" ? `retired:${id}` : id,
+            repoRoot: path.join(blocked, "repo"),
+            commonDir: path.join(blocked, "repo", ".git"),
+            worktreeRoot: blocked,
+            path: path.join(blocked, ".templates", id),
+            backend: "native",
+            sourceCommit: "d".repeat(40),
+            contentKey: id,
+            status: "preparing",
+            createdAt: 1,
+            lastUsedAt: 1,
+          },
+          () => {},
+        );
+      }
+      const stopped = new Error("checkpoint unavailable");
+      const observed: number[] = [];
+      let published = 0;
+      const observe = async () => {
+        observed.push(published);
+      };
+      const run = service.gc({
+        beforeTemplateRemoval: observe,
+        beforeOrphanRemoval: observe,
+        checkpoint: async (result) => {
+          const failures = result.failuresByStage?.templates ?? 0;
+          if (failures === 1 && action === "reject") {
+            throw stopped;
+          }
+          published = failures;
+        },
+      });
+      if (action === "reject") {
+        await expect(run).rejects.toBe(stopped);
+        expect(observed).toEqual([0]);
+      } else {
+        await expect(run).resolves.toMatchObject({
+          failedCount: 2,
+          failuresByStage: { templates: 2 },
+        });
+        expect(observed).toEqual([0, 1]);
+      }
+      expect(await fs.readFile(blocked, "utf8")).toBe("marker");
+    },
+  );
+
   it("reclaims preparing templates abandoned by an earlier process and keeps live builds", async () => {
     const started = Math.floor(Date.now() - process.uptime() * 1000);
     const row = async (id: string, createdAt: number) => {
@@ -696,6 +759,76 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect((await fs.stat(building.path)).isDirectory()).toBe(true);
     } finally {
       await builder!.release();
+    }
+  });
+
+  async function reserveOnDisk(id: string, cacheKey: string, createdAt: number) {
+    const record = {
+      cacheKey,
+      id,
+      repoRoot: repo,
+      commonDir: path.join(repo, ".git"),
+      worktreeRoot: path.join(root, "templates"),
+      path: path.join(root, "templates", ".templates", id),
+      backend: "native",
+      sourceCommit: id,
+      contentKey: id,
+      status: "preparing" as const,
+      createdAt,
+      lastUsedAt: createdAt,
+    };
+    await fs.mkdir(record.path, { recursive: true });
+    await reserveTemplateAsync(env, record, () => {});
+    return record;
+  }
+
+  function treatAsBtrfsSubvolume(directory: string) {
+    const lstat = fs.lstat.bind(fs);
+    const statfs = fs.statfs.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+      const stat = await lstat(target, options);
+      return target === directory ? Object.assign(stat, { ino: 256 }) : stat;
+    });
+    vi.spyOn(fs, "statfs").mockImplementation(async (target, options) => {
+      const stat = await statfs(target, options);
+      return target === directory ? Object.assign(stat, { type: 0x9123683e }) : stat;
+    });
+    return vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockImplementation(async (target) => await fs.rm(target, { recursive: true }));
+  }
+
+  it("reclaims an abandoned Btrfs template while host pressure holds other removals", async () => {
+    const createdAt = Math.floor(Date.now() - process.uptime() * 1000) - 60_000;
+    const record = await reserveOnDisk("abandoned", "preparing:abandoned", createdAt);
+    const deleteSubvolume = treatAsBtrfsSubvolume(record.path);
+    try {
+      const result = await service.gc({
+        beforeTemplateRemoval: async (subvolume) => {
+          if (!subvolume) {
+            throw new Error("waiting for host IO pressure");
+          }
+        },
+      });
+
+      expect(result.failedCount).toBe(0);
+      expect(deleteSubvolume).toHaveBeenCalledWith(record.path, expect.anything());
+      expect(await templateIds()).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("drains retired Btrfs templates queued behind one waiting for host pressure", async () => {
+    const recursive = await reserveOnDisk("recursive", "retired:recursive", 1);
+    const subvolume = await reserveOnDisk("subvolume", "retired:subvolume", 2);
+    treatAsBtrfsSubvolume(subvolume.path);
+    try {
+      await service.collectArtifacts({ admitOrphanRemoval: (alreadyRetired) => alreadyRetired });
+
+      expect(await templateIds()).toEqual([recursive.id]);
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 

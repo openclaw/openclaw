@@ -3,7 +3,12 @@ import { expect, it, test, vi } from "vitest";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { resolveChatThinkingSelectState } from "../chat/thinking.ts";
-import { reconcileSessionChanged, reconcileSessionHistory } from "./reconcile.ts";
+import {
+  reconcileRosterPresentationMetadata,
+  reconcileSessionChanged,
+  reconcileSessionHistory,
+  reconcileSessionRow,
+} from "./reconcile.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import * as sessionKeys from "./session-key.ts";
 
@@ -40,6 +45,79 @@ it("does not resolve unrelated row ownership while applying a targeted event", (
   } finally {
     parse.mockRestore();
   }
+});
+
+it("skips incoming roster keys when the last matching rows have no presentation fields", () => {
+  const row = sessionRow({ sessionId: "same" });
+  const titled = { ...row, derivedTitle: "Earlier" };
+  let reads = 0;
+  const incoming = buildResult({
+    ...row,
+    get key() {
+      reads += 1;
+      return row.key;
+    },
+  });
+
+  expect(reconcileRosterPresentationMetadata(incoming, buildResult(row))).toBe(incoming);
+  expect(reconcileRosterPresentationMetadata(incoming, buildResult(titled, row))).toBe(incoming);
+  expect(reads).toBe(0);
+
+  const other = { ...titled, key: "agent:main:other" };
+  const mixed = buildResult(titled, other, row);
+  expect(reconcileRosterPresentationMetadata(incoming, mixed)).toBe(incoming);
+  const restored = reconcileRosterPresentationMetadata(incoming, buildResult(row, titled));
+  expect(restored?.sessions).toEqual([titled]);
+});
+
+it("resolves roster owners only when carrying presentation fields", () => {
+  const row = sessionRow({ sessionId: "same", derivedTitle: "Current" });
+  const incoming = buildResult(row);
+  const previous = { ...row, derivedTitle: "Earlier" };
+  using parse = vi.spyOn(sessionKeys, "parseAgentSessionKey");
+
+  expect(reconcileRosterPresentationMetadata(incoming, buildResult(previous))).toBe(incoming);
+  expect(parse).not.toHaveBeenCalled();
+
+  const details = {
+    lastMessagePreview: "Preview",
+    lastAssistantMessage: { text: "Reply", timestamp: 1 },
+  };
+  const held = buildResult({ ...previous, ...details });
+  const next = reconcileRosterPresentationMetadata(incoming, held);
+  expect(next?.sessions).toEqual([{ ...row, ...details }]);
+  expect(parse).toHaveBeenCalledTimes(2);
+  expect(row.lastMessagePreview).toBeUndefined();
+});
+
+it("reuses unchanged session rows without filtering snapshot keys", () => {
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    sessionRow({ sessionId: String(index), label: "Task", snapshotAt: 1 }),
+  );
+  const compare = () => {
+    using filter = vi.spyOn(Array.prototype, "filter");
+    const reused = rows.every((row) => {
+      const incoming = { ...row, snapshotAt: 2 };
+      return reconcileSessionRow(incoming, row).row === row;
+    });
+    const copied = filter.mock.contexts.some(
+      (keys) => Array.isArray(keys) && keys.includes("snapshotAt"),
+    );
+    return { reused, copied };
+  };
+
+  expect(compare()).toEqual({ reused: true, copied: false });
+});
+
+it("ignores a missing snapshot time without hiding a change in session fields", () => {
+  const plain = sessionRow({ sessionId: "same", childSessions: ["child"] });
+  const sampled = { ...plain, snapshotAt: 1 };
+  const labeled = { ...plain, label: "Task" };
+
+  expect(reconcileSessionRow(plain, sampled).row).toBe(sampled);
+  expect(reconcileSessionRow(sampled, plain).row).toBe(plain);
+  expect(reconcileSessionRow(labeled, sampled).row).toEqual(labeled);
+  expect(reconcileSessionRow(sampled, labeled).row).toEqual(sampled);
 });
 
 it("compares unchanged history once and only confirms fields received", () => {
@@ -396,4 +474,29 @@ it.each([false, true])("reconciles thinking metadata (clear override: %s)", (cle
   expect(next.result?.sessions).toEqual([
     { ...result.sessions[0], updatedAt: 2, thinkingLevel: clear ? undefined : "ultra" },
   ]);
+});
+
+it("retains both opaque Matrix rows when the second conversation has older activity", () => {
+  const first = sessionRow({ key: "agent:main:main:thread:$Ab", sessionId: "first", updatedAt: 3 });
+  const second = sessionRow({
+    key: "agent:main:main:thread:$ab",
+    sessionId: "second",
+    updatedAt: 2,
+  });
+  const current = buildResult(first);
+  const inserted = reconcileSessionHistory(current, second, undefined);
+  expect(inserted?.sessions).toEqual(expect.arrayContaining([first, second]));
+  expect(inserted?.sessions).toHaveLength(2);
+  const changed = reconcileSessionChanged(inserted ?? null, {
+    sessionKey: second.key,
+    reason: "patch",
+    updatedAt: 4,
+    label: "Second thread",
+  }).result;
+  expect(changed?.sessions.find((row) => row.key === first.key)).toBe(first);
+  expect(changed?.sessions.find((row) => row.key === second.key)).toMatchObject({
+    sessionId: "second",
+    label: "Second thread",
+    updatedAt: 4,
+  });
 });
