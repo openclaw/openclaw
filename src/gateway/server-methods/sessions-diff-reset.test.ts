@@ -4,10 +4,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { prepareCommandSessionDiffBaseline } from "../../agents/command/session-preparation.js";
 import { updateRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../../auto-reply/reply/session.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
+import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -79,6 +81,8 @@ it("reads the accepted base immediately after a real same-session reset", async 
         updatedAt: 1,
         lifecycleRevision: "before-reset",
         spawnedCwd: repo,
+        execHost: "gateway",
+        execNode: "test-node",
         worktree,
       },
     );
@@ -92,16 +96,17 @@ it("reads the accepted base immediately after a real same-session reset", async 
     expect((await loadSessionDiff({ sessionKey })).files.map((file) => file.path)).toEqual([
       "task.txt",
     ]);
-    const reset = await performGatewaySessionReset({
+    const reset = {
       key: sessionKey,
       agentId: "main",
-      reason: "reset",
+      reason: "reset" as const,
       commandSource: "test",
-      operatorRoleActor: { kind: "system" },
+      operatorRoleActor: { kind: "system" as const },
       workerPlacementContext: {},
-    });
-    expect(reset).toMatchObject({ ok: true });
-    const after = await loadGatewaySessionEntryReadOnlyAsync(sessionKey, { agentId: "main" }, cfg);
+    };
+    const load = () => loadGatewaySessionEntryReadOnlyAsync(sessionKey, { agentId: "main" }, cfg);
+    expect(await performGatewaySessionReset(reset)).toMatchObject({ ok: true });
+    const after = await load();
     expect(after.entry).toMatchObject({ sessionId, worktree });
     expect(after.entry?.lifecycleRevision).not.toBe("before-reset");
     expect((await readLocalWorkspaceProjection(id))?.lifecycle_revision).toBe("before-reset");
@@ -109,6 +114,47 @@ it("reads the accepted base immediately after a real same-session reset", async 
     expect(diff.files.map((file) => file.path)).toEqual(["task.txt"]);
     expect(diff).toMatchObject({ baseRef: acceptedBase, additions: 1, deletions: 0 });
     expect((await readLocalWorkspaceProjection(id))?.lifecycle_revision).toBe("before-reset");
+
+    const armed = { ...reset, armSessionDiffBaselineCapture: true };
+    expect(await performGatewaySessionReset(armed)).toMatchObject({ ok: true });
+    const { entry, storePath } = await load();
+    expect(entry).toMatchObject({
+      execNode: "test-node",
+      execHost: "gateway",
+      worktree,
+      sessionDiffBaselineCapture: { status: "pending" },
+    });
+    if (!entry || !storePath) {
+      throw new Error("Expected the reset session");
+    }
+    const start = (branch: string) =>
+      prepareCommandSessionDiffBaseline({
+        entry: { ...entry, worktree: { ...worktree, branch } },
+        agentId: "main",
+        sessionKey,
+        storePath,
+        cfg,
+        cwd: repo,
+        isNewSession: false,
+      });
+    await expect(start("stale")).rejects.toBeInstanceOf(SessionWorkStartInvalidatedError);
+    expect((await load()).entry?.sessionDiffBaselineCapture).toEqual(
+      entry.sessionDiffBaselineCapture,
+    );
+    const captured = await start(worktree.branch);
+    expect(captured.sessionDiffBaseline?.files.map((file) => file.path)).toEqual(["task.txt"]);
+    await fs.writeFile(path.join(repo, "first.txt"), "first edit\n");
+    expect((await loadSessionDiff({ sessionKey })).files.map((file) => file.path)).toEqual([
+      "first.txt",
+    ]);
+
+    expect(await performGatewaySessionReset({ ...armed, clearSpawnedCwd: true })).toMatchObject({
+      ok: true,
+    });
+    const cleared = (await load()).entry;
+    expect(cleared?.execNode).toBe("test-node");
+    expect(cleared?.worktree).toBeUndefined();
+    expect(cleared?.sessionDiffBaselineCapture).toBeUndefined();
   });
 });
 

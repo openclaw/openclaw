@@ -34,8 +34,11 @@ export type GitCheckoutLocation = {
   workspaceRoot?: string;
 };
 
-export type GitCheckoutDiffInput = GitCheckoutLocation & {
+export type GitCheckoutComparison = GitCheckoutLocation & {
   baseCommit?: string;
+};
+
+export type GitCheckoutDiffInput = GitCheckoutComparison & {
   summaryOnly?: boolean;
   refreshIndex?: boolean;
 } & (
@@ -99,7 +102,7 @@ export type GitReadOperations = {
     output: GitPullRequestBranchFacts | undefined;
   };
   "checkout.baseline": {
-    input: GitCheckoutLocation;
+    input: GitCheckoutComparison;
     output: Omit<SessionDiffBaseline, "sessionId"> | undefined;
   };
 };

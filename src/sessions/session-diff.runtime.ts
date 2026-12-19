@@ -12,8 +12,8 @@ import { runGit, runGitBuffered } from "../agents/worktrees/git.js";
 import type { SessionDiffBaseline } from "../config/sessions/types.js";
 import { normalizeGitPathForFilesystem } from "../infra/git-exec.js";
 import type {
+  GitCheckoutComparison,
   GitCheckoutDiffInput,
-  GitCheckoutLocation,
   GitReadOperations,
 } from "../infra/git-read-operations.js";
 import { hasGitWorkerContext, requestGitWorkerEffect } from "../infra/git-worker-context.js";
@@ -58,7 +58,7 @@ async function gitOut(
 }
 
 async function loadCheckoutRevision(
-  location: GitCheckoutLocation,
+  location: GitCheckoutComparison,
   discovery?: GitCheckoutDiscovery,
 ) {
   const checkout = await readSessionGitCheckout(location, discovery).catch(() => undefined);
@@ -68,7 +68,22 @@ async function loadCheckoutRevision(
   const branch = checkout.head
     ? (await gitOut(checkout.root, ["branch", "--show-current"]))?.trim()
     : undefined;
-  return { ...checkout, branch: branch || undefined };
+  const baseCommit =
+    !checkout.workspaceRoot || checkout.workspaceRoot === checkout.root
+      ? location.baseCommit
+      : undefined;
+  return { ...checkout, branch: branch || undefined, baseCommit };
+}
+
+type CheckoutRevision = NonNullable<Awaited<ReturnType<typeof loadCheckoutRevision>>>;
+
+function resolveCheckoutBase({ baseCommit, head, branch, root, objectFormat }: CheckoutRevision) {
+  if (baseCommit) {
+    return Promise.resolve({ base: baseCommit, baseRef: baseCommit });
+  }
+  return head
+    ? resolveSessionDiffBase({ branch, gitOut, head, root })
+    : resolveSessionDiffEmptyTree(root, objectFormat);
 }
 
 function readPatchHeader(chunk: string): { additions?: number; binary: boolean } {
@@ -350,13 +365,7 @@ export async function collectCheckoutDiff(
     params.worktreeStatus?.root === root && params.worktreeStatus.head === head
       ? params.worktreeStatus
       : undefined;
-  const baseCommit =
-    !checkout.workspaceRoot || checkout.workspaceRoot === root ? params.baseCommit : undefined;
-  const branchBasePromise = baseCommit
-    ? Promise.resolve({ base: baseCommit, baseRef: baseCommit })
-    : head
-      ? resolveSessionDiffBase({ branch, gitOut, head, root })
-      : resolveSessionDiffEmptyTree(root, objectFormat);
+  const branchBasePromise = resolveCheckoutBase(checkout);
   const metadataPromise = summaryOnly
     ? Promise.resolve({})
     : branchBasePromise.then((resolved) =>
@@ -494,7 +503,7 @@ export async function collectCheckoutDiff(
     ? await applySessionDiffBaseline({
         baseline: params.baseline,
         checkout,
-        defaultBase: baseCommit ? undefined : branchBase,
+        branchBase,
         diff,
         scope,
         sessionId: params.sessionId,
@@ -526,15 +535,15 @@ function hashBaselineDescriptor(
     .digest("hex");
 }
 
-async function fingerprintBaselineCandidate(params: {
+async function readBaselineContent(params: {
   budget: BaselineHashBudget;
   candidate: BaselineCandidate;
   directory: Root | undefined;
   root: string;
-}): Promise<string | undefined> {
+}): Promise<{ content: string; bytes?: Buffer } | undefined> {
   const { candidate } = params;
   if (candidate.status === "deleted") {
-    return hashBaselineDescriptor(candidate, "deleted");
+    return { content: "deleted" };
   }
   const absolutePath = nodePath.resolve(params.root, candidate.path);
   const relativePath = nodePath.relative(params.root, absolutePath);
@@ -551,9 +560,7 @@ async function fingerprintBaselineCandidate(params: {
   }
   if (initial.isSymbolicLink()) {
     const target = await fs.readlink(absolutePath).catch(() => undefined);
-    return target === undefined
-      ? undefined
-      : hashBaselineDescriptor(candidate, `symlink:${target}`);
+    return target === undefined ? undefined : { content: `symlink:${target}` };
   }
   if (initial.nlink !== 1 || isSqliteFilePath(absolutePath)) {
     return undefined;
@@ -574,7 +581,7 @@ async function fingerprintBaselineCandidate(params: {
   if ((await readFileWindowFully(file.handle, buffer, 0)) !== size) {
     return undefined;
   }
-  return hashBaselineDescriptor(candidate, `${mode}\0${size}`, buffer);
+  return { content: `${mode}\0${size}`, bytes: buffer };
 }
 
 async function gitOutForBaseline(cwd: string, args: string[]): Promise<string | null> {
@@ -592,17 +599,10 @@ async function gitOutForBaseline(cwd: string, args: string[]): Promise<string | 
 }
 
 async function collectBaselineCandidates(
-  checkout: NonNullable<Awaited<ReturnType<typeof loadCheckoutRevision>>>,
+  root: string,
+  baseInfo: { base: string } | null,
   untrackedPaths?: string[],
-  defaultBase?: { base: string } | null,
 ): Promise<{ candidates: BaselineCandidate[]; root: string; truncated: boolean }> {
-  const { root, head, branch, objectFormat } = checkout;
-  const baseInfo =
-    defaultBase !== undefined
-      ? defaultBase
-      : head
-        ? await resolveSessionDiffBase({ branch, gitOut, head, root })
-        : await resolveSessionDiffEmptyTree(root, objectFormat);
   const [trackedText, untracked] = await Promise.all([
     baseInfo
       ? gitOutForBaseline(root, ["diff", "-M", baseInfo.base, "--name-status", "-z"])
@@ -632,14 +632,17 @@ async function collectBaselineCandidates(
 }
 
 export async function collectCheckoutDiffBaseline(
-  params: GitCheckoutLocation,
+  params: GitCheckoutComparison,
   discovery?: GitCheckoutDiscovery,
 ): Promise<GitReadOperations["checkout.baseline"]["output"]> {
   const checkout = await loadCheckoutRevision(params, discovery);
   if (!checkout) {
     return undefined;
   }
-  const collected = await collectBaselineCandidates(checkout);
+  const collected = await collectBaselineCandidates(
+    checkout.root,
+    await resolveCheckoutBase(checkout),
+  );
   const fingerprinted = await fingerprintBaselineCandidates(collected);
   return {
     version: 1,
@@ -649,9 +652,22 @@ export async function collectCheckoutDiffBaseline(
   };
 }
 
+async function readDefaultBaseDescriptors(checkout: CheckoutRevision) {
+  const base = await resolveCheckoutBase({ ...checkout, baseCommit: undefined });
+  const descriptors = new Map<string, BaselineCandidate>();
+  if (base && base.base !== checkout.baseCommit) {
+    const { candidates } = await collectBaselineCandidates(checkout.root, base, []);
+    for (const candidate of candidates) {
+      descriptors.set(candidate.path, candidate);
+    }
+  }
+  return descriptors;
+}
+
 async function fingerprintBaselineCandidates(params: {
   candidates: BaselineCandidate[];
   root: string;
+  existing?: { checkout: CheckoutRevision; fingerprints: Map<string, string> };
 }): Promise<{ files: SessionDiffBaseline["files"]; truncated: boolean }> {
   const directory = await openFsRoot(params.root, {
     hardlinks: "reject",
@@ -659,16 +675,30 @@ async function fingerprintBaselineCandidates(params: {
   }).catch(() => undefined);
   const budget: BaselineHashBudget = { remaining: MAX_BASELINE_TOTAL_BYTES };
   const files: SessionDiffBaseline["files"] = [];
+  let defaultDescriptors: Map<string, BaselineCandidate> | undefined;
   for (const candidate of params.candidates) {
-    const fingerprint = await fingerprintBaselineCandidate({
+    const data = await readBaselineContent({
       budget,
       candidate,
       directory,
       root: params.root,
     });
-    if (fingerprint) {
-      files.push({ path: candidate.path, fingerprint });
+    if (!data) {
+      continue;
     }
+    let fingerprint = hashBaselineDescriptor(candidate, data.content, data.bytes);
+    if (
+      params.existing?.checkout.baseCommit &&
+      !candidate.untracked &&
+      params.existing.fingerprints.get(candidate.path) !== fingerprint
+    ) {
+      defaultDescriptors ??= await readDefaultBaseDescriptors(params.existing.checkout);
+      const prior = defaultDescriptors.get(candidate.path);
+      if (prior && (prior.status !== candidate.status || prior.oldPath !== candidate.oldPath)) {
+        fingerprint = hashBaselineDescriptor(prior, data.content, data.bytes);
+      }
+    }
+    files.push({ path: candidate.path, fingerprint });
   }
   return { files, truncated: files.length !== params.candidates.length };
 }
@@ -683,8 +713,8 @@ export function matchesSessionBaselineRoot(
 
 async function applySessionDiffBaseline(params: {
   baseline: SessionDiffBaseline | undefined;
-  checkout: NonNullable<Awaited<ReturnType<typeof loadCheckoutRevision>>>;
-  defaultBase: { base: string } | null | undefined;
+  checkout: CheckoutRevision;
+  branchBase: { base: string } | null;
   diff: CheckoutDiffResult;
   scope: NonNullable<GitCheckoutDiffInput["scope"]>;
   sessionId: string;
@@ -704,12 +734,14 @@ async function applySessionDiffBaseline(params: {
   }
   const candidates =
     params.scope === "uncommitted" &&
+    params.branchBase?.base !== params.checkout.head &&
+    params.branchBase?.base !== "HEAD" &&
     diff.files.some((file) => !file.untracked && fingerprints.has(file.path))
       ? (
           await collectBaselineCandidates(
-            params.checkout,
+            diff.root,
+            params.branchBase,
             diff.files.filter((file) => file.untracked).map((file) => file.path),
-            params.defaultBase,
           )
         ).candidates
       : diff.files;
@@ -719,6 +751,7 @@ async function applySessionDiffBaseline(params: {
       (file) => fingerprints.has(file.path) && visiblePaths.has(file.path),
     ),
     root: diff.root,
+    existing: { checkout: params.checkout, fingerprints },
   });
   const currentFingerprints = new Map(current.files.map((file) => [file.path, file.fingerprint]));
   const files = diff.files.filter((file) => {

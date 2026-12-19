@@ -796,14 +796,21 @@ describe("typed Git read ownership", () => {
     const second = captureSessionDiffBaseline({ cwd: "/baseline-sharing", sessionId: "b" });
     await Promise.resolve();
     expect(gitRead).toHaveBeenCalledOnce();
-    gitRead.mockResolvedValueOnce(undefined);
-    const separate = captureSessionDiffBaseline({
+    const bounded = {
       cwd: "/baseline-sharing",
       workspaceRoot: "/baseline-sharing",
       sessionId: "c",
-    });
+    };
+    const limited = holdRead("checkout.baseline", undefined);
+    const separate = captureSessionDiffBaseline(bounded);
+    gitRead.mockResolvedValueOnce(undefined);
+    const managed = captureSessionDiffBaseline({ ...bounded, baseCommit: "a".repeat(40) });
+    await Promise.resolve();
+    expect(gitRead).toHaveBeenCalledTimes(3);
     const captured = { version: 1 as const, root: "/baseline-sharing", files: [] };
     held.resolve(captured);
+    limited.resolve(undefined);
+    await expect(managed).resolves.toBeUndefined();
     await expect(separate).resolves.toBeUndefined();
     await expect(first).resolves.toEqual({ ...captured, sessionId: "a" });
     await expect(second).resolves.toEqual({ ...captured, sessionId: "b" });

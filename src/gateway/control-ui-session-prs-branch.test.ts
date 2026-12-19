@@ -256,11 +256,13 @@ describe("session branch diff stats", () => {
   it("keeps the managed checkout for a session running in a subdirectory", async () => {
     await initializeRepo();
     await trackRemote("main");
+    await git("checkout", "-b", "task");
+    await writeCommit("upstream.txt", "original\n", "accepted upstream");
     await connectGithub();
     const cwd = path.join(root, "app");
     await fs.mkdir(cwd);
     const sessionKey = "agent:main:main";
-    const worktree = { id: randomUUID(), branch: "main", repoRoot: root };
+    const worktree = { id: randomUUID(), branch: "task", repoRoot: root };
     setRuntimeConfigSnapshot({
       agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "none" } } },
     });
@@ -283,7 +285,7 @@ describe("session branch diff stats", () => {
       root,
       await resolveRevision("HEAD"),
     );
-    await writeFile("before.txt", "earlier\n");
+    await writeFile("upstream.txt", "earlier\n");
     const capture = {
       ...target,
       entry,
@@ -300,19 +302,25 @@ describe("session branch diff stats", () => {
     ).rejects.toBeInstanceOf(SessionWorkStartInvalidatedError);
     const captured = await ensureSessionDiffBaseline(capture);
     expect.soft(captured.sessionDiffBaseline?.root).toBe(root);
+    const checkChanges = async (paths: string[]) => {
+      for (const scope of ["all", "uncommitted"] as const) {
+        for (const summaryOnly of [false, true]) {
+          const result = await loadSessionDiff({ sessionKey, scope, summaryOnly });
+          expect.soft(result.root).toBe(root);
+          expect.soft(result.files.map((file) => file.path)).toEqual(paths);
+        }
+      }
+    };
     await writeFile("after.txt", "later\n");
-    for (const summaryOnly of [false, true]) {
-      expect.soft(await loadSessionDiff({ sessionKey, summaryOnly })).toMatchObject({
-        root,
-        files: [{ path: "after.txt" }],
-      });
-    }
+    await checkChanges(["after.txt"]);
+    await writeFile("upstream.txt", "first edit\n", true);
+    await checkChanges(["after.txt", "upstream.txt"]);
     const read = () => loadControlUiSessionPullRequests({ sessionKey });
     expect.soft((await read()).repository).toEqual({ owner: "openclaw", repo: "openclaw" });
     await patchSessionEntryCore(target, () => ({ execNode: undefined }));
     expect(await loadSessionDiff({ sessionKey })).toMatchObject({
       root,
-      files: [{ path: "after.txt" }],
+      files: [{ path: "after.txt" }, { path: "upstream.txt" }],
     });
     expect.soft((await read()).repository).toEqual({ owner: "openclaw", repo: "openclaw" });
     await patchSessionEntryCore(target, () => ({ worktree: { ...worktree, branch: "other" } }));

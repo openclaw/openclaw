@@ -32,12 +32,16 @@ function invalidateWorkspaceRead(error: unknown): never {
   );
 }
 
+export function supportsLocalSessionDiffBaseline(entry: InternalSessionEntry) {
+  return !entry.execNode || Boolean(entry.worktree?.id);
+}
+
 export function shouldCaptureSessionDiffBaseline(
   entry: InternalSessionEntry,
   isNewSession: boolean,
 ) {
   if (
-    (entry.execNode && !entry.worktree?.id) ||
+    !supportsLocalSessionDiffBaseline(entry) ||
     entry.sessionDiffBaseline?.sessionId === entry.sessionId
   ) {
     return false;
@@ -89,6 +93,7 @@ export async function ensureSessionDiffBaseline(params: {
           baseline = await captureSessionDiffBaseline({
             cwd: workspace.cwd,
             workspaceRoot: managed?.workspaceRoot ?? workspace.workspaceRoot,
+            baseCommit: managed?.baseCommit,
             sessionId: entry.sessionId,
           });
         }

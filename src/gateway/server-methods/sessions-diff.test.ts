@@ -665,6 +665,14 @@ describe("loadSessionDiff", () => {
       expect(independent.root).toBe(inner);
       expect(independent.baseRef).not.toBe(acceptedBase);
       expect(filePaths(independent)).toEqual(["local.txt"]);
+      expect(
+        await captureSessionDiffBaseline({
+          cwd: inner,
+          workspaceRoot: repoRoot,
+          baseCommit: acceptedBase,
+          sessionId: "s1",
+        }),
+      ).toMatchObject({ root: inner, files: [{ path: "local.txt" }] });
       fs.rmSync(inner, { recursive: true });
       mockSession(repoRoot, { worktree, archivedAt: 1 });
       await withLocalWorkspaceStore({ worktreeId: id }, (store) => store.delete(store.get()!));

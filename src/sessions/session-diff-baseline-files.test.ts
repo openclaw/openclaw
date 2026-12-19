@@ -228,26 +228,29 @@ it.each([
       sessionId: "s1",
     };
     const commands = vi.spyOn(execRunner, "runCommandWithTimeout");
-    const sessionPaths = async () =>
+    const sessionPaths = async (scope: "all" | "uncommitted") =>
       (
         await collectCheckoutDiff({
           cwd: root,
-          scope: "uncommitted",
+          scope,
           baseline,
           sessionId: "s1",
           baseCommit,
         })
       ).files.map((file) => file.path);
 
-    await expect(sessionPaths()).resolves.toEqual([]);
+    await expect(sessionPaths("uncommitted")).resolves.toEqual([]);
     expect(commands.mock.calls.filter(([argv]) => argv.includes("symbolic-ref"))).toHaveLength(1);
     expect(commands.mock.calls.filter(([argv]) => argv.includes("--name-status"))).toHaveLength(
       tracked ? 1 : 0,
     );
+    await expect(sessionPaths("all")).resolves.toEqual([]);
 
     await fs.appendFile(path.join(root, "feature.txt"), "session edit\n");
     await fs.appendFile(path.join(root, "draft.txt"), "session draft\n");
 
-    await expect(sessionPaths()).resolves.toEqual(["draft.txt", "feature.txt"]);
+    for (const scope of ["all", "uncommitted"] as const) {
+      await expect(sessionPaths(scope)).resolves.toEqual(["draft.txt", "feature.txt"]);
+    }
   },
 );

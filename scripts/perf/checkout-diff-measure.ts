@@ -250,6 +250,7 @@ if (values.boundary === "owner" || values.boundary === "revision") {
     "../../src/gateway/control-ui-session-diff-revision.ts",
     import.meta.url,
   ).href;
+  const checkoutUrl = new URL("../../src/sessions/session-git-checkout.ts", import.meta.url).href;
   const gitUrl = new URL("../../src/agents/worktrees/git.ts", import.meta.url).href;
   const originalGitUrl = `${gitUrl}?benchmark-original`;
   const wrapperUrl = "openclaw-benchmark:git-observer";
@@ -267,7 +268,10 @@ if (values.boundary === "owner" || values.boundary === "revision") {
     : undefined;
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === ownerUrl) {
+      if (
+        context.parentURL === ownerUrl ||
+        (revisionBoundary && context.parentURL === checkoutUrl)
+      ) {
         if (specifier === (revisionBoundary ? "node:fs" : "node:fs/promises")) {
           return { url: fsWrapperUrl, shortCircuit: true };
         }
@@ -321,9 +325,15 @@ if (values.boundary === "owner" || values.boundary === "revision") {
             import fs from "node:fs";
             import { channel } from "node:diagnostics_channel";
             const observed = channel("openclaw.benchmark.diff-filesystem");
+            const realpath = (read) => (...args) => {
+              observed.publish("realpath");
+              return read(...args);
+            };
             export default { ...fs,
               lstatSync: (...args) => { observed.publish("lstat"); return fs.lstatSync(...args); },
-              realpathSync: (...args) => { observed.publish("realpath"); return fs.realpathSync(...args); },
+              realpathSync: Object.assign(realpath(fs.realpathSync), {
+                native: realpath(fs.realpathSync.native),
+              }),
               opendirSync: (...args) => {
                 observed.publish("opendir");
                 const directory = fs.opendirSync(...args);
