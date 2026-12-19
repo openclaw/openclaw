@@ -1,13 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { assertGatewayServiceMutationAllowed } from "./gateway-supervision.js";
+import { createUpdateFailureFact } from "./update-failure-facts.js";
 import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
 } from "./update-run-conversation-notice.js";
 import { createPluginMaintenanceRetry, renderUpdateRunSummary } from "./update-run-notice.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
+import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
 describe("update conversation notices", () => {
+  const migration = {
+    step: "doctor-config:openclaw doctor:0",
+    status: "completed" as const,
+    configChange: {
+      kind: "migration" as const,
+      message: "Moved legacy heartbeat settings to Automations.",
+    },
+  };
+  const legacyProgress = {
+    ...migration,
+    step: "doctor-config:openclaw doctor:1",
+    configChange: {
+      ...migration.configChange,
+      message: "Saved a config migration stage; remaining repairs are still pending.",
+    },
+  };
   const cases: [UpdateRunRecord["status"], string | null, string][] = [
     ["succeeded", null, "✅ OpenClaw updated."],
     [
@@ -30,7 +48,12 @@ describe("update conversation notices", () => {
     ],
   ];
   it.each(cases)("explains %s (%s) with its outcome", (status, reason, headline) => {
-    const record = { status, phase: "finished" as const, reason };
+    const record = {
+      status,
+      phase: "finished" as const,
+      reason,
+      steps: [legacyProgress, migration],
+    };
     const text = renderUpdateRunSummary(record);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(status !== "running");
     expect(
@@ -38,9 +61,26 @@ describe("update conversation notices", () => {
     ).toBe(status !== "running");
     expect(text.split("\n")).toEqual([
       headline,
+      ...(status === "rolled-back" ? ["Update failed before completion."] : []),
+      ...(status === "succeeded" || reason === "already-current"
+        ? ["Settings changed:", `- ${migration.configChange.message}`]
+        : []),
       "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
     ]);
   });
+
+  it.each([
+    ["succeeded", null],
+    ["skipped", "already-current"],
+  ] as const)(
+    "does not present retained progress as settings changed for %s (%s)",
+    (status, reason) => {
+      const text = renderUpdateRunSummary({ status, reason, steps: [legacyProgress] });
+      expect(text).not.toContain("Settings changed:");
+      expect(text).not.toContain(legacyProgress.configChange.message);
+      expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    },
+  );
 
   it.each([
     ["succeeded", null, "⚠️ OpenClaw updated to 2026.9.2."],
@@ -55,11 +95,20 @@ describe("update conversation notices", () => {
         phase: "finished" as const,
         reason,
         after: { version: "2026.9.2" },
-        steps: [{ step: "plugins", status: "failed" as const }],
+        steps: [{ step: "plugins", status: "failed" as const }, migration],
         origin: { nextAction: action },
       };
       const text = renderUpdateRunSummary(record);
-      expect(text).toBe(`${expectedHeadline}\nPlugin maintenance didn’t finish.\nNext: ${action}`);
+      expect(text).toBe(
+        [
+          expectedHeadline,
+          "Plugin maintenance didn’t finish.",
+          ...(status === "succeeded" || reason === "already-current"
+            ? ["Settings changed:", `- ${migration.configChange.message}`]
+            : []),
+          `Next: ${action}`,
+        ].join("\n"),
+      );
       const core =
         status === "succeeded"
           ? "OpenClaw updated to 2026.9.2"
@@ -300,6 +349,36 @@ describe("update conversation notices", () => {
       "OpenClaw couldn’t finish the update. Check Settings → Updates in the OpenClaw app.",
     );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("projects a recorded child cause once while preserving independent output and raw detail", () => {
+    const error = new TypeError("Cannot read properties of undefined (reading 'port')");
+    const independent = "The saved configuration was kept.";
+    const result = {
+      name: "pre-plugin doctor",
+      exitCode: 1,
+      stdoutTail: independent,
+      stderrTail: error.stack!,
+      failureFacts: [
+        createUpdateFailureFact({
+          check: "doctor",
+          code: "doctor-failed",
+          message: error.stack!,
+        }),
+      ],
+    };
+    const steps = updateRunStepsFromResultStep(result);
+    const raw = JSON.stringify({ result, steps });
+    expect(steps[0]?.detail).toBe(`Exit code: 1; ${independent}; TypeError: ${error.message}`);
+    expect(result.failureFacts[0]?.message).toBe(`TypeError: ${error.message}`);
+    expect(result.stderrTail).toMatch(/\n\s+at /u);
+    const text = renderUpdateRunSummary({ status: "failed", reason: "doctor-failed", steps });
+    expect(text.split(error.message)).toHaveLength(2);
+    expect(text).toContain(independent);
+    expect(text).not.toMatch(/Exit code:|TypeError:|Failing check|Failed step:|\bat .*:\d+:\d+/u);
+    expect(text).toContain("openclaw triage");
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    expect(JSON.stringify({ result, steps })).toBe(raw);
   });
 
   it("keeps a service refusal and recovery without exposing its stack or changing diagnostics", () => {

@@ -8,6 +8,7 @@ import {
 import {
   isAcknowledgedAbandonedUpdateRun,
   isUpdateRepairRun,
+  summarizeUpdateStepFailure,
   updateStepDiagnostics,
   type UpdateRunRecord,
 } from "./update-run-record.js";
@@ -95,6 +96,29 @@ export function createPluginMaintenanceRetry(
   return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
 
+function updateRunDiagnosticDetail(step: UpdateRunRecord["steps"][number]): string | undefined {
+  const outcome = {
+    name: step.step,
+    exitCode: step.exitCode ?? null,
+    termination: step.termination,
+    signal: step.signal,
+  };
+  const prefix = summarizeUpdateStepFailure(outcome);
+  const summarized = summarizeUpdateStepFailure({ ...outcome, failureFacts: step.failureFacts });
+  if (step.detail === prefix && step.termination && step.termination !== "exit") {
+    return step.detail;
+  }
+  if (step.detail === summarized || step.detail === prefix) {
+    return undefined;
+  }
+  if (!step.detail?.startsWith(`${prefix}; `)) {
+    return step.detail;
+  }
+  const detail = step.detail.slice(prefix.length + 2);
+  const excerpt = summarized.slice(prefix.length + 2);
+  return excerpt && detail.endsWith(`; ${excerpt}`) ? detail.slice(0, -excerpt.length - 2) : detail;
+}
+
 function formatUpdateRunDiagnostic(value: string): string {
   const lines = stripAnsi(value)
     .trim()
@@ -162,7 +186,7 @@ export function renderUpdateRunSummary(
     }
     const observed = updateStepDiagnostics(step);
     for (const value of [
-      step.detail,
+      updateRunDiagnosticDetail(step),
       observed.reasonDetails,
       ...observed.tails,
       ...(step.failureFacts?.map(
@@ -180,6 +204,27 @@ export function renderUpdateRunSummary(
     diagnostics.add(rollbackReason);
   }
   const detail = [...diagnostics].join(" ");
+  const migrations =
+    run.status === "succeeded" || (run.status === "skipped" && run.reason === "already-current")
+      ? [
+          ...new Set(
+            run.steps?.flatMap((step) =>
+              step.status === "completed" &&
+              step.configChange?.kind === "migration" &&
+              step.configChange.message !==
+                "Saved a config migration stage; remaining repairs are still pending."
+                ? [step.configChange.message]
+                : [],
+            ),
+          ),
+        ]
+      : [];
+  const settingsChanges = migrations.length
+    ? [
+        "Settings changed:",
+        ...migrations.map((message) => `- ${message.replace(/\s+/gu, " ").trim()}`),
+      ]
+    : [];
   if (failedStep && (run.status === "succeeded" || run.status === "skipped")) {
     const pluginRetry =
       failedStep.step === "plugins"
@@ -188,6 +233,7 @@ export function renderUpdateRunSummary(
     return [
       success ? `⚠️ ${success}.` : headline,
       `${failedStep.step === "plugins" ? "Plugin maintenance didn’t finish." : "Some update work didn’t finish."}${detail ? ` ${detail}` : ""}`,
+      ...settingsChanges,
       run.origin?.nextAction
         ? `Next: ${run.origin.nextAction}`
         : pluginRetry && !options.manualCommand
@@ -224,6 +270,7 @@ export function renderUpdateRunSummary(
   return [
     headline,
     ...(repairRun && repaired ? [`Repaired update: ${repaired}`] : []),
+    ...settingsChanges,
     nextStep,
   ].join("\n");
 }

@@ -1,9 +1,99 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import nodePath from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createConfigIO } from "../../config/io.js";
 import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.unstubAllEnvs());
+
 describe("update config failure guidance", () => {
+  it.each([
+    { included: false, column: 1, originalSource: '{"apiKey":"synthetic-private-parser-value",\n' },
+    { included: true, column: 1, originalSource: '{"apiKey":"synthetic-private-parser-value",\n' },
+    { included: false, column: 0, originalSource: '{"apiKey":"synthetic-private-parser-value\n' },
+  ])(
+    "names the failing source and safe position (included=$included, column=$column)",
+    async ({ included, column, originalSource }) => {
+      const home = dirs.make("update-source-failure-");
+      const configPath = nodePath.join(home, "openclaw.json");
+      const sourcePath = included ? nodePath.join(home, "included.json5") : configPath;
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("OPENCLAW_STATE_DIR", nodePath.join(home, "state"));
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+      if (included) {
+        fs.writeFileSync(configPath, JSON.stringify({ $include: "included.json5" }));
+      }
+      fs.writeFileSync(sourcePath, originalSource);
+      const snapshot = await createConfigIO({
+        observe: false,
+        pluginValidation: "core-only",
+      }).readConfigFileSnapshot();
+      expect(snapshot.issues[0]).toMatchObject({
+        errorCode: "CONFIG_SOURCE_INVALID",
+        source: sourcePath,
+      });
+      if (column === 0) {
+        expect(snapshot.issues[0]?.message).toMatch(/JSON5:.* at 2:0$/u);
+      }
+      const original = JSON.stringify(snapshot);
+      const failure = createUpdateConfigFailure(snapshot);
+      const filename = nodePath.basename(sourcePath);
+      expect(failure.failureFacts[0]).toMatchObject({
+        check: "invalid-config",
+        code: "invalid-config",
+        affectedKey: "<root>",
+        message: `${filename} has a JSON5 syntax error at line 2, column ${column}.`,
+      });
+      expect(failure.message).toContain(
+        `${filename} has a JSON5 syntax error at line 2, column ${column}.`,
+      );
+      expect(failure.nextAction).toBe(
+        `Edit ${sourcePath} to fix its syntax, then retry the update.`,
+      );
+      expect(JSON.stringify(failure)).not.toMatch(
+        /SyntaxError:|JSON5:|doctor --fix|Invalid configuration field|synthetic-private-parser-value/u,
+      );
+      expect(failure.message).toContain(sourcePath);
+      expect(JSON.stringify(failure.failureFacts)).not.toContain(home);
+      expect(failure.message).not.toContain(snapshot.issues[0]!.message);
+      expect(fs.readFileSync(sourcePath, "utf8")).toBe(originalSource);
+      expect(JSON.stringify(snapshot)).toBe(original);
+      expect(fs.existsSync(resolveOpenClawStateSqlitePath(process.env))).toBe(false);
+    },
+  );
+
+  it("keeps non-parse include failures distinct from syntax and read-access failures", async () => {
+    const home = dirs.make("update-include-failure-");
+    const configPath = nodePath.join(home, "openclaw.json");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_STATE_DIR", nodePath.join(home, "state"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    const original = JSON.stringify({ $include: 42 });
+    fs.writeFileSync(configPath, original);
+    const snapshot = await createConfigIO({
+      observe: false,
+      pluginValidation: "core-only",
+    }).readConfigFileSnapshot();
+    expect(snapshot.issues[0]).toMatchObject({ errorCode: "CONFIG_SOURCE_INVALID" });
+    expect(snapshot.issues[0]?.source).toBeUndefined();
+    const failure = createUpdateConfigFailure(snapshot);
+    expect(failure.reason).toBe("invalid-config");
+    expect(failure.failureFacts[0]?.message).toBe(
+      "OpenClaw couldn’t resolve configuration includes for openclaw.json.",
+    );
+    expect(failure.nextAction).toBe(
+      `Check the $include entries starting in ${configPath}, then retry the update.`,
+    );
+    expect(failure.message).not.toMatch(/syntax|line \d|column \d|doctor --fix|file access/u);
+    expect(fs.readFileSync(configPath, "utf8")).toBe(original);
+    expect(fs.existsSync(resolveOpenClawStateSqlitePath(process.env))).toBe(false);
+  });
+
   it.each([
     {
       code: "EACCES",

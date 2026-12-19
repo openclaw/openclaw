@@ -60,8 +60,8 @@ export function updateStepDiagnostics(
 export function summarizeUpdateStepFailure(
   step: Pick<
     UpdateStepResult,
-    "name" | "exitCode" | "termination" | "signal" | "stdoutTail" | "stderrTail" | "failureFacts"
-  >,
+    "name" | "exitCode" | "termination" | "stdoutTail" | "stderrTail" | "failureFacts"
+  > & { signal?: string | null },
 ): string {
   const diagnostics = updateStepDiagnostics(step);
   const excerpts =

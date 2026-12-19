@@ -88,7 +88,7 @@ Standard files OpenClaw expects inside the workspace:
 
 <AccordionGroup>
   <Accordion title="AGENTS.md - operating instructions">
-    Workspace rules and priorities, loaded at the start of each session. The selected memory plugin provides instructions for saving and recalling information. If you switch plugins, review any memory instructions left in your files. OpenClaw preserves your edits. [Native Codex](/plugins/codex-harness-reference/workspace-bootstrap-files) reads project instructions directly from disk, so an older workspace can still supply its original file-saving directions. Template: [AGENTS.md](/reference/templates/AGENTS).
+    Workspace rules and priorities, loaded at the start of each session. The selected memory plugin provides instructions for saving and recalling information. If you switch plugins, review any memory instructions left in your files. OpenClaw preserves your edits. [Native Codex](/plugins/codex-harness/workspace-bootstrap-files) reads project instructions directly from disk, so an older workspace can still supply its original file-saving directions. Template: [AGENTS.md](/reference/templates/AGENTS).
   </Accordion>
   <Accordion title="SOUL.md - persona and tone">
     Persona, tone, and boundaries. Loaded every session. Guide: [SOUL.md personality guide](/concepts/soul).

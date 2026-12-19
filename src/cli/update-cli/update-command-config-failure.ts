@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { findRetiredConfigUpgradeRequirement } from "../../commands/doctor/shared/retired-config-formats.js";
 import { isConfigReadFailure } from "../../config/io.invalid-config.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
@@ -72,6 +73,42 @@ export function createUpdateConfigFailure(
             check: "config",
             code: code ?? "config-read-failed",
             message: "Configuration could not be read.",
+          },
+        ],
+      },
+    );
+  }
+  const sourceIssue = snapshot.issues.find((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID");
+  if (sourceIssue) {
+    const source = sanitizeTerminalText(sourceIssue.source ?? snapshot.path);
+    const filename = source.split(/[\\/]/u).at(-1) || source;
+    const position = sourceIssue.source
+      ? [
+          sourceIssue.message,
+          ...collectNestedErrorCandidates(sourceIssue).map((error) =>
+            error instanceof Error ? error.message : "",
+          ),
+        ]
+          .map((message) => /\bat ([1-9]\d*):(\d+)$/u.exec(message))
+          .find(Boolean)
+      : undefined;
+    const message = sourceIssue.source
+      ? `${filename} has a JSON5 syntax error${position ? ` at line ${position[1]}, column ${position[2]}` : ""}.`
+      : `OpenClaw couldn’t resolve configuration includes for ${filename}.`;
+    const nextAction = sourceIssue.source
+      ? `Edit ${source} to fix its syntax, then retry the update.`
+      : `Check the $include entries starting in ${source}, then retry the update.`;
+    return new UpdatePreMutationError(
+      "invalid-config",
+      `Update refused: ${message} ${nextAction}`,
+      {
+        nextAction,
+        failureFacts: [
+          {
+            check: "invalid-config",
+            code: "invalid-config",
+            affectedKey: sourceIssue.path || "<root>",
+            message,
           },
         ],
       },

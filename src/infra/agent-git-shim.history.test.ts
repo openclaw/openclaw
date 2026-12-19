@@ -353,7 +353,7 @@ it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standa
 );
 
 it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holding up stdin", () =>
-  withHistoryFixture(async ({ root, reader, git, env, shim }) => {
+  withHistoryFixture(async ({ root, reader, git, env, shim, origin }) => {
     const { linked } = await reader();
     const tip = git(linked, ["rev-parse", "HEAD"]).trim();
     const sorted = ["for-each-ref", "--format=%(refname)", "--sort=-committerdate"];
@@ -364,6 +364,10 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       "--no-auto-maintenance",
       "--filter=blob:none",
     ];
+    const update = "refs/heads/main:refs/remotes/probe/snapshot";
+    const remoteHead = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+    git(origin, ["tag", "probe-tag", remoteHead]);
+    git(origin, ["update-ref", "refs/heads/-topic", remoteHead]);
     const supportsRefStdin =
       spawnSync("git", ["-C", linked, "for-each-ref", "--stdin"], { env, input: "" }).status === 0;
     const supportsRefExclude =
@@ -408,9 +412,16 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       { args: [...sorted, "refs/heads/"], paced: false },
       { args: [...sorted, "--stdin"], input: "refs/heads/\n", paced: false },
       { args: ["for-each-ref", "--sort=refname"], paced: false },
+      { args: ["fetch", "--no-tags", "origin", update], paced: true },
+      { args: ["fetch", "origin", "tag", "probe-tag"], paced: true },
+      { args: ["fetch", "--", "origin", "-topic:refs/remotes/probe/dash"], paced: true },
+      { args: ["fetch", "origin", ":refs/remotes/probe/head"], paced: true },
+      { args: ["fetch", "origin", "main:refs/remotes/probe/short"], paced: true },
       { args: [...fetch, "--negotiation-tip=" + tip, "origin", "refs/heads/main"], paced: true },
       { args: [...fetch, "--stdin", "--no-stdin", "origin", "main"], paced: true },
       { args: [...fetch, "--stdin", "origin"], input: "refs/heads/main\n", paced: false },
+      { args: ["fetch", "--no-tags", "--", "origin", "+" + update], paced: true },
+      { args: ["fetch", "--stdin", "origin"], input: update + "\n", paced: false },
       { args: ["fetch", "--no-tags", "origin", "main"], paced: false },
     ];
     for (const [index, { args, input, paced }] of cases.entries()) {
@@ -429,6 +440,12 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       });
       expect(result.status, result.stderr).toBe(0);
       expect((await fs.readFile(trace, "utf8")).includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      const destination = args.includes("tag")
+        ? "refs/tags/probe-tag"
+        : args.find((arg) => arg.includes(":refs/remotes/probe/"))?.split(":")[1];
+      if (destination) {
+        expect(git(linked, ["rev-parse", destination]).trim()).toBe(remoteHead);
+      }
       if (args[0] === "for-each-ref") {
         expect(result.stdout).toBe(git(linked, args, input));
       }
@@ -464,8 +481,36 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
     await check(["switch", "-d", head], "free");
     await check(["checkout", "--detach", head.toUpperCase()], "free");
     await check(["checkout", "-q", "--detach", parent], "free");
-    git(linked, ["switch", "-c", "attached"]);
+    await check(["switch", "-c", "from+oid", head], "held");
+    expect(git(linked, ["rev-parse", "HEAD"]).trim()).toBe(head);
+    await check(["checkout", "-b", "attached", parent], "free");
     await check(["switch", "--detach", head], "free");
+    await check(["switch", "-c", "same-tip", "from+oid"], "free");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["checkout", "-b", "from-ref", "from+oid"], "held");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["switch", "-q", "-c", "quiet", head], "free");
+    git(linked, ["switch", "--detach", parent]);
+    for (const [name, start, error] of [
+      ["invalid", "unknown-start", "unknown-start"],
+      ["bad..name", "from+oid", "bad..name"],
+      ["attached", "from+oid", "attached"],
+    ] as const) {
+      const trace = path.join(root, name + ".json");
+      const invalid = await invoke(["switch", "-c", name, start], linked, {
+        GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+        GIT_TRACE2_EVENT: trace,
+      });
+      expect(invalid.code).not.toBe(0);
+      expect(invalid.stderr).toContain(error);
+      expect(await fs.readFile(trace, "utf8")).not.toContain("OPENCLAW_GIT_LOG_ACTIVE");
+    }
+    await check(["switch", "-C", "attached", head], "free");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["switch", "-C", "@{-1}", head], "free");
+    expect(git(linked, ["branch", "--show-current"]).trim()).toBe("attached");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["switch", "-c", "implicit"], "free");
   }),
 );
 
@@ -516,6 +561,7 @@ it.skipIf(process.platform === "win32").each([
       const args = operation === "merge" ? ["merge", "--no-ff", "--no-commit"] : ["rebase"];
       const result = await invoke([...fixtureAuthor, ...args, upstream], linked, {
         GIT_TRACE2_EVENT: trace,
+        GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
       });
       expect(result.code, result.stderr).toBe(0);
       if (operation === "merge") {
@@ -535,6 +581,9 @@ it.skipIf(process.platform === "win32").each([
         );
       }
       const events = await fs.readFile(trace, "utf8");
+      if (!skipHistoryLock) {
+        expect(events.includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(remoteFile);
+      }
       expect(events.includes("--exclude-promisor-objects")).toBe(false);
     }),
 );
