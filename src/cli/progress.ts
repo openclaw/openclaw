@@ -20,7 +20,8 @@ export function createProgressSpinner(
   const { output } = options;
   const readColumns = () =>
     Number.isFinite(output.columns) && output.columns > 0 ? Math.floor(output.columns) : undefined;
-  let columns = readColumns();
+  const initialColumns = readColumns();
+  let columns = initialColumns;
   let label = "";
   let finished = false;
   let releaseSignalObserver: (() => void) | undefined;
@@ -37,8 +38,12 @@ export function createProgressSpinner(
     );
   };
   const resize = () => {
-    const next = readColumns();
-    if (columns === undefined || next === undefined || next >= columns) {
+    const currentColumns = readColumns();
+    if (initialColumns === undefined || currentColumns === undefined) {
+      return;
+    }
+    const next = Math.min(initialColumns, currentColumns);
+    if (next === columns) {
       return;
     }
     columns = next;
