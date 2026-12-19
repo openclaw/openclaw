@@ -76,6 +76,7 @@ export async function runUnlink(
   }
   const authority = (params: Record<string, unknown>) =>
     callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
+  // SAFETY: unlink_preview answers the authority's UnlinkPreview shape, or the v2 account unlink URL.
   const preview = (await authority({ action: "unlink_preview" })) as
     | UnlinkPreview
     | { accountUnlinkUrl: string };
