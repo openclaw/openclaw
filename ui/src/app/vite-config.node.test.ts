@@ -117,6 +117,9 @@ it("refreshes the development first-paint asset and integrity after token edits"
         const next = await reload();
         expect(next.asset).not.toBe(first.asset);
         expect(next.source).toContain("--example-color:");
+        const previous = await fetch(new URL(first.asset!, origin));
+        expect(previous.status).toBe(200);
+        expect(await previous.text()).toBe(first.source);
       } finally {
         await server.close();
       }

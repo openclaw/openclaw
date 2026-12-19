@@ -113,6 +113,7 @@ function buildControlUiThemePresentation(inputs: Set<string>) {
 
 function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean): Plugin {
   let presentation = isBuild ? buildControlUiThemePresentation(inputs) : undefined;
+  const developmentAssets = new Map<string, string>();
   return {
     name: "control-ui-theme-presentation",
     buildStart() {
@@ -128,6 +129,7 @@ function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean)
       order: "pre",
       handler(html) {
         if (!isBuild || !presentation) presentation = buildControlUiThemePresentation(inputs);
+        if (!isBuild) developmentAssets.set(`/${presentation.fileName}`, presentation.source);
         return html.replace(
           "/* control-ui-theme-presentation */",
           `bootPresentationAsset = ${JSON.stringify([presentation.fileName, presentation.integrity])};`,
@@ -136,9 +138,10 @@ function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean)
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (!presentation || req.url?.split("?")[0] !== `/${presentation.fileName}`) return next();
+        const source = developmentAssets.get(req.url?.split("?")[0] ?? "");
+        if (source === undefined) return next();
         res.setHeader("Content-Type", "text/javascript; charset=utf-8");
-        res.end(presentation.source);
+        res.end(source);
       });
     },
   };
