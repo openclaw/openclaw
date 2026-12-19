@@ -25,7 +25,8 @@ function formatActionArgs(
 ): string | undefined {
   const action = normalizeArgValue(values.action)?.toLowerCase();
   const path = normalizeArgValue(values.path);
-  const value = normalizeArgValue(values.value);
+  // Keep an explicit empty set value distinct from a missing value.
+  const value = values.value === "" ? '""' : normalizeArgValue(values.value);
   if (!action) {
     return undefined;
   }

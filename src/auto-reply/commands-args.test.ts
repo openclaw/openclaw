@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { COMMAND_ARG_FORMATTERS } from "./commands-args.js";
 import type { CommandArgValues } from "./commands-registry.types.js";
+import { parseConfigCommand } from "./reply/config-commands.js";
+import { parseDebugCommand } from "./reply/debug-commands.js";
 
 function formatArgs(key: keyof typeof COMMAND_ARG_FORMATTERS, values: Record<string, unknown>) {
   const formatter = COMMAND_ARG_FORMATTERS[key];
@@ -32,6 +34,14 @@ describe("COMMAND_ARG_FORMATTERS", () => {
     expect(formatArgs("debug", { action: "unset", path: "x" })).toBe("unset x");
     expect(formatArgs("debug", { action: "set", path: "x" })).toBe("set x");
     expect(formatArgs("debug", { action: "set", path: "x", value: true })).toBe("set x=true");
+  });
+
+  it.each([
+    { command: "config", parse: parseConfigCommand },
+    { command: "debug", parse: parseDebugCommand },
+  ])("preserves an explicit empty string in a $command set command", ({ command, parse }) => {
+    const args = formatArgs(command, { action: "set", path: "x", value: "" });
+    expect(parse(`/${command} ${args}`)).toEqual({ action: "set", path: "x", value: "" });
   });
 
   it("formats queue args (order + omission)", () => {
