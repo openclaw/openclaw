@@ -174,6 +174,22 @@ it("keeps the answer inside a bounded unicode61 candidate pool", async () => {
   expect(results[0]?.textScore).toBeGreaterThan(results[1]?.textScore ?? 0);
   await expect(search(query.toUpperCase(), options)).resolves.toEqual(results);
 });
+it("distinguishes Japanese names with supplementary Han in unicode61 fallback", async () => {
+  const { db } = createKeywordSearch();
+  insertKeywordFixture(db, { id: "a", path: "memory/a.md", text: "𠮷野" });
+  insertKeywordFixture(db, { id: "b", path: "memory/b.md", text: "吉野" });
+
+  for (const [query, expected] of [
+    ["吉野の予定", "memory/b.md"],
+    ["𠮷野の予定", "memory/a.md"],
+  ] as const) {
+    const { body, path } = await searchBodyAndPath(db, query, "unicode61");
+    expect(path.rows).toEqual([]);
+    expect(body.rows.map((row) => row.path)).toEqual([expected]);
+    expect(body.rows[0]?.textScore).toBeGreaterThan(0);
+  }
+});
+
 it.each(["unicode61", "trigram"] as const)(
   "preserves AND precision and bounds %s retries",
   async (ftsTokenizer) => {

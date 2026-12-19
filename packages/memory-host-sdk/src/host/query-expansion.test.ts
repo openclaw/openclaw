@@ -23,6 +23,7 @@ describe("extractKeywords", () => {
       "用react部署k8s集群",
       ["react", "部", "署", "部署", "k8s", "集", "群", "集群"],
     ],
+    ["expands an all-supplementary Han run", "𠀀𠮷", ["𠀀", "𠮷", "𠀀𠮷"]],
     [
       "returns specific technical terms",
       "what was the solution for the CFR bug",
@@ -60,6 +61,11 @@ describe("extractKeywords", () => {
       "extracts keywords from Japanese conversational query",
       "昨日話したデプロイ戦略",
       ["昨日話", "日話", "デプロイ", "戦略"],
+    ],
+    [
+      "keeps supplementary kanji intact in overlapping Japanese bigrams",
+      "東𠮷野の予定",
+      ["東𠮷野", "東𠮷", "𠮷野", "予定"],
     ],
     [
       "handles mixed Japanese and English query",
@@ -121,6 +127,14 @@ describe("extractKeywords", () => {
     it("splits Han runs around embedded ASCII terms in trigram mode", () => {
       const keywords = extractKeywords("用react部署方案", trigramOpts);
       expect(keywords).toStrictEqual(["react", "部署方案"]);
+    });
+
+    it("keeps supplementary kanji in whole runs without bigrams", () => {
+      expect(extractKeywords("東𠮷野と大𠮷の予定", trigramOpts)).toStrictEqual([
+        "東𠮷野",
+        "大𠮷",
+        "予定",
+      ]);
     });
 
     it("skips Japanese kanji bigrams in trigram mode", () => {
