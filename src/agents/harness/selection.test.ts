@@ -76,6 +76,7 @@ import {
   createEmbeddedRunHandle,
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
+import { FailoverError } from "../failover/error.js";
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
@@ -2868,5 +2869,31 @@ describe("selectAgentHarness", () => {
         agentHarnessRuntimeOverride: "google-gemini-cli",
       }),
     ).toThrow('Requested agent harness "google-gemini-cli" is not registered');
+  });
+
+  it("throws model_not_found FailoverError only for matching disabled explicit runtimes", () => {
+    let disabledInModels: true | undefined = true;
+    registerHarness({
+      id: "acp-opencode",
+      label: "OpenCode",
+      supports: () => ({ supported: false, disabledInModels, reason: "disabled" }),
+    });
+    const call = (provider: string, modelId: string) => () =>
+      selectAgentHarness({ provider, modelId, agentHarnessRuntimeOverride: "acp-opencode" });
+    try {
+      call("acp-opencode", "opencode/big-pickle")();
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(FailoverError);
+      expect(err).toMatchObject({
+        reason: "model_not_found",
+        provider: "acp-opencode",
+        model: "opencode/big-pickle",
+        userMessage: "OpenCode is disabled. Enable it in Models settings or choose another model.",
+      });
+    }
+    expect(call("openai", "gpt-5.5")).toThrow("does not support openai/gpt-5.5 (disabled).");
+    disabledInModels = undefined;
+    expect(call("acp-opencode", "opencode/big-pickle")).toThrow("does not support");
   });
 });

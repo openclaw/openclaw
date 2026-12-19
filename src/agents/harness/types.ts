@@ -55,6 +55,7 @@ export type AgentHarnessSupport =
   | {
       supported: false;
       reason?: string;
+      disabledInModels?: true;
       fallbackRuntime?: "openclaw";
     };
 
