@@ -154,7 +154,7 @@ struct ChatProTab: View {
         self.usesNativeToolbar && (self.verticalSizeClass == .compact || self.usesVerticalToolbar)
     }
 
-    /// In the system's vertical bar, other chats show their avatar in the bar and their title as the screen title.
+    /// In the system's vertical bar, other chats show the agent in the bar and their title as the screen title.
     private var showsSessionTitleInNavigationBar: Bool {
         self.usesVerticalToolbar && self.childKey == nil && !self.isMainChat &&
             self.viewModel?.isNewChatDraft != true
@@ -704,7 +704,7 @@ struct ChatProTab: View {
                 if self.showsMainChatIdentity {
                     self.mainChatIdentity
                 } else if self.showsSessionTitleInNavigationBar {
-                    self.headerIdentityBadge()
+                    self.mainChatIdentity
                 } else {
                     self.headerAgentIdentityLabel
                         .contentShape(Rectangle())
