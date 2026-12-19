@@ -51,7 +51,6 @@ import { isPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.
 import { preparedModelRuntimeConfigsMatch } from "../../agents/prepared-model-runtime.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
-import { createThinkingCatalogResolver } from "../../auto-reply/thinking.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
@@ -393,7 +392,6 @@ export async function prepareModelsListResult({
         metadataSnapshot,
         pluginRegistry: preparedPluginRegistry,
       });
-      const catalogResolver = createThinkingCatalogResolver(catalog);
       // Route rows retain identity across reads; keep display/thinking work outside the hot overlay.
       const prepared = new WeakMap<ModelCatalogEntry, Map<string, StatedRuntimeModelChoice>>();
       return (
@@ -439,9 +437,8 @@ export async function prepareModelsListResult({
                   model: entry.id,
                   agentRuntime: selectedRuntime.id,
                   modelCatalog: runtimeChoice ? [entry] : catalog,
-                  catalogResolver: runtimeChoice
-                    ? createThinkingCatalogResolver([entry])
-                    : catalogResolver,
+                  // Policy may be owned by another provider, but the selected row owns the ladder.
+                  catalogResolver: () => entry,
                   configuredReasoning: publicEntry.configuredReasoning ?? publicEntry.reasoning,
                   thinkingPolicyProvider: publicEntry.thinkingPolicyProvider,
                 });
