@@ -97,6 +97,56 @@ describe("telegram session route", () => {
     expect(await resolveRoute("-1001", work)).not.toHaveProperty("threadOwnerId");
   });
 
+  it("scopes explicitly addressed private topics to the selected bot and endpoint", async () => {
+    const cfg = config({
+      botToken: "123456:fixture",
+      accounts: {
+        work: { botToken: "654321:fixture", apiRoot: "https://PROXY.example:443/api/" },
+        blocked: { botToken: { source: "file", provider: "vault", id: "/telegram/token" } },
+      },
+    });
+    const target = "456:topic:77";
+    const work = { cfg, accountId: "work" };
+    const owner = `654321.${sha256Hex("https://proxy.example/api/").slice(0, 32)}`;
+    expect(await resolveRoute(target, work)).toMatchObject({ threadOwnerId: owner, threadId: 77 });
+    expect(await resolveRoute("telegram:456:77", { ...work, threadId: "77" })).toMatchObject({
+      threadOwnerId: owner,
+    });
+    expect(await resolveRoute(target, { cfg, accountId: "default" })).toMatchObject({
+      threadOwnerId: "123456",
+    });
+    for (const accountId of ["blocked", "missing"]) {
+      expect(await resolveRoute(target, { cfg, accountId })).not.toHaveProperty("threadOwnerId");
+    }
+    for (const address of ["456", "456:direct-topic:77", "@alice:topic:77"]) {
+      expect(await resolveRoute(address, work)).not.toHaveProperty("threadOwnerId");
+    }
+  });
+
+  it("reads a private topic owner once per explicit route and never for reply IDs or listings", async () => {
+    const cfg = config({ tokenFile: "fixture.bot" }, { session: { dmScope: "per-channel-peer" } });
+    const read = tryReadSecretFileSyncMock.mockClear();
+    const target = "456:topic:77";
+    expect(await resolveRoute("456", { cfg, threadId: 77 })).not.toHaveProperty("threadOwnerId");
+    expect(await resolveRoute(target, { cfg, threadId: 88 })).not.toHaveProperty("threadOwnerId");
+    expect(
+      await resolveRoute("456", {
+        cfg,
+        currentSessionKey: "agent:main:telegram:direct:456:thread:456:77",
+      }),
+    ).not.toHaveProperty("threadOwnerId");
+    await resolveRoute(target, {
+      cfg,
+      resolvedTarget: { to: target, source: "directory", kind: "user" },
+    });
+    expect(read).not.toHaveBeenCalled();
+    for (const id of ["123456", "654321"]) {
+      read.mockReturnValueOnce({ status: "available", value: `${id}:fixture` });
+      expect(await resolveRoute(target, { cfg })).toMatchObject({ threadOwnerId: id });
+    }
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("aligns isolated direct topic sessions with inbound reply routing", async () => {
     const route = await resolveRoute("104506878:topic:174872", {
       cfg: { session: { dmScope: "per-account-channel-peer" } },

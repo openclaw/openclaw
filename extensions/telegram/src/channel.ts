@@ -116,6 +116,7 @@ import { telegramSetupWizard } from "./setup-surface.js";
 import { withTelegramStartupProbeSlot } from "./startup-probe-limiter.js";
 import { collectTelegramStatusIssues } from "./status-issues.js";
 import {
+  matchesTelegramTopicAddress,
   normalizeTelegramChatId,
   parseTelegramTarget,
   telegramDirectMessaging,
@@ -125,7 +126,7 @@ import {
   buildTelegramThreadingToolContext,
   matchesTelegramToolContextTarget,
 } from "./threading-tool-context.js";
-import { resolveTelegramToken } from "./token.js";
+import { resolveTelegramAccountBotId, resolveTelegramToken } from "./token.js";
 import {
   parseTelegramTopicConversation,
   buildTelegramConversationId,
@@ -451,6 +452,12 @@ export const telegramPlugin = createChatChannelPlugin({
           id: peerId,
         };
         const accountId = params.accountId ?? resolveDefaultTelegramAccountId(params.cfg);
+        const topicOwner = (botUserId?: number) =>
+          telegramTopicOwnerId(
+            thread.scope,
+            telegramApiEndpointId(mergeTelegramAccountConfig(params.cfg, accountId).apiRoot),
+            botUserId,
+          );
         const baseRoute = buildChannelOutboundSessionRoute({
           cfg: params.cfg,
           agentId: params.agentId,
@@ -474,14 +481,8 @@ export const telegramPlugin = createChatChannelPlugin({
           if (thread.scope !== "forum" || resolvedThreadId === undefined) {
             return baseRoute;
           }
-          const endpoint = telegramApiEndpointId(
-            mergeTelegramAccountConfig(params.cfg, accountId).apiRoot,
-          );
           // Returning to the public endpoint must drop a previous proxy's namespace.
-          return {
-            ...baseRoute,
-            threadOwnerId: telegramTopicOwnerId(thread.scope, endpoint) ?? null,
-          };
+          return { ...baseRoute, threadOwnerId: topicOwner() ?? null };
         }
         const inboundBaseSessionKey = resolveTelegramOutboundDirectBaseSessionKey({
           cfg: params.cfg,
@@ -512,8 +513,17 @@ export const telegramPlugin = createChatChannelPlugin({
             routeLocal.chatType !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
         });
         const routeThreadId = resolveTelegramNativeTopicThreadId(route.threadId, resolvedThreadId);
+        // A bare reply ID or a recovered session suffix cannot prove a DM topic.
+        // Directory listings already carry one owner snapshot for the whole batch.
+        const botUserId =
+          thread.scope === "dm" &&
+          matchesTelegramTopicAddress(parsed, thread.id) &&
+          params.resolvedTarget?.source !== "directory"
+            ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect")
+            : undefined;
         return {
           ...route,
+          ...(botUserId ? { threadOwnerId: topicOwner(botUserId) } : {}),
           ...(routeThreadId !== undefined ? { threadId: routeThreadId } : {}),
           from:
             routeThreadId !== undefined
