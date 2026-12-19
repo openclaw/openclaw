@@ -639,7 +639,7 @@ export function createOpenClawIdService(params: {
     enabled,
     scheduledOwner(peerKey) {
       const current = admittedBrowser;
-      if (!enabled() || !live) {
+      if (!enabled() || !params.v2) {
         return undefined;
       }
       if (!current?.isCurrent()) {

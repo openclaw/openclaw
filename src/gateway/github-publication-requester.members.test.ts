@@ -396,6 +396,11 @@ describe("member publication authority", () => {
     const live = expectDefined(captured.requester.snapshot.openclawIdPrincipal, "live owner");
     expect(live).toBe(v2Owner);
     expect(isOpenClawIdTunnelPrincipalCurrent(live)).toBe(true);
+    const claim = await holdWorkerTurn(f);
+    const accepted = await f.coordinator.requestForSessionV2(
+      f.request("v2-owner-publication", captured.requester),
+    );
+    expect(accepted.status).toBe("requested");
     connected = false;
     expect(isOpenClawIdTunnelPrincipalCurrent(live)).toBe(false);
     const json = encodeGitHubPublicationRequester(captured.requester.snapshot);
@@ -407,15 +412,23 @@ describe("member publication authority", () => {
         getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
       });
     };
+    await f.placements.releaseTurn(claim);
+    const restarted = f.restart();
+    await expect(recover(() => null)).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
+    await expect(restarted.resumeSessionRequests()).rejects.toBeInstanceOf(AggregateError);
+    expect(await restarted.readAsync(accepted.requestId)).toMatchObject({ status: "requested" });
+    expect(f.externalWrites).toEqual([]);
     const restored = await recover((peerKey) =>
       peerKey === v2Owner.peerKey ? { ...authority } : undefined,
     );
     onTestFinished(restored.release);
     expect(restored.requester.snapshot.openclawIdPrincipal).toEqual(v2Owner);
+    await restarted.resumeSessionRequests();
+    expect(await restarted.readAsync(accepted.requestId)).toMatchObject({ status: "published" });
+    expect(f.publishedTitles).toEqual(["v2-owner-publication"]);
     await expect(recover(() => ({ ...authority, generation: "g2" }))).rejects.toBeInstanceOf(
       GitHubPublicationRequesterUnavailableError,
     );
-    await expect(recover(() => null)).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
   });
   it("waits for membership hydration rather than permanently revoking a valid requester", async () => {
     const f = await createRequesterPublicationFixture(checkpoint, "repository");

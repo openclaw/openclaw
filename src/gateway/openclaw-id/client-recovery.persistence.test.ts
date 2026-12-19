@@ -47,12 +47,15 @@ import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-auth
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { encodeGitHubPublicationRequester } from "../../state/github-publication-requester.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { restoreCronOperatorSource } from "../cron-operator-source.js";
+import { GitHubPublicationRecoveryPendingError } from "../github-publication-failure.js";
+import { admitGitHubPublicationRequester } from "../github-publication-requester.js";
 import {
   restoreGatewayOperatorSource,
   restoreScheduledAutomationOperator,
@@ -76,6 +79,7 @@ import type { DeliveryHead } from "./client-trust.js";
 import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
+import * as authorityKey from "./live-authority-key.js";
 import type { LiveAuthorityInputs } from "./live-authority.js";
 import { createRegistrationLease } from "./registration-lease.js";
 import { createOpenClawIdService } from "./service.js";
@@ -2125,6 +2129,58 @@ it("publishes a newer device on restart after losing a refresh acknowledgment", 
       pending: null,
     });
   } finally {
+    await service.stop();
+  }
+});
+
+it("resumes a stored GitHub requester after v2 authority hydration", async ({ state }) => {
+  state.applyEnv();
+  const f = liveFixture(state.stateDir);
+  let service = f.open();
+  const loading = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const load = authorityKey.loadV2GatewaySigner;
+  try {
+    const { api } = await enrollFirstOwner(f, service);
+    const membership = api.browserMembership()!;
+    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const { target } = await recoveryFixture(state.stateDir, profile.id, { localOperator: true });
+    const stored = encodeGitHubPublicationRequester({
+      version: 1,
+      actor: { kind: "operator", profileId: profile.id },
+      authenticationSource: "non-member",
+      scopes: ["operator.admin"],
+      openclawIdPrincipal: { kind: "owner", peerKey: peer(19), authority: membership.authority },
+      grant: null,
+    });
+    const recover = () =>
+      admitGitHubPublicationRequester(target, {
+        stored,
+        getCommittedRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
+      });
+    await service.stop();
+    f.discovery(false);
+    using signerLoad = vi.spyOn(authorityKey, "loadV2GatewaySigner");
+    signerLoad.mockImplementationOnce(async (...args) => {
+      loading.resolve();
+      await resume.promise;
+      return load(...args);
+    });
+    service = f.open();
+    const starting = service.reconcileRuntimePolicy();
+    await loading.promise;
+    await expect(recover()).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
+    resume.resolve();
+    await starting;
+    const recovered = await recover();
+    try {
+      expect(encodeGitHubPublicationRequester(recovered.requester.snapshot)).toBe(stored);
+      expect(recovered.requester.assertCurrent).not.toThrow();
+    } finally {
+      recovered.release();
+    }
+  } finally {
+    resume.resolve();
     await service.stop();
   }
 });
