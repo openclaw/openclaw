@@ -49,6 +49,7 @@ export function projectClaudeCliNativeCatalog(
     const enriched = {
       ...entry,
       ...donor,
+      ...(entry.params ? { params: { ...donor?.params, ...entry.params } } : {}),
       id: entry.id,
       provider: CLAUDE_CLI_RUNTIME_ID,
       name: entry.name,
