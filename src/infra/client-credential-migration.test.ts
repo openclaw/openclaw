@@ -395,6 +395,77 @@ describe("local client credential extraction", () => {
     },
   );
 
+  it.each(["rebinds", "copy-kept", "database-replaced", "outside-upgrade-work"] as const)(
+    "rebinds a receipt stranded on a vanished upgrade copy of the same database only (%s)",
+    async (outcome) => {
+      const refusal = outcome === "rebinds" ? undefined : outcome;
+      const root = dirs.make("client-upgrade-copy-");
+      const env = { ...process.env, OPENCLAW_STATE_DIR: root };
+      const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity(23), 29);
+      runClientCredentialOperation(env, { kind: "identity.create", identity });
+      try {
+        openOpenClawStateDatabase({ env });
+        await closeOpenClawStateDatabaseAsync();
+        const stateDir = fs.realpathSync.native(root);
+        const sharedPath = path.join(stateDir, "state", "openclaw.sqlite");
+        const workDir =
+          refusal === "outside-upgrade-work"
+            ? "elsewhere"
+            : ".upgrade-2026.11.12-2260-1797009534150";
+        const copyPath = path.join(stateDir, workDir, "state", "state", "openclaw.sqlite");
+        const localPath = resolveClientCredentialStorePath(env);
+        let createdAt = "";
+        {
+          using local = openMigrationCredentials(env);
+          const { receipt } = readClientCredentialReceipt(local.database)!;
+          createdAt = receipt.source!.identity.slice(receipt.source!.identity.lastIndexOf(":") + 1);
+          local.database
+            .prepare("UPDATE client_credential_migration SET source_store = ? WHERE version = 1")
+            .run(
+              JSON.stringify({
+                ...receipt,
+                sharedFile: { ...receipt.sharedFile, path: copyPath },
+                source: { ...receipt.source, identity: `${copyPath}:${createdAt}` },
+              }),
+            );
+        }
+        if (refusal === "copy-kept") {
+          fs.mkdirSync(path.dirname(copyPath), { recursive: true });
+          fs.copyFileSync(sharedPath, copyPath);
+        } else if (refusal === "database-replaced") {
+          fs.copyFileSync(sharedPath, `${sharedPath}.restored`);
+          fs.rmSync(sharedPath);
+          fs.renameSync(`${sharedPath}.restored`, sharedPath);
+        }
+        expect(() =>
+          runClientCredentialOperation(env, { kind: "identity.read", identity_key: "primary" }),
+        ).toThrow("migration is incomplete or stale");
+        const before = fs.readFileSync(localPath);
+
+        const repair = repairOpenClawStateDatabaseSchema({ env, versionMigrationOnly: true });
+
+        if (refusal) {
+          expect(repair.warnings).toEqual([
+            expect.stringContaining("Local credentials do not match the shared database"),
+          ]);
+          expect(fs.readFileSync(localPath)).toEqual(before);
+          return;
+        }
+        expect(repair.warnings).toEqual([]);
+        expect(
+          runClientCredentialOperation(env, { kind: "identity.read", identity_key: "primary" }),
+        ).toEqual({ kind: "identity", identity });
+        using local = openMigrationCredentials(env);
+        const stored = readClientCredentialReceipt(local.database)!;
+        expect(stored.phase).toBe("complete");
+        expect(stored.receipt.sharedFile?.path).toBe(sharedPath);
+        expect(stored.receipt.source?.identity).toBe(`${sharedPath}:${createdAt}`);
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+      }
+    },
+  );
+
   it("migrates large credential stores without losing identities, tokens, or gateway scopes", async () => {
     const rowCount = 7_000;
     await using f = await fixture(false, rowCount);
