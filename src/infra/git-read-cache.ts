@@ -478,6 +478,8 @@ function createReadCaches() {
         runGitWorkerOperation({ type: "checkout.context", input }, { signal }),
       { milliseconds: 0 },
       ({ root }) => ({ root, scope: "context" }),
+      undefined,
+      (context) => context !== null,
     ),
     branchFacts: createReadCache(
       async (input: GitReadOperations["pull-request.branch-facts"]["input"], signal) => {

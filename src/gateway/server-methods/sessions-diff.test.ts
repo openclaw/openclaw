@@ -1342,6 +1342,8 @@ describe("loadSessionDiff", () => {
     "retries Git installation probes after a timeout without restarting the worker",
     async () => {
       const systemConfig = path.join(tempDir("openclaw-git-config-"), "gitconfig");
+      vi.stubEnv("GIT_CEILING_DIRECTORIES", undefined);
+      vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", undefined);
       vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
       vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
       vi.stubEnv("GIT_CONFIG_SYSTEM", systemConfig);
@@ -1362,15 +1364,16 @@ describe("loadSessionDiff", () => {
           type: "checkout.revision",
           input: { root: repoRoot, scope: "diff", summaryOnly: true },
         });
-      expect(await readRevision()).toBeNull();
-      expect(probe.mock.calls[0]?.[1]).toContain("var");
-      probe.mockClear();
-      expect(await readRevision()).not.toBeNull();
-      expect(
+      const installationProbes = () =>
         probe.mock.calls
           .flatMap(([, args]) => (args.includes("var") ? args.slice(-1) : []))
-          .toSorted(),
-      ).toEqual(["GIT_ATTR_SYSTEM", "GIT_CONFIG_SYSTEM"]);
+          .toSorted();
+      expect(await readRevision()).toBeNull();
+      expect(probe.mock.calls[0]?.[1]).toContain("var");
+      expect(installationProbes()).toEqual(["GIT_ATTR_SYSTEM", "GIT_CONFIG_SYSTEM"]);
+      probe.mockClear();
+      expect(await readRevision()).not.toBeNull();
+      expect(installationProbes()).toEqual(["GIT_ATTR_SYSTEM", "GIT_CONFIG_SYSTEM"]);
       expect((await readDiff({ summaryOnly: true })).files).toEqual([]);
       append("tracked.txt", "edit\n");
       expect(filePaths(await readDiff({ summaryOnly: true }))).toEqual(["tracked.txt"]);

@@ -209,6 +209,33 @@ describe("session branch diff stats", () => {
     await expect(readContext()).resolves.toMatchObject({ root, branch: "main" });
   });
 
+  it("recovers the PR repository after a failed checkout probe with unchanged metadata", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", undefined);
+    vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", undefined);
+    await initializeRepo();
+    await connectGithub();
+    const load = () => loadCheckout("probe-recovery", true);
+    const probe = vi.spyOn(worktreeGit, "runGitBytes").mockResolvedValueOnce({
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+      code: 124,
+      signal: null,
+      killed: false,
+      termination: "exit",
+      timeoutMs: 120_000,
+      windowsEncoding: null,
+    });
+    expect((await load()).repository).toBeUndefined();
+    expect(probe.mock.calls[0]?.[1]).toContain("rev-parse");
+    const repository = { owner: "openclaw", repo: "openclaw" };
+    expect((await load()).repository).toEqual(repository);
+    probe.mockClear();
+    expect((await load()).repository).toEqual(repository);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it("retries an interrupted origin lookup and distinguishes a missing origin", async () => {
     await initializeRepo();
     await connectGithub();
