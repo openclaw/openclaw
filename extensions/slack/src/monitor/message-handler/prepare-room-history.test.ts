@@ -1173,26 +1173,50 @@ describe("Slack platform-authoritative automatic room history", () => {
     },
   );
 
-  it.each(["preparation", "supplemental context"] as const)(
-    "keeps page-one native edits while page two is pending during %s",
-    async (phase) => {
+  it.each([
+    ["warm", "preparation", false],
+    ["warm", "supplemental context", false],
+    ["warm", "supplemental context", true],
+    ["initial", "supplemental context", false],
+    ["forced DM", "supplemental context", false],
+  ] as const)(
+    "keeps page-one native edits for %s during %s (transient: %s)",
+    async (kind, phase, failPage) => {
       const f = fixture(3, "all");
       f.ctx.cfg.messages = { ackReactionScope: "off" };
       f.ctx.cfg.channels!.slack!.channels = { C1: { users: ["U1"], requireMention: true } };
       setRuntimeConfigSnapshot(f.ctx.cfg);
       const root = { ts: "30.000", user: "U1", text: "thread root" };
-      const original = { ts: "38.000", user: "U2", text: "Thursday", thread_ts: root.ts };
+      const channelId = kind === "forced DM" ? "D1" : "C1";
+      const channelType = kind === "forced DM" ? "im" : "channel";
+      const question: Partial<SlackMessageEvent> = {
+        channel: channelId,
+        channel_type: channelType,
+        ts: "40.000",
+        thread_ts: root.ts,
+        text: kind === "forced DM" ? "current request" : "<@B1> current request",
+      };
+      const original = {
+        ts: "38.000",
+        user: kind === "forced DM" ? "U1" : "U2",
+        text: "Thursday",
+        thread_ts: root.ts,
+      };
       const later = { ts: "39.000", user: "U1", text: "other note" };
       const now = Date.now();
-      await f.seed(
-        {
-          sessionId: "warm-thread",
-          updatedAt: now,
-          lastInteractionAt: now,
-          sessionStartedAt: 30_000,
-        },
-        `agent:main:slack:channel:c1:thread:${root.ts}`,
-      );
+      if (kind !== "initial") {
+        await f.seed(
+          {
+            sessionId: "warm-thread",
+            updatedAt: now,
+            lastInteractionAt: now,
+            sessionStartedAt: 30_000,
+          },
+          kind === "forced DM"
+            ? "agent:main:main"
+            : `agent:main:slack:channel:c1:thread:${root.ts}`,
+        );
+      }
       const controller = new AbortController();
       let heldPage = Promise.withResolvers<ServerResponse>();
       let holdPage = phase === "preparation";
@@ -1200,7 +1224,6 @@ describe("Slack platform-authoritative automatic room history", () => {
         (request, response) => {
           void readRequestBody(request).then((body) => {
             const query = new URLSearchParams(body);
-            response.writeHead(200, { "content-type": "application/json" });
             if (
               request.url === "/api/conversations.replies" &&
               query.get("cursor") === "page-two"
@@ -1208,6 +1231,7 @@ describe("Slack platform-authoritative automatic room history", () => {
               if (holdPage) {
                 heldPage.resolve(response);
               } else {
+                response.writeHead(200, { "content-type": "application/json" });
                 response.end(JSON.stringify({ ok: true, messages: [later] }));
               }
               return;
@@ -1215,7 +1239,14 @@ describe("Slack platform-authoritative automatic room history", () => {
             const page =
               query.get("limit") === "1"
                 ? { messages: [root] }
-                : { messages: [original], response_metadata: { next_cursor: "page-two" } };
+                : {
+                    messages:
+                      failPage && holdPage
+                        ? [{ ts: "37.000", user: "U3", text: "new partial row" }, original]
+                        : [original],
+                    response_metadata: { next_cursor: "page-two" },
+                  };
+            response.writeHead(200, { "content-type": "application/json" });
             response.end(JSON.stringify({ ok: true, ...page }));
           }, heldPage.reject);
         },
@@ -1233,21 +1264,39 @@ describe("Slack platform-authoritative automatic room history", () => {
           registerSlackMessageEvents({ ctx, handleSlackMessage });
           if (phase === "supplemental context") {
             const initial = await f.prepare(
-              { ts: "40.000", thread_ts: root.ts },
-              { abortSignal: controller.signal },
+              question,
+              {
+                abortSignal: controller.signal,
+                source: kind === "forced DM" ? "message" : "app_mention",
+              },
               ctx,
             );
-            expect(initial?.InboundHistory?.map((entry) => entry.body)).toEqual([
-              "Thursday",
-              "other note",
-            ]);
+            if (kind === "warm") {
+              expect(initial?.InboundHistory?.map((entry) => entry.body)).toEqual([
+                "Thursday",
+                "other note",
+              ]);
+            } else {
+              expect(initial?.ThreadHistoryBody).toContain("Thursday");
+              expect(initial?.ThreadHistoryBody).toContain("other note");
+            }
+            if (kind === "forced DM") {
+              expect(initial).toMatchObject({
+                ChatType: "direct",
+                SessionKey: "agent:main:main",
+                TransportThreadId: root.ts,
+              });
+            }
             holdPage = true;
           }
           const reading =
             phase === "preparation"
               ? f.prepare(
-                  { ts: "40.000", thread_ts: root.ts },
-                  { abortSignal: controller.signal },
+                  question,
+                  {
+                    abortSignal: controller.signal,
+                    source: kind === "forced DM" ? "message" : "app_mention",
+                  },
                   ctx,
                 )
               : f.readSupplementalContext();
@@ -1263,19 +1312,40 @@ describe("Slack platform-authoritative automatic room history", () => {
             await channelEvents(app)({
               type: "message",
               subtype: "message_changed",
+              channel: channelId,
+              channel_type: channelType,
               message: { ...original, text: "Friday" },
               event_ts: "41.000",
             });
           } finally {
-            pageTwo?.end(JSON.stringify({ ok: true, messages: [later] }));
+            pageTwo?.writeHead(failPage ? 503 : 200, { "content-type": "application/json" });
+            pageTwo?.end(
+              JSON.stringify(
+                failPage
+                  ? { ok: false, error: "service_unavailable" }
+                  : { ok: true, messages: [later] },
+              ),
+            );
             await reading;
           }
 
           const payload = await reading;
-          expect(payload?.InboundHistory?.map((entry) => [entry.messageId, entry.body])).toEqual([
-            [original.ts, "Friday"],
-            [later.ts, "other note"],
-          ]);
+          if (kind === "warm") {
+            expect(payload?.InboundHistory?.map((entry) => [entry.messageId, entry.body])).toEqual([
+              [original.ts, "Friday"],
+              [later.ts, "other note"],
+            ]);
+            expect(payload?.ThreadStarterBody).toBe("thread root");
+          } else {
+            const body = payload?.ThreadHistoryBody;
+            assert(body);
+            expect(body).toContain("Friday");
+            expect(body).not.toContain("Thursday");
+            expect(body.indexOf(`[slack message id: ${original.ts}`)).toBeGreaterThanOrEqual(0);
+            expect(body.indexOf(`[slack message id: ${later.ts}`)).toBeGreaterThan(
+              body.indexOf(`[slack message id: ${original.ts}`),
+            );
+          }
           if (phase === "preparation") {
             expect(payload).toMatchObject({
               RawBody: expect.stringContaining("current request"),
@@ -1287,12 +1357,14 @@ describe("Slack platform-authoritative automatic room history", () => {
             channelEvents(app)({
               type: "message",
               subtype: "message_changed",
+              channel: channelId,
+              channel_type: channelType,
               message: { ...original, text: "ignored <@U9>" },
               event_ts,
             });
           await lateEdit("42.000");
           expect(names.mock.calls.some(([id]) => id === "U9")).toBe(false);
-          if (phase === "supplemental context") {
+          if (phase === "supplemental context" && !failPage && kind !== "forced DM") {
             heldPage = Promise.withResolvers<ServerResponse>();
             const cancellation = new Error("history read cancelled");
             const cancelling = f.readSupplementalContext();
@@ -1308,12 +1380,15 @@ describe("Slack platform-authoritative automatic room history", () => {
               await lateEdit("43.000");
               expect(names.mock.calls.some(([id]) => id === "U9")).toBe(false);
             } finally {
+              pendingPage.writeHead(200, { "content-type": "application/json" });
               pendingPage.end(JSON.stringify({ ok: true, messages: [later] }));
               await rejected;
             }
           }
           expect(handleSlackMessage).not.toHaveBeenCalled();
-          expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
+          if (kind !== "forced DM") {
+            expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
+          }
         },
       );
     },

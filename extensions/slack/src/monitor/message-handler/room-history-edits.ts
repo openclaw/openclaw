@@ -2,12 +2,16 @@ import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
+import type { SlackThreadStarter } from "../thread.js";
 import { resolveSlackUserMentions } from "./prepare-content.js";
+import { resolveSlackTimestampMs } from "./timestamp.js";
 
 type ReadRows = () => readonly HistoryEntry[];
 const windows = new WeakMap<SlackMonitorContext["app"], Map<string, Set<ReadRows>>>();
-const senders = new WeakMap<HistoryEntry, string | undefined>();
-const revisions = new WeakMap<HistoryEntry, number>();
+const snapshots = new WeakMap<
+  HistoryEntry,
+  { senderId: string | undefined; revision: number; text: string; editedTs?: string }
+>();
 
 function roomKey(ctx: SlackMonitorContext, channel: string, scope?: SlackEventScope) {
   return JSON.stringify([ctx.accountId, scope?.teamId ?? ctx.teamId, channel]);
@@ -17,9 +21,30 @@ export function watchSlackRoomHistory(
   ctx: SlackMonitorContext,
   channel: string,
   scope?: SlackEventScope,
+  signal?: AbortSignal,
 ) {
   const key = roomKey(ctx, channel, scope);
   const rooms = getOrCreateWeakOwnerMap(windows, ctx.app);
+  const entriesByMessage = new WeakMap<SlackThreadStarter, HistoryEntry>();
+  const entryFor = (message: SlackThreadStarter) => {
+    let entry = entriesByMessage.get(message);
+    if (!entry) {
+      entry = {
+        sender: message.userId ?? `Bot (${message.botId ?? "unknown"})`,
+        body: message.text,
+        timestamp: resolveSlackTimestampMs(message.ts),
+        messageId: message.ts,
+      };
+      entriesByMessage.set(message, entry);
+      snapshots.set(entry, {
+        senderId: message.userId ?? message.botId,
+        revision: Number(message.editedTs ?? message.ts),
+        text: message.text,
+        editedTs: message.editedTs,
+      });
+    }
+    return entry;
+  };
   function watch(read: ReadRows) {
     const active = rooms.get(key) ?? new Set<ReadRows>();
     rooms.set(key, active);
@@ -37,16 +62,19 @@ export function watchSlackRoomHistory(
     release = undefined;
     rows = () => [];
   };
+  signal?.addEventListener("abort", stop, { once: true });
   return {
-    [Symbol.dispose]: stop,
-    track(entry: HistoryEntry, senderId: string | undefined, editedTs?: string) {
-      senders.set(entry, senderId);
-      if (editedTs) {
-        revisions.set(entry, Number(editedTs));
-      }
+    [Symbol.dispose]() {
+      signal?.removeEventListener("abort", stop);
+      stop();
+    },
+    entryFor,
+    snapshot(message: SlackThreadStarter): SlackThreadStarter {
+      const snapshot = snapshots.get(entryFor(message));
+      return snapshot ? { ...message, text: snapshot.text, editedTs: snapshot.editedTs } : message;
     },
     select(entries: readonly HistoryEntry[]) {
-      if (!entries.length) {
+      if (signal?.aborted || !entries.length) {
         stop();
         return;
       }
@@ -75,16 +103,17 @@ export async function editSlackRoomHistory(
   const matches = new Set<HistoryEntry>();
   for (const read of active) {
     for (const entry of read()) {
+      const snapshot = snapshots.get(entry);
       if (
         entry.messageId === messageId &&
-        senders.get(entry) === senderId &&
-        revision > (revisions.get(entry) ?? Number(messageId))
+        snapshot?.senderId === senderId &&
+        revision > snapshot.revision
       ) {
         text ??= readText();
         if (text === undefined) {
           return;
         }
-        revisions.set(entry, revision);
+        snapshot.revision = revision;
         matches.add(entry);
       }
     }
@@ -98,8 +127,11 @@ export async function editSlackRoomHistory(
   const body = render(text);
   for (const read of rooms?.get(key) ?? []) {
     for (const entry of read()) {
-      if (matches.has(entry) && revisions.get(entry) === revision) {
+      const snapshot = snapshots.get(entry);
+      if (matches.has(entry) && snapshot?.revision === revision) {
         entry.body = body;
+        snapshot.text = text;
+        snapshot.editedTs = String(revision);
       }
     }
   }

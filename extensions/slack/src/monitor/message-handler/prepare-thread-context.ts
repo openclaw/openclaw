@@ -23,6 +23,7 @@ import { resolveSlackThreadHistory, type SlackThreadStarter } from "../thread.js
 import { formatSlackUnavailableMedia, resolveSlackUserMentions } from "./prepare-content.js";
 import { createSlackHistoryMediaResolver } from "./prepare-room-history.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
+import { watchSlackRoomHistory } from "./room-history-edits.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
 const loadSlackMediaModule = createLazyRuntimeModule(() => import("../media.js"));
@@ -279,7 +280,28 @@ export async function resolveSlackThreadContextData(params: {
 
   const includeRoomBotRoot = params.historyLimit !== undefined && includeBotStarterAsRootContext;
   if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
+    using edits = watchSlackRoomHistory(
+      params.ctx,
+      params.message.channel,
+      params.eventScope,
+      params.abortSignal,
+    );
     const currentBotRootTs = starter?.ts ?? params.threadTs;
+    const retainCurrentBotHistory =
+      params.isGroupDm && (isMissingThreadSession || isOutboundOnlyThreadSession);
+    const includeHistoryAuthor = (entry: SlackThreadStarter) =>
+      !isCurrentBotAuthor(entry) ||
+      retainCurrentBotHistory ||
+      (includeBotStarterAsRootContext && entry.ts === currentBotRootTs);
+    const selectCandidates = (messages: readonly SlackThreadStarter[]) =>
+      edits.select(
+        [...(params.retainedHistory ?? []), ...messages]
+          .filter(includeHistoryAuthor)
+          .map(edits.entryFor),
+      );
+    const clearSelection = () => edits.select([]);
+    params.assertHistoryCurrent?.();
+    selectCandidates([]);
     let historyOmitted = false;
     let canRetainHistory = false;
     let threadHistory = await resolveSlackThreadHistory({
@@ -290,7 +312,9 @@ export async function resolveSlackThreadContextData(params: {
       limit: threadInitialHistoryLimit,
       excludedMessageIds: params.excludedMessageIds,
       assertCurrent: params.assertHistoryCurrent,
+      onRetained: selectCandidates,
       onOmission: (reason, recoverable) => {
+        clearSelection();
         historyOmitted = true;
         canRetainHistory = recoverable;
         params.ctx.logger.warn(
@@ -339,14 +363,10 @@ export async function resolveSlackThreadContextData(params: {
         : threadHistory;
 
     if (threadHistoryWithRoot.length > 0) {
-      const retainCurrentBotHistory =
-        params.isGroupDm && (isMissingThreadSession || isOutboundOnlyThreadSession);
-      const threadHistoryWithoutCurrentBot = threadHistoryWithRoot.filter(
-        (entry) =>
-          !isCurrentBotAuthor(entry) ||
-          retainCurrentBotHistory ||
-          (includeBotStarterAsRootContext && entry.ts === currentBotRootTs),
-      );
+      const threadHistoryWithoutCurrentBot = threadHistoryWithRoot.filter(includeHistoryAuthor);
+      if (!historyOmitted) {
+        selectCandidates(threadHistoryWithoutCurrentBot);
+      }
       const omittedCurrentBotHistoryCount =
         threadHistoryWithRoot.length - threadHistoryWithoutCurrentBot.length;
 
@@ -378,12 +398,40 @@ export async function resolveSlackThreadContextData(params: {
                 });
               },
             });
-      retainedHistory =
-        canRetainHistory && params.retainedHistory
-          ? [...params.retainedHistory]
-          : visibleThreadHistory;
+      if (!historyOmitted) {
+        edits.select(visibleThreadHistory.map(edits.entryFor));
+      }
       const historyBody = (entry: SlackThreadStarter) =>
-        entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
+        entry.ts === currentBotRootTs && threadStarterBody
+          ? threadStarterBody
+          : edits.snapshot(entry).text;
+      const userMap = userMapForFilter ?? (await resolveThreadUserMap(visibleThreadHistory));
+      params.assertHistoryCurrent?.();
+      if (omittedHistoryCount > 0 || omittedCurrentBotHistoryCount > 0) {
+        logVerbose(
+          `slack: omitted ${omittedHistoryCount + omittedCurrentBotHistoryCount} thread message(s) from context (mode=${params.contextVisibilityMode})`,
+        );
+      }
+
+      const resolveHistoryMedia =
+        params.historyLimit !== undefined &&
+        params.ctx.threadHistoryScope === "thread" &&
+        !params.effectiveDirectMedia &&
+        !threadStarterMedia
+          ? createSlackHistoryMediaResolver({
+              ctx: params.ctx,
+              eventScope: params.eventScope,
+              assertCurrent: params.assertHistoryCurrent,
+              abortSignal: params.abortSignal,
+            })
+          : undefined;
+      if (resolveHistoryMedia) {
+        for (const historyMsg of visibleThreadHistory) {
+          if (historyMsg.ts !== currentBotRootTs) {
+            threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
+          }
+        }
+      }
       let remainingMessageIds: Set<string | undefined> | undefined;
       if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
         const { filterAnsweredChannelHistory } =
@@ -409,28 +457,12 @@ export async function resolveSlackThreadContextData(params: {
         });
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
       }
-      const userMap = userMapForFilter ?? (await resolveThreadUserMap(visibleThreadHistory));
       params.assertHistoryCurrent?.();
-      if (omittedHistoryCount > 0 || omittedCurrentBotHistoryCount > 0) {
-        logVerbose(
-          `slack: omitted ${omittedHistoryCount + omittedCurrentBotHistoryCount} thread message(s) from context (mode=${params.contextVisibilityMode})`,
-        );
-      }
-
+      retainedHistory = (
+        canRetainHistory && params.retainedHistory ? params.retainedHistory : visibleThreadHistory
+      ).map(edits.snapshot);
       const historyParts: string[] = [];
       const reusedHistoryParts: string[] = [];
-      const resolveHistoryMedia =
-        params.historyLimit !== undefined &&
-        params.ctx.threadHistoryScope === "thread" &&
-        !params.effectiveDirectMedia &&
-        !threadStarterMedia
-          ? createSlackHistoryMediaResolver({
-              ctx: params.ctx,
-              eventScope: params.eventScope,
-              assertCurrent: params.assertHistoryCurrent,
-              abortSignal: params.abortSignal,
-            })
-          : undefined;
       for (const historyMsg of visibleThreadHistory) {
         const msgUser = historyMsg.userId ? userMap.get(historyMsg.userId) : null;
         const isCurrentBot = isCurrentBotAuthor(historyMsg);
@@ -438,9 +470,6 @@ export async function resolveSlackThreadContextData(params: {
         const msgSenderName = isCurrentBot
           ? "Bot (this assistant)"
           : (msgUser?.name ?? (historyMsg.botId ? `Bot (${historyMsg.botId})` : "Unknown"));
-        if (resolveHistoryMedia && historyMsg.ts !== currentBotRootTs) {
-          threadHistoryMedia.push(...(await resolveHistoryMedia(historyMsg)));
-        }
         const msgWithId = `${historyBody(historyMsg)}\n[slack message id: ${historyMsg.ts ?? "unknown"} channel: ${params.message.channel}]`;
         const formatted = formatInboundEnvelope({
           channel: "Slack",
