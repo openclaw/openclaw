@@ -344,6 +344,7 @@ function resolveModelSelectionForCommand(params: {
   allowedModelKeys: Set<string>;
   cfg?: OpenClawConfig;
   agentId?: string;
+  requesterProfileId?: string;
 }) {
   return resolveModelSelectionFromDirective({
     directives: parseInlineSessionDirectives(params.command),
@@ -352,6 +353,7 @@ function resolveModelSelectionForCommand(params: {
       agents: { defaults: { modelPolicy: { allow: [...params.allowedModelKeys] } } },
     },
     agentId: params.agentId,
+    requesterProfileId: params.requesterProfileId,
     agentDir: TEST_AGENT_DIR,
     defaultProvider: "anthropic",
     defaultModel: "claude-opus-4-6",
@@ -673,6 +675,128 @@ describe("/model chat UX", () => {
     );
     expect(resolved.errorText).toContain("Then retry: /model openai/gpt-5.5 --runtime codex");
     expect(resolved.errorText).toContain("openclaw plugins enable codex");
+  });
+
+  describe("aliased provider auth profiles", () => {
+    const plugins = { allow: ["minimax", "xai", "arcee", "openrouter"] };
+    const openRouterUrl = "https://openrouter.ai/api/v1";
+    const arceeUrl = "https://api.arcee.ai/v1";
+
+    it.each([
+      ["minimax-cn", "MiniMax-M2.5", "minimax:default", "minimax"],
+      ["minimax", "MiniMax-M2.5", "minimax-cn:default", "minimax-cn"],
+      ["minimax-cn", "MiniMax-M2.5", "20260401", "minimax"],
+      ["minimax", "MiniMax-M2.5", "minimax:default", "MiniMax"],
+      ["x-ai", "grok-4", "xai:default", "xai"],
+    ])(
+      "accepts /model %s/%s@%s stored for %s",
+      async (provider, model, profileId, storedProvider) => {
+        setAuthProfiles({
+          [profileId]: { type: "api_key", provider: storedProvider, key: "sk-test" },
+        });
+        const ref = `${provider}/${model}`;
+        const resolved = await resolveModelSelectionForCommand({
+          command: `/model ${ref}@${profileId}`,
+          allowedModelKeys: new Set([ref]),
+          cfg: { plugins },
+        });
+
+        expect(resolved.errorText).toBeUndefined();
+        expect(resolved.modelSelection).toMatchObject({ provider, model });
+        expect(resolved.profileOverride).toBe(profileId);
+      },
+    );
+
+    it("rejects an unrelated provider", async () => {
+      setAuthProfiles({ "xai:default": { type: "api_key", provider: "xai", key: "sk-test" } });
+      const resolved = await resolveModelSelectionForCommand({
+        command: "/model minimax-cn/MiniMax-M2.5@xai:default",
+        allowedModelKeys: new Set(["minimax-cn/MiniMax-M2.5"]),
+        cfg: { plugins },
+      });
+
+      expect(resolved.errorText).toBe('Auth profile "xai:default" is for xai, not minimax-cn.');
+    });
+
+    it.each([
+      {
+        baseUrl: openRouterUrl,
+        modelUrl: undefined,
+        profileId: "openrouter:default",
+        accepted: true,
+      },
+      {
+        baseUrl: arceeUrl,
+        modelUrl: openRouterUrl,
+        profileId: "openrouter:default",
+        accepted: true,
+      },
+      { baseUrl: arceeUrl, modelUrl: openRouterUrl, profileId: "20260401", accepted: true },
+      { baseUrl: arceeUrl, modelUrl: undefined, profileId: "openrouter:default", accepted: false },
+    ])(
+      "checks arcee/trinity@$profileId with provider $baseUrl and model $modelUrl",
+      async ({ baseUrl, modelUrl, profileId, accepted }) => {
+        setAuthProfiles({
+          [profileId]: { type: "api_key", provider: "openrouter", key: "sk-test" },
+        });
+        const resolved = await resolveModelSelectionForCommand({
+          command: `/model arcee/trinity@${profileId}`,
+          allowedModelKeys: new Set(["arcee/trinity"]),
+          cfg: {
+            plugins,
+            ...providerConfig("arcee", {
+              baseUrl,
+              models: [modelDefinition("trinity", { baseUrl: modelUrl })],
+            }),
+          },
+        });
+
+        if (accepted) {
+          expect(resolved.errorText).toBeUndefined();
+          expect(resolved.profileOverride).toBe(profileId);
+          expect(resolved.modelSelection).toMatchObject({ provider: "arcee", model: "trinity" });
+        } else {
+          expect(resolved.errorText).toBe(
+            'Auth profile "openrouter:default" is for openrouter, not arcee.',
+          );
+        }
+      },
+    );
+
+    it("accepts a personal account while its authorization remains current", async () => {
+      const accounts = await import("../../state/user-model-account-operations.js");
+      const requesterProfileId = "11111111-1111-4111-8111-111111111111";
+      const profileId = `personal:${requesterProfileId}:22222222-2222-4222-8222-222222222222`;
+      const generation = new Int32Array(new SharedArrayBuffer(8));
+      Atomics.store(generation, 0, 1);
+      using authority = vi.spyOn(accounts, "prepareUserModelAccountAuthority").mockResolvedValue({
+        provider: "minimax",
+        isCurrent: Object.assign(() => Atomics.load(generation, 0) === 1, {
+          transferable: {
+            generation: generation.buffer,
+            lifetime: { revision: new SharedArrayBuffer(8), epoch: 0n },
+            entries: [],
+          },
+        }),
+      });
+      const resolved = await resolveModelSelectionForCommand({
+        command: `/model minimax-cn/MiniMax-M2.5@${profileId}`,
+        allowedModelKeys: new Set(["minimax-cn/MiniMax-M2.5"]),
+        cfg: { plugins },
+        requesterProfileId,
+      });
+
+      expect(authority).toHaveBeenCalledWith({
+        profileId: requesterProfileId,
+        authProfileId: profileId,
+      });
+      expect(resolved.errorText).toBeUndefined();
+      expect(resolved.profileOverride).toBe(profileId);
+      Atomics.store(generation, 0, 0);
+      expect(resolved.validateAuthProfileSelection?.()).toBe(
+        "Select a personal model account connected to your signed-in profile.",
+      );
+    });
   });
 
   it("keeps @YYYYMMDD as part of the model when the stored numeric profile is for another provider", async () => {
