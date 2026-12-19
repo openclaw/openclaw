@@ -18,12 +18,12 @@ export const agentIdentityGetHandler: GatewayRequestHandlers["agent.identity.get
   if (!assertValidParams(params, validateAgentIdentityParams, "agent.identity.get", respond)) {
     return;
   }
-  const agentIdRaw = normalizeOptionalString(params.agentId) ?? "";
   const sessionKeyRaw = normalizeOptionalString(params.sessionKey) ?? "";
   const cfg = context.getRuntimeConfig();
-  const selector = agentIdRaw ? normalizeAgentIdSelectorStrict(agentIdRaw) : undefined;
+  const selector =
+    params.agentId === undefined ? undefined : normalizeAgentIdSelectorStrict(params.agentId);
   if (selector && !selector.ok) {
-    respond(false, undefined, invalidSessionRequest(`Unknown agent id "${agentIdRaw}"`).error);
+    respond(false, undefined, invalidSessionRequest(`Unknown agent id "${params.agentId}"`).error);
     return;
   }
   let agentId = selector?.value;

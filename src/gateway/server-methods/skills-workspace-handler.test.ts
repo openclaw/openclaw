@@ -29,4 +29,17 @@ describe("resolveSkillsAgentWorkspace", () => {
 
     expect(result).toMatchObject({ ok: true, agentId: "research" });
   });
+
+  it("rejects a selector that only matches after rewriting", () => {
+    const result = resolveSkillsAgentWorkspace({ agentId: "research 中文" }, context(config));
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: 'unknown agent id "research 中文"' },
+    });
+    expect(resolveSkillsAgentWorkspace({ agentId: "RESEARCH" }, context(config))).toMatchObject({
+      ok: true,
+      agentId: "research",
+    });
+  });
 });
