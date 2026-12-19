@@ -148,7 +148,9 @@ function immutableRequester(
     ...(value.authenticationSource ? { authenticationSource: value.authenticationSource } : {}),
     ...(value.openclawIdPrincipal
       ? {
-          openclawIdPrincipal: freezeJsonSnapshot(structuredClone(value.openclawIdPrincipal)),
+          openclawIdPrincipal: freezeJsonSnapshot(
+            operatorRecoveryPrincipalSchema.parse(value.openclawIdPrincipal),
+          ),
         }
       : {}),
     grant: value.grant
