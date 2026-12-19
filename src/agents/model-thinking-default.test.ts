@@ -818,6 +818,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           modelId: "qwen4-max",
           name: "Token Plan",
           provider: "qwen-token-plan",
+          accepted: true,
           requested: "high",
           effective: "high",
         },

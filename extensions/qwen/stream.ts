@@ -21,6 +21,7 @@ import {
   asOptionalObjectRecord,
   asOptionalRecord as asPayloadRecord,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { QWEN_TOKEN_PLAN_MAX_DEFAULTS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import {
   isQwen38ModelId,
   isQwen4MaxModelId,
@@ -356,7 +357,12 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
   const forceThinking = useWireConstraints && isQwenTokenPlanThinkingOnlyModelId(ctx.modelId);
   if (useWireConstraints) {
     const underlying = ctx.streamFn ?? streamSimple;
-    const thinkingLevel = ctx.thinkingLevel;
+    const [maxDefault] = QWEN_TOKEN_PLAN_MAX_DEFAULTS;
+    const thinkingLevel =
+      ctx.thinkingLevel ??
+      (ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID && ctx.modelId === maxDefault.id
+        ? maxDefault.compat.defaultThinkingLevel
+        : undefined);
     const wireSourceApi = ctx.sourceApi;
     const patchPayload = createQwenThinkingPayloadPatch(
       thinkingLevel,

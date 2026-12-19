@@ -214,6 +214,15 @@ function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyC
   const { modelId, api } = ctx;
   const qwenProfile = resolveQwenThinkingProfile(modelId);
   if (qwenProfile) {
+    if (
+      ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
+      modelId === "qwen4-max" &&
+      (!api || api === "openai-completions") &&
+      (ctx.params?.canonicalModelId === undefined || ctx.params.canonicalModelId === modelId) &&
+      ctx.modelProfileDefaultThinkingLevel !== undefined
+    ) {
+      return { ...qwenProfile, requestedDefaultLevel: ctx.modelProfileDefaultThinkingLevel };
+    }
     return qwenProfile;
   }
   if (isQwenTokenPlanThinkingOnlyModelId(modelId)) {

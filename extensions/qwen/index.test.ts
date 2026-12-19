@@ -190,7 +190,7 @@ describe("qwen provider plugin", () => {
     { owner: "qwen", modelId: "qwen4-max", level: "high", requested: "high" },
     { owner: "qwen", modelId: " QWEN4-MAX ", level: "low", requested: "low" },
     { owner: "qwen", modelId: "qwen4-max", level: undefined, requested: undefined },
-    { owner: TOKEN_PLAN, modelId: "qwen4-max", level: "low", requested: undefined },
+    { owner: TOKEN_PLAN, modelId: "qwen4-max", level: "low", requested: "low" },
   ] as const)(
     "keeps $owner/$modelId Qwen4 default ownership",
     ({ owner, modelId, level, requested }) => {

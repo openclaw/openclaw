@@ -354,6 +354,13 @@ describe("OpenClaw model profiles", () => {
   });
 
   it("binds Qwen4 Max high only to its direct embedded canonical identity", () => {
+    expect(
+      resolveBuiltInModelProfile({
+        ...selectedContext,
+        providerId: "qwen-token-plan",
+        canonicalModelId: "qwen4-max",
+      }).resolved.profileId,
+    ).toBe("openclaw/qwen-token-plan-qwen-4-max");
     const profileId = "openclaw/qwen-4-max";
     const context = {
       ...selectedContext,
@@ -381,7 +388,6 @@ describe("OpenClaw model profiles", () => {
     for (const other of [
       { ...context, canonicalModelId: "qwen4-max-preview" },
       { ...context, canonicalModelId: "QWEN4-MAX" },
-      { ...context, providerId: "qwen-token-plan" },
       { ...context, providerId: "modelstudio" },
       { ...context, runtime: "codex" },
     ]) {
