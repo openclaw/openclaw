@@ -23,7 +23,7 @@ import {
   requestContext,
 } from "./sessions-read-cache.test-support.js";
 
-function run(runId: string, overrides: Partial<SubagentRunRecord> = {}): SubagentRunRecord {
+function run(runId: string, overrides: Partial<SubagentRunRecord>): SubagentRunRecord {
   const now = Date.now();
   return {
     runId,
