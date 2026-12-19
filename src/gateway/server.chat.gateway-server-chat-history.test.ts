@@ -413,81 +413,86 @@ describe("gateway server chat", () => {
     });
   });
 
-  test("chat.history preserves imported inheritance after non-object legacy rows", async () => {
-    await withMainSessionStore(async (dir) => {
-      const sessionId = "sess-main";
-      const scope = {
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        storePath: path.join(dir, "sessions.json"),
-      };
-      await seedUnindexedTranscriptForTest({
-        ...scope,
-        entry: { sessionId, updatedAt: Date.now() },
-        events: [
-          { session_id: sessionId, seq: 0, event_json: "null", created_at: 0 },
-          {
-            session_id: sessionId,
-            seq: 1,
-            event_json: JSON.stringify({
-              type: "session",
-              version: 3,
-              id: sessionId,
-              inheritedThrough: ["legacy-answer"],
-            }),
-            created_at: 1,
+  test.each(["NUL", "overdepth"])(
+    "chat.history preserves imported inheritance after %s legacy rows",
+    async (kind) => {
+      await withMainSessionStore(async (dir) => {
+        const sessionId = "sess-main";
+        const scope = {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          storePath: path.join(dir, "sessions.json"),
+        };
+        await seedUnindexedTranscriptForTest({
+          ...scope,
+          entry: { sessionId, updatedAt: Date.now() },
+          events: [
+            { session_id: sessionId, seq: 0, event_json: "null", created_at: 0 },
+            {
+              session_id: sessionId,
+              seq: 1,
+              event_json: JSON.stringify({
+                type: "session",
+                version: 3,
+                id: sessionId,
+                inheritedThrough: ["legacy-answer"],
+              }),
+              created_at: 1,
+            },
+            {
+              session_id: sessionId,
+              seq: 2,
+              event_json: JSON.stringify({
+                type: "message",
+                id: "legacy-answer",
+                parentId: null,
+                message: assistantContent("Readable imported history", 1),
+              }),
+              created_at: 2,
+            },
+            {
+              session_id: sessionId,
+              seq: 3,
+              event_json: JSON.stringify({
+                type: "message",
+                id: "local-answer",
+                parentId: "legacy-answer",
+                message: assistantContent("Local answer", 2),
+              }),
+              created_at: 3,
+            },
+          ],
+        });
+        // Preserve imported bytes that the normal transcript writer would reject.
+        runOpenClawAgentWriteTransaction(
+          ({ db }) => {
+            db.prepare(
+              "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
+            ).run(kind === "NUL" ? "null\0" : "[".repeat(1001) + "0" + "]".repeat(1001), sessionId);
           },
-          {
-            session_id: sessionId,
-            seq: 2,
-            event_json: JSON.stringify({
-              type: "message",
-              id: "legacy-answer",
-              parentId: null,
-              message: assistantContent("Readable imported history", 1),
-            }),
-            created_at: 2,
-          },
-          {
-            session_id: sessionId,
-            seq: 3,
-            event_json: JSON.stringify({
-              type: "message",
-              id: "local-answer",
-              parentId: "legacy-answer",
-              message: assistantContent("Local answer", 2),
-            }),
-            created_at: 3,
-          },
-        ],
-      });
-      // Preserve imported bytes that the normal transcript writer would reject.
-      runOpenClawAgentWriteTransaction(
-        ({ db }) => {
-          db.prepare(
-            "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
-          ).run("null\0", sessionId);
-        },
-        toDatabaseOptions(resolveSqliteScope(scope)),
-      );
+          toDatabaseOptions(resolveSqliteScope(scope)),
+        );
 
-      const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
-        sessionKey: "main",
+        const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
+          sessionKey: "main",
+        });
+        expect(history.ok, JSON.stringify(history.error)).toBe(true);
+        expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
+          "Readable imported history",
+          "Local answer",
+        ]);
+        expect(history.payload?.messages).toMatchObject([
+          {
+            __openclaw: { id: "legacy-answer", transcriptPosition: { rawSeq: 2, inherited: true } },
+          },
+          { __openclaw: { id: "local-answer", transcriptPosition: { rawSeq: 3 } } },
+        ]);
+        expect(history.payload?.messages[1]).not.toHaveProperty(
+          "__openclaw.transcriptPosition.inherited",
+        );
       });
-      expect(history.ok, JSON.stringify(history.error)).toBe(true);
-      expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
-        "Readable imported history",
-        "Local answer",
-      ]);
-      expect(history.payload?.messages).toMatchObject([
-        { __openclaw: { id: "legacy-answer", transcriptPosition: { rawSeq: 2, inherited: true } } },
-        { __openclaw: { id: "local-answer", transcriptPosition: { rawSeq: 3 } } },
-      ]);
-      expect(history.payload?.messages[1]).not.toHaveProperty(
-        "__openclaw.transcriptPosition.inherited",
-      );
-    });
-  });
+    },
+  );
 
   const contextOverflowCopy =
     "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";

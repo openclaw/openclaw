@@ -152,6 +152,31 @@ it.each(["indexed", "unclassified"])("rejects malformed %s session headers", asy
   expect(() => readSessionTranscriptHistoryEvents(scope)).toThrow(SyntaxError);
 });
 
+it("finds the header when imported active rows start at a negative sequence", async () => {
+  await seedUnindexedTranscriptForTest({
+    ...scope,
+    entry: { sessionId: scope.sessionId, updatedAt: 1 },
+    events: [
+      messageEvent("preface", null, "Earlier question."),
+      { type: "session", id: scope.sessionId, inheritedThrough: ["copied"] },
+      messageEvent("copied", "preface", "Copied answer.", "assistant"),
+      messageEvent("local", "copied", "Local answer.", "assistant"),
+    ].map((event, index) => ({
+      session_id: scope.sessionId,
+      seq: index - 1,
+      event_json: JSON.stringify(event),
+      created_at: index,
+    })),
+  });
+  const history = readSessionTranscriptHistoryEvents(scope);
+  expect(history.find((row) => historyEventId(row) === "copied")?.displayPosition?.inherited).toBe(
+    true,
+  );
+  expect(
+    history.find((row) => historyEventId(row) === "local")?.displayPosition?.inherited,
+  ).toBeUndefined();
+});
+
 it.each(["boundary", "paired-result"])(
   "reads imported reset history with SQLite-overdepth %s JSON",
   async (overdepth) => {

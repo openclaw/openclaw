@@ -4,6 +4,7 @@ import type { TranscriptDisplayPosition } from "../../chat/transcript-display-po
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
@@ -52,39 +53,70 @@ export function positionTranscriptDisplayEvents<
     ({ event }) => readNestedToolActivity(asOptionalRecord(event)?.message)?.details,
   );
   const anchors = [...new Set(activities.flatMap((activity) => activity?.afterEntryId ?? []))];
-  const header = executeSqliteQueryTakeFirstSync(
-    projection.database.db,
-    getActiveTranscriptKysely(projection.database)
-      .selectFrom("transcript_events")
-      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
-      .where("session_id", "=", projection.resolved.sessionId)
-      .where((eb) =>
-        eb.or([
-          eb(
-            transcriptPredicateSql(projection.database.db, "navigation_last_type"),
-            "=",
-            "session",
-          ),
-          eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
-        ]),
-      )
-      .orderBy("seq", "asc")
-      .limit(1),
-  );
-  const [through] = header
-    ? readInheritedThrough(
-        JSON.parse(readProjectionTranscriptPayload(projection, header, header.seq)),
-      )
-    : [];
-  if (through) {
-    anchors.push(through);
-  }
-  const sequences = new Map<string, number>();
   const beforeRawSeq = resolveSqliteSessionTranscriptReadFence({
     database: projection.database,
     ...projection.resolved,
   })?.beforeRawSeq;
   const maxSeq = Math.min(indexedSeq, beforeRawSeq === undefined ? Infinity : beforeRawSeq - 1);
+  const transcript = getActiveTranscriptKysely(projection.database)
+    .selectFrom("transcript_events")
+    .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+    .where("session_id", "=", projection.resolved.sessionId)
+    .where("seq", "<=", maxSeq)
+    .orderBy("seq", "asc");
+  const first = executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    transcript
+      .select([
+        transcriptPredicateSql(projection.database.db, "navigation_last_type").as("header_type"),
+        transcriptPredicateSql(projection.database.db, "navigation_valid").as("header_valid"),
+      ])
+      .limit(1),
+  );
+  let header: unknown;
+  if (first) {
+    if (first.header_type === "session" || first.header_valid === 0) {
+      const event: unknown = JSON.parse(
+        readProjectionTranscriptPayload(projection, first, first.seq),
+      );
+      if (asOptionalRecord(event)?.type === "session") {
+        header = event;
+      }
+    }
+    // Every raw row is active only when the contiguous transcript has no header.
+    // Use its actual first sequence: imported transcripts can start below zero.
+    const headerless =
+      !projection.state.needsRebuild &&
+      projection.state.activeEventCount === projection.state.indexedSeq - first.seq + 1;
+    if (!header && !headerless) {
+      const candidates = transcript
+        .where("seq", ">", first.seq)
+        .where((eb) =>
+          eb.or([
+            eb(
+              transcriptPredicateSql(projection.database.db, "navigation_last_type"),
+              "=",
+              "session",
+            ),
+            eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
+          ]),
+        );
+      for (const row of iterateSqliteQuerySync(projection.database.db, candidates)) {
+        const event: unknown = JSON.parse(
+          readProjectionTranscriptPayload(projection, row, row.seq),
+        );
+        if (asOptionalRecord(event)?.type === "session") {
+          header = event;
+          break;
+        }
+      }
+    }
+  }
+  const [through] = readInheritedThrough(header);
+  if (through) {
+    anchors.push(through);
+  }
+  const sequences = new Map<string, number>();
   if (anchors.length > 0) {
     const rows = executeSqliteQuerySync(
       projection.database.db,
