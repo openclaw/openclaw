@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { PluginStateOperationHandler } from "openclaw/plugin-sdk/plugin-state-runtime";
-import type { CachedTopic } from "./src/topic-name-cache.js";
+import type { CachedTopic } from "./src/topic-name-store.js";
 
 export type TelegramTopicNameOperations = {
   observeLegacy: {
