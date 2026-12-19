@@ -139,7 +139,18 @@ type BedrockEmbeddingResponseJson = {
   data?: unknown;
 };
 
-function parseEmbeddingResponseJson(raw: Uint8Array | undefined): BedrockEmbeddingResponseJson {
+type EmbeddingResponseInput = Uint8Array | undefined | { parsedJson: Record<string, unknown> };
+
+function hasParsedJson(
+  raw: EmbeddingResponseInput,
+): raw is { parsedJson: Record<string, unknown> } {
+  return raw !== undefined && !ArrayBuffer.isView(raw) && "parsedJson" in raw;
+}
+
+function parseEmbeddingResponseJson(raw: EmbeddingResponseInput): BedrockEmbeddingResponseJson {
+  if (hasParsedJson(raw)) {
+    return raw.parsedJson;
+  }
   try {
     const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -155,47 +166,57 @@ function malformedBedrockEmbeddingResponse(): Error {
   return new Error("Amazon Bedrock embedding response returned malformed JSON");
 }
 
-function asNumberArray(value: unknown): number[] {
+function asNumberArray(value: unknown, normalizeJsonZero: boolean): number[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw malformedBedrockEmbeddingResponse();
   }
-  for (const entry of value) {
+  let canonical: number[] | undefined;
+  for (let index = 0; index < value.length; index++) {
+    const entry = value[index];
     if (typeof entry !== "number" || !Number.isFinite(entry)) {
       throw malformedBedrockEmbeddingResponse();
     }
+    if (normalizeJsonZero && Object.is(entry, -0)) {
+      (canonical ??= value.slice())[index] = 0;
+    }
   }
-  return value;
+  return canonical ?? value;
 }
 
 export function readBedrockSingleEmbedding(
   family: BedrockEmbeddingFamily,
-  raw: Uint8Array | undefined,
+  raw: EmbeddingResponseInput,
 ): number[] {
   const data = parseEmbeddingResponseJson(raw);
+  const parsed = hasParsedJson(raw);
   switch (family) {
     case "nova":
-      return asNumberArray(Array.isArray(data.embeddings) ? data.embeddings[0]?.embedding : null);
+      return asNumberArray(
+        Array.isArray(data.embeddings) ? data.embeddings[0]?.embedding : null,
+        parsed,
+      );
     case "marengo-2":
     case "marengo-3": {
       if (Array.isArray(data.data)) {
-        return asNumberArray(asOptionalRecord(data.data[0])?.embedding);
+        return asNumberArray(asOptionalRecord(data.data[0])?.embedding, parsed);
       }
       const dataRecord = asOptionalRecord(data.data);
       if (dataRecord) {
-        return asNumberArray(dataRecord.embedding);
+        return asNumberArray(dataRecord.embedding, parsed);
       }
-      return asNumberArray(data.embedding);
+      return asNumberArray(data.embedding, parsed);
     }
     default:
-      return asNumberArray(data.embedding);
+      return asNumberArray(data.embedding, parsed);
   }
 }
 
 export function readCohereEmbeddingBatch(
   family: BedrockEmbeddingFamily,
-  raw: Uint8Array | undefined,
+  raw: EmbeddingResponseInput,
 ): number[][] {
   const data = parseEmbeddingResponseJson(raw);
+  const parsed = hasParsedJson(raw);
   const embeddings =
     family === "cohere-v4" && !Array.isArray(data.embeddings)
       ? asOptionalRecord(data.embeddings)?.float
@@ -203,5 +224,7 @@ export function readCohereEmbeddingBatch(
   if (!Array.isArray(embeddings)) {
     throw malformedBedrockEmbeddingResponse();
   }
-  return embeddings.map((embedding) => sanitizeAndNormalizeEmbedding(asNumberArray(embedding)));
+  return Array.from(embeddings, (embedding) =>
+    sanitizeAndNormalizeEmbedding(asNumberArray(embedding, parsed)),
+  );
 }
