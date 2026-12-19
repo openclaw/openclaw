@@ -282,7 +282,7 @@ struct ChatInputHistoryKeyContextTests {
 }
 #endif
 
-private struct InputHistoryTransport: OpenClawChatTransport {
+private struct InputHistoryTransport: ChatTransportStub {
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
         OpenClawChatHistoryPayload(sessionKey: sessionKey, sessionId: "session-1", messages: [], thinkingLevel: "off")
     }
@@ -295,13 +295,5 @@ private struct InputHistoryTransport: OpenClawChatTransport {
         attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         OpenClawChatSendResponse(runId: "run-1", status: "started")
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 }

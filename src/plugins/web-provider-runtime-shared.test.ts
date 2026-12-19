@@ -127,6 +127,37 @@ function resolution(
   };
 }
 
+function loadedPluginScopes() {
+  return mocks.loadOpenClawPlugins.mock.calls.map(
+    ([options]) => requireRecord(options).onlyPluginIds,
+  );
+}
+
+function preparedSearchRegistry(entries: Record<string, boolean>) {
+  const registry = createEmptyPluginRegistry();
+  registry.plugins.push(pluginRecord("prepared-search", "loaded"));
+  registry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
+  commitGeneration(registry, entries, {
+    "prepared-search": ["shared-search"],
+    "lazy-search": ["shared-search"],
+  });
+  loadSearchPlugins(() => "shared-search");
+  return registry;
+}
+
+function callerSearchResolution(config: OpenClawConfig, candidates: readonly string[]) {
+  return resolution({
+    resolveBundledResolutionConfig: ({ manifestRecords }) => ({
+      config,
+      activationSourceConfig: config,
+      autoEnabledReasons: {},
+      manifestRecords,
+    }),
+    resolveCandidatePluginIds: ({ onlyPluginIds }) => [...(onlyPluginIds ?? candidates)],
+    mapRegistryProviders: listEntries,
+  });
+}
+
 describe("web-provider-runtime-shared", () => {
   beforeAll(async () => {
     ({ resolvePluginWebProviders, resolvePluginWebProvidersAsync } =
@@ -286,16 +317,7 @@ describe("web-provider-runtime-shared", () => {
       "search-b": true,
       "search-c": false,
     });
-    mocks.loadOpenClawPlugins.mockImplementation(
-      ({ onlyPluginIds }: { onlyPluginIds: string[] }) => {
-        const registry = createEmptyPluginRegistry();
-        for (const id of onlyPluginIds) {
-          registry.plugins.push(pluginRecord(id, "loaded"));
-          registry.webSearchProviders.push(searchEntry(id));
-        }
-        return registry;
-      },
-    );
+    loadSearchPlugins();
     const deps = resolution({
       resolveCandidatePluginIds: ({ onlyPluginIds }) =>
         onlyPluginIds ? [...onlyPluginIds] : ["pinned-broker", "search-a", "search-b", "search-c"],
@@ -304,18 +326,16 @@ describe("web-provider-runtime-shared", () => {
           .filter((entry) => !onlyPluginIds || onlyPluginIds.includes(entry.pluginId))
           .map((entry) => entry.provider.id),
     });
-    const scopes = () =>
-      mocks.loadOpenClawPlugins.mock.calls.map(([options]) => requireRecord(options).onlyPluginIds);
 
     withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
       expect(resolvePluginWebProviders({ config: {}, onlyPluginIds: ["search-a"] }, deps)).toEqual([
         "search-a",
       ]);
-      expect(scopes()).toEqual([["search-a"]]);
+      expect(loadedPluginScopes()).toEqual([["search-a"]]);
       expect(
         resolvePluginWebProviders({ config: {}, includeUnloadedCandidates: true }, deps),
       ).toEqual(["pinned-broker", "search-a", "search-b"]);
-      expect(scopes()).toEqual([["search-a"], ["search-a"], ["search-b"]]);
+      expect(loadedPluginScopes()).toEqual([["search-a"], ["search-a"], ["search-b"]]);
     });
   });
 
@@ -388,25 +408,8 @@ describe("web-provider-runtime-shared", () => {
     "keeps listing and explicit owner selection on the caller allowlist (%s)",
     (_label, allowed, entries, listed, explicit, loads) => {
       const caller: OpenClawConfig = { plugins: { allow: [allowed] } };
-      const generationRegistry = createEmptyPluginRegistry();
-      generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
-      generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
-      commitGeneration(generationRegistry, entries, {
-        "prepared-search": ["shared-search"],
-        "lazy-search": ["shared-search"],
-      });
-      loadSearchPlugins(() => "shared-search");
-      const deps = resolution({
-        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-          config: caller,
-          activationSourceConfig: caller,
-          autoEnabledReasons: {},
-          manifestRecords,
-        }),
-        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-          onlyPluginIds ? [...onlyPluginIds] : ["lazy-search", "prepared-search"],
-        mapRegistryProviders: listEntries,
-      });
+      const generationRegistry = preparedSearchRegistry(entries);
+      const deps = callerSearchResolution(caller, ["lazy-search", "prepared-search"]);
 
       withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
         expect(
@@ -419,11 +422,7 @@ describe("web-provider-runtime-shared", () => {
           ),
         ).toEqual(explicit);
       });
-      expect(
-        mocks.loadOpenClawPlugins.mock.calls.map(
-          ([options]) => requireRecord(options).onlyPluginIds,
-        ),
-      ).toEqual(loads);
+      expect(loadedPluginScopes()).toEqual(loads);
     },
   );
 
@@ -434,26 +433,11 @@ describe("web-provider-runtime-shared", () => {
     "keeps a caller allowlist that %s the prepared owner when plugins are disabled",
     (_label, allowed, expected) => {
       const caller: OpenClawConfig = { plugins: { enabled: false, allow: [allowed] } };
-      const generationRegistry = createEmptyPluginRegistry();
-      generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
-      generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
-      commitGeneration(
-        generationRegistry,
-        { "prepared-search": true, "lazy-search": true },
-        { "prepared-search": ["shared-search"], "lazy-search": ["shared-search"] },
-      );
-      loadSearchPlugins(() => "shared-search");
-      const deps = resolution({
-        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-          config: caller,
-          activationSourceConfig: caller,
-          autoEnabledReasons: {},
-          manifestRecords,
-        }),
-        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-          onlyPluginIds ? [...onlyPluginIds] : ["lazy-search", "prepared-search"],
-        mapRegistryProviders: listEntries,
+      const generationRegistry = preparedSearchRegistry({
+        "prepared-search": true,
+        "lazy-search": true,
       });
+      const deps = callerSearchResolution(caller, ["lazy-search", "prepared-search"]);
 
       withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
         expect(
@@ -479,26 +463,11 @@ describe("web-provider-runtime-shared", () => {
     ],
     ["no caller exclusion", {}, ["prepared-search:shared-search"]],
   ])("applies the %s to a registered alternate owner", (_label, caller, expected) => {
-    const generationRegistry = createEmptyPluginRegistry();
-    generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
-    generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
-    commitGeneration(
-      generationRegistry,
-      { "lazy-search": false, "prepared-search": true },
-      { "lazy-search": ["shared-search"], "prepared-search": ["shared-search"] },
-    );
-    loadSearchPlugins(() => "shared-search");
-    const deps = resolution({
-      resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-        config: caller,
-        activationSourceConfig: caller,
-        autoEnabledReasons: {},
-        manifestRecords,
-      }),
-      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-        onlyPluginIds ? [...onlyPluginIds] : ["lazy-search", "prepared-search"],
-      mapRegistryProviders: listEntries,
+    const generationRegistry = preparedSearchRegistry({
+      "lazy-search": false,
+      "prepared-search": true,
     });
+    const deps = callerSearchResolution(caller, ["lazy-search", "prepared-search"]);
 
     withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
       expect(
@@ -596,17 +565,7 @@ describe("web-provider-runtime-shared", () => {
         mocks.loadOpenClawPluginsAsync.mockImplementation(async (options: unknown) =>
           mocks.loadOpenClawPlugins(options),
         );
-        const deps = resolution({
-          resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-            config: caller,
-            activationSourceConfig: caller,
-            autoEnabledReasons: {},
-            manifestRecords,
-          }),
-          resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-            onlyPluginIds ? [...onlyPluginIds] : ["first-search", "second-search"],
-          mapRegistryProviders: listEntries,
-        });
+        const deps = callerSearchResolution(caller, ["first-search", "second-search"]);
         const resolve = (params: Parameters<typeof resolvePluginWebProviders>[0]) =>
           mode === "sync"
             ? resolvePluginWebProviders(params, deps)
@@ -622,11 +581,7 @@ describe("web-provider-runtime-shared", () => {
           expect(listed).toEqual(expected);
           expect(explicit).toEqual(expected);
         });
-        expect(
-          mocks.loadOpenClawPlugins.mock.calls.map(
-            ([options]) => requireRecord(options).onlyPluginIds,
-          ),
-        ).toEqual(loads);
+        expect(loadedPluginScopes()).toEqual(loads);
       },
     );
   });
@@ -659,14 +614,12 @@ describe("web-provider-runtime-shared", () => {
         onlyPluginIds ? [...onlyPluginIds] : ["config-only", "legacy-search", "partial"],
       mapRegistryProviders: listEntries,
     });
-    const scopes = () =>
-      mocks.loadOpenClawPlugins.mock.calls.map(([options]) => requireRecord(options).onlyPluginIds);
 
     withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
       expect(
         resolvePluginWebProviders({ config: {}, includeUnloadedCandidates: true }, deps),
       ).toEqual(["legacy-search:legacy-search", "partial:decl-search"]);
-      expect(scopes()).toEqual([["partial"]]);
+      expect(loadedPluginScopes()).toEqual([["partial"]]);
       expect(
         resolvePluginWebProviders(
           { config: {}, onlyPluginIds: ["partial"], providerId: "decl-search" },
@@ -679,7 +632,7 @@ describe("web-provider-runtime-shared", () => {
           deps,
         ),
       ).toEqual([]);
-      expect(scopes()).toEqual([["partial"], ["partial"]]);
+      expect(loadedPluginScopes()).toEqual([["partial"], ["partial"]]);
     });
   });
 
@@ -759,17 +712,7 @@ describe("web-provider-runtime-shared", () => {
       mocks.loadOpenClawPluginsAsync.mockImplementation(
         async ({ onlyPluginIds }: { onlyPluginIds: string[] }) => build(onlyPluginIds),
       );
-      const deps = resolution({
-        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-          config: callerConfig,
-          activationSourceConfig: callerConfig,
-          autoEnabledReasons: {},
-          manifestRecords,
-        }),
-        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-          onlyPluginIds ? [...onlyPluginIds] : ["first", "legacy-search", "second"],
-        mapRegistryProviders: listEntries,
-      });
+      const deps = callerSearchResolution(callerConfig, ["first", "legacy-search", "second"]);
 
       await withPluginRuntimeGenerationRegistryScope(generationRegistry, async () => {
         for (const resolve of [resolvePluginWebProviders, resolvePluginWebProvidersAsync]) {
@@ -793,7 +736,6 @@ describe("web-provider-runtime-shared", () => {
         ...mocks.loadOpenClawPlugins.mock.calls,
         ...mocks.loadOpenClawPluginsAsync.mock.calls,
       ].map(([options]) => requireRecord(options).onlyPluginIds);
-      expect(loads.length).toBeGreaterThan(0);
       expect([...new Set(loads.flat())]).toEqual(loaded);
     },
   );
@@ -900,17 +842,7 @@ describe("web-provider-runtime-shared", () => {
       mocks.loadOpenClawPluginsAsync.mockImplementation(async (options: unknown) =>
         mocks.loadOpenClawPlugins(options),
       );
-      const deps = resolution({
-        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-          config: callerConfig,
-          activationSourceConfig: callerConfig,
-          autoEnabledReasons: {},
-          manifestRecords,
-        }),
-        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-          onlyPluginIds ? [...onlyPluginIds] : ["first", "second"],
-        mapRegistryProviders: listEntries,
-      });
+      const deps = callerSearchResolution(callerConfig, ["first", "second"]);
 
       await withPluginRuntimeGenerationRegistryScope(generationRegistry, async () => {
         for (const resolve of [resolvePluginWebProviders, resolvePluginWebProvidersAsync]) {
@@ -937,26 +869,11 @@ describe("web-provider-runtime-shared", () => {
 
   it("applies the caller allowlist to a registered alternate owner", () => {
     const caller: OpenClawConfig = { plugins: { allow: ["lazy-search"] } };
-    const generationRegistry = createEmptyPluginRegistry();
-    generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
-    generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
-    commitGeneration(
-      generationRegistry,
-      { "lazy-search": false, "prepared-search": true },
-      { "lazy-search": ["shared-search"], "prepared-search": ["shared-search"] },
-    );
-    loadSearchPlugins(() => "shared-search");
-    const deps = resolution({
-      resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-        config: caller,
-        activationSourceConfig: caller,
-        autoEnabledReasons: {},
-        manifestRecords,
-      }),
-      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-        onlyPluginIds ? [...onlyPluginIds] : ["lazy-search", "prepared-search"],
-      mapRegistryProviders: listEntries,
+    const generationRegistry = preparedSearchRegistry({
+      "lazy-search": false,
+      "prepared-search": true,
     });
+    const deps = callerSearchResolution(caller, ["lazy-search", "prepared-search"]);
 
     withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
       expect(
@@ -999,37 +916,18 @@ describe("web-provider-runtime-shared", () => {
             deps,
           ),
         ).toEqual(["on-search:shared-search"]);
-        expect(
-          mocks.loadOpenClawPlugins.mock.calls.map(
-            ([options]) => requireRecord(options).onlyPluginIds,
-          ),
-        ).toEqual([["on-search"]]);
+        expect(loadedPluginScopes()).toEqual([["on-search"]]);
       });
     },
   );
 
   it("applies the caller allowlist to prepared owners of a requested provider", () => {
-    const generationRegistry = createEmptyPluginRegistry();
-    generationRegistry.plugins.push(pluginRecord("prepared-search", "loaded"));
-    generationRegistry.webSearchProviders.push(searchEntry("prepared-search", "shared-search"));
-    commitGeneration(
-      generationRegistry,
-      { "prepared-search": true, "lazy-search": true },
-      { "prepared-search": ["shared-search"], "lazy-search": ["shared-search"] },
-    );
-    loadSearchPlugins(() => "shared-search");
-    const allowLazy = { plugins: { allow: ["lazy-search"] } };
-    const deps = resolution({
-      resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-        config: allowLazy,
-        activationSourceConfig: allowLazy,
-        autoEnabledReasons: {},
-        manifestRecords,
-      }),
-      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-        onlyPluginIds ? [...onlyPluginIds] : ["prepared-search", "lazy-search"],
-      mapRegistryProviders: listEntries,
+    const generationRegistry = preparedSearchRegistry({
+      "prepared-search": true,
+      "lazy-search": true,
     });
+    const allowLazy = { plugins: { allow: ["lazy-search"] } };
+    const deps = callerSearchResolution(allowLazy, ["prepared-search", "lazy-search"]);
 
     withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
       expect(
@@ -1054,17 +952,7 @@ describe("web-provider-runtime-shared", () => {
     });
     loadSearchPlugins();
     const staleConfig = { plugins: { allow: ["pinned-broker", "search-a"] } };
-    const deps = resolution({
-      resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-        config: staleConfig,
-        activationSourceConfig: staleConfig,
-        autoEnabledReasons: {},
-        manifestRecords,
-      }),
-      resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-        onlyPluginIds ? [...onlyPluginIds] : ["pinned-broker", "search-a", "search-b"],
-      mapRegistryProviders: listEntries,
-    });
+    const deps = callerSearchResolution(staleConfig, ["pinned-broker", "search-a", "search-b"]);
 
     withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
       expect(
@@ -1097,17 +985,7 @@ describe("web-provider-runtime-shared", () => {
         "search-b": true,
       });
       loadSearchPlugins();
-      const deps = resolution({
-        resolveBundledResolutionConfig: ({ manifestRecords }) => ({
-          config: caller,
-          activationSourceConfig: caller,
-          autoEnabledReasons: {},
-          manifestRecords,
-        }),
-        resolveCandidatePluginIds: ({ onlyPluginIds }) =>
-          onlyPluginIds ? [...onlyPluginIds] : ["search-a", "search-b"],
-        mapRegistryProviders: listEntries,
-      });
+      const deps = callerSearchResolution(caller, ["search-a", "search-b"]);
 
       withPluginRuntimeGenerationRegistryScope(generationRegistry, () => {
         expect(
@@ -1120,11 +998,9 @@ describe("web-provider-runtime-shared", () => {
           ),
         ).toEqual(loads === 2 ? ["search-b:search-b"] : []);
       });
-      expect(
-        mocks.loadOpenClawPlugins.mock.calls.map(
-          ([options]) => requireRecord(options).onlyPluginIds,
-        ),
-      ).toEqual(loads === 2 ? [["search-a"], ["search-b"], ["search-b"]] : [["search-a"]]);
+      expect(loadedPluginScopes()).toEqual(
+        loads === 2 ? [["search-a"], ["search-b"], ["search-b"]] : [["search-a"]],
+      );
     },
   );
 

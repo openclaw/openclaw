@@ -1,5 +1,22 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+
+export function execNodeLabel(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) {
+    return undefined;
+  }
+  const id = sanitizeTerminalText(value).trim();
+  if (id.startsWith("ssh:")) {
+    try {
+      return `SSH · ${sliceUtf16Safe(sanitizeTerminalText(decodeURIComponent(id.slice(4))), 0, 48)}`;
+    } catch {
+      return undefined;
+    }
+  }
+  return sliceUtf16Safe(id, 0, 64);
+}
 
 const TOOL_CALL_DISPLAY_NAMES = new Set(["dispatch_action", "tool_call"]);
 

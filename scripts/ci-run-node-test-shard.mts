@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   rmSync,
   statSync,
@@ -15,7 +16,7 @@ import {
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -23,6 +24,7 @@ import {
   nodeTestVolumeEnvironment,
 } from "./lib/ci-node-test-groups-codec.mts";
 import type { NodeTestTargetVolume, NodeTestVolume } from "./lib/ci-node-test-inventory.mts";
+import { VITEST_OBSERVATION_CACHE_SUBDIR } from "./lib/ci-test-observation-paths.mts";
 import { resolveCiTestAuditConfig } from "./lib/ci-test-observations.mjs";
 import { relayChildStream } from "./lib/ci-test-output.mts";
 import type { CiTestRuntimePolicy, CiTestRuntimeSelection } from "./lib/ci-test-runtime.mts";
@@ -285,7 +287,11 @@ export function pruneFsModuleCache(root: string, maxBytes = FS_MODULE_CACHE_MAX_
 
   const files: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
   let totalBytes = 0;
+  const observationReal = join(realpathSync(process.cwd()), VITEST_OBSERVATION_CACHE_SUBDIR);
   const visit = (directory: string) => {
+    if (directory === observationReal || directory.startsWith(`${observationReal}${sep}`)) {
+      return;
+    }
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const filePath = join(directory, entry.name);
       if (entry.isDirectory()) {
@@ -305,7 +311,7 @@ export function pruneFsModuleCache(root: string, maxBytes = FS_MODULE_CACHE_MAX_
       }
     }
   };
-  visit(root);
+  visit(realpathSync(root));
 
   const beforeBytes = totalBytes;
   if (totalBytes <= maxBytes) {

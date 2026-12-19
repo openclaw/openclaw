@@ -71,14 +71,9 @@ export async function preparedHarness(
             reclaim({ kind: "repository", repository: options.repository! }, await begin()),
         }
       : {}),
-    isCurrentNodePlacement: (proof, requirement, mode) =>
+    isCurrentNodePlacement: (proof, requirement) =>
       nodeCurrent &&
-      transport.isCurrent(
-        proof,
-        requirement.consumesWorkerSlot,
-        requirement.requiredNodeCommands,
-        mode === "worker-turn",
-      ),
+      transport.isCurrent(proof, requirement.consumesWorkerSlot, requirement.requiredNodeCommands),
   });
   const environmentId = reserve ? "prepared-spare" : harness.ready.environmentId;
   const preparation: WorkerProjectPreparationIdentity = options.preparation ?? {

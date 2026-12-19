@@ -25,7 +25,11 @@ describe("worker placement session admission", () => {
       const finishCleanup = createDeferredCore();
       const controller = new AbortController();
       const terminalError = new Error(`dispatch ${outcome}`);
-      const request = { ...REQUEST, deviceId: "node-one" };
+      const request = {
+        ...REQUEST,
+        deviceId: "node-one",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      };
       const dispatch = vi.fn<DispatchService["dispatch"]>(
         async (current, _report, _authorize, signal) => {
           const active = {
@@ -58,7 +62,7 @@ describe("worker placement session admission", () => {
       const remote = coordinated.dispatch({
         ...request,
         sessionId: "remote",
-        executionMode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
       });
       const otherDevice = coordinated.dispatch({
         ...request,

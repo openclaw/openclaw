@@ -9,7 +9,7 @@ sidebarTitle: "CLI reference"
 ---
 
 This page covers step-by-step onboarding behavior, outputs, and internals.
-For a walkthrough, see [Onboarding (CLI)](/start/wizard). For the full CLI flag
+For a walkthrough, see [Onboarding](/start/onboarding#cli-onboarding). For the full CLI flag
 reference (every `--flag`, non-interactive examples, provider-specific
 commands), see [`openclaw onboard`](/cli/onboard).
 
@@ -34,7 +34,7 @@ including Gateway service installation. The Quick start defaults for access mode
 (full access) and telemetry (consent unset) stay. Neither lane asks you to name
 a single agent: use `--agent-name <name>` if you want the first chat to use a
 name other than Molty.
-See [Guided default](/start/wizard#guided-default).
+See [Guided default](/start/onboarding#guided-default).
 
 The classic wizard (`openclaw onboard --classic`) in local mode walks you through:
 
@@ -563,6 +563,6 @@ support config hot reload apply without restarting the Gateway.
 
 ## Related docs
 
-- Onboarding hub: [Onboarding (CLI)](/start/wizard)
+- Onboarding hub: [Onboarding](/start/onboarding#cli-onboarding)
 - Automation and scripts: [CLI Automation](/start/wizard-cli-automation)
 - Command reference: [`openclaw onboard`](/cli/onboard)

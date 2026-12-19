@@ -472,6 +472,12 @@ export function createCodeModeTools(
         code: input.code,
         assistantTurnId: getAgentToolAssistantTurnId(),
         awaitResults: input.awaitResults,
+        strayKeys: isRecord(args)
+          ? Object.keys(args).filter(
+              (key) =>
+                key !== "command" && !Object.hasOwn(CODE_MODE_EXEC_PARAMETERS.properties, key),
+            )
+          : [],
         signal,
         onUpdate,
         onRuntime: (value) => {
