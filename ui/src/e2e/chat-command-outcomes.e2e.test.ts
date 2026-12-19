@@ -65,7 +65,7 @@ suite.define(() => {
         const correction = page.getByText(message, { exact: true });
         await correction.waitFor();
         const status = page.locator(".chat-group.user", { has: correction }).getByRole("status");
-        await expect.poll(() => status.allTextContents()).toEqual(["Sending…"]);
+        expect(await status.count()).toBe(0);
         const second = "Keep the examples short.";
         await gateway.deferNext("chat.send");
         await composer.fill("/steer " + second);
@@ -76,7 +76,11 @@ suite.define(() => {
           "second correction",
         );
         await gateway.resolveDeferred("chat.send", { runId: secondRunId, status: "started" });
-        await expect.poll(() => page.getByText("Sending…", { exact: true }).count()).toBe(2);
+        await page.getByText(second, { exact: true }).waitFor();
+        const replies = page
+          .locator(".chat-group.user")
+          .getByRole("button", { name: "Reply to message" });
+        await expect.poll(() => replies.count()).toBe(3);
         await gateway.setMethodResponse("chat.history", {
           ...history,
           messages: history.historyMessages,
@@ -101,7 +105,7 @@ suite.define(() => {
           reason: "agent.input.steering",
           updatedAt: Date.now(),
         });
-        await expect.poll(() => page.getByText("Sending…", { exact: true }).count()).toBe(0);
+        await expect.poll(() => replies.count()).toBe(1);
         expect(await correction.count()).toBe(1);
         expect(await page.getByText(second, { exact: true }).count()).toBe(1);
         expect(await page.locator(".chat-steer-now [role=status]").count()).toBe(0);
