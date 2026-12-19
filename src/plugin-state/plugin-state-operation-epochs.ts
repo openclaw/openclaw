@@ -40,13 +40,20 @@ function forgetSettledNamespace(coordinationKey: string, key: string, epoch: Epo
 }
 
 function earlierMutations(epochs: Iterable<Epoch | undefined>) {
-  const waits = new Set<Promise<void>>();
+  let first: Promise<void> | undefined;
+  let waits: Set<Promise<void>> | undefined;
   for (const epoch of epochs) {
-    if (epoch?.settled) {
+    if (!epoch?.settled || first === epoch.settled) {
+      continue;
+    }
+    if (!first) {
+      first = epoch.settled;
+    } else {
+      waits ??= new Set([first]);
       waits.add(epoch.settled);
     }
   }
-  return waits.size > 1 ? Promise.all(waits).then(() => {}) : waits.values().next().value;
+  return waits ? Promise.all(waits).then(() => {}) : first;
 }
 
 export function beginPluginStateMutation(
@@ -66,7 +73,7 @@ export function beginPluginStateMutation(
   for (const epoch of epochs.values()) {
     epoch.revision += 1;
     epoch.pending.add(token);
-    epoch.settled = epoch.settled ? Promise.all([epoch.settled, settled]).then(() => {}) : settled;
+    epoch.settled = epoch.settled ? epoch.settled.then(() => settled) : settled;
   }
   return {
     token,
