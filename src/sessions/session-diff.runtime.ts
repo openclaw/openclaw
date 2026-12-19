@@ -13,7 +13,7 @@ import type { SessionDiffBaseline } from "../config/sessions/types.js";
 import { normalizeGitPathForFilesystem } from "../infra/git-exec.js";
 import type { GitCheckoutDiffInput, GitReadOperations } from "../infra/git-read-operations.js";
 import { hasGitWorkerContext, requestGitWorkerEffect } from "../infra/git-worker-context.js";
-import type { GitWorkerOperations } from "../infra/git-worker-contract.js";
+import type { GitCheckoutDiscovery, GitWorkerOperations } from "../infra/git-worker-contract.js";
 import { isSqliteFilePath } from "../infra/sqlite-file-path.js";
 import { parseDiffInventoryZ, parseNameStatusZ, splitPatchByFile } from "./session-diff-parser.js";
 import {
@@ -55,9 +55,9 @@ async function gitOut(
 
 async function loadCheckoutRevision(
   cwd: string,
-  hasGitDir?: boolean,
+  discovery?: GitCheckoutDiscovery,
 ): Promise<{ root: string; head?: string; branch?: string; objectFormat?: string } | undefined> {
-  const checkout = await readSessionGitCheckout(cwd, hasGitDir);
+  const checkout = await readSessionGitCheckout(cwd, discovery).catch(() => undefined);
   if (!checkout) {
     return undefined;
   }
@@ -325,7 +325,7 @@ type CheckoutDiffResult = GitReadOperations["checkout.diff"]["output"];
 
 export async function collectCheckoutDiff(
   params: GitWorkerOperations["checkout.diff"]["input"],
-  hasGitDir?: boolean,
+  discovery?: GitCheckoutDiscovery,
 ): Promise<CheckoutDiffResult> {
   const empty = (
     unavailableReason?: NonNullable<SessionsDiffResult["unavailableReason"]>,
@@ -335,7 +335,7 @@ export async function collectCheckoutDiff(
     deletions: 0,
     ...(unavailableReason ? { unavailableReason } : {}),
   });
-  const checkout = await loadCheckoutRevision(params.cwd, hasGitDir);
+  const checkout = await loadCheckoutRevision(params.cwd, discovery);
   if (!checkout) {
     return empty("not_git");
   }
@@ -627,9 +627,9 @@ async function collectBaselineCandidates(
 
 export async function collectCheckoutDiffBaseline(
   params: { cwd: string },
-  hasGitDir?: boolean,
+  discovery?: GitCheckoutDiscovery,
 ): Promise<GitReadOperations["checkout.baseline"]["output"]> {
-  const checkout = await loadCheckoutRevision(params.cwd, hasGitDir);
+  const checkout = await loadCheckoutRevision(params.cwd, discovery);
   if (!checkout) {
     return undefined;
   }
@@ -667,6 +667,14 @@ async function fingerprintBaselineCandidates(params: {
   return { files, truncated: files.length !== params.candidates.length };
 }
 
+export function matchesSessionBaselineRoot(
+  stored: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return stored === root || (platform === "win32" && stored.replaceAll("/", "\\") === root);
+}
+
 async function applySessionDiffBaseline(params: {
   baseline: SessionDiffBaseline | undefined;
   checkout: NonNullable<Awaited<ReturnType<typeof loadCheckoutRevision>>>;
@@ -680,7 +688,7 @@ async function applySessionDiffBaseline(params: {
     baseline?.version !== 1 ||
     baseline.sessionId !== params.sessionId ||
     !diff.root ||
-    baseline.root !== diff.root
+    !matchesSessionBaselineRoot(baseline.root, diff.root)
   ) {
     return diff;
   }

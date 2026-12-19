@@ -19,7 +19,10 @@ import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import * as execRunner from "../../process/exec-runner.js";
 import { captureSessionDiffBaseline } from "../../sessions/session-diff.js";
-import { collectCheckoutDiff } from "../../sessions/session-diff.runtime.js";
+import {
+  collectCheckoutDiff,
+  matchesSessionBaselineRoot,
+} from "../../sessions/session-diff.runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import {
@@ -750,6 +753,63 @@ describe("loadSessionDiff", () => {
     }
   });
 
+  it("respects the session's Git ceiling across nested reads and recovers when cleared", async () => {
+    seedRepo({ "note.txt": "initial\n" });
+    repoGit("remote", "add", "origin", "https://github.com/example/project.git");
+    append("note.txt", "edit\n");
+    const ceiling = path.join(repoRoot, "workspaces");
+    const cwd = path.join(ceiling, "one");
+    fs.mkdirSync(cwd, { recursive: true });
+    const alias = path.join(tempDir("openclaw-ceiling-"), "alias");
+    fs.symlinkSync(ceiling, alias, "junction");
+    mockSession(cwd);
+    expect(await checkoutContext(cwd)).toMatchObject({ root: repoRoot });
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", [tempDir("openclaw-other-"), alias].join(path.delimiter));
+    for (const summaryOnly of [false, true]) {
+      expect.soft((await readDiff({ summaryOnly })).unavailableReason).toBe("not_git");
+    }
+    expect.soft(await baseline("s1", cwd)).toBeUndefined();
+    expect.soft(await checkoutContext(cwd)).toBeNull();
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", undefined);
+    expect(await readDiff()).toMatchObject({ root: repoRoot, files: [{ path: "note.txt" }] });
+  });
+
+  it("checks the filesystem boundary before looking for a parent marker", async () => {
+    seedRepo({ "note.txt": "initial\n" });
+    const cwd = path.join(repoRoot, "nested");
+    fs.mkdirSync(cwd);
+    const stat = fs.statSync;
+    vi.spyOn(fs, "statSync").mockImplementation((file, options) => {
+      const result = stat(file, options);
+      if (file === cwd && result) {
+        Object.defineProperty(result, "dev", { value: -1 });
+      }
+      return result;
+    });
+    const lookups = vi.spyOn(fs, "lstatSync");
+    vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", undefined);
+    expect((await collectCheckoutDiff({ cwd })).unavailableReason).toBe("not_git");
+    expect(lookups.mock.calls.some(([file]) => file === path.join(repoRoot, ".git"))).toBe(false);
+    vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", "true");
+    expect((await collectCheckoutDiff({ cwd })).root).toBe(repoRoot);
+  });
+
+  it("retains indexed Git settings for checkout discovery and subsequent reads", async () => {
+    seedRepo({ "note.txt": "initial\n" });
+    repoGit("remote", "add", "origin", "https://github.com/example/project.git");
+    write("new.txt", "new\n");
+    vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "safe.directory");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", repoRoot.replaceAll(path.sep, "/"));
+    expect.soft(await readDiff()).toMatchObject({
+      root: repoRoot,
+      files: [{ path: "new.txt", additions: 1 }],
+    });
+    expect.soft(await baseline()).toMatchObject({ root: repoRoot, files: [{ path: "new.txt" }] });
+    expect(await checkoutContext(repoRoot)).toMatchObject({ root: repoRoot, repo: "project" });
+  });
+
   it("keeps Changes, baselines and pull requests on the physical linked worktree", async () => {
     seedRepo({ ".gitignore": "archive/\n", "note.txt": "initial\n" });
     repoGit("remote", "add", "origin", "https://github.com/example/project.git");
@@ -900,6 +960,14 @@ describe("loadSessionDiff", () => {
     const result = await readDiff();
     expect(filePaths(result)).toEqual(addedPaths);
     expect(result.additions).toBe(0);
+  });
+
+  it("accepts Git's Windows separators only for the same baseline root", () => {
+    const root = String.raw`C:\work\project`;
+    expect(matchesSessionBaselineRoot("C:/work/project", root, "win32")).toBe(true);
+    expect(matchesSessionBaselineRoot("C:/work/other", root, "win32")).toBe(false);
+    expect(matchesSessionBaselineRoot("C:/work/other/../project", root, "win32")).toBe(false);
+    expect(matchesSessionBaselineRoot("/work/project", "/work\\project", "linux")).toBe(false);
   });
 
   it("ignores a baseline from an older session generation", async () => {

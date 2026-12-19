@@ -35,7 +35,11 @@ import type {
   GitWorkerReply,
   GitWorkerResult,
 } from "./git-worker-contract.js";
-import { GIT_WORKER_HOST_BATCH_LIMIT, WORKSPACE_GIT_INPUT_REFUSED } from "./git-worker-contract.js";
+import {
+  captureGitCheckoutDiscovery,
+  GIT_WORKER_HOST_BATCH_LIMIT,
+  WORKSPACE_GIT_INPUT_REFUSED,
+} from "./git-worker-contract.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
@@ -253,6 +257,9 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
         (/^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_CEILING_DIRECTORIES|GIT_DISCOVERY_ACROSS_FILESYSTEM|GIT_NAMESPACE|GIT_SHALLOW_FILE|GIT_GRAFT_FILE|GIT_REPLACE_REF_BASE|GIT_NO_REPLACE_OBJECTS|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_CONFIG_PARAMETERS)$/i.test(
           key,
         ) ||
+          (admitted.type === "checkout.revision" &&
+            /^GIT_CONFIG_COUNT$/i.test(key) &&
+            Number(value) !== 0) ||
           (/^(HOME|XDG_CONFIG_HOME|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM)$/i.test(key) &&
             /[\r\n]/u.test(value))),
     )
@@ -322,7 +329,9 @@ async function executeOperation(
         ? (command.input.sourceCwd ?? command.input.root)
         : contentRoot;
   if (checkoutCwd !== undefined) {
-    command.hasGitDir = Boolean(resolveEnvironmentValue(baseEnv, "GIT_DIR"));
+    if (!branchRead) {
+      command.checkoutDiscovery = captureGitCheckoutDiscovery(baseEnv);
+    }
     for (const key of ["GIT_DIR", "GIT_WORK_TREE"]) {
       const value = resolveEnvironmentValue(baseEnv, key);
       if (value && !path.isAbsolute(value)) {
@@ -438,6 +447,12 @@ async function executeOperation(
                   lowerPriority: contentGit,
                   idleIoPriority: options.idleIoPriority,
                 };
+                if (runOptions.env && checkoutCwd !== undefined) {
+                  runOptions.env = {
+                    GIT_CONFIG_COUNT: resolveEnvironmentValue(baseEnv, "GIT_CONFIG_COUNT"),
+                    ...runOptions.env,
+                  };
+                }
                 if (effect.type === "git.text") {
                   const textOutput = await (options.git?.text ?? runGitBytes)(
                     effect.input.cwd,

@@ -14,7 +14,7 @@ import {
   readGitRefs,
 } from "../infra/git-root.js";
 import { canReadGitFilesystemRefs } from "../infra/git-worker-context.js";
-import type { GitWorkerOperations } from "../infra/git-worker-contract.js";
+import type { GitCheckoutDiscovery, GitWorkerOperations } from "../infra/git-worker-contract.js";
 import { findSessionGitRoot, readSessionGitCheckout } from "../sessions/session-git-checkout.js";
 import { readCheckoutDiffRevision } from "./control-ui-session-diff-revision.js";
 import {
@@ -273,9 +273,9 @@ function readBranchStartedAt(
 export async function readCheckoutGitContext(
   cwd: string,
   githubHost = "github.com",
-  hasGitDir?: boolean,
+  discovery?: GitCheckoutDiscovery,
 ): Promise<GitReadOperations["checkout.context"]["output"]> {
-  const checkout = await readSessionGitCheckout(cwd, hasGitDir);
+  const checkout = await readSessionGitCheckout(cwd, discovery);
   if (!checkout) {
     return null;
   }

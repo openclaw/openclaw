@@ -187,7 +187,7 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
                   readCheckoutGitContext(
                     command.input.root,
                     command.input.githubHost,
-                    command.hasGitDir,
+                    command.checkoutDiscovery,
                   ),
               );
             case "pull-request.branch-comparison":
@@ -201,12 +201,12 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
               );
             case "checkout.diff":
               return import("../sessions/session-diff.runtime.js").then(({ collectCheckoutDiff }) =>
-                collectCheckoutDiff(command.input, command.hasGitDir),
+                collectCheckoutDiff(command.input, command.checkoutDiscovery),
               );
             case "checkout.baseline":
               return import("../sessions/session-diff.runtime.js").then(
                 ({ collectCheckoutDiffBaseline }) =>
-                  collectCheckoutDiffBaseline(command.input, command.hasGitDir),
+                  collectCheckoutDiffBaseline(command.input, command.checkoutDiscovery),
               );
           }
           throw new Error("Unsupported Git worker operation");

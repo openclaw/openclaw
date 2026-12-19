@@ -222,7 +222,11 @@ it.each([
     }
     await fs.writeFile(path.join(root, "draft.txt"), "pre-session draft\n");
     const captured = await collectCheckoutDiffBaseline({ cwd: root });
-    const baseline = captured && { ...captured, sessionId: "s1" };
+    const baseline = captured && {
+      ...captured,
+      root: captured.root.replaceAll(path.sep, "/"),
+      sessionId: "s1",
+    };
     const commands = vi.spyOn(execRunner, "runCommandWithTimeout");
     const sessionPaths = async () =>
       (

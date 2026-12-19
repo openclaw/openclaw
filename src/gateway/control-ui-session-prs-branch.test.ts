@@ -166,6 +166,27 @@ describe("session branch diff stats", () => {
     expect(vi.mocked(globalThis.fetch).mock.calls).toHaveLength(0);
   });
 
+  it("retries checkout discovery after a timeout or spawn failure without a revision change", async () => {
+    await initializeRepo();
+    await connectGithub();
+    const readContext = () => runGitReadOperation({ type: "checkout.context", input: { root } });
+    vi.spyOn(worktreeGit, "runGitBytes")
+      .mockResolvedValueOnce({
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+        code: null,
+        signal: "SIGTERM",
+        killed: true,
+        termination: "timeout",
+        timeoutMs: 120_000,
+        windowsEncoding: null,
+      })
+      .mockRejectedValueOnce(new Error("Git failed to start"));
+    await expect(readContext()).rejects.toThrow("Git did not finish");
+    await expect(readContext()).rejects.toThrow("Git failed to start");
+    await expect(readContext()).resolves.toMatchObject({ root, branch: "main" });
+  });
+
   it("keeps relative Git paths bound to the session folder when counting the whole branch", async () => {
     await initializeFeatureWork({ trackFeature: true });
     await connectGithub();
