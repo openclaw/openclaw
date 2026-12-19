@@ -2342,7 +2342,20 @@ it.each(["missing", "denied", "stopped"] as const)(
         ...createStubTool("knowledge_memory_import_progress"),
         execute: async (_id, _args, signal) => {
           if (outcome === "denied") {
-            return { content: [], details: { status: "denied" } };
+            return {
+              content: [],
+              details: {
+                status: "denied",
+                importSummary: {
+                  complete: true,
+                  read: 0,
+                  saved: 0,
+                  alreadyKnown: 0,
+                  skipped: 0,
+                  unfinished: 0,
+                },
+              },
+            };
           }
           started.resolve();
           await new Promise<void>((_resolve, reject) => {
@@ -2355,7 +2368,13 @@ it.each(["missing", "denied", "stopped"] as const)(
     const cleanup = vi.fn(async () => {});
     context.preparedBackend.cleanup = cleanup;
     const run = runPreparedCliAgent(context);
-    const rejected = expect(run).rejects.toThrow();
+    const rejected = expect(run).rejects.toThrow(
+      outcome === "denied"
+        ? /Memory import was refused/
+        : outcome === "stopped"
+          ? /Import stopped/
+          : /Memory import is unavailable/,
+    );
     if (outcome === "stopped") {
       await started.promise;
       controller.abort(new Error("Import stopped"));

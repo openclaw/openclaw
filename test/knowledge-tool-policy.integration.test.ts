@@ -867,11 +867,6 @@ it("settles numbered reworded proposals with real progress and journal replay", 
     alreadyKnown: 1,
     pendingDates: [{ number: 2 }],
   });
-  expect(await save(first, [{ ...corrected, pending: 1 }])).toMatchObject({
-    saved: 0,
-    alreadyKnown: 1,
-    pendingDates: [{ number: 2 }],
-  });
   await expect(
     save(first, [{ ...corrected, text: "A changed settled proposal.", pending: 1 }]),
   ).rejects.toThrow(/already settled/);

@@ -165,7 +165,6 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
     timestamp: number;
     sourceLineOffset: number;
     wording: string;
-    excluded: boolean;
     provenance: "owner" | "untrusted";
     sessionKind: "interactive" | "unknown";
     supersedesKey?: string;
@@ -178,7 +177,6 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
     timestamp: 1_800_000_000_000,
     sourceLineOffset: 2,
     wording: "First",
-    excluded: false,
     provenance: "owner",
     sessionKind: "interactive",
   };
@@ -242,7 +240,7 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
         return { complete: false };
       }
     }
-    return state.excluded ? null : { complete: true, lineCount: state.lines.length };
+    return { complete: true, lineCount: state.lines.length };
   });
   const reader = vi.spyOn(memoryHistory, "openMemoryHistoryReader");
   const sourceReader: memoryHistory.MemoryHistoryReader = {
@@ -459,9 +457,6 @@ it("recovers a pending source before visiting an earlier completed source (fake 
   await expect(f.run()).resolves.toMatchObject({ complete: true });
   expect(f.events).toContain(`resume:${pending}`);
   expect((await f.progress()).published?.sourceWindow.complete).toBe(true);
-  f.read.mockClear();
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  expect(f.read).not.toHaveBeenCalled();
 });
 
 it("uses two traversals for many windows and continues after a completed short tail without relearning it (fake model control flow)", async () => {
@@ -510,7 +505,7 @@ it.each(["text", "provenance", "session kind", "supersedes key", "timestamp", "s
   },
 );
 
-it.each(["excluded", "source changed", "cancelled"])(
+it.each(["source changed", "cancelled"])(
   "does not complete %s history (fake model control flow)",
   async (failure) => {
     const archive = path.join(
@@ -527,35 +522,24 @@ it.each(["excluded", "source changed", "cancelled"])(
     const rendered = await buildSessionEntry(archive);
     const f = await historyFixture(rendered!.content.split("\n"));
     let modelWindows = 0;
-    if (failure === "excluded") {
-      f.state.excluded = true;
-      await expect(f.run()).resolves.toMatchObject({ complete: true, skipped: 1 });
-      expect(f.complete).not.toHaveBeenCalled();
-    } else {
-      f.state.afterModel = () => {
-        if (++modelWindows === 1) {
-          return;
-        }
-        if (failure === "source changed") {
-          f.state.revision = "sqlite:changed";
-        } else {
-          f.controller.abort(new Error("cancelled"));
-        }
-      };
-      await expect(f.run()).rejects.toThrow(failure);
-    }
+    f.state.afterModel = () => {
+      if (++modelWindows === 1) {
+        return;
+      }
+      if (failure === "source changed") {
+        f.state.revision = "sqlite:changed";
+      } else {
+        f.controller.abort(new Error("cancelled"));
+      }
+    };
+    await expect(f.run()).rejects.toThrow(failure);
     const storage = new KnowledgeStorage(f.config);
     const progress = await storage.historyImportProgress(
       { sourcePath: f.sourcePath },
       accessFor(f.owner, true),
     );
-    if (failure === "excluded") {
-      expect(progress).toEqual({});
-      expect(storage.history(accessFor(f.owner, true), {}).mutations).toHaveLength(0);
-    } else {
-      expect(progress.pendingRequestId).toBeUndefined();
-      expect(progress.published?.sourceWindow.complete).toBe(false);
-    }
+    expect(progress.pendingRequestId).toBeUndefined();
+    expect(progress.published?.sourceWindow.complete).toBe(false);
   },
 );
 

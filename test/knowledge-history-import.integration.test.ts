@@ -98,8 +98,6 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     const note = "The compass label is gold.";
     await fs.writeFile(path.join(f.root, "MEMORY.md"), note);
     Object.assign(f.tool.tool, {
-      sessionKey: AUDIENCE_CHILD_KEY,
-      workspaceDir: f.root,
       sessionId: child.sessionId,
       toolBindings: {
         knowledge_scribe: { kind: "memory", sources: ["memory-md", "sessions"], automatic: true },
@@ -264,14 +262,7 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
       }) + "\n";
     await fs.writeFile(archive, ordinary.map((text) => serialize("user", text)).join(""));
     const f = await historyImport(audience);
-    Object.assign(f.tool.tool, {
-      sessionKey: AUDIENCE_CHILD_KEY,
-      workspaceDir: f.root,
-      sessionId: child.sessionId,
-      toolBindings: {
-        knowledge_scribe: { kind: "memory", sources: ["sessions"], automatic: true },
-      },
-    });
+    f.tool.tool.sessionId = child.sessionId;
     const repeated = "The reference kit is called Copper Wren.";
     const discarded = "This unbound batch result must not be saved.";
     const complete = f.complete.mockImplementation(async (input) => {

@@ -150,6 +150,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     "settles an automatic import %s without submitting an outer model prompt",
     async (outcome) => {
       const { input, promptState, order } = createFixture({ pendingImageCount: 0 });
+      const stopReason = new Error("Import stopped");
       input.attempt.toolBindings = {
         knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
       };
@@ -160,7 +161,20 @@ describe("runEmbeddedAttemptPromptPhase", () => {
         ...createStubTool("knowledge_memory_import_progress"),
         execute: vi.fn(async () => {
           if (outcome === "stopped") {
-            input.runAbortController.abort(new Error("Import stopped"));
+            input.runAbortController.abort(stopReason);
+            return {
+              content: [],
+              details: {
+                importSummary: {
+                  complete: true,
+                  read: 0,
+                  saved: 0,
+                  alreadyKnown: 0,
+                  skipped: 0,
+                  unfinished: 0,
+                },
+              },
+            };
           }
           return { content: [], details: {} };
         }),
@@ -175,7 +189,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       await runEmbeddedAttemptPromptPhase(input, promptState);
 
       expect(mocks.handlePromptError).toHaveBeenCalledWith(
-        expect.objectContaining({ error: expect.any(Error) }),
+        expect.objectContaining({ error: outcome === "stopped" ? stopReason : expect.any(Error) }),
       );
       expect(mocks.submitPrompt).not.toHaveBeenCalled();
       expect(order.at(-1)).toBe("stop-steering");
