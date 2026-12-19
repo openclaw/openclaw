@@ -12,11 +12,29 @@ import {
   testing,
   waitUntilCompleted,
 } from "./code-mode.test-support.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 
 describe.each(["node", "quickjs"] as const)("%s guest contract across checkpoints", (executor) => {
   afterEach(resetCodeModeTestState);
   afterEach(() => vi.restoreAllMocks());
+
+  it("exposes nodes and skills helpers only for tools in the run catalog", async () => {
+    const surface = async (names: string[]) =>
+      (
+        await createCatalogCodeModeHarness(names.map(createStubTool), {
+          codeMode: { executor },
+        }).complete(
+          "return [typeof nodes, typeof skills === 'object' ? Object.keys(skills).sort() : typeof skills];",
+        )
+      ).value;
+    expect(await surface([])).toEqual(["undefined", "undefined"]);
+    expect(await surface(["skills_search"])).toEqual(["undefined", ["list", "search"]]);
+    expect(await surface(["nodes", "skills_read", "skills_search"])).toEqual([
+      "object",
+      ["list", "read", "search"],
+    ]);
+  });
 
   it("executes division after optional keyword and contextual-name properties", async () => {
     const h = createCatalogCodeModeHarness([], { codeMode: { executor } });
