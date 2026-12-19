@@ -602,12 +602,9 @@ export async function runAcpHarnessAttempt(params: {
       startedAt: number;
       kind?: string;
       startArgs?: Record<string, unknown>;
-      title?: string;
-      status?: string;
       loopbackTitle?: boolean;
       rawOutput?: unknown;
       content?: Extract<AcpxRuntimeEvent, { type: "tool_call" }>["content"];
-      text?: string;
     }
   >();
   const awaitUser = async <T>(wait: () => Promise<T>): Promise<T> => {
@@ -1741,27 +1738,7 @@ export async function runAcpHarnessAttempt(params: {
             if (event.content?.length) {
               call.content = event.content;
             }
-            const title = readNonBlankString(event.title);
-            const updateStatus = readNonBlankString(status);
-            const toolText = readNonBlankString(event.text);
-            if (
-              toolText &&
-              ![title, call.title, "tool call"].some(
-                (name) =>
-                  name &&
-                  ((!updateStatus && toolText === name) ||
-                    (updateStatus && toolText === `${name} (${updateStatus})`) ||
-                    (call.status && toolText === `${name} (${call.status})`)),
-              ) &&
-              toolText !== "tool call"
-            ) {
-              call.text = toolText;
-            }
-            call.status = updateStatus ?? call.status;
-            if (title) {
-              call.title = title;
-              call.loopbackTitle ||= openclawToolTitles.has(title);
-            }
+            call.loopbackTitle ||= openclawToolTitles.has(event.title ?? "");
             if (status === "completed" || failed) {
               runningTools.delete(toolCallId);
               const { ServerName, ToolName } = call.startArgs ?? {};
@@ -1782,8 +1759,8 @@ export async function runAcpHarnessAttempt(params: {
                   startArgs: call.startArgs ?? {},
                   startedAt: call.startedAt,
                   ...(failed
-                    ? { error: error || call.text || "Tool failed" }
-                    : { result: rawOutput ?? content ?? call.text }),
+                    ? { error: error || "Tool failed" }
+                    : { result: rawOutput ?? content }),
                 }).catch(() => {});
               }
             } else {

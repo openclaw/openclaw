@@ -3417,7 +3417,7 @@ describe("ACP after_tool_call", () => {
       { ...read, status: "completed", rawOutput: "contents" },
       { ...read, status: "in_progress" },
       { ...read, status: "failed", text: "late failure" },
-      { ...shell, status: "failed", text: "exit 1" },
+      { ...shell, status: "failed", rawOutput: "exit 1" },
       { ...shell, status: "failed", text: "repeat" },
     ]);
     const context = {
@@ -3505,8 +3505,8 @@ describe("ACP after_tool_call", () => {
   it("preserves the latest text when a terminal update supplies only the status", async () => {
     const afterTool = await runStream([
       { ...read, status: "in_progress" },
-      { ...read, text: "line 1" },
-      { ...read, text: "line 2" },
+      { ...read, tag: "tool_call_update", rawOutput: "line 1" },
+      { ...read, tag: "tool_call_update", rawOutput: "line 2" },
       { ...read, tag: "tool_call_update", status: "completed", text: "tool call (completed)" },
     ]);
     expect(afterTool).toHaveBeenCalledExactlyOnceWith(
@@ -3542,7 +3542,7 @@ describe("ACP after_tool_call", () => {
     const content = [{ type: "content", content: { type: "text", text: "note" } }] as const;
     const afterTool = await runStream([
       { ...read, content: [...content] },
-      { ...shell, text: "exit 0" },
+      { ...shell, rawOutput: "exit 0" },
       { ...read, content: [], text: "tool call (completed)", status: "completed" },
       { ...shell, content: [], text: "tool call (completed)", status: "completed" },
     ]);
@@ -3555,7 +3555,7 @@ describe("ACP after_tool_call", () => {
   it("keeps real text when a status uses the latest title but omits the title field", async () => {
     const afterTool = await runStream([
       { ...read, title: "Read", text: "Read (pending)", status: "pending" },
-      { ...read, title: "Read note.txt", text: "note contents" },
+      { ...read, title: "Read note.txt", rawOutput: "note contents" },
       { ...read, title: "  ", text: "tool call" },
       { ...read, text: "Read note.txt (completed)", status: "completed" },
     ]);
@@ -3598,7 +3598,7 @@ describe("ACP after_tool_call", () => {
 
   it("keeps real output through statusless and retitled updates quoting the previous status", async () => {
     const afterTool = await runStream([
-      { ...read, title: "Read", status: "in_progress", text: "real output" },
+      { ...read, title: "Read", status: "in_progress", rawOutput: "real output" },
       { ...read, text: "Read (in_progress)" },
       { ...read, title: "Read note.txt", text: "Read note.txt (in_progress)" },
       { ...read, status: "completed", text: "Read note.txt (in_progress)" },
@@ -3617,6 +3617,36 @@ describe("ACP after_tool_call", () => {
     ]);
     expect(afterTool).not.toHaveBeenCalled();
   });
+
+  it.each(["completed", "failed"] as const)(
+    "never reports an argument summary as the outcome of a %s tool",
+    async (status) => {
+      const args = { command: "true" };
+      const afterTool = await runStream([
+        {
+          ...shell,
+          tag: "tool_call",
+          kind: "execute",
+          title: "Run command",
+          status: "in_progress",
+          rawInput: args,
+          text: "Run command (in_progress): true",
+        },
+        { ...shell, tag: "tool_call_update", status, text: `tool call (${status})` },
+      ]);
+      expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+        {
+          toolName: "execute",
+          toolCallId: shell.toolCallId,
+          runId: "run-1",
+          params: args,
+          durationMs: expect.any(Number),
+          ...(status === "failed" ? { error: "Tool failed" } : {}),
+        },
+        expect.anything(),
+      );
+    },
+  );
 
   it("leaves eager and wrapped OpenClaw MCP calls to the Gateway", async () => {
     const afterTool = await runStream([
@@ -3650,7 +3680,13 @@ describe("ACP after_tool_call", () => {
   it("reports terminal-only updates from other servers, but not anonymous calls", async () => {
     const afterTool = await runStream([
       { type: "tool_call", text: "anonymous", status: "completed" },
-      { ...read, title: "", status: "completed", rawInput: { ServerName: "example" } },
+      {
+        ...read,
+        title: "",
+        status: "completed",
+        rawInput: { ServerName: "example" },
+        rawOutput: "Reading",
+      },
     ]);
     expect(afterTool).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ toolName: "tool", toolCallId: read.toolCallId, result: read.text }),
