@@ -2362,6 +2362,94 @@ it("preserves the stored account and schedule until a Shared owner offer is acce
   });
 });
 
+it.each([
+  [jobInput.schedule, jobInput.delivery],
+  [{ kind: "cron", expr: "0 * * * *", tz: "UTC" }, jobInput.delivery],
+  [jobInput.schedule, undefined],
+  [{ kind: "at", at: "2099-01-01T00:00:00.000Z" }, jobInput.delivery],
+] as const)(
+  "preserves main system event settings through a Shared offer with %j and %j",
+  async (schedule, delivery) => {
+    await withSharedOwner(async ({ admin, source, cron, rpc, readJobs }) => {
+      const owner = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+      const ownerId = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
+      const job = await cron.add(
+        {
+          ...jobInput,
+          enabled: true,
+          schedule,
+          delivery,
+          failureAlert: false,
+          sessionTarget: "main",
+          payload: { kind: "systemEvent", text: "Check the report" },
+        },
+        { createdActor: { type: "human", source: "profile", id: ownerId }, operatorSource: source },
+      );
+      const id = job.id;
+      const destination = { ownerProfileId: "gateway-owner" };
+      const read = async () => {
+        const current = expectDefined((await readJobs()).jobs[0], "stored event");
+        expect(current).toMatchObject({
+          id,
+          enabled: true,
+          schedule: job.schedule,
+          payload: job.payload,
+          sessionTarget: "main",
+          name: job.name,
+        });
+        expect(current.deleteAfterRun).toBe(job.deleteAfterRun);
+        expect(current.delivery).toEqual(delivery);
+        expect(current.state.nextRunAtMs).toBe(job.state.nextRunAtMs);
+        expect(current.state.lastRunAtMs).toBeUndefined();
+        return current;
+      };
+      expect(job.state.nextRunAtMs).toBeDefined();
+      const expectedConfigRevision = resolveCronJobConfigRevision(job);
+      if (schedule.kind === "every" && delivery) {
+        await expect(
+          rpc(owner, {
+            id,
+            expectedConfigRevision,
+            patch: {
+              ...destination,
+              delivery: { mode: "webhook", to: "https://example.org/changed" },
+            },
+          }),
+        ).rejects.toThrow("Save execution changes separately");
+        expect((await read()).pendingOwnerProfileId).toBeUndefined();
+      }
+      await rpc(owner, {
+        id,
+        expectedConfigRevision,
+        patch:
+          schedule.kind === "every" && delivery
+            ? { ...destination, name: job.name, description: "", failureAlert: job.failureAlert }
+            : destination,
+      });
+      const offered = await read();
+      expect(offered.ownerProfileId).toBe(ownerId);
+      expect(offered.pendingOwnerProfileId).toBe(destination.ownerProfileId);
+      expect(offered.operatorSource).toEqual(job.operatorSource);
+      expect(offered.systemEventAccount).toBe("session");
+      expect(offered.failureAlert).toBe(false);
+      await rpc(admin, {
+        id,
+        expectedConfigRevision: resolveCronJobConfigRevision(offered),
+        patch: destination,
+      });
+      const accepted = await read();
+      expect(accepted.ownerProfileId).toBe(destination.ownerProfileId);
+      expect(accepted.pendingOwnerProfileId).toBeUndefined();
+      expect(accepted.systemEventAccount).toBeUndefined();
+      expect(accepted.operatorSource?.source).not.toEqual(source);
+      expect(accepted.operatorSource?.source.snapshot).toMatchObject({
+        profileId: destination.ownerProfileId,
+        openclawIdPrincipal: principal,
+      });
+    });
+  },
+);
+
 it.each(["enabled", "admin", "paused", "save"] as const)(
   "requires deliberate Shared owner transfer with a fresh source (%s)",
   async (mode) => {

@@ -120,7 +120,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     jobs: page.cron().cronJobs,
     reads: page.reads,
     editingJob: page.cron().cronEditingJob,
-    transferConflict: cron.cronTransferConflict,
+    transferConflict: cron.cronTransferConflict?.job,
     cloning: page.cron().cronCloningJob !== null,
     createOpen: page.cron().cronCreateOpen,
     activityOpen: page.activityOpen(),
@@ -131,9 +131,11 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
       cron.cronTransferConflict === undefined
         ? getCronFeedback(cron, "cronNotice")
         : t(
-            cron.cronTransferConflict.configRevision
-              ? "cron.form.transferDraftChanged"
-              : "cron.form.transferDraftUnavailable",
+            {
+              current: "cron.form.transferDraftChanged",
+              unavailable: "cron.form.transferDraftUnavailable",
+              missing: "cron.form.transferDraftMissing",
+            }[cron.cronTransferConflict.status],
           ),
     busy: isCronMutationBlocked(cron, cron.cronEditingJob?.id ?? null),
     toggleSavingJobId:

@@ -126,13 +126,15 @@ export function JobMenu(props: CronJobActionProps & { job: CronJob }) {
 }
 export function EnabledSwitch(
   props: CronJobActionProps &
-    Pick<CronProps, "gateway"> & {
+    Pick<CronProps, "gateway" | "transferConflict"> & {
       job: CronJob;
       compact?: boolean;
     },
 ) {
   const canToggle = () =>
-    props.canManage && (props.job.enabled || canExecuteCronJob(props.gateway, props.job));
+    props.canManage &&
+    !props.transferConflict &&
+    (props.job.enabled || canExecuteCronJob(props.gateway, props.job));
   const stateLabel = () =>
     props.job.state?.autoDisabled
       ? t("cron.detail.autoDisabled")

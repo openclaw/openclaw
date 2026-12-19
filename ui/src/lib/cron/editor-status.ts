@@ -1,3 +1,4 @@
+import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
@@ -33,7 +34,11 @@ type CronStatusRequest = {
 };
 const activeCronStatusRequests = new WeakMap<CronStatusState, CronStatusRequest>();
 
-export function retainCronTransferDraft(state: CronStatusState, current: CronJob | null) {
+export function retainCronTransferDraft(
+  state: CronStatusState,
+  current: CronJob | null,
+  error?: unknown,
+) {
   const selected = state.cronEditingJob;
   if (
     !selected ||
@@ -44,14 +49,23 @@ export function retainCronTransferDraft(state: CronStatusState, current: CronJob
   ) {
     return false;
   }
-  state.cronTransferConflict =
-    current?.id === selected.id && current.configRevision
-      ? current
-      : {
-          ...retireSharedTransferAccess(state.cronTransferConflict ?? selected),
-          configRevision: undefined,
-          canManage: undefined,
-        };
+  if (current?.id === selected.id && current.configRevision) {
+    state.cronTransferConflict = { job: current, status: "current" };
+  } else {
+    const missing = readCronJobNotFoundError(error)?.jobId === selected.id;
+    const previous = state.cronTransferConflict?.job ?? selected;
+    state.cronTransferConflict = {
+      status: missing ? "missing" : "unavailable",
+      job: {
+        ...retireSharedTransferAccess(previous),
+        configRevision: undefined,
+        canManage: undefined,
+        ...(missing
+          ? { pendingOwnerProfileId: undefined, reauthorizationRequired: undefined }
+          : {}),
+      },
+    };
+  }
   return true;
 }
 
@@ -139,9 +153,13 @@ export async function loadCronStatus(
         },
         (error: unknown) => {
           if (ownsSelectedJob()) {
-            retainCronTransferDraft(state, null);
+            retainCronTransferDraft(state, null, error);
             state.cronEditingJob = retireSharedTransferAccess(selectedJob);
-            if (request.reportErrors && (!opts?.coalesce || !request.queued)) {
+            if (
+              state.cronTransferConflict?.status !== "missing" &&
+              request.reportErrors &&
+              (!opts?.coalesce || !request.queued)
+            ) {
               state.cronError = formatUiError(error);
             }
           }

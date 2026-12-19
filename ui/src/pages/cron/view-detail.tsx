@@ -105,7 +105,12 @@ export function DetailView(
         <div id="cron-detail-panel" class="cron-tab-panel">
           {editing() ? (
             <>
-              <Editor {...props} mode={props.mode} phoneLayout={phoneLayout()} />
+              <Editor
+                {...props}
+                mode={props.mode}
+                phoneLayout={phoneLayout()}
+                selectedJob={selectedJob()}
+              />
               <CronSuggestionLists {...props} />
             </>
           ) : (
@@ -241,13 +246,7 @@ function DetailHeader(
       >
         {(job) => (
           <div class="cron-detail-actions">
-            {props.canManage ? (
-              <EnabledSwitch
-                {...props}
-                canManage={props.transferConflict === undefined}
-                job={job}
-              />
-            ) : undefined}
+            {props.canManage ? <EnabledSwitch {...props} job={job} /> : undefined}
             {props.editing ? (
               <EditorActions {...props} mode="job" onCancel={() => props.onCancelEdit()} />
             ) : props.canManage && !props.transferConflict ? (

@@ -82,9 +82,10 @@ pause, delete, or transfer eligible jobs with `operator.write`.
 
 Change **Agent** > **Owner**. Paused jobs stay paused.
 Active jobs transfer immediately when admins choose their personal profile
-or changing only the owner preserves the recipient's personal authorization.
-Otherwise, ownership and schedule stay unchanged pending acceptance.
-Save or discard edits. For conflicts, copy edits and choose **Cancel** to review current settings.
+or owner-only changes preserve the recipient's personal authorization.
+Pending acceptance, ownership and schedule stay unchanged.
+Save or discard edits. On conflict, copy edits before **Cancel**
+to review settings or exit if the job disappeared.
 Owners can cancel. **Accept and use my account** preserves the next run without starting one.
 Suspended offers stay visible. Reauthorize before accepting or canceling.
 

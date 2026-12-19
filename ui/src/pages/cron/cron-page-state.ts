@@ -777,11 +777,18 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onOpenJobSettings: (job: CronJob) =>
       context().navigate("cron", { search: `?job=${encodeURIComponent(job.id)}&tab=settings` }),
     onCancelEdit: () => {
-      const current = cron.cronTransferConflict;
-      if (current && !current.configRevision) {
+      const conflict = cron.cronTransferConflict;
+      if (conflict?.status === "missing") {
+        closePanel();
+        rememberSectionLocation(context().gateway, "automations", null);
+        context().replace("cron", { search: "" });
+        return;
+      }
+      if (conflict?.status === "unavailable") {
         void presentation.refreshStatus({});
         return;
       }
+      const current = conflict?.job;
       const job = current ?? cron.cronEditingJob;
       if (job && (current || canManageJob(job))) {
         startCronEdit(cron, job);

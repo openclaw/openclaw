@@ -208,6 +208,8 @@ const enCron = {
       transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
       transferDraftChanged:
         "The automation changed. Your edits are still here. Copy what you want to keep, then choose Cancel to discard your edits and review the latest settings.",
+      transferDraftMissing:
+        "This automation is no longer available. Your edits are still here. Copy what you want to keep, then choose Cancel to discard your edits and return to Automations.",
       transferDraftUnavailable:
         "Your edits are still here. When connected, choose Cancel to retry loading the latest settings. This keeps your draft.",
       ownerUnassigned: "Unassigned",
