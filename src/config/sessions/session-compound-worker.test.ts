@@ -558,10 +558,8 @@ it("commits a pending-input turn with zero host SQL", async () => {
       expect(readCommittedTranscriptMessageSequence(turn.appendedMessages[0]!)).toBe(1);
       expect(pending!.state).toBe("consumed");
       expect(sql.queries, `T1 host SQL observations: ${sql.queries.length}`).toEqual([]);
-      expect(grantStates.length).toBeGreaterThan(0);
       expect(new Set(grantStates)).toEqual(new Set(["queued"]));
       expect(committed).toHaveBeenCalledOnce();
-      expect(observedCustody.length).toBeGreaterThan(0);
       expect(new Set(observedCustody)).toEqual(new Set(["consumed"]));
       expect(turnRequests.length, "pending-input promotion request budget").toBeLessThanOrEqual(2);
     } finally {
