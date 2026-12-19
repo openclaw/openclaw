@@ -8,7 +8,11 @@ import {
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { ExecElevatedDefaults } from "../agents/bash-tools.exec-types.js";
 import type { DelegationCapability } from "../agents/delegation-capability.js";
-import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-defaults.js";
+import type {
+  ExecNotifyOverrides,
+  ExecPolicyOverrides,
+  ExecSessionDefaults,
+} from "../agents/exec-defaults.js";
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
@@ -111,7 +115,7 @@ export type McpLoopbackRequestContext = {
   nodeExecAllowed?: boolean;
   execSession?: ExecSessionDefaults;
   sessionProjectMoveEligible?: boolean;
-  execOverrides?: ExecPolicyOverrides & { mode?: ExecMode };
+  execOverrides?: ExecPolicyOverrides & ExecNotifyOverrides & { mode?: ExecMode };
   bashElevated?: ExecElevatedDefaults;
   trigger?: string;
   approvalReviewerDeviceId?: string;

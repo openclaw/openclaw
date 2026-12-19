@@ -29,7 +29,7 @@ import type { EmbeddedAgentExecutionPhase } from "../embedded-agent-runner/execu
 import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import type { SessionForkRequest } from "../embedded-agent-runner/session-fork-request.js";
-import type { ExecPolicyOverrides } from "../exec-defaults.js";
+import type { ExecNotifyOverrides, ExecPolicyOverrides } from "../exec-defaults.js";
 import type { AgentExecutionAuthBinding } from "../execution-auth-binding.js";
 import type { FailoverReason } from "../failover/signal.js";
 import type { PreparedQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
@@ -122,7 +122,7 @@ export type RunCliAgentParams = Pick<
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
-  execOverrides?: ExecPolicyOverrides;
+  execOverrides?: ExecPolicyOverrides & ExecNotifyOverrides;
   cronCreatorCallerOrigin?: CronScheduledToolCallerOrigin;
   cliToolAvailability?: {
     native: string[];

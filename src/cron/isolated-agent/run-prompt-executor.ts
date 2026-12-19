@@ -421,6 +421,9 @@ export function createCronPromptExecutor(
           runOptions.cyberAccessProgram ??
           params.job.cyberAccessProgram ??
           params.cronSession.sessionEntry.cyberAccessProgram;
+        const execOverrides = params.suppressExecNotifyOnExit
+          ? { notifyOnExit: false, notifyOnExitEmptySuccess: false }
+          : undefined;
         if (cliExecution) {
           const allowCliAuthProfileForwarding = cliBackendAcceptsAuthProfileForwarding({
             provider: executionProvider,
@@ -502,6 +505,7 @@ export function createCronPromptExecutor(
                   cliSessionBinding: guardedCliSessionBinding,
                   cliSessionBindingFacts: params.cliSessionBindingFacts,
                   toolsAllow: resolveCliRuntimeToolsAllow(params.agentPayload?.toolsAllow),
+                  execOverrides,
                   abortSignal: cliAbortSignal,
                 });
                 const classification = runOptions.classifyResult(candidateResult);
@@ -569,12 +573,7 @@ export function createCronPromptExecutor(
           scheduledRuntimeAuthorityRecoveryRequired:
             params.job.runtimeAuthorityRecoveryRequired === true,
           execSession: params.cronSession.sessionEntry,
-          execOverrides: params.suppressExecNotifyOnExit
-            ? {
-                notifyOnExit: false,
-                notifyOnExitEmptySuccess: false,
-              }
-            : undefined,
+          execOverrides,
           deferTerminalLifecycle: true,
           onAgentEvent: params.lifecycle.note,
           disableMessageTool: !sourceDelivery.messageTool.enabled,
