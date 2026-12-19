@@ -7,7 +7,13 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import {
+  agent,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} from "@agentclientprotocol/sdk";
 
 const directory = process.argv[2];
 const modelControls = process.argv.slice(3).includes("--model-controls");
@@ -140,6 +146,9 @@ agent()
   })
   .onRequest(methods.agent.session.load, async ({ params: { sessionId, mcpServers } }) => {
     const state = JSON.parse(await fs.readFile(file(sessionId), "utf8"));
+    if (process.argv.includes("--persist-on-prompt") && !state.history.length) {
+      throw RequestError.sessionNotFound(sessionId);
+    }
     state.loadedMcpServers = mcpServers;
     if (forgetConfigOnLoad) {
       Object.assign(state, { tone: "plain", mode: "normal", controlsAfterLoad: [] });
