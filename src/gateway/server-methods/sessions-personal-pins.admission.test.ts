@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as preferences from "../../state/user-preferences.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { sessionMutationHandlers } from "./sessions-mutations.js";
@@ -28,18 +29,11 @@ const scope = (sessionKey: string) => ({ agentId: "main", sessionKey });
 async function fixture() {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-            sessions: { others: "invited" },
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+      sessions: { others: "invited" },
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   const viewer = ensureProfileForEmail("viewer@pin-admission.test").id;

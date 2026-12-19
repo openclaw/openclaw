@@ -40,6 +40,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
@@ -359,14 +360,11 @@ describe("OpenAI-compatible operator run authority", () => {
             fixture.host.current = createGatewayRequestContext(makeContextParams());
           } else {
             const restricted: OpenClawConfig = {
-              gateway: {
-                roles: {
-                  default: "blocked",
-                  definitions: {
-                    blocked: { sessions: { others: "none" }, agents: [], scopes: [] },
-                  },
-                },
-              },
+              gateway: gatewayWithRole("blocked", {
+                sessions: { others: "none" },
+                agents: [],
+                scopes: [],
+              }),
             };
             committed = restricted;
           }
