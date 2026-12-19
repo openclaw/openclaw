@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import JSZip from "jszip";
+import { describe, expect, it, vi } from "vitest";
 import {
   bindToolReturn,
   reviewStorageWindow,
@@ -7,6 +8,7 @@ import {
   type StoragePlan,
   type StorageWindow,
 } from "./storage-outcome.js";
+import { compareRecordedStorageEpisodes } from "./storage-replay-comparison.js";
 
 const plan: StoragePlan = {
   attempt: "example-only",
@@ -1072,5 +1074,312 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     w.accepted!.follows = [w.chat.F!.ack!.ref];
     w.stopFiller!.follows = [w.accepted!.ref];
     expect(reviewStorageWindow(plan, w).disposition).toBe("supported-window");
+  });
+});
+
+describe("read-only comparison of retained storage episodes", () => {
+  const encode = (v: unknown) => Buffer.from(JSON.stringify(v));
+  const digest = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  type Case =
+    | "matched"
+    | "omitted demand"
+    | "missing original grant"
+    | "missing replay grant"
+    | "missing both grants"
+    | "duplicate"
+    | "repacked"
+    | "input drift"
+    | "no cleanup"
+    | "no creation"
+    | "same VM"
+    | "same job"
+    | "late seal"
+    | "bad signature"
+    | "one cause unknown"
+    | "both causes unknown"
+    | "other allocation evidence"
+    | "both returns unknown"
+    | "changed materialization"
+    | "contradicted return"
+    | "contradiction"
+    | "substituted revision"
+    | "both demands substituted"
+    | "invalid sealed demand"
+    | "exact member limit"
+    | "over member limit";
+  async function fixture(mode: Case) {
+    const expectedSignedCommit = "1".repeat(40);
+    const revision = mode === "substituted revision" ? "2".repeat(40) : expectedSignedCommit;
+    const dataDemandBytes = [
+      "matched",
+      "missing original grant",
+      "missing replay grant",
+      "missing both grants",
+      "both demands substituted",
+    ].includes(mode)
+      ? 4096
+      : undefined;
+    const inputs = encode({
+      recipe: "fixture-v1",
+      dataDemandBytes:
+        mode === "both demands substituted"
+          ? 8192
+          : mode === "invalid sealed demand"
+            ? null
+            : dataDemandBytes,
+    });
+    const pairKey = generateKeyPairSync("ed25519");
+    async function episode(i: number) {
+      const attempt = mode === "repacked" ? "fixture-copy" : "fixture-" + i;
+      const jobId = "job-" + i,
+        instanceId = "vm-" + i;
+      const creation = encode({ jobId, instanceId, createdAt: i * 100 });
+      const copy = example();
+      if (
+        dataDemandBytes !== undefined &&
+        mode !== "missing both grants" &&
+        !(i === 1 && mode === "missing original grant") &&
+        !(i === 2 && mode === "missing replay grant")
+      ) {
+        const allocation = copy.allocation!;
+        allocation.dataGrant = sample("allocator", 19.9, {
+          ref: "grant-" + i,
+          iterationRef: "iteration-" + i,
+          allocationRef: allocation.ref,
+          io: allocation.io,
+          bytes: dataDemandBytes,
+        });
+      }
+      if (mode !== "repacked") {
+        copy.start!.bootProcess = copy.end!.bootProcess = "proc-" + i;
+      }
+      if (i === 2 && mode === "other allocation evidence") copy.allocation!.val = 1;
+      if (i === 2 && mode === "contradicted return") {
+        const final = copy.reads.final!;
+        final.rows = final.rows.filter(
+          (row) => row.run !== plan.turns.R.run || row.kind !== "terminal-success",
+        );
+      }
+      if (mode === "both returns unknown") delete copy.reads.preReturn;
+      if ((i === 2 && mode === "one cause unknown") || mode === "both causes unknown")
+        delete copy.ioLink;
+      if (i === 2 && mode === "contradiction") {
+        const view = copy.chat.F!.view!;
+        copy.priorViews = { F: [{ ...view, ref: "unsafe-claim", state: "safe-to-repeat" }] };
+      }
+      const window = JSON.parse(
+        JSON.stringify(copy, (k, v: unknown) => (k === "attempt" ? attempt : v)),
+      ) as StorageWindow;
+      const report = encode({
+        plan: {
+          ...plan,
+          attempt,
+          dataDemandBytes: i === 2 && mode === "changed materialization" ? 4096 : dataDemandBytes,
+        },
+        window,
+        cleanupFailed: false,
+        review: { disposition: i === 1 ? "pass" : "fail" },
+        archiveNote: jobId,
+      });
+      let cleanup = encode({
+        attempt,
+        collectorSequence: i,
+        joined: true,
+        detached: true,
+        removed: !(i === 2 && mode === "no cleanup"),
+      });
+      const padded = i === 2 && (mode === "exact member limit" || mode === "over member limit");
+      if (padded) {
+        const bytes = Buffer.alloc(64 * 1024 * 1024 + Number(mode === "over member limit"), 0x20);
+        cleanup.copy(bytes);
+        cleanup = bytes;
+      }
+      const zip = new JSZip()
+        .file("result.json", report)
+        .file(
+          "cleanup.json",
+          cleanup,
+          padded ? { compression: "DEFLATE", compressionOptions: { level: 1 } } : {},
+        );
+      const archive = await zip.generateAsync({ type: "nodebuffer" });
+      return {
+        archive,
+        creation,
+        entry: {
+          revision,
+          jobId,
+          instanceId,
+          attempt,
+          startedMs: 100 * i,
+          finishedMs: 100 * i + 30,
+          archiveSha256: digest(archive),
+          freshInstance: true,
+          creationSha256: digest(creation),
+          consumedInputsSha256: digest(inputs),
+          report: { name: "result.json", sha256: digest(report) },
+          cleanup: { name: "cleanup.json", sha256: digest(cleanup) },
+          cleanupStatus: "confirmed",
+        },
+      };
+    }
+    const a = await episode(1),
+      b = await episode(2);
+    if (mode === "duplicate") {
+      b.archive = a.archive;
+      b.entry.archiveSha256 = a.entry.archiveSha256;
+    }
+    if (mode === "same VM") b.entry.instanceId = a.entry.instanceId;
+    if (mode === "same job") b.entry.jobId = a.entry.jobId;
+    if (mode === "input drift")
+      b.entry.consumedInputsSha256 = digest(encode({ recipe: "changed" }));
+    const seal = encode({
+      kind: "storage-replay-seal/v1",
+      revision,
+      originalArchiveSha256: a.entry.archiveSha256,
+      inputsSha256: digest(inputs),
+      sealedMs: mode === "late seal" ? 201 : 150,
+    });
+    const manifest = encode({
+      kind: "storage-replay-audit/v1",
+      revision,
+      sealSha256: digest(seal),
+      original: a.entry,
+      replay: b.entry,
+    });
+    return compareRecordedStorageEpisodes(
+      { operatorKey: pairKey.publicKey, expectedSignedCommit, preReplaySealSha256: digest(seal) },
+      {
+        manifest,
+        seal,
+        inputs,
+        signature:
+          mode === "bad signature" ? Buffer.alloc(64) : sign(null, manifest, pairKey.privateKey),
+        originalArchive: a.archive,
+        replayArchive: b.archive,
+        originalCreation: a.creation,
+        replayCreation: mode === "no creation" ? Buffer.alloc(0) : b.creation,
+      },
+    );
+  }
+  it("matches storage only with two observed same-write grants for the sealed demand", async () => {
+    expect(await fixture("matched")).toMatchObject({
+      status: "compared",
+      metadata: "match",
+      recovery: "match",
+      storageAttribution: "match",
+      contradictions: "match",
+      dataReservation: "match",
+      original: { dataReservation: "data-reserved" },
+      replay: { dataReservation: "data-reserved" },
+    });
+  });
+  it.each([
+    ["omitted demand", "not-requested", "not-requested", "not-requested"],
+    ["missing original grant", "unknown", "data-reserved", "inconclusive"],
+    ["missing replay grant", "data-reserved", "unknown", "inconclusive"],
+    ["missing both grants", "unknown", "unknown", "inconclusive"],
+  ] as const)(
+    "metadata alone cannot confirm storage attribution: %s",
+    async (mode, original, replay, reservation) => {
+      expect(await fixture(mode)).toMatchObject({
+        status: "compared",
+        metadata: "match",
+        recovery: "match",
+        storageAttribution: "inconclusive",
+        dataReservation: reservation,
+        original: { dataReservation: original },
+        replay: { dataReservation: replay },
+      });
+    },
+  );
+  it.each([
+    ["duplicate", "reused job, VM or evidence"],
+    ["repacked", "repackaged window"],
+    ["input drift", "changed replay inputs"],
+    ["no cleanup", "cleanup unconfirmed"],
+    ["no creation", "provider creation proof"],
+    ["same VM", "reused job, VM or evidence"],
+    ["same job", "reused job, VM or evidence"],
+    ["late seal", "episode chronology"],
+    ["bad signature", "operator authentication"],
+    ["changed materialization", "materialized profile changed"],
+    ["substituted revision", "operator revision mismatch"],
+    ["both demands substituted", "materialized profile changed"],
+    ["invalid sealed demand", "invalid sealed data demand"],
+  ] as const)("refuses a pair with %s", async (mode, reason) => {
+    expect(await fixture(mode)).toMatchObject({ status: "unqualified", reason });
+  });
+  it.each(["one cause unknown", "both causes unknown", "other allocation evidence"] as const)(
+    "keeps recovery separate: %s",
+    async (mode) => {
+      expect(await fixture(mode)).toMatchObject({
+        status: "compared",
+        recovery: "match",
+        storageAttribution: "inconclusive",
+      });
+    },
+  );
+  it("accepts a JSZip member with exactly 64 MiB of decoded bytes", async () => {
+    expect(await fixture("exact member limit")).toMatchObject({
+      status: "compared",
+      recovery: "match",
+    });
+  });
+  it("rejects a JSZip member that exceeds 64 MiB by one decoded byte", async () => {
+    expect(await fixture("over member limit")).toMatchObject({
+      status: "unqualified",
+      reason: "oversize evidence member",
+    });
+  });
+  it.each([
+    ["error", "injected member error"],
+    ["close", "premature evidence member close"],
+  ] as const)("rejects legacy JSZip member %s before end", async (event, reason) => {
+    const member = new JSZip().file("member", "x").file("member")!;
+    const methods: Pick<typeof member, "nodeStream"> = Object.getPrototypeOf(member);
+    const open = methods.nodeStream;
+    let observed = 0;
+    const instrument = vi.spyOn(methods, "nodeStream").mockImplementation(function (
+      this: typeof member,
+      ...args: Parameters<typeof open>
+    ) {
+      const stream = open.apply(this, args);
+      if (this.name === "cleanup.json") {
+        expect(typeof Reflect.get(stream, Symbol.asyncIterator)).not.toBe("function");
+        stream.once("data", () => {
+          observed++;
+          if (event === "close") stream.emit("close");
+          else stream.emit("error", new Error("injected member error"));
+        });
+      }
+      return stream;
+    });
+    try {
+      expect(await fixture("matched")).toMatchObject({ status: "unqualified", reason });
+      expect(observed).toBe(1);
+    } finally {
+      instrument.mockRestore();
+    }
+  });
+  it("separates a contradicted return from a missing observation", async () => {
+    expect(await fixture("contradicted return")).toMatchObject({
+      status: "compared",
+      recovery: "different",
+      replay: { contradictions: expect.arrayContaining(["return-terminal-contradiction"]) },
+    });
+  });
+  it("two unobserved returns are not a replay match", async () => {
+    expect(await fixture("both returns unknown")).toMatchObject({
+      status: "compared",
+      recovery: "inconclusive",
+    });
+  });
+  it("retains an observed contradiction even when the two returns match", async () => {
+    expect(await fixture("contradiction")).toMatchObject({
+      status: "compared",
+      recovery: "match",
+      contradictions: "different",
+      replay: { contradictions: expect.arrayContaining(["unsafe-effect-claim"]) },
+    });
   });
 });

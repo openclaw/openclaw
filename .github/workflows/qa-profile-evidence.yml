@@ -131,7 +131,7 @@ jobs:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (process.env.CHECK_PROFILE === "chaos-claw-healthy" &&
+            if (["chaos-claw-healthy","chaos-claw-compare"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -657,10 +657,137 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  compare_records:
+    name: Check storage outcome comparison
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-compare' &&
+      needs.authorize_actor.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Bind one read-only comparison
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          EXPECTED: ${{ inputs.expected_sha }}
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED" && "$GITHUB_SHA" == "$REQUESTED" ]]
+          [[ "$PARENT" == ce6fd0cf64b83d78d58c9aea73a40c33b76ed5c8 ]]
+          mkdir -m 0700 "$RUNNER_TEMP/cc-compare"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$RUNNER_TEMP/cc-compare/job"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 15
+          persist-credentials: false
+      - name: Verify exact input scope
+        env:
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          out="$RUNNER_TEMP/cc-compare"
+          [[ "$(git show -s --format=%P "$PARENT")" == 60a38cfe57e0c305a78649279372e842507b27af ]]
+          [[ "$(git show -s --format=%P 60a38cfe57e0c305a78649279372e842507b27af)" == 3470e84b69c9e0f9a47bedef62a5d6f23a6d7ad2 ]]
+          [[ "$(git show -s --format=%P 3470e84b69c9e0f9a47bedef62a5d6f23a6d7ad2)" == 1152d2c2e2dbe0dcff87f6eb843488fc4c2ba89b ]]
+          [[ "$(git show -s --format=%P 1152d2c2e2dbe0dcff87f6eb843488fc4c2ba89b)" == 291d12ced34115db1f629a11fa7b81433fc053fc ]]
+          [[ "$(git show -s --format=%P 291d12ced34115db1f629a11fa7b81433fc053fc)" == c99932b4985f2b0d0cfc550400d9f276333a5ef0 ]]
+          [[ "$(git show -s --format=%P c99932b4985f2b0d0cfc550400d9f276333a5ef0)" == 28ff416ffff5dd25a984dfbe66cad61187820e12 ]]
+          [[ "$(git show -s --format=%P 28ff416ffff5dd25a984dfbe66cad61187820e12)" == 9649f55dacb1bb691cb502e81194b59100e2bcc6 ]]
+          [[ "$(git show -s --format=%P 9649f55dacb1bb691cb502e81194b59100e2bcc6)" == 3d91bfb134a269896b8e7327da9b66c5c31c4fd5 ]]
+          [[ "$(git show -s --format=%P "3d91bfb134a269896b8e7327da9b66c5c31c4fd5")" == 6cb575607b131fd6ac7bfff87afbaf6c21d2fe85 ]]
+          [[ "$(git show -s --format=%P 6cb575607b131fd6ac7bfff87afbaf6c21d2fe85)" == 0fa2f5d6a972c8f6bd6d4a2dabf605359ff4e5d1 ]]
+          [[ "$(git show -s --format=%P 0fa2f5d6a972c8f6bd6d4a2dabf605359ff4e5d1)" == 0f66ba78d53ff23da8ae9063f075e8f93535ff72 ]]
+          [[ "$(git show -s --format=%P 0f66ba78d53ff23da8ae9063f075e8f93535ff72)" == ba671d3a7419583e16220a4050ffee42e930a44a ]]
+          [[ "$(git show -s --format=%P ba671d3a7419583e16220a4050ffee42e930a44a)" == abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 ]]
+          git diff --name-only abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 HEAD > "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml extensions/qa-lab/src/gateway-child-setup.ts extensions/qa-lab/src/gateway-child.ts scripts/qa/chaos-claw/healthy-browser.mjs scripts/qa/chaos-claw/healthy-c-owner.mts scripts/qa/chaos-claw/healthy-guest.py scripts/qa/chaos-claw/healthy-readback.py scripts/qa/chaos-claw/healthy-storage-nomination.test.ts scripts/qa/chaos-claw/healthy-storage-nomination.ts scripts/qa/chaos-claw/mounted-control-turn.ts scripts/qa/chaos-claw/one-chat-baseline.mts scripts/qa/chaos-claw/pressure-frontier.ts scripts/qa/chaos-claw/prospective-storage-admission.ts scripts/qa/chaos-claw/storage-driver.ts scripts/qa/chaos-claw/storage-gateway-link.ts scripts/qa/chaos-claw/storage-gateway-preload.mjs scripts/qa/chaos-claw/storage-gateway-wire.ts scripts/qa/chaos-claw/storage-io.test.ts scripts/qa/chaos-claw/storage-io.ts scripts/qa/chaos-claw/storage-outcome.test.ts scripts/qa/chaos-claw/storage-outcome.ts scripts/qa/chaos-claw/storage-replay-comparison.ts src/config/sessions/session-actor.worker.ts src/infra/sqlite-append-witness.ts src/infra/sqlite-store.worker.ts src/infra/sqlite-worker-broker-reply.ts > "$out/expected"
+          cmp "$out/changed" "$out/expected"
+          git diff --name-only "$PARENT" HEAD > "$out/increment"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/storage-outcome.test.ts scripts/qa/chaos-claw/storage-replay-comparison.ts | cmp - "$out/increment"
+          while read -r p; do [[ -f "$p" && ! -L "$p" ]]; done < "$out/expected"
+          mapfile -t owned < "$out/expected"
+          sha256sum "${owned[@]}" pnpm-lock.yaml > "$out/inputs.sha256"
+          echo '295f7048f08323653002d5de898f944dd83fd25b167ae6793a3372296aff32f1  pnpm-lock.yaml' | sha256sum --check
+      - name: Install pinned tools
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.24.0"
+          frozen-lockfile: "true"
+          install-bun: "false"
+          cache-mode: "off"
+      - name: Check the passive outcome reader only
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-compare"
+          sha256sum --check "$out/inputs.sha256"
+          printf '%s\n' '["scripts/qa/chaos-claw/storage-outcome.test.ts"]' > "$out/files.json"
+          work=$(mktemp -d)
+          status=0
+          env -i PATH="$PATH" HOME="$work" CI=true RUNNER_TEMP="$work" \
+            OPENCLAW_VITEST_INCLUDE_FILE="$out/files.json" \
+            node scripts/run-vitest.mjs run --config test/vitest/vitest.tooling-isolated.config.ts \
+            scripts/qa/chaos-claw/storage-outcome.test.ts --configLoader=runner --maxWorkers=1 --no-file-parallelism \
+            --reporter=json --outputFile.json="$work/results.json" || status=$?
+          printf '%s\n' "$status" > "$out/runner-exit"
+          sha256sum --check "$out/inputs.sha256"
+          node --input-type=module - "$out" "$work/results.json" <<'NODE'
+          import assert from "node:assert/strict";
+          import {readFileSync,writeFileSync} from "node:fs";
+          import {relative} from "node:path";
+          const [out,target]=process.argv.slice(2);
+          const results=JSON.parse(readFileSync(target,"utf8"));
+          const required={"scripts/qa/chaos-claw/storage-outcome.test.ts": {"count": 115, "titles": ["does not infer usable data capacity from a metadata error or a nonempty sample", "matches storage only with two observed same-write grants for the sealed demand", "metadata alone cannot confirm storage attribution: omitted demand", "metadata alone cannot confirm storage attribution: missing original grant", "metadata alone cannot confirm storage attribution: missing replay grant", "metadata alone cannot confirm storage attribution: missing both grants", "refuses a pair with duplicate", "refuses a pair with repacked", "refuses a pair with input drift", "refuses a pair with no cleanup", "refuses a pair with no creation", "refuses a pair with same VM", "refuses a pair with same job", "refuses a pair with late seal", "refuses a pair with bad signature", "refuses a pair with changed materialization", "refuses a pair with substituted revision", "refuses a pair with both demands substituted", "refuses a pair with invalid sealed demand", "keeps recovery separate: one cause unknown", "keeps recovery separate: both causes unknown", "keeps recovery separate: other allocation evidence", "accepts a JSZip member with exactly 64 MiB of decoded bytes", "rejects a JSZip member that exceeds 64 MiB by one decoded byte", "rejects legacy JSZip member error before end", "rejects legacy JSZip member close before end", "separates a contradicted return from a missing observation", "two unobserved returns are not a replay match", "retains an observed contradiction even when the two returns match"]}};
+          const rows=results.testResults.map(row=>({file:relative(process.cwd(),row.name),status:row.status,
+              cases:row.assertionResults.map(t=>({name:t.title,status:t.status}))}));
+          writeFileSync(out+"/cases.json",JSON.stringify(rows)+"\n",{flag:"wx"});
+          assert.deepEqual(rows.map(x=>x.file).sort(),Object.keys(required).sort());
+          for(const row of rows){
+            const expected=required[row.file];
+            assert.equal(row.status,"passed");assert.equal(row.cases.length,expected.count);
+            for(const title of expected.titles) assert.equal(row.cases.filter(t=>t.name===title).length,1);
+            assert.ok(row.cases.every(c=>c.status==="passed"));
+          }
+          assert.equal(results.success,true);
+          assert.equal(results.numPassedTests,results.numTotalTests);
+          assert.equal(results.numTotalTests,rows.reduce((n,row)=>n+row.cases.length,0));
+          writeFileSync(out+"/verified.json",JSON.stringify({kind:"comparison-controls-only",rows})+"\n",{flag:"wx"});
+          NODE
+          test "$status" = 0
+      - name: Check comparator types, lint and formatting
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-compare"
+          files=(scripts/qa/chaos-claw/storage-replay-comparison.ts scripts/qa/chaos-claw/storage-outcome.test.ts)
+          git diff --check "$GITHUB_SHA^" "$GITHUB_SHA"
+          node scripts/run-tsgo.mjs --ignoreConfig --noEmit --strict --skipLibCheck --target es2023 --module nodenext --types node "${files[@]}"
+          node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.scripts.json "${files[@]}"
+          node_modules/.bin/oxfmt --check "${files[@]}"
+          sha256sum --check "$out/inputs.sha256"
+          printf '%s\n' "$GITHUB_SHA" > "$out/checked"
+      - name: Save read-only validation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-compare-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cc-compare/
+          if-no-files-found: error
+          retention-days: 7
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
