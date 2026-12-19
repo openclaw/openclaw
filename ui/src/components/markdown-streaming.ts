@@ -22,6 +22,8 @@ import {
 } from "./markdown-streaming-state.ts";
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+const UNSAFE_PREFIX_LINE_RE = /^(?: {4}| {0,3}[\t>]| {0,3}(?:[-+*]|\d{1,9}[.)])$)/u;
+const PARTIAL_LIST_MARKER_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)]?)$/u;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/u;
 const LINK_REFERENCE_CANDIDATE_RE = /^[ \t]*\[/u;
@@ -48,14 +50,19 @@ function stripMarkdownContainerPrefixes(line: string): StrippedMarkdownLine {
   return { content: current, offset };
 }
 
-function getFenceMarker(line: string): FenceMarker | null {
+function getFenceMarker(line: string, allowRoot = false): FenceMarker | null {
   const { content, offset } = stripMarkdownContainerPrefixes(line);
   const match = FENCE_OPEN_RE.exec(content);
   const fence = match?.[1];
   if (!match || !fence || (fence.startsWith("`") && content.slice(match[0].length).includes("`"))) {
     return null;
   }
-  return { length: fence.length, marker: fence.startsWith("`") ? "`" : "~", container: offset > 0 };
+  return {
+    length: fence.length,
+    marker: fence.startsWith("`") ? "`" : "~",
+    container: offset > 0,
+    root: allowRoot && offset === 0 && isMarkdownFenceOpener(line),
+  };
 }
 
 function isFenceClose(line: string, fence: FenceMarker): boolean {
@@ -186,6 +193,7 @@ function scanStableStreamingMarkdown(
     containerOffset: null,
     hasLinkReferenceDefinition: false,
     index: 0,
+    unsafePrefixLineOffset: null,
     lastLiteralOffset: 0,
     lineMode: null,
     openFence: null,
@@ -194,6 +202,7 @@ function scanStableStreamingMarkdown(
   },
 ): { cursor: StreamingMarkdownCursor; rawTail: boolean; result: StreamingMarkdownSplit } {
   let { boundary, containerOffset, hasLinkReferenceDefinition, index, lastLiteralOffset } = cursor;
+  let unsafePrefixLineOffset = cursor.unsafePrefixLineOffset;
   let lineMode = cursor.lineMode;
   let openFence = cursor.openFence;
   let mathCloser = cursor.mathCloser;
@@ -232,6 +241,7 @@ function scanStableStreamingMarkdown(
         containerOffset,
         hasLinkReferenceDefinition,
         index,
+        unsafePrefixLineOffset,
         lastLiteralOffset,
         lineMode,
         openFence,
@@ -284,8 +294,21 @@ function scanStableStreamingMarkdown(
         const content = strippedLine.content.trimStart();
         rawTail = nextLineBreak === -1 && content.length > 0 && !content.startsWith("<");
       } else {
-        const openingFence = getFenceMarker(line);
+        const openingFence = getFenceMarker(line, detailsStack.length === 0);
         if (openingFence) {
+          if (openingFence.root && containerOffset !== null && line[0] !== openingFence.marker) {
+            const retired = hasLinkReferenceDefinition
+              ? undefined
+              : findCompletedStreamingContainerBoundary(
+                  markdownLocal.slice(0, index),
+                  containerOffset,
+                );
+            if (retired) {
+              containerOffset = retired.containerOffset;
+              boundary = Math.max(boundary, retired.boundary);
+            }
+            openingFence.root = containerOffset === null;
+          }
           openFence = openingFence;
           lastLiteralOffset = lineEnd;
         } else {
@@ -315,6 +338,13 @@ function scanStableStreamingMarkdown(
         }
       }
     }
+    if (
+      !(openFence && lineFence?.root) &&
+      unsafePrefixLineOffset === null &&
+      UNSAFE_PREFIX_LINE_RE.test(line)
+    ) {
+      unsafePrefixLineOffset = index;
+    }
     index = lineEnd;
     if (
       detailsStack.length === 0 &&
@@ -327,6 +357,7 @@ function scanStableStreamingMarkdown(
         containerOffset,
         hasLinkReferenceDefinition,
         index,
+        unsafePrefixLineOffset,
         lastLiteralOffset,
         lineMode,
         openFence,
@@ -371,6 +402,7 @@ function scanStableStreamingMarkdown(
     rawTail,
     result: {
       boundary,
+      hasUnsafePrefixLine: unsafePrefixLineOffset !== null && unsafePrefixLineOffset < boundary,
       tailRepairStart: openFence || mathCloser ? null : Math.max(boundary, lastLiteralEnd),
     },
   };
@@ -378,11 +410,17 @@ function scanStableStreamingMarkdown(
 
 function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolean {
   const content = stripMarkdownContainerPrefixes(line).content;
+  if (fence) {
+    const first = content.trimStart()[0];
+    return (
+      Boolean(first) && first !== fence.marker && (fence.root || !PARTIAL_LIST_MARKER_RE.test(line))
+    );
+  }
   const first = content.charAt(0);
-  if (!first || (!fence && (content === "$" || content === "\\"))) {
+  if (!first || content === "$" || content === "\\") {
     return false;
   }
-  return fence ? first !== fence.marker : !/[\s`~<[\]*+\-\d>]/u.test(first);
+  return !/[\s`~<[\]*+\-\d>]/u.test(first);
 }
 
 export function splitStableStreamingMarkdown(
@@ -402,7 +440,7 @@ export function splitStableStreamingMarkdown(
       ? {
           cursor: cached.cursor,
           rawTail: true,
-          result: { boundary: cached.result.boundary, tailRepairStart: stableMarkdown.length },
+          result: { ...cached.result, tailRepairStart: stableMarkdown.length },
         }
       : scanStableStreamingMarkdown(stableMarkdown, append ? cached.cursor : undefined);
   state.split = { ...scanned, markdown: stableMarkdown };

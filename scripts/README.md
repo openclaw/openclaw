@@ -1435,3 +1435,16 @@ to measure import collection and closure validation on a fixed package. Add
 and array checks; instrumentation is excluded from timing runs. Compare the
 reported graph hash across paired runs. Syntax parsing remains enabled for
 every statement, including those whose trees contain no possible import edges.
+
+## Control UI Markdown streaming prefix reuse
+
+Run `node --import tsx scripts/perf/control-ui-markdown-streaming-measure.ts --gateway-url <url> --token <token> --stub-port <port>`
+against a built Control UI served by an isolated Gateway configured with a local
+OpenAI-compatible provider stub. Pass `--compare-gateway-url`, `--compare-token`,
+`--compare-stub-port`, and `--runs 5` to run serial alternating baseline/head
+passes across the ~36 KB streaming Markdown scenarios (`fence2`, `fence4`,
+`fenceAfterList`, `fencedDiff`, `listItemDiff`) and verify matching final HTML
+hashes across all runs. Run `--count` separately for renderer work counts
+(HTML serialization, sanitizer node traversals, streaming DOM mutations) and
+`--trace` separately for sourcemap-mapped V8 CPU attribution and timeline
+summaries; instrumentation is excluded from timing runs.
