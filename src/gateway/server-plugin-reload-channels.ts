@@ -47,7 +47,7 @@ export function createPluginReloadChannels({
   previousStopStarted: () => boolean;
   reloadParams: Pick<
     Parameters<GatewayReloadHandlerParams["reloadPlugins"]>[0],
-    "nextConfig" | "sourceConfig" | "env"
+    "nextConfig" | "sourceConfig" | "env" | "pluginLifecycle"
   >;
   ambientEnvTriggers: AmbientEnvTriggerPolicy;
 }) {
@@ -128,9 +128,14 @@ export function createPluginReloadChannels({
       nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
     const prevSkills = skillSignatures(previousRegistry, previousMetadata);
     const nextSkills = skillSignatures(nextRegistry, nextMetadata);
+    const explicitSkillReload =
+      reloadParams.pluginLifecycle?.reason === "reload" ||
+      reloadParams.pluginLifecycle?.reason === "install";
     const skillsChanged =
       prevSkills.size !== nextSkills.size ||
-      [...prevSkills].some(([id, sig]) => nextSkills.get(id) !== sig);
+      [...prevSkills].some(([id, sig]) => nextSkills.get(id) !== sig) ||
+      (explicitSkillReload &&
+        [...changedPluginIds].some((id) => prevSkills.has(id) || nextSkills.has(id)));
     return [...previousRegistry.channels, ...nextRegistry.channels]
       .filter(
         ({ plugin, pluginId }) =>

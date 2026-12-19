@@ -561,12 +561,12 @@ it("keeps native command channels running when an unrelated plugin reloads", asy
   }
 });
 
-it.each(["overlap-command-add", "skill-change"] as const)(
+it.each(["overlap-command-add", "skill-config-reload", "skill-explicit-reload"] as const)(
   "restarts native channels on %s without restarting on config-only skill reloads",
   async (mode) => {
     const starts: string[] = [];
     let firstReloads = 0;
-    let firstSkills = mode === "skill-change" ? ["first-skill"] : [];
+    let firstSkills = mode === "overlap-command-add" ? [] : ["first-skill"];
     let firstVersion = "1.0.0";
     const makeSnapshot = () =>
       Object.assign(
@@ -578,6 +578,7 @@ it.each(["overlap-command-add", "skill-change"] as const)(
     mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(makeSnapshot);
     const fixture = await createRecoveryFixture({
       pluginMetadataSnapshot: makeSnapshot(),
+      automatic: mode === "skill-config-reload",
       generationOverlap: mode === "overlap-command-add",
       abortOnCandidateStart: false,
       register(api, owner) {
@@ -615,16 +616,19 @@ it.each(["overlap-command-add", "skill-change"] as const)(
     try {
       await manager.startChannel("plain");
       await manager.startChannel("native");
-      await fixture.reload();
+      const changedPaths = mode === "skill-config-reload" ? ["plugins.entries.first.config"] : [];
+      await fixture.reload(undefined, ["first"], changedPaths);
       if (mode === "overlap-command-add") {
         expect(starts).toEqual(["plain", "native", "native", "plain"]);
+      } else if (mode === "skill-explicit-reload") {
+        expect(starts).toEqual(["plain", "native", "native"]);
       } else {
         expect(starts).toEqual(["plain", "native"]);
         firstVersion = "1.0.1";
-        await fixture.reload();
+        await fixture.reload(undefined, ["first"], changedPaths);
         expect(starts).toEqual(["plain", "native", "native"]);
         firstSkills = [];
-        await fixture.reload();
+        await fixture.reload(undefined, ["first"], changedPaths);
         expect(starts).toEqual(["plain", "native", "native", "native"]);
       }
     } finally {
