@@ -138,7 +138,10 @@ set Browserless `EXTERNAL` to that same public-to-OpenClaw WebSocket base, such
 as `ws://127.0.0.1:3000`, `ws://browserless:3000`, or a stable private Docker
 network address. If `/json/version` returns `webSocketDebuggerUrl` pointing at
 an address OpenClaw cannot reach, CDP HTTP can look healthy while the WebSocket
-attach still fails.
+attach still fails. A Docker service name such as `browserless` or another
+private network address is blocked by the default browser
+[SSRF policy](/gateway/config-browser-ui-desktop); add that exact host to
+`browser.ssrfPolicy.allowedHostnames`.
 
 Do not leave `attachOnly` unset for a loopback Browserless profile. Without
 `attachOnly`, OpenClaw treats the loopback port as a local managed browser
