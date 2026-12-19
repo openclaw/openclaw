@@ -4546,7 +4546,8 @@ export function buildVitestRunPlans(
     classifiedTargets.some(({ kind }) => kind === "e2e") ||
     (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
       hasPackageFileTarget &&
-      collectVitestFileFilters(nonTargetArgs).length > 0);
+      getVitestSubcommand(nonTargetArgs) !== "list" &&
+      collectVitestFileFilters(["run", ...nonTargetArgs]).length > 0);
   if (
     explicitConfigTargets.every(isVitestConfigFileTarget) &&
     impliedDatabaseWorkerTargets.length === 0
