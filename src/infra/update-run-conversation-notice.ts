@@ -221,7 +221,8 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
     "\nFor details, open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
     "\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
   );
-  const lines = currentText.split("\n");
+  const summaryText = currentText.replace(/\nSettings changed:\n(?:- [^\n]+\n)+/u, "\n");
+  const lines = summaryText.split("\n");
   if (
     /^Failed step: .+\./u.test(lines[1] ?? "") &&
     (lines.slice(2).join("\n").startsWith("Next: ") ||
@@ -274,18 +275,18 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
       return true;
     }
   }
-  if (currentText === `ℹ️ OpenClaw abandoned update reconciled.\n${UPDATE_RUN_DETAILS}`) {
+  if (summaryText === `ℹ️ OpenClaw abandoned update reconciled.\n${UPDATE_RUN_DETAILS}`) {
     return true;
   }
   return (
     [...UPDATE_RUN_HEADLINES.keys()].some(
       (status) =>
         status !== "running" &&
-        (currentText === renderUpdateRunSummary({ status, reason: null }) ||
-          currentText === `${UPDATE_RUN_HEADLINES.get(status)}\n${UPDATE_RUN_DETAILS}`),
+        (summaryText === renderUpdateRunSummary({ status, reason: null }) ||
+          summaryText === `${UPDATE_RUN_HEADLINES.get(status)}\n${UPDATE_RUN_DETAILS}`),
     ) ||
     [null, ...SKIPPED_UPDATE_RUN_HEADLINES.keys()].some(
-      (reason) => currentText === renderUpdateRunSummary({ status: "skipped", reason }),
+      (reason) => summaryText === renderUpdateRunSummary({ status: "skipped", reason }),
     )
   );
 }

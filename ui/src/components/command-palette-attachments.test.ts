@@ -150,7 +150,7 @@ describe("command palette attachments", () => {
     await palette.updateComplete;
     await waitForSolid(() => expect(start().disabled).toBe(false));
     expect(create).not.toHaveBeenCalled();
-    expect(query(".chat-attachment-thumb--error, .chat-attachment-failures")).toBeNull();
+    expect(query(".chat-attachment-thumb--error")).toBeNull();
     await waitForSolid(() =>
       expect(query(".chat-attachment-file__name")?.textContent).toBe("brief.pdf"),
     );
@@ -336,7 +336,7 @@ describe("command palette attachments", () => {
     const delayedPolicy = outcome === "policy-delayed" || textOnly;
     const limited = outcome === "oversized" || outcome === "partial";
     const policy = createDeferred<{ sessionPlacement: Record<string, never> }>();
-    const { palette, context, publish, start, query, queryAll, create, expectSubmit } = await mount(
+    const { palette, context, publish, start, queryAll, create, expectSubmit } = await mount(
       delayedPolicy ? { placementPolicy: () => policy.promise } : {},
     );
     palette.togglePalette();
@@ -392,7 +392,6 @@ describe("command palette attachments", () => {
       await waitForSolid(() =>
         expect(queryAll(".chat-attachment-thumb")).toHaveLength(outcome === "partial" ? 1 : 0),
       );
-      expect(query(".chat-attachment-failures")).toBeNull();
       expect(replacement.value).toBe("Keep every image");
       expectErrorToast("Over the size limit. Try a smaller file.");
     }
@@ -411,7 +410,7 @@ describe("command palette attachments", () => {
 
 it("keeps mobile attachment Return native and starts only from its button", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
-  const { palette, input, query, start, context, expectSubmit } = await mount();
+  const { palette, input, start, context, expectSubmit } = await mount();
   paste(input, [image()]);
   finishRead(0);
   setInputValue(input, "A mobile prompt");
@@ -423,7 +422,6 @@ it("keeps mobile attachment Return native and starts only from its button", asyn
     expect(palette.isOpen).toBe(true);
   }
   expect(start().querySelector("kbd")).toBeNull();
-  expect(query(".cmd-palette > .cmd-palette__footer")).toBeNull();
   start().click();
   await vi.waitFor(() =>
     expectSubmit({

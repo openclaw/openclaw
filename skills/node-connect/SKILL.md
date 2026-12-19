@@ -5,7 +5,7 @@ description: "Diagnose OpenClaw Control UI browser and native Android, iOS, or m
 
 # Node Connect
 
-Goal: fix one exact client against one exact Gateway, then prove that client's fresh connection.
+Fix one client against one Gateway. Before approval, match the exact request to that client (step 6). Verify a fresh connection and the requested capability after the last change.
 
 ## 1. Lock the target
 
@@ -15,8 +15,6 @@ Record the target environment/profile, OpenClaw binary, config/state root, Gatew
 - Never drift to a bare `openclaw`, proof environment, or similarly named deployment.
 - If the global executable is stale, invoke the target through its owner.
 - Verify status, config, logs, and process identity describe the same Gateway.
-
-Identify the target Gateway before changing pairing or auth.
 
 ## 2. Classify the client
 
@@ -51,7 +49,7 @@ Interpret the first failed transition:
 
 - No matching Gateway attempt: route, DNS, TLS, origin, or proxy problem.
 - `token_missing`, `password_missing`, mismatch, or Tailscale identity failure: auth failed **before** pairing, so an empty pending list is expected.
-- `pairing required`: route and auth succeeded; approve the exact pending request.
+- `pairing required`: route and auth succeeded. Follow the matching client lane below.
 - `client connected`: match `conn`, `client`, `mode`, and `role` to the exact client. Admission precedes the hello response; if followed by `1006`, preserve auth/pairing and inspect hello delivery, lifecycle, transport, proxy, or reconnect. Older builds use overlapping `authenticated user connected` / `webchat connected` records that omit ephemeral clients.
 - `1006` without a matching application-level admission record does not prove auth/pairing; inspect the earlier handshake transition.
 
@@ -80,10 +78,10 @@ Restore browser auth before looking for a pairing request:
 
 After auth succeeds:
 
-- Retry; never infer pairing from the pre-auth attempt. Token/password auth can reveal `pairing required`; verified Tailscale identity can skip it.
+- Retry after authentication. A pre-auth attempt cannot establish pairing status.
 - If logs say `pairing required`, re-list devices and approve the exact request ID.
-- A successful verified-Tailscale connection may correctly create no pending or paired-device row.
-- After a repeated `1006`, preserve auth/pairing and inspect reconnect evidence.
+- Verified Tailscale connections can succeed without a device row.
+- For repeated `1006`, follow step 3.
 
 ## 5B. Native mobile/node lane
 

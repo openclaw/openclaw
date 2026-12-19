@@ -19,7 +19,7 @@ function hasSandboxFileIdentity(bridge: SandboxFsBridge): bridge is SandboxFileI
   return SANDBOX_FILE_IDENTITY in bridge;
 }
 
-export async function resolveSandboxFileIdentity(params: {
+async function resolveSandboxFileIdentity(params: {
   bridge: SandboxFsBridge;
   filePath: string;
   cwd?: string;
@@ -39,16 +39,6 @@ export async function resolveSandboxFileIdentity(params: {
     : !containerPath.startsWith("/") && path.win32.isAbsolute(containerPath)
       ? normalizeWindowsPathForComparison(containerPath)
       : path.posix.normalize(containerPath);
-}
-
-export async function resolveSandboxHostFileIdentity(
-  params: Parameters<typeof resolveSandboxFileIdentity>[0],
-): Promise<string | undefined> {
-  if (!params.bridge.resolvePath({ filePath: params.filePath, cwd: params.cwd }).hostPath) {
-    return undefined;
-  }
-  const identity = await resolveSandboxFileIdentity(params);
-  return path.isAbsolute(identity) ? identity : undefined;
 }
 
 export async function resolveSandboxFileMutationQueueKey(params: {

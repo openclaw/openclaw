@@ -1,15 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as sqlite from "../../infra/node-sqlite.js";
-import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
 import * as integrity from "../../infra/sqlite-integrity-worker.js";
 import * as logging from "../../logging/logger.js";
 import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
-import { invalidateOpenClawAgentDatabaseValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import {
   closeOpenClawAgentDatabaseByPath,
   closeOpenClawAgentDatabasesAsync,
@@ -17,7 +14,6 @@ import {
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
-import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config.js";
 import {
   appendTranscriptMessage,
   cleanupSessionLifecycleArtifactsCore,
@@ -26,6 +22,7 @@ import {
   replaceSessionEntrySync,
   resetSessionEntryLifecycle,
 } from "./session-accessor.js";
+import { useAdmissionTestState } from "./session-accessor.sqlite-admission.test-support.js";
 import { observeNativeSqliteIntegrityChecks } from "./session-accessor.sqlite-native-integrity.test-support.js";
 import * as sessionWorker from "./session-accessor.sqlite-replacement-worker.js";
 
@@ -44,42 +41,22 @@ vi.mock("./session-accessor.sqlite-archive.js", async (importOriginal) => {
   };
 });
 
-const roots = createTempDirTracker();
-const pending: Promise<unknown>[] = [];
-const releases: Array<() => void> = [];
-
-beforeEach(() => {
-  resetConfigRuntimeState();
-  const config = { session: { maintenance: { mode: "warn" as const } } };
-  setRuntimeConfigSnapshot(config, config);
-});
+const { releases, own, releaseAndSettle, invalidateAdmission, makeRoot, cleanup } =
+  useAdmissionTestState();
 
 afterEach(async () => {
-  for (const release of releases.splice(0)) {
-    release();
-  }
-  await Promise.allSettled(pending.splice(0));
+  await releaseAndSettle();
   archiveHook.afterMaterialize = undefined;
   await logging.flushLogger();
   logging.resetLogger();
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  resetConfigRuntimeState();
-  roots.cleanup();
+  cleanup();
 });
 
-function own<T>(promise: Promise<T>): Promise<T> {
-  pending.push(promise);
-  void promise.catch(() => {});
-  return promise;
-}
-
 function fixture() {
-  const root = roots.make("session-lifecycle-admission-");
-  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  const root = makeRoot("session-lifecycle-admission-");
   const storePath = path.join(root, "agents", "main", "sessions", "sessions.json");
   const scope = { storePath, sessionKey: "agent:main:cleanup-admission-target" };
   replaceSessionEntrySync(scope, { sessionId: "retained", updatedAt: 1 });
@@ -90,8 +67,7 @@ function fixture() {
     env: { OPENCLAW_STATE_DIR: root },
   };
   closeOpenClawAgentDatabaseByPath(database.path);
-  invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
-  revokeSqliteDatabaseAdmissionsForPath(database.path);
+  invalidateAdmission(database.path);
   const target = { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] };
   const deleteEntry = (options: Partial<Parameters<typeof deleteSessionEntryLifecycle>[0]> = {}) =>
     deleteSessionEntryLifecycle({ storePath, target, archiveTranscript: false, ...options });
@@ -167,8 +143,7 @@ const cleanupOptions = {
 it.each(["cold", "warm"] as const)(
   "keeps no-op lifecycle cleanup read-only across a %s ordinary-session fleet",
   async (admission) => {
-    const root = roots.make("session-lifecycle-clean-fleet-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const root = makeRoot("session-lifecycle-clean-fleet-");
     const fleet = ["first", "second", "third"].map((agentId) => {
       const storePath = path.join(root, "agents", agentId, "sessions", "sessions.json");
       const scope = { agentId, storePath, sessionKey: `agent:${agentId}:ordinary` };
@@ -249,8 +224,7 @@ it("keeps historical preparation asynchronous after materialization evicts its p
   archiveHook.afterMaterialize = () => {
     archiveHook.afterMaterialize = undefined;
     closeCachedOpenClawAgentDatabase(openOpenClawAgentDatabase(f.databaseOptions));
-    invalidateOpenClawAgentDatabaseValidation(f.databaseOptions.path, "a maintenance write");
-    revokeSqliteDatabaseAdmissionsForPath(f.databaseOptions.path);
+    invalidateAdmission(f.databaseOptions.path);
     admission.armHistoricalCheck();
   };
   const work = own(f.deleteEntry({ archiveTranscript: true }));

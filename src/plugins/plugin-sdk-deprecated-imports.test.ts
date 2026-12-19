@@ -10,7 +10,7 @@ import { writeArtifact, writeArtifacts } from "./public-surface.test-support.js"
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const execute = promisify(execFile);
 const moduleUrl = (relative: string) => pathToFileURL(path.resolve(relative)).href;
-const run = (entry: string, args: string[] = [], env = process.env) =>
+const run = (entry: string, args: string[], env = process.env) =>
   execute(process.execPath, ["--import", moduleUrl("scripts/tsx.mjs"), entry, ...args], { env });
 
 it("records a real deprecated member only when the loaded plugin calls it", async () => {

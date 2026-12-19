@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { withFileMutationQueueKeysResolution } from "./file-mutation-queue.js";
 
 it("reserves files in source-call order without holding admission while a file operation runs", async () => {
@@ -36,19 +37,15 @@ it("reserves files in source-call order without holding admission while a file o
 
 it("cancels and bounds queued waits without admitting them past a running holder", async () => {
   vi.useFakeTimers();
-  const release = createDeferred();
-  const entered = createDeferred();
+  const gate = createEnteredGate();
   const finishWriter = createDeferred();
   const events: string[] = [];
   const pending: Promise<unknown>[] = [];
   const queue = (key: string, task: () => Promise<void>, signal?: AbortSignal) =>
     withFileMutationQueueKeysResolution(Promise.resolve([key]), task, signal);
-  const holder = queue("busy-file", async () => {
-    entered.resolve();
-    await release.promise;
-  });
+  const holder = queue("busy-file", gate.wait);
   try {
-    await entered.promise;
+    await gate.entered;
     await vi.advanceTimersByTimeAsync(1_000);
     const controller = new AbortController();
     const canceled = queue(
@@ -90,7 +87,7 @@ it("cancels and bounds queued waits without admitting them past a running holder
       events.push("still unrelated");
     });
     expect(events).toEqual(["unrelated", "still unrelated"]);
-    release.resolve();
+    gate.release();
     await Promise.all([holder, successor]);
     expect(events).toEqual(["unrelated", "still unrelated", "successor"]);
 
@@ -120,7 +117,7 @@ it("cancels and bounds queued waits without admitting them past a running holder
     await Promise.all([writer, nextWriter]);
     expect(events.slice(-2)).toEqual(["writer settled", "next writer"]);
   } finally {
-    release.resolve();
+    gate.release();
     finishWriter.resolve();
     await Promise.allSettled([holder, ...pending]);
     vi.useRealTimers();

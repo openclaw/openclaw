@@ -147,19 +147,23 @@ describe("cache-TTL tool-result projection", () => {
       } else {
         project(messages, { projectionState: state });
       }
-      const content = state.replacements.get(key)?.content;
-      expect(content).toBeDefined();
       const inspected = new Set(descriptors.mock.calls.map(([value]) => value));
       descriptors.mockRestore();
-      expect(Object.isFrozen(content)).toBe(true);
-      expect(inspected.has(content)).toBe(false);
-      for (const block of content!) {
-        expect(Object.isFrozen(block)).toBe(true);
-        expect(inspected.has(block)).toBe(false);
-        expect(Reflect.set(block, "text", "rewritten")).toBe(false);
-      }
+      const projection = state.replacements.get(key)!;
+      const payload = projection.cacheTtl ? projection.content : projection.texts;
+      expect(Object.isFrozen(payload)).toBe(true);
+      expect(inspected.has(payload)).toBe(false);
+      expect(Reflect.set(payload, "0", "rewritten")).toBe(false);
       expect(toolText(messages, "old")).toBe("x".repeat(6_000));
-      expect(content?.map((block) => (block.type === "text" ? block.text : ""))).toEqual(
+      const texts = projection.cacheTtl
+        ? projection.content.map((block) => {
+            expect(Object.isFrozen(block)).toBe(true);
+            expect(inspected.has(block)).toBe(false);
+            expect(Reflect.set(block, "text", "rewritten")).toBe(false);
+            return block.type === "text" ? block.text : "";
+          })
+        : projection.texts;
+      expect(texts).toEqual(
         mode === "restored-text"
           ? ["first", "second"]
           : [

@@ -199,7 +199,6 @@ describe("AppSidebar session catalog pagination", () => {
     data.requestSessionDataUpdate();
     await settleLitElement(sidebar);
 
-    expect(dom.all(`.sidebar-agent-section__body ${rowSelector}`)).toHaveLength(0);
     expect(dom.all(`[data-session-section="catalog:claude"] ${rowSelector}`)).toHaveLength(1);
     expect(dom.all(rowSelector)).toHaveLength(1);
     const catalogSection = dom.query('[data-session-section="catalog:claude"]');

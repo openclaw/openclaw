@@ -39,6 +39,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
   delete state.restartRetryConsumed;
+  delete state.restartResume;
   clearNoticeRefusal(state);
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
@@ -46,6 +47,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.exposedNoticeThroughMs;
   delete state.runningScheduleChangeId;
   delete state.failureAlertIncident;
+  delete state.checkFailures;
   delete state.lastFailureNotificationId;
   return {
     ...publicJob,

@@ -38,24 +38,15 @@ Gateway API `memory.search`, which has no `mode` input, reports it in `warning`.
 
 Queries accept 1–64 word tokens within 500 characters. Punctuation separates
 tokens; `OR`, `NOT`, column syntax, and quotes are not executed as FTS syntax.
-Matching is case-insensitive. Decomposed diacritics fold away in any script, so
-decomposed `άλφα` and unaccented `αλφα` match alike. Precomposed letters with
-diacritics fold to their base letters across the Latin script, including Latin
-Extended-A (`cafe` matches `café`, and `c` matches `č`): an unaccented query
-does not reach a composed accented word in other scripts. English inflections
-match through the FTS5 Porter stemmer, which the index and the query share:
+Matching is case-insensitive. Decomposed diacritics fold away in any script;
+precomposed letters fold to their base letters only in the Latin script
+(`cafe` matches `café`). English inflections match through stemming:
 `deploying` finds `deployed`, `deploys`, and `deploy`. The stemmer runs on every
-word, so in other languages it can occasionally join unrelated words that end
-in English suffixes. There is no prefix search or language-specific
-segmentation, so unsegmented CJK substrings may not match.
-Canonically equivalent Unicode spellings (composed NFC and decomposed NFD, e.g.
-Greek `άλφα`) retrieve the same records: in `all` and `any` modes each word
-matches its original spelling plus both canonical forms, so a partially
-normalized token still matches verbatim and any word may be stored in a
-different canonical form. Phrase mode matches whole phrases, so each
-alternative spells the phrase one way: a uniformly spelled phrase query can
-miss a record that mixes NFC and NFD spellings across different words. Stored
-text, hashes, revisions, and snippet offsets stay exact.
+word, so in other languages it can occasionally join unrelated words. There is
+no prefix search or language-specific segmentation, so unsegmented CJK
+substrings may not match. Composed and decomposed Unicode spellings retrieve the
+same records, except that a phrase query can miss a record that mixes both forms
+across its words.
 
 Exact lookup accepts up to 200 characters. IDs are case-sensitive; names and
 aliases are normalized (NFKC, lowercase, trimmed, whitespace collapsed) but never
@@ -82,12 +73,8 @@ finds the current answer.
 - Replacements come after every direct match. The same ranking applies to the
   earlier records, with ties ordered by ID. A record already matched directly or reached from
   a better-ranked earlier record, appears once.
-- `via` identifies the earlier record that matched by ID and revision. In the
-  complete hits the Control UI receives, these hits also have
-  `matches: ["superseded"]`, `score: null` (so a memory search with `minScore`
-  leaves them out), an opening excerpt (`snippet.matchLocated: false`), a
-  citation for the current record, and the earlier record's title, path, and
-  hash in `via`.
+- `via` identifies the earlier record that matched. These hits have
+  `score: null`, so a memory search with `minScore` leaves them out.
 - `total`, `offset`, and `nextOffset` count direct and replacement hits
   together. `lifecycle: "superseded"` and `"all"` return superseded records
   directly and do not follow replacements.
@@ -99,9 +86,11 @@ with a short snippet. Complete hits, as the Control UI receives them, have a
 summary, lifecycle, matched fields, attribution and assertion
 origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 
-- Snippets are at most 480 UTF-16 characters with zero-based start/end offsets.
-  Body snippets also carry one-based Markdown line ranges, counting frontmatter
-  lines.
+- Snippets are at most 480 UTF-16 characters. Body snippets carry one-based Markdown
+  line ranges, counting frontmatter lines. In long bodies, a multi-word search
+  can show a later passage that holds more distinct query words; phrase searches
+  keep the first matching phrase. The compact tool preview shows up to 200
+  UTF-16 characters around the selected passage.
 - At most three verified evidence locators are included. `evidenceTruncated`
   points to `knowledge_record` for more.
 - For bodies over 64 KiB, the snippet is an opening excerpt, not the match
@@ -109,23 +98,15 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 - Citation hashes identify the searched revision. Compare hashes before relying
   on a later read.
 
-The shared memory provider applies a requested minimum score before pagination.
-BM25 weights are title 8, aliases 6, body 1. Scores are positive and only
-comparable within one query, filter set, and corpus snapshot. Scope and filters
-are applied before corpus statistics, so other scopes cannot affect rank, counts,
-or snippets.
+BM25 weights are title 8, aliases 6, body 1. Scores are only comparable within
+one query. Other scopes cannot affect rank, counts, or snippets. The shared
+memory provider applies a requested minimum score before pagination.
 
 ## Index behavior
 
-Markdown is authoritative. Each search first runs the scoped scan and
-validation, then reconciles per-scope FTS5 projections in the store's
-`state.sqlite`: one for the searched records and one for superseded records
-whose replacement chain reaches a current record. Only records whose content
-hash changed are re-indexed. These tables are not shared with `memory-core` or
-other plugins. Persistent-index reconciliation commits before filtered search
-builds its connection-local temporary FTS corpus and ranks results. A fresh index
-is read without reserving the database writer; changed records still require an
-index update before results can be returned.
+Markdown is authoritative. Each search first scans and validates the scope,
+then re-indexes changed records in the store's `state.sqlite`. There is no
+background indexing worker.
 
 - A complete publication receipt's `indexed: false` (shown by
   `knowledge_mutation` and `knowledge_history`) means indexing is pending until
@@ -139,31 +120,20 @@ index update before results can be returned.
   operation instead of returning an empty or partial search.
 - Validation issues set `coverage.complete: false`.
 
-There is no background indexing worker.
-
 ### What is rebuildable
 
-The `keyword_fts_v2_*`, `keyword_rows_v2_*`, `keyword_history_fts_v2_*`, and
-`keyword_history_rows_v2_*` tables, `keyword_state_v1`, and the temporal tables are
-projections. Missing tables or changed fingerprints are rebuilt on the next
-query. Stores indexed before stemming have `v1` keyword tables. The first search
-after upgrading builds the `v2` tables and drops that scope's `v1` tables. If
-you roll back, write or withdraw notes, and then upgrade again, the next search
-refreshes both current and superseded wording. A checkpoint from the older
-tokenizer cannot mark the newer index up to date; stored notes and citations
-are unchanged by re-indexing.
+The keyword and temporal tables in `state.sqlite` are projections, rebuilt on
+the next query when missing or out of date. Re-indexing never changes stored
+notes or citations.
 
 Do not drop `state.sqlite` to rebuild search. It also holds store identity,
-receipts, history, Git checkpoints, session activity, and withdrawal and
-supersession safeguards (`keyword_withdrawals_v1`, `lifecycle_guards_v1`). Those
-safeguards stop a stale active file from resurrecting a withdrawn or superseded
-record, and cannot be rebuilt from Markdown or Git.
+receipts, history, Git checkpoints, session activity, and the safeguards that
+stop a stale file from resurrecting a withdrawn or superseded record. Those
+cannot be rebuilt from Markdown or Git.
 
 ## Dates and Chronicle
 
-Knowledge projects validated structured dates and entity associations into
-scoped SQLite tables. Each date query reconciles its authorized snapshot first.
-Dates written only in page prose, such as older written Timeline bullets, do
+Knowledge indexes structured dates and entity associations. Dates written only in page prose, such as older written Timeline bullets, do
 not create structured records.
 
 | Date field    | Meaning                                                                 |
@@ -196,11 +166,10 @@ ranges without claiming an exact instant.
   not a change cursor; use history for audit.
 - `group: "source"` with an `entity` returns that entity's Timeline: one row per
   dated source connected to it by a relationship or a sourced claim, dated by
-  the source. The row's `summary` is the body of the relationship between them
-  (`noteRecord`), else the source's event claim, and `claims` counts the
-  entity's claims from that source, and `links` lists the summary's links
-  that resolve to a record in the same scope. Claims with no dated source, or dated
-  outside their source's date, keep their own rows. It takes occurrence time only and no `kind` filter.
+  the source. `summary` is the relationship body (`noteRecord`), else the
+  source's event claim; `claims` counts the entity's claims from that source;
+  `links` lists the summary's resolvable links. Claims without a dated source
+  keep their own rows. It takes occurrence time only and no `kind` filter.
 - A shared event claim with `source_event: true` represents its source meeting.
   On occurrence timelines it replaces the meeting page row; a `kind: "meeting"`
   query still returns the page.
@@ -215,5 +184,5 @@ ranges without claiming an exact instant.
 - Follow `nextOffset` with unchanged filters and the returned `snapshot`.
 
 Complete query responses (Control UI) report `freshness.queriedAt`,
-`freshness.scannedAt`, and, for keyword queries, `freshness.indexedAt`. An older `scannedAt` means the scan was
-reused while files were unchanged, not that results are stale.
+`freshness.scannedAt`, and, for keyword queries, `freshness.indexedAt`. An
+older `scannedAt` means files were unchanged, not that results are stale.

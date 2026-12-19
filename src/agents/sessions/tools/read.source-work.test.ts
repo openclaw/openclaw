@@ -75,7 +75,6 @@ it.each(["local", "standalone", "broker"])("bounds source work in the %s reader"
   const result = observed.find((entry) => entry.mode === mode)!;
   expect(result.bytesRead).toBeGreaterThan(0);
   expect(result.bytesRead).toBeLessThanOrEqual(1024 * 1024 + 64 * 1024);
-  expect(result.details.kind).toBe("truncated");
   if (result.details.kind !== "truncated") {
     throw new Error("Expected a bounded page");
   }

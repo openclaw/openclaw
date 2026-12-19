@@ -66,13 +66,10 @@ type NodeExecutionTarget = {
   argv: string[];
   env: Record<string, string> | undefined;
   executionContext?: SystemRunExecutionContext;
-  invokeDeadlineMs: number;
-  invokeWaitMs: number;
-  runTimeoutMs: number;
   supportsSystemRunPrepare: boolean;
 };
 
-type PreparedNodeRun = {
+type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
   plan: SystemRunApprovalPlan;
   argv: string[];
   rawCommand: string;
@@ -165,13 +162,25 @@ export async function resolveNodeExecutionTarget(
       `exec node not allowed (bound to ${resolvedBoundNodeId}, requested resolved to ${resolvedRequestedNodeId})`,
     );
   }
+  // A placed command runs through the placement sandbox, so its device only
+  // needs to review it; ordinary host=node commands run through system.run.
+  const placed = params.placementDispatch !== undefined;
+  const required = placed ? "system.run.prepare" : "system.run";
   const nodeInfo = resolveEligibleNodeFromList(
     nodes,
     resolvedBoundNodeId ?? resolvedRequestedNodeId,
-    (node) => node.connected === true && node.commands?.includes("system.run") === true,
+    (node) => node.connected === true && node.commands?.includes(required) === true,
     {
       ineligibleExact: (query, eligibleIds) =>
-        `exec host=node requires a connected node that supports system.run (${query} is not eligible; eligible node ids: ${eligibleIds}).`,
+        placed
+          ? nodes.some(
+              (node) =>
+                node.connected === true &&
+                node.nodeId === (resolvedBoundNodeId ?? resolvedRequestedNodeId),
+            )
+            ? `exec on this device needs its command review (system.run.prepare), which ${query} doesn't allow. Ask the device's admin to allow command review (system.run.prepare) for it.`
+            : `exec on this device needs it connected, and ${query} isn't connected. Reconnect the device, then retry.`
+          : `exec host=node requires a connected node that supports system.run (${query} is not eligible; eligible node ids: ${eligibleIds}).`,
       nameResolveFailed: (reason, eligibleIds) =>
         `${reason} (eligible connected system.run node ids: ${eligibleIds})`,
       noneEligible: () =>
@@ -197,7 +206,6 @@ export async function resolveNodeExecutionTarget(
           ? { ...params.requestedEnv }
           : undefined,
     executionContext,
-    ...resolveNodeExecTimeouts(params.timeoutSec, params.defaultTimeoutSec),
     supportsSystemRunPrepare: nodeInfo.commands?.includes("system.run.prepare") === true,
   };
 }
@@ -217,7 +225,7 @@ export function buildNodeSystemRunInvoke(params: {
   return {
     nodeId: params.target.nodeId,
     command: "system.run",
-    timeoutMs: params.target.invokeDeadlineMs,
+    timeoutMs: prepared.invokeDeadlineMs,
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
@@ -226,7 +234,7 @@ export function buildNodeSystemRunInvoke(params: {
       env: params.target.env,
       executionContext: params.target.executionContext,
       ...(request.pty === true ? { pty: true } : {}),
-      timeoutMs: params.target.runTimeoutMs,
+      timeoutMs: prepared.runTimeoutMs,
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
       ...(request.turnSourceChannel != null
@@ -254,12 +262,13 @@ export async function dispatchNodeSystemRun(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
   invoke: Record<string, unknown>;
+  invokeWaitMs: number;
   scopes?: Parameters<typeof invokeNodeSystemRun>[0]["scopes"];
 }): Promise<AgentToolResult<ExecToolDetails>> {
   const startedAt = Date.now();
   params.request.signal?.throwIfAborted();
   const result = await invokeNodeSystemRun({
-    invokeWaitMs: params.target.invokeWaitMs,
+    invokeWaitMs: params.invokeWaitMs,
     invoke: params.invoke,
     scopes: params.scopes,
     signal: params.request.signal,
@@ -348,6 +357,11 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("invalid system.run.prepare response");
   }
   return {
+    ...resolveNodeExecTimeouts(
+      params.request.timeoutSec,
+      params.request.defaultTimeoutSec,
+      prepared.execHost,
+    ),
     plan: prepared.plan,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
@@ -425,6 +439,16 @@ export async function analyzeNodeApprovalRequirement(params: {
       (entry) =>
         entry.command.trim() === autoReviewBindingCommand.trim() && entry.cwd === approvalCwd,
     )?.allowlistEval ?? baseAllowlistEval;
+  // The prepared shell is transport. Its analyzed payload determines whether
+  // the starting directory is trustworthy, including any nested wrappers.
+  const transport = buildNodeShellCommand(params.request.command, params.target.platform);
+  const isNodeTransport =
+    preparedShellPayload === params.request.command &&
+    transport.length === params.prepared.argv.length &&
+    transport.every((arg, index) => arg === params.prepared.argv[index]);
+  const uncertainCwd = isNodeTransport
+    ? autoReviewBindingEval.uncertainCwd === true
+    : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
   const policyCommandEvals = [...bindingCommandEvals];
   await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
@@ -487,11 +511,12 @@ export async function analyzeNodeApprovalRequirement(params: {
               (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
             const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
               allowlist,
-              commandText: entry.command,
+              commandText: uncertainCwd ? undefined : entry.command,
             });
             let nodeCommandDurableApprovalSatisfied = false;
             const normalizedCommand = params.prepared.rawCommand.trim();
             if (
+              !uncertainCwd &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
               hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand })
@@ -530,7 +555,7 @@ export async function analyzeNodeApprovalRequirement(params: {
                 analysisOk: allowlistEval.analysisOk,
                 segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
                 allowlist,
-                commandText: entry.command,
+                commandText: uncertainCwd ? undefined : entry.command,
               }),
             };
           }),
@@ -616,6 +641,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       strictInlineEval: params.request.strictInlineEval,
       authorizationPlan: baseAllowlistEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
+      uncertainCwd,
       preparedCoverage: params.prepared.allowAlwaysCoverage,
     }),
     autoReviewArgv,

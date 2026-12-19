@@ -158,7 +158,6 @@ export function resolveSessionMcpConfigSummary(params: {
       }).mcpServers,
     );
     const isDenied = createMcpServerToolDenyMatcher(toolDenylist);
-    // Evaluate an off server as if only that server were enabled.
     for (const name of allServerNames) {
       if (!Object.hasOwn(sessionServers, name) || sessionServers[name] !== false) {
         continue;

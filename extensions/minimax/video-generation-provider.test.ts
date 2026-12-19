@@ -879,6 +879,34 @@ describe("minimax music generation provider", () => {
     ).rejects.toThrow("MiniMax generated music download exceeds 1 bytes");
   });
 
+  it.each([
+    ["minimax", undefined, "audio/wav", "track-1.wav"],
+    ["minimax-portal", "application/octet-stream", "audio/wav", "track-1.wav"],
+    ["minimax", "binary/octet-stream", "audio/wav", "track-1.wav"],
+    ["minimax-portal", "audio/mpeg", "audio/mpeg", "track-1.mp3"],
+  ] as const)(
+    "uses the downloaded track type for %s with header %s",
+    async (provider, header, mimeType, fileName) => {
+      const audio = Buffer.from(
+        "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "base64",
+      );
+      const url = "https://example.com/track";
+      mockJson({ data: { audio_url: url } });
+      const release = vi.fn(async () => {});
+      guarded.mockResolvedValueOnce({
+        response: new Response(new Uint8Array(audio), {
+          headers: header ? { "content-type": header } : {},
+        }),
+        finalUrl: url,
+        release,
+      });
+      const { tracks } = await generateMusic({ provider });
+      expect(tracks).toEqual([{ buffer: audio, mimeType, fileName }]);
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
+
   it("downloads tracks when url output is returned in data.audio", async () => {
     mockJson({
       task_id: " task-url ",

@@ -220,6 +220,7 @@ public struct OpenClawChatView: View {
         .sheet(item: self.$fullMessageRequest) { request in
             ChatFullMessageReader(
                 request: request,
+                viewModel: self.viewModel,
                 markdownVariant: self.markdownVariant)
         }
         #if os(iOS)
@@ -774,6 +775,7 @@ extension OpenClawChatView {
     }
 
     private func resetTranscriptSession() {
+        self.fullMessageRequest = nil
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
         self.scroll.releaseHistory()

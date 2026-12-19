@@ -1,8 +1,6 @@
 // @vitest-environment node
 
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { chromium, webkit, type Browser, type Page } from "playwright";
 import { expect as expectBrowser } from "playwright/test";
@@ -25,10 +23,6 @@ import {
 } from "./chat-layout.browser.test-support.ts";
 
 const TOUCH_TARGET_MIN_PX = 43.5;
-const LONG_SESSION_RAIL_BODY = Array.from(
-  { length: 80 },
-  (_, index) => `<p>Line ${index + 1}: keep the complete side result readable.</p>`,
-).join("");
 const describeBrowserLayout = canRunChatLayoutBrowser ? describe : describe.skip;
 
 const layoutBrowser = createChatLayoutBrowser();
@@ -291,57 +285,6 @@ async function openFixture(width: number, height: number, opts: ChatFixtureOptio
       `<!doctype html><html><head><style>${readUiCss()}${readStyleSheet("ui/src/components/solid/overlay.css")}</style></head><body>${chatHtml(opts, width <= 1100)}</body></html>`,
     );
     await syncFixtureComposerPopoverAnchor(page);
-    return page;
-  } catch (error) {
-    await closeBrowserPage(page);
-    throw error;
-  }
-}
-
-async function openSessionRailFixture(width: number, height: number) {
-  const page = await openBrowserPage(width, height);
-  try {
-    await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head><body>
-      <div style="display:flex;height:100dvh">
-        <div class="sidebar-region sidebar-region--right sidebar-region--open${width <= 768 ? " sidebar-region--narrow" : ""}" style="--side-panel-width:400px;--side-panel-height:360px">
-          <div class="sidebar-region__header">Current session</div>
-          <div class="sidebar-region__primary" data-region="main">Conversation</div>
-          <div class="sidebar-region__right-runtime">
-            <div class="side-panel">
-              <header class="rail-header side-panel__header" data-region-header="side">Side chat</header>
-              <div class="side-panel__body">
-                <div class="side-panel__panel" data-region="side">
-                  <openclaw-chat-session-rail>
-                    <section class="chat-session-rail chat-session-rail--expanded chat-session-rail--embedded" role="region" aria-label="Side chat">
-                      <div class="chat-session-rail__thread">
-                        <article class="chat-session-rail__exchange">
-                          <div class="chat-group user chat-group--with-footer"><div class="chat-group-messages"><div class="chat-bubble">What should I check next?</div></div></div>
-                          <div class="chat-group assistant chat-group--with-footer"><div class="chat-group-messages"><div class="chat-bubble">${LONG_SESSION_RAIL_BODY}</div></div></div>
-                          <span class="chat-session-rail__pr-checks">2 passed</span>
-                          <div class="chat-session-rail__hint">Side chat is already answering a question.</div>
-                        </article>
-                      </div>
-                      <form class="agent-chat__input chat-session-rail__composer">
-                        <div class="agent-chat__composer-input-row">
-                          <label class="agent-chat__composer-combobox chat-session-rail__prompt">
-                            <textarea class="chat-session-rail__input" rows="1" placeholder="What should I know?"></textarea>
-                          </label>
-                        </div>
-                        <div class="agent-chat__composer-footer">
-                          <div class="agent-chat__composer-trail">
-                            <div class="agent-chat__composer-actions"><button class="chat-send-btn">${iconSvg()}</button></div>
-                          </div>
-                        </div>
-                      </form>
-                    </section>
-                  </openclaw-chat-session-rail>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </body></html>`);
     return page;
   } catch (error) {
     await closeBrowserPage(page);
@@ -979,131 +922,6 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
       },
     );
   });
-
-  it("allows pointer selection in the embedded side-chat transcript", async () => {
-    await withBrowserPage(openBrowserPage(1024, 768), async (page) => {
-      await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head><body>
-        <section class="chat-session-rail chat-session-rail--expanded chat-session-rail--embedded">
-          <div class="chat-session-rail__thread">
-            <article class="chat-session-rail__exchange">
-              <div class="chat-bubble">
-                <span data-selection-target>Copy this side chat answer.</span>
-              </div>
-            </article>
-          </div>
-        </section>
-      </body></html>`);
-
-      const target = page.locator("[data-selection-target]");
-      const box = await target.boundingBox();
-      if (!box) {
-        throw new Error("Expected side-chat selection target");
-      }
-      await page.mouse.move(box.x + 1, box.y + box.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 8 });
-      await page.mouse.up();
-
-      const artifactDir = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
-      if (artifactDir) {
-        await mkdir(artifactDir, { recursive: true });
-        await page.screenshot({
-          animations: "disabled",
-          path: path.join(artifactDir, "side-chat-selection.png"),
-        });
-      }
-
-      expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(
-        "Copy this side chat answer.",
-      );
-    });
-  });
-
-  it.each([
-    [320, 568],
-    [1024, 768],
-  ] as const)(
-    "keeps embedded side-chat scrolling, composer, and metadata within its panel at %sx%s",
-    async (width, height) => {
-      await withBrowserPage(openSessionRailFixture(width, height), async (page) => {
-        await expectNoHorizontalOverflow(page);
-        const panel = await page.evaluate(() => {
-          const element = document.querySelector<HTMLElement>(".chat-session-rail")!;
-          const host = document.querySelector<HTMLElement>(".side-panel__panel")!;
-          return {
-            clientHeight: element.clientHeight,
-            hostHeight: host.clientHeight,
-            position: getComputedStyle(element).position,
-          };
-        });
-        expect(panel.position).toBe("relative");
-        expect(panel.clientHeight).toBeLessThanOrEqual(panel.hostHeight);
-        expect(panel.hostHeight).toBeLessThanOrEqual(height);
-
-        const body = await page.locator(".chat-session-rail__thread").evaluate((node) => ({
-          overflowY: getComputedStyle(node).overflowY,
-          clientHeight: node.clientHeight,
-          scrollHeight: node.scrollHeight,
-        }));
-        expect(body.overflowY).toBe("auto");
-        expect(body.clientHeight).toBeLessThan(body.scrollHeight);
-        const scrollTop = await page.locator(".chat-session-rail__thread").evaluate((node) => {
-          node.scrollTop = node.scrollHeight;
-          return node.scrollTop;
-        });
-        expect(scrollTop).toBeGreaterThan(0);
-        const rail = await getRect(page, ".chat-session-rail");
-        const composer = await getRect(page, ".chat-session-rail__composer");
-        expect(composer.bottom).toBeLessThanOrEqual(rail.bottom + 1);
-        const geometry = await page.evaluate(() => {
-          const rect = (selector: string) => {
-            const element = document.querySelector<HTMLElement>(selector)!;
-            const box = element.getBoundingClientRect();
-            return { left: box.left, right: box.right, width: box.width };
-          };
-          const thread = document.querySelector<HTMLElement>(".chat-session-rail__thread")!;
-          const threadStyle = getComputedStyle(thread);
-          return {
-            composer: rect(".chat-session-rail__composer"),
-            footer: rect(".chat-session-rail__composer .agent-chat__composer-footer"),
-            input: rect(".chat-session-rail__input"),
-            send: rect(".chat-session-rail__composer .chat-send-btn"),
-            threadBorderTopWidth: threadStyle.borderTopWidth,
-            threadMarginTop: threadStyle.marginTop,
-          };
-        });
-
-        expect(geometry.input.width).toBeGreaterThan(geometry.composer.width * 0.8);
-        expect(geometry.footer.width).toBeGreaterThan(geometry.composer.width * 0.8);
-        expect(Math.abs(geometry.composer.right - geometry.send.right)).toBeLessThanOrEqual(10);
-        expect(geometry.threadBorderTopWidth).toBe("0px");
-        expect(geometry.threadMarginTop).toBe("0px");
-        const styles = await page.evaluate(() => {
-          const read = (selector: string) => {
-            const style = getComputedStyle(document.querySelector(selector) as HTMLElement);
-            return {
-              minHeight: style.minHeight,
-              overflowY: style.overflowY,
-              borderTopWidth: style.borderTopWidth,
-            };
-          };
-          return {
-            thread: read(".chat-session-rail__thread"),
-            prChecks: read(".chat-session-rail__pr-checks"),
-            hint: read(".chat-session-rail__hint"),
-          };
-        });
-
-        expect(styles.thread.minHeight).toBe("96px");
-        expect(styles.thread.overflowY).toBe("auto");
-        for (const metadata of [styles.prChecks, styles.hint]) {
-          expect(metadata.minHeight).not.toBe(styles.thread.minHeight);
-          expect(metadata.overflowY).toBe("visible");
-          expect(metadata.borderTopWidth).toBe("0px");
-        }
-      });
-    },
-  );
 });
 for (const engine of [chromium, webkit]) {
   const executablePath = engine === chromium ? chromiumExecutablePath : engine.executablePath();

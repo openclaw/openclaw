@@ -558,6 +558,18 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
         rows: allowlistRows,
       }).trimEnd(),
     );
+    if (
+      allowlistRows.some(
+        (row) =>
+          row.Scope === "any args" && /(?:^|[\\/])(?:busybox|toybox)(?:\.exe)?$/i.test(row.Pattern),
+      )
+    ) {
+      defaultRuntime.log(
+        theme.warn(
+          "Warning: Path-only BusyBox or Toybox rules can allow shell applets. To restrict arguments, replace the broad rule with an argPattern using openclaw approvals set.",
+        ),
+      );
+    }
   } else {
     defaultRuntime.log(muted("No allowlist entries."));
   }

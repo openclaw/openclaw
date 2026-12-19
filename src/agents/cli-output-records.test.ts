@@ -78,6 +78,30 @@ const stoppedAnswer = (terminalReason = "hook_stopped", stopReason = "tool_use")
   terminalFailure: { reason: "turn_stopped", terminalReason, stopReason },
 });
 
+it.each([
+  { name: "omitted", fields: {}, read: undefined, state: undefined },
+  { name: "measured miss", fields: { cache_read_input_tokens: 0 }, read: 0, state: undefined },
+  {
+    name: "unavailable placeholder",
+    fields: { cacheRead: 0, cacheTelemetry: { state: "unavailable" } },
+    read: 0,
+    state: "unavailable",
+  },
+  { name: "hit", fields: { cache_read_input_tokens: 30 }, read: 30, state: undefined },
+])("keeps $name cache evidence in JSON and completed Claude streams", ({ fields, read, state }) => {
+  const record = {
+    type: "result",
+    result: "done",
+    usage: { input_tokens: 10, output_tokens: 2, ...fields },
+  };
+  const stream = claudeStream(JSON.stringify(record));
+  for (const usage of [jsonRecord(record).usage, stream.usage, stream.diagnosticUsage]) {
+    expect(usage?.input).toBe(10);
+    expect(usage?.cacheRead).toBe(read);
+    expect(usage?.cacheTelemetry?.state).toBe(state);
+  }
+});
+
 describe("parseCliJson", () => {
   it.each([
     {

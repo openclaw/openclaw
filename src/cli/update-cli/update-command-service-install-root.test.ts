@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { GatewayServiceState } from "../../daemon/service-types.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { inspectManagedGatewayServiceBeforeUpdate } from "./update-command-service-plan.js";
 import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
 
@@ -20,10 +21,7 @@ beforeEach(() => {
   mockSystemAccountHome();
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function writeInstall(root: string, version: string) {
   await fs.mkdir(path.join(root, "dist"), { recursive: true });
@@ -64,7 +62,7 @@ async function pnpmStoreLayout() {
     await fs.unlink(entry);
     await fs.symlink(next, entry);
   };
-  return { previous, next, entry, state, verdict, before, swap };
+  return { previous, entry, verdict, before, swap };
 }
 
 itOnPosix.each([

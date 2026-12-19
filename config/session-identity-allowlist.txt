@@ -513,7 +513,7 @@ src/agents/tools/sessions-resolution.ts	2
 src/agents/tools/sessions-search-tool.ts	7
 src/agents/tools/sessions-send-communication-endpoint.ts	2
 src/agents/tools/sessions-send-communication.ts	23
-src/agents/tools/sessions-send-executor.ts	8
+src/agents/tools/sessions-send-executor.ts	6
 src/agents/tools/sessions-send-followup.ts	3
 src/agents/tools/sessions-send-reply-flow.ts	2
 src/agents/tools/sessions-send-resume.ts	2
@@ -1484,7 +1484,6 @@ src/templates/gateway-add-apply.ts	1
 src/templates/provenance-runtime-read.ts	1
 src/templates/setup-continuation.ts	9
 src/trajectory/export.ts	20
-src/trajectory/runtime-retention.sqlite.ts	4
 src/trajectory/runtime-store-memory.ts	2
 src/trajectory/runtime-store-writer.ts	8
 src/trajectory/runtime-window-facts.ts	2
