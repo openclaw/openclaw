@@ -27,6 +27,7 @@ import {
   resolveDiscordSuppressEmbeds,
 } from "./send.message-request.js";
 import { createDiscordSendReceiptFromResults, createDiscordSendResult } from "./send.receipt.js";
+import type { DiscordAllowedMentions } from "./send.shared.js";
 import type { DiscordSendResult } from "./send.types.js";
 
 const DISCORD_WEBHOOK_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
@@ -40,6 +41,7 @@ type DiscordWebhookSendOpts = {
   threadId?: string | number;
   username?: string;
   avatarUrl?: string;
+  allowedMentions?: DiscordAllowedMentions;
   tableMode?: MarkdownTableMode;
   textPrepared?: boolean;
   wait?: boolean;
@@ -154,6 +156,7 @@ export async function sendWebhookMessageDiscord(
               content,
               username: normalizeOptionalString(opts.username),
               avatar_url: normalizeOptionalString(opts.avatarUrl),
+              allowed_mentions: opts.allowedMentions,
               ...(flags ? { flags } : {}),
             }),
             signal: deadline.signal,

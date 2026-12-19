@@ -8,6 +8,7 @@ import { createGraphemeChunkEndFinder } from "openclaw/plugin-sdk/text-grapheme"
 type ChunkDiscordTextOpts = {
   maxChars?: number;
   maxLines?: number;
+  tablePrefix?: string;
 };
 
 type OpenFence = {
@@ -81,13 +82,19 @@ function closesFence(open: OpenFence, close: OpenFence): boolean {
   return open.marker[0] === close.marker[0] && close.marker.length >= open.marker.length;
 }
 
+export function resolveDiscordChunkLimits(opts: ChunkDiscordTextOpts) {
+  return {
+    maxChars: resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, {
+      min: 1,
+      max: DEFAULT_MAX_CHARS,
+    }),
+    maxLines: resolveIntegerOption(opts.maxLines, DEFAULT_MAX_LINES, { min: 1 }),
+  };
+}
+
 type DiscordFrame = { start: number; end: number };
 function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string[] {
-  const hardMaxChars = resolveIntegerOption(opts.maxChars, DEFAULT_MAX_CHARS, {
-    min: 1,
-    max: DEFAULT_MAX_CHARS,
-  });
-  const maxLines = resolveIntegerOption(opts.maxLines, DEFAULT_MAX_LINES, { min: 1 });
+  const { maxChars: hardMaxChars, maxLines } = resolveDiscordChunkLimits(opts);
   if (!text) {
     return [];
   }
@@ -98,7 +105,7 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
     hardMaxChars >= MIN_REASONING_ITALICS_CHUNK_CHARS && hasReasoningItalics(text)
       ? hardMaxChars - REASONING_ITALICS_MARKER_CHARS
       : hardMaxChars;
-  const ranges = createDiscordRanges(text, maxChars, maxLines);
+  const ranges = createDiscordRanges(text, maxChars, maxLines, opts.tablePrefix);
   const chunks: string[] = [];
   let current: DiscordFrame | undefined;
   let consumed = 0;
@@ -322,7 +329,12 @@ type FenceRange = DiscordFrame &
     bodyStart: number;
     closeStart: number;
   };
-function createDiscordRanges(source: string, maxChars: number, maxLines: number) {
+function createDiscordRanges(
+  source: string,
+  maxChars: number,
+  maxLines: number,
+  tablePrefix?: string,
+) {
   const spans: (DiscordFrame & {
     code: NonNullable<ReturnType<typeof findCodeRegions>[number]["source"]>;
     base: number;
@@ -369,11 +381,10 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
   };
   const lines = source.split("\n");
   for (const [index, line] of lines.entries()) {
-    const info = parseFenceLine(
-      line,
-      maxChars,
-      fence?.quotePrefix ?? quotedTablePrefix(lines, index),
-    );
+    const info =
+      index === 0 && tablePrefix
+        ? parseFenceLine(tablePrefix + line.slice(tablePrefix.length), maxChars, tablePrefix)
+        : parseFenceLine(line, maxChars, fence?.quotePrefix ?? quotedTablePrefix(lines, index));
     if (info && !fence) {
       collect(offset);
       fence = {

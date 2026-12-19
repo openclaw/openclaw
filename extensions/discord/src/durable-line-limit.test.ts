@@ -290,6 +290,109 @@ it("renders structured fallback text in the requested mode before line splits", 
   ]);
 });
 
+it("preserves the caller's mention restrictions on bot and persona posts", async () => {
+  const { deliverDiscordReply } = await import("./monitor/reply-delivery.js");
+  const outbound = await import("openclaw/plugin-sdk/channel-outbound");
+  const send = outbound.sendDurableMessageBatch;
+  const queue = vi
+    .spyOn(outbound, "sendDurableMessageBatch")
+    .mockImplementationOnce((params) => send({ ...params, skipQueue: true }));
+  const cfg = { channels: { discord: { token: "fixture-token" } } };
+  let count = 0;
+  const loopback = await createDiscordLoopbackRest({
+    respond: ({ method }) =>
+      method === "GET"
+        ? { id: "789", type: ChannelType.PublicThread }
+        : { id: String(++count), channel_id: "789" },
+  });
+  const manager = await threadBindings.createThreadBindingManager({
+    cfg,
+    accountId: "default",
+    persist: false,
+    enableSweeper: false,
+  });
+  const sessionKey = "agent:main:subagent:fixture";
+  const allowedMentions = { parse: [], users: ["111111111111111111"], replied_user: false };
+  try {
+    vi.stubEnv("DISCORD_API_URL", `${loopback.rest.options.baseUrl}/api/v10`);
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordPlugin }]),
+    );
+    await manager.bindTarget({
+      threadId: "789",
+      channelId: "123",
+      targetKind: "subagent",
+      targetSessionKey: sessionKey,
+      agentId: "main",
+      webhookId: "fixture-webhook",
+      webhookToken: "fixture-webhook-token",
+    });
+    const result = await deliverDiscordReply({
+      cfg,
+      token: "fixture-token",
+      sessionKey,
+      threadBindings: manager,
+      target: "channel:789",
+      kind: "final",
+      replies: [
+        { text: "|N|Notification label|\n|-|-|\n|A|start|\n|B|next|\n|C|<@123456789012345678>|" },
+      ],
+      replyToId: "456",
+      replyToMode: "first",
+      tableMode: "bullets",
+      textLimit: 90,
+      chunkMode: "newline",
+      allowedMentions,
+    });
+    const posts = loopback.requests.filter((r) => r.method === "POST");
+    expect(posts.map((r) => r.path)).toEqual([
+      expect.stringContaining("/channels/789/messages"),
+      expect.stringContaining("/webhooks/"),
+    ]);
+    expect(result).toMatchObject({ messageIds: ["1", "2"] });
+    for (const post of posts) {
+      expect(JSON.parse(post.body).allowed_mentions).toEqual(allowedMentions);
+    }
+  } finally {
+    queue.mockRestore();
+    await manager.stop();
+    await loopback.close();
+    vi.unstubAllEnvs();
+    resetPluginRuntimeStateForTest();
+    setActivePluginRegistry(createEmptyPluginRegistry());
+  }
+});
+
+it("aligns only each post's rows when a late table cell is wide", async () => {
+  const rows = Array.from(
+    { length: 100 },
+    (_, i) => `| Item ${String(i + 1).padStart(3, "0")} | ready |`,
+  );
+  const log = "X".repeat(1500);
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token" } } },
+    text: ["| Item | Status |", "| --- | --- |", ...rows, `| Log | ${log} |`].join("\n"),
+    replyToMode: "first",
+  });
+  expect(chunks).toHaveLength(8);
+  expect(chunks[0]).toContain("| Item     | Status |");
+  expect(chunks.at(-1)).toBe(`\`\`\`\n| Log | ${log} |\n\`\`\``);
+  expect(
+    chunks.flatMap((chunk) => chunk.split("\n").filter((row) => row.includes("ready"))),
+  ).toEqual(rows.map((row, i) => (i < 13 ? row.replace("ready |", "ready  |") : row)));
+});
+
+it("retains inline code spacing when quoted table pages have different widths", async () => {
+  const { chunks } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token", maxLinesPerMessage: 5 } } },
+    text: "> | Name | Info |\n> | --- | --- |\n> | A | `  x  ` |\n> | B | `  y  ` |",
+  });
+  expect(chunks).toEqual([
+    "> ```\n> | Name | Info |\n> | ---- | ---- |\n> | A    |  x   |\n> ```",
+    "> ```\n> | B   |  y  |\n> ```",
+  ]);
+});
+
 it("uses the selected account limit for structured payload fallback text", async () => {
   const { chunks } = await runDurableLineLimitScenario({
     cfg: lineLimitConfig(10, 50),

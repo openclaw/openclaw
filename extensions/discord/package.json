@@ -12,6 +12,7 @@
     "discord-api-types": "0.38.62",
     "libopus-wasm": "0.5.1",
     "mdast-util-from-markdown": "2.1.0",
+    "string-width": "8.3.0",
     "typebox": "1.4.5",
     "undici": "8.14.1",
     "ws": "8.23.0",
