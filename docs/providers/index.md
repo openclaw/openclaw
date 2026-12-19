@@ -49,6 +49,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [fal](/providers/fal)
 - [Featherless AI](/providers/featherless)
 - [Fireworks](/providers/fireworks)
+- [Ghost (uncensored open models)](/providers/ghost)
 - [GitHub Copilot](/providers/github-copilot)
 - [GMI Cloud](/providers/gmi)
 - [Google (Gemini)](/providers/google)
