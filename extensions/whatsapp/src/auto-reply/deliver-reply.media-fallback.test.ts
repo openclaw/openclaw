@@ -1,0 +1,50 @@
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
+import { expect, it, vi } from "vitest";
+import { createTestWebInboundMessage } from "../inbound/test-message.test-helper.js";
+import {
+  createWhatsAppReplyTransportContext,
+  deliverWebReply,
+  type WhatsAppReplyTransportContext,
+} from "./deliver-reply.js";
+
+vi.mock("openclaw/plugin-sdk/web-media", () => ({ loadWebMedia: vi.fn() }));
+
+function attemptReply(sendMedia: WhatsAppReplyTransportContext["sendMedia"]) {
+  const offline = new PlatformMessageNotDispatchedError("No active socket", { cause: new Error() });
+  const reply = vi.fn().mockRejectedValue(offline);
+  const msg = createTestWebInboundMessage({ platform: { sendMedia, reply } });
+  const delivery = deliverWebReply({
+    replyResult: { text: "caption", mediaUrl: "https://example.com/photo.jpg" },
+    transport: createWhatsAppReplyTransportContext(msg),
+    maxMediaBytes: 1024,
+    textLimit: 200,
+    replyLogger: { info: vi.fn(), warn: vi.fn() },
+  });
+
+  return { delivery, reply, offline };
+}
+
+it("preserves an unconfirmed media send when the text fallback cannot dispatch", async () => {
+  vi.mocked(loadWebMedia).mockResolvedValueOnce({
+    buffer: Buffer.from("image"),
+    contentType: "image/jpeg",
+    kind: "image",
+  });
+  const disconnect = new Error("Connection closed during send");
+  const sendMedia = vi.fn().mockRejectedValue(disconnect);
+  const { delivery, reply, offline } = attemptReply(sendMedia);
+  await expect(delivery).rejects.toMatchObject({ errors: [disconnect, offline] });
+  expect(sendMedia).toHaveBeenCalledOnce();
+  expect(reply).toHaveBeenCalledWith("caption\n⚠️ Media failed.", undefined);
+});
+
+it("reports only the unsent fallback when loading failed before the media send", async () => {
+  vi.mocked(loadWebMedia).mockRejectedValueOnce(new Error("Media unavailable"));
+  const sendMedia = vi.fn();
+  const { delivery, reply, offline } = attemptReply(sendMedia);
+
+  await expect(delivery).rejects.toBe(offline);
+  expect(sendMedia).not.toHaveBeenCalled();
+  expect(reply).toHaveBeenCalledOnce();
+});
