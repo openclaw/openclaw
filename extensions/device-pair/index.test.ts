@@ -150,8 +150,9 @@ function requireText(result: { text?: unknown } | null | undefined): string {
 function expectBrowserPairingGuidance(text: string) {
   expect(text).toContain("Setup codes and QR codes from /pair are for the mobile app only.");
   expect(text).toContain(
-    "To pair a browser, choose Pair this browser in the Control UI and run the displayed command yourself on the Gateway host.",
+    "On the Control UI login page, click “Pair with a code instead”, then “Get a code”.",
   );
+  expect(text).toContain("Run the displayed command yourself in a terminal on the Gateway host.");
 }
 
 function expectSetupCodeGuidance(text: string) {

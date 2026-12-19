@@ -247,7 +247,8 @@ function buildQrFollowUpLines(autoNotifyArmed: boolean): string[] {
 
 const BROWSER_PAIRING_GUIDANCE =
   "Setup codes and QR codes from /pair are for the mobile app only. " +
-  "To pair a browser, choose Pair this browser in the Control UI and run the displayed command yourself on the Gateway host.";
+  "On the Control UI login page, click “Pair with a code instead”, then “Get a code”. " +
+  "Run the displayed command yourself in a terminal on the Gateway host.";
 
 function formatSetupReply(
   payload: SetupPayload,
