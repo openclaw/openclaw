@@ -650,7 +650,9 @@ export async function collectUpdateCleanupInventoryAsync(
   if (params.readHistory === false) {
     return readUpdateCleanupInventory(params);
   }
-  const trial = await readTrial(resolvePrefix(params.env)).catch(() => null);
+  const prefix = resolvePrefix(params.env);
+  const admitted = params.scan?.metadata(path.join(prefix, "releases", ".trial")) ?? true;
+  const trial = admitted ? await readTrial(prefix).catch(() => null) : null;
   const committed = trial?.phase === "committed" && trial.outcome?.status === "succeeded";
   const committedTrialAt = committed && Number.isFinite(trial.createdAt) ? trial.createdAt : 0;
   const read = () =>
