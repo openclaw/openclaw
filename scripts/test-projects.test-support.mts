@@ -4434,7 +4434,9 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
         nonTargetArgs.push(...args.slice(index));
         break;
       }
-      nativeCommand ??= getVitestSubcommand(args.slice(index + 1));
+      if (!nativeCommand && getVitestSubcommand(args.slice(index + 1)) === "list") {
+        nativeCommand = "list";
+      }
       passthrough = targetArgs.length > 0;
       continue;
     }
@@ -4446,7 +4448,12 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     if (!passthrough && arg === "--watch" && next !== "true" && next !== "false") {
       continue;
     }
-    if (arg === "--changed" && (!next || next.startsWith("-"))) {
+    if (
+      arg === "--changed" &&
+      !passthrough &&
+      nativeCommand !== "list" &&
+      (!next || next.startsWith("-"))
+    ) {
       forwardedArgs.push("--changed=HEAD");
       nonTargetArgs.push("--changed=HEAD");
       continue;
