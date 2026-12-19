@@ -27,7 +27,11 @@ import {
   hasOrphanedSqliteSidecars,
   resolveSqliteDatabaseFilePaths,
 } from "../infra/sqlite-files.js";
-import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentIdStrict } from "../routing/session-key.js";
+import {
+  LEGACY_IMPLICIT_AGENT_ID,
+  normalizeAgentIdSelectorStrict,
+  normalizeAgentIdStrict,
+} from "../routing/session-key.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
 import type {
@@ -125,7 +129,7 @@ export function resolveStrictDoctorSessionSqliteAgentId(
       "--session-sqlite-agent must not be empty. Supply an agent ID or omit --session-sqlite-agent.",
     );
   }
-  const normalized = normalizeAgentIdStrict(trimmed);
+  const normalized = normalizeAgentIdSelectorStrict(trimmed);
   if (!normalized.ok) {
     throw new Error(
       `Unknown agent id "${trimmed}". Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
@@ -146,7 +150,7 @@ export function resolveDoctorSessionSqliteConfig(
   if (options.agent === undefined) {
     return { agents: { entries: { [LEGACY_IMPLICIT_AGENT_ID]: {} } } };
   }
-  const normalized = normalizeAgentIdStrict(options.agent.trim());
+  const normalized = normalizeAgentIdSelectorStrict(options.agent.trim());
   return normalized.ok
     ? { agents: { entries: { [normalized.value]: {} } } }
     : { agents: { entries: {} } };
