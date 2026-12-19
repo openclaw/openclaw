@@ -344,7 +344,7 @@ Use `auto` to put only one model's exec misses behind the [exec reviewer](/tools
 }
 ```
 
-The reviewer uses `tools.exec.reviewer.model` when set, otherwise the agent's primary model. Native Codex app-server sessions keep their own Guardian mapping from `tools.exec.mode`.
+An explicit `tools.exec.reviewer.model` always wins. Otherwise, if the agent's primary is runtime-only (ACP or CLI) or unresolved, review uses the first eligible agent fallback. Without one, it requests human approval. Native Codex app-server sessions keep their own Guardian mapping from `tools.exec.mode`.
 
 ## `tools.toolsBySender`
 
