@@ -695,36 +695,63 @@ it("preserves the winning tab’s switch intent after a stale forward save and c
   expect(reopened.context.navigate).not.toHaveBeenCalled();
 });
 
-it("does not replay a pending switch over newer memory settings", async () => {
-  const pending = { id: "switch-resume", agentId: "ember", baseHash: "before", restore: null };
-  const run = vi.fn();
-  const page = buildPage({
-    configObject: { plugins: { slots: { memory: "none" } } },
-    routeData: memoryTabRoute("overview"),
-    agents: [{ id: "ember" }],
-    selectedAgentId: "ember",
-    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
-    settingsRequest: async (method, params) => {
-      if (method === "memory.knowledgeImport.state") {
-        return {
-          intent: (params as { operation: string }).operation === "finish" ? null : pending,
-        };
-      }
-      throw new Error(method);
-    },
-  });
-  Object.assign(page.context.runtimeConfig, { canPatch: true });
-  page.context.runtimeConfig.state.configSnapshot = configSnapshot(
-    page.element.configObject,
-    "newer",
-  );
-  Object.assign(page.context.plugins, { refresh: run });
-  onTestFinished(() => page.element.remove());
-  mountMemoryPage(page.element);
-  await waitText(page.element, "Your newer settings were left unchanged.");
-  expect(run).not.toHaveBeenCalled();
-  expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
-});
+it.each([
+  {
+    scenario: "newer memory settings",
+    config: { plugins: { slots: { memory: "none" } } },
+    currentHash: "newer",
+    savedHash: undefined,
+  },
+  {
+    scenario: "the original settings after a confirmed switch",
+    config: {},
+    currentHash: "before",
+    savedHash: "switched",
+  },
+])(
+  "does not replay a pending switch over $scenario",
+  async ({ config, currentHash, savedHash }) => {
+    const prepared = {
+      id: "switch-resume",
+      agentId: "ember",
+      baseHash: "before",
+      restore: null,
+      hash: savedHash,
+    };
+    let pending: typeof prepared | null = prepared;
+    const run = vi.fn();
+    const page = buildPage({
+      configObject: config,
+      routeData: memoryTabRoute("overview"),
+      agents: [{ id: "ember" }],
+      selectedAgentId: "ember",
+      catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+      settingsRequest: async (method, params) => {
+        if (method === "memory.knowledgeImport.state") {
+          if ((params as { operation: string }).operation === "finish") {
+            pending = null;
+          }
+          return { intent: pending };
+        }
+        throw new Error(method);
+      },
+    });
+    Object.assign(page.context.runtimeConfig, { canPatch: true });
+    page.context.runtimeConfig.state.configSnapshot = configSnapshot(config, currentHash);
+    Object.assign(page.context.plugins, { refresh: run });
+    onTestFinished(() => page.element.remove());
+    mountMemoryPage(page.element);
+    await waitForSolid(() =>
+      expect(
+        pending === null || page.request.mock.calls.some(([method]) => method === "config.patch"),
+      ).toBe(true),
+    );
+    expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
+    expect(pending).toBeNull();
+    await waitText(page.element, "Your newer settings were left unchanged.");
+    expect(run).not.toHaveBeenCalled();
+  },
+);
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));

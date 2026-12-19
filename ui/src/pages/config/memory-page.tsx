@@ -725,7 +725,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           ) {
             return { applied: true, rollback: intent.rollback };
           }
-          if (snapshot.hash !== intent.baseHash) {
+          if (intent.hash || snapshot.hash !== intent.baseHash) {
             failure = t("memoryPage.upgrade.changed");
             await finish();
             return null;
