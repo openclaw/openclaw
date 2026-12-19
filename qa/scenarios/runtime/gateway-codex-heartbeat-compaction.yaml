@@ -22,6 +22,7 @@ scenario:
     - test/e2e/qa-lab/runtime/gateway-codex-heartbeat-compaction.ts
     - test/e2e/qa-lab/runtime/codex-heartbeat-compaction-app-server.fixture.mjs
     - test/e2e/qa-lab/runtime/gateway-compaction-provider.fixture.ts
+    - test/e2e/qa-lab/runtime/gateway-compaction-runtime.fixture.ts
     - test/e2e/qa-lab/runtime/gateway-compaction-state.fixture.ts
     - src/auto-reply/reply/agent-runner-memory.ts
     - src/agents/embedded-agent-runner/compact.queued-execution.ts
