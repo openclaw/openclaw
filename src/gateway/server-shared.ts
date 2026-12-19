@@ -11,6 +11,7 @@ export type DedupeEntry = {
   ok: boolean;
   requestIdentity?: string;
   effectAccepted?: true;
+  workerResult?: import("./session-send-delivery.js").WorkerAssignment;
   retainUntilSettled?: true;
   incognito?: true;
   payload?: unknown;
