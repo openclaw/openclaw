@@ -1,5 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import * as Checks from "../compiled/protocol.generated/validators-sessions.js";
+import { githubActionDiagnostics } from "../github-action-validation-diagnostics.js";
 import { createProtocolValidator } from "../protocol-validator.js";
 import * as S from "../schema-modules.js";
 
@@ -381,6 +382,8 @@ export const validateSessionGitHubPublishParams = createProtocolValidator(
 export const validateSessionGitHubActionParams = createProtocolValidator(
   S.SessionGitHubActionParamsSchema,
   Checks.isSessionGitHubActionParams,
+  undefined,
+  githubActionDiagnostics,
 );
 export const validateSessionGitHubReadinessParams = createProtocolValidator(
   S.SessionGitHubReadinessParamsSchema,

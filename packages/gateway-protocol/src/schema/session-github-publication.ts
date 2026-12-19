@@ -138,6 +138,13 @@ export const GitHubPublicationEvidenceUploadSchema = closedObject({
   expectedHeadCommit: Type.String({ pattern: "^[a-f0-9]{40}$" }),
   evidence: GitHubPublicationEvidenceSchema,
 });
+export const SessionGitHubCreateIssueActionSchema = closedObject({
+  action: Type.Literal("create_issue"),
+  sessionKey: NonEmptyString,
+  agentId: Type.Optional(NonEmptyString),
+  title: GitHubPublicationTitleSchema,
+  body: Type.Optional(GitHubPublicationBodySchema),
+});
 export const SessionGitHubActionParamsSchema = Type.Union([
   closedObject({
     ...GitHubPullRequestPrepareSchema.properties,
@@ -179,13 +186,7 @@ export const SessionGitHubActionParamsSchema = Type.Union([
     sessionKey: NonEmptyString,
     agentId: Type.Optional(NonEmptyString),
   }),
-  closedObject({
-    action: Type.Literal("create_issue"),
-    sessionKey: NonEmptyString,
-    agentId: Type.Optional(NonEmptyString),
-    title: GitHubPublicationTitleSchema,
-    body: Type.Optional(GitHubPublicationBodySchema),
-  }),
+  SessionGitHubCreateIssueActionSchema,
 ]);
 export const SessionGitHubBaseRefreshResultSchema = closedObject({
   status: stringLiteralUnion(["current", "refreshed", "conflicts"]),
