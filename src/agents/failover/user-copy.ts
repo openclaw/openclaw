@@ -57,6 +57,8 @@ export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
   "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
+const CLI_MODEL_VERSION_UNSUPPORTED_USER_TEXT =
+  "The Claude Code installation running this session is too old for this model. Update Claude Code, then try again.";
 export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
   code === "model_chat_unsupported"
     ? MODEL_CHAT_UNSUPPORTED_TEXT
@@ -71,7 +73,9 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
             ? TEMPORARY_AUTHORIZATION_COPY.refresh_contention
             : code === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"
               ? ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT
-              : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+              : code === "cli_model_version_unsupported"
+                ? CLI_MODEL_VERSION_UNSUPPORTED_USER_TEXT
+                : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 export function renderOverloadCause(modelRef?: string): string {
