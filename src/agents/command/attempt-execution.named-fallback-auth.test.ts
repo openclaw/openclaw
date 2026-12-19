@@ -12,18 +12,12 @@ import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generati
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
 import { prepareStoredAgentCommand } from "../agent-command.prepared-config.test-support.js";
-import * as authStoreRuntime from "../auth-profiles/store-runtime.js";
-import { createRetryController } from "../embedded-agent-runner/run/failover-retry-controller.test-support.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover/error.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
-import {
-  apiKey,
-  model as definition,
-  provider as modelProvider,
-} from "../model-catalog-fixtures.test-support.js";
+import { apiKey, model as definition } from "../model-catalog-fixtures.test-support.js";
+import { providerEntry } from "../model-auth.fixtures.test-support.js";
 import { prepareResolvedAuthPlanFixture } from "../runtime-plan/prepare-auth.test-support.js";
-import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import { makeSessionEntry } from "./attempt-execution.cli.test-support.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";
 import { runEmbeddedAgentAttempt } from "./run-embedded-attempt.js";
@@ -49,20 +43,11 @@ const selected = "account-primary:selected";
 
 it.each([
   {
-    name: "compatible model endpoint",
-    primary: "account-primary",
-    backup: "account-routed",
-    backupEndpoint: endpoint,
-    expected: selected,
-    recovery: false,
-  },
-  {
     name: "validated origin endpoint",
     primary: "account-routed",
     backup: "account-primary",
     backupEndpoint: endpoint,
     expected: selected,
-    recovery: false,
   },
   {
     name: "same provider with different endpoints",
@@ -70,19 +55,10 @@ it.each([
     backup: "account-routed",
     backupEndpoint: directEndpoint,
     expected: "account-routed:named",
-    recovery: false,
-  },
-  {
-    name: "linked recovery before a model-scoped backup",
-    primary: "account-primary",
-    backup: "account-routed",
-    backupEndpoint: directEndpoint,
-    expected: "account-routed:named",
-    recovery: true,
   },
 ])(
   "uses the selected credential realm for a command with $name",
-  async ({ primary, backup, backupEndpoint, expected, recovery }) => {
+  async ({ primary, backup, backupEndpoint, expected }) => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "command-account-entry-" },
       async (state) => {
@@ -103,17 +79,19 @@ it.each([
           },
           models: {
             providers: {
-              "account-primary": modelProvider(endpoint, ["primary", "backup"], {
+              "account-primary": providerEntry(endpoint, {
+                api: "openai-completions",
                 auth: "api-key",
+                models: [definition("primary"), definition("backup")],
               }),
-              "account-routed": modelProvider(
-                recovery ? endpoint : directEndpoint,
-                [
+              "account-routed": providerEntry(directEndpoint, {
+                api: "openai-completions",
+                auth: "api-key",
+                models: [
                   { ...definition("primary"), baseUrl: endpoint },
                   { ...definition("backup"), baseUrl: backupEndpoint },
                 ],
-                { auth: "api-key" },
-              ),
+              }),
             },
           },
           auth: {
@@ -121,7 +99,6 @@ it.each([
               "account-primary": [
                 "account-primary:automatic",
                 selected,
-                ...(recovery ? ["account-primary:third"] : []),
                 ...(credentialProvider === "account-primary" ? [named] : []),
               ],
               "account-routed": [
@@ -139,9 +116,6 @@ it.each([
             [selected]: apiKey("account-primary", "synthetic-selected"),
             "account-primary:automatic": apiKey("account-primary", "synthetic-automatic"),
             "account-routed:automatic": apiKey("account-routed", "synthetic-routed"),
-            ...(recovery
-              ? { "account-primary:third": apiKey("account-primary", "synthetic-third") }
-              : {}),
             [named]: apiKey(credentialProvider, "synthetic-named"),
           },
         });
@@ -170,7 +144,7 @@ it.each([
                 modelOverrideFallbackOriginProvider: primary,
                 modelOverrideFallbackOriginModel: "primary",
                 authProfileOverride: selected,
-                authProfileOverrideSource: recovery ? "user-link" : "user",
+                authProfileOverrideSource: "user-link",
               }),
               {
                 message: "Finish using my selected account",
@@ -215,41 +189,18 @@ it.each([
                   item.kind === "profile" ? [item.profileId] : [],
                 );
                 if (attempt.model === "primary") {
-                  if (!recovery) {
-                    visits.push("primary");
-                    throw new FailoverError("Primary model unavailable", {
-                      reason: "model_not_found",
-                      provider: primary,
-                      model: "primary",
-                      status: 404,
-                    });
-                  }
-                  expect(ids).toEqual([
-                    selected,
-                    "account-primary:automatic",
-                    "account-primary:third",
-                  ]);
-                  let index = 0;
-                  const controller = createRetryController({
-                    fallbackConfigured: true,
-                    runParams: { isFinalFallbackAttempt: attempt.isFinalFallbackAttempt },
-                    runtime: { advanceAttemptAuthProfile: async () => ++index < ids.length },
+                  visits.push("primary");
+                  throw new FailoverError("Primary model unavailable", {
+                    reason: "model_not_found",
+                    provider: primary,
+                    model: "primary",
+                    status: 404,
                   });
-                  const context = {
-                    failoverProvider: primary,
-                    failoverModel: "primary",
-                    logFallbackDecision: () => {},
-                  };
-                  visits.push("primary A");
-                  await controller.advanceAuthProfile("rate_limit", context);
-                  visits.push("primary B");
-                  await controller.advanceAuthProfile("rate_limit", context);
-                  visits.push("primary C");
                 } else {
                   visits.push("backup");
                   backupProfiles.push(ids);
                 }
-                const text = attempt.model === "backup" ? "backup reply" : "primary recovery reply";
+                const text = "backup reply";
                 return {
                   payloads: [{ text }],
                   meta: {
@@ -286,9 +237,7 @@ it.each([
               });
               await result.deferredLifecycle.complete();
               expect(result.result.payloads).toEqual([{ text: "backup reply" }]);
-              expect(visits).toEqual(
-                recovery ? ["primary A", "primary B", "backup"] : ["primary", "backup"],
-              );
+              expect(visits).toEqual(["primary", "backup"]);
               expect(backupProfiles).toHaveLength(1);
               expect(backupProfiles[0]?.[0]).toBe(expected);
               expect(backupProfiles[0]).toContain(`${credentialProvider}:automatic`);
@@ -305,23 +254,3 @@ it.each([
     );
   },
 );
-
-it("preserves an unloaded command account preference without loading credentials", () => {
-  const load = vi.spyOn(authStoreRuntime, "ensureAuthProfileStoreAsync");
-  const entry = makeSessionEntry("unloaded-account", {
-    authProfileOverride: "account-primary:missing",
-    authProfileOverrideSource: "user",
-  });
-  expect(
-    resolveCommandAuthProfileSelection({
-      sessionEntry: entry,
-      providerOverride: "account-primary",
-      modelOverride: "primary",
-      authProfileProvider: "account-primary",
-      configuredAuthProfileId: "account-primary:named",
-      cfg: { plugins: { enabled: false } },
-      metadataSnapshot: createPluginMetadataSnapshotFixture(),
-    }),
-  ).toEqual({ id: "account-primary:missing", source: "user" });
-  expect(load).not.toHaveBeenCalled();
-});

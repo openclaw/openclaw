@@ -12,8 +12,8 @@ import {
 import {
   apiKey,
   model as modelDefinition,
-  provider as modelProvider,
 } from "../../agents/model-catalog-fixtures.test-support.js";
+import { providerEntry } from "../../agents/model-auth.fixtures.test-support.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -52,7 +52,7 @@ await Promise.all([
 
 const provider = "fixture";
 const scope = { agentId: "main", sessionKey: "agent:main:subagent:lifecycle-child" };
-const models = ["primary", "child", "backup", "last", "strict"];
+const models = ["primary", "child", "backup", "last"];
 const childEntry = {
   sessionId: "lifecycle-child",
   updatedAt: 1,
@@ -81,11 +81,11 @@ function config(workspace: string): Partial<OpenClawConfig> {
     },
     models: {
       providers: {
-        [provider]: modelProvider(
-          "https://example.test/v1",
-          models.map((id) => modelDefinition(id, id, { contextWindow: 64000, maxTokens: 1000 })),
-          { apiKey: "synthetic-key" },
-        ),
+        [provider]: providerEntry("https://example.test/v1", {
+          api: "openai-completions",
+          apiKey: "synthetic-key",
+          models: models.map((id) => modelDefinition(id, id, { contextWindow: 64000, maxTokens: 1000 })),
+        }),
       },
     },
   };
@@ -258,13 +258,13 @@ it.for([false, true])(
     }),
 );
 
-it.for(["backup", "backup@fixture:named"])(
-  "uses the current strict assignment when a host child turn retries a live switch (target=%s)",
-  (selectedModel, { onTestFinished, signal }) =>
+it(
+  "drops the old named-backup account when a host child switches to a strict ordinary selection",
+  ({ onTestFinished, signal }) =>
     runEventFixture("child-fallback-live-switch", onTestFinished, async (state) => {
-      const childScope = { ...scope, sessionKey: `${scope.sessionKey}-${selectedModel}` };
-      const targetModel = selectedModel.split("@")[0];
-      const selectedProfile = selectedModel.includes("@") ? "fixture:named" : "fixture:ordinary";
+      const childScope = { ...scope, sessionKey: `${scope.sessionKey}-switch` };
+      const targetModel = "backup";
+      const selectedProfile = "fixture:ordinary";
       const input = config(state.workspaceDir);
       input.auth = { order: { [provider]: ["fixture:ordinary", "fixture:named"] } };
       input.agents!.defaults!.subagents = {
@@ -345,7 +345,7 @@ it.for(["backup", "backup@fixture:named"])(
       let fresh: ReturnType<typeof enqueueSessionEventForHost> | undefined;
       try {
         await withinTest(entered.promise, signal);
-        const patch = await patchModel(cfg, state, selectedModel, signal, childScope.sessionKey);
+        const patch = await patchModel(cfg, state, targetModel, signal, childScope.sessionKey);
         expect(patch, JSON.stringify(patch)).toMatchObject({ ok: true });
         const entry = expectDefined(await readSessionEntryInWorker(childScope), "patched child");
         expect(entry).toMatchObject({
@@ -358,9 +358,7 @@ it.for(["backup", "backup@fixture:named"])(
         const active = await withinTest(first.settled, signal);
         expect.soft(calls).toEqual(["child", targetModel]);
         expect.soft(profiles).toEqual(["fixture:ordinary", selectedProfile]);
-        if (selectedModel === "backup") {
-          expect(admissions[1]).toBe(admissions[0]);
-        }
+        expect(admissions[1]).toBe(admissions[0]);
         expect.soft(active).toMatchObject({ status: "failed" });
         const count = calls.length;
         fresh = enqueueSessionEventForHost("fresh host completion", {

@@ -1105,3 +1105,86 @@ describe("agent harness host capability", () => {
     }
   });
 });
+
+it("shows the active native fallback without replacing its channel-selected backup policy", async () => {
+  const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
+  const { upsertSessionEntryCore, loadSessionEntry } =
+    await import("../../config/sessions/session-accessor.js");
+  const { modelDefinition } = await import("../model-auth.fixtures.test-support.js");
+  const { resolveModelFallbackAvailability } = await import("../model-selection-config.js");
+  const { createOpenClawOnlyToolConstructionPlan } =
+    await import("../test-helpers/tool-construction-plan.js");
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = {
+      plugins: { enabled: false, slots: { memory: "none" } },
+      agents: {
+        defaults: {
+          workspace: state.workspaceDir,
+          sandbox: { mode: "off" as const },
+          model: { primary: "fixture/default", fallbacks: ["fixture/channel"] },
+        },
+      },
+      models: {
+        providers: {
+          fixture: {
+            api: "openai-completions" as const,
+            baseUrl: "https://status.example.test/v1",
+            agentRuntime: { id: "openclaw" },
+            models: ["default", "channel"].map((id) => modelDefinition(id)),
+          },
+        },
+      },
+      tools: { allow: ["session_status"], codeMode: false, toolSearch: false },
+    };
+    await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
+    const target = { agentId: "main", sessionKey: "agent:main:native-status" };
+    await upsertSessionEntryCore(target, { sessionId: "native-status", updatedAt: 1 });
+    const before = loadSessionEntry(target);
+    const host = await createAdmittedHostCapabilityTestFixture({
+      runId: "native-status-run",
+      agentId: "main",
+      sessionId: "native-status",
+      sessionKey: target.sessionKey,
+      config,
+      cwd: state.workspaceDir,
+      workspaceDir: state.workspaceDir,
+      modelRoutingProvenance: {
+        requestedProvider: "fixture",
+        requestedModel: "channel",
+        stage: "fallback",
+      },
+      modelFallbackAvailability: resolveModelFallbackAvailability({
+        cfg: config,
+        agentId: "main",
+        sessionKey: target.sessionKey,
+        selectedModel: { provider: "fixture", model: "channel" },
+        selectionContext: "chat",
+      }),
+    });
+    try {
+      const tools = await host.hostCapabilities.createToolSurfaceAsync!({
+        config,
+        sessionKey: target.sessionKey,
+        runSessionKey: target.sessionKey,
+        workspaceDir: state.workspaceDir,
+        modelProvider: "fixture",
+        modelId: "default",
+        runtimeToolAllowlist: ["session_status"],
+        toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+      });
+      const tool = expectDefined(tools.find((item) => item.name === "session_status"), "status tool");
+      const result = await tool.execute("active-status", {});
+      const text = result.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      expect(text).toContain("Model: fixture/default");
+      expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("fixture/default");
+      expect(loadSessionEntry(target)).toEqual(before);
+    } finally {
+      host.closeHost();
+      host.closeAdmission();
+      clearRuntimeConfigSnapshot();
+    }
+  });
+});

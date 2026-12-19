@@ -16,6 +16,10 @@ import {
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+} from "./auth-profiles/oauth-refresh-marker.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import * as modelResolution from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
@@ -358,4 +362,77 @@ it("replaces routes on config republication and registry replacement", () => {
   );
   expect(scoped?.baseUrl).toBe("https://changed-route.invalid/v1/replacement");
   expect(read()).toBe(changed);
+});
+
+it.each(["missing", "expired-token", "failed-refresh"] as const)(
+  "keeps primary recovery available until the named backup reconnects (%s)",
+  (failure) => {
+    const cfg = structuredClone(createFallbackRateLimitFixture().config);
+    cfg.agents!.defaults!.model = {
+      primary: "synthetic-first/primary",
+      fallbacks: ["synthetic-second/backup@synthetic-second:named"],
+    };
+    const profileId = "synthetic-second:named";
+    const store: AuthProfileStore = { version: 1, profiles: {} };
+    if (failure === "expired-token") {
+      store.profiles[profileId] = {
+        type: "token",
+        provider: "synthetic-second",
+        token: "expired",
+        expires: 1,
+      };
+    } else if (failure === "failed-refresh") {
+      store.profiles[profileId] = createFailedOAuthRefreshFence(
+        createOAuthRefreshFence({
+          profileId,
+          credential: {
+            type: "oauth",
+            provider: "synthetic-second",
+            access: "access",
+            refresh: "refresh",
+            expires: 1,
+          },
+        }),
+      );
+    }
+    const chain = resolveModelCandidateChain({
+    cfg,
+    provider: "synthetic-first",
+    model: "primary",
+    manifestPlugins: [],
+  });
+    const final = (authStore: AuthProfileStore | null = store) =>
+      prepareModelFallbackRateLimit(chain, { cfg, authStore }).isFinalAttempt(chain, 0, new Set());
+    expect(final()).toBe(true);
+    if (failure === "missing") {
+      expect(final(null)).toBe(false);
+    }
+    store.profiles[profileId] = createApiKeyCredential("synthetic-second", "reconnected");
+    expect(final()).toBe(false);
+  },
+);
+
+it("evaluates a named backup independently of an orphaned pin with unknown origin", () => {
+  const cfg = structuredClone(createFallbackRateLimitFixture().config);
+  cfg.agents!.defaults!.model = {
+    primary: "synthetic-first/primary",
+    fallbacks: ["synthetic-second/backup", "synthetic-third/last@synthetic-third:named"],
+  };
+  const chain = resolveModelCandidateChain({
+    cfg,
+    provider: "synthetic-first",
+    model: "primary",
+    manifestPlugins: [],
+  });
+  const store: AuthProfileStore = { version: 1, profiles: {} };
+  const prepare = () =>
+    prepareModelFallbackRateLimit(chain, {
+      cfg,
+      authStore: store,
+      userLockedAuthProfileId: "orphaned-account",
+    });
+  expect(prepare().isFinalAttempt(chain, 0, new Set())).toBe(false);
+  expect(prepare().isFinalAttempt(chain, 1, new Set())).toBe(true);
+  store.profiles["synthetic-third:named"] = createApiKeyCredential("synthetic-third", "ready");
+  expect(prepare().isFinalAttempt(chain, 1, new Set())).toBe(false);
 });

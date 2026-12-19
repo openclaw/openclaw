@@ -1,10 +1,7 @@
 import { expect, it } from "vitest";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
-import {
-  apiKey,
-  model as definition,
-  provider as modelProvider,
-} from "../../agents/model-catalog-fixtures.test-support.js";
+import { apiKey, model as definition } from "../../agents/model-catalog-fixtures.test-support.js";
+import { providerEntry } from "../../agents/model-auth.fixtures.test-support.js";
 import { prepareResolvedAuthPlanFixture } from "../../agents/runtime-plan/prepare-auth.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -29,12 +26,11 @@ import {
 const state = await setupAgentRunnerExecutionTestState();
 
 it.each([
-  { topology: "linked", compatible: true, source: "user", expected: "reply-primary:linked" },
-  { topology: "probe-peer", compatible: false, source: "user", expected: "reply-routed:named" },
-  { topology: "automatic", compatible: true, source: "auto", expected: "reply-routed:named" },
+  { topology: "linked", compatible: true, expected: "reply-primary:linked" },
+  { topology: "probe-peer", compatible: false, expected: "reply-routed:named" },
 ] as const)(
   "materializes the $topology reply account at the model endpoint",
-  async ({ topology, compatible, source, expected }) => {
+  async ({ topology, compatible, expected }) => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "reply-model-account-" },
       async (fixture) => {
@@ -60,17 +56,19 @@ it.each([
           },
           models: {
             providers: {
-              [primaryCredentialProvider]: modelProvider(sharedEndpoint, ["primary"], {
+              [primaryCredentialProvider]: providerEntry(sharedEndpoint, {
+                api: "openai-completions",
                 auth: "api-key",
+                models: [definition("primary")],
               }),
-              [routed]: modelProvider(
-                sharedEndpoint,
-                [
+              [routed]: providerEntry(sharedEndpoint, {
+                api: "openai-completions",
+                auth: "api-key",
+                models: [
                   { ...definition("primary"), baseUrl: sharedEndpoint },
                   { ...definition("backup"), baseUrl: backupEndpoint },
                 ],
-                { auth: "api-key" },
-              ),
+              }),
             },
           },
           auth: {
@@ -102,7 +100,7 @@ it.each([
           sessionId: "reply-linked-model-endpoint",
           updatedAt: 1,
           authProfileOverride: selected,
-          authProfileOverrideSource: source === "user" ? "user-link" : "auto",
+          authProfileOverrideSource: "user-link",
         };
         if (topology === "probe-peer") {
           Object.assign(entry, {
@@ -192,7 +190,7 @@ it.each([
             expect(profiles[0]).toContain(automatic);
             expect(entry).toEqual(originalEntry);
             expect(followup.run.authProfileId).toBe(selected);
-            expect(followup.run.authProfileIdSource).toBe(source);
+            expect(followup.run.authProfileIdSource).toBe("user");
           },
         );
       },

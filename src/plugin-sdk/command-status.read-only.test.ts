@@ -158,3 +158,41 @@ describe("direct status selection is read-only", () => {
     });
   });
 });
+
+it("shows human-pin backups through direct SDK status without changing the selection", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config: OpenClawConfig = {
+      ...cfg,
+      agents: {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: { primary: `anthropic/${model}`, fallbacks: ["openai/backup"] },
+        },
+      },
+    };
+    await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
+    const target = { agentId: "main", sessionKey, env: state.env };
+    replaceSessionEntrySync(target, {
+      sessionId: "pinned-model",
+      updatedAt: 1,
+      providerOverride: "anthropic",
+      modelOverride: "chosen",
+      modelOverrideSource: "user",
+    });
+    const before = loadExactSessionEntryReadOnly(target)?.entry;
+    const reply = await resolveDirectStatusReplyForSessionCore({
+      cfg: config,
+      sessionKey: "main",
+      channel: "discord",
+      senderIsOwner: false,
+      isAuthorizedSender: true,
+      isGroup: false,
+      defaultGroupActivation: () => "mention",
+    });
+    expect(reply?.text).toContain("Model: anthropic/chosen");
+    expect(reply?.text).toContain("Fallback chain: openai/backup");
+    expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
+  });
+});
