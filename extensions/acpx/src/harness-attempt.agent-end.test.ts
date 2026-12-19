@@ -3366,6 +3366,299 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   }, 10_000);
 });
 
+describe("ACP after_tool_call", () => {
+  async function runStream(
+    events: AcpRuntimeEvent[],
+    status: "completed" | "cancelled" = "completed",
+  ) {
+    const release = Promise.withResolvers<void>();
+    const afterTool = vi.fn(() => release.promise);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "after_tool_call", handler: afterTool }]),
+    );
+    streamMock.consume.mockImplementation(actualStream.consumeAcpTurnStream);
+    const runtime = toolsRuntime();
+    const terminal = Promise.withResolvers<AcpRuntimeTurnResult>();
+    runtime.startTurn = ({ requestId }) => ({
+      requestId,
+      promptStarted: Promise.resolve(),
+      events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+        try {
+          yield* events;
+          if (status === "completed") {
+            yield { type: "text_delta", stream: "output", text: "Done" };
+          }
+        } finally {
+          terminal.resolve({ status });
+        }
+      })(),
+      result: terminal.promise,
+      cancel: async () => {},
+      closeStream: async () => {},
+    });
+    try {
+      const result = await runToolsTurn(makeInput(), runtime);
+      expect(result.terminal.kind).toBe(status === "completed" ? "ok" : "aborted");
+      return afterTool;
+    } finally {
+      release.resolve();
+    }
+  }
+
+  const read = { type: "tool_call", toolCallId: "read-1", text: "Reading" } as const;
+  const shell = { type: "tool_call", toolCallId: "shell-1", text: "Executing" } as const;
+
+  it("reports only the first terminal update with each native call's original arguments", async () => {
+    const args = { path: "note.txt" };
+    const afterTool = await runStream([
+      { ...read, kind: "read", title: "Read note.txt", status: "in_progress", rawInput: args },
+      { ...shell, kind: "execute", status: "pending", rawInput: { command: "false" } },
+      { ...read, status: "in_progress" },
+      { ...read, status: "completed", rawOutput: "contents" },
+      { ...read, status: "in_progress" },
+      { ...read, status: "failed", text: "late failure" },
+      { ...shell, status: "failed", text: "exit 1" },
+      { ...shell, status: "failed", text: "repeat" },
+    ]);
+    const context = {
+      runId: "run-1",
+      agentId: "agent-1",
+      sessionId: "session-1",
+      sessionKey: "agent:agent-1:session-1",
+    };
+    const success = { toolCallId: read.toolCallId, toolName: "read" };
+    const failure = { toolCallId: shell.toolCallId, toolName: "execute" };
+    expect(afterTool.mock.calls).toEqual([
+      [
+        {
+          ...success,
+          runId: context.runId,
+          params: args,
+          result: "contents",
+          durationMs: expect.any(Number),
+        },
+        { ...context, ...success },
+      ],
+      [
+        {
+          ...failure,
+          runId: context.runId,
+          params: { command: "false" },
+          error: "exit 1",
+          durationMs: expect.any(Number),
+        },
+        { ...context, ...failure },
+      ],
+    ]);
+  });
+
+  it("refines a placeholder and retains the latest output across split native updates", async () => {
+    const update = { ...read, tag: "tool_call_update" } as const;
+    const args = { path: "note.txt" };
+    const afterTool = await runStream([
+      { ...read, kind: "other", rawInput: {}, status: "pending" },
+      { ...update, rawInput: args, status: "in_progress" },
+      { ...update, kind: "read", rawOutput: "partial" },
+      { ...update, rawOutput: "finished" },
+      { ...update, text: "tool call (completed)", status: "completed" },
+      { ...update, text: "duplicate", status: "completed" },
+    ]);
+    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        toolCallId: read.toolCallId,
+        toolName: "read",
+        params: args,
+        result: "finished",
+      }),
+      expect.anything(),
+    );
+  });
+
+  it("recognizes loopback arguments before the kind and eager titles alongside ServerName", async () => {
+    const afterTool = await runStream([
+      { ...shell, kind: "other", rawInput: {}, status: "pending" },
+      { ...shell, rawInput: { ServerName: "openclaw", ToolName: "message" } },
+      { ...shell, kind: "execute", status: "in_progress" },
+      { ...shell, status: "completed" },
+      { ...read, title: "openclaw_message", rawInput: { ServerName: "example" } },
+      { ...read, status: "failed" },
+      { ...shell, toolCallId: "split-1", kind: "execute", rawInput: { ServerName: "openclaw" } },
+      { ...shell, toolCallId: "split-1", rawInput: { ToolName: "message" }, status: "completed" },
+    ]);
+    expect(afterTool).not.toHaveBeenCalled();
+  });
+
+  it("keeps interleaved content and structured errors before status-only updates", async () => {
+    const content = [{ type: "content", content: { type: "text", text: "note" } }] as const;
+    const afterTool = await runStream([
+      { ...read, content: [...content] },
+      { ...shell, rawOutput: { message: "exit 2" } },
+      { ...shell, status: "failed", text: "tool call (failed)" },
+      { ...read, status: "completed", text: "tool call (completed)" },
+    ]);
+    expect(afterTool.mock.calls).toMatchObject([
+      [{ toolCallId: shell.toolCallId, error: "exit 2" }, {}],
+      [{ toolCallId: read.toolCallId, result: content }, {}],
+    ]);
+  });
+
+  it("preserves the latest text when a terminal update supplies only the status", async () => {
+    const afterTool = await runStream([
+      { ...read, status: "in_progress" },
+      { ...read, text: "line 1" },
+      { ...read, text: "line 2" },
+      { ...read, tag: "tool_call_update", status: "completed", text: "tool call (completed)" },
+    ]);
+    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: "line 2" }),
+      expect.anything(),
+    );
+  });
+
+  it("replaces streamed argument placeholders without dropping unchanged keys", async () => {
+    const afterTool = await runStream([
+      { ...read, kind: "other", rawInput: { path: "", offset: 3 } },
+      { ...read, kind: "read", rawInput: { path: "no" } },
+      { ...read, kind: "other", rawInput: { path: "note.txt" } },
+      { ...read, rawInput: {}, status: "completed" },
+    ]);
+    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ toolName: "read", params: { path: "note.txt", offset: 3 } }),
+      expect.anything(),
+    );
+  });
+
+  it("leaves a loopback call with refined server and tool names to the Gateway", async () => {
+    const afterTool = await runStream([
+      { ...shell, kind: "execute", rawInput: { ServerName: "", ToolName: "mes" } },
+      { ...shell, rawInput: { ServerName: "openclaw" } },
+      { ...shell, rawInput: { ToolName: "message" } },
+      { ...shell, status: "completed" },
+    ]);
+    expect(afterTool).not.toHaveBeenCalled();
+  });
+
+  it("ignores empty content after real content or text", async () => {
+    const content = [{ type: "content", content: { type: "text", text: "note" } }] as const;
+    const afterTool = await runStream([
+      { ...read, content: [...content] },
+      { ...shell, text: "exit 0" },
+      { ...read, content: [], text: "tool call (completed)", status: "completed" },
+      { ...shell, content: [], text: "tool call (completed)", status: "completed" },
+    ]);
+    expect(afterTool.mock.calls).toMatchObject([
+      [{ toolCallId: read.toolCallId, result: content }, {}],
+      [{ toolCallId: shell.toolCallId, result: "exit 0" }, {}],
+    ]);
+  });
+
+  it("keeps real text when a status uses the latest title but omits the title field", async () => {
+    const afterTool = await runStream([
+      { ...read, title: "Read", text: "Read (pending)", status: "pending" },
+      { ...read, title: "Read note.txt", text: "note contents" },
+      { ...read, title: "  ", text: "tool call" },
+      { ...read, text: "Read note.txt (completed)", status: "completed" },
+    ]);
+    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: "note contents" }),
+      expect.anything(),
+    );
+  });
+
+  it("never substitutes synthetic status text for a missing result", async () => {
+    const afterTool = await runStream([
+      { ...read, title: "Read", text: "Read (completed)", status: "completed" },
+      { ...shell, text: "tool call", status: "completed" },
+    ]);
+    expect(afterTool).toHaveBeenCalledTimes(2);
+    expect(afterTool.mock.calls).toEqual([
+      [expect.not.objectContaining({ result: expect.anything() }), expect.anything()],
+      [expect.not.objectContaining({ result: expect.anything() }), expect.anything()],
+    ]);
+  });
+
+  it("does not report bare titles as output on silent completion or failure", async () => {
+    const afterTool = await runStream([
+      { ...read, title: "Read note.txt", text: "Read note.txt" },
+      { ...shell, title: "Run command", text: "Run command" },
+      { ...read, text: "", status: "completed" },
+      { ...shell, text: "", status: "failed" },
+    ]);
+    expect(afterTool.mock.calls).toEqual([
+      [
+        expect.not.objectContaining({ result: expect.anything() }),
+        expect.objectContaining({ toolCallId: read.toolCallId }),
+      ],
+      [
+        expect.objectContaining({ toolCallId: shell.toolCallId, error: "Tool failed" }),
+        expect.anything(),
+      ],
+    ]);
+  });
+
+  it("keeps real output through statusless and retitled updates quoting the previous status", async () => {
+    const afterTool = await runStream([
+      { ...read, title: "Read", status: "in_progress", text: "real output" },
+      { ...read, text: "Read (in_progress)" },
+      { ...read, title: "Read note.txt", text: "Read note.txt (in_progress)" },
+      { ...read, status: "completed", text: "Read note.txt (in_progress)" },
+    ]);
+    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: "real output" }),
+      expect.anything(),
+    );
+  });
+
+  it("remembers a loopback title after the agent replaces it", async () => {
+    const afterTool = await runStream([
+      { ...shell, title: "mcp_openclaw_message", status: "pending" },
+      { ...shell, title: "Sending a message", status: "in_progress" },
+      { ...shell, title: "Message sent", status: "completed" },
+    ]);
+    expect(afterTool).not.toHaveBeenCalled();
+  });
+
+  it("leaves eager and wrapped OpenClaw MCP calls to the Gateway", async () => {
+    const afterTool = await runStream([
+      { ...read, title: "mcp_openclaw_message", status: "in_progress" },
+      { ...read, status: "completed" },
+      { ...read, toolCallId: "message-2", title: "openclaw_message", status: "completed" },
+      { ...shell, kind: "execute", status: "in_progress" },
+      { ...shell, rawInput: { ServerName: "openclaw", ToolName: "message" }, status: "failed" },
+    ]);
+    expect(afterTool).not.toHaveBeenCalled();
+  });
+
+  it("does not suppress native calls or unadvertised tools that resemble loopback calls", async () => {
+    const afterTool = await runStream([
+      { ...read, kind: "read", title: "openclaw_unknown", status: "completed" },
+      {
+        ...shell,
+        kind: "execute",
+        rawInput: { ServerName: "openclaw", ToolName: "unknown" },
+        status: "completed",
+      },
+    ]);
+    expect(afterTool).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not report a synthetic result on cancellation", async () => {
+    const afterTool = await runStream([{ ...read, status: "in_progress" }], "cancelled");
+    expect(afterTool).not.toHaveBeenCalled();
+  });
+
+  it("reports terminal-only updates from other servers, but not anonymous calls", async () => {
+    const afterTool = await runStream([
+      { type: "tool_call", text: "anonymous", status: "completed" },
+      { ...read, title: "", status: "completed", rawInput: { ServerName: "example" } },
+    ]);
+    expect(afterTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ toolName: "tool", toolCallId: read.toolCallId, result: read.text }),
+      expect.anything(),
+    );
+  });
+});
+
 it("shows native tool calls live and records each call and result before the reply", async () => {
   streamMock.consume.mockImplementation(
     async (params: {
