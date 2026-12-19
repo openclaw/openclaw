@@ -138,7 +138,6 @@ it("isolates identical completions across exact full-slug reuse", async () => {
   const first = await startNotifyRun();
   await execute("clear", first.id);
   enqueueSystemEventEntry("unrelated", { sessionKey: QUEUE_KEY, contextKey: "marker" });
-  // The first deferred turn still owns the lane; its successor is queued before admission.
   const second = await startNotifyRun({ deferAcceptance: true });
 
   expect(second.id).toBe(first.id);
@@ -188,7 +187,6 @@ it("keeps a finished completion through child reads until its own chat reads the
     updatedAt: Date.now(),
     parentSessionKey: QUEUE_KEY,
   });
-  // The child can read via ancestry or an explicitly shared process scope. Neither is delivery to the parent.
   for (const [action, scopeKey] of [
     ["log", sessionKey],
     ["poll", QUEUE_KEY],
@@ -204,7 +202,6 @@ it("keeps a finished completion through child reads until its own chat reads the
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual(queued);
   acknowledgeInternalToolResult(log);
   expect(peekSystemEventEntries(QUEUE_KEY)).toEqual([]);
-  // The read retires the completion only because it shows how the process ended.
   expect(log.content).toEqual([
     {
       type: "text",

@@ -148,10 +148,10 @@ function maintenanceFixture(state: OpenClawTestState) {
   return { active, victim, databaseOptions, input, request };
 }
 
-async function logTo(state: OpenClawTestState, name: string, level: "info" | "debug" = "info") {
+async function logTo(state: OpenClawTestState, name: string) {
   const file = state.path(name);
   await fs.writeFile(file, "");
-  setLoggerOverride({ level, consoleLevel: "silent", file });
+  setLoggerOverride({ level: "info", consoleLevel: "silent", file });
   vi.spyOn(performance, "now").mockReturnValue(0);
   return file;
 }

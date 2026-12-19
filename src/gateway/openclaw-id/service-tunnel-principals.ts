@@ -9,6 +9,7 @@ import { setOpenClawIdOwnerAccountResolver } from "./owner-account.js";
 import type { PublishOutcome } from "./publisher.js";
 import type { OpenClawIdStatus } from "./service-status.js";
 import {
+  type ScheduledOwnerLookup,
   setOpenClawIdTunnelPrincipalLookup,
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdNodeDescriptionLookup,
@@ -18,16 +19,14 @@ import {
 
 const LINK_REFUSALS = new Set(["binding_superseded", "keys_missing", "key_mismatch"]);
 
-/** Publishes local device authority independently of relay or Discovery availability. */
 export function createTunnelPrincipalPublisher(params: {
   authority: () => Promise<OpenClawIdAuthority>;
   current: () => OpenClawIdAuthority | undefined;
   enabled: () => boolean;
-  /** The service's current status; links need remote access on. */
+  scheduledOwner: ScheduledOwnerLookup;
   status: () => OpenClawIdStatus;
   warn: (message: string) => void;
 }) {
-  // Known from Discovery or the key file: stays until a publication succeeds again.
   let linkRefused = false;
   const serving = () => {
     const status = params.status();
@@ -39,11 +38,6 @@ export function createTunnelPrincipalPublisher(params: {
     );
   };
   return {
-    /**
-     * Records a publication outcome for the link origin and returns it. A superseded binding or
-     * a refused Gateway key withholds the claw origin until a later publication succeeds; other
-     * failures leave the last known state.
-     */
     observePublication(outcome: PublishOutcome): PublishOutcome {
       if (outcome.state === "published") {
         linkRefused = false;
@@ -83,6 +77,7 @@ export function createTunnelPrincipalPublisher(params: {
             await params.authority();
           }
         },
+        params.scheduledOwner,
       );
       setOpenClawIdNodeDescriptionLookup((peerKey) =>
         params.enabled() && isIrohEndpointKey(peerKey)
@@ -102,8 +97,6 @@ export function createTunnelPrincipalPublisher(params: {
       setOpenClawIdClawOriginResolver(() =>
         params.enabled() ? clawOriginOfRecord(params.current()?.current()) : undefined,
       );
-      // Links need Discovery to hold the current binding: until then the loader still resolves
-      // the claw's name to its previous endpoint, or to nothing.
       setOpenClawIdLinkOriginResolver(() => {
         const record = params.current()?.current();
         return params.enabled() &&

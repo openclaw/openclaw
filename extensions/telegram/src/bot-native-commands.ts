@@ -78,9 +78,6 @@ export const registerTelegramNativeCommands = async ({
       : [];
   const pluginCommandRuntime = createPluginCommandRuntime();
   const pluginCommandSpecs = pluginCommandRuntime.listNativeCandidates("telegram");
-  // Telegram is the channel here: resolve native names from the loaded registry
-  // only. The bundled fallback would jiti-load this whole plugin from source in
-  // dev/test checkouts (minutes of transpile) to call a hook Telegram never defines.
   const nativeCommands = nativeEnabled
     ? listNativeCommandSpecsForConfig(cfg, {
         skillCommands,
@@ -186,7 +183,6 @@ export const registerTelegramNativeCommands = async ({
       `Telegram menu text still exceeded the conservative ${maxTotalChars}-character payload budget after shortening descriptions; registering first ${commandsToRegister.length} commands.`,
     );
   }
-  // Telegram only limits menu entries; hidden commands remain callable.
   void syncTelegramMenuCommands({
     bot,
     runtime,
@@ -215,7 +211,8 @@ export const registerTelegramNativeCommands = async ({
   };
   for (const command of nativeCommands) {
     bot.command(normalizeTelegramCommandName(command.name), async (ctx, next) => {
-      if (!ctx.message) {
+      // A forwarded command is someone else's text; the message path keeps it as ordinary content.
+      if (!ctx.message || ctx.message.forward_origin) {
         await next();
         return;
       }
@@ -233,7 +230,11 @@ export const registerTelegramNativeCommands = async ({
   }
 
   for (const pluginCommand of pluginCatalog.selectedCommands) {
-    bot.command(pluginCommand.command, async (ctx: TelegramNativeCommandContext) => {
+    bot.command(pluginCommand.command, async (ctx: TelegramNativeCommandContext, next) => {
+      if (ctx.message?.forward_origin) {
+        await next();
+        return;
+      }
       if (shouldSkipUpdate(ctx) || !ctx.message) {
         return;
       }

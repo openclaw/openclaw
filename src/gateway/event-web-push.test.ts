@@ -162,7 +162,6 @@ function makeSubscription(
       enabled: true,
       label: "",
       detailLevel: "identified",
-      // Every visible session; the involving-me scope has its own tests.
       sessionScope: "all",
       categories: {
         agentFinished: true,
@@ -220,7 +219,6 @@ function setCompletionSession() {
   });
 }
 
-/** Finishes a registered run that produced an agent reply. */
 function finishAgent(
   delivery = createDelivery(),
   data: { runId?: string } & Record<string, unknown> = {},
@@ -981,7 +979,6 @@ describe("event Web Push classification", () => {
             },
           );
           if (scenario === "eligible admin") {
-            // Cold-store preparation must use the persisted rows after native and worker handles close.
             await closeOpenClawAgentDatabasesAsync();
             await closeOpenClawStateDatabaseAsync();
           }

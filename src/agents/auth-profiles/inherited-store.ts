@@ -12,7 +12,6 @@ import { resolveAuthProfileDatabaseOwnerId, resolveAuthProfileDatabasePath } fro
 import { AuthProfileStoreUnreadableError } from "./store-unreadable-error.js";
 import type { AuthProfileStore } from "./types.js";
 
-/** Keep local auth available while an inherited owner is pending or unreadable and refused. */
 export function loadInheritedAuthProfileStore(
   read: () => AuthProfileStore,
   agentDir?: string,
@@ -67,7 +66,6 @@ function readResult(result: Result<AuthProfileStore, unknown>): AuthProfileStore
   return result.value;
 }
 
-/** One lazy snapshot policy; adapters supply only the demanded persisted reads. */
 export function* readRuntimeAuthProfileStoreFromSnapshots(
   params: RuntimeAuthSnapshotReadScope,
 ): Generator<{ agentDir?: string }, AuthProfileStore | null, Result<AuthProfileStore, unknown>> {

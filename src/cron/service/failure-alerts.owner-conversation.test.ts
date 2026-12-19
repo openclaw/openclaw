@@ -196,6 +196,23 @@ it.each(["no source", "different owner", "unqualified source"])(
   },
 );
 
+it("delivers a routeless named-session alert to its creating conversation", async () => {
+  await withOwnerConversation(async ({ cfg, transcript }) => {
+    await recordSession(cfg.session.store, otherKey, "named-session");
+    const { sent, onDeliverySettled } = sendAlert(
+      { ...cfg, channels: { telegram: { enabled: true } } },
+      {
+        sessionTarget: `session:${otherKey}`,
+        owner: { agentId: "main", sessionKey },
+        sourceConversation: { sessionKey, sessionId: "owner-session" },
+      },
+    );
+    await sent;
+    expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
+    expect(await transcript()).toContain("Automation failed");
+  });
+});
+
 it.each(["sent", "refused"] as const)(
   "settles the isolated failure alert from its owner's native send (%s)",
   async (outcome) => {

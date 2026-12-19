@@ -10,6 +10,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import java.util.Locale
 
 /** Decoded talk.speak audio bytes plus provider metadata needed for Android playback. */
 internal data class TalkSpeakAudio(
@@ -22,6 +23,7 @@ internal data class TalkSpeakAudio(
 internal sealed interface TalkSpeakResult {
   data class Success(
     val audio: TalkSpeakAudio,
+    val provider: String,
   ) : TalkSpeakResult
 
   /** Provider or config absence allows Android local TTS to handle the reply. */
@@ -101,6 +103,7 @@ internal class TalkSpeakClient(
         mimeType = payload.mimeType,
         fileExtension = payload.fileExtension,
       ),
+      provider = payload.provider.trim().lowercase(Locale.ROOT),
     )
   }
 

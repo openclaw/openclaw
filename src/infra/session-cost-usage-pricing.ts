@@ -1,9 +1,15 @@
-import { calculateUsageCost, type ModelCostConfig } from "@openclaw/llm-core";
+import type { ModelCostConfig } from "@openclaw/llm-core";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { calculateUsageCost } from "../../packages/llm-core/src/usage-cost.js";
 import type { NormalizedUsage, UsageLike } from "../agents/usage.js";
-import { hasRecordedUsageCost, normalizeUsage } from "../agents/usage.js";
+import {
+  COMPACTION_ATTEMPT_CUSTOM_TYPE,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  unmeasuredCacheInput,
+} from "../agents/usage.js";
 import { isToolCallContentType } from "../chat/tool-content.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import { scanJsonObjectFields } from "../state/json-predicate-fields.js";
@@ -33,7 +39,6 @@ const extractCostBreakdown = (usageRaw?: UsageLike): CostBreakdown | undefined =
   };
 };
 
-/** Code Mode control calls run other tools; each inner call is counted as itself instead. */
 const isCodeModeControlCall = (name: string, args: unknown): boolean => {
   const record = asOptionalObjectRecord(args);
   return (
@@ -42,8 +47,10 @@ const isCodeModeControlCall = (name: string, args: unknown): boolean => {
   );
 };
 
-const parseTimestamp = (entry: Record<string, unknown>): Date | undefined => {
-  const message = entry.message as Record<string, unknown> | undefined;
+const parseTimestamp = (
+  entry: Record<string, unknown>,
+  message = entry.message as Record<string, unknown> | undefined,
+): Date | undefined => {
   const messageTimestamp = asFiniteNumber(message?.timestamp);
   if (messageTimestamp !== undefined) {
     const parsed = new Date(messageTimestamp);
@@ -95,11 +102,9 @@ const usageMessageFields = [
   "is_error",
 ] as const;
 
-/** Read accounting fields from a large record without expanding opaque JSON bodies. */
 export function readLargeUsageCostTranscriptRecord(json: string, includeTools = true) {
   const root = scanJsonObjectFields(json, usageEventFields);
   if (!root.valid || json.includes("\0")) {
-    // The lexical scanner has a nesting limit and permits SQLite's trailing NUL.
     return { event: JSON.parse(json) as unknown };
   }
   const readFields = (fields: typeof root.last) =>
@@ -154,7 +159,8 @@ export const parseUsageCostTranscriptRecord = (
   entry: Record<string, unknown>,
   visitContent?: (visit: (block: unknown) => void) => void,
 ): ParsedTranscriptEntry | null => {
-  const message = entry.message as Record<string, unknown> | undefined;
+  const receipt = entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE;
+  const message = (receipt ? entry.data : entry.message) as Record<string, unknown> | undefined;
   if (!message || typeof message !== "object") {
     return null;
   }
@@ -172,14 +178,12 @@ export const parseUsageCostTranscriptRecord = (
   }
   const role = roleRaw === "user" || roleRaw === "assistant" ? roleRaw : undefined;
   const isStandaloneToolResult = roleRaw === "tool" || roleRaw === "toolResult";
-  if (!role && !isStandaloneToolResult) {
+  if (!role && !isStandaloneToolResult && !receipt) {
     return null;
   }
 
   const usageRaw =
     (message.usage as UsageLike | undefined) ?? (entry.usage as UsageLike | undefined);
-  // Usage reports count only measured turns. A turn whose provider usage is unknown (a failed or
-  // interrupted request) adds no tokens or cost; it still counts as a message.
   const reported = usageRaw?.usageReport?.state === "unavailable" ? undefined : usageRaw;
   const usage = reported ? (normalizeUsage(reported) ?? undefined) : undefined;
 
@@ -211,7 +215,6 @@ export const parseUsageCostTranscriptRecord = (
       const type = normalizeOptionalString(block.type)?.toLowerCase();
       if (isToolCallContentType(type)) {
         const name = normalizeOptionalString(block.name);
-        // Suppress only the first legacy mirror; repeated calls still count.
         if (name && name === unmatchedTopLevelName) {
           unmatchedTopLevelName = undefined;
         } else if (name && !isCodeModeControlCall(name, block.arguments)) {
@@ -233,7 +236,7 @@ export const parseUsageCostTranscriptRecord = (
 
   return {
     role,
-    timestamp: parseTimestamp(entry),
+    timestamp: parseTimestamp(entry, message),
     durationMs,
     usage,
     costTotal: costBreakdown?.total,
@@ -257,6 +260,7 @@ export const computeUsageTokenTotals = (usage: NormalizedUsage) => {
     output,
     cacheRead,
     cacheWrite,
+    cacheUnmeasuredInput: unmeasuredCacheInput(usage),
     totalTokens: usage.total ?? componentTotal,
   };
 };
@@ -271,7 +275,6 @@ type UsageCostEstimateEntry = ParsedTranscriptEntry & { usage: NormalizedUsage }
 export function needsUsageCostEstimate(
   entry: ParsedTranscriptEntry | null,
 ): entry is UsageCostEstimateEntry {
-  // Recorded estimates include request-time service tiers the current catalog cannot recover.
   return (
     Boolean(entry?.usage) &&
     !entry?.costBreakdown?.status &&
@@ -279,10 +282,6 @@ export function needsUsageCostEstimate(
   );
 }
 
-/**
- * Counters above the context marker's prompt cover several model calls, and their sum cannot
- * recover each request's tier. A sum inside the lowest tier keeps every call there, so it is exact.
- */
 function hasAmbiguousRequestTier(usage: NormalizedUsage, cost: ModelCostConfig): boolean {
   const secondTier = cost.tieredPricing?.[1];
   const context = usage.contextUsage;
@@ -293,7 +292,6 @@ function hasAmbiguousRequestTier(usage: NormalizedUsage, cost: ModelCostConfig):
   return promptTokens > context.promptTokens && promptTokens >= secondTier.range[0];
 }
 
-/** Prices one transcript row's counters, or returns undefined when their sum hides request tiers. */
 export function estimateTranscriptUsageCost(
   usage: NormalizedUsage,
   cost: ModelCostConfig,
@@ -305,7 +303,6 @@ export function estimateTranscriptUsageCost(
   return Number.isFinite(estimated.total) ? estimated : undefined;
 }
 
-/** Whether the catalog price can change this entry's estimate; read before applying it. */
 export function usageCostEstimateUsesPricing(entry: UsageCostEstimateEntry): boolean {
   return entry.costTotal === undefined || computeUsageTokenTotals(entry.usage).totalTokens > 0;
 }

@@ -4,10 +4,6 @@ import {
   normalizeMediaReferenceSource,
   resolveMediaReferenceSandboxPath,
 } from "../media/media-reference.js";
-import {
-  type MemoryWriteProvenanceObserver,
-  withMemoryWriteProvenance,
-} from "./memory-write-provenance.js";
 import { resolveContainerPathCandidate } from "./path-policy.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
@@ -17,7 +13,6 @@ type SandboxFileOperationsParams = {
   abortSignal?: AbortSignal;
   root: string;
   bridge: SandboxFsBridge;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
 };
 
 export function createSandboxReadOperations(params: SandboxFileOperationsParams) {
@@ -51,36 +46,33 @@ export function createSandboxReadOperations(params: SandboxFileOperationsParams)
 }
 
 export function createSandboxMutationOperations(params: SandboxFileOperationsParams) {
-  return withMemoryWriteProvenance(
-    {
-      resolveQueueKey: (absolutePath: string, signal?: AbortSignal) =>
-        resolveSandboxFileQueueKey(params, absolutePath, signal),
-      writeFile: async (absolutePath: string, content: string, signal?: AbortSignal) => {
-        await params.bridge.writeFile({
-          filePath: absolutePath,
-          cwd: params.root,
-          data: content,
-          mkdir: true,
-          signal: signal ?? params.abortSignal,
-        });
-      },
-      readFile: (absolutePath: string, signal?: AbortSignal) =>
-        params.bridge.readFile({
-          filePath: absolutePath,
-          cwd: params.root,
-          signal: signal ?? params.abortSignal,
-        }),
-      statFile: (absolutePath: string, signal?: AbortSignal) =>
-        params.bridge.stat({
-          filePath: absolutePath,
-          cwd: params.root,
-          signal: signal ?? params.abortSignal,
-        }),
-      access: (absolutePath: string, signal?: AbortSignal) =>
-        assertSandboxFileExists(params, absolutePath, signal),
-    } as const,
-    params.memoryWriteProvenance,
-  );
+  return {
+    resolveQueueKey: (absolutePath: string, signal?: AbortSignal) =>
+      resolveSandboxFileQueueKey(params, absolutePath, signal),
+    writeFile: async (absolutePath: string, content: string, signal?: AbortSignal) => {
+      await params.bridge.writeFile({
+        filePath: absolutePath,
+        cwd: params.root,
+        data: content,
+        mkdir: true,
+        signal: signal ?? params.abortSignal,
+      });
+    },
+    readFile: (absolutePath: string, signal?: AbortSignal) =>
+      params.bridge.readFile({
+        filePath: absolutePath,
+        cwd: params.root,
+        signal: signal ?? params.abortSignal,
+      }),
+    statFile: (absolutePath: string, signal?: AbortSignal) =>
+      params.bridge.stat({
+        filePath: absolutePath,
+        cwd: params.root,
+        signal: signal ?? params.abortSignal,
+      }),
+    access: (absolutePath: string, signal?: AbortSignal) =>
+      assertSandboxFileExists(params, absolutePath, signal),
+  } as const;
 }
 
 async function resolveSandboxFileQueueKey(

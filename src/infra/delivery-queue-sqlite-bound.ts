@@ -16,7 +16,6 @@ import {
   prepareSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
-// Database-bound delivery queue serialization and mutations used by shared transactions.
 import type { EngineConnection } from "./sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
@@ -81,7 +80,6 @@ export type UpsertDeliveryQueueEntryParams = {
   completeExisting?: boolean;
 };
 
-/** Bounded receipts ranked newest first within each producer namespace (`ranked`). */
 function withRankedBoundedReceipts(
   db: EngineConnection,
   prefix?: { queueName: string; idPrefix: string },
@@ -112,7 +110,6 @@ function withRankedBoundedReceipts(
     );
 }
 
-/** Prunes bounded receipts globally or for one exact producer namespace. */
 export function pruneDeliveryQueueTombstones(
   db: EngineConnection,
   now: number,
@@ -146,16 +143,11 @@ export function pruneDeliveryQueueTombstones(
   return (result.numAffectedRows ?? 0n) > 0n || ordinaryPruned;
 }
 
-/**
- * The rows a global {@link pruneDeliveryQueueTombstones} at `now` deletes, as read-only
- * selects (expired bounded receipts, then expired ordinary ones) for its caller to run.
- */
 export function selectExpiredDeliveryQueueTombstones(db: EngineConnection, now: number) {
   return [
     withRankedBoundedReceipts(db)
       .selectFrom("ranked")
       .select("id")
-      // The same expiry as the prune above.
       .where((ranked) =>
         ranked.or([
           ranked("enqueued_at", "<", ranked(ranked.val(now), "-", ranked.ref("max_age_ms"))),
@@ -171,7 +163,6 @@ export function selectExpiredDeliveryQueueTombstones(db: EngineConnection, now: 
   ];
 }
 
-/** Cheap maintenance cleanup: learn the next age deadline, then skip quiet passes. */
 export function pruneDeliveryQueueTombstoneAges(db: EngineConnection, now: number): void {
   let expiry = getSqliteDatabaseAdmission(db, nextDeliveryQueueTombstoneExpiryAdmission);
   if (expiry === undefined) {
@@ -203,8 +194,6 @@ export function pruneDeliveryQueueTombstoneAges(db: EngineConnection, now: numbe
         .orderBy((eb) => eb("enqueued_at", "+", eb.ref("max_age_ms")))
         .limit(1),
     ).rows;
-    // Keep the operands separate: their sum can exceed JavaScript's safe-integer
-    // range. Expiry uses the same subtraction as the DELETE predicate.
     expiry = row
       ? { enqueuedAt: sqliteNumber(row.enqueued_at), maxAgeMs: sqliteNumber(row.max_age_ms) }
       : null;
@@ -244,7 +233,6 @@ export function pruneDeliveryQueueTombstoneAges(db: EngineConnection, now: numbe
   });
 }
 
-/** CAS-compacts one exact row, or deletes it when no fence is authored. */
 export function terminalizeBoundDeliveryQueueEntry(
   db: EngineConnection,
   queueName: string,
@@ -289,7 +277,6 @@ export function terminalizeBoundDeliveryQueueEntry(
   return changed;
 }
 
-/** Completed ordinary receipts past their fixed retention window. */
 function isExpiredOrdinaryReceipt(now: number) {
   return (eb: ExpressionBuilder<DeliveryQueueDatabase, "delivery_queue_entries">) =>
     eb.and([
@@ -367,7 +354,6 @@ function deliveryQueueMetadata(
   };
 }
 
-/** Canonically serializes a queue row before a transaction acquires the write lock. */
 export function bindDeliveryQueueEntry(
   params: UpsertDeliveryQueueEntryParams,
   now = Date.now(),
@@ -457,7 +443,6 @@ const deliveryQueueUpserts = createSqliteQueryCache<
   Partial<Record<DeliveryQueueUpsertMode, ReturnType<typeof createDeliveryQueueUpsert>>>
 >(() => ({}));
 
-/** Mutates only the exact supplied shared-state handle; never opens or hardens a file. */
 export function upsertBoundDeliveryQueueEntryInDatabase(
   bound: BoundDeliveryQueueEntry,
   database: OpenClawStateDatabase,
@@ -466,7 +451,6 @@ export function upsertBoundDeliveryQueueEntryInDatabase(
   const query = (queries[bound.mode] ??= createDeliveryQueueUpsert(database.db, bound.mode));
   const changed = query(bound.row).numAffectedRows === 1n;
   if (changed) {
-    // Every queue insertion/replacement passes here; deletion cannot make an empty queue nonempty.
     publishSqliteDatabaseAdmission(database.db, emptyOutboundDeliveryQueueAdmission, undefined);
     publishSqliteDatabaseAdmission(database.db, failedDeliveryQueueHealthAdmission, undefined);
     if (bound.row.status !== "pending") {
@@ -480,7 +464,6 @@ export function upsertBoundDeliveryQueueEntryInDatabase(
   return changed;
 }
 
-/** Recovery and media custody share the same inventory of unfinished work. */
 export function deliveryQueueEntriesQuery(
   database: Pick<OpenClawStateDatabase, "db">,
   queueNames: readonly (string | RawBuilder<string>)[],
@@ -521,7 +504,6 @@ const deliveryQueueReads = createSqliteQueryCache<
   Partial<Record<DeliveryQueueReadMode, ReturnType<typeof createDeliveryQueueRead>>>
 >(() => ({}));
 
-/** Reads one row from the exact supplied handle for cross-owner invariant validation. */
 export function loadDeliveryQueueEntryInDatabase(
   database: OpenClawStateDatabase,
   queueName: string,

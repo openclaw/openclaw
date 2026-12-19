@@ -832,11 +832,8 @@ describe("UsagePage detail requests", () => {
       await vi.advanceTimersByTimeAsync(5_000 * 2 ** attempt);
     }
 
-    // Route data carries only session usage, so the page makes the first provider read
-    // itself when it applies; that read plus the three-attempt retry budget makes four.
     expect(usageCalls(request, "usage.status")).toHaveLength(4);
     expect(page.read().data.providerUsageStalled).toBe(true);
-    // Retries for incomplete provider plans never re-read session usage.
     expect(usageCalls(request, "sessions.usage")).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(usageCalls(request, "usage.status")).toHaveLength(4);

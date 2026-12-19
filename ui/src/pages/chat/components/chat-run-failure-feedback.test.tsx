@@ -69,9 +69,8 @@ it("keeps failure feedback scoped to its displayed run without replacing error o
     repeatCount: 1,
   });
   expect(view.queryByText("Report a bug")).toBeNull();
-  expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Original error details",
-  );
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Original error details");
   view.getByRole("button", { name: "Try again" }).click();
   expect(onRetryRun).toHaveBeenCalledExactlyOnceWith("run-a");
   const first = contexts[0]!;
@@ -91,15 +90,14 @@ it("keeps failure feedback scoped to its displayed run without replacing error o
   expect(second.signal.aborted).toBe(true);
   runtime.select();
   await waitForSolid(() => expect(view.queryByText("Plugin receipt: pending")).toBeNull());
-  expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Original error details",
-  );
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Original error details");
   expect(runtime.request).not.toHaveBeenCalled();
   view.unmount();
   expect(runtime.listeners.size).toBe(0);
 });
 
-it("keeps the error details when a failure-feedback mount fails", async () => {
+it("keeps the failure title when a failure-feedback mount fails", async () => {
   const runtime = createViewRuntime({
     id: "broken",
     label: "Broken feedback",
@@ -127,8 +125,7 @@ it("keeps the error details when a failure-feedback mount fails", async () => {
   );
   await waitForSolid(() => expect(runtime.reportError).toHaveBeenCalledOnce());
   expect(view.queryByText("Report a bug")).toBeNull();
-  expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Original error details",
-  );
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Original error details");
   expect(runtime.request).not.toHaveBeenCalled();
 });

@@ -36,6 +36,7 @@ final class ChatModelAccountsOwner {
             return
         }
         let model = ChatModelSignInModel(context: context) { await viewModel.refreshModelSignIn() }
+        model.onSignedIn = { [weak viewModel] provider in viewModel?.resolveSignInFailure(provider: provider) }
         self.phase = .ready(model)
         await model.refresh()
     }
@@ -187,7 +188,28 @@ struct ChatModelAccountPage: View {
             }
         }
         .accessibilityIdentifier("model-auth-account")
+        .modifier(ChatSafeAreaBar(edge: .bottom) { self.removeBar })
         .task { await self.owner.open(self.viewModel) }
+    }
+
+    @ViewBuilder
+    private var removeBar: some View {
+        if let removal = self.removal {
+            removal
+        }
+    }
+
+    private var removal: ChatRemoveProviderSignIn? {
+        guard case let .ready(model) = self.owner.phase, let status = model.authStatus,
+              let account = ChatModelAccountGroups(
+                  status: status,
+                  failedProviders: chatModelFailedProviders(self.viewModel)).account(self.accountID),
+              chatModelRunningSignInStep(model, account: account) == nil
+        else { return nil }
+        let removable = account.profiles.enumerated()
+            .filter { model.canRemoveSignIn(provider: account.id, profileID: $0.element.profileId) }
+            .map { ChatRemoveProviderSignIn.Removable(index: $0.offset, profile: $0.element) }
+        return removable.isEmpty ? nil : ChatRemoveProviderSignIn(model: model, account: account, removable: removable)
     }
 
     private var title: String {
@@ -226,6 +248,14 @@ struct ChatModelAccountPage: View {
     }
 }
 
+/// The step of the sign-in started on this page, while it runs.
+@MainActor
+private func chatModelRunningSignInStep(_ model: ChatModelSignInModel, account: ChatModelAccount) -> WizardStep? {
+    guard let attempt = model.attempt, account.options.contains(attempt), model.sessionID != nil
+    else { return nil }
+    return model.step ?? WizardStep.starting
+}
+
 private struct ChatModelAccountSections: View {
     let model: ChatModelSignInModel
     let account: ChatModelAccount
@@ -251,20 +281,11 @@ private struct ChatModelAccountSections: View {
         }
         if self.runningStep == nil {
             ChatProviderCatalogSection(accountID: self.account.id, viewModel: self.viewModel)
-            ForEach(Array(self.account.profiles.enumerated()), id: \.element.profileId) { index, profile in
-                if self.model.canRemoveSignIn(provider: self.account.id, profileID: profile.profileId) {
-                    ChatRemoveProviderSignIn(model: self.model, account: self.account, profile: profile, index: index)
-                }
-            }
         }
     }
 
-    /// The step of the sign-in started on this page, while it runs.
     private var runningStep: WizardStep? {
-        guard let attempt = self.model.attempt, self.account.options.contains(attempt),
-              self.model.sessionID != nil
-        else { return nil }
-        return self.model.step ?? WizardStep.starting
+        chatModelRunningSignInStep(self.model, account: self.account)
     }
 
     private var options: some View {
@@ -308,11 +329,6 @@ private struct ChatModelAccountSections: View {
         } footer: {
             if !self.model.canStartSignIn {
                 Text("You need administrator access to sign in from here.")
-                    .font(OpenClawChatTypography.settingsFootnote)
-            } else if self.account.isSignedIn,
-                      self.account.options.contains(where: { $0.kind == "oauth" || $0.kind == "device-code" })
-            {
-                Text("Sign in again, or choose another account on the provider’s sign-in page.")
                     .font(OpenClawChatTypography.settingsFootnote)
             }
             if let problem, let attempt {

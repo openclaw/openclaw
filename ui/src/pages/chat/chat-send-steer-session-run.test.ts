@@ -18,7 +18,6 @@ afterEach(() => {
 });
 
 it("keeps a run known only from its session row after steering into it", async () => {
-  // An automation turn has no local run id; Stop must target the session, not the steer.
   const host = makeChatHost({
     requestHandlers: {
       "chat.send": { status: "started", runId: "steer-input" },

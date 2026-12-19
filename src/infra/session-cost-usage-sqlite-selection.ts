@@ -20,12 +20,10 @@ type RecordFields = Record<string, unknown> & { seq: number };
 type UsageRow = { usage: string; ts: number | null; prior_user?: number | null };
 type StagedRecord = [number, string, string | null, number | null, number, number, string | null];
 
-// SQLite TEXT does not round-trip embedded NULs or lone UTF-16 surrogates as JS strings.
 function key(id: string | null): string | null {
   return id === null ? null : JSON.stringify(id);
 }
 
-/** Only navigation and parsed usage facts enter scratch, never transcript payloads. */
 export function createSqliteUsageSelection(database: DatabaseSync, checkProgress?: () => void) {
   // sqlite-allow-raw: disposable schema and prepared primitives for the bulk navigation scan.
   database.exec(`
@@ -63,7 +61,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
     if (isRecord(event)) {
       projectUsageScanFields(event, fields);
       canonical = isCanonicalSessionTranscriptEntry(fields);
-      // An ill-typed property may matter by presence, but its contents do not.
       for (const name of ["id", "parentId", "targetId", "appendParentId", "appendMode"] as const) {
         if (
           Object.hasOwn(fields, name) &&
@@ -126,7 +123,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
 
   return {
     append,
-    /** Prove the suffix can continue the existing saved branch and timing cursor. */
     continuation(previousLeafId?: string) {
       flush();
       let visibleLeafId = previousLeafId;
@@ -224,8 +220,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         });
       });
       checkProgress?.();
-      // A final id has precisely one parent. Walk from roots (including missing parents),
-      // so a cycle and all its descendants are excluded without a per-path visited set.
       // sqlite-allow-raw: indexed native reachability over the private scratch.
       database.exec(`
         CREATE INDEX children ON nodes(parent);
@@ -242,8 +236,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         SELECT seq, depth, prior_user, last_user FROM tree;
       `);
       checkProgress?.();
-      // Each claim stops at an already marked ancestor. First claim therefore gives
-      // the billed path order without visiting a shared prefix again for every seed.
       const claim = (column: "first_seed" | "inherited", missing: string) =>
         prepare(`
         WITH RECURSIVE path(seq, parent) AS (
@@ -310,6 +302,32 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
           markInherited(id) {
             checkProgress?.();
             inherit.run(key(id), 1);
+          },
+          markInheritedCopies() {
+            const copies = prepare(`
+              SELECT r.seq, n.id, r.supersedes FROM records r JOIN nodes n USING (seq)
+              WHERE r.supersedes IS NOT NULL ORDER BY r.seq
+            `);
+            const inheritedOrCopied = prepare(`
+              SELECT 1 FROM nodes n JOIN reachable f USING (seq) WHERE n.id = ? AND f.inherited = 1
+              UNION ALL SELECT 1 FROM membership WHERE kind = 3 AND id = ? LIMIT 1
+            `);
+            const copied = prepare(
+              "INSERT INTO membership (kind, id) VALUES (3, ?) ON CONFLICT (kind, id) DO NOTHING",
+            );
+            const inheritCopy = prepare("UPDATE reachable SET inherited = 1 WHERE seq = ?");
+            let walked = 0;
+            type Copy = { seq: number; id: string; supersedes: string };
+            // SAFETY: the walk selects INTEGER seq and non-null key(string) id and supersedes.
+            for (const row of copies.iterate() as Iterable<Copy>) {
+              if (walked++ % 1024 === 0) {
+                checkProgress?.();
+              }
+              if (inheritedOrCopied.get(row.supersedes, row.supersedes) !== undefined) {
+                copied.run(row.id);
+                inheritCopy.run(row.seq);
+              }
+            }
           },
         }),
       );

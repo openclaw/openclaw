@@ -220,7 +220,6 @@ it("releases an expired commit fence before retrying a channel identity change",
         grant(() => {
           beforeRelease?.();
           expect(readProfileAuthority(settled)).toBe("pending");
-          // Expire the real shared decision after fencing, without delaying the native worker.
           clock.mockReturnValue(process.hrtime.bigint() + 2_000_000_000n);
         }),
       );
@@ -263,7 +262,6 @@ it("revokes the exact prepared binding before worker commit acknowledgement", as
         beforeRelease?.();
         if (request.stage === "commit") {
           observedCommitGrant = true;
-          // This executes before the worker receives permission to COMMIT.
           expect(prepared?.isCurrent()).toBe(false);
         }
       }),
@@ -346,7 +344,6 @@ it("revokes the exact prepared binding before worker commit acknowledgement", as
     mutation = "rollback";
     const beforeRollback = getUserProfileDisplay(ada.id, options);
     runOpenClawStateWriteTransaction(({ db: fixtureDb }) => {
-      // Deferred integrity failure occurs at real COMMIT, after the worker receives its grant.
       fixtureDb.exec(`
           CREATE TABLE profile_rollback (
             id INTEGER PRIMARY KEY,

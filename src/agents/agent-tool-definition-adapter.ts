@@ -7,12 +7,9 @@ import {
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
+  copyInternalToolRepeatArguments,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { readOperatorRefusalToolText } from "../gateway/operator-refusal.js";
-/**
- * Owns hook execution, client-tool delegation, result coercion, and safe
- * logging for failed tool calls.
- */
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
 import { logDebug, logError } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -55,7 +52,6 @@ import { jsonResult, payloadTextResult } from "./tools/tool-results.js";
 type ToolExecuteArgs = Parameters<ToolDefinition["execute"]>;
 const toolDefinitionSources = new WeakMap<ToolDefinition, AnyAgentTool>();
 
-/** Policy follows the concrete registered definition back to its runtime-owned source. */
 export function getToolDefinitionSource(definition: ToolDefinition): AnyAgentTool | undefined {
   return toolDefinitionSources.get(definition);
 }
@@ -114,8 +110,6 @@ async function executeAdaptedToolOperation(params: {
     }
     const described = describeToolExecutionError(err);
     const operatorHint = described.operatorHint ? ` ${described.operatorHint}` : "";
-    // Operator-only: the hint names containment configuration and stays out of the
-    // model-visible result below.
     const name = readErrorName(err);
     const diagnostic = formatErrorMessage(err, { includeCode: true });
     logError(
@@ -126,7 +120,6 @@ async function executeAdaptedToolOperation(params: {
       message: described.message,
       cause: err,
     });
-    // Error presentation must preserve private execution and content provenance.
     return typeof err === "object" && err !== null
       ? copyInternalToolResultState(err, result)
       : result;
@@ -153,8 +146,6 @@ export function toToolDefinitions(
   hookContext?: HookContext,
   abortSignal?: AbortSignal,
 ): ToolDefinition[] {
-  // Adaptation installs policy hooks outside source tools. Bind their lifetime
-  // here too, so revoked generations cannot leave approvals waiting upstream.
   const resolveAbortSignal = (signal?: AbortSignal) =>
     signal && abortSignal ? AbortSignal.any([signal, abortSignal]) : (signal ?? abortSignal);
   return tools.map((tool) => {
@@ -239,6 +230,7 @@ export function toToolDefinitions(
         });
       },
     } satisfies ToolDefinition;
+    copyInternalToolRepeatArguments(tool, definition);
     toolDefinitionSources.set(definition, tool);
     copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);
@@ -385,8 +377,6 @@ export function toClientToolDefinitions(
             throw new Error(outcome.reason);
           }
           const paramsRecord = coerceParamsRecord(outcome.params, func.parameters);
-          // Client-hosted tools have no tool-owned finalizer, so hook reconciliation
-          // produces the canonical execution shape consumed here.
           const decision = control ? await control.pause(paramsRecord) : undefined;
           if (decision && !decision.launch) {
             recorder?.discard?.(toolCallId, func.name);
@@ -412,7 +402,6 @@ export function toClientToolDefinitions(
           }
           throw err;
         }
-        // Return a terminal pending result; the client will execute the tool.
         return {
           ...jsonResult({
             status: "pending",

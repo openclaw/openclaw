@@ -1,4 +1,3 @@
-// Controls mocked recovery sleeps so tests prove callers stay blocked until release.
 import { vi } from "vitest";
 
 type SleepMock = {

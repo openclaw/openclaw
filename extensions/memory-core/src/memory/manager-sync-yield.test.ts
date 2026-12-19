@@ -66,15 +66,12 @@ class SessionSyncYieldHarness extends MemorySyncTestHarness {
   ) {
     super();
     this.publishedDatabase = new MemoryIndexDatabase(db);
-    // Keep this scheduler fixture microtask-only; worker I/O could hide a missing yield.
     this.publishedDatabase.readSourceState = async (query) =>
       loadMemorySourceFileState({ db, ...query });
   }
 
   async reindexArchiveFiles(files: string[]): Promise<void> {
     this.corpusFiles = files;
-    // Source-wide reindexing reads one in-memory hash snapshot. Worker round trips
-    // in targeted sync would yield on their own and hide a missing scheduler yield.
     await this.syncArchiveFiles({ needsFullReindex: true });
   }
 
@@ -130,7 +127,6 @@ describe("session sync responsiveness", () => {
       const db = createDb();
       let elapsedMs = 0;
       buildSessionEntryMock.mockImplementation(async (absPath: string) => {
-        // Model worker preparation time; microtask-only I/O keeps the owner's yield observable.
         elapsedMs += 20;
         const name = path.basename(absPath);
         return {

@@ -15,6 +15,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   fetchWithSsrFGuard: guardedFetch,
 }));
 
+import { makeTextToolResult } from "../../test-support/message-fixtures.test-support.js";
 import { cancelTrackedTextResponse } from "../../test-support/streaming-error-response.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./stream-contract.js";
 import { convertToOllamaMessages } from "./stream-messages.js";
@@ -889,6 +890,65 @@ describe("createOllamaStreamFn streaming events", () => {
 });
 
 describe("createOllamaStreamFn", () => {
+  it.each(["local-a", "local-b"])("keeps native thinking separate on replay to %s", async (id) => {
+    const messages = [
+      { role: "user", content: "Inspect", timestamp: 0 },
+      makeAgentAssistantMessage({
+        provider: "local",
+        api: "ollama",
+        model: "local-a",
+        stopReason: "toolUse",
+        content: [
+          { type: "thinking", thinking: "plan" },
+          { type: "thinking", thinking: "  " },
+          { type: "thinking", thinking: "hidden", redacted: true },
+          { type: "text", text: "answer" },
+          { type: "toolCall", id: "c1", name: "read", arguments: { path: "note" } },
+        ],
+      }),
+      makeTextToolResult("c1", "read", "ok", false, 1),
+    ];
+    const original = structuredClone(messages);
+    const { body } = await successfulOllamaRequest({
+      model: { provider: "local", api: "ollama", id, reasoning: true },
+      context: { messages },
+    });
+    expect(body.model).toBe(id);
+    expect(body.messages).toEqual([
+      { role: "user", content: "Inspect" },
+      {
+        role: "assistant",
+        content: "answer",
+        thinking: "plan",
+        tool_calls: [{ id: "c1", function: { name: "read", arguments: { path: "note" } } }],
+      },
+      { role: "tool", content: "ok", tool_call_id: "c1", tool_name: "read" },
+    ]);
+    expect(messages).toStrictEqual(original);
+  });
+
+  it.each([
+    ["other", "ollama", "local-a", undefined, "plananswer"],
+    ["local", "openai-completions", "local-a", undefined, "plananswer"],
+    ["local", "ollama", "local-a", "signed", "plananswer"],
+    ["local", "anthropic-messages", "claude-opus-4-7", undefined, "answer"],
+  ] as const)("keeps %s/%s/%s (%s) replay", async (provider, api, model, signature, expected) => {
+    const prior = makeAgentAssistantMessage({
+      provider,
+      api,
+      model,
+      content: [
+        { type: "thinking", thinking: "plan", thinkingSignature: signature },
+        { type: "text", text: "answer" },
+      ],
+    });
+    const { body } = await successfulOllamaRequest({
+      model: { provider: "local", api: "ollama", id: "local-b", reasoning: true },
+      context: { messages: [prior] },
+    });
+    expect(body.messages).toEqual([{ role: "assistant", content: expected }]);
+  });
+
   it("preserves user and tool images for a vision model", async () => {
     const imageContent = (text: string, data: string) => [
       { type: "text", text },
@@ -1019,6 +1079,7 @@ describe("createOllamaStreamFn", () => {
   it.each`
     name                        | numCtx   | options                          | context  | temperature | topP   | seed | frequency | presence | stop
     ${"configured options"}     | ${0}     | ${{ stop: [] }}                  | ${16384} | ${0.8}      | ${0.9} | ${7} | ${0.5}    | ${0.75}  | ${"MODEL"}
+    ${"fractional context"}     | ${0.5}   | ${{ stop: [] }}                  | ${16384} | ${0.8}      | ${0.9} | ${7} | ${0.5}    | ${0.75}  | ${"MODEL"}
     ${"runtime zero overrides"} | ${32768} | ${runtimeOptions}                | ${32768} | ${0.7}      | ${0}   | ${0} | ${0}      | ${0}     | ${"REQUEST"}
     ${"greedy normalization"}   | ${32768} | ${{ temperature: 0, topP: 0.6 }} | ${32768} | ${0}        | ${1}   | ${7} | ${0.5}    | ${0.75}  | ${"MODEL"}
   `(

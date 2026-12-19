@@ -23,11 +23,12 @@ struct LiveActivitySettingsScreen: View {
                         Text("Follow the agent outside the app")
                             .font(OpenClawType.title3SemiBold)
                             .foregroundStyle(OpenClawBrand.textStrong)
+                        // swiftlint:disable line_length
                         Text(
-                            // swiftlint:disable:next line_length
                             "The Dynamic Island and Lock Screen show what the agent is doing, when it needs you, and its reply when it's done.")
-                            .font(OpenClawType.subhead)
-                            .foregroundStyle(SettingsInk.secondary)
+                            // swiftlint:enable line_length
+                                .font(OpenClawType.subhead)
+                                .foregroundStyle(SettingsInk.secondary)
                     }
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -75,9 +76,10 @@ struct LiveActivitySettingsScreen: View {
                 .buttonStyle(.borderless)
             }
         } else {
+            // swiftlint:disable line_length
             SettingsFootnote(
-                // swiftlint:disable:next line_length
                 "On the Lock Screen, Deny and Allow once work after you unlock iPhone. Always allow is only in the app.")
+            // swiftlint:enable line_length
         }
     }
 }
@@ -156,9 +158,10 @@ struct LiveActivityFeaturePreview: View {
         .frame(maxWidth: Self.canvas.width)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
+            // swiftlint:disable line_length
             Text(
-                // swiftlint:disable:next line_length
                 "Preview: the Dynamic Island and Lock Screen show the agent thinking, running a command, asking for approval, and finishing."))
+        // swiftlint:enable line_length
         .task(id: self.reduceMotion ? nil : self.scenePhase) { await self.run() }
     }
 

@@ -42,7 +42,6 @@ type PluginSkillPreviewState = {
 };
 
 export function createPluginPreview(gateway: Pick<GatewayPageBinding, "capture" | "isCurrent">) {
-  // Preview changes must not rerender the invoking row while the modal owns its focus.
   const { owner, view } = projectCallbackOwner(
     (notify) => createPluginPreviewOwner(gateway, notify),
     (preview) => preview.state,
@@ -81,7 +80,6 @@ function createPluginPreviewOwner(
         skill = { status: "error", message: t("pluginsPage.connectToManage"), retryable: true };
       } else {
         try {
-          // Omitting path reads the declared entry body, without reading sibling bodies.
           const result = await connection.client.request<PluginsSkillsReadResult>(
             "plugins.skills.read",
             request,
@@ -130,7 +128,6 @@ function createPluginPreviewOwner(
       }
     },
 
-    /** Dismissal, route changes and connection changes retire outstanding reads. */
     close(this: void): void {
       active = null;
       capabilityAbort.abort();
@@ -169,7 +166,6 @@ export function PluginSkillPreview(props: {
               style={{
                 height: "min(660px, 82dvh, var(--openclaw-modal-height-limit))",
                 "overflow-wrap": "anywhere",
-                // Let an unusually tall header scroll with the outer dialog rather than hiding SKILL.md.
                 "grid-template-rows": "auto minmax(min(8rem, 25%), 1fr) auto",
               }}
             >

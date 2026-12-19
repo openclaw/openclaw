@@ -187,7 +187,6 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
       }
       throw error;
     } finally {
-      // The owner appends the validated result before activity bookkeeping can throw.
       if (mediaUrl && sendResults.includes(result)) {
         recordMediaAccepted(mediaUrl);
       }
@@ -217,9 +216,6 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
     if (!replyResult.replyToId || (quoteFirstOnly && sendResults.length > 0)) {
       return undefined;
     }
-    // Use replyToId (not msg.event.id) so batched payloads quote the correct
-    // per-message target.  Look up cached metadata for the specific
-    // message being quoted — msg.payload.body may be a combined batch body.
     const cached = lookupInboundMessageMeta(
       transport.accountId,
       transport.chatJid,
@@ -237,7 +233,6 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
 
   const send = async <T>(fn: () => Promise<T>, kind: WhatsAppSendKind, mediaUrl?: string) => {
     try {
-      // The attached socket owns reconnect retries; do not restart its exhausted send loop.
       return await fn();
     } catch (error: unknown) {
       if (
@@ -280,14 +275,12 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
   const remainingText = [...textChunks];
 
   const leadingCaption = remainingText.shift() || "";
-  // Failure logs name the step, never the raw error, which can carry the media source.
   let mediaStep: "loading" | "preparing" | "uploading" = "loading";
   await sendMediaWithLeadingCaption({
     mediaUrls: mediaList,
     caption: leadingCaption,
     send: async ({ mediaUrl, caption }) => {
       mediaStep = "loading";
-      // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
       const loaded = await loadWebMedia(mediaUrl, {
         maxBytes: maxMediaBytes,
         localRoots: params.mediaLocalRoots,
@@ -331,16 +324,13 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
     },
     onError: async ({ error, mediaUrl, caption, isFirst }) => {
       if (acceptedMediaUrls.has(mediaUrl)) {
-        // Earlier accepted uploads do not make a genuinely rejected trailing upload successful.
         throw preserveAcceptedDeliveryError(error);
       }
-      // Preparing converts audio to a voice note; a missing ffmpeg is the common cause.
       const ffmpegHint = mediaStep === "preparing" ? missingFfmpegHint() : undefined;
       whatsappOutboundLog.error(
         `Failed sending web media to ${conversationId} while ${mediaStep}${ffmpegHint ? `: ${ffmpegHint}` : ""}`,
       );
       replyLogger.warn({ to: conversationId, step: mediaStep }, "failed to send web media reply");
-      // A failed trailing attachment needs its own warning after earlier accepted media.
       const fallbackText = isFirst
         ? [caption ?? "", "⚠️ Media failed."].filter(Boolean).join("\n")
         : "⚠️ Media unavailable.";

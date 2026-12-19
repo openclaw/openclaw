@@ -18,7 +18,6 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sharedPluginModuleIden
 }));
 const log = createSubsystemLogger("plugins");
 
-/** Canonical exports retain file identity across Jiti wrappers and registry replacements. */
 export function bindSharedPluginModuleLoader(params: {
   instance: PluginModuleLoaderOwner;
   rootDir: string;
@@ -40,7 +39,6 @@ export function bindSharedPluginModuleLoader(params: {
   createSharedModuleBinding(cache, loader, root, digest, params.source)(instance);
 }
 
-// Recovery keeps loader facts, never the predecessor instance or its invocation frame.
 function createSharedModuleBinding(
   cache: PluginCache,
   loader: PluginModuleLoader,

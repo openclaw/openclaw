@@ -415,6 +415,7 @@ export function selectBoundedMessagePayload(
 export function selectMessageMetadata(query: ReturnType<typeof selectMessageRows>) {
   return query
     .select([
+      "active.active_position",
       "active.event_seq",
       "active.message_position",
       /* kysely-allow-raw: byte caps include each event's JSONL newline. */
@@ -439,7 +440,12 @@ const messageRangeReaders = createSqliteQueryCache((db: EngineConnection) => {
   const metadata = (direction: "asc" | "desc") =>
     prepareSqliteQueryIterator<
       MessageRangeParameters,
-      { event_seq: number; message_position: number; serialized_bytes: number }
+      {
+        active_position: number;
+        event_seq: number;
+        message_position: number;
+        serialized_bytes: number;
+      }
     >(database.db, (parameter) =>
       selectMessageMetadata(
         rangeRows(parameter).clearOrderBy().orderBy("active.message_position", direction),

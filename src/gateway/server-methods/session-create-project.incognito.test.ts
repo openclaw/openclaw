@@ -17,12 +17,20 @@ import {
   patchSessionEntryCore,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { projectPreparedSessionWorkspace } from "../session-lifecycle-preparation.js";
+import {
+  captureSessionSetupRepository,
+  sessionWorktreeSetupRequest,
+  type SessionWorktreeSetupRequest,
+} from "../session-worktree-preparation.js";
 import { prepareSessionWorkspaceForRun } from "./session-create-project.js";
 
 let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
@@ -67,9 +75,10 @@ async function createPendingSession(name: string) {
     target,
     read: () => loadSessionEntry(target),
     findWorktree: () => worktrees.findLiveByOwner("session", sessionKey),
-    prepare: () =>
+    prepare: (setup?: SessionWorktreeSetupRequest) =>
       prepareSessionWorkspaceForRun({
         ...target,
+        setup,
         entry,
         cfg,
         agentId: "main",
@@ -77,15 +86,16 @@ async function createPendingSession(name: string) {
         context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
         signal: new AbortController().signal,
         assertCurrent() {},
-        runSetupScript: false,
       }),
   };
 }
 
 it("materializes and commits an unbound first-turn worktree without host session SQL", async () => {
   const session = await createPendingSession("first-turn");
+  const checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
   const sql = observeHostDataSql();
   await session.prepare();
+  expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: false }));
   const saved = session.read();
   assert(saved?.worktree);
   const record = await session.findWorktree();
@@ -101,6 +111,65 @@ it("materializes and commits an unbound first-turn worktree without host session
   expect(session.entry.worktree).toEqual(saved.worktree);
   expect(await readFile(path.join(record.path, "README.md"), "utf8")).toBe("base\n");
   expect(sql.queries.filter(isSessionEntryDataSql)).toEqual([]);
+});
+
+it("retries only the same pending preparation under the original operator", async () => {
+  const session = await createPendingSession("pending-retry");
+  const target = { ...session.target, agentId: "main" };
+  const request = (connId: string) =>
+    sessionWorktreeSetupRequest({
+      client: { connId, connect: gatewayConnect(["operator.admin"], { id: "cli", mode: "cli" }) },
+      runId: "run-pending-retry",
+      authority: undefined,
+      getCurrentConfig: () => cfg,
+    });
+  const setup = request("original");
+  assert(setup);
+  const entry = session.entry;
+  entry.lifecycleRevision = "original";
+  const { pendingWorktree } = projectPreparedSessionWorkspace(undefined, {
+    entry,
+    pendingWorktree: entry.pendingWorktree,
+    setupDatabaseIdentity: captureMemoryExactSessionReader(target)?.source?.databaseIdentity,
+    preparedLifecycle: {
+      worktreeSetupSource: setup.sourceFor(target, await captureSessionSetupRepository(workspace)),
+    },
+  });
+  assert(pendingWorktree?.setupConsent);
+  await replaceSessionEntry(target, { ...entry, pendingWorktree });
+  const checkout = vi
+    .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+    .mockRejectedValue(new Error("test checkout interrupted"));
+  const attempt = async (consent: SessionWorktreeSetupRequest, allowed: boolean) => {
+    checkout.mockClear();
+    await expect(session.prepare(consent)).rejects.toThrow("test checkout interrupted");
+    expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: allowed }));
+  };
+  await attempt(setup, true);
+  await attempt(setup, true);
+  const pinned = session.read()?.pendingWorktree;
+  assert(pinned?.baseCommit);
+  await attempt(request("other"), false);
+  for (const changes of [
+    { setupConsent: undefined },
+    { setupConsent: "invalid" },
+    { name: "another" },
+    { baseCommit: "a".repeat(40) },
+    { source: { kind: "project" as const, id: "replacement" } },
+  ]) {
+    await replaceSessionEntry(target, { ...entry, pendingWorktree: { ...pinned, ...changes } });
+    await attempt(setup, false);
+  }
+  const original = { ...entry, pendingWorktree: pinned };
+  for (const change of [{ lifecycleRevision: "new" }, { sessionId: "replacement" }]) {
+    Object.assign(entry, { lifecycleRevision: "original", ...change });
+    await replaceSessionEntry(target, { ...entry, pendingWorktree: pinned });
+    await attempt(setup, false);
+  }
+  memorySessionActorOwners.closeDatabase({ agentId: "main", path: storePath });
+  Object.assign(entry, original);
+  await replaceSessionEntry(target, original);
+  await attempt(setup, false);
 });
 
 it.each(["lifecycle", "intent"] as const)(

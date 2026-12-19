@@ -228,7 +228,6 @@ export async function createTemplateProject(
 export async function validateTemplateProject(
   projectPath: string,
 ): Promise<TemplateProjectValidationResult> {
-  // Discovery resolves the path for I/O; this spelling only labels its failures.
   let root = resolve(projectPath);
   const failure = (
     code: string,
@@ -410,7 +409,6 @@ export async function validateTemplateProject(
         const path = directory ? `${directory}/${entry.name}` : entry.name;
         const selected =
           !entry.isDirectory() && selectedPathKeys.has(projectPathKey(path, caseInsensitive));
-        // Selected files are already bounded by the reader's workspace and bundled limits.
         if (!selected) {
           entryCount += 1;
         }

@@ -64,7 +64,6 @@ const OBSERVED_OVERFLOW_CONTEXT_PATTERNS = [
   /"n_ctx"\s*:\s*(\d+)\s*[,}]/i,
 ];
 
-/** Server-stated serving capacity, not the configured window or requested output budget. */
 export function extractObservedOverflowContextWindow(errorMessage?: string): number | undefined {
   for (const pattern of OBSERVED_OVERFLOW_CONTEXT_PATTERNS) {
     const capture = errorMessage?.match(pattern)?.[1];

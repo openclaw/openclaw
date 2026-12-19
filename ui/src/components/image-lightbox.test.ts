@@ -109,7 +109,6 @@ afterEach(async () => {
   container.remove();
   await Promise.resolve();
   if (vi.isFakeTimers()) {
-    // Finish delayed download revocation while this test still owns the URL stub.
     await vi.runOnlyPendingTimersAsync();
     vi.useRealTimers();
   }

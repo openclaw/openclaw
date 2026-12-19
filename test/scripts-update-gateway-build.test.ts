@@ -85,7 +85,6 @@ describe("source update build output transaction", () => {
     fs.readdirSync(workdir).filter((name) => name.startsWith(".update-build-backup."));
   beforeEach(() => {
     fs.mkdirSync(workdir);
-    // TMPDIR can itself be inside the invoking checkout. Keep synthetic custody local.
     fs.mkdirSync(path.join(workdir, ".git"));
   });
 

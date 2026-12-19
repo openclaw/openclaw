@@ -340,7 +340,6 @@ describe("config draft model", () => {
       decimal: 0.5,
       fractionalInteger: "42.5",
       unionRadix: "0o17",
-      // String-capable unions keep the text input; the Gateway owns constraints.
       unionScientific: "1e5",
       unionDigits: "00123",
       unionEnum: "60",
@@ -378,16 +377,12 @@ describe("config draft model", () => {
         label: { type: "string" },
       },
     );
-    // Only the unrelated label is edited; the untouched allowFrom entry must
-    // come back byte-identical instead of collapsing to Number precision.
     runtimeConfig.patchForm(["label"], "after");
     runtimeConfig.patchForm(["bigInteger"], "10481133113146081487");
 
     const saved = await saveForm();
     expect(saved).toEqual({
       allowFrom: { discord: ["1048113311314608148", 42] },
-      // Beyond 2^53 an unsafe integer parse must not happen even for pure
-      // integer fields; the string is kept for the gateway to reject loudly.
       bigInteger: "10481133113146081487",
       label: "after",
     });
@@ -605,7 +600,6 @@ describe("config draft model", () => {
     runtimeConfig.setRaw(brokenRaw);
     runtimeConfig.patchForm(["count"], 7);
 
-    // The raw draft stays authoritative; the form edit is rejected loudly.
     expect(runtimeConfig.state.configRaw).toBe(brokenRaw);
     expect(runtimeConfig.state.configFormMode).toBe("raw");
     expect(runtimeConfig.state.configAutoSaveStatus).toBe("error");
@@ -634,7 +628,6 @@ describe("config draft model", () => {
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
     expect(runtimeConfig.state.configAutoSaveStatus).toBe("error");
 
-    // Reverting to the original makes the failure moot.
     runtimeConfig.setRaw(runtimeConfig.state.configRawOriginal);
     expect(runtimeConfig.state.configForm).toEqual({ count: 1 });
     expect(runtimeConfig.state.configFormDirty).toBe(false);
@@ -653,8 +646,6 @@ describe("config draft model", () => {
     runtimeConfig.setRaw('{\n  "count": 9\n}\n');
     await expect(runtimeConfig.apply()).resolves.toBe(false);
 
-    // Raw stays explicit-save-only: nothing was written, the user is told to
-    // resolve the raw draft first.
     expect(server.submissions).toHaveLength(0);
     expect(runtimeConfig.state.configAutoSaveStatus).toBe("error");
     expect(runtimeConfig.state.lastError).toContain("Raw editor");

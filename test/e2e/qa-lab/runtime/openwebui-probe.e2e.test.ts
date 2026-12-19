@@ -1,5 +1,4 @@
 import { once } from "node:events";
-// OpenWebUI probe tests cover QA Lab OpenAI-compatible API evidence.
 import { createServer, type RequestListener, type Server as HttpServer } from "node:http";
 import path from "node:path";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";

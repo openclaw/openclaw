@@ -9,7 +9,6 @@ import { createPackagePublicationTreeMatcher } from "./package-update-publicatio
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
 
-// Frozen pre-fix retained-tree encoding: full modes, post-order, no ctime/nlink.
 function originalReceipt(root: string, postorder: string[]) {
   const digest = createHash("sha256");
   for (const file of postorder) {
@@ -78,7 +77,6 @@ describe.skipIf(process.platform === "win32")("publication permission drift", ()
         expect(fs.readFileSync(f.alias, "utf8")).toBe("export {};\n");
       } else {
         expect(f.warning).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/4.*ACL/));
-        // A fresh matcher must still accept the original serialized receipt.
         await expect(f.matches({ ...f.previous })).resolves.toBe(true);
         expect(f.warning).toHaveBeenCalledTimes(1);
       }

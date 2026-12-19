@@ -81,21 +81,35 @@ export function findCapabilityProviderById<T extends CapabilityModelProviderCand
 export function resolveCapabilityProviderModelOnlyRef(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   raw?: string;
+  requireUniqueProvider?: boolean;
 }): CapabilityModelRef | null {
   const model = normalizeOptionalString(params.raw);
   if (!model) {
     return null;
   }
-  const provider = params.providers.find((candidate) => {
+  let match: CapabilityModelRef | null = null;
+  for (const candidate of params.providers) {
     const models = [candidate.defaultModel, ...(candidate.models ?? [])];
-    return models.some((entry) => normalizeOptionalString(entry) === model);
-  });
-  return provider ? { provider: provider.id, model } : null;
+    if (!models.some((entry) => normalizeOptionalString(entry) === model)) {
+      continue;
+    }
+    if (match && match.provider !== candidate.id) {
+      throw new Error(
+        `Multiple providers list ${model}. Choose a provider/model reference such as ${match.provider}/${model} or ${candidate.id}/${model}.`,
+      );
+    }
+    match = { provider: candidate.id, model };
+    if (!params.requireUniqueProvider) {
+      break;
+    }
+  }
+  return match;
 }
 
 export function resolveCapabilityModelRefForProviders(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   raw?: string;
+  requireUniqueProvider?: boolean;
   parseModelRef: (raw: string | undefined) => CapabilityModelRef | null;
   normalizeProviderId?: ProviderIdNormalizer;
 }): CapabilityModelRef | null {
@@ -114,5 +128,11 @@ export function resolveCapabilityModelRefForProviders(params: {
   ) {
     return parsed;
   }
-  return resolveCapabilityProviderModelOnlyRef({ providers: params.providers, raw }) ?? parsed;
+  return (
+    resolveCapabilityProviderModelOnlyRef({
+      providers: params.providers,
+      requireUniqueProvider: params.requireUniqueProvider,
+      raw,
+    }) ?? parsed
+  );
 }

@@ -21,11 +21,6 @@ export function resolveBuiltInModelSuppressionFromManifest(params: {
   })(params);
 }
 
-/**
- * Return true only for unconditional manifest suppressions.
- * Inline model entries may override conditional suppressions, but not absolute
- * provider capability blocks.
- */
 export function shouldUnconditionallySuppress(params: {
   provider?: string | null;
   id?: string | null;

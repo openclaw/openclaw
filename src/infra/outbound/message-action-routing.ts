@@ -20,6 +20,7 @@ import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
+import { resolveChannelNamespaceTargetError } from "./channel-target-prefix.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
 import type { MessageActionInput } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
@@ -158,13 +159,14 @@ export async function prepareMessageRoute(params: {
   }
 
   const requestedChannel = readToolStringParam(actionParams, "channel");
-  const { channel, plugin: channelPlugin } = await resolveMessageChannelSelection({
+  const selection = await resolveMessageChannelSelection({
     cfg,
     channel: requestedChannel,
     fallbackChannel:
       action === "read" && requestedChannel ? undefined : input.toolContext?.currentChannelProvider,
     agentId,
   });
+  const { channel, plugin: channelPlugin } = selection;
   actionParams.channel = channel;
   const explicitAccountId = await validateExplicitMessageAccountSelection({
     cfg,
@@ -187,6 +189,14 @@ export async function prepareMessageRoute(params: {
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
+  if (selection.channelInferred) {
+    for (const key of ["to", "channelId"] as const) {
+      const error = resolveChannelNamespaceTargetError(actionParams[key], channelPlugin);
+      if (error) {
+        throw error;
+      }
+    }
+  }
   let accountId = explicitAccountId ?? input.defaultAccountId;
   if (!accountId && agentId) {
     accountId = resolveMessageAgentBinding(
