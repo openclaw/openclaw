@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { promisify } from "node:util";
 import { zstdCompress, zstdDecompress } from "node:zlib";
@@ -62,19 +63,74 @@ export function createCodexBoundedInferenceModelBinding(params: {
   };
 }
 
+export const CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE =
+  "Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy.";
+export const CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE =
+  "Codex cannot verify the owner of this model request. Start a fresh request before retrying.";
+
+export type CodexInferenceAuthorizationRefusal = Readonly<{
+  reason: "model" | "owner";
+  message: string;
+  refusalId?: string;
+  transport: "http" | "websocket";
+  threadId?: string;
+  turnId?: string;
+}>;
+
+export type CodexInferenceAuthorizationHooks = {
+  bindModelExecution?: (
+    request: CodexInferenceModelRequest,
+  ) => Promise<CodexInferenceModelExecution> | CodexInferenceModelExecution;
+  onAuthorizationRefusal?: (refusal: CodexInferenceAuthorizationRefusal) => void;
+};
+
+const authorizationErrorContext = new WeakMap<
+  CodexInferenceAuthorizationError,
+  { transport: "http" | "websocket"; threadId?: string; turnId?: string }
+>();
+
 export class CodexInferenceAuthorizationError extends Error {
+  readonly reason: "model" | "owner";
+
   constructor(reason: "model" | "owner") {
     super(
       reason === "model"
-        ? "Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy."
-        : "Codex cannot verify the owner of this model request. Start a fresh request before retrying.",
+        ? CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE
+        : CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
     );
+    this.reason = reason;
   }
 }
 
-export function authorizationFailure(error: unknown): string | undefined {
+export function readCodexInferenceAuthorizationRefusal(
+  error: unknown,
+  fallbackTransport: "http" | "websocket",
+): CodexInferenceAuthorizationRefusal | undefined {
   if (!(error instanceof CodexInferenceAuthorizationError)) {
     return undefined;
+  }
+  const context = authorizationErrorContext.get(error);
+  return {
+    reason: error.reason,
+    message: error.message,
+    transport: context?.transport ?? fallbackTransport,
+    ...(context?.threadId ? { threadId: context.threadId } : {}),
+    ...(context?.turnId ? { turnId: context.turnId } : {}),
+  };
+}
+
+export function authorizationFailure(
+  error: unknown,
+  onRefusal?: (refusal: CodexInferenceAuthorizationRefusal) => void,
+  transport: "http" | "websocket" = "http",
+): string | undefined {
+  if (!(error instanceof CodexInferenceAuthorizationError)) {
+    return undefined;
+  }
+  const refusal = readCodexInferenceAuthorizationRefusal(error, transport);
+  const refusalId = onRefusal && (!refusal?.threadId || !refusal.turnId) ? randomUUID() : undefined;
+  if (refusal) {
+    onRefusal?.({ ...refusal, refusalId });
   }
   return JSON.stringify({
     type: "error",
@@ -82,7 +138,7 @@ export function authorizationFailure(error: unknown): string | undefined {
     error: {
       type: "invalid_request_error",
       code: "model_permission_denied",
-      message: error.message,
+      message: refusalId ? `${error.message} [${refusalId}]` : error.message,
     },
   });
 }
@@ -319,11 +375,24 @@ export function createCodexInferenceDispatch(params: {
     assertCurrent();
     const sampling = path === "/responses";
     let execution: CodexInferenceModelExecution | undefined;
+    let metadata: CodexInferenceMetadata | undefined;
     let released = false;
     const release = () => {
       if (!released) {
         released = true;
         execution?.release();
+      }
+    };
+    const attachAuthorizationContext = (error: unknown) => {
+      if (
+        error instanceof CodexInferenceAuthorizationError &&
+        !authorizationErrorContext.has(error)
+      ) {
+        authorizationErrorContext.set(error, {
+          transport,
+          ...(metadata?.threadId ? { threadId: metadata.threadId } : {}),
+          ...(metadata?.turnId ? { turnId: metadata.turnId } : {}),
+        });
       }
     };
     try {
@@ -339,7 +408,6 @@ export function createCodexInferenceDispatch(params: {
         return value;
       };
       const value = projected?.body ?? (needsEnvelope ? readBody() : undefined);
-      let metadata: CodexInferenceMetadata | undefined;
       if (value) {
         try {
           metadata = readCodexInferenceMetadata(value, headers, transport, path);
@@ -384,7 +452,12 @@ export function createCodexInferenceDispatch(params: {
         assertCurrent();
         signal.throwIfAborted();
         assertContext?.();
-        execution?.assertCurrent();
+        try {
+          execution?.assertCurrent();
+        } catch (error) {
+          attachAuthorizationContext(error);
+          throw error;
+        }
       };
       assertPrepared();
       let rewritten =
@@ -413,6 +486,7 @@ export function createCodexInferenceDispatch(params: {
         release,
       };
     } catch (error) {
+      attachAuthorizationContext(error);
       release();
       throw error;
     }

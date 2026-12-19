@@ -522,7 +522,13 @@ export abstract class CodexTurnProjection {
           codexErrorInfo: params.codexErrorInfo,
           rateLimits: params.rateLimits,
         },
-        { model: this.params.modelId, ...this.options.codexRuntime },
+        {
+          model: this.params.modelId,
+          ...this.options.codexRuntime,
+          codexRuntime: this.options.codexRuntime,
+          threadId: this.threadId,
+          turnId: this.turnId,
+        },
       ) ?? params.fallbackMessage;
     this.hostPromptErrorMessage =
       this.promptError instanceof AgentHarnessModelRequestPolicyError ||
