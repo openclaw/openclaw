@@ -24,6 +24,7 @@ import {
   disposeRoster,
   human,
 } from "./app-sidebar-freshness.test-support.ts";
+import { findActiveSidebarLineageRow } from "./app-sidebar-session-lookup.ts";
 import "./app-sidebar.tsx";
 
 const requireRecord = createRequireRecord("object", "expected-label");
@@ -33,6 +34,36 @@ const page = (rows: GatewaySessionRow[], offset = 0): SessionsListResult => ({
   totalCount: 101,
   hasMore: offset === 0,
   nextOffset: offset === 0 ? 100 : null,
+});
+
+it("resolves lineage once and skips child lists for selected and root hits", async () => {
+  const selected = sessionRow("agent:main:selected", "selected", {});
+  const root = sessionRow("agent:main:root", "root", {});
+  const child = sessionRow("agent:main:child", "first", { agentId: "main" });
+  const { data } = await mountRoster(async () => sessionsResult([root, selected], 10));
+  const context = vi.fn(() => data.context);
+  const children = vi.fn(() => ({
+    first: [{ ...child, agentId: "other" }, { ...root }],
+    second: [child, { ...child, sessionId: "duplicate" }],
+  }));
+  const lookup = {
+    get context() {
+      return context();
+    },
+    activeSessionLineageSelectedRow: selected,
+    activeSessionLineageRoot: root,
+    get childSessionRowsByParent() {
+      return children();
+    },
+    sessionResultsByAgent: {},
+  };
+  expect(findActiveSidebarLineageRow(lookup, selected.key)).toBe(selected);
+  expect(findActiveSidebarLineageRow(lookup, root.key)).toBe(root);
+  expect(children).not.toHaveBeenCalled();
+
+  context.mockClear();
+  expect(findActiveSidebarLineageRow(lookup, child.key)).toBe(child);
+  expect(context).toHaveBeenCalledTimes(1);
 });
 
 it("keeps failures on the owning child hovercard, not its parent", async () => {
