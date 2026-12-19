@@ -95,7 +95,6 @@ async function withCronHistory(
     unresolvedDefault?: boolean;
     agentId?: string;
     scheduled?: boolean;
-    humanOwned?: boolean;
   } = {},
 ) {
   await withOpenClawTestState(profileState, async (state) => {
@@ -143,18 +142,6 @@ async function withCronHistory(
           },
           options.scheduled
             ? {
-                ...(options.humanOwned
-                  ? {
-                      createdActor: {
-                        type: "human",
-                        source: "profile",
-                        id: expectDefined(
-                          (sessionKey === ownKey ? owner : foreign).authenticatedUserProfile,
-                          "human owner",
-                        ).profileId,
-                      } as const,
-                    }
-                  : {}),
                 scheduledToolPolicy: {
                   version: 1,
                   mode: "account",

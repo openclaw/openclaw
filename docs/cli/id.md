@@ -151,6 +151,20 @@ devices** and **People**.
 
 ## Unlink
 
+On v2, choose **Unlink** in your OpenClaw ID account. Sign in again and confirm the
+claw's address. This works even if the computer is offline or you lost both the computer
+and kit. The local **Unlink from OpenClaw ID** menu item opens the same account page.
+`openclaw id unlink` prints the link. `--yes` cannot bypass account confirmation.
+
+Unlink permanently retires the claw ID. Devices can no longer connect. When the Gateway
+next checks its registration, it stops the tunnel and forgets remote access. Local data,
+settings and automations stay on the computer. Work that needed remote access loses that
+access. To turn remote access on again, use normal setup. The same account can keep the
+hostname; setup gives the claw a new claw ID and generation, and the retired claw's
+devices, invitations and routes stay retired.
+
+### Unlink a v1 claw
+
 ```bash
 openclaw id unlink
 openclaw id unlink --yes

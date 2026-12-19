@@ -138,6 +138,10 @@ const formatKindCell = (kind: SessionKind, rich: boolean) => {
   return colorize(rich, colors[kind], kind);
 };
 
+function resolveSessionAgentId(sessionKey: string, storeAgentId: string): string {
+  return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId;
+}
+
 function resolveSessionStoreDisplayPath(target: { agentId: string; storePath: string }): string {
   return resolveSqliteTargetFromSessionStorePath(target.storePath, {
     agentId: target.agentId,
@@ -163,6 +167,7 @@ function stripChannelRecipientPrefix(
 export async function sessionsCommand(
   opts: {
     json?: boolean;
+    statusOnly?: boolean;
     store?: string;
     active?: string;
     agent?: string;
@@ -171,14 +176,14 @@ export async function sessionsCommand(
   },
   runtime: RuntimeEnv,
 ) {
+  if (opts.statusOnly && !opts.json) {
+    const message = "--status-only requires --json.";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   const signal = getAsyncWorkSignal();
   const aggregateAgents = opts.allAgents === true;
   // Saved catalogs can reuse the derived plugin index only with a captured configuration.
   const { config: cfg } = await captureRuntimeConfigAsyncReader({ capture: true })();
-  const { resolveModelContextTokenProjection } = await import("../agents/context.js");
-  const { loadPreparedModelCatalogSnapshot } = await import("../agents/prepared-model-catalog.js");
-  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
-  const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
   const targets = resolveCommandSessionStoreTargets({ cfg, opts });
 
   let activeMinutes: number | undefined;
@@ -197,7 +202,6 @@ export async function sessionsCommand(
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
   }
 
-  const classifyCliProvider = prepareCliProviderClassifier(cfg);
   const activeSince = activeMinutes === undefined ? undefined : Date.now() - activeMinutes * 60_000;
   const allEntries = targets.flatMap((target) => {
     return listSessionEntriesReadOnly({
@@ -210,13 +214,52 @@ export async function sessionsCommand(
       .map(({ sessionKey, entry }) => ({ agentId: target.agentId, entry, sessionKey }));
   });
   const totalCount = allEntries.length;
-  const sessionEntries = sortAndLimitBy(
+  const selected = sortAndLimitBy(
     allEntries,
     limit,
     (a, b) => (b.entry.updatedAt ?? 0) - (a.entry.updatedAt ?? 0),
-  ).map(({ agentId: storeAgentId, entry, sessionKey }) => {
+  );
+  const hasMore = selected.length < totalCount;
+  const jsonMetadata = () => {
+    const aggregate = aggregateAgents || targets.length > 1;
+    return {
+      path: aggregate || !targets[0] ? null : resolveSessionStoreDisplayPath(targets[0]),
+      stores: aggregate
+        ? targets.map((target) => ({
+            agentId: target.agentId,
+            path: resolveSessionStoreDisplayPath(target),
+          }))
+        : undefined,
+      allAgents: aggregateAgents ? true : undefined,
+      count: selected.length,
+      totalCount,
+      limitApplied: limit ?? null,
+      hasMore,
+      activeMinutes: activeMinutes ?? null,
+    };
+  };
+  if (opts.statusOnly) {
+    if (!signal?.aborted) {
+      writeRuntimeJson(runtime, {
+        ...jsonMetadata(),
+        sessions: selected.map(({ agentId, sessionKey, entry }) => ({
+          agentId: resolveSessionAgentId(sessionKey, agentId),
+          key: sessionKey,
+          status: entry.status,
+        })),
+      });
+    }
+    return;
+  }
+
+  const { resolveModelContextTokenProjection } = await import("../agents/context.js");
+  const { loadPreparedModelCatalogSnapshot } = await import("../agents/prepared-model-catalog.js");
+  const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+  const classifyCliProvider = prepareCliProviderClassifier(cfg);
+  const sessionEntries = selected.map(({ agentId: storeAgentId, entry, sessionKey }) => {
     const row = toSessionDisplayRow(sessionKey, entry);
-    const agentId = parseAgentSessionKey(row.key)?.agentId ?? storeAgentId;
+    const agentId = resolveSessionAgentId(row.key, storeAgentId);
     const acpSessionKey = resolveStoredSessionKeyForAgentStore({
       cfg,
       agentId,
@@ -493,25 +536,10 @@ export async function sessionsCommand(
   if (signal?.aborted) {
     return;
   }
-  const hasMore = rows.length < totalCount;
 
   if (opts.json) {
-    const multi = targets.length > 1;
-    const aggregate = aggregateAgents || multi;
     writeRuntimeJson(runtime, {
-      path: aggregate || !targets[0] ? null : resolveSessionStoreDisplayPath(targets[0]),
-      stores: aggregate
-        ? targets.map((target) => ({
-            agentId: target.agentId,
-            path: resolveSessionStoreDisplayPath(target),
-          }))
-        : undefined,
-      allAgents: aggregateAgents ? true : undefined,
-      count: rows.length,
-      totalCount,
-      limitApplied: limit ?? null,
-      hasMore,
-      activeMinutes: activeMinutes ?? null,
+      ...jsonMetadata(),
       sessions: rows.map(({ row, displayModelRef: modelRef }) => {
         return Object.assign(row, {
           createdActor: row.createdActor && structuredClone(row.createdActor),

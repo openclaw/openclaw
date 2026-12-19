@@ -25,6 +25,7 @@ import { chatHistoryHandlers } from "./chat-history-handler.js";
 import * as historyPages from "./chat-history-pages.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { progressCardHandlers } from "./progress-card.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import { sessionReadHandlers } from "./sessions-read.js";
 import type { RespondFn } from "./types.js";
 
@@ -311,11 +312,9 @@ it("progressCard.get finishes an admitted invited read after revocation", async 
     };
     const member = dispatch();
     await member.pending;
-    expect(member.respond).toHaveBeenCalledWith(
-      true,
-      { card: expect.objectContaining({ markdown: "Synthetic member-only plan" }) },
-      undefined,
-    );
+    expectRpcResult(member.respond, {
+      card: expect.objectContaining({ markdown: "Synthetic member-only plan" }),
+    });
     const hidden = {
       error: { code: "INVALID_REQUEST", message: expect.stringContaining("not found") },
     };
@@ -342,11 +341,9 @@ it("progressCard.get finishes an admitted invited read after revocation", async 
       enteredGate.release();
       await request.pending;
     }
-    expect(request.respond).toHaveBeenCalledWith(
-      true,
-      { card: expect.objectContaining({ markdown: "Synthetic member-only plan" }) },
-      undefined,
-    );
+    expectRpcResult(request.respond, {
+      card: expect.objectContaining({ markdown: "Synthetic member-only plan" }),
+    });
     const next = dispatch();
     await expect(next.pending).rejects.toMatchObject(hidden);
     expect(next.respond).not.toHaveBeenCalled();
