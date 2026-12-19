@@ -2179,7 +2179,8 @@ it("resumes a stored GitHub requester after v2 authority hydration", async ({ st
   const load = authorityKey.loadV2GatewaySigner;
   try {
     const { api } = await enrollFirstOwner(f, service);
-    const membership = api.browserMembership()!;
+    const principal = api.browserMembership()!.principal(peer(19))!;
+    expect(principal.kind).toBe("owner");
     const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
     const { target } = await recoveryFixture(state.stateDir, profile.id, { localOperator: true });
     const stored = encodeGitHubPublicationRequester({
@@ -2187,7 +2188,7 @@ it("resumes a stored GitHub requester after v2 authority hydration", async ({ st
       actor: { kind: "operator", profileId: profile.id },
       authenticationSource: "non-member",
       scopes: ["operator.admin"],
-      openclawIdPrincipal: { kind: "owner", peerKey: peer(19), authority: membership.authority },
+      openclawIdPrincipal: principal,
       grant: null,
     });
     const recover = () =>
@@ -3252,9 +3253,13 @@ async function checkMemberAndNodeGrants(stateDir: string, action: "remove" | "un
     service = f.open();
     const reopened = (await service.liveAuthority())!;
     expect(await reopened.membership.list(owner, guard)).toMatchObject({ members: [], nodes: [] });
-    await service.publish();
-    await service.publish();
-    expect(await service.publish()).toMatchObject({ state: "published" });
+    const revision = reopened.status()!.revision;
+    expect(await service.publish()).toMatchObject({ state: "failed", retryable: true });
+    expect(
+      (await readStoredClaw())?.client_trust?.delivery?.pending?.target.checkpoint
+        .membershipRevision,
+    ).toBe(revision);
+    expect(await service.publish()).toMatchObject({ state: "published", snapshotSeq: revision });
     expect(reopened.browserMembership()?.admitted).toEqual([peer(19)]);
   } finally {
     await service.stop();
