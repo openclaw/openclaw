@@ -246,6 +246,125 @@ it.each([
   }
 });
 
+it.each(["host", "state"])(
+  "keeps the manifest sweep pending when %s pressure starts during automatic cleanup",
+  async (kind) => {
+    let busy = false;
+    const probe = async () => busy;
+    if (kind === "host") {
+      vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(probe);
+    } else {
+      vi.mocked(hostIoPressure.createBtrfsReservationProbe).mockReturnValue(probe);
+    }
+    const gc = vi.spyOn(managedWorktrees, "gc").mockImplementationOnce(async () => {
+      busy = true;
+      return completedResult();
+    });
+    vi.mocked(sweepLocalWorkspaceManifests).mockClear();
+    await using fixture = maintenanceFixture();
+    const owner = fixture.start();
+    const { jobId } = owner.request({ automatic: true });
+    await fixture.run();
+    expect(owner.request({ jobId }).state).toBe("completed");
+    expect(sweepLocalWorkspaceManifests).not.toHaveBeenCalled();
+
+    busy = false;
+    vi.mocked(prepareScratchMaintenanceTargets).mockClear();
+    const removed = vi.fn();
+    gc.mockImplementationOnce(async (params = {}) => {
+      await params.beforeRemoval!(cleanupRecord);
+      removed();
+      return completedResult();
+    });
+    owner.notifyArchive();
+    const next = fixture.run();
+    if (kind === "host") {
+      await vi.waitFor(() => expect(gc).toHaveBeenCalledTimes(2));
+      await fixture.clock.advanceBy(299_999);
+      expect(removed).not.toHaveBeenCalled();
+      await fixture.clock.advanceBy(1);
+    }
+    await next;
+    expect(prepareScratchMaintenanceTargets).toHaveBeenCalledTimes(kind === "host" ? 0 : 1);
+    expect(removed).toHaveBeenCalledOnce();
+    expect(fixture.clock.clock.now()).toBe(kind === "host" ? 300_000 : 0);
+    expect(sweepLocalWorkspaceManifests).toHaveBeenCalledOnce();
+    owner.notifyArchive();
+    await fixture.run();
+    expect(gc).toHaveBeenCalledTimes(3);
+    expect(prepareScratchMaintenanceTargets).toHaveBeenCalledTimes(kind === "host" ? 1 : 2);
+    expect(sweepLocalWorkspaceManifests).toHaveBeenCalledOnce();
+    expect(fixture.onError).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps automatic manifest cleanup on hold after a single slow commit", async () => {
+  const probe = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+  vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(probe);
+  vi.mocked(sweepLocalWorkspaceManifests).mockClear();
+  await using fixture = maintenanceFixture();
+  const owner = fixture.start();
+  owner.request({ automatic: true });
+  await fixture.run();
+  expect(sweepLocalWorkspaceManifests).not.toHaveBeenCalled();
+
+  await fixture.clock.advanceBy(299_999);
+  owner.notifyArchive();
+  await fixture.run();
+  expect(sweepLocalWorkspaceManifests).not.toHaveBeenCalled();
+
+  await fixture.clock.advanceBy(1);
+  owner.notifyArchive();
+  await fixture.run();
+  expect(sweepLocalWorkspaceManifests).toHaveBeenCalledOnce();
+  expect(fixture.onError).not.toHaveBeenCalled();
+});
+
+it("carries a slow commit observed by artifact cleanup into the pending sweep", async () => {
+  const probe = vi.fn().mockResolvedValue(false);
+  vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(probe);
+  vi.mocked(sweepLocalWorkspaceManifests).mockClear();
+  await using fixture = maintenanceFixture();
+  const held = fixture.hold();
+  let admitted: boolean | undefined;
+  vi.spyOn(managedWorktrees, "collectArtifacts").mockImplementationOnce(async (params) => {
+    await held.entered.promise;
+    probe.mockResolvedValueOnce(true);
+    try {
+      admitted = await params.admitOrphanRemoval!(false);
+    } finally {
+      held.release.resolve(completedResult());
+    }
+    return completedResult();
+  });
+  const owner = fixture.start();
+  void fixture.run();
+  void fixture.run();
+  await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
+  expect(admitted).toBe(false);
+  expect(sweepLocalWorkspaceManifests).not.toHaveBeenCalled();
+
+  await fixture.clock.advanceBy(300_000);
+  owner.notifyArchive();
+  await fixture.run();
+  expect(sweepLocalWorkspaceManifests).toHaveBeenCalledOnce();
+  expect(fixture.onError).not.toHaveBeenCalled();
+});
+
+it("allows a manual cleanup to run a pending manifest sweep under pressure", async () => {
+  vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(async () => true);
+  vi.mocked(sweepLocalWorkspaceManifests).mockClear();
+  await using fixture = maintenanceFixture();
+  const owner = fixture.start();
+  owner.request({ automatic: true });
+  await fixture.run();
+  expect(sweepLocalWorkspaceManifests).not.toHaveBeenCalled();
+  owner.request();
+  await fixture.run();
+  expect(sweepLocalWorkspaceManifests).toHaveBeenCalledOnce();
+  expect(fixture.onError).not.toHaveBeenCalled();
+});
+
 it("keeps sampling reservations during host backoff without extra headroom reads", async () => {
   vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(async () => true);
   const reservations = vi.fn().mockResolvedValue(true);
@@ -920,6 +1039,39 @@ async function expectSuspensionRetryReady() {
     resumeGatewaySuspend(retry.suspensionId);
   }
 }
+
+it("leaves the manifest sweep pending if suspension arrives during its pressure check", async () => {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const probe = vi
+    .fn()
+    .mockResolvedValueOnce(false)
+    .mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return false;
+    })
+    .mockResolvedValue(false);
+  vi.mocked(hostIoPressure.createBtrfsReservationProbe).mockReturnValue(probe);
+  vi.mocked(sweepLocalWorkspaceManifests).mockClear();
+  await using fixture = maintenanceFixture();
+  const owner = fixture.start();
+  owner.request({ automatic: true });
+  const running = fixture.run();
+  try {
+    await awaitCleanup(entered.promise, running);
+    expect(suspend("before-manifest")).toMatchObject({ status: "busy", reason: "active-work" });
+  } finally {
+    release.resolve();
+  }
+  await running;
+  await expectSuspensionRetryReady();
+  expect(sweepLocalWorkspaceManifests).not.toHaveBeenCalled();
+  owner.request();
+  await fixture.run();
+  expect(sweepLocalWorkspaceManifests).toHaveBeenCalledOnce();
+  expect(fixture.onError).not.toHaveBeenCalled();
+});
 
 it("yields a sweep paused under host pressure so the next suspension attempt succeeds", async () => {
   const probe = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);

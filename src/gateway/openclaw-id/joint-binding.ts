@@ -50,7 +50,12 @@ export function matchesInventory(
       return false;
     }
     const stored = registered.get(grant.accountId);
-    if (!isDeepStrictEqual(stored?.registration ?? null, registration)) {
+    if (
+      !isDeepStrictEqual(
+        stored?.registration.recoveryKey ? stored.registration : null,
+        registration,
+      )
+    ) {
       return false;
     }
     if (stored) {
@@ -169,7 +174,8 @@ export async function prepareJointBinding(
     current,
     binding: plan.binding,
     subjects: trust
-      ? trust.subjects.map(({ registration, devices }) => ({
+      ? trust.subjects.map(({ registration, devices, member }) => ({
+          member,
           registration: { ...registration, bindingDigest: plan.bindingDigest },
           devices,
           pending: null,
