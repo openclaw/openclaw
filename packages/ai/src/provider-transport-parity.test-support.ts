@@ -145,7 +145,7 @@ export async function captureAnthropicExchange(
     leadingResponses?: readonly (() => Response)[];
     onClaudeCodeVersionRequired?: (version: string) => void;
     onFastModeUnsupported?: (modelId: string) => void;
-    onPayloadPatch?: (payload: Record<string, unknown>) => void;
+    onPayloadPatch?: (payload: Record<string, unknown>) => void | Record<string, unknown>;
   } = {},
 ) {
   const requests: Array<{ payload: Record<string, unknown>; headers: Headers }> = [];
@@ -198,7 +198,7 @@ export async function captureAnthropicExchange(
       if (options.contextManagement !== undefined) {
         payload.context_management = options.contextManagement;
       }
-      options.onPayloadPatch?.(payload);
+      return options.onPayloadPatch?.(payload);
     },
   } as const;
   const [{ streamSimpleAnthropic }, { createAnthropicMessagesTransportStreamFn: createTransport }] =

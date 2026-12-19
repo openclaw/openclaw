@@ -1,7 +1,9 @@
+import type { ModelCatalogCompatConfig } from "@openclaw/model-catalog-core/model-catalog-types";
 import { expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import {
   anthropicModel,
+  captureAnthropicRequest,
   registerParityHostLifecycle,
 } from "../provider-transport-parity.test-support.js";
 import * as unicode from "../utils/sanitize-unicode.js";
@@ -22,6 +24,28 @@ const model = { provider: "anthropic", api: "anthropic-messages", contextWindow:
 const direct = { ...model, id: "claude-sonnet-4-6", baseUrl: "https://api.anthropic.com/v1" };
 
 registerParityHostLifecycle();
+
+it.each([false, true, undefined])(
+  "respects catalog temperature support after payload replacement (%s)",
+  async (supportsTemperature) => {
+    const compat: ModelCatalogCompatConfig =
+      supportsTemperature === undefined ? {} : { supportsTemperature };
+    for (const implementation of ["provider", "transport"] as const) {
+      const { payload } = await captureAnthropicRequest(implementation, {
+        model: { id: "custom-chat", provider: "fixture", reasoning: false, compat },
+        reasoning: undefined,
+        temperature: 0.6,
+        onPayloadPatch: (body) => ({ ...body, temperature: 0.2, top_p: 0.7 }),
+      });
+      expect(payload.top_p).toBe(0.7);
+      if (supportsTemperature === false) {
+        expect(payload).not.toHaveProperty("temperature");
+      } else {
+        expect(payload.temperature).toBe(0.2);
+      }
+    }
+  },
+);
 
 it("normalizes each live system revision and cache policy once without sharing editable blocks", async () => {
   const revisions = ["First 🦞", "Second"].map((prefix) =>

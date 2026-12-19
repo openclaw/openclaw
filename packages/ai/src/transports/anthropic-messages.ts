@@ -646,6 +646,10 @@ export async function prepareAnthropicRequest(
   applyAnthropicContextManagementToRequest(params, model, options, directApiKeyBetaHeader);
   const hooked = await applyAnthropicPayloadHook(params, model, options);
   params = hooked.params;
+  // Catalog compatibility can disable temperature even on a hook-replaced body.
+  if (asOptionalObjectRecord(model.compat)?.supportsTemperature === false) {
+    delete params.temperature;
+  }
   applyClaudeRequestContract(params, model);
   const betaHeader = resolveAnthropicRequestBetaHeader(params, directApiKeyBetaHeader);
   const headers =
