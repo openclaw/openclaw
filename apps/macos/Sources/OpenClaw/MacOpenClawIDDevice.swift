@@ -561,11 +561,18 @@ final class MacOpenClawIDV2Route {
     private let store: MacOpenClawIDDeviceStore
     private var device: MacOpenClawIDDevice
     private let route: OpenClawIDV2DialRoute
+    private let retire: @MainActor (MacOpenClawIDDevice) async -> Void
 
-    init(store: MacOpenClawIDDeviceStore, device: MacOpenClawIDDevice, channel: OpenClawIDV2Channel) {
+    init(
+        store: MacOpenClawIDDeviceStore,
+        device: MacOpenClawIDDevice,
+        channel: OpenClawIDV2Channel,
+        retire: (@MainActor (MacOpenClawIDDevice) async -> Void)? = nil)
+    {
         self.store = store
         self.device = device
         self.route = OpenClawIDV2DialRoute(channel)
+        self.retire = retire ?? { [store] in await store.remove($0, origin: .elsewhere) }
     }
 
     func requireSelected() throws {
@@ -595,9 +602,9 @@ final class MacOpenClawIDV2Route {
             }
             try Task.checkCancellation()
             channel = try await self.route.resolve(session: nil, discovery: discovery, persist: persist)
-        } catch OpenClawIDNodeEnrollmentError.ownerReset {
-            await self.store.remove(self.device, origin: .elsewhere)
-            throw OpenClawIDNodeEnrollmentError.ownerReset
+        } catch let error as OpenClawIDNodeEnrollmentError where error == .notAdmitted || error == .ownerReset {
+            await self.retire(self.device)
+            throw error
         }
         try self.requireSelected()
         return channel

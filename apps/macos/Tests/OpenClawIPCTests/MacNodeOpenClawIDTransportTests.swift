@@ -10,8 +10,8 @@ struct MacNodeOpenClawIDTransportTests {
     func `v2 redials resolve the signed server key each time and require tunnel 2`() async throws {
         let relay = try #require(URL(string: "https://relay.example.invalid"))
         let keys = try OpenClawIDV2Keys()
-        let initial = try Self.nodeChannel(keys: keys, serverByte: "ab")
-        let rotated = try Self.nodeChannel(keys: keys, serverByte: "cd", previous: initial.route)
+        let initial = try Self.v2Channel(keys: keys, serverByte: "ab")
+        let rotated = try Self.v2Channel(keys: keys, serverByte: "cd", previous: initial.route)
         let current = Mutex(initial)
         let endpoint = RecordingEndpoint()
         let authority = MacNodeOpenClawIDRouteAuthority()
@@ -109,9 +109,11 @@ struct MacNodeOpenClawIDTransportTests {
         await tunnel.shutdown()
     }
 
-    private static func nodeChannel(
+    static func v2Channel(
         keys: OpenClawIDV2Keys,
         serverByte: String,
+        role: OpenClawIDClientRecoveryContext.Role = .node,
+        accountID: String = "",
         previous: OpenClawIDV2Route? = nil) throws -> OpenClawIDV2Channel
     {
         typealias JSON = OpenClawIDCanonicalJSON
@@ -125,7 +127,7 @@ struct MacNodeOpenClawIDTransportTests {
               case let .string(digest) = checkpoint["bindingDigest"]
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         let context = OpenClawIDClientRecoveryContext(
-            role: .node, clawID: "test-claw", generation: "g1", rootPin: pin, accountID: "")
+            role: role, clawID: "test-claw", generation: "g1", rootPin: pin, accountID: accountID)
         let gateway = try MLDSA87.PrivateKey(seedRepresentation: Data(repeating: 1, count: 32), publicKey: nil)
         var route: [String: JSON] = [
             "v": .integer(2), "kind": .string("discovery-route"), "profile": .string("ML-DSA-87"),
