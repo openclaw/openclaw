@@ -63,6 +63,7 @@ vi.mock("../../infra/file-lock.js", async () => {
   };
 });
 
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   runExclusiveSystemAgentSetupActivation,
   whenAdmittedWizardSessionSettled,
@@ -120,15 +121,11 @@ async function startWizard(context: WizardTestContext) {
 }
 
 function expectBusy(respond: ReturnType<typeof vi.fn>, extra = {}) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "UNAVAILABLE",
-      details: { code: "SETUP_ADMISSION_BUSY" },
-      ...extra,
-    }),
-  );
+  expectRpcError(respond, {
+    code: "UNAVAILABLE",
+    details: { code: "SETUP_ADMISSION_BUSY" },
+    ...extra,
+  });
 }
 
 function expectStatus(respond: ReturnType<typeof vi.fn>, status: string) {
@@ -639,7 +636,6 @@ describe("lost terminal results", () => {
     keepWizardTerminalResult(session);
     runnerSettled.resolve();
 
-    // This reply is the one a closed socket would lose.
     const terminal = await finish(context, start.sessionId, owner);
     expect(terminal).toMatchObject({
       done: true,

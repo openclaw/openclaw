@@ -26,7 +26,6 @@ function TitlebarButton(props: {
   disabled?: boolean;
   expanded?: boolean;
   shortcut?: KeyboardShortcutCombo;
-  /** Back and Forward arrows explain themselves; the others teach their shortcut. */
   tooltip?: boolean;
   onClick?: () => void;
   class: string;

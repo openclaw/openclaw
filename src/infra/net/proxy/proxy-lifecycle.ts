@@ -1,7 +1,5 @@
 import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { isHttpUrl, isWebSocketUrl } from "@openclaw/net-policy/url-protocol";
-// Managed proxy lifecycle installs Proxyline, injects process proxy env, and
-// restores inherited/direct routing when owner handles stop.
 import type {
   ProxylineBypassPolicy,
   ProxylineHandle,
@@ -26,20 +24,14 @@ import {
 
 type ProxyLoopbackMode = NonNullable<NonNullable<ProxyConfig>["loopbackMode"]>;
 
-/** Process-wide managed proxy handle returned to CLI/gateway startup owners. */
 export type ProxyHandle = {
-  /** The operator-managed proxy URL injected into process.env. */
   proxyUrl: string;
-  /** Restore process-wide proxy state. */
   stop: () => Promise<void>;
-  /** Synchronously restore process-wide proxy state during hard process exit. */
   kill: (signal?: NodeJS.Signals) => void;
 };
 
 const PROXY_ENV_KEYS = ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"] as const;
 const NO_PROXY_ENV_KEYS = ["no_proxy", "NO_PROXY"] as const;
-// Children read this list with their own HTTP clients. IPv6 loopback stays bare: Python
-// httpx rejects a bracketed `[::1]` entry when it builds any client, even for external hosts.
 const LOOPBACK_NO_PROXY = "127.0.0.1,localhost,localhost.,::1,127.0.0.0/8";
 const managedLoopbackBypassPolicy: ProxylineBypassPolicy = ({ url }) =>
   getActiveManagedProxyLoopbackMode() === "gateway-only" && isLoopbackProxyUrl(url);
@@ -100,8 +92,6 @@ function restoreInactiveProxyRuntime(snapshot: ProxyEnvSnapshot): void {
   proxylineHandle = null;
   applyProcessEnvKeys(ALL_PROXY_ENV_KEYS, snapshot);
   forceResetGlobalDispatcher();
-  // If this process itself is a child of an active managed proxy, restoring the
-  // local lifecycle should keep inherited proxy routing active.
   ensureInheritedManagedProxyRoutingActive();
 }
 
@@ -149,7 +139,6 @@ function redactProxyUrlForLog(value: string): string {
   return URL.parse(value)?.origin ?? "<invalid proxy URL>";
 }
 
-/** Reinstalls Proxyline routing in child processes that inherited active proxy env. */
 export function ensureInheritedManagedProxyRoutingActive(): void {
   if (process.env["OPENCLAW_PROXY_ACTIVE"] !== "1") {
     return;
@@ -175,7 +164,6 @@ export function ensureInheritedManagedProxyRoutingActive(): void {
   forceResetGlobalDispatcher({ preserveProxylineManaged: true });
 }
 
-/** Starts process-wide managed proxy routing and returns the owner stop handle. */
 export async function startProxy(config: ProxyConfig | undefined): Promise<ProxyHandle | null> {
   if (
     config?.enabled === false ||
@@ -220,7 +208,6 @@ export async function startProxy(config: ProxyConfig | undefined): Promise<Proxy
   return createProxyHandle(proxyUrl, registration, lifecycleBaseEnvSnapshot);
 }
 
-/** Stops a managed proxy handle if one was started. */
 export async function stopProxy(handle: ProxyHandle | null): Promise<void> {
   if (!handle) {
     return;
@@ -249,8 +236,6 @@ function assertManagedProxyAllowsLoopback(url: string, surface: string): void {
   }
 }
 
-// Keep the existing Gateway client and plugin SDK callback contracts for explicit
-// block policy. Default loopback routing no longer needs per-request registration.
 export function registerManagedProxyGatewayLoopbackBypass(url: string): (() => void) | undefined {
   assertManagedProxyAllowsLoopback(url, "Gateway loopback control-plane");
   return undefined;

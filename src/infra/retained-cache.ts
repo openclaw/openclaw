@@ -2,7 +2,6 @@ import { pruneMapToMaxSize } from "./map-size.js";
 
 const UNWATCHED_CACHE_LIMIT = 100;
 
-/** Signal-scoped watchers retain one canonical entry beyond the unobserved bound. */
 export function createRetainedCache<T>() {
   const entries = new Map<string, T>();
   const retained = new Map<string, { entry: T | undefined; watchers: Set<AbortSignal> }>();
@@ -46,7 +45,6 @@ export function createRetainedCache<T>() {
       return entry;
     },
     set(key: string, entry: T, signal?: AbortSignal): void {
-      // Refreshes replace the shared value, never a private copy held by one watcher.
       const current = retained.get(key);
       if (current) {
         current.entry = entry;

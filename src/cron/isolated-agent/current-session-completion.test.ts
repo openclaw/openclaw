@@ -49,7 +49,7 @@ it.each(["literal-text", "prepared-media"] as const)(
       expect(messages).toHaveLength(1);
       const message = readTranscriptEventMessage(messages[0]);
       expect(message?.content).toEqual([
-        { type: "text", text: hasMedia ? "report.png" : "[test]\nNO_REPLY" },
+        { type: "text", text: hasMedia ? "report.png" : "NO_REPLY" },
       ]);
       if (hasMedia) {
         expect(readAssistantDisplayContent(message)).toMatchObject([{ type: "image" }]);
@@ -349,7 +349,7 @@ it.each(["sessionRoot", "spawnedWorkspaceDir"] as const)(
         const messages = await fixture.messages();
         expect(messages).toHaveLength(1);
         expect(readAssistantDisplayContent(readTranscriptEventMessage(messages[0]))).toEqual([
-          { type: "text", text: "[test]\nAfter" },
+          { type: "text", text: "After" },
           expect.objectContaining({ type: "image", alt: "selected.png" }),
           expect.objectContaining({ type: "attachment_error" }),
           expect.objectContaining({ type: "attachment_error" }),

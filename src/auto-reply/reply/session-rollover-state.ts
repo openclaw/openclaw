@@ -12,7 +12,6 @@ import { selectSessionModelOverride } from "../../config/sessions/session-entry-
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { isAcpSessionKey, isSubagentSessionKey } from "../../routing/session-key.js";
 
-/** Builds the durable session fields retained across a reply-session rollover. */
 export function resolveReplySessionRolloverState(
   entry: InternalSessionEntry,
   sessionKey: string,
@@ -47,6 +46,7 @@ export function resolveReplySessionRolloverState(
     color: entry.color,
     category: entry.category,
     sidebarRoot: entry.sidebarRoot,
+    $sidebarParentKey: entry.$sidebarParentKey,
     deviceFolder: entry.deviceFolder ? { ...entry.deviceFolder } : undefined,
     ...(preserveSpawnLineage
       ? {
@@ -65,9 +65,6 @@ export function resolveReplySessionRolloverState(
           blindPrompt: entry.blindPrompt,
         }
       : {}),
-    // Native worktrees and registered projects belong to the logical session, not its
-    // conversation context. Plain New Chat detaches separately through clearSpawnedCwd
-    // and lifecycle cleanup.
     ...(entry.worktree || entry.projectId
       ? {
           worktree: entry.worktree,
@@ -82,7 +79,6 @@ export function resolveReplySessionRolloverState(
     forkedFromParent: entry.forkedFromParent,
     forkSource: entry.forkSource,
     ...preserveCreationStamp({}, entry),
-    // Chat preferences survive rollover; native-runtime consent belongs to the old incarnation.
     permissionMode: entry.permissionMode,
     sandboxMode: entry.sandboxMode,
   };

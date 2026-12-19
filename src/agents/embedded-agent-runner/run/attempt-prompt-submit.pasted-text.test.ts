@@ -33,7 +33,6 @@ import { createUserTranscriptContextRegistry } from "./attempt-user-transcript-c
 registerAgentSessionLoopTestLifecycle();
 afterEach(() => clearEmbeddedSessionPromptStates([sessionId]));
 
-// Exercise ingestion, extraction, durable transcript and provider dispatch without a Gateway boot.
 it("retains pasted text attachments in later provider requests and reopened sessions", async () => {
   await withOpenClawTestState({ label: "pasted-text-projection" }, async (state) => {
     const target = {
@@ -80,7 +79,6 @@ it("retains pasted text attachments in later provider requests and reopened sess
     const requests: Context["messages"][] = [];
     streamMocks.streamSimple.mockImplementation((model, context) => {
       requests.push(structuredClone(context.messages));
-      // Do not echo the fact: only the original user turn can carry it forward.
       return createAssistantResultStream(createAssistant(model, "Acknowledged."));
     });
     const open = async () => {
@@ -107,7 +105,6 @@ it("retains pasted text attachments in later provider requests and reopened sess
         },
         target: { ...target, sessionEntry: { sessionId, updatedAt: 1 } },
       });
-      // chat.send acknowledges the durable user row before dispatch starts.
       await recorder.persistApproved();
       await active.manager.reloadPersistedTranscriptAsync();
       guardSessionManager(active.manager, {

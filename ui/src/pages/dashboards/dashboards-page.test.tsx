@@ -146,7 +146,6 @@ beforeEach(async () => {
     patchSettings({ dashboardsDisplay: display });
   });
   await i18n.setLocale("en");
-  // Gallery E2E owns Board preview rendering; these tests stop before viewport admission.
   stubManualIntersectionObserver(() => {});
 });
 

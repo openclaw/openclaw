@@ -1,3 +1,4 @@
+import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
@@ -8,7 +9,10 @@ import { stampAgentControls } from "../../interactive/agent-control.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
+import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
+import { findCodeRegions } from "../../shared/text/code-regions.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-normalize.js";
+import { assertChannelEnabled } from "../account-config-enabled.js";
 import { scheduledDiscordReadAccount } from "../scheduled-discord-read.js";
 import { normalizeConversationReadInvocationOrigin } from "./conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "./helpers.js";
@@ -289,6 +293,7 @@ function prepareMessageActionReadContext(
   if (!actionPolicy) {
     return undefined;
   }
+  assertChannelEnabled(ctx.cfg, normalizeMessageChannel(ctx.channel) ?? ctx.channel);
   const registration = resolveChannelPluginRegistration(ctx.channel);
   if (!registration) {
     return undefined;
@@ -601,7 +606,18 @@ export function shouldDeferExternalMessageActionTargetResolution(
 export async function dispatchChannelMessageAction(
   dispatchCtx: ChannelMessageActionDispatchContext,
 ): Promise<AgentToolResult<unknown> | null> {
-  const ctx = { ...dispatchCtx, params: stampAgentControls(dispatchCtx.params) };
+  const params = stampAgentControls(dispatchCtx.params);
+  if (
+    dispatchCtx.action === "thread-reply" &&
+    typeof params.caption === "string" &&
+    params.caption
+  ) {
+    params.caption = stripPlainTextToolCallBlocks(
+      stripUnsupportedCitationControlMarkers(params.caption),
+      { resolveProtectedRanges: findCodeRegions },
+    );
+  }
+  const ctx = { ...dispatchCtx, params };
   const prepared = prepareMessageActionReadContext(ctx);
   if (!prepared) {
     return null;

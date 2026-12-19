@@ -31,16 +31,21 @@ export type RunCronAgentTurnParams = {
   trigger?: "cron" | "event";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   message: string;
+  /** Deliver the reply without agent-attached media; only Gateway-managed media such as TTS audio is sent. */
+  dropReplyMedia?: true;
   abortSignal?: AbortSignal;
   signal?: AbortSignal;
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
   onLaneWait?: CronLaneWaitCallback;
   providerRunSlot?: import("../service/timer-execution-timeout.js").CronProviderRunSlot;
   sessionKey: string;
   agentId?: string;
   lane?: string;
   executionIdentity?: import("../service/state.js").CronExecutionIdentityAdmission;
+  /** Receives each successful run for an automation review, which must call `release`. */
+  onRunCompleted?: (run: import("../review/review.js").CronCompletedRun) => void;
 };
 
 export type WithRunSession = (

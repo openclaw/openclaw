@@ -43,14 +43,12 @@ export function VersionContent(props: { content: string; current: string | undef
   );
 }
 
-/** Line diff from `before` to `after`; falls back to rendering `before` when they match. */
 export function Diff(props: {
   before: string;
   after: string;
   beforeLabel: string;
   afterLabel: string;
   tooLargeText?: string;
-  /** Which side to show when there is no line diff; `before` unless set. */
   fallbackSide?: "before" | "after";
 }) {
   const lines = createMemo(() => diffLines(props.before, props.after));
@@ -95,14 +93,12 @@ export function Diff(props: {
     </Show>
   );
 }
-/** SKILL.md frontmatter is shown as the header; the body renders as markdown. */
 export function splitFrontmatter(content: string): { body: string } {
   return { body: extractFrontmatterBlock(content)?.body ?? content };
 }
 
 type DiffLine = { kind: "same" | "add" | "remove"; text: string };
 
-/** Added and removed line counts of a loaded comparison; null when too large to compare. */
 export function diffCounts(before: string, after: string): { add: number; remove: number } | null {
   const lines = diffLines(before, after);
   if (!lines) {
@@ -117,10 +113,8 @@ export function diffCounts(before: string, after: string): { add: number; remove
   return { add, remove };
 }
 
-// Skills cap at 200 KB, which can mean tens of thousands of lines; the LCS table is quadratic.
 const MAX_DIFF_CELLS = 2_000_000;
 
-/** Line diff (LCS over the lines between the common prefix and suffix); null when too large. */
 function diffLines(before: string, after: string): DiffLine[] | null {
   const a = before.split("\n");
   const b = after.split("\n");

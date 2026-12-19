@@ -85,8 +85,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         },
       },
     });
-    // Queue actions return after admission. Observe the pane's transport owner
-    // releasing the request so ACK assertions cannot race its async continuation.
     let transport = createDeferred();
     let chatSending = host.chatSending;
     Object.defineProperty(host, "chatSending", {
@@ -127,7 +125,7 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
           },
           actions: {
             onRetryQueuedMessage: (id) => {
-              sending = retryQueuedChatMessage(host, id);
+              sending = retryQueuedChatMessage(host, id, { source: "user" });
             },
           },
         }),
@@ -202,13 +200,13 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       });
       container.querySelector<HTMLButtonElement>(".chat-queue__steer")!.click();
       await requested.promise;
-      const delivered = [original.content, queued.text, "Already visible output."];
+      const delivered = [original.content, "Already visible output.", queued.text];
       expect.soft(snapshot(), "request dispatch").toEqual({ thread: delivered, queue: [] });
       let deferred = false;
       let consumed = false;
       let continued = false;
       let prefixPersisted = false;
-      let steerProjected = true;
+      let steerPersisted = false;
       const continueOutput = () => {
         continued = true;
         history.inFlightRun!.text = prefixPersisted
@@ -225,20 +223,19 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         thread: [
           original.content,
           ...(prefixPersisted ? ["Already visible output."] : []),
-          ...(!deferred && steerProjected ? [queued.text] : []),
+          ...(!deferred && steerPersisted ? [queued.text] : []),
           ...(prefixPersisted
             ? continued
               ? ["Later output."]
               : []
             : [continued ? "Already visible output. Later output." : "Already visible output."]),
-          ...(!deferred && !steerProjected ? [queued.text] : []),
+          ...(!deferred && !steerPersisted ? [queued.text] : []),
         ],
         queue: deferred && !consumed ? [queued.text] : [],
       });
       if (ackMode === "retry") {
         ack.reject(new Error("Steer rejected"));
         await transport.promise;
-        steerProjected = false;
         expect.soft(snapshot(), "rejected delivery").toEqual(expected());
         expect
           .soft(host.chatQueue, "rejected source")
@@ -250,7 +247,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         transport = createDeferred();
         retry!.click();
         await retryRequested.promise;
-        steerProjected = true;
         expect.soft(snapshot(), "retry retains original run ownership").toEqual(expected());
       }
       (ackMode === "retry" ? retryAck : ack).resolve({
@@ -281,8 +277,6 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
       await loadChatHistory(host);
       expect.soft(snapshot(), "history before persisted copy").toEqual(expected());
       if (ackMode === "remount" || ackMode === "deferred-remount") {
-        // The producer has persisted the prefix; an older page still omits the
-        // submitted steer when the pane is recreated from its actual cache.
         history.messages = [
           original,
           nativeMessage("assistant", "Already visible output.", 5_000, {
@@ -293,6 +287,13 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         ];
         prefixPersisted = true;
         history.inFlightRun!.text = "";
+        applySessionMessagePayload(
+          host,
+          { message: history.messages[1], runId: "active-run" },
+          true,
+          { kind: "live", activeRunId: "active-run" },
+        );
+        expect(snapshot(), "live reply saved before history refresh").toEqual(expected());
         await loadChatHistory(host);
         const cached = readChatSessionSnapshot(host.chatMessagesBySession!, host, { sessionKey });
         expect(cached).not.toBeNull();
@@ -333,6 +334,7 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
         steerTargetRunId: "active-run",
       });
       deferred = false;
+      steerPersisted = true;
       applySessionMessagePayload(host, { message: steer }, true, {
         kind: "live",
         activeRunId: "active-run",

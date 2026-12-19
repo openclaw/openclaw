@@ -3,7 +3,6 @@ import { normalizeLowercaseStringOrEmpty as normalizeString } from "@openclaw/no
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { normalizeAgentModelRefForConfig } from "../../../config/model-input.js";
 
-// Spelling aliases preserve model identity; retirement belongs to the route-aware repair owner.
 function canonicalizeKnownModelRef(value: string): string | null {
   const split = splitTrailingAuthProfile(value.trim());
   const slash = split.model.indexOf("/");

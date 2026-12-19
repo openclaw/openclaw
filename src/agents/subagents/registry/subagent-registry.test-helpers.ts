@@ -87,7 +87,6 @@ export async function addSubagentRunForTests(entry: SubagentRunRecordOverrides) 
   }));
 }
 
-/** Read-only fixtures install canonical immutable rows without durable write admission. */
 export function seedSubagentRunForReadTest(entry: SubagentRunRecordOverrides): void {
   const canonical = immutableSubagentRun(structuredClone(createRegistryRunFixture(entry)));
   subagentRuns.set(canonical.runId, canonical);

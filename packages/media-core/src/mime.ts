@@ -69,11 +69,15 @@ const EXT_BY_MIME: Record<string, string> = {
   "application/xml": ".xml",
 };
 
-const MIME_BY_EXT: Record<string, string> = {};
-for (const [mime, ext] of Object.entries(EXT_BY_MIME)) {
-  MIME_BY_EXT[ext] ??= mime;
+function buildMimeByExtension(overrides: Record<string, string>): Record<string, string> {
+  const byExtension: Record<string, string> = {};
+  for (const [mime, ext] of Object.entries(EXT_BY_MIME)) {
+    byExtension[ext] ??= mime;
+  }
+  return Object.assign(byExtension, overrides);
 }
-Object.assign(MIME_BY_EXT, {
+
+const MIME_BY_EXT = /* @__PURE__ */ buildMimeByExtension({
   ".jpg": "image/jpeg",
   ".m2a": "audio/mpeg",
   ".m4b": "audio/mp4",
@@ -223,12 +227,20 @@ export function isAudioFileName(fileName?: string | null): boolean {
   return mediaKindFromMime(mimeTypeFromFilePath(fileName)) === "audio";
 }
 
-export async function detectMime(opts: {
+type DetectMimeOptions = {
   buffer?: Buffer;
   headerMime?: string | null;
   additionalMimeHints?: readonly (string | null | undefined)[];
   filePath?: string;
-}): Promise<string | undefined> {
+};
+
+export async function detectMime(opts: DetectMimeOptions): Promise<string | undefined> {
+  return (await detectMimeWithSniff(opts)).mime;
+}
+
+export async function detectMimeWithSniff(
+  opts: DetectMimeOptions,
+): Promise<{ mime?: string; sniffed?: string }> {
   const extMime = MIME_BY_EXT[getFileExtension(opts.filePath) ?? ""];
   const mimeHints = [opts.headerMime, ...(opts.additionalMimeHints ?? [])]
     .map((mime) => normalizeMimeType(mime))
@@ -254,10 +266,7 @@ export async function detectMime(opts: {
     [...mimeHints, extMime].find(
       (mime) => mime && AMBIGUOUS_VIDEO_MIME_BY_AUDIO_MIME[mime] === inferred,
     );
-  if (audioContainerHint) {
-    return audioContainerHint;
-  }
-  return inferred ?? headerMime;
+  return { mime: audioContainerHint || inferred || headerMime, sniffed };
 }
 
 export function extensionForMime(mime?: string | null): string | undefined {

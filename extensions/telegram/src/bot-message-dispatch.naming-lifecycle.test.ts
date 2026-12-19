@@ -544,11 +544,9 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
     const bot = createBot();
     const context = createContext({
       accountId: "default",
-      bufferedMessages: [2, 3, 4].map((id) => ({
-        ...base.msg,
-        message_id: id,
-        text: `Task ${id}`,
-      })),
+      bufferedMessages: [2, 3, 4].map((id) =>
+        Object.assign({}, base.msg, { message_id: id, text: `Task ${id}` }),
+      ),
       ctxPayload: {
         ...base.ctxPayload,
         RawBody: "Task 2\nTask 3\nTask 4",
@@ -584,11 +582,9 @@ describeTelegramDispatch("Telegram topic naming lifecycle", () => {
       const bot = createBot();
       const context = createContext({
         accountId: "default",
-        bufferedMessages: [2, 3, 4].map((id) => ({
-          ...base.msg,
-          message_id: id,
-          text: `Private ${id}`,
-        })),
+        bufferedMessages: [2, 3, 4].map((id) =>
+          Object.assign({}, base.msg, { message_id: id, text: `Private ${id}` }),
+        ),
         ctxPayload: {
           ...base.ctxPayload,
           RawBody: "Private 2\nPrivate 3\nPrivate 4",

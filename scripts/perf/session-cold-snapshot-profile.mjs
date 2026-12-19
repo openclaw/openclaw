@@ -1,4 +1,3 @@
-/** Opt-in stage profiling for session-cold-writer; transforms only the loaded prepare module. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";

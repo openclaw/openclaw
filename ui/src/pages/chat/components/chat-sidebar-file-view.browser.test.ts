@@ -425,7 +425,6 @@ describe("chat file editor", () => {
       expect(counter()).toBe("1/3");
       const focusTarget = control === "input" ? input : button(panel, control);
       if (control === "input") {
-        // WebKit can send the IME-confirming Enter after compositionend with its flags cleared.
         input.dispatchEvent(new CompositionEvent("compositionend"));
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         input.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
@@ -442,13 +441,11 @@ describe("chat file editor", () => {
         await userEvent.keyboard(" ");
         expect(counter()).toBe("1/3");
       }
-      // Close replaces Search under the pointer while the new input receives focus.
       const tooltipTrigger = control === "input" ? button(panel, "Close") : focusTarget;
       await userEvent.hover(editorOf(panel));
       await userEvent.hover(tooltipTrigger);
       const tooltip = tooltipTrigger.closest("openclaw-tooltip")!;
       await expect.poll(() => tooltip.hasAttribute("open")).toBe(true);
-      // Escape dismisses the active tooltip before the surrounding find controls.
       await userEvent.keyboard("{Escape}");
       await expect.poll(() => tooltip.hasAttribute("open")).toBe(false);
       await expect.element(input).toBeVisible();

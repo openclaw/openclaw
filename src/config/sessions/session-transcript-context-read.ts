@@ -5,6 +5,7 @@ import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.p
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
 import type {
+  SessionModelContextForkRead,
   SessionModelContextLimits,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
@@ -114,6 +115,7 @@ export function readSessionTranscriptModelContextAsync<T>(
   through?: TranscriptEntryAnchor,
   limits?: SessionModelContextLimits,
   consumeSynchronously = false,
+  forkRead?: SessionModelContextForkRead,
 ): Promise<T> {
   const capturedTarget = { ...target };
   const capturedAdmission = admission ? snapshotTranscriptTurnAdmission(admission) : undefined;
@@ -235,6 +237,7 @@ export function readSessionTranscriptModelContextAsync<T>(
               capturedThrough,
               capturedLimits,
               expectedIdentity,
+              forkRead,
             ),
           (context) => {
             const value = consume(context);
@@ -257,6 +260,7 @@ export function readSessionTranscriptModelContextAsync<T>(
         capturedThrough,
         capturedLimits,
         expectedIdentity,
+        forkRead,
       );
       assertCurrent();
       return accept(

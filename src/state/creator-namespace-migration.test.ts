@@ -60,7 +60,6 @@ describe("creator namespace upgrades", () => {
         },
       );
       const databasePath = openOpenClawAgentDatabase(options).path;
-      // Retire automatic maintenance before constructing the historical snapshot.
       closeOpenClawAgentDatabasesForTest();
       const db = openNodeSqliteDatabase(databasePath);
       const backupPath = state.path("before.sqlite");

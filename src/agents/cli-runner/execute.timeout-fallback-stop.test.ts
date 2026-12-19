@@ -34,7 +34,6 @@ afterEach(() => {
 it.each([
   { mode: "no-output", startsTool: true, stopsFallback: true },
   { mode: "no-output", startsTool: false, stopsFallback: false },
-  // An idle turn always reaches the no-output watchdog first: it stays below the run deadline.
   { mode: "overall", startsTool: true, stopsFallback: true },
 ] as const)(
   "$mode timeout, tool started: $startsTool -> fallback stopped: $stopsFallback",
@@ -45,7 +44,6 @@ it.each([
       runId: `timeout-${mode}-${startsTool}`,
       model: "fixture-model",
       config: { plugins: { enabled: false } },
-      // The other deadline stays out of reach, so only the one under test fires.
       timeoutMs: mode === "overall" ? RUN_TIMEOUT_MS : 3_600_000,
       backend: {
         command: process.execPath,
@@ -62,7 +60,6 @@ it.each([
       kind: "plugin",
       async *execute(execution) {
         if (startsTool) {
-          // The tool never answers, as when the CLI hangs inside a long exec call.
           yield TOOL;
         }
         started.resolve();
@@ -74,7 +71,6 @@ it.each([
     await vi.advanceTimersByTimeAsync(WORK_GRACE_MS + RUN_TIMEOUT_MS);
     const failure = await run;
     expect(failure).toMatchObject({ name: "FailoverError", cliTimeout: { mode } });
-    // Another model would get the same prompt and run the task, and its tools, again (#203465).
     expect(hasModelFallbackStop(failure)).toBe(stopsFallback);
   },
 );

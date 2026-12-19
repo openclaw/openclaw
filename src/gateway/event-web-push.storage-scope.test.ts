@@ -6,6 +6,7 @@ import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promi
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
 import { normalizeWebPushDevicePreferences } from "../infra/push-web-preferences.js";
 import {
@@ -105,7 +106,6 @@ vi.mock("../state/openclaw-state-worker-store.js", () => ({
 }));
 vi.mock("../infra/push-web.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/push-web.js")>()),
-  // Keep every store operation real; only the prepared provider is deferred.
   prepareWebPushNotificationSender: async () => {
     await mocks.prepareSender();
     return mocks.preparedSend;
@@ -284,8 +284,7 @@ it("shares storage across events and applies interleaved writes and revocations 
     pairingSelected.resolve();
     return pairingReply.promise;
   });
-  const selected = createDeferred();
-  const releaseReply = createDeferred();
+  const replyGate = createEnteredGate();
   const senderGate = createDeferred();
   const providerResult = createDeferred<Awaited<ReturnType<PreparedSender>>>();
   const sent = new Map<string, Parameters<PreparedSender>[0]["subscriptions"]>();
@@ -303,8 +302,7 @@ it("shares storage across events and applies interleaved writes and revocations 
         const row = structuredClone(expectDefined(current, "SELECT source binding"));
         reads++;
         if (reads === 1) {
-          selected.resolve();
-          await releaseReply.promise;
+          await replyGate.hold();
         }
         return [
           row,
@@ -331,7 +329,7 @@ it("shares storage across events and applies interleaved writes and revocations 
   const emit = (key: string) =>
     delivery.handleEvent("cron", { action: "finished", status: "error", jobId: key });
   emit("before-0");
-  await selected.promise;
+  await replyGate.entered;
   for (let index = 1; index < eventsBefore; index++) {
     emit(`before-${index}`);
   }
@@ -345,7 +343,7 @@ it("shares storage across events and applies interleaved writes and revocations 
     await nextTurn();
     expect(reads).toBe(1);
     expect(mocks.workerUpsert).toHaveBeenCalledOnce();
-    releaseReply.resolve();
+    replyGate.release();
     expect(await mutationFailure).toBeUndefined();
     await vi.waitFor(() => expect(mocks.prepareSender).toHaveBeenCalled());
     await nextTurn();
@@ -373,7 +371,7 @@ it("shares storage across events and applies interleaved writes and revocations 
       );
     }
   } finally {
-    releaseReply.resolve();
+    replyGate.release();
     senderGate.resolve();
     pairingReply.resolve(pairedDevices);
     providerResult.resolve([]);
@@ -465,13 +463,11 @@ function prepareQueuedRead(readError?: Error) {
 
 it("keeps browser storage responsive while notification session facts load", async () => {
   const stateDir = mockCapturedContext();
-  const entered = createDeferred();
-  const release = createDeferred();
+  const enteredGate = createEnteredGate();
   const provider = createDeferred();
   const factsReleased = vi.fn();
   mocks.prepareSessionFacts.mockImplementation(async () => {
-    entered.resolve();
-    await release.promise;
+    await enteredGate.hold();
     return {
       prepareRead: () => undefined,
       readCurrent: () => ({ target: null, membership: new Set<string>() }),
@@ -492,7 +488,7 @@ it("keeps browser storage responsive while notification session facts load", asy
       return { start };
     },
   );
-  await entered.promise;
+  await enteredGate.entered;
   const browserFinished = vi.fn();
   const browser = (async () => {
     await upsertBinding(stateDir, "profile-b", 2);
@@ -508,7 +504,7 @@ it("keeps browser storage responsive while notification session facts load", asy
     await nextTurn();
     expect(browserFinished).toHaveBeenCalledOnce();
     expect(start).not.toHaveBeenCalled();
-    release.resolve();
+    enteredGate.release();
     await nextTurn();
     expect(start).toHaveBeenCalledOnce();
     expect(
@@ -516,7 +512,7 @@ it("keeps browser storage responsive while notification session facts load", asy
       "provider completion must not retain session facts",
     ).toHaveBeenCalledOnce();
   } finally {
-    release.resolve();
+    enteredGate.release();
     provider.resolve();
     await Promise.allSettled([browser, delivery]);
   }
@@ -594,7 +590,6 @@ it.each(["read rejection", "preparation exception"] as const)(
 
 it("canonical close seals retained and new admissions and joins the held binding read", async () => {
   const { selected, releaseReply } = prepareQueuedRead();
-  // Identity capture inspects missing-path ancestors; this test never creates the directory or DB.
   const stateDir = path.join(os.tmpdir(), `openclaw-webpush-close-${randomUUID()}`);
   const databasePath = path.join(stateDir, "state.sqlite");
   mocks.captureContext.mockImplementation((): OpenClawStateWorkerContext => ({

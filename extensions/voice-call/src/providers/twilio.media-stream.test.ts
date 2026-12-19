@@ -300,7 +300,6 @@ describe("TwilioProvider", () => {
       const sendMarkAndWait = vi.fn(async () => {});
       const controller = new AbortController();
       const sendAudio = vi.fn<MediaStreamHandler["sendAudio"]>(() => {
-        // The first send is the synthesis keepalive; the second is the first real audio chunk.
         if (sendAudio.mock.calls.length === 2) {
           controller.abort();
         }

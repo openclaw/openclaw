@@ -1,4 +1,3 @@
-// Release Version keeps the core and macOS release metadata aligned.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "../packages/normalization-core/src/expect.ts";

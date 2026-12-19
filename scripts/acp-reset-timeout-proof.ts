@@ -406,9 +406,7 @@ function signalGatewayProcess(child: GatewayProcess, signal: NodeJS.Signals): vo
     try {
       process.kill(-child.pid, signal);
       return;
-    } catch {
-      // Fall back to the direct child when the process group already exited.
-    }
+    } catch {}
   }
   child.kill(signal);
 }

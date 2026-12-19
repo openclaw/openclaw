@@ -5,11 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { serialize } from "node:v8";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveDefaultSessionStorePath } from "../../config/sessions/paths.js";
@@ -60,7 +56,11 @@ import {
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
-import { sessionManagerOpenTranscriptCohort } from "./session-manager-core.js";
+import { createEnteredGate, waitForGate } from "../entered-gate.test-support.js";
+import {
+  sessionManagerOpenTranscriptCohort,
+  sessionManagerReloadTranscriptCohort,
+} from "./session-manager-core.js";
 import {
   sessionManagerPrepareCurrentTurnReplay,
   sessionManagerReadInitialContext,
@@ -131,6 +131,42 @@ function toolCall(message: ReturnType<typeof assistantMessage>) {
   return call;
 }
 
+it("retains the indexed prefix across a foreign append and cohort publication", () =>
+  withTranscriptState("append-prefix-reload", async ({ scope: target }) => {
+    const { source } = await seedUser(target);
+    for (let index = 0; index < 16; index++) {
+      await source.appendMessageAsync(userMessage(`before ${index}`, index + 2));
+    }
+    await withActor(target, async () => {
+      const manager = await SessionManager.openBoundedAsync(target, contextLimits);
+      const prefix = manager[sessionManagerReadTranscriptBranch]();
+      expect(prefix).toHaveLength(17);
+      await source.appendMessageAsync(userMessage("foreign append", 20));
+      await manager.reloadPersistedTranscriptAsync();
+      const reloaded = manager[sessionManagerReadTranscriptBranch]();
+      expect(reloaded.filter((entry, index) => entry !== prefix[index])).toHaveLength(1);
+      expect(reloaded.at(-1)?.parentId).toBe(prefix.at(-1)?.id);
+      const consume = vi.fn((_prepared, assertView: () => void) => assertView());
+      await manager[sessionManagerReloadTranscriptCohort](
+        { sessionKey: target.sessionKey, entryIds: [] },
+        consume,
+      );
+      expect(consume).toHaveBeenCalledOnce();
+      expect(
+        manager[sessionManagerReadTranscriptBranch]().filter(
+          (entry, index) => entry !== reloaded[index],
+        ),
+      ).toHaveLength(0);
+      await source.appendMessageAsync(userMessage("later foreign append", 21));
+      const committedId = await manager.appendMessageAsync(userMessage("worker append", 22));
+      const afterCommit = manager[sessionManagerReadTranscriptBranch]();
+      expect(afterCommit.filter((entry, index) => entry !== reloaded[index])).toHaveLength(2);
+      expect(afterCommit.at(-1)?.id).toBe(committedId);
+      const fresh = await SessionManager.openBoundedAsync(target, contextLimits);
+      expect(manager.getPersistedEntries()).toEqual(fresh.getPersistedEntries());
+    });
+  }));
+
 it("reuses resident transcript bytes for admitted reads outside the actor without growing residency", ({
   signal,
 }) =>
@@ -175,7 +211,6 @@ it("reuses resident transcript bytes for admitted reads outside the actor withou
           await admitted.promise;
         });
       try {
-        // Join the same pending worker read, before any receiver can seed the retained actor path.
         const [expected, ...joined] = await withinTest(
           runWithoutOwnedSessionTranscriptWrites(() =>
             Promise.all(Array.from({ length: 4 }, () => prepareHydration().read())),
@@ -404,30 +439,24 @@ it("replays a durable current turn and rejects it after a rewrite", () =>
 it("retains the full-context read owner until an awaited consumer settles", () =>
   withTranscriptState("full-context-close", async ({ scope: target }) => {
     await seedUser(target);
-    const consuming = createDeferred();
-    const release = createDeferred();
+    const consumingGate = createEnteredGate();
     const disclose = vi.fn();
     let retained: Iterable<unknown> | undefined;
     const pending = SessionManager.readSessionContextAsync(target, async (messages) => {
       retained = messages;
-      consuming.resolve();
-      await release.promise;
+      await consumingGate.hold();
       return Array.from(messages, disclose);
     });
     let closing: ReturnType<typeof closeOpenClawAgentDatabaseByPathAsync> | undefined;
     try {
-      await awaitGateBeforeSettlement(
-        consuming.promise,
-        pending,
-        "Context consumer was not reached",
-      );
+      await consumingGate.waitForEntry(pending, "Context consumer was not reached");
       closing = closeOpenClawAgentDatabaseByPathAsync(target.storePath);
-      release.resolve();
+      consumingGate.release();
       await expect(pending).rejects.toThrow(/revoked|closed|current|admission/i);
       expect(disclose).not.toHaveBeenCalled();
       expect([...retained!]).toEqual([]);
     } finally {
-      release.resolve();
+      consumingGate.release();
       await Promise.allSettled([pending, closing]);
     }
   }));
@@ -883,7 +912,6 @@ it.each(["append", "rewrite"] as const)(
             expect(source.removeTrailingEntries((entry) => entry.type === "message")).toBe(1);
           }
           await source.appendMessageAsync(userMessage("changed", 2));
-          // Finish the rewrite's derived writes before measuring its single retry.
           await waitForSessionTranscriptIndexReconcile({
             agentId: scope.agentId,
             path: scope.storePath,
@@ -902,31 +930,21 @@ it("allows a queued writer to finish during an unbounded admitted context read",
   withSessionState("unbounded-context", async ({ scope }) => {
     const { source } = await seedUser(scope);
     await withSelectedTranscriptReader(scope, async () => {
-      const scanned = createDeferred();
-      const release = createDeferred();
-      const spy = afterModelRead(async () => {
-        scanned.resolve();
-        await release.promise;
-      });
+      const scannedGate = createEnteredGate();
+      const spy = afterModelRead(scannedGate.wait);
       const pending = SessionManager.openModelContextAsync(scope);
       let writer: ReturnType<SessionManager["appendMessageAsync"]> | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(scanned.promise, pending, "Context scan was not reached"),
-          signal,
-        );
+        await scannedGate.waitForEntry(pending, "Context scan was not reached", signal);
         writer = source.appendMessageAsync(userMessage("concurrent input", 2));
         expect(
-          await withinTest(
-            awaitGateBeforeSettlement(writer, pending, "Context returned before its worker reply"),
-            signal,
-          ),
+          await waitForGate(writer, pending, "Context returned before its worker reply", signal),
         ).toBeTruthy();
-        release.resolve();
+        scannedGate.release();
         const accepted = await pending;
         expect(accepted.buildSessionContext().messages).toMatchObject([{ content: "original" }]);
       } finally {
-        release.resolve();
+        scannedGate.release();
         await Promise.allSettled([pending, writer]);
         spy.mockRestore();
       }

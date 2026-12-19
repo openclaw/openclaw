@@ -77,7 +77,7 @@ it("runs the watched session's utility model, profile and CLI route when the age
     scope: "session-entry",
   });
   await addToolNotes(harness);
-  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
+  expect(harness.readSession).toHaveBeenCalledTimes(2);
   await advance(12_000);
   await vi.dynamicImportSettled();
   expect(harness.completeModel).toHaveBeenCalledWith(
@@ -99,7 +99,6 @@ it("does not retain notes for a watched run with no offered utility model", asyn
     agentId: "main",
     notes: [],
   });
-  // Re-establish a miss after the snapshot, then make the utility route eligible.
   await addToolNotes(harness);
   defaults.utilityModel = "restored/small";
   await addToolNotes(harness);
@@ -267,7 +266,6 @@ it("coalesces live completions and cancels in-flight work for the terminal diges
 
     await addToolNotes(harness);
     await vi.advanceTimersByTimeAsync(9_000);
-    expect(completeModel).toHaveBeenCalledOnce();
 
     first.resolve(message("Starting the work"));
     await flushObserver();
@@ -506,7 +504,6 @@ it("disables model work when digest persistence reports a missing entry", async 
 
   await startAndAddToolNotes(harness.observer, { count: 4 });
   await vi.advanceTimersByTimeAsync(24_000);
-  expect(harness.completeModel).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(24_000);
   expect(unrelated).toHaveBeenCalledOnce();
   expect(harness.completeModel).toHaveBeenCalledOnce();

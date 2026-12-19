@@ -169,7 +169,6 @@ it.each(
         '  test "$*" = "rev-parse HEAD" || return 99',
         `  if [ '${failure}' = head ] && [ -f stages ]; then printf 'changed-head\\n'; else printf '%s\\n' '${head}'; fi`,
         "}",
-        // Conditional callers disable errexit: failures and missing receipts must still prevent stamps.
         "prepare_local_gate_workspace() { echo unexpected-local-bootstrap >&2; return 97; }",
         "pnpm() { echo unexpected-local-pnpm >&2; return 96; }",
         `if prepare_gates 424242; then require_correction_publication_gates 424242 ${head}; else exit $?; fi`,

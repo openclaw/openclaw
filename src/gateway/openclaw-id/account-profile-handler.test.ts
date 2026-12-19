@@ -3,7 +3,6 @@ import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
 const issuer = vi.hoisted(() => ({ nonce: "", invalidNonce: false }));
-// Inject only external issuer I/O: the PKCE owner, token validation and storage are real.
 vi.mock("./account-sign-in.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./account-sign-in.js")>();
   return {

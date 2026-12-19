@@ -8,6 +8,7 @@ import { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
 import { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { readSessionTranscriptMessageEvents } from "../config/sessions/session-accessor.sqlite-active-events.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import * as clientVoice from "../talk/client-voice-session.js";
@@ -136,37 +137,50 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
   );
 
   it("reassesses Talk speech after a reset with a new lifecycle revision", async ({ signal }) => {
-    await withTitleProvider("New topic", async ({ cfg, storePath, requests }) => {
-      const scope = { agentId: "main", sessionKey: "agent:main:ios-reset", storePath };
-      const sessionId = "voice-reset-session";
-      const lifecycleRevision = "after-reset";
-      await replaceSessionEntry(scope, {
-        sessionId,
-        lifecycleRevision,
-        updatedAt: 1,
-        displayName: "Previous topic",
-        conversationLabelRefinement: {
+    const titled = createDeferred();
+    void titled.promise.catch(() => undefined);
+    let observeRequest: (() => void) | undefined;
+    await withTitleProvider(
+      () => {
+        observeRequest?.();
+        return "New topic";
+      },
+      async ({ cfg, storePath, requests }) => {
+        const scope = { agentId: "main", sessionKey: "agent:main:ios-reset", storePath };
+        const sessionId = "voice-reset-session";
+        const lifecycleRevision = "after-reset";
+        await replaceSessionEntry(scope, {
           sessionId,
-          lifecycleRevision: "before-reset",
-          remainingMessages: 0,
-        },
-      });
-      const voiceSessionId = await createOrResumeClientVoiceSession({ ...scope, origin: "client" });
-      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-      const titled = createDeferred();
-      void titled.promise.catch(() => undefined);
-      const stop = sessionChanges.subscribe((change) => {
-        if ("sessionKey" in change && change.sessionKey === scope.sessionKey) {
-          void sessionTitleRequests
-            .get({ ...scope, sessionId, lifecycleRevision })
-            ?.then((changed) => {
-              if (changed) {
-                titled.resolve();
-              }
-            }, titled.reject);
-        }
-      });
-      try {
+          lifecycleRevision,
+          updatedAt: 1,
+          displayName: "Previous topic",
+          conversationLabelRefinement: {
+            sessionId,
+            lifecycleRevision: "before-reset",
+            remainingMessages: 0,
+          },
+        });
+        const voiceSessionId = await createOrResumeClientVoiceSession({
+          ...scope,
+          origin: "client",
+        });
+        const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+        // Reassessment can commit without a pending-title notification. Observe the
+        // real transport while its request is in flight, then await the commit.
+        observeRequest = () => {
+          const pending = sessionTitleRequests.get({ ...scope, sessionId, lifecycleRevision });
+          if (!pending) {
+            titled.reject(new Error("Missing title request for the reset lifecycle"));
+            return;
+          }
+          void pending.then((changed) => {
+            if (changed) {
+              titled.resolve();
+            } else {
+              titled.reject(new Error("Talk title was not committed"));
+            }
+          }, titled.reject);
+        };
         await appendTalkClientTranscript(
           {
             ...scope,
@@ -180,12 +194,17 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           context,
         );
         await withinTest(titled.promise, signal);
+        expect(readSessionTranscriptMessageEvents({ ...scope, sessionId })).toMatchObject([
+          {
+            event: {
+              message: { role: "user", content: [{ type: "text", text: "Discuss a new topic" }] },
+            },
+          },
+        ]);
         expect(loadSessionEntry(scope)?.displayName).toBe("New topic");
         expect(requests).toHaveLength(1);
-      } finally {
-        stop();
-      }
-    });
+      },
+    );
   });
 
   it.each([true, false])(
@@ -275,8 +294,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
               path.join(pluginRoot, "index.mjs"),
               `export { default } from ${JSON.stringify(ollamaUrl.href)};`,
             );
-            // A fresh child keeps the real provider and callers in one compiled graph;
-            // the normal request still budgets all preparation and execution at five seconds.
             const script = `
               import assert from "node:assert/strict";
               const { runIsolatedCompletion } = await import(${JSON.stringify(isolatedUrl.href)});
@@ -640,6 +657,9 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Release planning\n\nThis names the topic.",
       "Release planning",
     ],
+    ["fullwidth introduction before the title", "建议的会话标题：\n\n修复订单导出", "修复订单导出"],
+    ["fullwidth introduction without a title", "建议的会话标题：", null],
+    ["fullwidth colon inside a title", "订单：修复导出", "订单：修复导出"],
   ] as const;
 
   it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
@@ -695,7 +715,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           expect(JSON.parse(sourceMessage!.content), name).toEqual({
             conversationLabelSource: source,
           });
-          // Neither a generated title nor a failed attempt moves the session in recents.
           expect(persisted?.updatedAt, name).toBe(entry.updatedAt);
           expect(persisted?.displayName, name).toBe(title ?? undefined);
           if (title === null) {
@@ -704,8 +723,11 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           }
           expect(deriveSessionTitle(persisted), name).toBe(title);
           const branchName = slugifyWorktreeTitle(title);
-          expect(branchName, name).toBeDefined();
-          expect(validateName(branchName!), name).toBe(branchName);
+          if (branchName !== undefined) {
+            expect(validateName(branchName), name).toBe(branchName);
+          } else {
+            expect(title, name).not.toMatch(/[a-z0-9]/i);
+          }
         }
       },
     );

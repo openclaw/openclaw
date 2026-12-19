@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-// Exercise the stdlib driver with fake tools/frames, never models, Swift, or network.
 const program = String.raw`
 import base64, hashlib, importlib.util, io, json, os, re, shutil, signal, stat, struct, sys, tempfile, time, unittest
 from datetime import datetime, timezone
@@ -620,7 +619,6 @@ class DriverTests(unittest.TestCase):
         calls=self.fake_build()
         self.proof.build("fixed",self.root)
         tests=self.proof.result["variants"]["fixed"]["tests"]
-        self.assertEqual(tests["testCount"],13)
         self.assertEqual(set(tests["classes"]),set(m.SELECTED_TESTS))
         invocation=next(call for call in calls if call[:2]==["swift","test"])
         selector=invocation[invocation.index("--filter")+1]

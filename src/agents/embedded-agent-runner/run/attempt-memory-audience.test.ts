@@ -35,7 +35,6 @@ const attempt = {
   admission: { entry: { sessionId: "child-session", updatedAt: 1 }, storePath: STORE_PATH },
 };
 
-// A spawned child whose receipt names its parent's incarnation at spawn time.
 function spawnedChildAttempt(kind: "stale" | "unverified") {
   mocks.native = true;
   const parent = { ...entry(), chatType: "direct" as const };

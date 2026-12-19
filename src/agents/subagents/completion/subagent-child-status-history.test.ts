@@ -5,6 +5,8 @@ import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { clearPromptCacheObservations } from "../../embedded-agent-runner/prompt-cache-observability.js";
+import { beginOpenAIObservation } from "../../embedded-agent-runner/prompt-cache-observability.test-support.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { SessionManager } from "../../sessions/session-manager.js";
@@ -24,7 +26,11 @@ import {
 } from "./subagent-completion-admission.test-helpers.js";
 import { subagentTerminalTransition } from "./subagent-terminal-transition.js";
 
-afterEach(() => subagentRuns.clear());
+afterEach(() => {
+  subagentRuns.clear();
+  clearPromptCacheObservations();
+  vi.unstubAllEnvs();
+});
 
 async function restartRegistry(scope: RequesterScope) {
   setRuntimeConfigSnapshot({});
@@ -130,7 +136,6 @@ async function expectIdleParentNotice(scope: RequesterScope, reason = "") {
   expect(notice?.content).toBe(
     `Couldn't deliver the automatic follow-up from "Fix the parser"${reason}. Its status is saved for the next turn.`,
   );
-  // The result stays only in the hidden, model-visible status entry; no displayed row carries it.
   const [status] = await customRows(scope, "subagent-completion");
   expect(status).toMatchObject({ display: false });
   expect(String(status?.content)).toContain("PARSER FIXED");
@@ -207,6 +212,43 @@ it.for(["missing", "current", "stable"])("recovers once with a %s notice", (noti
     expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
   }),
 );
+
+it("keeps one result and notice per child when a sibling settles before a retry", () =>
+  withOpenClawTestState({ label: "child-status-sibling-retry" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    const sibling = {
+      ...completedChild(scope),
+      runId: "sibling-run",
+      childSessionKey: "agent:main:subagent:sibling",
+      label: "Check the docs",
+      completion: { required: true, resultText: "DOCS CHECKED" },
+    };
+    seedSubagentCompletionOwner({ subagent: child });
+    seedSubagentCompletionOwner({ subagent: sibling });
+    await expect(
+      settleSubagentCompletionInHistory({
+        subagent: child,
+        assertCurrent() {
+          throw new Error("Registry write interrupted");
+        },
+      }),
+    ).rejects.toThrow("Registry write interrupted");
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    expect(await customRows(scope, "subagent-completion-notice")).toHaveLength(1);
+    await settleSubagentCompletionInHistory({ subagent: sibling });
+    await settleSubagentCompletionInHistory({ subagent: child });
+    for (const type of ["subagent-completion", "subagent-completion-notice"]) {
+      expect(await customRows(scope, type)).toMatchObject([
+        { content: expect.stringContaining("Fix the parser") },
+        { content: expect.stringContaining("Check the docs") },
+      ]);
+    }
+    for (const entry of [child, sibling]) {
+      expect(subagentRuns.get(entry.runId)?.delivery?.status).toBe("delivered");
+    }
+  }));
 
 it("keeps a successful child without a result in context without notifying an idle parent", () =>
   withOpenClawTestState({ label: "child-status-silent" }, async (state) => {
@@ -294,20 +336,47 @@ it("keeps a refused pause without losing the final status after a beta.1 upgrade
     );
   }));
 
-it("leaves a running parent's chat alone; its turn reads the status entry", () =>
+it("holds a child's status until the running parent's turn ends", () =>
   withOpenClawTestState({ label: "child-status-notice-running" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
-    const child = completedChild(scope);
-    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
-    await withSessionTurn(scope, () =>
-      settleRequesterCompletionBatch({
-        entries: [child],
-        outcome: { delivered: false, path: "direct", error: refusal },
-      }),
-    );
-    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    const input = armRequesterWake({ subagent: completedChild(scope) });
+    seedSubagentCompletionOwner(input);
+    using driver = requesterWakeDriver([input]);
+    driver.wake.mockImplementation(async (params) => {
+      await params.completeBatch([params.settledEntry], 1, {
+        delivered: false,
+        path: "direct",
+        error: refusal,
+      });
+      return false;
+    });
+    await withSessionTurn(scope, () => driver.run());
+    expect(await customRows(scope, "subagent-completion")).toEqual([]);
     expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
+    const owed = subagentRuns.get("child-run");
+    expect(owed?.delivery?.status).toBe("pending");
+    expect(owed?.requesterSettleWake).toBeDefined();
+
+    await driver.sweep();
+    await expectIdleParentNotice(scope);
+  }));
+
+it("delivers a status held for a running parent after a Gateway restart", () =>
+  withOpenClawTestState({ label: "child-status-running-restart" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner({ subagent: child });
+    await withSessionTurn(scope, async () => {
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+    });
+    await restartRegistry(scope);
+    expect(await customRows(scope, "subagent-completion")).toEqual([]);
+    const restored = subagentRuns.get(child.runId)!;
+    expect(await settleSubagentCompletionInHistory({ subagent: restored })).toBe(true);
+    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
+    await expectIdleParentNotice(scope);
   }));
 
 it("still tells an idle parent when another agent's session shares its raw key", () =>
@@ -316,7 +385,6 @@ it("still tells an idle parent when another agent's session shares its raw key",
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
     seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
-    // Same logical key, different agent and physical session: its run is not this parent's turn.
     const other = { ...scope, agentId: "worker", sessionId: "worker-session" };
     await withSessionTurn(other, () =>
       settleRequesterCompletionBatch({
@@ -431,17 +499,19 @@ it("keeps tool call and result adjacent at the provider boundary when a child en
 
     const child = failedChild(scope);
     seedSubagentCompletionOwner({ subagent: child });
-    await settleSubagentCompletionInHistory({ subagent: child });
-
-    await manager.appendMessageAsync({
-      role: "toolResult",
-      toolCallId: "call-1",
-      toolName: "exec",
-      content: [{ type: "text", text: "done" }],
-      isError: false,
-      timestamp: 2,
+    await withSessionTurn(scope, async () => {
+      expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe("requesterBusy");
+      await manager.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "exec",
+        content: [{ type: "text", text: "done" }],
+        isError: false,
+        timestamp: 2,
+      });
     });
-    // The status lands between the call and its result; replay pairing moves it after the result.
+    expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
+    expect(await settleSubagentCompletionInHistory({ subagent: child })).toBe(true);
     const llm = convertToLlm(
       sanitizeToolUseResultPairingForModel(
         (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
@@ -454,5 +524,62 @@ it("keeps tool call and result adjacent at the provider boundary when a child en
     );
     expect(llm[callIndex + 1]?.role).toBe("toolResult");
     expect(statusTexts(llm)).toHaveLength(1);
-    expect(llm[callIndex + 2]).toBe(statusTexts(llm)[0]);
+    expect(llm.at(-1)).toBe(statusTexts(llm)[0]);
+  }));
+
+it("keeps the parent's next request an append-only extension of the turn a child ended in", () =>
+  withOpenClawTestState({ label: "child-status-prefix" }, async (state) => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+    const scope = await seedRequester(state);
+    const manager = await SessionManager.openAsync(scope);
+    await manager.appendMessageAsync({ role: "user", content: "Run it", timestamp: 1 });
+    const toolCall = (id: string) =>
+      makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id, name: "exec", arguments: {} }],
+        stopReason: "toolUse",
+      });
+    const toolResult = (id: string): Message => ({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "exec",
+      content: [{ type: "text", text: `${id} done` }],
+      isError: false,
+      timestamp: 2,
+    });
+    const modelContext = async () =>
+      convertToLlm(
+        sanitizeToolUseResultPairingForModel(
+          (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
+          false,
+        ),
+      );
+    const request = (messages: Message[]) =>
+      beginOpenAIObservation({ sessionId: scope.sessionId, messages });
+    const child = failedChild(scope);
+    seedSubagentCompletionOwner({ subagent: child });
+    let prior: Message[] = [];
+
+    await withSessionTurn(scope, async () => {
+      // A running turn loads history once and then only appends in memory.
+      const history = await modelContext();
+      const append = async (message: Parameters<typeof manager.appendMessageAsync>[0]) => {
+        await manager.appendMessageAsync(message);
+        history.push(...convertToLlm([message]));
+      };
+      await append(toolCall("call-1"));
+      await settleSubagentCompletionInHistory({ subagent: child });
+      for (const message of [toolResult("call-1"), toolCall("call-2"), toolResult("call-2")]) {
+        await append(message);
+      }
+      request(history);
+      prior = history;
+    });
+    await settleSubagentCompletionInHistory({ subagent: child });
+
+    const next = await modelContext();
+    expect(statusTexts(next)).toHaveLength(1);
+    expect(next.slice(0, prior.length)).toEqual(prior);
+    expect(() =>
+      request([...next, { role: "user", content: "Any news?", timestamp: 3 }]),
+    ).not.toThrow();
   }));

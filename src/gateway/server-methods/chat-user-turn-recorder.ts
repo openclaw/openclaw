@@ -2,6 +2,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
@@ -72,7 +73,6 @@ type GatewayChatUserTurnController = {
 };
 
 export function createGatewayChatUserTurnController(params: {
-  /** The durable projection is separate from the original command execution input. */
   commandTranscriptInput?: { text: string | undefined };
   admission: AdmittedChatSend;
   commitInitialInput?: boolean;
@@ -97,7 +97,6 @@ export function createGatewayChatUserTurnController(params: {
     originProvider && originModel && hasSessionActiveAutoModelFallback(entry)
       ? { provider: originProvider, model: originModel }
       : undefined;
-  // Automatic failover has its own notice; capture the user's underlying selection.
   const selectedModel = fallbackOrigin ?? session.resolvedSessionModel;
   const previousModel = resolveSessionSubmittedModelRef(entry);
   const modelSelection = {
@@ -130,8 +129,6 @@ export function createGatewayChatUserTurnController(params: {
   });
   const mentionInbox = params.mentionInbox;
   const sourceId = buildRunUserTurnIdempotencyKey(session.clientRunId);
-  // Recovery has restored this exact human source and current operator authority.
-  // Its transport is synthetic; only the private admission may reuse human mention policy.
   const mentionClient =
     recoveredInput && params.client
       ? { ...params.client, internal: { ...params.client.internal, syntheticClient: undefined } }
@@ -243,7 +240,6 @@ export function createGatewayChatUserTurnController(params: {
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
     onApprovedMessagePersisted: params.onApprovedMessagePersisted,
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
-    // Attribution and submitted bytes survive reconnect; generated state does not.
     pendingInputRequestFingerprint:
       recoveredInput?.requestFingerprint ??
       (sender?.id
@@ -266,7 +262,6 @@ export function createGatewayChatUserTurnController(params: {
       return await inputPromise;
     },
     target: () => {
-      // Retain only the current binding; transcript writers recheck it at commit.
       const target = session.sessionTarget;
       const sessionId = getRpcSourceIdentity(admission.sourceRef).sessionId;
       return {
@@ -280,7 +275,6 @@ export function createGatewayChatUserTurnController(params: {
         config: session.cfg,
       };
     },
-    // Commands record activity only; fresh plain input overrides this at its commit boundary.
     ...((admission.localInputAdmission || params.commitInitialInput) && !progressRefresh
       ? { sessionLifecyclePatch: { lastInteractionAt: params.startedAt } }
       : {}),
@@ -305,6 +299,11 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
+        delete metadata.knowledgeMemorySources;
+        const scribe = request.toolBindings?.knowledge_scribe;
+        if (isMemoryScribeSelection(scribe)) {
+          metadata.knowledgeMemorySources = [...scribe.sources];
+        }
         const visibleHumanInput =
           !params.client?.internal?.syntheticClient &&
           !contextFreeCommand &&
@@ -434,8 +433,6 @@ export function createGatewayChatUserTurnController(params: {
                 humanInput ? mentionClient : undefined,
               )
               .catch((error: unknown) => {
-                // The original message and invitation already committed. Inbox reports
-                // mentions.failed; notification delivery must not cancel agent dispatch.
                 params.warn(`gateway mention notification delivery failed: ${formatForLog(error)}`);
               });
           },

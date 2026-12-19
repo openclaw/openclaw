@@ -1,4 +1,3 @@
-/** A small real PDF with independently selectable text and vector pages. */
 export function createPdfFixture(
   pageContents: string[],
   { width = 600, height = 800, rotation = 0 } = {},

@@ -24,7 +24,6 @@ type TranscriptMirror = NonNullable<ReplyPayloadMetadata["sourceReplyTranscriptM
   deliveryMirror?: SessionTranscriptDeliveryMirror;
   commandText?: string;
   commandId?: string;
-  /** A native command turn already committed this command's input. */
   commandInputCommitted?: boolean;
   contextFreeCommand?: true;
 };
@@ -155,7 +154,6 @@ function captureDeliveredTranscriptMirror(params: {
     observedFinal ? deliveredMetadata : metadata.transcriptOwner ? undefined : metadata;
 }
 
-/** Transcript writes belong to dispatcher settlement, not the still-active reply operation. */
 export function sendReplyWithTranscriptMirror(params: {
   dispatcher: ReplyDispatcher;
   cfg: OpenClawConfig;

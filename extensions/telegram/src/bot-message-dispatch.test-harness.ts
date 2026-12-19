@@ -1,4 +1,3 @@
-// Telegram tests cover bot message dispatch plugin behavior.
 import type { Bot } from "grammy";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
@@ -24,7 +23,6 @@ type ToolStart = Parameters<NonNullable<NonNullable<ReplyOptions>["onToolStart"]
   toolCallId: string;
 };
 
-/** Emit the producer's prepared item before the independent raw tool callback. */
 export async function emitToolStart(options: ReplyOptions, payload: ToolStart) {
   const item = projectAgentToolActivity({
     ...payload,
@@ -636,7 +634,6 @@ export function createContext(overrides?: Partial<TelegramMessageContext>): Tele
     ackReactionPromise: null,
   } as unknown as TelegramMessageContext;
   base.turn = {
-    // Prepared turns also read pending-delivery state before entering the mocked producer.
     storePath: testState.path("sessions.json"),
     recordInboundSession: vi.fn(async () => undefined),
     record: {
@@ -647,7 +644,6 @@ export function createContext(overrides?: Partial<TelegramMessageContext>): Tele
   return {
     ...base,
     ...overrides,
-    // Merge nested fields when overrides provide partial objects.
     primaryCtx: {
       ...(base.primaryCtx as object),
       ...(overrides?.primaryCtx ? (overrides.primaryCtx as object) : null),
@@ -749,7 +745,6 @@ export function createReasoningStreamContext(): TelegramMessageContext {
 export function describeTelegramDispatch(name: string, registerTests: () => void): void {
   describe(name, () => {
     beforeAll(async () => {
-      // Dependency factories capture mocks initialized by this harness before the runtime loads.
       ({ dispatchTelegramMessage } = await import("./bot-message-dispatch.js"));
     });
     beforeEach(resetTelegramDispatchTestState);

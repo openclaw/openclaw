@@ -1,5 +1,3 @@
-// PostgreSQL agent schema steps. Each step's floor is content-checked by
-// `check:schema-reader-floor`; the publishers that write floors live in guarded owners.
 import { MEMORY_PATH_POSTGRES_INDEX_SQL } from "../../packages/memory-host-sdk/src/host/memory-path-postgres.js";
 import type { StoreSchema } from "../infra/database-engine/contract.js";
 import {
@@ -91,7 +89,6 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
   return schema.replace('  "archive_undo_marker" text COLLATE "C",\n', "");
 }
 
-/** Steps from the oldest supported PostgreSQL schema to `agentPostgresSql`, in version order. */
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
@@ -416,7 +413,6 @@ export function createAgentPostgresMigrations(
     },
     {
       version: AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
-      // PostgreSQL never issues the marker; the nullable column keeps the v44 reader floor.
       minReader: AGENT_STRICT_READER_FLOOR,
       fromSchema: {
         postgres: agentPostgresV44Sql,

@@ -133,7 +133,6 @@ describe("web-fetch-utils", () => {
     }
 
     expect(text).toBe("Visible");
-    // Bound logical search spans without depending on machine timing or exact call counts.
     expect(searchedSpanUnits).toBeLessThanOrEqual(html.length * 16);
   });
 

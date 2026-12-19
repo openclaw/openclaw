@@ -102,8 +102,6 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     if (!url.url) {
       throw new Error(url.error ?? "Cloud node bootstrap cannot resolve the Gateway address");
     }
-    // Cloud workers call back over the public network; a loopback URL can still be
-    // valid for same-host device pairing, so refuse it at this cloud-only boundary.
     const host = new URL(url.url).hostname;
     if (isLoopbackHost(host) || isLinkLocalIpAddress(host) || isUnspecifiedIpAddress(host)) {
       throw new Error(
@@ -134,8 +132,6 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     if (!isProvisioningOwner(admission, record)) {
       throw new Error("Worker node enrollment is no longer provisioning");
     }
-    // Reserve the generation before asynchronous preparation, so a stale completion
-    // cannot cancel or replace an enrollment admitted after it.
     active.get(record.environmentId)?.close();
     const enrollmentAbort = new AbortController();
     const enrollmentSignal = AbortSignal.any([
@@ -153,11 +149,9 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
         enrollmentAbort.abort();
         const credential = binding.setupCredential;
         binding.setupCredential = undefined;
-        // Shutdown may already be retiring the pairing store; the live binding is closed above.
         if (!credential || signal.aborted) {
           return;
         }
-        // Enqueue synchronously so a replacement's ensure cannot reuse this bearer.
         void revokeDeviceBootstrapToken({ token: credential.token }).catch((error: unknown) => {
           log.warn(`Cloud node enrollment credential revocation failed: ${String(error)}`);
         });
@@ -277,7 +271,6 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
     try {
       const prepared = await prepare(record, enrollmentSignal, "install");
       let workerCodex: WorkerNodeEnrollment["workerCodex"];
-      // Only the prepared runtime's plugin inventory may opt into private Codex inputs.
       if (prepared.artifact.enabledPluginIds.includes("codex")) {
         const { readCodexWorkerProvisioningBundle } = loadBundledPluginPublicArtifactModuleSync<{
           readCodexWorkerProvisioningBundle: () => WorkerNodeEnrollment["workerCodex"];
@@ -435,8 +428,6 @@ export function createWorkerNodeEnrollmentManager(options: WorkerNodeEnrollmentM
       if (!binding?.setupCredential) {
         return false;
       }
-      // Pending replacements cannot admit the closed invocation's bearer. Fresh replay
-      // and restart adoption authorize only the credential this binding acquired.
       return (
         binding.setupCredential.setupId === setup.setupId &&
         binding.setupCredential.digest === setup.credentialDigest &&

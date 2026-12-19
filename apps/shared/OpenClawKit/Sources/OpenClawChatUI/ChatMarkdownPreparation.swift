@@ -106,7 +106,7 @@ final class ChatCompletedMarkdownCache {
         }
         let snapshot = create()
         // Source bytes do not bound decoded bitmaps. Keep inline image snapshots mounted-only.
-        guard snapshot.images.isEmpty else { return snapshot }
+        guard snapshot.images.isEmpty, !snapshot.placedImages else { return snapshot }
         var evicted = 0
         while self.entries.count >= self.entryLimit || self.sourceBytes + cost > self.sourceByteLimit {
             let oldest: Entry

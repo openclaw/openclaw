@@ -205,7 +205,6 @@ it.for([
         : {}),
     });
     const readManaged = () => listManagedImageRecordEntries({ sessionKey: scope.sessionKey });
-    // Prepare the shared media store before the download-sequencing checks.
     expect(await readManaged()).toEqual([]);
     if (scenario === "unrelated-rewrite") {
       expect(
@@ -249,7 +248,7 @@ it.for([
       },
     });
     const progressText = fileLink
-      ? `See ${pageLink} and [Gone](file://${path.join(state.workspaceDir, "gone.pdf")}).`
+      ? `${pageLink} [Gone](file://${path.join(state.workspaceDir, "gone.pdf")})`
       : `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
     const content = [
       signedText(progressText, "progress-image", "commentary"),
@@ -395,7 +394,6 @@ it.for([
           return;
         }
         if (gcDuringPreparation) {
-          // The second download holds the rewrite while the first original is on disk.
           expect(readMessage()).not.toHaveProperty("openclawDisplayContent");
           const preparedEntries = await readManaged();
           expect(preparedEntries).toHaveLength(1);
@@ -455,7 +453,7 @@ it.for([
         );
         if (fileLink) {
           expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
-            textBlock(`See ${pageLink} and`),
+            textBlock(pageLink),
             {
               type: "attachment_error",
               attachment: {
@@ -465,7 +463,6 @@ it.for([
                 mimeType: "application/pdf",
               },
             },
-            textBlock("."),
           ]);
         }
         if (scenario === "sender-denied") {
@@ -549,7 +546,6 @@ it.for([
       }
       await run;
       if (gcDuringPreparation) {
-        // Committed originals must outlive transient retention even after the run ends.
         await cleanupManagedOutgoingMediaRecords({
           nowMs: Date.now() + 7 * 24 * 60 * 60 * 1000,
         });

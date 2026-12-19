@@ -13,7 +13,6 @@ import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-pa
 import { assertLocalMediaAllowed, LocalMediaAccessError } from "../../media/local-media-access.js";
 import { sanitizeReplyDirectiveId } from "../../utils/directive-tags.js";
 
-/** Cap local audio files exposed through assistant media. */
 const MAX_WEBCHAT_AUDIO_BYTES = 15 * 1024 * 1024;
 const MAX_WEBCHAT_IMAGE_DATA_URL_CHARS = 2_000_000;
 const MAX_WEBCHAT_IMAGE_DATA_BYTES = 1_500_000;
@@ -33,7 +32,6 @@ type WebchatAudioEmbeddingOptions = {
   onLocalAudioAccessDenied?: (err: LocalMediaAccessError) => void;
 };
 
-/** Map `mediaUrl` strings to an absolute filesystem path for local embedding (plain paths or `file:` URLs). */
 function resolveLocalMediaPathForEmbedding(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || /^(?:data|https?):/i.test(trimmed)) {
@@ -63,7 +61,6 @@ async function readLocalAudioContentBlockForEmbedding(
   block: Record<string, unknown>;
 } | null> {
   if (payload.trustedLocalMedia !== true) {
-    // WebChat may embed local audio only after an upstream path normalizer grants trust.
     return null;
   }
   const resolved = resolveLocalMediaPathForEmbedding(raw);
@@ -123,7 +120,6 @@ function resolveEmbeddableImageUrl(url: string): string | null {
   if (!ALLOWED_WEBCHAT_DATA_IMAGE_MEDIA_TYPES.has(mediaType)) {
     return null;
   }
-  // Size-check the decoded image, not just the data URL string length.
   if (estimateBase64DecodedBytes(base64Data) > MAX_WEBCHAT_IMAGE_DATA_BYTES) {
     return null;
   }
@@ -197,7 +193,6 @@ export async function buildWebchatAssistantMessageFromReplyPayloads(
       payloadMediaBlocks.length > 0 &&
       (!text || replyDirectivePrefix) &&
       transcriptTextParts.length === 0;
-    // Media-only replies need stable transcript text so later context is readable.
     const syntheticText = needsSyntheticText
       ? mediaReplyText(payloadHasAudio, payloadHasImage)
       : undefined;

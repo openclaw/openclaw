@@ -39,7 +39,6 @@ export function assertLocalSandboxWorkspaceBackend(backend: SandboxConfig["backe
   }
 }
 
-/** A writable project is an exact managed projection, never a role-policy override. */
 export async function prepareLocalSandboxWorkspace(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -242,17 +241,14 @@ export async function prepareLocalSandboxWorkspace(params: {
           { provision: true, signal },
         ),
       terminate: async (run: () => Promise<void>) => {
-        // Cancellation can join a checkpoint after the exec's finalization has started.
         const release = retainOwner();
         try {
           await withLocalWorkspaceProjection(owner, run, { provision: true });
-          // TERM handlers may write after an already-running final checkpoint has completed.
           await checkpoint();
         } finally {
           release();
         }
       },
-      // Stop closes execution admission; accepted output still settles under its workspace owner.
       checkpoint,
       [Symbol.dispose]: () => {
         disposed = true;
@@ -265,7 +261,6 @@ export async function prepareLocalSandboxWorkspace(params: {
   }
 }
 
-/** All harnesses use the same backend/bridge, including native Codex execution. */
 export function bindLocalSandboxWorkspace(
   sandbox: SandboxContext,
   projection: Omit<
@@ -320,20 +315,17 @@ export function bindLocalSandboxWorkspace(
   const shell = backend.runShellCommand.bind(backend);
   backend.runShellCommand = (params) =>
     projection.provision(async () => {
-      // A preceding background command may still have the runtime paused for checkpointing.
       params.signal?.throwIfAborted();
       projection.assertCurrent();
       return await shell(params);
     }, params.signal);
   const build = backend.buildExecSpec.bind(backend);
   const finalize = backend.finalizeExec?.bind(backend);
-  // Accepted command cleanup keeps its workspace owner after the parent releases its context.
   const finalizations = new Map<unknown, { token: unknown; release: () => void }>();
   backend.buildExecSpec = async (params) => {
     const release = projection.retain();
     let spec: Awaited<ReturnType<typeof build>> | undefined;
     try {
-      // Release preparation custody before the command's background lifetime begins.
       const prepared = await projection.provision(async () => {
         projection.assertCurrent();
         spec = await build(params);
@@ -396,8 +388,6 @@ export function bindLocalSandboxWorkspace(
       }
     }
   };
-  // Decorate the actual instance. Object spreading loses prototype methods,
-  // getters and the bridge's private file-identity capability.
   const writeFile = bridge.writeFile.bind(bridge);
   const mkdirp = bridge.mkdirp.bind(bridge);
   const remove = bridge.remove.bind(bridge);

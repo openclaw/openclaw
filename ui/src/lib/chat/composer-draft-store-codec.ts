@@ -1,8 +1,8 @@
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isSessionPermissionMode } from "../protocol-validators.generated/session-input.js";
+import { isStoredAttachmentData, type StoredAttachment } from "./attachment-storage.ts";
 import type {
   DurableComposerDraft,
-  DurableComposerDraftAttachment,
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "./chat-types.ts";
@@ -11,9 +11,10 @@ import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> &
+export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode" | "attachments"> &
   StoredGoalDraft &
   DurableComposerDraftScope & {
+    attachments: StoredAttachment[];
     key: string;
     ownerKey: string;
     updatedAt: number;
@@ -21,14 +22,14 @@ export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> 
     pendingDictationIds?: readonly string[];
   };
 
-function isStoredAttachment(value: unknown): value is DurableComposerDraftAttachment {
+function isStoredAttachment(value: unknown): value is StoredAttachment {
   if (!value || typeof value !== "object") {
     return false;
   }
   // SAFETY: IDB data is untrusted; every consumed field is validated below.
-  const attachment = value as Partial<DurableComposerDraftAttachment>;
+  const attachment = value as Partial<StoredAttachment>;
   return (
-    attachment.blob instanceof Blob &&
+    isStoredAttachmentData(attachment.blob) &&
     typeof attachment.mimeType === "string" &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
