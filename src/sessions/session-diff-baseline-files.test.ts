@@ -10,6 +10,7 @@ import {
   readSqliteShmPosixLocks,
 } from "../infra/sqlite-posix-locks.test-support.js";
 import * as execRunner from "../process/exec-runner.js";
+import { parseDiffInventoryZ } from "./session-diff-parser.js";
 import { collectCheckoutDiff, collectCheckoutDiffBaseline } from "./session-diff.runtime.js";
 
 // mock-isolation: a read-only checkout baseline must work without the workspace mutation module.
@@ -146,8 +147,19 @@ it("retains unchanged content when modification time changes during the display 
   expect(baseline?.truncated).toBeUndefined();
 });
 
+it("accepts only complete records in a bounded Git inventory", () => {
+  const object = "b".repeat(40);
+  const header = `:100644 100644 ${object} ${object} R100\0`;
+  const first = `${header}old\tname\0new\nname\0`;
+  for (const suffix of ["source", "source\0", "source\0dest"]) {
+    const { entries, removedObjects } = parseDiffInventoryZ(first + header + suffix);
+    expect(entries).toEqual([{ path: "new\nname", status: "renamed", oldPath: "old\tname" }]);
+    expect([...removedObjects]).toEqual([["old\tname", `100644\0${object}`]]);
+  }
+});
+
 it.skipIf(process.platform === "win32")(
-  "preserves legacy matches while requiring object evidence for deletions",
+  "preserves legacy matches while requiring object evidence for deletions and renames",
   async () => {
     const root = repository();
     await fs.writeFile(path.join(root, "old.txt"), "tracked bytes\n");
@@ -161,48 +173,75 @@ it.skipIf(process.platform === "win32")(
     await fs.symlink("~/draft.txt", path.join(root, "link"));
     const renamed = await fs.stat(path.join(root, "renamed.txt"));
     const literal = await fs.stat(path.join(root, "~", "draft.txt"));
-    const object = execFileSync("git", ["-C", root, "rev-parse", "HEAD:deleted.txt"], {
-      encoding: "utf8",
-    }).trim();
+    const source = (name: string) =>
+      execFileSync("git", ["-C", root, "rev-parse", "HEAD:" + name], {
+        encoding: "utf8",
+      }).trim();
 
     const baseline = await collectCheckoutDiffBaseline({ cwd: root });
 
     const unchanged = {
       link: storedFingerprint("link", "symlink:~/draft.txt"),
-      "renamed.txt": storedFingerprint(
+      "~/draft.txt": storedFingerprint("~/draft.txt", `${literal.mode}\0${literal.size}`, bytes),
+    };
+    const rename = (prefix: string) =>
+      storedFingerprint(
         "renamed.txt",
-        `${renamed.mode}\0${renamed.size}`,
+        `${prefix}${renamed.mode}\0${renamed.size}`,
         Buffer.from("tracked bytes\n"),
         "renamed",
         "old.txt",
         false,
-      ),
-      "~/draft.txt": storedFingerprint("~/draft.txt", `${literal.mode}\0${literal.size}`, bytes),
-    };
+      );
     const deletion = (content: string) =>
       storedFingerprint("deleted.txt", content, undefined, "deleted", "", false);
     expect(
       Object.fromEntries(baseline?.files.map((entry) => [entry.path, entry.fingerprint]) ?? []),
     ).toEqual({
       ...unchanged,
-      "deleted.txt": deletion(`100644\0${object}`),
+      "deleted.txt": deletion(`100644\0${source("deleted.txt")}`),
+      "renamed.txt": rename(`100644\0${source("old.txt")}\0`),
     });
     expect(baseline?.truncated).toBeUndefined();
-    const legacy = { ...unchanged, "deleted.txt": deletion("deleted") };
+    const legacy = { ...unchanged, "deleted.txt": deletion("deleted"), "renamed.txt": rename("") };
+    const snapshot = {
+      version: 1 as const,
+      root,
+      sessionId: "s1",
+      files: Object.entries(legacy).map(([name, fingerprint]) => ({ path: name, fingerprint })),
+    };
     const diff = await collectCheckoutDiff({
       cwd: root,
       sessionId: "s1",
-      baseline: {
-        version: 1,
-        root,
-        sessionId: "s1",
-        files: Object.entries(legacy).map(([name, fingerprint]) => ({ path: name, fingerprint })),
-      },
+      baseline: snapshot,
     });
     expect(diff).toMatchObject({
-      files: [{ path: "deleted.txt", status: "deleted" }],
+      files: [
+        { path: "deleted.txt", status: "deleted" },
+        { path: "renamed.txt", status: "renamed", oldPath: "old.txt" },
+      ],
       additions: 0,
       deletions: 1,
+    });
+    git(root, "checkout", "-qb", "task");
+    git(root, "restore", "--source=HEAD", "--staged", "old.txt");
+    await fs.writeFile(path.join(root, "old.txt"), "replacement\nsecond line\n");
+    git(root, "commit", "-qm", "replace source", "--", "old.txt");
+    git(root, "rm", "-q", "old.txt");
+    expect(
+      await collectCheckoutDiff({
+        cwd: root,
+        sessionId: "s1",
+        scope: "uncommitted",
+        baseline: snapshot,
+      }),
+    ).toMatchObject({
+      files: [
+        { path: "deleted.txt", status: "deleted", deletions: 1 },
+        { path: "old.txt", status: "deleted", deletions: 2 },
+      ],
+      additions: 0,
+      deletions: 3,
     });
   },
 );
@@ -279,15 +318,15 @@ it.each([
     expect(commands.mock.calls.filter(([argv]) => argv.includes("symbolic-ref"))).toHaveLength(
       baseCommit ? 0 : 1,
     );
-    expect(commands.mock.calls.filter(([argv]) => argv.includes("--name-status"))).toHaveLength(0);
+    const comparisons = () =>
+      commands.mock.calls.filter(([argv]) => argv.includes("--raw") && !argv.includes("--numstat"));
+    expect(comparisons()).toHaveLength(0);
     commands.mockClear();
     const legacy =
       tracked && baseline ? { ...baseline, files: baseline.files.slice(0, -1) } : baseline;
     await expect(sessionPaths("uncommitted", legacy)).resolves.toEqual([]);
     expect(commands.mock.calls.filter(([argv]) => argv.includes("symbolic-ref"))).toHaveLength(1);
-    expect(commands.mock.calls.filter(([argv]) => argv.includes("--name-status"))).toHaveLength(
-      tracked ? 1 : 0,
-    );
+    expect(comparisons()).toHaveLength(tracked ? 1 : 0);
     await expect(sessionPaths("all")).resolves.toEqual([]);
 
     await fs.appendFile(path.join(root, "feature.txt"), "session edit\n");

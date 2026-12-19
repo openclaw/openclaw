@@ -51,11 +51,12 @@ reconstructs an unavailable historical mapping.
 Unmanaged private sandboxes support Files. Changes returns `not_git` without
 running host Git.
 
-Changes, baselines, and PR details resolve symlinks. Include the worktree root
-in the sandbox workspace. The nearest `.git` marker can sit above a nested
-worktree. Without one, pair `GIT_DIR` with `GIT_WORK_TREE` in the Gateway
-environment or repository-local `core.worktree`. Specify the absolute worktree
-root containing the session folder.
+Changes, baselines, and PR details follow symlinks to the nearest `.git` marker.
+Include the worktree root in the sandbox. Without a marker, pair `GIT_DIR` with
+`GIT_WORK_TREE` in the Gateway environment or repository-local `core.worktree`.
+Specify the absolute worktree root containing the session folder.
+
+In older sessions, deletions or renames may reappear in Changes until reset.
 
 ## Managed project workspaces
 

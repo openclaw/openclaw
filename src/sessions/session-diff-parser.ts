@@ -6,38 +6,6 @@ type FileStatus = SessionDiffFile["status"];
 type NameStatusEntry = { path: string; oldPath?: string; status: FileStatus };
 type NumstatEntry = { additions: number; deletions: number; binary: boolean };
 
-export function parseNameStatusZ(text: string): NameStatusEntry[] {
-  return parseNameStatusTokens(text.split("\0"));
-}
-
-function parseNameStatusTokens(tokens: readonly string[]): NameStatusEntry[] {
-  const entries: NameStatusEntry[] = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const code = tokens[i];
-    if (!code) {
-      continue;
-    }
-    const letter = code[0];
-    if (letter === "R" || letter === "C") {
-      const oldPath = tokens[i + 1];
-      const path = tokens[i + 2];
-      i += 2;
-      if (path) {
-        entries.push({ path, oldPath, status: letter === "R" ? "renamed" : "added" });
-      }
-      continue;
-    }
-    const path = tokens[i + 1];
-    i += 1;
-    if (!path) {
-      continue;
-    }
-    const status: FileStatus = letter === "A" ? "added" : letter === "D" ? "deleted" : "modified";
-    entries.push({ path, status });
-  }
-  return entries;
-}
-
 function parseNumstatTokens(tokens: readonly string[], start: number): Map<string, NumstatEntry> {
   const byPath = new Map<string, NumstatEntry>();
   for (let i = start; i < tokens.length; i += 1) {
@@ -71,7 +39,7 @@ function parseNumstatTokens(tokens: readonly string[], start: number): Map<strin
 
 export function parseDiffInventoryZ(text: string) {
   const tokens = text.split("\0");
-  const nameStatus: string[] = [];
+  const entries: NameStatusEntry[] = [];
   const removedObjects = new Map<string, string>();
   let index = 0;
   while (index < tokens.length) {
@@ -82,7 +50,11 @@ export function parseDiffInventoryZ(text: string) {
     const code = header.slice(header.lastIndexOf(" ") + 1);
     const pathCount = code[0] === "R" || code[0] === "C" ? 2 : 1;
     const source = tokens[index + 1];
-    if (source && (code === "D" || code[0] === "R")) {
+    const path = tokens[index + pathCount];
+    if (!source || !path || index + pathCount + 1 >= tokens.length) {
+      break;
+    }
+    if (code === "D" || code[0] === "R") {
       const [, mode, object, target] =
         /^:([0-7]{6}) [0-7]{6} ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]+) (?:D|R\d+)$/.exec(
           header,
@@ -97,11 +69,16 @@ export function parseDiffInventoryZ(text: string) {
         removedObjects.set(source, `${mode}\0${object}`);
       }
     }
-    nameStatus.push(code, ...tokens.slice(index + 1, index + pathCount + 1));
+    if (pathCount === 2) {
+      entries.push({ path, oldPath: source, status: code[0] === "R" ? "renamed" : "added" });
+    } else {
+      const status: FileStatus = code === "A" ? "added" : code === "D" ? "deleted" : "modified";
+      entries.push({ path, status });
+    }
     index += pathCount + 1;
   }
   return {
-    entries: parseNameStatusTokens(nameStatus),
+    entries,
     numstat: parseNumstatTokens(tokens, index),
     removedObjects,
   };

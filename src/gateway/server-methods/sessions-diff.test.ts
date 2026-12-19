@@ -643,6 +643,105 @@ describe("loadSessionDiff", () => {
     },
   );
 
+  it.each([
+    { format: "sha1", basePath: "new.txt", additions: 0, deletions: 1 },
+    { format: "sha256", basePath: "old.txt", additions: 1, deletions: 1 },
+    { format: "sha1", basePath: "other.txt", additions: 0, deletions: 0 },
+  ] as const)(
+    "keeps a later source change for a saved rename from $basePath on the base ($format)",
+    async ({ format, basePath, additions, deletions }) => {
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      const lines = "01\n02\n03\n04\n05\n06\n07\n08\n09\n10\n";
+      const replacement = lines.replace("10", "11");
+      seedRepo({ [basePath]: basePath === "old.txt" ? replacement : lines }, "base", format);
+      repoGit("checkout", "-qb", "task");
+      if (basePath !== "old.txt") {
+        repoGit("mv", basePath, "old.txt");
+      } else {
+        write("old.txt", lines);
+      }
+      commitFiles("topic");
+      repoGit("mv", "old.txt", "new.txt");
+      const saved = await baseline();
+      expect
+        .soft(filePaths(saved))
+        .toEqual(basePath === "new.txt" ? ["new.txt"] : ["new.txt", "new.txt"]);
+      const oldPath = basePath === "other.txt" ? basePath : "old.txt";
+      const check = async (sessionDiffBaseline: typeof saved, changed: boolean) => {
+        mockSession(repoRoot, { sessionDiffBaseline });
+        for (const summaryOnly of [false, true]) {
+          expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
+            files: [],
+            additions: 0,
+            deletions: 0,
+          });
+          expect.soft(await readDiff({ scope: "uncommitted", summaryOnly })).toMatchObject({
+            files: changed
+              ? [{ ...changedFile("new.txt", "renamed", additions, deletions), oldPath }]
+              : [],
+            additions: changed ? additions : 0,
+            deletions: changed ? deletions : 0,
+          });
+        }
+      };
+      await check(saved, false);
+      repoGit("restore", "--source=HEAD", "--staged", "--worktree", "old.txt");
+      if (oldPath !== "old.txt") {
+        repoGit("mv", "old.txt", oldPath);
+        repoGit("commit", "-qm", "move only the source", "--", "old.txt", oldPath);
+      } else {
+        write(oldPath, basePath === "new.txt" ? lines + "11\n" : replacement);
+        repoGit("commit", "-qm", "edit only the source", "--", oldPath);
+      }
+      repoGit("rm", "-q", oldPath);
+      await check(saved, true);
+      await check(await baseline(), false);
+    },
+  );
+
+  it("keeps complete changes and drafts when the raw baseline inventory fills the buffer", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    const first = "file0001.txt";
+    seedRepo({ [first]: "base\n" });
+    const object = repoGit("rev-parse", "HEAD:" + first).trim();
+    const entries = Array.from(
+      { length: 4999 },
+      (_, i) => `100644 ${object}\tfile${String(i + 2).padStart(4, "0")}.txt\n`,
+    );
+    execFileSync("git", ["-C", repoRoot, "update-index", "--index-info"], {
+      input: entries.join(""),
+    });
+    repoGit("commit", "-qm", "large tree");
+    write(first, "earlier\n");
+    write("draft.txt", "draft\n");
+    const saved = await useBaseline();
+    expect.soft(saved?.truncated).toBe(true);
+    expect.soft(saved?.files).toHaveLength(501);
+    repoGit("add", "-u", "--", ":!file0001.txt");
+    repoGit("commit", "-qm", "record other removals");
+    for (const scope of ["all", "uncommitted"] as const) {
+      for (const summaryOnly of [false, true]) {
+        expect.soft(await readDiff({ scope, summaryOnly })).toMatchObject({
+          files: [],
+          additions: 0,
+          deletions: 0,
+        });
+      }
+    }
+    append(first, "later\n");
+    append("draft.txt", "later\n");
+    expect(await readDiff()).toMatchObject({
+      files: [
+        { ...changedFile("draft.txt", "added", 2), untracked: true },
+        changedFile(first, "modified", 2, 1),
+      ],
+      additions: 4,
+      deletions: 1,
+    });
+  });
+
   it("matches pre-session deletions to the removed object for each comparison", async () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
