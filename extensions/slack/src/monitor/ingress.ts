@@ -1,4 +1,5 @@
 import type { App, Receiver, ReceiverEvent } from "@slack/bolt";
+import { WebAPIPlatformError } from "@slack/web-api";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -184,6 +185,12 @@ function resolveSlackIngressNonRetryableFailure(error: unknown) {
       isNonRecoverableSlackAuthError(candidate)
     ) {
       return { reason: "slack-auth", message: formatErrorMessage(candidate) };
+    }
+    if (
+      candidate instanceof WebAPIPlatformError &&
+      (candidate.data.error === "not_enabled" || candidate.data.error === "not_allowed_token_type")
+    ) {
+      return { reason: "slack-api", message: formatErrorMessage(candidate) };
     }
   }
   return null;
