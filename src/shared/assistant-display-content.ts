@@ -3,6 +3,11 @@ import type { AssistantMessage } from "../llm/types.js";
 
 export const ASSISTANT_DISPLAY_CONTENT_FIELD = "openclawDisplayContent";
 
+export function hasLiteralAssistantMentionText(message: Record<string, unknown>): boolean {
+  const mentions = asOptionalRecord(message["__openclaw"])?.humanMentions;
+  return message.role === "assistant" && Array.isArray(mentions) && mentions.length > 0;
+}
+
 type AssistantModelContentBlock = AssistantMessage["content"][number];
 
 function isAssistantModelContentBlock(value: unknown): value is AssistantModelContentBlock {

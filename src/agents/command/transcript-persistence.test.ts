@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterAll, expect, it } from "vitest";
 import {
   findTranscriptEvent,
+  loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
@@ -74,6 +75,73 @@ it.each([
   expect(messages.at(-1)).toMatchObject(assistantMessage("Report received"));
   expect(messages.every((message) => Reflect.get(message, "display") === false)).toBe(true);
 });
+
+it.each([
+  ["CLI", "private completions", "Review the worker result", "Report received", "subagent_settle"],
+  ["ACP", "private completions", "Review the worker result", "Report received", "subagent_settle"],
+  ["ACP", "silent completions", "", "NO_REPLY", ""],
+  ["CLI", "heartbeat acknowledgements", "", "HEARTBEAT_OK", ""],
+  ["ACP", "heartbeat acknowledgements", "[OpenClaw heartbeat poll]", "HEARTBEAT_OK", ""],
+  ["ACP", "truncated acknowledgements", "[OpenClaw heartbeat poll]", "no_r", ""],
+  ["ACP", "internal exec prompts", "Background command completed", "NO_REPLY", "exec"],
+  ["ACP", "internal restart prompts", "Gateway restarted", "NO_REPLY", "restart"],
+])("keeps %s %s out of unread activity", async (runtime, _label, body, finalText, sourceTool) => {
+  const privateTurn = sourceTool === "subagent_settle";
+  const common = await createSession(body);
+  const settled = Date.now() - 60_000;
+  const baseline = { ...common.sessionEntry, updatedAt: settled, lastActivityAt: settled };
+  await upsertSessionEntryCore({ ...common, sessionEntry: baseline }, baseline);
+  const read = () =>
+    loadSessionEntry({
+      agentId: common.agentId,
+      sessionKey: common.sessionKey,
+      storePath: common.storePath,
+      readConsistency: "latest",
+    });
+  await persist(
+    runtime,
+    {
+      ...common,
+      sessionEntry: baseline,
+      sessionStore: { [common.sessionKey]: baseline },
+      ...(privateTurn
+        ? {
+            privateCompletion: true as const,
+            inputProvenance: { kind: "inter_session", sourceTool, sourceRole: "subagent" },
+          }
+        : sourceTool
+          ? { inputProvenance: { kind: "internal_system", sourceTool } }
+          : {}),
+    },
+    finalText,
+    privateTurn,
+  );
+  expect(read()?.updatedAt).toBeGreaterThan(settled);
+  expect(read()?.lastActivityAt).toBe(settled);
+});
+
+it.each(["CLI", "ACP"] as const)(
+  "counts a visible %s transcript append as unread activity",
+  async (runtime) => {
+    const common = await createSession();
+    const settled = Date.now() - 60_000;
+    const baseline = { ...common.sessionEntry, updatedAt: settled, lastActivityAt: settled };
+    await upsertSessionEntryCore({ ...common, sessionEntry: baseline }, baseline);
+    await persist(
+      runtime,
+      { ...common, sessionEntry: baseline, sessionStore: { [common.sessionKey]: baseline } },
+      "Report received",
+    );
+    expect(
+      loadSessionEntry({
+        agentId: common.agentId,
+        sessionKey: common.sessionKey,
+        storePath: common.storePath,
+        readConsistency: "latest",
+      })?.lastActivityAt,
+    ).toBeGreaterThan(settled);
+  },
+);
 
 it.each([
   { name: "unmeasured", fields: {}, rate: null },

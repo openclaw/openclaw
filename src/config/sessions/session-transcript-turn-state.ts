@@ -1,5 +1,22 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isHeartbeatOkResponse } from "../../auto-reply/heartbeat-filter.js";
+import {
+  ASSISTANT_DISPLAY_CONTENT_FIELD,
+  projectAssistantDisplayContent,
+} from "../../shared/assistant-display-content.js";
+import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
+import {
+  isAcpDeliveryDuplicateAssistantMessage,
+  isAcpDeliveryRepostCandidate,
+} from "../../shared/transcript-only-openclaw-assistant.js";
+import { isHiddenChatMessage } from "./session-history-hidden-message.js";
+import {
+  asRoleContentMessage,
+  isDroppedAssistantHistoryMessage,
+  isHeartbeatHistoryReply,
+  prepareTranscriptHistoryDisplay,
+} from "./session-history-visibility.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -58,6 +75,7 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
   appendedMessages: readonly { appended: boolean; message?: unknown }[];
   currentEntry: SessionEntry;
   expectedSessionState?: SessionTranscriptTurnExpectedState;
+  previousTranscriptMessage?: Record<string, unknown>;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
   touchSessionEntry?: boolean;
 }): Partial<SessionEntry> {
@@ -87,11 +105,61 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
     }
   }
   const hasAppendedMessage = params.appendedMessages.some((message) => message.appended);
+  let previousTranscriptMessage = params.previousTranscriptMessage;
+  let hasVisibleAppendedMessage = false;
+  for (const append of params.appendedMessages) {
+    const message = asOptionalRecord(append.message);
+    if (!append.appended) {
+      continue;
+    }
+    if (message) {
+      if (isDroppedAssistantHistoryMessage(message)) {
+        continue;
+      }
+      if (
+        previousTranscriptMessage?.role === "user" &&
+        isHeartbeatHistoryReply(
+          asRoleContentMessage(prepareTranscriptHistoryDisplay(previousTranscriptMessage)),
+          prepareTranscriptHistoryDisplay(message),
+        )
+      ) {
+        previousTranscriptMessage = message;
+        continue;
+      }
+      if (
+        isAcpDeliveryRepostCandidate(message) &&
+        isAcpDeliveryDuplicateAssistantMessage(
+          prepareTranscriptHistoryDisplay(message),
+          previousTranscriptMessage && prepareTranscriptHistoryDisplay(previousTranscriptMessage),
+        )
+      ) {
+        previousTranscriptMessage = message;
+        continue;
+      }
+    }
+    if (message?.role === "user") {
+      hasVisibleAppendedMessage ||= !isHiddenChatMessage(prepareTranscriptHistoryDisplay(message));
+    } else if (!message || message.display !== false) {
+      const { [ASSISTANT_DISPLAY_CONTENT_FIELD]: _, ...modelMessage } = message ?? {};
+      hasVisibleAppendedMessage ||=
+        !message ||
+        [modelMessage, projectAssistantDisplayContent(message)].some(
+          (candidate) =>
+            !isSilentAssistantTranscriptMessage(candidate) &&
+            !isHeartbeatOkResponse(
+              prepareTranscriptHistoryDisplay(candidate) as { role: string; content?: unknown },
+            ),
+        );
+    }
+    previousTranscriptMessage = message ?? previousTranscriptMessage;
+  }
   const acceptedMessage =
     hasAppendedMessage ||
     (params.expectedSessionState !== undefined &&
       params.appendedMessages.some((message) => !message.appended));
   const touchUpdatedAt = params.touchSessionEntry === true && hasAppendedMessage ? Date.now() : 0;
+  const touchActivityAt =
+    params.touchSessionEntry === true && hasVisibleAppendedMessage ? touchUpdatedAt : 0;
   return {
     ...(acceptedMessage ? params.sessionLifecyclePatch : undefined),
     ...(lastSubmittedModel &&
@@ -107,6 +175,9 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
             touchUpdatedAt,
           ),
         }
+      : {}),
+    ...(touchActivityAt > 0
+      ? { lastActivityAt: Math.max(params.currentEntry.lastActivityAt ?? 0, touchActivityAt) }
       : {}),
   };
 }

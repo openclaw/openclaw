@@ -2,8 +2,12 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
 import { extractInboundSenderLabel } from "../auto-reply/reply/strip-inbound-meta.js";
 import { stripUserEnvelopeForDisplay } from "../auto-reply/reply/user-envelope-display.js";
-import { projectChatWorkContextForDisplay } from "../chat/work-context.js";
-import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
+import {
+  ASSISTANT_DISPLAY_CONTENT_FIELD,
+  hasLiteralAssistantMentionText,
+} from "../shared/assistant-display-content.js";
+import { mapChatDisplayMessages } from "./display-map.js";
+import { projectChatWorkContextForDisplay } from "./work-context.js";
 
 function extractMessageSenderLabel(entry: Record<string, unknown>): string | null {
   if (typeof entry.senderLabel === "string" && entry.senderLabel.trim()) {
@@ -54,12 +58,15 @@ function stripEnvelopeFromContentWithRole(content: unknown[], role: string): unk
   });
 }
 
-function stripEnvelopeFromMessage(message: unknown): unknown {
+export function stripEnvelopeFromMessage(message: unknown): unknown {
   if (!message || typeof message !== "object") {
     return message;
   }
   const projected = projectChatWorkContextForDisplay(message);
   const entry = projected as Record<string, unknown>;
+  if (hasLiteralAssistantMentionText(entry)) {
+    return projected;
+  }
   const role = typeof entry.role === "string" ? normalizeLowercaseStringOrEmpty(entry.role) : "";
   const stripUserEnvelope = role === "user";
 
@@ -84,6 +91,14 @@ function stripEnvelopeFromMessage(message: unknown): unknown {
     }
   }
 
+  const displayContent = entry[ASSISTANT_DISPLAY_CONTENT_FIELD];
+  if (role === "assistant" && Array.isArray(displayContent)) {
+    const stripped = stripEnvelopeFromContentWithRole(displayContent, role);
+    if (stripped !== displayContent) {
+      next ??= { ...entry };
+      next[ASSISTANT_DISPLAY_CONTENT_FIELD] = stripped;
+    }
+  }
   return next ?? projected;
 }
 

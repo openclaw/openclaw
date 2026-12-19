@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { mapChatDisplayMessages } from "../chat/display-map.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   readSessionTranscriptFailureRunId,
@@ -20,7 +21,6 @@ import {
   isChatHistoryToolActivityBlock,
 } from "./chat-display-projection.helpers.js";
 import { projectPluginInlineView } from "./chat-display-projection.inline-view.js";
-import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import { attachOpenClawTranscriptMeta } from "./session-transcript-entry-message.js";
 
 function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefined {

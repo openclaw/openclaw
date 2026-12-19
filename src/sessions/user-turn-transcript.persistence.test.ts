@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../agents/harness/hook-helpers.js";
+import { stripEnvelopeFromMessages } from "../chat/display-envelope.js";
 import { formatChatWorkContext } from "../chat/work-context.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -21,7 +22,6 @@ import { readSessionColdTranscript } from "../config/sessions/session-cold-stora
 import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
 import { maintenanceConfig } from "../config/sessions/session-cold-storage.test-support.js";
 import { withSessionTranscriptSourcePublication } from "../config/sessions/transcript-write-context.js";
-import { stripEnvelopeFromMessages } from "../gateway/chat-sanitize.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {

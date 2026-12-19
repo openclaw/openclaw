@@ -35,7 +35,7 @@ type MessageInput = TranscriptMessageAppendOptions<unknown> & {
   supersedesEntryId?: string;
   custody?: { facts: SessionPendingInputWorkerFacts; relocation?: string };
   preparedMessage?: SessionTurnPlan["options"]["messages"][number]["preparedMessage"];
-  fresh?: () => void;
+  fresh?: (message: unknown) => void;
 };
 
 export function createSessionActorMemoryMessages(
@@ -250,7 +250,7 @@ export function createSessionActorMemoryMessages(
       throw new SqliteTranscriptMutationConflictError(entry.sessionId);
     }
     if (!usesCustody) {
-      input.fresh?.();
+      input.fresh?.(approvedMessage);
     }
     const messageJson =
       usesCustody && facts

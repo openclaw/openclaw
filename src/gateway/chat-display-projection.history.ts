@@ -5,7 +5,9 @@ import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/rec
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
+import { mapChatDisplayMessages } from "../chat/display-map.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
+import { isHeartbeatHistoryReply } from "../config/sessions/session-history-visibility.js";
 import {
   isSubagentCoordinationInputProvenance,
   normalizeInputProvenance,
@@ -16,7 +18,10 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
-import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
+import {
+  isAcpDeliveryDuplicateAssistantMessage,
+  isOpenClawDeliveryMirrorAssistantMessage,
+} from "../shared/transcript-only-openclaw-assistant.js";
 import { extractChatHistoryBlockText } from "./chat-display-projection.canvas.js";
 import {
   asRoleContentMessage,
@@ -29,13 +34,11 @@ import {
   isProjectedForwardedMessage,
   isForwardedUserMessage,
   isCronRunMessage,
-  isDisplayHeartbeatAcknowledgement,
   isHiddenChatMessage,
   isSubagentAnnounceInterSessionUserMessage,
   userMessageStartsDisplayTurn,
   type RoleContentMessage,
 } from "./chat-display-projection.helpers.js";
-import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 
 type TtsSupplementMarker = { textSha256?: string; spokenText?: string };
@@ -395,36 +398,37 @@ function isDuplicateAssistantDelivery(
   const acpInjection =
     openclawAssistantModel(previousVisible) === "acp-runtime" &&
     openclawAssistantModel(current) === "gateway-injected";
-  if (!acpInjection) {
-    const deliveryMirror = readRecord(current.openclawDeliveryMirror);
+  if (acpInjection) {
+    return isAcpDeliveryDuplicateAssistantMessage(current, previousVisible);
+  }
+  const deliveryMirror = readRecord(current.openclawDeliveryMirror);
+  if (
+    !isOpenClawDeliveryMirrorAssistantMessage(current) ||
+    deliveryMirror?.kind !== "channel-final" ||
+    asRoleContentMessage(previousVisible)?.role !== "assistant" ||
+    isOpenClawDeliveryMirrorAssistantMessage(previousVisible) ||
+    isProjectedForwardedMessage(previousVisible)
+  ) {
+    return false;
+  }
+  const previousMeta = readRecord(previousVisible["__openclaw"]);
+  if (typeof deliveryMirror.sourceAssistantMessageId === "string") {
     if (
-      !isOpenClawDeliveryMirrorAssistantMessage(current) ||
-      deliveryMirror?.kind !== "channel-final" ||
-      asRoleContentMessage(previousVisible)?.role !== "assistant" ||
-      isOpenClawDeliveryMirrorAssistantMessage(previousVisible) ||
-      isProjectedForwardedMessage(previousVisible)
+      !deliveryMirror.sourceAssistantMessageId ||
+      deliveryMirror.sourceAssistantMessageId !== previousMeta?.id ||
+      hasAssistantDisplayableNonTextContent(previousVisible) ||
+      hasAssistantNonTextContent(current) ||
+      hasTranscriptMediaFacts(previousVisible) ||
+      hasTranscriptMediaFacts(current)
     ) {
       return false;
     }
-    const previousMeta = readRecord(previousVisible["__openclaw"]);
-    if (typeof deliveryMirror.sourceAssistantMessageId === "string") {
-      if (
-        !deliveryMirror.sourceAssistantMessageId ||
-        deliveryMirror.sourceAssistantMessageId !== previousMeta?.id ||
-        hasAssistantDisplayableNonTextContent(previousVisible) ||
-        hasAssistantNonTextContent(current) ||
-        hasTranscriptMediaFacts(previousVisible) ||
-        hasTranscriptMediaFacts(current)
-      ) {
-        return false;
-      }
-      const previousText = extractAssistantPhaseText(previousVisible)?.trim();
-      const currentText = extractAssistantPhaseText(current)?.trim();
-      return Boolean(previousText && currentText && previousText === currentText);
-    }
-    if (typeof previousMeta?.mirrorIdentity !== "string" || !previousMeta.mirrorIdentity.trim()) {
-      return false;
-    }
+    const previousText = extractAssistantPhaseText(previousVisible)?.trim();
+    const currentText = extractAssistantPhaseText(current)?.trim();
+    return Boolean(previousText && currentText && previousText === currentText);
+  }
+  if (typeof previousMeta?.mirrorIdentity !== "string" || !previousMeta.mirrorIdentity.trim()) {
+    return false;
   }
   if (hasAssistantNonTextContent(previousVisible) || hasAssistantNonTextContent(current)) {
     return false;
@@ -465,19 +469,7 @@ export function filterVisibleProjectedHistoryMessages(
       currentRoleContent && isHeartbeatUserMessage(currentRoleContent, HEARTBEAT_PROMPT),
     );
     const next = heartbeatUser ? messages[i + 1] : undefined;
-    const nextRoleContent = next ? asRoleContentMessage(next) : null;
-    if (
-      next &&
-      nextRoleContent &&
-      isDisplayHeartbeatAcknowledgement(
-        nextRoleContent,
-        Boolean(
-          currentRoleContent &&
-          isHeartbeatUserMessage(currentRoleContent, HEARTBEAT_PROMPT, { heartbeatOnly: true }),
-        ),
-      ) &&
-      !isProjectedForwardedMessage(next)
-    ) {
+    if (next && isHeartbeatHistoryReply(currentRoleContent, next)) {
       changed = true;
       pendingTurnBoundary = true;
       i++;
