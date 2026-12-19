@@ -202,6 +202,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
     const incomplete = () => failure(id, "importIncomplete");
     try {
       const session = await host.request<{ key: string; sessionId: string }>("sessions.create", {
+        key: `agent:${id}:dashboard:knowledge-memory-switch-${intent.id}`,
         agentId: id,
         displayName: scribeLabel(scribe),
         surface: "plugin-dock",
@@ -235,20 +236,46 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
           });
           continue;
         }
-        if (result.status === "timeout" && result.endedAt === undefined) {
-          await sendScribeOnce(host, snapshot, session.key, id, setup, text, intent.id);
-          continue;
-        }
-        if (result.status !== "ok") {
+        const replayed = result.status === "timeout" && result.endedAt === undefined;
+        if (replayed) {
+          const replay = await sendScribeOnce(
+            host,
+            snapshot,
+            session.key,
+            id,
+            setup,
+            text,
+            intent.id,
+          );
+          if (replay.status !== "ok") {
+            continue;
+          }
+        } else if (result.status !== "ok") {
           throw incomplete();
         }
         let report = statusFromText(result.terminalReply?.text ?? "");
-        if (!result.terminalReply) {
-          const history = await host.request<{
-            messages?: unknown[];
-            olderCursor?: string;
-          }>("chat.history", { sessionKey: session.key, agentId: id, limit: 100 });
+        if (replayed || !result.terminalReply) {
+          const history = await host.request<
+            Parameters<typeof memoryReport>[3] & {
+              sessionInfo?: ScribeSnapshot["session"] & { hasActiveRun?: boolean };
+            }
+          >("chat.history", { sessionKey: session.key, agentId: id, limit: 100 });
+          const current = history.sessionInfo;
+          if (
+            replayed &&
+            (!current ||
+              current.sessionId !== session.sessionId ||
+              current.lastRunId !== runId ||
+              current.status !== "done" ||
+              current.hasActiveRun !== false ||
+              history.inFlightRun)
+          ) {
+            continue;
+          }
           report = (await memoryReport(host, session, id, history, true, runId)).result;
+          if (replayed && !report && (!Array.isArray(history.messages) || history.olderCursor)) {
+            throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
+          }
         }
         if (report?.state !== "done") {
           throw incomplete();
@@ -285,7 +312,7 @@ function sendScribeOnce(
     setup.scribe === "memory" && "sources" in setup.options
       ? { kind: "memory", sources: setup.options.sources }
       : setup.scribe;
-  return host.request<{ runId: string }>("chat.send", {
+  return host.request<{ runId: string; status?: string }>("chat.send", {
     sessionKey,
     agentId,
     ...(setup.scribe === "memory" && snapshot.session?.sessionId

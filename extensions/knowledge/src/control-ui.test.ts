@@ -210,34 +210,43 @@ it.each([
   },
 );
 
-it.each([
-  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
-  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
-  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
-])("resumes accepted imports and describes partial failures ($name)", async (scenario) => {
-  const { name, identityName, snapshotName, label } = scenario;
-  const resume = name === "Birch Grove";
+function memoryImportFixture(
+  names: { name?: string; identityName?: string; snapshotName?: string } = {},
+  resume = false,
+) {
+  const { name, identityName, snapshotName } = names;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
   const sessions = new Map<string, { key: string; sessionId: string }>();
+  const creationReceipts = new Map<string, { key: string; expiresAt: number }>();
+  const creates: Record<string, unknown>[] = [];
   const sends: Record<string, unknown>[] = [];
   const inputs: Record<string, unknown>[] = [];
-  const liveWait = Promise.withResolvers<unknown>();
-  let recovery: "live" | "failed" | undefined;
-  let recoveryWaits = 0;
-  let failureReplays = 0;
-  let preflights = 0;
-  let queued = resume;
-  let disconnected = !resume;
-  let stopped = false;
-  let terminalLost = false;
+  const state = {
+    now: 0,
+    creationReceiptMisses: 0,
+    liveWait: Promise.withResolvers<unknown>(),
+    recovery: undefined as "live" | "failed" | "done" | undefined,
+    recoveryAgent: "birch",
+    replayStatus: undefined as "ok" | "in_flight" | undefined,
+    recoveryWaits: 0,
+    failureReplays: 0,
+    preflights: 0,
+    queued: resume,
+    disconnected: !resume,
+    stopped: false,
+    terminalLost: false,
+    birchReport: "needs attention" as string | undefined,
+    historyState: "done" as "done" | "running" | "unknown",
+    historyFailure: undefined as "initial" | "older" | undefined,
+  };
   const request = async (method: string, params: Record<string, unknown>) => {
     if (method === "memory.knowledgeImport.state") {
       return { intent: { id: "switch-attempt", agents: ["ember", "birch"] } };
     }
     if (method === "plugins.sessionAction") {
       if (params.actionId === "scribe_preflight") {
-        preflights += 1;
+        state.preflights += 1;
       }
       return {
         ok: true,
@@ -254,31 +263,67 @@ it.each([
       };
     }
     if (method === "sessions.create") {
-      const key = String(params.idempotencyKey);
-      if (!sessions.has(key)) {
-        sessions.set(key, {
-          key: `agent:${String(params.agentId)}:dock:${sessions.size}`,
-          sessionId: key,
-        });
+      creates.push(params);
+      const receipt = creationReceipts.get(String(params.idempotencyKey));
+      if (receipt && receipt.expiresAt > state.now) {
+        return sessions.get(receipt.key);
       }
+      state.creationReceiptMisses += 1;
+      const key =
+        typeof params.key === "string"
+          ? params.key
+          : `agent:${String(params.agentId)}:dashboard:generated-${sessions.size}`;
+      if (!sessions.has(key)) {
+        sessions.set(key, { key, sessionId: `session-${sessions.size}` });
+      }
+      creationReceipts.set(String(params.idempotencyKey), {
+        key,
+        expiresAt: state.now + 5 * 60_000,
+      });
       return sessions.get(key);
     }
     if (method === "chat.history") {
       const runId = inputs.find((input) => input.sessionKey === params.sessionKey)?.idempotencyKey;
+      const recovering = state.recovery && params.agentId === state.recoveryAgent;
+      if (
+        recovering &&
+        !params.inputRunIds &&
+        (state.historyFailure === "initial" || params.cursor)
+      ) {
+        throw new Error("Report history unavailable");
+      }
+      const active = recovering && state.historyState === "running";
+      const report = params.agentId === "ember" ? "done" : state.birchReport;
       return {
-        inputReceipts: runId ? [{ runId, cancelled: stopped && params.agentId === "birch" }] : [],
+        inputReceipts: runId
+          ? [{ runId, cancelled: state.stopped && params.agentId === "birch" }]
+          : [],
+        ...(recovering && state.historyState === "unknown"
+          ? {}
+          : {
+              sessionInfo: {
+                ...sessions.get(String(params.sessionKey)),
+                lastRunId: active ? undefined : runId,
+                status: active ? "running" : "done",
+                hasActiveRun: Boolean(active),
+                activeRunIds: active ? [runId] : [],
+              },
+            }),
+        ...(active ? { inFlightRun: { runId } } : {}),
+        ...(recovering && state.historyFailure === "older" ? { olderCursor: "older-report" } : {}),
         messages: runId
           ? [
-              {
-                role: "assistant",
-                __openclaw: { runId },
-                content: [
-                  {
-                    type: "text",
-                    text: `Scribe status: ${params.agentId === "ember" ? "done" : "needs attention"} — Files checked.`,
-                  },
-                ],
-              },
+              ...(report && !(recovering && state.historyFailure === "older")
+                ? [
+                    {
+                      role: "assistant",
+                      __openclaw: { runId },
+                      content: [
+                        { type: "text", text: `Scribe status: ${report} — Files checked.` },
+                      ],
+                    },
+                  ]
+                : []),
               {
                 role: "assistant",
                 __openclaw: { runId: "unrelated-run" },
@@ -293,42 +338,48 @@ it.each([
       const accepted = inputs.find((input) => input.idempotencyKey === params.idempotencyKey);
       if (accepted) {
         expect(params).toEqual(accepted);
-        if (recovery === "failed" && params.agentId === "birch") {
-          failureReplays += 1;
+        if (state.recovery === "failed" && params.agentId === state.recoveryAgent) {
+          state.failureReplays += 1;
           throw Object.assign(new Error("This message failed."), {
             gatewayCode: "UNAVAILABLE",
             details: { reason: "chat-input-failed" },
           });
         }
-        return { runId: params.idempotencyKey, status: recovery === "live" ? "in_flight" : "ok" };
+        return {
+          runId: params.idempotencyKey,
+          status: state.replayStatus ?? (state.recovery === "live" ? "in_flight" : "ok"),
+        };
       }
       inputs.push(params);
       return { runId: params.idempotencyKey };
     }
     if (method === "agent.wait") {
-      if (queued) {
-        queued = false;
+      if (state.queued) {
+        state.queued = false;
         return { status: "pending" };
       }
-      if (!disconnected) {
-        disconnected = true;
+      if (!state.disconnected) {
+        state.disconnected = true;
         throw new Error("Connection closed");
       }
-      if (recovery && String(params.runId).includes("agent:birch:")) {
-        recoveryWaits += 1;
-        if (recoveryWaits === 1) {
+      if (state.recovery && String(params.runId).includes(`agent:${state.recoveryAgent}:`)) {
+        state.recoveryWaits += 1;
+        if (state.recoveryWaits === 1) {
           return { status: "timeout" };
         }
-        if (recovery === "failed") {
+        if (state.recovery === "failed") {
           throw new Error("Accepted failed import waited again without native reconciliation.");
         }
-        return liveWait.promise;
+        if (state.recovery === "done") {
+          throw new Error("Completed import waited again instead of reading its exact-run report.");
+        }
+        return state.liveWait.promise;
       }
-      if (terminalLost) {
+      if (state.terminalLost) {
         return { status: "ok" };
       }
-      const state = String(params.runId).includes("agent:ember:") ? "done" : "needs attention";
-      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
+      const report = String(params.runId).includes("agent:ember:") ? "done" : state.birchReport;
+      return { status: "ok", terminalReply: { text: `Scribe status: ${report} — Files checked.` } };
     }
     throw new Error(method);
   };
@@ -342,39 +393,55 @@ it.each([
   });
   const invoke = () =>
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal });
+  return { invoke, state, sessions, creates, sends, inputs };
+}
+
+it.each([
+  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
+  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
+])("resumes accepted imports and describes partial failures ($name)", async (scenario) => {
+  const { label } = scenario;
+  const resume = scenario.name === "Birch Grove";
+  const { invoke, state, sessions, creates, sends, inputs } = memoryImportFixture(scenario, resume);
   if (resume) {
     await expect(invoke()).rejects.toThrow("Connection closed");
+    state.now += 5 * 60_000 + 1;
   }
   await expect(invoke()).rejects.toThrow(`${label} couldn’t finish copying memories`);
   expect(sessions.size).toBe(2);
   expect(inputs).toMatchObject(
     ["ember", "birch"].map((agentId, index) => ({
       agentId,
-      sessionKey: `agent:${agentId}:dock:${index}`,
-      expectedSessionId: `knowledge:memory-switch:switch-attempt:${agentId}`,
+      sessionKey: `agent:${agentId}:dashboard:knowledge-memory-switch-switch-attempt`,
+      expectedSessionId: `session-${index}`,
       toolBindings: {
         knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
       },
     })),
   );
   if (resume) {
-    stopped = true;
+    state.now += 5 * 60_000 + 1;
+    state.stopped = true;
+    const sentBeforeStop = sends.length;
     await expect(invoke()).rejects.toThrow(`${label} couldn’t finish copying memories`);
-    stopped = false;
-    terminalLost = true;
+    expect(sends).toHaveLength(sentBeforeStop);
+    expect(inputs).toHaveLength(2);
+    state.stopped = false;
+    state.terminalLost = true;
     await expect(invoke()).rejects.toThrow(`${label} couldn’t finish copying memories`);
-    terminalLost = false;
-    recovery = "live";
+    state.terminalLost = false;
+    state.recovery = "live";
     let settled = false;
     const pending = Promise.resolve(invoke())
       .catch((error: unknown) => error)
       .finally(() => {
         settled = true;
       });
-    await vi.waitFor(() => expect(recoveryWaits).toBe(2));
+    await vi.waitFor(() => expect(state.recoveryWaits).toBe(2));
     expect(settled).toBe(false);
     expect(inputs).toHaveLength(2);
-    liveWait.resolve({
+    state.liveWait.resolve({
       status: "ok",
       terminalReply: { text: "Scribe status: needs attention — Files checked." },
     });
@@ -382,19 +449,82 @@ it.each([
       name: "MemoryImportError",
       message: expect.stringContaining(`${label} couldn’t finish copying memories`),
     });
-    recovery = "failed";
-    recoveryWaits = 0;
+    state.recovery = "failed";
+    state.recoveryWaits = 0;
     await expect(invoke()).rejects.toMatchObject({
       name: "MemoryImportError",
       message: expect.stringContaining(`${label} couldn’t finish copying memories`),
     });
-    expect(failureReplays).toBe(1);
-    expect(recoveryWaits).toBe(1);
+    expect(state.failureReplays).toBe(1);
+    expect(state.recoveryWaits).toBe(1);
   }
   expect(sessions.size).toBe(2);
   expect(inputs).toHaveLength(2);
-  expect(preflights).toBe(2);
+  expect(state.preflights).toBe(2);
+  expect(state.creationReceiptMisses).toBe(resume ? 5 : 2);
+  expect(creates.every((create) => create.surface === "plugin-dock")).toBe(true);
+  expect(creates.every((create) => create.model === undefined)).toBe(true);
   expect(sends).toHaveLength(resume ? 4 : 2);
+  expect(sends.every((send) => send.model === undefined)).toBe(true);
+  expect(sends.every((send) => send.requireIdle === undefined)).toBe(true);
+  expect(sends.every((send) => send.retryAbortedAttempt === undefined)).toBe(true);
+});
+
+it("recovers completed exact-run imports when native wait cannot restore the result", async () => {
+  const { invoke, state, sessions, inputs, sends } = memoryImportFixture({}, true);
+  state.queued = false;
+  state.birchReport = "done";
+  await expect(invoke()).rejects.toThrow("Connection closed");
+  expect(inputs).toHaveLength(1);
+  state.recovery = "done";
+  state.recoveryAgent = "ember";
+  await expect(invoke()).resolves.toBeUndefined();
+  expect(state.recoveryWaits).toBe(1);
+  expect(inputs).toHaveLength(2);
+  expect(sessions.size).toBe(2);
+  expect(sends).toHaveLength(3);
+  expect(state.preflights).toBe(2);
+
+  state.recoveryAgent = "birch";
+  for (const report of ["needs attention", undefined]) {
+    state.recoveryWaits = 0;
+    state.birchReport = report;
+    await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+    expect(state.recoveryWaits).toBe(1);
+  }
+  state.birchReport = "done";
+  for (const failure of ["initial", "older"] as const) {
+    state.historyFailure = failure;
+    state.recoveryWaits = 0;
+    await expect(invoke()).rejects.not.toMatchObject({ name: "MemoryImportError" });
+    expect(state.recoveryWaits).toBe(1);
+  }
+  state.historyFailure = undefined;
+  state.recovery = "live";
+  state.replayStatus = "ok";
+  for (const historyState of ["running", "unknown"] as const) {
+    state.historyState = historyState;
+    state.recoveryWaits = 0;
+    state.liveWait = Promise.withResolvers<unknown>();
+    let settled = false;
+    const pending = Promise.resolve(invoke())
+      .catch((error: unknown) => error)
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await vi.waitFor(() => expect(state.recoveryWaits).toBe(2));
+      expect(settled).toBe(false);
+    } finally {
+      state.liveWait.resolve({ status: "ok", terminalReply: { text: "Scribe status: done" } });
+      await pending;
+    }
+    expect(await pending).toBeUndefined();
+  }
+  expect(inputs).toHaveLength(2);
+  expect(sessions.size).toBe(2);
+  expect(state.preflights).toBe(2);
+  expect(sends).toHaveLength(9);
   expect(sends.every((send) => send.model === undefined)).toBe(true);
   expect(sends.every((send) => send.requireIdle === undefined)).toBe(true);
   expect(sends.every((send) => send.retryAbortedAttempt === undefined)).toBe(true);
