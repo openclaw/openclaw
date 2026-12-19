@@ -7,6 +7,10 @@ const enChatToolLabels = {
       subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
       subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",
       subagentResult: "Subagent result",
+      statusNote: {
+        fastModeOff: "Fast mode turned off for the rest of this run",
+        fastModeOn: "Fast mode is back on for the next run",
+      },
       patch: {
         move: "Move {source} → {path}",
         add: "Add {path}",
