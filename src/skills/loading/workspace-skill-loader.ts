@@ -71,6 +71,7 @@ type WorkspaceSkillLoadOptions = {
 };
 
 type LocalWorkspaceSkillLoadOptions = WorkspaceSkillLoadOptions & {
+  trackSyncedContent?: boolean;
   gatewayOnly?: boolean;
 };
 
@@ -243,6 +244,7 @@ async function prepareCapturedWorkspaceSkillEntries(
         status: opts?.status,
       },
       {
+        trackSyncedContent: opts?.trackSyncedContent,
         watch: opts?.watch !== false && opts?.config?.skills?.load?.watch !== false,
         plan: {
           input: preparedPlan.input,
@@ -297,6 +299,7 @@ async function prepareCapturedWorkspaceSkillEntries(
       status: opts?.status,
     },
     {
+      trackSyncedContent: opts?.trackSyncedContent,
       watch: opts?.watch !== false && opts?.config?.skills?.load?.watch !== false,
       plan: { input: preparedPlan.input, scope: "gateway" },
     },

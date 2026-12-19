@@ -112,6 +112,7 @@ export type SkillsDiscoveryInput =
         key: string;
         environment: SkillsDiscoveryEnvironment;
         selection: SkillsDiscoverySourceSelection;
+        trackSyncedContent?: boolean;
       }>;
       path: string | undefined;
     }

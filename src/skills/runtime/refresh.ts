@@ -66,6 +66,7 @@ type Source = {
   workspaceDir: string;
   environment: SkillsDiscoveryEnvironment;
   watch: boolean;
+  trackSyncedContent?: boolean;
   dirty: boolean;
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
@@ -206,6 +207,11 @@ function scanDirtySources(): Promise<void> {
       if (!selected.length) {
         return;
       }
+      const syncedWorkspaces = new Set(
+        [...state.sources.values()]
+          .filter((source) => source.trackSyncedContent)
+          .map((source) => source.workspaceDir),
+      );
       const resourceVersions = new Map(
         selected.map(([, source]) => [
           source.workspaceDir,
@@ -225,6 +231,7 @@ function scanDirtySources(): Promise<void> {
               key,
               environment: source.environment,
               selection: source.selection,
+              trackSyncedContent: syncedWorkspaces.has(source.workspaceDir),
             })),
             path: process.env.PATH,
           },
@@ -348,7 +355,11 @@ function scanDirtySources(): Promise<void> {
   return state.pending;
 }
 
-async function registerSource(selection: SkillsDiscoverySourceSelection, watch?: boolean) {
+async function registerSource(
+  selection: SkillsDiscoverySourceSelection,
+  watch?: boolean,
+  trackSyncedContent?: boolean,
+) {
   if (state.closing) {
     await state.closing;
   }
@@ -388,6 +399,14 @@ async function registerSource(selection: SkillsDiscoverySourceSelection, watch?:
     state.sources.delete(key);
     state.sources.set(key, source);
   }
+  if (trackSyncedContent && !source.trackSyncedContent) {
+    source.trackSyncedContent = true;
+    for (const peer of state.sources.values()) {
+      if (peer.workspaceDir === source.workspaceDir && !peer.syncedContentDigest) {
+        peer.dirty = true;
+      }
+    }
+  }
   observeSource(source);
   return { key, source };
 }
@@ -412,17 +431,28 @@ async function publishRegisteredSource(
     });
   }
   if (!retried && source.retiredBy === "refresh") {
-    return publishRegisteredSource(await registerSource(source.selection, source.watch), true);
+    return publishRegisteredSource(
+      await registerSource(source.selection, source.watch, source.trackSyncedContent),
+      true,
+    );
   }
   return readRegisteredSource(registration);
 }
 
 export async function prepareLocalSkillSources(
   request: WorkspaceSkillSourceRequest,
-  options: { watch?: boolean; plan?: SkillsDiscoverySourceSelection["plan"] } = {},
+  options: {
+    watch?: boolean;
+    plan?: SkillsDiscoverySourceSelection["plan"];
+    trackSyncedContent?: boolean;
+  } = {},
 ): Promise<WorkspaceSkillSources> {
   return publishRegisteredSource(
-    await registerSource({ kind: "selected", request, plan: options.plan }, options.watch),
+    await registerSource(
+      { kind: "selected", request, plan: options.plan },
+      options.watch,
+      options.trackSyncedContent,
+    ),
   );
 }
 

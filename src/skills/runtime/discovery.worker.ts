@@ -109,11 +109,15 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
   }
 }
 
+const MAX_DISCOVERY_DIGEST_BYTES = 8n * 1024n * 1024n;
+
 async function digestSyncedSkillTree(
   root: string,
+  trackSyncedContent: boolean,
 ): Promise<{ digest: string; stamp: string } | undefined> {
   const hash = createHash("sha256");
   const stamp = createHash("sha256");
+  let bytes = 0n;
   const visit = async (file: string, relative: string): Promise<void> => {
     if (!shouldSyncSkillPath(file)) {
       return;
@@ -128,6 +132,10 @@ async function digestSyncedSkillTree(
     } else if (stat.isSymbolicLink()) {
       hash.update(`link\0${relative}\0${await fs.readlink(file)}\0`);
     } else if (stat.isFile()) {
+      bytes += stat.size;
+      if (!trackSyncedContent && bytes > MAX_DISCOVERY_DIGEST_BYTES) {
+        throw new Error("Skill exceeds the discovery fingerprint budget");
+      }
       const { digest } = await sha256File(file, { maxBytes: Number(stat.size) });
       hash.update(`file\0${relative}\0${stat.mode}\0${digest}\0`);
     }
@@ -267,7 +275,10 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   }
   const pluginCache = createPluginCache();
   const sourceReads = new Map<string, SkillSourceReadBatch>();
-  const syncedTreeDigests = new Map<string, ReturnType<typeof digestSyncedSkillTree>>();
+  const syncedTreeDigests = new Map<
+    string,
+    { tracked: boolean; result: Awaited<ReturnType<typeof digestSyncedSkillTree>> }
+  >();
   const plans = new Map<string, ReturnType<typeof resolveInputPlan>>();
   const selectPlan = (sourceInput: SkillsSourcePlanInput) => {
     const key = JSON.stringify(sourceInput);
@@ -277,7 +288,7 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   };
   return (async () => {
     const results: SkillsDiscoveryResult[] = [];
-    for (const { key, environment, selection } of request.requests) {
+    for (const { key, environment, selection, trackSyncedContent = false } of request.requests) {
       applyEnvironment(environment);
       const { plan: resolvedPlan, agentSkillContainers } =
         selection.kind === "planned"
@@ -340,16 +351,19 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
       const syncedDigests: Array<[string, string]> = [];
       const syncedStamps: string[] = [];
       for (const root of [...syncedRoots].toSorted()) {
-        let digest = syncedTreeDigests.get(root);
-        if (!digest) {
-          digest = digestSyncedSkillTree(root);
-          syncedTreeDigests.set(root, digest);
+        let cached = syncedTreeDigests.get(root);
+        if (!cached || (!cached.result && trackSyncedContent && !cached.tracked)) {
+          cached = {
+            tracked: trackSyncedContent,
+            result: await digestSyncedSkillTree(root, trackSyncedContent),
+          };
+          syncedTreeDigests.set(root, cached);
         }
-        const observed = await digest;
-        if (observed) {
-          syncedDigests.push([root, observed.digest]);
-          syncedStamps.push(observed.stamp);
+        if (!cached.result) {
+          break;
         }
+        syncedDigests.push([root, cached.result.digest]);
+        syncedStamps.push(cached.result.stamp);
       }
       results.push({
         key,

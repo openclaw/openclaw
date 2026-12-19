@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256File } from "@openclaw/fs-safe/durability";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -38,6 +39,10 @@ import { closeSkillsWatchers, refreshSkillsDiscovery } from "./refresh.js";
 const worker = vi.hoisted(() =>
   vi.fn<(input: unknown) => SkillsDiscoveryOutput | Promise<SkillsDiscoveryOutput>>(),
 );
+vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openclaw/fs-safe/durability")>();
+  return { ...actual, sha256File: vi.fn(actual.sha256File) };
+});
 vi.mock("../../infra/worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/worker-task-server.js")>()),
   serveWorkerTasks: (handler: (input: unknown) => SkillsDiscoveryOutput) =>
@@ -329,6 +334,31 @@ it("reads shared skill roots once per scan while retaining workspace entries and
       1,
     );
   }
+});
+
+it("lists a skill without opening a large run log or publishing a partial sync fingerprint", async () => {
+  const root = temporary.make("skills-scan-log-");
+  const skills = path.join(root, "skills");
+  await write(skills, "guide", "Guide");
+  const runs = path.join(skills, "guide", "runs");
+  await fs.mkdir(runs);
+  const log = path.join(runs, "history.jsonl");
+  await fs.writeFile(log, "");
+  await fs.truncate(log, 8 * 1024 * 1024);
+  const input = selected(root, [{ dir: skills, source: "openclaw-workspace", tier: "workspace" }]);
+  const [result] = await scan([input]);
+  expect(result!.sources.entries.map(facts)).toEqual([["guide", "Guide"]]);
+  expect(vi.mocked(sha256File).mock.calls.map(([file]) => file)).not.toContain(log);
+  expect(result!.syncedContentDigest).toBeUndefined();
+  expect(result!.syncedContentStamp).toBeUndefined();
+
+  const [inventory, sandbox] = await scan([
+    input,
+    { ...input, key: "sandbox", trackSyncedContent: true },
+  ]);
+  expect(inventory!.syncedContentDigest).toBeUndefined();
+  expect(sandbox!.syncedContentDigest).toBeDefined();
+  expect(vi.mocked(sha256File).mock.calls.filter(([file]) => file === log)).toHaveLength(1);
 });
 
 it("keeps shared-root file limits and hardlink policies separate within a scan", async () => {
