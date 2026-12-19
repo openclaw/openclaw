@@ -1303,12 +1303,16 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
     try { return { held: holdDependencyCache(lock, entry, anchor), retired }; }
     catch (holdError) { return { held: false, retired, holdError }; }
   });
-  try {
-    for (const path of retired) rmSync(path, { recursive: true, force: true });
-  } catch (error) { warnCollection(error); }
+  for (const path of retired) {
+    try { rmSync(path, { recursive: true, force: true }); }
+    catch (error) { warnCollection(error); }
+  }
   if (holdError) throw holdError;
   const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
     if (holdDependencyCache(lock, entry, anchor)) return;
+    if (typeof assertDependencyInstallSpace !== "function") {
+      throw new Error("Authenticated dependency helpers cannot check installation capacity. Refresh origin/main or select a matching installed tooling donor before retrying.");
+    }
     assertDependencyInstallSpace(cache);
     return stageDependencyCache(lock, entry, anchor);
   });

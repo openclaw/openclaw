@@ -1763,8 +1763,17 @@ export function sweepDependencyCaches() {
     return;
   }
   const retired = withDependencyCacheLock(cache, (lock) => collectUnusedDependencyCaches(lock));
+  const failures = [];
   for (const path of retired) {
-    rmSync(path, { recursive: true, force: true });
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) {
+    throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
   }
 }
 

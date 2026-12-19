@@ -13,6 +13,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -109,7 +110,7 @@ fs.appendFileSync(${JSON.stringify(join(root, "installed"))}, 'install\\n');
 `,
     { mode: 0o700 },
   );
-  const preload = (readings, refuseRemoval = false) =>
+  const preload = (readings, refuseRemoval = false, blockedRetired = "") =>
     "data:text/javascript," +
     encodeURIComponent(`
 import assert from 'node:assert/strict';
@@ -117,8 +118,18 @@ import fs from 'node:fs';
 import cp from 'node:child_process';
 import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
-if (process.argv[1] === '-' || process.argv[1] === undefined) {
+if (process.argv[1] === '-' || process.argv[1] === undefined || process.argv[1] === ${JSON.stringify(lifetime)}) {
 const readings = ${JSON.stringify(readings)}; let calls = 0;
+if (${JSON.stringify(blockedRetired)}) {
+  const remove = fs.rmSync;
+  fs.rmSync = (path, options) => {
+    if (String(path).startsWith(${JSON.stringify(join(root, ".cache/openclaw/pr-dependencies/v3/retired-"))})) {
+      fs.appendFileSync(${JSON.stringify(join(root, "retire-attempts"))}, String(path) + '\\n');
+      if (path === ${JSON.stringify(blockedRetired)}) throw Object.assign(new Error('fixture retirement denied'), {code:'EACCES'});
+    }
+    return remove(path, options);
+  };
+}
 const repo = ${JSON.stringify(repo)}, revision = ${JSON.stringify(revision)};
 const git = (args) => {
   const [option, cwd, command, ...rest] = args;
@@ -207,7 +218,7 @@ test(
     writeFileSync(join(anchor, "package.json"), readFileSync(join(f.repo, "package.json")));
     const fd = openSync(anchor, "r");
     const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
-    const run = (readings) =>
+    const run = (readings, helper = lifetime) =>
       measured(
         f.run(
           process.execPath,
@@ -220,7 +231,7 @@ test(
             f.repo,
             join(anchor, "node_modules"),
             f.revision,
-            lifetime,
+            helper,
           ],
           {
             input: bootstrap,
@@ -248,14 +259,37 @@ test(
           false,
         );
       }
+      const older = join(f.root, "older-helper");
+      mkdirSync(older);
+      for (const name of ["cache-lifetime.mjs", "git-invocation.mjs"]) {
+        symlinkSync(resolve("scripts/pr-lib", name), join(older, name));
+      }
+      const source = readFileSync(owner, "utf8");
+      assert.ok(source.includes("export function assertDependencyInstallSpace("));
+      writeFileSync(
+        join(older, "materialize-dependencies.mjs"),
+        source.replace(
+          "export function assertDependencyInstallSpace(",
+          "function assertDependencyInstallSpace(",
+        ),
+      );
+      const olderLifetime = join(older, "cache-lifetime.mjs");
+      const unsupported = run([], olderLifetime);
+      assert.equal(unsupported.status, 1);
+      assert.match(unsupported.stderr, /Refresh origin\/main.*matching installed tooling donor/);
+      assert.equal(existsSync(join(f.root, "installed")), false);
+      assert.equal(
+        readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
+        false,
+      );
       succeeded(run([floor, floor]), "cold install");
       const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
       assert.equal(entries.length, 1);
       rmSync(join(anchor, "node_modules"), { recursive: true });
-      const hit = run([]);
+      const hit = run([], olderLifetime);
       succeeded(hit, "cache or donor hit");
       assert.match(hit.stderr, /capacity-probes=0/);
-      const projected = run([]);
+      const projected = run([], olderLifetime);
       succeeded(projected, "existing projection");
       assert.match(projected.stderr, /capacity-probes=0/);
       assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
@@ -301,7 +335,7 @@ test(
         wrapper.indexOf("\n# Select trusted wrapper code"),
       );
       assert.ok(functions.startsWith("pr_collect_dependencies() {"));
-      const runBootstrap = (readings, expected = readings) =>
+      const runBootstrap = (readings, expected = readings, blockedRetired = "") =>
         measured(
           f.run(
             "/bin/bash",
@@ -329,7 +363,7 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
               env: {
                 ...f.env,
                 OPENCLAW_PR_GIT: "/usr/bin/git",
-                NODE_OPTIONS: "--import=" + f.preload(readings),
+                NODE_OPTIONS: "--import=" + f.preload(readings, false, blockedRetired),
               },
             },
           ),
@@ -363,13 +397,19 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
           db.close();
         }
       });
-      const blocked = runBootstrap([]);
+      const blocked = runBootstrap([], [], retired[4]);
       assert.equal(blocked.status, 1);
       assert.match(blocked.stderr, /installation ledger differs; retain installation/);
+      assert.match(blocked.stderr, /Warning:.*fixture retirement denied/);
+      assert.deepEqual(
+        readFileSync(join(f.root, "retire-attempts"), "utf8").trim().split("\n"),
+        retired.slice(4),
+      );
+      assert.equal(existsSync(retired[4]), true);
       assert.equal(
         retired.filter(existsSync).length,
-        0,
-        "drain four selected retirements before refusing the unfinished hold",
+        1,
+        "one failed retirement must not block the other three selected paths",
       );
       assert.deepEqual(identity(requested), before);
       assert.equal(existsSync(oldOnly), true);
@@ -382,6 +422,48 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
     } finally {
       closeSync(fd);
     }
+  },
+);
+
+test(
+  "frozen installs standalone collection drains later selected paths after a refusal",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    const api = await import(pathToFileURL(lifetime));
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    const retired = [];
+    api.withDependencyCacheLock(cache, () => {
+      const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+      try {
+        for (let index = 0; index < 5; index++) {
+          const path = join(cache, `retired-${index}`);
+          mkdirSync(path, { mode: 0o700 });
+          retired.push(path);
+          const stat = lstatSync(path, { bigint: true });
+          db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+          ).run(
+            path,
+            index.toString(16).padStart(64, "0"),
+            ...["dev", "ino", "uid", "mode"].map((name) => String(stat[name])),
+          );
+        }
+      } finally {
+        db.close();
+      }
+    });
+    const result = measured(
+      f.run(process.execPath, ["--import", f.preload([], false, retired[0]), lifetime, "collect"]),
+      [],
+    );
+    succeeded(result);
+    assert.match(result.stderr, /Warning:.*fixture retirement denied/);
+    assert.deepEqual(
+      readFileSync(join(f.root, "retire-attempts"), "utf8").trim().split("\n"),
+      retired.slice(0, 4),
+    );
+    assert.deepEqual(retired.filter(existsSync), [retired[0], retired[4]]);
   },
 );
 
