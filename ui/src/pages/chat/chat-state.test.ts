@@ -55,6 +55,7 @@ import {
   emitGatewayEvent,
   renderedTranscript,
 } from "./chat-state.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { scheduleControlUiAfterPaint } from "./performance.ts";
@@ -591,16 +592,12 @@ describe("canonical session message recovery", () => {
       state,
       "steer-b",
       1,
-      {
-        role: "user",
-        content: "Steer A",
-        __openclaw: {
-          id: "steer-b",
-          idempotencyKey: "run-b:user",
-          seq: 1,
-          steerTargetRunId: "run-a",
-        },
-      },
+      untimedMessage("user", "Steer A", {
+        id: "steer-b",
+        idempotencyKey: "run-b:user",
+        seq: 1,
+        steerTargetRunId: "run-a",
+      }),
       { clientRunId: "run-b", hasActiveRun: true },
     );
 
@@ -911,6 +908,29 @@ describe("canonical session message recovery", () => {
 });
 
 describe("chat state render lifecycle", () => {
+  it.each([
+    [
+      { name: "  Buns  ", avatar: "🦞" },
+      { userName: "Buns", userAvatar: "🦞" },
+    ],
+    [
+      { name: "  ", avatar: "https://example.com/avatar.png" },
+      { userName: null, userAvatar: null },
+    ],
+  ])("loads normalized local identity when opening chat with %j", (stored, expected) => {
+    const storage = createStorageMock();
+    storage.setItem("openclaw.control.user.v1", JSON.stringify(stored));
+    vi.stubGlobal("localStorage", storage);
+
+    const state = createPageState(
+      createChatPageStateContext(),
+      { afterCommit: () => () => {} },
+      { dispatchEvent: () => true },
+    );
+
+    expect(state).toMatchObject(expected);
+  });
+
   it("publishes queued-edit retention without rendering and preserves the edit token", () => {
     const changed = vi.fn();
     const awaitDomCommit = vi.fn(async () => true);

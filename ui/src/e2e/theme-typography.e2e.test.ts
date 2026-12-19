@@ -318,7 +318,7 @@ suite.define(() => {
 
     await page.locator('.shell-skip-link[href="#control-ui-main"]').focus();
     await page.keyboard.press("ControlOrMeta+Shift+,");
-    await waitForControlUiRoute(page, { pathname: "/settings/appearance", routeId: "appearance" });
+    await waitForControlUiRoute(page, { pathname: "/settings/profile", routeId: "profile" });
     await expectChrome(pageColor);
     await page.goBack();
     await page.locator(".agent-chat__composer-combobox textarea").waitFor();
@@ -382,7 +382,7 @@ suite.define(() => {
     await expectChrome(canvasColor);
     await page.locator('.shell-skip-link[href="#control-ui-main"]').focus();
     await page.keyboard.press("ControlOrMeta+Shift+,");
-    await waitForControlUiRoute(page, { pathname: "/settings/appearance", routeId: "appearance" });
+    await waitForControlUiRoute(page, { pathname: "/settings/profile", routeId: "profile" });
     await expectChrome(pageColor);
     await page.goBack();
     await page.locator(".new-session-page__message").waitFor();

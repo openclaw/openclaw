@@ -774,9 +774,18 @@ async function resumeRestartStore(
           );
         } else {
           let failed = false;
+          let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
           try {
-            const memoryImport = marker.memoryImport;
+            const memoryImport = marker.memoryImport && {
+              kind: marker.memoryImport.kind,
+              sources: marker.memoryImport.sources.filter((source) => source !== "dreams"),
+            };
+            if (memoryImport?.sources.length === 0) {
+              throw new Error(
+                "The selected diary is no longer available. Choose another source in Knowledge.",
+              );
+            }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
             const operatorSource = selectRestartResumeOperatorSource(entry, marker);
             authority = await prepareSessionSystemTurnAuthority({
@@ -838,6 +847,7 @@ async function resumeRestartStore(
                 },
               }));
             const unresolved = checked?.pendingShellCalls;
+            pendingShellCalls = unresolved?.calls.length;
             const originalRoute =
               unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             const showProgress =
@@ -892,14 +902,14 @@ async function resumeRestartStore(
             authority = undefined;
             await accepted;
             replacement = memoryImport ? receipt.settled : undefined;
-            summary.record(agentId, sessionKey, "resumed");
+            summary.record(agentId, sessionKey, "resumed", pendingShellCalls);
           } catch (error) {
             signal.throwIfAborted();
             if (admissionStage === "shell-recovery") {
               throw error;
             }
             if (pendingShell) {
-              await pauseInterruptedShellTurn({
+              pendingShellCalls = await pauseInterruptedShellTurn({
                 target: { ...target, agentId, sessionKey },
                 entry,
                 marker,
@@ -923,7 +933,7 @@ async function resumeRestartStore(
               signal,
               log,
             });
-            summary.record(agentId, sessionKey, "admission-failed");
+            summary.record(agentId, sessionKey, "admission-failed", pendingShellCalls);
           }
           const acknowledge = () =>
             acknowledgeRestartResumeMarker(

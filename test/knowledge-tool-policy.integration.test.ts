@@ -118,7 +118,7 @@ it("prioritizes correction alongside new saves and their supporting reads", asyn
   );
 });
 
-async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMORY.md") {
+async function openImport(text: string) {
   const f = await register();
   const workspace = f.f.root;
   vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
@@ -127,7 +127,7 @@ async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMOR
   });
   const stores = createPluginStateRuntimeStores("knowledge", () => {});
   Object.assign(f.f.api.runtime.state, stores);
-  const sources = name === "DREAMS.md" ? (["dreams"] as const) : (["memory-md"] as const);
+  const sources = ["memory-md"] as const;
   const work = new MemoryScribeWork(sources);
   Object.assign(f.context, {
     workspaceDir: workspace,
@@ -136,7 +136,7 @@ async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMOR
       knowledge_memory_import_progress: work.observe,
     },
   });
-  const file = { path: name, sha256: createHash("sha256").update(text).digest("hex") };
+  const file = { path: "MEMORY.md", sha256: createHash("sha256").update(text).digest("hex") };
   await writeFile(path.join(workspace, file.path), text);
   const checkpoints = stores.openKeyedStoreV2<string>(
     { namespace: "memory-import-progress", retention: "retained" },
@@ -345,6 +345,21 @@ async function openDailyImport(excerpt: string, note = "memory/2026-11-09-handov
   };
   return { f, start, check, submit, note };
 }
+
+it.each([".", "dreams.md"])(
+  "excludes legacy root diaries from configured memory notes for %s",
+  async (extraPath) => {
+    const { f, start, note } = await openDailyImport("Ordinary note.", "memory/dreams.md");
+    for (const name of ["DREAMS.md", "dreams.md"]) {
+      await writeFile(path.join(f.f.root, name), "Retired diary.");
+    }
+    f.context.config = { memory: { search: { enabled: false, extraPaths: [extraPath] } } };
+    start();
+    expect(await f.tool(progress, { operation: "check" })).toMatchObject({
+      files: [{ path: note }],
+    });
+  },
+);
 
 const datedDelivery = "The courier arrived on 2026-11-08.";
 const statedVisit = "On 2026-11-09, the courier arrived.";
@@ -743,53 +758,67 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   expect(inventory.completed).toEqual([file.path]);
 });
 
-it("refreshes the checked hash when DREAMS.md changes before the final page", async () => {
-  const { f, workspace, work } = await openImport("Old diary entry.", "DREAMS.md");
+it("refreshes the checked hash when MEMORY.md changes before the final page", async () => {
+  const { f, workspace, work } = await openImport("Old check-in.");
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
     work.observe({ completed: [], readPage }),
   );
-  await read.execute("original", { path: "DREAMS.md" });
-  await writeFile(path.join(workspace, "DREAMS.md"), "New inventory entry.");
+  await read.execute("original", { path: "MEMORY.md" });
+  await writeFile(path.join(workspace, "MEMORY.md"), "Routine check started.");
   const inventory = await f.tool(progress, { operation: "check" });
   expect(inventory.nextAction).toContain("Call OpenClaw’s read tool");
   const [file] = inventory.files;
-  await writeFile(path.join(workspace, file.path), "Edited diary entry.");
+  await writeFile(path.join(workspace, file.path), "Routine check finished.");
   const page = await read.execute("edited", { path: file.path });
   const readReceipt = expectDefined(
     page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
-    "edited diary receipt",
+    "edited note receipt",
   );
-  const stale = await f.tool(progress, { operation: "complete", file, readReceipt });
-  expect(stale.completed).toEqual([]);
+  const complete = {
+    operation: "complete",
+    file,
+    readReceipt,
+    result: { noDurableFacts: "Only a routine check." },
+  };
+  await expect(f.tool(progress, complete)).rejects.toThrow("Check MEMORY.md again before saving");
   const check = { operation: "check", files: [{ path: file.path }] };
-  expect(stale.nextAction).toContain(JSON.stringify(check));
+  expect(work.continueIncomplete(work.report())).toContain(JSON.stringify(check));
   const refreshed = await f.tool(progress, check);
   expect(refreshed.files[0].sha256).not.toBe(file.sha256);
-  expect(
-    await f.tool(progress, { operation: "complete", file: refreshed.files[0], readReceipt }),
-  ).toMatchObject({ completed: [file.path] });
+  expect(await f.tool(progress, { ...complete, file: refreshed.files[0] })).toMatchObject({
+    completed: [file.path],
+  });
 });
 
-it("discards the receipt when a recheck finds DREAMS.md missing", async () => {
-  const text = "Diary entry.";
-  const { f, workspace, work } = await openImport(text, "DREAMS.md");
-  const check = { operation: "check", files: [{ path: "DREAMS.md" }] };
+it("discards the receipt when a recheck finds MEMORY.md missing", async () => {
+  const text = "Routine check finished.";
+  const { f, workspace, work } = await openImport(text);
+  const check = { operation: "check", files: [{ path: "MEMORY.md" }] };
   const [file] = (await f.tool(progress, check)).files;
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
     work.observe({ completed: [], readPage }),
   );
-  const page = await read.execute("diary", { path: file.path });
+  const page = await read.execute("note", { path: file.path });
   const readReceipt = expectDefined(
     page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
-    "diary receipt",
+    "note receipt",
   );
-  const diary = path.join(workspace, file.path);
-  await unlink(diary);
+  const note = path.join(workspace, file.path);
+  await unlink(note);
   expect((await f.tool(progress, check)).files).toEqual([]);
-  const stale = await f.tool(progress, { operation: "complete", file, readReceipt });
-  await writeFile(diary, text);
+  const complete = {
+    operation: "complete",
+    file,
+    readReceipt,
+    result: { noDurableFacts: "Only a routine check." },
+  };
+  await writeFile(note, text);
   const restored = await f.tool(progress, check);
-  expect([stale.completed, restored.completed]).toEqual([[], []]);
+  expect(restored.files).toEqual([file]);
+  expect(await f.tool(progress, complete)).toMatchObject({
+    completed: [],
+    nextAction: expect.stringContaining("Call OpenClaw’s read tool"),
+  });
 });
 
 it.each([false, true])(

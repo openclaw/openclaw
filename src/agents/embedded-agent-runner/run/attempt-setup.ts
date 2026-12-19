@@ -484,12 +484,12 @@ export function installEmbeddedAttemptContextGuards(input: {
         "context" | "previousRequest" | "fixedTokenPressure"
       >,
     ) => {
-      const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
+      const pressure = estimateProjectedRequestTokenPressure({
         ...request,
         model: attempt.model,
       });
-      await publishEmbeddedRequestContext(attempt, estimatedPromptTokens);
-      return estimatedPromptTokens;
+      await publishEmbeddedRequestContext(attempt, pressure.estimatedPromptTokens);
+      return pressure;
     },
     getAfterTurnCheckpoint: () => afterTurnCheckpoint,
     recordCacheTouch: cacheTouch.recordCacheTouch,
