@@ -9,14 +9,6 @@ import {
 } from "./openai-completions.test-support.js";
 import { expectReplaceAppendText, type TextOrDelta } from "./openai-stream-cases.test-support.js";
 
-// Regression for the completions-stream half of the partial-snapshot aliasing
-// defect (sibling of openai-responses-stream-partial-aliasing.test.ts):
-// `text_start` carries `partial: output` — the transport's live
-// AssistantMessage — and content deltas mutate `currentBlock.text` in place
-// before the delta event is pushed. A consumer that replaces state with
-// event.partial then appends the delta double-applies it. Mirror of the
-// production capture regression on the responses route.
-
 const model: Model<"openai-completions"> = makeCompletionsModel({
   provider: "volcengine-plan",
   id: "deepseek-v4-flash",
@@ -42,8 +34,6 @@ describe("openai completions stream partial snapshots", () => {
     );
 
     expectReplaceAppendText(events, WIRE_TEXT);
-    // Snapshot contract: text blocks are detached (never the transport's
-    // live objects).
     const liveBlocks = new Set(output.content);
     let sawText = false;
     for (const event of events) {

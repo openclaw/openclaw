@@ -1,4 +1,3 @@
-// Prepare worker-backed SDK fixtures before the timed first-stream lifecycle cases.
 import "openclaw/plugin-sdk/provider-transport-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";

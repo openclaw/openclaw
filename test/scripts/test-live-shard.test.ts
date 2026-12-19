@@ -79,6 +79,37 @@ it.each([
   expect(select(alias)).toEqual(members.flatMap(select).toSorted((a, b) => a.localeCompare(b)));
 });
 
+it("requires frozen OpenAI long-context evidence only in the primary OpenAI profile", () => {
+  const historical = "src/gateway/gateway-openai-long-context.live.test.ts";
+  const models = "src/gateway/gateway-models.profiles.live.test.ts";
+  const files = [models, historical];
+  const profiles = "native-live-src-gateway-profiles";
+  expect(live.selectLiveShardFiles("native-live-src-gateway-core", files)).toEqual([]);
+  expect(live.selectLiveShardFiles(profiles, files)).toEqual(files);
+  for (const other of ["google", "openai-api-default", "openai-gpt56-ultra"]) {
+    expect(live.selectLiveShardFiles(profiles, files, `${profiles}-${other}`)).toEqual([models]);
+  }
+  const suite = `${profiles}-openai`;
+  const selected = live.selectLiveShardFiles(profiles, files, suite);
+  expect(selected).toEqual(files);
+  const prepared = live.resolveLiveShardPreparation(selected, suite);
+  const { env } = live.buildLiveShardSpawnParams({}, process.platform, prepared?.runtimeEnv);
+  expect(env).toEqual({
+    ...runtimeEnv,
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT: "1",
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE: "full",
+  });
+  expect(live.resolveLiveShardPreparation([models], suite)?.runtimeEnv).toEqual(runtimeEnv);
+  const passed = reportFile(models, "passed");
+  expectReport(
+    report(1, 2, passed, reportFile(historical, "pending")),
+    `selected live test files had no passing assertions: ${historical}`,
+    selected,
+    env,
+  );
+  expectReport(report(2, 2, passed, reportFile(historical, "passed")), undefined, selected, env);
+});
+
 it("rejects unknown shard names", () => {
   expect(() => live.selectLiveShardFiles("native-live-missing")).toThrow(
     /Unknown live test shard/u,
@@ -197,6 +228,76 @@ it("requires live shard report evidence for each selected file", () => {
   expectReport(report(1, 1), "is missing testResults file evidence.", [ACP_FILE]);
 });
 
+it("reports only the 2026.11.34 native Decision credential gap without counting a pass", () => {
+  const root = createTempDir("openclaw-live-shard-");
+  const version = (value: string) =>
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version: value }),
+    );
+  version("2026.11.34");
+  const file = "test/decision-index-providers.live.test.ts";
+  const other = "test/other.live.test.ts";
+  const entry = (name: string, status: string) => ({ name, assertionResults: [{ status }] });
+  const env = { GITHUB_ACTIONS: "true", OPENCLAW_LIVE_SUITE_ID: "native-live-test" };
+  const decision = {
+    name: file,
+    status: "passed",
+    assertionResults: ["celeris", "fastino", "nace", "perplexity-decisions"].map((provider) => ({
+      status: "skipped",
+      title: `evaluates a synthetic batch through native ${provider}`,
+    })),
+  };
+  const passed = entry(other, "passed");
+  const payload = {
+    ...report(1, 5, passed, decision),
+    success: true,
+    numFailedTests: 0,
+    numFailedTestSuites: 0,
+  };
+  const check = (
+    overrides: Record<string, unknown> = {},
+    inputs: NodeJS.ProcessEnv = {},
+    files = [other, file],
+  ) =>
+    live.validateLiveShardReportPayload({ ...payload, ...overrides }, files, root, {
+      ...env,
+      ...inputs,
+    });
+  expect(check()).toEqual({ ok: true, unexercised: file });
+  for (const key of ["CELERIS_API_KEY", "FASTINO_API_KEY", "NACE_API_KEY", "PERPLEXITY_API_KEY"]) {
+    expect(check({}, { [key]: "false" }).ok).toBe(false);
+  }
+  expect(check({}, { OPENCLAW_LIVE_SUITE_ID: "other" }).ok).toBe(false);
+  expect(check({}, { GITHUB_ACTIONS: "false" }).ok).toBe(false);
+  expect(check({}, { OPENCLAW_LIVE_TEST: "0" }).ok).toBe(false);
+  expect(check({ success: false }).ok).toBe(false);
+  expect(check({ numFailedTests: 1 }).ok).toBe(false);
+  expect(check({ numFailedTestSuites: 1 }).ok).toBe(false);
+  expect(check({ testResults: [passed, decision, decision] }).ok).toBe(false);
+  expect(check({ testResults: [passed] }).ok).toBe(false);
+  expect(check({ testResults: [entry(other, "skipped"), decision] }).ok).toBe(false);
+  const third = entry("test/third.live.test.ts", "skipped");
+  expect(check({ testResults: [passed, decision, third] }, {}, [other, file, third.name]).ok).toBe(
+    false,
+  );
+  const [first, ...rest] = decision.assertionResults;
+  for (const assertionResults of [
+    rest,
+    [...rest, { ...first, title: "unrelated" }],
+    [...rest, { ...first, status: "failed" }],
+    [...rest, { ...first, status: "todo" }],
+    [...rest, { ...first, status: "" }],
+  ]) {
+    expect(check({ testResults: [passed, { ...decision, assertionResults }] }).ok).toBe(false);
+  }
+  expect(
+    check({ testResults: [passed, entry(file, "passed")] }, { CELERIS_API_KEY: "fixture" }),
+  ).toEqual({ ok: true });
+  version("2026.11.35");
+  expect(check().ok).toBe(false);
+});
+
 it.each([
   ["extensions/agentsapi/agentsapi-harness.live.test.ts", "OPENCLAW_LIVE_AGENTSAPI"],
   ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
@@ -296,8 +397,6 @@ it.skipIf(process.platform === "win32")(
 
     try {
       writeFakePnpm(fakePnpmPath);
-      // Give the real shard selector an APNs-only inventory: readiness must belong
-      // to the live-test child, not a build prerequisite of another infra test.
       fs.mkdirSync(path.join(root, "src/infra"), { recursive: true });
       fs.writeFileSync(path.join(root, "src/infra/push-apns-http2.live.test.ts"), "");
       const startedRunner = spawn(
@@ -356,7 +455,6 @@ it.skipIf(process.platform === "win32")(
         code: null,
         signal: "SIGTERM",
       });
-      // The fixture writes before exit; the runner joins its child before re-raising.
       expect(fs.readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
       for (const pid of pids) {
         await waitForProcessExit(pid, signal);
@@ -366,15 +464,12 @@ it.skipIf(process.platform === "win32")(
         if (runner?.pid && isProcessAlive(runner.pid)) {
           runner.kill("SIGTERM");
         }
-        // Join before removing the receipts needed for cancellation cleanup.
         await runnerClosed;
       } finally {
-        // Read durable ownership even when test cancellation interrupted readiness.
         pids = pidPaths.map(
           (file, index) =>
             pids[index] || (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0),
         );
-        // A failed shim join must not skip cleanup of already observed descendants.
         for (const pid of pids) {
           if (pid && isProcessAlive(pid)) {
             process.kill(pid, "SIGKILL");

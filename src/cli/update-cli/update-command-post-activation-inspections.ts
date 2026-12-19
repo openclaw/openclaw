@@ -29,10 +29,6 @@ import {
 
 const POST_ACTIVATION_INSPECTIONS_STEP = "post-activation doctor inspections";
 
-/**
- * Runs the optional Doctor inspections that the update Doctor deferred out of the
- * stopped window. The Gateway is already serving; findings stay advisory.
- */
 export async function runPostActivationInspections(params: {
   root: string;
   gatewayReady: boolean;
@@ -61,7 +57,6 @@ export async function runPostActivationInspections(params: {
     return incomplete("Gateway readiness was not verified");
   }
   try {
-    // The last target Doctor owns this policy; the replaced parent graph does not.
     const inlineReceipt = params.result.postUpdate?.plugins?.doctorLint?.deferredInspectionCheckIds;
     const selectors = UpdateDoctorDeferredInspectionCheckIdsSchema.safeParse(
       inlineReceipt !== undefined
@@ -92,7 +87,6 @@ export async function runPostActivationInspections(params: {
       return incomplete("updated OpenClaw entrypoint not found");
     }
     const execution = await withOwnedManagedUpdateEnv(params.ownedManagedUpdateEnv, () => {
-      // An operator lint against the running install, not another update phase.
       const baseEnv = stripGatewayServiceMarkerEnv(
         disableUpdatedPackageCompileCacheEnv(process.env),
       );
@@ -134,7 +128,6 @@ export async function runPostActivationInspections(params: {
       { maxLength: Number.MAX_SAFE_INTEGER },
     );
     step.stderrTail = formatCommandOutput(stderr, 2_000);
-    // Lint exits 1 when it reports a warning; any other outcome left checks unfinished.
     if (
       (execution.code !== 0 && execution.code !== 1) ||
       execution.termination !== "exit" ||
@@ -153,7 +146,6 @@ export async function runPostActivationInspections(params: {
     if (report.checksRun !== new Set(checkIds).size) {
       return incomplete("the target lint did not run every deferred inspection");
     }
-    // An empty pending set proves every deferred check ran, including advisory findings.
     step.deferredInspectionCheckIds = [];
     const warnings = report.doctorLintFindings
       .filter((finding) => finding.severity !== "info")

@@ -40,6 +40,25 @@ final class NativeToolSettingsModelsTests: XCTestCase {
         XCTAssertEqual(NativeToolSection<NativeInstalledPlugin>.plugins(Array(plugins[0...1])).map(\.id), ["enabled"])
     }
 
+    func testMCPArtworkRequiresOneEnabledOwnerFromTheGateway() throws {
+        let plugins = try Self.plugins([
+            ["id": "tasks", "enabled": true, "state": "enabled"],
+            [
+                "id": "owner",
+                "enabled": true,
+                "state": "enabled",
+                "mcpAuth": [["serverName": "tracker"], ["serverName": "shared"]],
+            ],
+            ["id": "other", "enabled": true, "state": "enabled", "mcpAuth": [["serverName": "shared"]]],
+            ["id": "disabled", "enabled": false, "state": "disabled", "mcpAuth": [["serverName": "old"]]],
+        ])
+        let inventory = NativeInstalledPluginsReport(plugins: plugins, mutationAllowed: false)
+        XCTAssertEqual(inventory.mcpPluginID(for: "tracker"), "owner")
+        XCTAssertNil(inventory.mcpPluginID(for: "shared"))
+        XCTAssertNil(inventory.mcpPluginID(for: "old"))
+        XCTAssertNil(inventory.mcpPluginID(for: "tasks"))
+    }
+
     func testSkillsPutUnavailableLast() throws {
         let skills = try Self.skills([
             ("github", false, true, []),

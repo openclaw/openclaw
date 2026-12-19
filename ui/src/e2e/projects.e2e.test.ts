@@ -55,7 +55,6 @@ const projects = [
 ];
 
 async function capture(page: Page, name: string) {
-  // Let dialog and menu transitions finish so the proof shows settled surfaces.
   await page.evaluate(() =>
     Promise.all(document.getAnimations().map((animation) => animation.finished)),
   );
@@ -106,7 +105,6 @@ suite.define(() => {
         .waitFor();
       const tabs = page.getByRole("tablist", { name: "Session sections" }).getByRole("tab");
       expect(await tabs.allTextContents()).toEqual(["Sessions", "Projects", "Worktrees"]);
-      // The hub header names the page; the list adds no second heading.
       expect(await page.locator(".settings-section__heading").count()).toBe(0);
       expect(await page.locator(".session-list__heading").allTextContents()).toEqual([
         "Repositories2",

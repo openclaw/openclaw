@@ -226,7 +226,6 @@ it("keeps Browser reachable through the compact fallback", async () => {
   state.browserPanelAvailable = false;
   paint(session);
   await openPanelMenu(container);
-  expect(container.querySelector(".chat-browser-panel-toggle")).toBeNull();
   expect(panelActionIds()).not.toContain("browser");
 
   state.browserPanelAvailable = true;

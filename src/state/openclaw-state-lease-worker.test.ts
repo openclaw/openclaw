@@ -63,7 +63,6 @@ it.each(["renewed", "replaced", "expired", "refused"] as const)(
       },
       { kind: "state-lease-expiry", identity, observation: observation.buffer },
     );
-    // Service the real private-port grant at the native wait, without sleeping.
     vi.spyOn(Atomics, "wait").mockImplementation(() => {
       admission.service();
       return "ok";

@@ -17,8 +17,6 @@ import { icon, type IconName } from "./ui-icons.js";
 
 export { accessText, storeLabel, storeOf, type Names } from "./store-entries.js";
 
-/** Agent viewing selector and the viewed agent's store context (spec §8.1).
- * Selecting an agent only changes what is viewed. */
 export function storeBar(
   snapshot: Snapshot,
   viewing: string,
@@ -56,7 +54,6 @@ export function storeBar(
   return bar;
 }
 
-/** Reading-view placeholder for a store that is not ready to read. */
 export function storeNotice(
   entry: StoreEntry | undefined,
   state: string,
@@ -97,7 +94,6 @@ const SECTIONS: [SettingsSection, IconName][] = [
   ["status", "activity"],
   ["maintenance", "calendarClock"],
 ];
-/** Settings shell: section navigation plus a content slot the caller fills. */
 export function settingsShell(
   section: SettingsSection,
   go: (section: SettingsSection) => void,
@@ -131,7 +127,6 @@ export function settingsShell(
   return { root, slot };
 }
 
-/** Stores & sharing: assignments table and store inventory (spec §8.2). */
 export function storesSection(
   snapshot: Snapshot,
   viewing: string,
@@ -228,7 +223,6 @@ export function storesSection(
   return root;
 }
 
-// Change… menu. It renders in the top layer (popover), so the table never clips it.
 function changeMenu(
   snapshot: Snapshot,
   agentId: string,
@@ -306,7 +300,6 @@ function changeMenu(
     if (!menu.matches(":popover-open")) {
       return;
     }
-    // Anchor to the trigger; the top layer ignores table overflow clipping.
     const box = trigger.getBoundingClientRect(),
       width = Math.min(300, window.innerWidth - 16);
     menu.style.width = `${width}px`;
@@ -333,7 +326,6 @@ function changeMenu(
   return wrap;
 }
 
-/** Vault status facts for the viewed agent's store. */
 export function vaultFacts(rows: [string, string | Node][]) {
   const grid = el("dl", undefined, "knowledge-surface knowledge-facts");
   for (const [key, value] of rows) {
@@ -348,7 +340,6 @@ export function vaultFacts(rows: [string, string | Node][]) {
 }
 
 type Maintenance = FeatureOutput<FullOutputContract, "maintenance_status">;
-/** Scheduled maintenance: schedule, next and last pass, and each store's result (spec §11). */
 export function maintenanceSection(status: Maintenance, when: (iso: string) => string) {
   const root = el("div");
   const schedule = status.configError

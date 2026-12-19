@@ -1,13 +1,3 @@
-/**
- * Synthetic native lifecycle owner, including receipt production; no transport/production claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-lifecycle-rehome-measure.ts
- *   --output <fresh-directory> --baseline <commit> [--payload-bytes 524288]
- * Pins only the baseline deletion worker; unchanged dependencies are shared. Reversible samples
- * use the real outer transaction and roll back after receipt construction. A/A controls precede
- * five counterbalanced pairs; allocation is sampled separately, excluding native SQLite memory.
- * Acceptance: identical survivors and retained windows, no survivor CTE inside the candidate
- * writer, lower median/p95 hold, and no >20% CPU/allocation regression beyond A/A spread.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -31,7 +21,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
 } from "../../src/state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -244,11 +234,7 @@ inspector.connect();
 async function measure(arm: "base" | "candidate", label: string, allocations = false) {
   global.gc!();
   if (allocations) {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const cpu = process.threadCpuUsage();
   const start = performance.now();

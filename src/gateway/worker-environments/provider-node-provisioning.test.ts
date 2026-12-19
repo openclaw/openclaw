@@ -255,7 +255,6 @@ it.each([false, true])(
 it("overlaps worker installation and repository registration with recorded snapshot-fork timings", async () => {
   vi.useFakeTimers();
   const f = fixture();
-  // S2 worker install and the observed interval from its completion to provision's end.
   const installationMs = 13_585;
   const registrationMs = 13_436;
   f.options.ensureNodeWorkerBundle = async () => {

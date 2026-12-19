@@ -29,7 +29,6 @@ it("starts the failure cooldown when the failed MCP request settles", async () =
     } else if (message.method === "tools/call") {
       calls += 1;
       if (calls <= 3) {
-        // The third request takes 45s, within its configured 120s request budget.
         if (calls === 3) {
           elapsed += 45_000;
         }

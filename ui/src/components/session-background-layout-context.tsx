@@ -12,7 +12,6 @@ export const SessionBackgroundLayoutContext = createContext<{
   register: (target: SessionBackgroundLayoutTarget) => () => void;
 } | null>(null);
 
-/** Each draft owns the geometry used by its background. */
 export function SessionBackgroundLayoutScope(props: { children: JSX.Element }) {
   const [targets, setTargets] = createSignal<readonly SessionBackgroundLayoutTarget[]>([], {
     ownedWrite: true,
@@ -29,7 +28,6 @@ export function SessionBackgroundLayoutScope(props: { children: JSX.Element }) {
   );
 }
 
-/** Capture the scope during setup; attach the actual element through its renderer ref. */
 export function createBackgroundLayoutRef(kind: SessionBackgroundLayoutTarget["kind"]) {
   const scope = useContext(SessionBackgroundLayoutContext);
   return elementRef((element: HTMLElement) => scope?.register({ kind, element }));

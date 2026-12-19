@@ -9,7 +9,6 @@ type Position = { binding: string; start: number; end: number | null; offset: nu
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const encode = (cursor: Position) => Buffer.from(JSON.stringify(cursor)).toString("base64url");
 
-// Cursors select positions only: authority always comes from the current record and scope.
 function position(root: string, input: EvidenceReadInput): Position {
   const binding = hash(JSON.stringify([root, input.id, input.path, input.sha256]));
   if (!input.cursor) {
@@ -39,7 +38,6 @@ function position(root: string, input: EvidenceReadInput): Position {
   return p;
 }
 
-/** Read one UTF-8 passage with bounded memory; validate the entire source before returning text. */
 export function readEvidence(
   root: string,
   record: LoadedRecord,
@@ -69,7 +67,6 @@ export function readEvidence(
       text = "",
       pendingCR = "",
       used = 0;
-    // Keep only the requested page plus one character to protect surrogate-pair boundaries.
     const collect = (part: string) => {
       if (line < p.start || (p.end !== null && line > p.end)) {
         return;
@@ -101,7 +98,6 @@ export function readEvidence(
         }
       }
     };
-    // Hash and decode the same guarded descriptor, including bytes beyond the requested passage.
     while (used < size) {
       const n = fs.readSync(fd, bytes, 0, Math.min(bytes.length, size - used), used);
       if (!n) {

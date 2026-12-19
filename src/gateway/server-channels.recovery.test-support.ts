@@ -49,7 +49,7 @@ export function registerChannelAutostartRecoveryTests({
     manager.setAutostartSuppression(suppression);
     return { manager, startAccount, suppression };
   }
-  it.each(["exited-run abort", "manual stop", "recovery stop"] as const)(
+  it.each(["exited-run abort", "manual stop", "recovery stop", "gateway close"] as const)(
     "settles restart backoff after %s",
     async (cause) => {
       const createLifetime = accountLifetime.createChannelAccountLifetime;
@@ -61,13 +61,17 @@ export function registerChannelAutostartRecoveryTests({
           controllers.push(lifetime.abort);
           return lifetime;
         });
-      const { manager, startAccount } = install(async (context) => {
-        if (controllers.length === 1) {
-          return;
-        }
-        context.setStatus(channelReadyPatch({ accountId: context.accountId }));
-        await stayRunning(context);
-      });
+      let closing = false;
+      const { manager, startAccount } = install(
+        async (context) => {
+          if (controllers.length === 1) {
+            return;
+          }
+          context.setStatus(channelReadyPatch({ accountId: context.accountId }));
+          await stayRunning(context);
+        },
+        { isClosing: () => closing },
+      );
 
       try {
         await manager.startChannels();
@@ -82,6 +86,8 @@ export function registerChannelAutostartRecoveryTests({
         }
         if (cause === "exited-run abort") {
           exitedRun.abort();
+        } else if (cause === "gateway close") {
+          closing = true;
         } else {
           await manager.stopChannel("discord", DEFAULT_ACCOUNT_ID, {
             manual: cause === "manual stop",

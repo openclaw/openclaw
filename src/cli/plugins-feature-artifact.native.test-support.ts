@@ -81,12 +81,10 @@ async function fixture() {
   directories.push(parent);
   const rootDir = path.join(parent, "draft-review");
   await fs.cp(pristineRoot, rootDir, { recursive: true, verbatimSymlinks: true });
-  // Preserve the per-path module cache established by the original build before case mutations.
   await loadToolPlugin({ rootDir, entryPath: path.join(rootDir, "dist/index.js") });
   return { rootDir, parent };
 }
 
-// node:test owns registration completion and failure reporting.
 function runCases<T>(
   cases: readonly T[],
   name: (value: T) => string,
@@ -155,8 +153,6 @@ void describe("plugin artifact authoring", () => {
     await extract({ file: archive, cwd: sourceExtracted, strict: true });
     const sourcePackageRoot = path.join(sourceExtracted, "package");
     const sourceEntryPath = path.join(sourcePackageRoot, "dist/index.js");
-    // A separate plugin extraction exercises transformation while its SDK stays
-    // on the canonical source host graph.
     const sourceLoaded = withPluginCache(createPluginCache(), () =>
       getCachedPluginModuleLoader({
         modulePath: sourceEntryPath,
@@ -296,7 +292,6 @@ export default Object.assign(defineToolPlugin({ id: ${JSON.stringify(id)}, name:
         tools: [{ name: "artifact_echo", optional: true }],
       });
       if (setup) {
-        // Keep plugin entry evaluation independent while reusing the native host SDK.
         const sourceExtracted = path.join(parent, "source-extracted");
         await fs.mkdir(sourceExtracted);
         await extract({ file: archive, cwd: sourceExtracted, strict: true });

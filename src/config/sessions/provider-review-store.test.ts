@@ -147,7 +147,6 @@ it.each(["default", "shared"] as const)(
         expect((await compare(selectedTarget, undefined, newer)).providerReview).toBeUndefined();
         expect(entry()).toMatchObject(original);
         expect([entry()?.providerReview, pauseError(entry())]).toEqual([undefined, undefined]);
-        // Preparation itself is not execution; retain the original no-host-execution contract.
         sql.calls.slice(1).forEach((method) => expect(method).not.toHaveBeenCalled());
       } finally {
         sharing.release();

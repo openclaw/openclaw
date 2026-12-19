@@ -2,10 +2,6 @@ import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry
 import type { SessionTranscriptTargetParams } from "openclaw/plugin-sdk/session-transcript-runtime";
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
-// CLI-runtime recalls dispatch through a fresh CLI process (spawn + MCP
-// handshake + tool roundtrips); measured runs take 14-20s, so the plain
-// default budget would time out most of them. Explicit timeoutMs config
-// always wins over this default.
 export const DEFAULT_CLI_RUNTIME_RECALL_TIMEOUT_MS = 45_000;
 export const DEFAULT_AGENT_ID = "main";
 export const DEFAULT_MAX_SUMMARY_CHARS = 220;
@@ -92,9 +88,6 @@ export const DEFAULT_TRANSCRIPT_READ_MAX_LINES = 2_000;
 export const DEFAULT_TRANSCRIPT_READ_MAX_BYTES = 50 * 1024 * 1024;
 export const TIMEOUT_PARTIAL_DATA_GRACE_MS = 500;
 export const HOOK_TIMEOUT_RECOVERY_GRACE_MS = TIMEOUT_PARTIAL_DATA_GRACE_MS + 1_000;
-// Optional trigger lookup must give up strictly before the preflight
-// watchdog fires, or the watchdog skips the whole invocation instead of
-// letting model recall continue without trigger context.
 export const TRIGGER_LOOKUP_SETTLE_RESERVE_MS = 50;
 export const MAX_ACTIVE_MEMORY_SEARCH_QUERY_CHARS = 480;
 export const TERMINAL_MEMORY_SEARCH_POLL_INTERVAL_MS = 25;
@@ -154,7 +147,6 @@ export type ResolvedActiveRecallPluginConfig = {
   promptOverride?: string;
   promptAppend?: string;
   timeoutMs: number;
-  /** True when timeoutMs is the built-in default rather than operator config. */
   timeoutMsIsDefault: boolean;
   setupGraceTimeoutMs: number;
   queryMode: "message" | "recent" | "full";

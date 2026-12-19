@@ -12,6 +12,36 @@ async function collectWarnings(cfg: OpenClawConfig): Promise<string[]> {
 }
 
 describe("synologyChatDoctor", () => {
+  it("repairs pairing at both scopes without changing allowlists or supported policies", async () => {
+    const cfg = {
+      channels: {
+        "synology-chat": {
+          dmPolicy: "pairing",
+          allowedUserIds: ["123"],
+          accounts: {
+            work: { dmPolicy: "pairing", allowedUserIds: "456" },
+            empty: { dmPolicy: "pairing", allowedUserIds: [] },
+            open: { dmPolicy: "open", allowedUserIds: ["*"] },
+            disabled: { dmPolicy: "disabled" },
+            inherited: { botName: "NAS" },
+          },
+        },
+      },
+    } satisfies OpenClawConfig;
+    const repair = synologyChatDoctor.normalizeCompatibilityConfig?.({ cfg });
+    expect(repair?.config.channels?.["synology-chat"]).toEqual({
+      dmPolicy: "allowlist",
+      allowedUserIds: ["123"],
+      accounts: {
+        ...cfg.channels["synology-chat"].accounts,
+        work: { dmPolicy: "allowlist", allowedUserIds: "456" },
+        empty: { dmPolicy: "allowlist", allowedUserIds: [] },
+      },
+    });
+    expect(repair?.changes).toHaveLength(3);
+    expect(cfg.channels["synology-chat"].dmPolicy).toBe("pairing");
+  });
+
   it("reports an attachment-only setup gap without calling the account unconfigured", async () => {
     const warnings = await collectWarnings({
       channels: {

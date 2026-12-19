@@ -54,7 +54,6 @@ async function createAcquisitionPeer(
     const completion = (async () => {
       await nativeStop.call(this, stopOptions);
       socketStopped.resolve();
-      // Hold completion after the real socket stop, never instead of stopping it.
       await stopRelease.promise;
       if (options.stopError) {
         throw options.stopError;
@@ -79,7 +78,6 @@ async function createAcquisitionPeer(
   });
   context.onTestFinished(async () => {
     stopRelease.resolve();
-    // Retain every native client even if acquisition fails before handoff.
     try {
       const results = await Promise.allSettled(
         [...clients].map((client) => nativeStop.call(client, { timeoutMs: 1_000 })),
@@ -242,8 +240,6 @@ it("suppresses a cancelled acquisition's late hello while rollback has not start
     const pong = once(connection.socket, "pong", { signal: AbortSignal.timeout(1_000) });
     peer.sendHello(connection);
     connection.socket.ping("after-late-hello");
-    // The roundtrip follows hello on the same live socket; no native stop can
-    // conceal a late callback while the verifier still holds the rollback.
     await pong;
     expect(onHelloOk).not.toHaveBeenCalled();
     expect(handedOff).not.toHaveBeenCalled();
@@ -282,3 +278,17 @@ it("registers failed acquisition rollback before stop and retains its separate f
 });
 
 const rollbackError = new Error("synthetic failure after native client stop");
+
+it("reports the pre-hello close even when client rollback fails", async (context) => {
+  const peer = await createAcquisitionPeer(context, { stopError: rollbackError });
+  const acquisition = peer.acquire();
+  const { socket } = await peer.connection;
+  socket.close(1000);
+  const primary =
+    "Acquisition peer closed (1000):  [pre-hello socketOpened=true connectRequestSent=true]";
+  await expect(acquisition).rejects.toMatchObject({
+    message: expect.stringContaining(primary),
+    cause: expect.objectContaining({ message: primary }),
+    errors: [expect.objectContaining({ message: primary }), rollbackError],
+  });
+});

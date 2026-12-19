@@ -88,12 +88,9 @@ async function listenSmsTestServer(server: ReturnType<typeof createServer>): Pro
 afterEach(async () => {
   const failures: unknown[] = [];
   const fixtures = heldFixtures.splice(0);
-  // Stop cancellation cannot join a non-cooperative callback. Release its test gate
-  // and join the actual producer before removing the queue's state directory.
   for (const fixture of fixtures) {
     fixture.retire();
   }
-  // Snapshot each next stage only after the previous one joins late acquisitions.
   for (const callbacks of [
     () => fixtures.map((fixture) => fixture.drain),
     () => disposers.splice(0).toReversed(),
@@ -187,7 +184,6 @@ describe("createSmsIngressSpool", () => {
           });
           return await saveRemoteMedia({
             ...options,
-            // The guard resolves Twilio before the loopback fetch override runs.
             lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
             fetchImpl: async (_url, init) =>
               await fetch(`${mediaOrigin}/twilio-media`, {
@@ -352,8 +348,6 @@ describe("createSmsIngressSpool", () => {
       },
       drain: async () => {
         await lifetime.cleanup();
-        // This is supplemental monitor settlement, not a replacement for the
-        // exact callback join above after the monitor's non-waiting stop.
         await spool?.waitForIdle();
       },
     });

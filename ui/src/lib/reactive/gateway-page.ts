@@ -3,12 +3,10 @@ import { GatewayPageBinding, type GatewayPageBindingOptions } from "../gateway-p
 
 export type { GatewayPageChange } from "../gateway-page-binding.ts";
 
-/** Solid lifetime and reactive reads for the shared connection/request owner. */
 export function useGatewayPage(options: GatewayPageBindingOptions) {
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const binding = new GatewayPageBinding(() => setRevision((value) => value + 1), options);
   let connected = false;
-  // The binding owns synchronous request retirement; only source identity is reactive.
   createEffect(options.getGateway, (gateway) => {
     if (connected) {
       binding.refresh(gateway ?? null);

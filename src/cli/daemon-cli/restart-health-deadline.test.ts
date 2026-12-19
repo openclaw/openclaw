@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import {
   createGatewayRestartDeadline,
   GatewayRestartDeadlineError,
@@ -310,10 +311,7 @@ describe("shared restart observation deadline", () => {
 });
 
 describe("work excluded from the deadline", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it("does not spend the budget on excluded work, then keeps counting", async () => {
     let now = 0;
@@ -322,7 +320,6 @@ describe("work excluded from the deadline", () => {
     const deadline = createGatewayRestartDeadline({ timeoutMs: 1_000 });
     try {
       now = 400;
-      // Five seconds of separately bounded work would have expired a 1 s budget.
       const result = await deadline.exclude(async () => {
         now = 5_400;
         await vi.advanceTimersByTimeAsync(5_000);
@@ -334,7 +331,6 @@ describe("work excluded from the deadline", () => {
       now = 6_000;
       await vi.advanceTimersByTimeAsync(600);
       expect(deadline.signal.aborted).toBe(true);
-      // An expired budget stays expired.
       const late = vi.fn(async () => "late");
       await expect(deadline.exclude(late)).rejects.toBeInstanceOf(GatewayRestartDeadlineError);
       expect(late).not.toHaveBeenCalled();

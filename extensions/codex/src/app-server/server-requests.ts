@@ -23,7 +23,6 @@ export type CodexServerRequestHandler = (
 
 type ServerRequest = Parameters<CodexServerRequestHandler>[0];
 
-/** Physical-client owner for inbound requests, cancellation, and response deadlines. */
 export class CodexServerRequests {
   readonly handlers = new Set<CodexServerRequestHandler>();
   private readonly refreshWork = new AsyncWorkScope();
@@ -108,7 +107,6 @@ export class CodexServerRequests {
       ) {
         return;
       }
-      // The admitted owner sets one execution budget; later progress cannot reset it.
       executionTimeoutResolved = true;
       if (executionTimeoutMs === null) {
         clearTimeout(timeout);
@@ -138,9 +136,6 @@ export class CodexServerRequests {
       return undefined;
     };
     try {
-      // Auth recovery belongs to the retained physical client, not the turn
-      // whose stdio handles delivered this request. Keep tool/approval work in
-      // its existing caller context and join admitted refresh tails at close.
       const work =
         request.method === "account/chatgptAuthTokens/refresh"
           ? this.refreshWork.track(run)
@@ -177,7 +172,6 @@ export class CodexServerRequests {
 
 function defaultServerRequestResponse(request: ServerRequest): JsonValue {
   if (request.method === "item/tool/call") {
-    // Native Codex children inherit OpenClaw tool schemas but have no OpenClaw executor.
     return failedToolResponse(
       "OpenClaw did not register a handler for this tool call. Native Codex subagents cannot run OpenClaw tools: ask the parent agent to call this tool, or ask it to use sessions_spawn for a worker that needs OpenClaw tools.",
     );

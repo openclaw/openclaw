@@ -157,21 +157,13 @@ it("reads standalone JSON result text and completed inline tool results", () => 
 });
 
 it("keeps inline and display math in source titles and search excerpts", () => {
-  const math = {
-    url: pageUrl,
-    title: wrap("Solve \\(x^2\\)"),
-    snippet: wrap("Area is \\(\\pi r^2\\) here."),
-  };
-  expect(previews([tool(search([math]))])[0]).toMatchObject({
+  const preview = (title: string, snippet: string) =>
+    previews([searchTool([{ url: pageUrl, title: wrap(title), snippet: wrap(snippet) }])])[0];
+  expect(preview("Solve \\(x^2\\)", "Area is \\(\\pi r^2\\) here.")).toMatchObject({
     title: "Solve x^2",
     excerpt: "Area is \\pi r^2 here.",
   });
-  const display = {
-    url: pageUrl,
-    title: wrap("$$x^2$$"),
-    snippet: wrap("$$\n\\int_0^1 x\\,dx\n$$"),
-  };
-  expect(previews([tool(search([display]))])[0]).toMatchObject({
+  expect(preview("$$x^2$$", "$$\n\\int_0^1 x\\,dx\n$$")).toMatchObject({
     title: "x^2",
     excerpt: "\\int_0^1 x\\,dx",
   });
@@ -253,7 +245,6 @@ it("reads unframed fields and results framed as a whole, without inventing page 
   const otherSource = { ...result(), title: wrap("Fetched title", "Web Fetch") };
   expect(previews([searchTool([otherSource])])[0]?.title).toBe("example.com");
   expect(previews([fetchTool(fetched("# Heading only\n\n[Home](/)"))])[0]?.excerpt).toBeUndefined();
-  // A clipped envelope and a spilled fetch's bare notice are not page prose.
   const clipped = { ...result(), snippet: wrap(description).split("\n<<<END_")[0] ?? "" };
   expect(previews([searchTool([clipped])])[0]?.excerpt).toBeUndefined();
   const notice = `[Full output: /tmp/openclaw-web-fetch-${"x".repeat(60)}.txt]`;

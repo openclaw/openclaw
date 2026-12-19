@@ -52,7 +52,6 @@ it("reports failed preparation without retaining pending agents as startup migra
     await closeDatabases();
     for (const pathname of paths) {
       using db = new DatabaseSync(pathname);
-      // Request preparation without waiting for a timeout.
       db.exec("DROP INDEX idx_agent_session_nodes_active");
     }
 

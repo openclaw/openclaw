@@ -77,7 +77,6 @@ function holdNextCall(mock: typeof stopSmsIngress) {
 }
 
 function waitForGateway(assertion: () => void) {
-  // Cancellation may stop the scenario, but the original poll still belongs to teardown.
   return withinTest(lifetime.track(vi.waitFor(assertion)), retirement.signal);
 }
 
@@ -93,8 +92,6 @@ describe("startSmsGatewayAccount", () => {
 
   afterEach(async () => {
     const failures: unknown[] = [];
-    // Release every predecessor before joining scenarios; ordinary route aborts
-    // must keep these gates held so the replacement-order assertions stay meaningful.
     retirement.abort(new Error("SMS gateway fixture retired"));
     for (const release of heldCalls.splice(0)) {
       release();

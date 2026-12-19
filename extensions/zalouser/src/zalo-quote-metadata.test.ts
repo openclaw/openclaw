@@ -16,7 +16,6 @@ const sendMessage = vi.fn(async () => ({ msgId: "message-1" }));
 let sessionSequence = 0;
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(() => {
-    // Close the store before removing its files on Windows.
     resetPluginStateStoreForTests();
     cleanup();
   }),

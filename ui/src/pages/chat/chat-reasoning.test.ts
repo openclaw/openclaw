@@ -221,7 +221,6 @@ it.each([
   expectAnswer();
   expect(state.chatReasoning).toBeNull();
   if (order === "after") {
-    // An intervening older snapshot must retain the reducer-owned live final.
     await loadChatHistory(state);
     expect(state.chatMessages.map(extractThinkingCached)).toContain(text);
     persistReasoning(text, false, { appended, displayed });
@@ -429,7 +428,6 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
     );
   show();
   await waitForSolid(expectSteps);
-  // Initial placement reaches the previous run after mounting the live tail.
   await waitForSolid(() => expect(worked()).toHaveLength(1));
   for (const index of [0, 1]) {
     const message = toolMessage(index, runId, thoughts[index]!, 1_050 + index * 100);

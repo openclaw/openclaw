@@ -85,7 +85,6 @@ suite.define(() => {
         );
         expect(JSON.parse(saved!)).toEqual({ x: moved.x, y: moved.y });
 
-        // Inspect and sample the actual Web Animation without racing its short duration.
         const animation = await panel.evaluate(async (element) => {
           element.querySelector<HTMLButtonElement>("button")!.click();
           await new Promise(requestAnimationFrame);
@@ -178,8 +177,6 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "debug");
         await page.getByRole("button", { name: /^Open overlay/u }).tap();
         const panel = page.getByRole("complementary", { name: "System busyness" });
-        // The read-only CPU card can cover these controls at narrow widths.
-        // Keep the real touch path reachable without dismissing it first.
         await panel.getByRole("button", { name: "Show Gateway CPU breakdown" }).tap();
         await panel.locator(".gateway-cpu-tooltip[open]").waitFor();
         await panel.getByRole("button", { name: "Minimize system busyness" }).tap();

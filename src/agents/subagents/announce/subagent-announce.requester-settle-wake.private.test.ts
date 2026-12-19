@@ -77,7 +77,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled private batches", () => {
     if (scenario.frozen) {
       children[0]!.requesterSettleWake!.batchRunIds = ["run-b"];
     }
-    // The chat key is the address: a reset or a replacement session still receives the results.
     expect(await wake()).toBe(true);
     const call = deliveredCallArg();
     expect(recordGatewaySessionRunFailure).not.toHaveBeenCalled();

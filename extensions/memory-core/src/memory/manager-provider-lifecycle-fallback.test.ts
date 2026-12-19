@@ -138,7 +138,6 @@ describe("memory index", () => {
       });
       const indexedBatches = providerFixture.embedBatchCalls;
       const callsBeforeReopen = providerFixture.providerCalls.length;
-      // The adapter still receives its default request model, but local.modelPath owns its index.
       const cfg = createCfg({
         provider: "openai",
         model: "mock-embed",
@@ -157,7 +156,6 @@ describe("memory index", () => {
       };
 
       const searchManager = await getFreshManager(cfg);
-      // The fixture embeds the substring "alpha"; the full token is absent from the note.
       const results = await searchManager.search("alphasignal");
       expect(providerFixture.providerCalls[callsBeforeReopen]?.provider).toBe("openai");
       if (matches) {
@@ -314,8 +312,6 @@ describe("memory index", () => {
     await maintenanceManager.close?.();
 
     const manager = await getFreshManager(cfg);
-    // The existing serving manager handed its dirty generation to maintenance
-    // before the fallback index was published. Do not model a separate startup scan.
     Reflect.set(manager, "dirty", false);
     const callsBeforeSearch = providerFixture.providerCalls.length;
 

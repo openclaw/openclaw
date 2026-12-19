@@ -17,8 +17,6 @@ function samePath(left: string, right: string): boolean {
   return path.resolve(left) === path.resolve(right) || canonical(left) === canonical(right);
 }
 
-// launchd gives a macOS Gateway its state's TMPDIR, unlike terminals and other
-// profiles. Map that managed TMPDIR back to the OS per-user root they all share.
 export function resolveManagedUpdateLeaseTempRoot(): string {
   const tmp = os.tmpdir();
   if (
@@ -38,9 +36,7 @@ export function resolveManagedUpdateLeaseTempRoot(): string {
       if (path.isAbsolute(value)) {
         darwinUserTempDir = path.resolve(value);
       }
-    } catch {
-      // Keep the caller's temp root when the OS value is unavailable.
-    }
+    } catch {}
   }
   return darwinUserTempDir ?? tmp;
 }

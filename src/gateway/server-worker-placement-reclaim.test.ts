@@ -60,7 +60,6 @@ async function scenario(
   const root = fixtures.makeRoot("worker-stop-");
   const worktreePath = path.join(root, "workspace");
   await fs.mkdir(worktreePath);
-  // Recovery reads real result refs, so this managed-worktree fixture owns its Git root.
   const initialized = await runCommandWithTimeout(["git", "-C", worktreePath, "init", "--quiet"], {
     timeoutMs: 10_000,
   });
@@ -113,8 +112,6 @@ async function scenario(
     },
   });
   if (staged) {
-    // Exercise the real staged-result producer and real Git ref settlement in this
-    // disposable workspace. No source repository or hand-written Git object is used.
     const originalStartTunnel = harness.environments.startTunnel;
     harness.environments.startTunnel = vi.fn(
       async (...args: Parameters<typeof originalStartTunnel>) => {
@@ -196,8 +193,6 @@ async function scenario(
   if (pendingMove) {
     context.chatRunState.getOrCreate(name + "-running").buffer = "partial before queued Move Stop";
     if (activeController) {
-      // chat.send arms its stopped-reply fallback when the agent run starts; the save reads the
-      // session through the Gateway config, here the fixture's store.
       armTestProducer(
         { ...context, getRuntimeConfig: () => ({ session: { store: storePath } }) } as never,
         name + "-running",
@@ -212,7 +207,6 @@ async function scenario(
       releaseRunningClaim?.();
       releaseRunningClaim = undefined;
       if (cancellationNeedsRecovery) {
-        // Real worker failure completion joins placement recovery before releasing admission.
         cancellationRecovery = coordinated.reconcileActive().finally(() => {
           running.value.cleanupAdmittedRun();
         });
@@ -354,8 +348,6 @@ async function scenario(
   if (beforeStop) {
     const mutationEntered = createDeferred();
     const reservationReady = createDeferred();
-    // Only Stop borrows this mutation. Ingress starts outside its async context
-    // so it cannot borrow the owner that is meant to hold it pending.
     const mutation = runSessionMutation({
       scope: storePath,
       identities: [REQUEST.sessionKey, REQUEST.sessionId],
@@ -572,8 +564,6 @@ it.each(["missing", "local"] as const)(
     );
     const mutationEntered = createDeferred();
     const dispatchReady = createDeferred();
-    // Hold ingress with its session owner; unrelated inspection no longer fences dispatch.
-    // Stop borrows this prepare context before it waits for the active RPC to settle.
     const stopping = runSessionMutation({
       scope: storePath,
       identities: [REQUEST.sessionKey, REQUEST.sessionId],

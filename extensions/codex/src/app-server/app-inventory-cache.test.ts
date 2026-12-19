@@ -1,4 +1,3 @@
-// Codex tests cover app inventory cache plugin behavior.
 import { MAX_DATE_TIMESTAMP_MS } from "openclaw/plugin-sdk/number-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -379,7 +378,6 @@ describe("Codex app inventory cache", () => {
       targetAppIds: ["calendar-app"],
     });
 
-    // Freshness still belongs to the complete fetch, not the near-expiry merge.
     const read = cache.read({ key, request, nowMs: CACHE_TTL_MS + 100, suppressRefresh: true });
     expect(read.state).toBe("stale");
   });
@@ -400,8 +398,6 @@ describe("Codex app inventory cache", () => {
       forceRefetch: true,
       targetAppIds: ["drive-app"],
     });
-    // Past TTL nothing is preserved; the single-target refresh replaces the
-    // union entry and freshness recovers without a complete fetch.
     await cache.refreshNow({
       key,
       request,

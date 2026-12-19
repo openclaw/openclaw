@@ -26,7 +26,6 @@ vi.mock("../../gateway/model-auth-refresh.js", () => ({
 }));
 
 const { handleLoginCommand } = await import("./commands-login.js");
-// Cold handler imports are setup work, not part of the login authorization deadline.
 await import("./commands-core.js");
 await import("./commands-handlers.runtime.js");
 
@@ -40,7 +39,7 @@ function stoppedReply(text: string) {
   return { shouldContinue: false, reply: { text } };
 }
 
-function loginParams(overrides: Parameters<typeof buildLoginParams>[1] = {}) {
+function loginParams(overrides: Parameters<typeof buildLoginParams>[1]) {
   return buildLoginParams("/login codex", { opts: blockReplyOpts(), ...overrides });
 }
 
@@ -48,7 +47,7 @@ function runLogin(overrides: Parameters<typeof buildLoginParams>[1] = {}) {
   return handleLoginCommand(loginParams(overrides), true);
 }
 
-function pinnedSession(overrides: Partial<SessionEntry> = {}): SessionEntry {
+function pinnedSession(overrides: Partial<SessionEntry>): SessionEntry {
   return {
     sessionId: "sess-owner",
     updatedAt: 1,

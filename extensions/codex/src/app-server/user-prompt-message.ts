@@ -101,7 +101,6 @@ export async function resolveFinalCodexMirrorMessages(params: {
   return messages;
 }
 
-/** Restore host-persisted input to observers without adding a second transcript write. */
 export function buildCodexAgentEndMessages(
   params: CodexRunAttemptParams,
   messagesSnapshot: AgentMessage[],

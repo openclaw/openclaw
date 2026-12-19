@@ -19,7 +19,6 @@ const providerOptions = (audience: MemoryAudience) => ({
   context: childMemoryContext(audience),
 });
 
-// Check live authority after async work, immediately before reading.
 function partitionedProvider(
   context: MemoryCallerContext,
   reads: boolean[],
@@ -110,7 +109,6 @@ it("binds delegated child incarnations to committed session rows", () =>
       expect(() => assertMemoryAudienceCurrent(delegated.audience)).toThrow("no longer current");
       assertMemoryAudienceCurrent(audience);
 
-      // Detached grants bind absence; claiming that key revokes the grant.
       write(detachedKey, { sessionId: "claimed", updatedAt: 1 });
       expect(() => assertMemoryAudienceCurrent(detached.audience)).toThrow("no longer current");
     } finally {

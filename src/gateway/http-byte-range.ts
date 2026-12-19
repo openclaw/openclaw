@@ -17,15 +17,13 @@ type ByteSlice = {
 type ByteResponsePlan = ReturnType<typeof resolveByteResponse>;
 
 export function createImmutableFileValidators(file: FileIdentity) {
-  // Only owners of write-once representations can use stat metadata as a strong validator.
   const digest = createHash("sha256").update(`${file.size}:${file.mtimeMs}`).digest("base64url");
   return { etag: `"${digest}"`, mtimeMs: file.mtimeMs };
 }
 
-function parseByteRange(value: string, size: number): ByteSlice | "invalid" | "unsatisfiable" {
+function parseOneByteRange(value: string, size: number): ByteSlice | "invalid" | "unsatisfiable" {
   const normalized = value.trim();
   if (normalized.includes(",")) {
-    // Multipart ranges are deliberately unsupported; serve the full representation instead.
     return "invalid";
   }
   const match = /^bytes=(\d*)-(\d*)$/i.exec(normalized);
@@ -58,22 +56,21 @@ function parseByteRange(value: string, size: number): ByteSlice | "invalid" | "u
 
 export function resolveByteResponse(params: {
   file: Pick<FileIdentity, "size">;
-  validators?: ReturnType<typeof createImmutableFileValidators>;
+  validators?: { etag: string; mtimeMs?: number };
   nowMs?: number;
   method?: string;
   request?: Pick<IncomingMessage, "headers" | "headersDistinct">;
 }) {
   const etag = params.validators?.etag;
   const originatedAtMs = params.nowMs ?? Date.now();
-  // Filesystem clocks may lead this host; validators cannot postdate message origination.
-  const lastModifiedMs = params.validators
-    ? Math.floor(Math.min(params.validators.mtimeMs, originatedAtMs) / 1_000) * 1_000
-    : undefined;
+  const lastModifiedMs =
+    params.validators?.mtimeMs !== undefined
+      ? Math.floor(Math.min(params.validators.mtimeMs, originatedAtMs) / 1_000) * 1_000
+      : undefined;
   const lastModified =
     lastModifiedMs === undefined ? undefined : new Date(lastModifiedMs).toUTCString();
   const headers = params.request?.headers;
   const ifNoneMatch = headers?.["if-none-match"];
-  // Any If-None-Match field supersedes If-Modified-Since, even when no ETag matches.
   if (
     (params.method === "GET" || params.method === "HEAD") &&
     (matchesHttpIfNoneMatch(ifNoneMatch, etag) ||
@@ -81,7 +78,6 @@ export function resolveByteResponse(params: {
         lastModifiedMs !== undefined &&
         matchesHttpIfModifiedSince(params.request, lastModifiedMs, originatedAtMs)))
   ) {
-    // RFC 9110 evaluates representation validators before Range or If-Range.
     return { kind: "not-modified", statusCode: 304, etag, lastModified } as const;
   }
   const full = {
@@ -96,16 +92,11 @@ export function resolveByteResponse(params: {
     return full;
   }
   const ifRangeHeader = headers?.["if-range"];
-  if (
-    ifRangeHeader !== undefined &&
-    ifRangeHeader !== etag &&
-    // If-Range must exactly match the emitted HTTP-date; parsing accepts invalid lookalikes.
-    ifRangeHeader !== lastModified
-  ) {
+  if (ifRangeHeader !== undefined && ifRangeHeader !== etag && ifRangeHeader !== lastModified) {
     return full;
   }
 
-  const range = parseByteRange(rangeHeader, params.file.size);
+  const range = parseOneByteRange(rangeHeader, params.file.size);
   if (range === "invalid") {
     return full;
   }
@@ -173,7 +164,6 @@ export function createGatewayByteStream(
   const release = () => {
     void close();
   };
-  // The ReadStream owns the FileHandle after creation; destroying it closes the descriptor once.
   res.once("close", release);
 
   return {
