@@ -164,9 +164,9 @@ export function createSessionMcpCatalogStore(
     }
     observed.add(runtime);
     const getCatalog = runtime.getCatalog.bind(runtime);
-    runtime.getCatalog = async () => {
+    runtime.getCatalog = async (options) => {
       const publication = catalogByRuntimeKey.get(runtimeKey);
-      const catalog = await getCatalog();
+      const catalog = await getCatalog(options);
       if (
         publication &&
         runtimes.get(runtimeKey) === runtime &&

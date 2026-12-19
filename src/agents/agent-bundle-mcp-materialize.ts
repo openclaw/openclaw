@@ -350,6 +350,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
 }
 
 export async function materializeBundleMcpToolsForRun(params: {
+  awaitStartupRetry?: boolean;
   runtime: SessionMcpRuntime;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   pluginIdsByServer?: Readonly<Record<string, string>>;
@@ -398,7 +399,7 @@ export async function materializeBundleMcpToolsForRun(params: {
   try {
     releaseLease = params.releaseLease ?? runtime.acquireLease?.();
     runtime.markUsed();
-    const catalog = await runtime.getCatalog();
+    const catalog = await runtime.getCatalog({ awaitStartupRetry: params.awaitStartupRetry });
     const reservedToolNames = params.reservedToolNames
       ? Array.from(params.reservedToolNames)
       : undefined;
