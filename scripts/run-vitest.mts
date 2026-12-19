@@ -1256,7 +1256,7 @@ export async function runVitest(
           ...(!sourceMode &&
           config &&
           !spawnEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.trim() &&
-          !hasVitestOption(guardedVitestArgs, "--fsModuleCachePath")
+          execution?.options.fsModuleCachePath === undefined
             ? {
                 cacheAssignment: {
                   kind: "scheduler" as const,

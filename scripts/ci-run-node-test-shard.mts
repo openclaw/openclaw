@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   rmSync,
   statSync,
@@ -15,7 +16,7 @@ import {
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -23,6 +24,7 @@ import {
   nodeTestVolumeEnvironment,
 } from "./lib/ci-node-test-groups-codec.mts";
 import type { NodeTestTargetVolume, NodeTestVolume } from "./lib/ci-node-test-inventory.mts";
+import { VITEST_OBSERVATION_CACHE_SUBDIR } from "./lib/ci-test-observation-paths.mts";
 import { resolveCiTestAuditConfig } from "./lib/ci-test-observations.mjs";
 import { relayChildStream } from "./lib/ci-test-output.mts";
 import type { CiTestRuntimePolicy, CiTestRuntimeSelection } from "./lib/ci-test-runtime.mts";
@@ -30,7 +32,6 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isConstrainedCiCheckHost, isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
 import { parsePositiveInt, readPositiveEnvInt } from "./lib/numeric-options.mjs";
-import { resolveVitestObservationCacheRoot } from "./lib/vitest-cache-slots.mts";
 import { isCiLikeEnv, shouldContinueVitestFailures } from "./lib/vitest-local-scheduling.mts";
 import {
   VITEST_INFRASTRUCTURE_EXIT_CODE,
@@ -286,15 +287,12 @@ export function pruneFsModuleCache(root: string, maxBytes = FS_MODULE_CACHE_MAX_
 
   const files: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
   let totalBytes = 0;
-  const observationRoot = resolveVitestObservationCacheRoot();
+  const observationSegment = `${sep}${VITEST_OBSERVATION_CACHE_SUBDIR}`;
   const visit = (directory: string) => {
-    // A configured cache root may contain active observation leases and records.
-    const observationRelative = relative(observationRoot, resolve(directory));
+    // A configured root can include observation leases from several checkouts.
     if (
-      observationRelative === "" ||
-      (observationRelative !== ".." &&
-        !observationRelative.startsWith(`..${sep}`) &&
-        !isAbsolute(observationRelative))
+      directory.endsWith(observationSegment) ||
+      directory.includes(`${observationSegment}${sep}`)
     ) {
       return;
     }
@@ -317,7 +315,7 @@ export function pruneFsModuleCache(root: string, maxBytes = FS_MODULE_CACHE_MAX_
       }
     }
   };
-  visit(root);
+  visit(realpathSync(root));
 
   const beforeBytes = totalBytes;
   if (totalBytes <= maxBytes) {

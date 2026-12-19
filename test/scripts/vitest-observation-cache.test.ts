@@ -117,7 +117,8 @@ await createVitestCacheSlots()({
   directory = env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR;
   fs.writeFileSync(path.join(directory, "dependencies.json"), "active record");
   fs.writeFileSync(".artifacts/old-transform", "old");
-  assert.equal(pruneFsModuleCache(path.resolve(".artifacts"), 0).removedFiles, 1);
+  fs.symlinkSync(path.resolve(".artifacts"), "cache-alias", "dir");
+  assert.equal(pruneFsModuleCache(path.resolve("cache-alias"), 0).removedFiles, 1);
   assert.equal(fs.readFileSync(path.join(directory, "dependencies.json"), "utf8"), "active record");
   assert.ok(fs.existsSync(directory + ".lock"));
   return { groupJoined: true };

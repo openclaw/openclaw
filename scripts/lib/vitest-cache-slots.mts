@@ -7,6 +7,7 @@ import {
   resolveVitestFsModuleCacheRoot,
 } from "../../test/vitest/vitest.performance-config.ts";
 import type { VitestCacheAssignment } from "../test-projects.test-support.mts";
+import { VITEST_OBSERVATION_CACHE_SUBDIR } from "./ci-test-observation-paths.mts";
 import { findRepoRoot } from "./repo-root.mjs";
 
 type CacheSpec = {
@@ -32,10 +33,6 @@ export function resolveVitestCacheRoot(env: NodeJS.ProcessEnv, cwd = process.cwd
   );
 }
 
-export function resolveVitestObservationCacheRoot(cwd = process.cwd()) {
-  return path.join(findRepoRoot(cwd) ?? cwd, ".artifacts", "vitest-observation-cache");
-}
-
 export function resolveVitestCacheSlotPath(
   root: string,
   config: string,
@@ -57,7 +54,8 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   }
   const cachePath = path.resolve(spec.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!);
   const directory = path.join(
-    resolveVitestObservationCacheRoot(),
+    findRepoRoot(process.cwd()) ?? process.cwd(),
+    VITEST_OBSERVATION_CACHE_SUBDIR,
     createHash("sha256").update(cachePath).digest("hex"),
   );
   let lock: FileLockHandle | undefined;
