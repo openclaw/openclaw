@@ -51,13 +51,15 @@ This uses ClawHub by default. Use `npm:@openclaw/whatsapp` to install from npm.
 
   </Step>
 
-  <Step title="Link WhatsApp (QR)">
+  <Step title="Link WhatsApp">
 
 ```bash
 openclaw channels login --channel whatsapp
 ```
 
-    Login is QR-only. On remote or headless hosts, plan how to get the live QR to the phone first; relayed QRs can expire in transit.
+    Choose **Scan QR code** to print a QR in the terminal. If standard input is not a terminal, OpenClaw prints the QR without prompting. On remote or headless hosts, make sure you can scan the QR before it expires.
+
+    If QR scanning is unreliable, choose **Link with phone number**, then enter the account's phone number with country code. OpenClaw prints a pairing code to enter in WhatsApp's Linked Devices flow.
 
     For a specific account:
 
@@ -543,7 +545,7 @@ WhatsApp sends a `composing` presence update while an automatic turn runs, unles
 Policy and allowlist denials appear in Gateway logs as `Inbound message blocked (reason=...)`, at most once per reason per minute.
 
 <AccordionGroup>
-  <Accordion title="Not linked (QR required)">
+  <Accordion title="Not linked">
     Symptom: channel status reports not linked.
 
 ```bash
