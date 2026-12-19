@@ -203,6 +203,46 @@ struct OnboardingOpenClawIDSignInTests {
             claw: "team-k7x2q.crabd.me", device: "Fixture Mac"))
     }
 
+    @Test func `sign in lists v1 claws when Discovery mounts no v2 routes`() async throws {
+        let http = Discovery(v2Status: 404)
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            environment: Self.environment(http: http))
+        let claws = try await service.perform(.signIn)
+        guard case let .claws(account, listed) = claws else {
+            Issue.record("expected the claw picker, got \(claws)")
+            return
+        }
+        #expect(account == "owner@example.test")
+        #expect(listed.map(\.id) == [Discovery.studio, Discovery.lab, Discovery.team])
+        #expect(try await service.perform(.selectClaw(Discovery.studio)) == .chooseApproval(
+            claw: "studio-k7x2q.crabd.me", device: "Fixture Mac"))
+    }
+
+    @Test(arguments: [(404, true), (503, true), (503, false)])
+    func `an unavailable v2 lookup falls back only for a Mac without a v2 claw`(
+        status: Int,
+        holdsV2: Bool) async throws
+    {
+        let environment = Self.environment(http: Discovery(v2Status: status))
+        if holdsV2 {
+            environment.store.save(MacOpenClawIDDevice(
+                hostname: "studio-k7x2q.crabd.me",
+                clawID: Discovery.studio,
+                discoveryOrigin: Self.configuration.discoveryOrigin,
+                deviceEnrollmentID: UUID(),
+                nodeEnrollmentID: nil,
+                approvedWith: .recoveryV2))
+        }
+        defer { environment.store.save(nil) }
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            environment: environment)
+        await #expect(throws: OpenClawIDNodeEnrollmentError.discoveryRejected(status)) {
+            try await service.perform(.signIn)
+        }
+    }
+
     @Test func `an account without claws and a cancelled sign in`() async throws {
         let http = Discovery(empty: true)
         var environment = Self.environment(http: http)
@@ -507,9 +547,11 @@ struct OnboardingOpenClawIDSignInTests {
         private var admitted = false
 
         private let invalidLookup: Bool
+        private let v2Status: Int
 
-        init(empty: Bool = false, invalidLookup: Bool = false) {
+        init(empty: Bool = false, invalidLookup: Bool = false, v2Status: Int = 200) {
             self.invalidLookup = invalidLookup
+            self.v2Status = v2Status
             let claws: [[String: Any]] = empty ? [] : [
                 ["claw_id": Self.studio, "hostname": "studio-k7x2q.crabd.me", "relationship": "owner", "online": true],
                 ["claw_id": Self.lab, "hostname": "lab-k7x2q.crabd.me", "relationship": "owner", "online": false],
@@ -541,6 +583,7 @@ struct OnboardingOpenClawIDSignInTests {
                 return json(["route": "signed-successor"])
             case ("GET", "/v2/account/claws"):
                 #expect(bearer == "ds_fixture")
+                guard self.v2Status == 200 else { return .init(status: self.v2Status, body: Data()) }
                 return self.invalidLookup ? json(["v": 1]) : json([])
             case ("GET", "/v1/claws"): return .init(status: 200, body: self.claws)
             case ("POST", "/v1/devices"): return json([:])

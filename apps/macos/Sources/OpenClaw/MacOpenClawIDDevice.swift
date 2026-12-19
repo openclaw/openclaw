@@ -122,9 +122,15 @@ final class MacOpenClawIDDeviceStore {
     }
 
     func requiresV2(hostname: String, clawID: String) -> Bool {
-        [self.load(), self.pendingRecovery()].compactMap(\.self).contains {
-            $0.approvedWith == .recoveryV2 && ($0.hostname == hostname || $0.clawID == clawID)
-        }
+        self.v2Devices.contains { $0.hostname == hostname || $0.clawID == clawID }
+    }
+
+    var holdsV2: Bool {
+        !self.v2Devices.isEmpty
+    }
+
+    private var v2Devices: [MacOpenClawIDDevice] {
+        [self.load(), self.pendingRecovery()].compactMap(\.self).filter { $0.approvedWith == .recoveryV2 }
     }
 
     func save(_ device: MacOpenClawIDDevice?) {

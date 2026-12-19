@@ -482,7 +482,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     private func refreshClaws() async throws -> OnboardingOpenClawIDStep {
         guard let configuration, let session else { return .signIn }
         let discovery = self.discovery(configuration)
-        self.owned = try await discovery.ownedClaws(session)
+        self.owned = try await self.ownedClaws(discovery, session: session)
         self.claws = try await discovery.listClaws(session).filter { claw in
             !self.owned.contains { $0.clawID == claw.id || $0.hostname == claw.hostname } &&
                 !self.environment.store.requiresV2(hostname: claw.hostname, clawID: claw.id)
@@ -499,6 +499,19 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
                 online: $0.online)
         }
         return .claws(account: account, claws: claws)
+    }
+
+    /// Discovery answers 404 here only while it mounts no v2 routes. A Mac that already holds a v2
+    /// claw needs those routes, so the v1 list never stands in for them.
+    private func ownedClaws(
+        _ discovery: OpenClawIDDiscoveryAccount,
+        session: OpenClawIDDiscoverySession) async throws -> [OpenClawIDV2Claw]
+    {
+        do {
+            return try await discovery.ownedClaws(session)
+        } catch OpenClawIDNodeEnrollmentError.discoveryRejected(404) where !self.environment.store.holdsV2 {
+            return []
+        }
     }
 
     /// Generates D and W for this attempt in this process's Keychain items, and W_node for an owner
