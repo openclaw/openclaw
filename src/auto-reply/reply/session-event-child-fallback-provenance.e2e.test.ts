@@ -220,7 +220,11 @@ it.for([false, true])(
       let second: ReturnType<typeof enqueueSessionEventForHost> | undefined;
       try {
         await withinTest(
-          awaitGateBeforeSettlement(bootEntered.promise, boot.settled, "Bootstrap ended before inference entry"),
+          awaitGateBeforeSettlement(
+            bootEntered.promise,
+            boot.settled,
+            "Bootstrap ended before inference entry",
+          ),
           signal,
         );
         first = enqueueSessionEventForHost("first completion", {
@@ -229,13 +233,21 @@ it.for([false, true])(
         });
         await expect(first.accepted).resolves.toEqual({ ok: true });
         await withinTest(
-          awaitGateBeforeSettlement(firstQueued.promise, first.settled, "First child event ended before queue entry"),
+          awaitGateBeforeSettlement(
+            firstQueued.promise,
+            first.settled,
+            "First child event ended before queue entry",
+          ),
           signal,
         );
         bootRelease.resolve();
         await expect(boot.settled).resolves.toMatchObject({ status: "completed" });
         await withinTest(
-          awaitGateBeforeSettlement(entered.promise, first.settled, "First child event ended before its configured backup ran"),
+          awaitGateBeforeSettlement(
+            entered.promise,
+            first.settled,
+            "First child event ended before its configured backup ran",
+          ),
           signal,
         );
         second = enqueueSessionEventForHost("second completion", {
@@ -244,7 +256,11 @@ it.for([false, true])(
         });
         await expect(second.accepted).resolves.toEqual({ ok: true });
         await withinTest(
-          awaitGateBeforeSettlement(secondQueued.promise, second.settled, "Second child event ended before queue entry"),
+          awaitGateBeforeSettlement(
+            secondQueued.promise,
+            second.settled,
+            "Second child event ended before queue entry",
+          ),
           signal,
         );
         if (assigned) {
