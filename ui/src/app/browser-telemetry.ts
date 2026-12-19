@@ -1,4 +1,4 @@
-import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { canCallGatewayMethod, canPresentGatewayMethod } from "../lib/gateway-methods.ts";
 import type { ApplicationConfigCapability } from "./config.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { ignoreOptionalImportFailure } from "./stale-chunk-reload.ts";
@@ -67,11 +67,16 @@ export function startBrowserTelemetryWhenEnabled(
     );
     if (started) {
       // The opt-in and any queued records belong to the Gateway connection that started tracing.
-      // A temporary disconnect keeps them; a reconnect that loses the relay or scope does not.
+      // A temporary disconnect keeps them; a reconnect that loses the write scope does not.
+      // A restarted Gateway advertises plugin methods shortly after hello, so a missing relay
+      // only holds exports until it appears; a Gateway that turned tracing off refuses them.
       if (
         !telemetry ||
         gateway.connectionRevision !== revision ||
-        (snapshot.phase === "connected" && !eligible)
+        (snapshot.phase === "connected" &&
+          !canPresentGatewayMethod(snapshot, BROWSER_TELEMETRY_EXPORT_METHOD, "operator.write", {
+            requireAdvertisement: false,
+          }))
       ) {
         stop();
       }
