@@ -48,7 +48,7 @@ async function resolveOutputAssetTarget(params: {
   };
 }
 
-export async function publishOutputAssetFile<T>(params: {
+async function publishOutputAssetFile<T>(params: {
   outputPath: string;
   filePath: string;
   noClobber: boolean;
