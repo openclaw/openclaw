@@ -1,3 +1,4 @@
+import { createChangeListeners } from "../../../../src/shared/listeners.ts";
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
@@ -99,6 +100,8 @@ function restoreChatComposerState(
 }
 
 export class ChatComposerPersistence {
+  readonly #changes = createChangeListeners();
+  readonly subscribe = this.#changes.subscribe;
   #timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   #ready = false;
   #pending: ChatComposerDraftSnapshot | null = null;
@@ -119,21 +122,18 @@ export class ChatComposerPersistence {
       reportChatComposerDraftStorageError(state, operation);
     },
     () => this.persistChangedState(),
-    () => this.#onRestoreChanged(),
+    () => this.#changes.publish(),
   );
 
   readonly #getState: () => DurableChatComposerPersistenceState | undefined;
   readonly #onRestored: () => void;
-  readonly #onRestoreChanged: () => void;
 
   constructor(
     getState: () => DurableChatComposerPersistenceState | undefined,
     onRestored: () => void = () => {},
-    onRestoreChanged: () => void = () => {},
   ) {
     this.#getState = getState;
     this.#onRestored = onRestored;
-    this.#onRestoreChanged = onRestoreChanged;
   }
 
   get active(): boolean {

@@ -687,6 +687,11 @@ describe("chat pane retained presentation lifecycle", () => {
     page.active = true;
     dock.active = true;
     await Promise.all([page.updateComplete, dock.updateComplete]);
+    await Promise.all([
+      page.chatState.composerPersistence.restoring,
+      dock.chatState.composerPersistence.restoring,
+    ]);
+    await Promise.all([page.updateComplete, dock.updateComplete]);
     const panes = [page, dock];
     onTestFinished(() => {
       vi.restoreAllMocks();
