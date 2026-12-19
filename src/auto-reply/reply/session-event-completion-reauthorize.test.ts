@@ -37,13 +37,15 @@ const GUEST = "100002";
 const ACCOUNT = "owner-account";
 const GUILD = "200001";
 const CHANNEL = "300001";
+const THREAD = "400001";
 const SIGNAL_SENDER = "+15551234567";
 const SIGNAL_UUID = "uuid:123e4567-e89b-12d3-a456-426614174000";
 const SLACK_USER = "U100001";
 
 // The real channel plugins own the conversation policy: a Telegram DM's entry under
 // channels.telegram.direct[chat] (its chat id is the sender id) and a Discord guild channel's
-// entry under channels.discord.guilds[guild], which Discord selects by guild id and channel name.
+// entry under channels.discord.guilds[guild], which Discord selects by guild id, then by the
+// channel's id, its thread parent's id, or its name.
 const facade = <T extends object>(pluginId: string) =>
   loadBundledPluginFacade<T>({ pluginId, artifactBasename: "channel-plugin-api.ts" });
 const { telegramPlugin } = await facade<{ telegramPlugin: ChannelPlugin }>("telegram");
@@ -62,6 +64,19 @@ const conversations = {
     chatType: "channel",
     route: { channel: "discord", to: `channel:${CHANNEL}`, accountId: ACCOUNT },
     origin: { conversationId: CHANNEL, groupId: CHANNEL, groupSpace: GUILD, groupChannel: "ops" },
+  },
+  // A Discord thread is its own channel under a parent channel; its name is the thread title.
+  thread: {
+    sessionKey: `agent:main:discord:channel:${THREAD}`,
+    chatType: "channel",
+    route: { channel: "discord", to: `channel:${THREAD}`, accountId: ACCOUNT },
+    origin: {
+      conversationId: THREAD,
+      groupId: THREAD,
+      groupParentId: CHANNEL,
+      groupSpace: GUILD,
+      groupChannel: "#build",
+    },
   },
   // Signal names a sender by phone number and reports their UUID as an alias (#222513).
   signal: {
@@ -86,6 +101,9 @@ const channelRevocations = {
   "DM name": direct({ toolsBySender: { "name:Alice": denyExec } }),
   guild: { discord: { guilds: { [GUILD]: { tools: denyExec } } } },
   "guild channel": { discord: { guilds: { [GUILD]: { channels: { ops: { tools: denyExec } } } } } },
+  "parent channel": {
+    discord: { guilds: { [GUILD]: { channels: { [CHANNEL]: { tools: denyExec } } } } },
+  },
 };
 type Revocation = "sender" | "Signal UUID" | keyof typeof channelRevocations;
 
@@ -178,6 +196,15 @@ const rows: Array<{
     requester: OWNER,
     on: "guild",
     revoke: "guild channel",
+    outcome: "gated",
+  },
+  { label: "Discord thread", requester: OWNER, on: "thread", outcome: "ran" },
+  // The thread has no entry of its own and its title matches none, so its parent's entry applies.
+  {
+    label: "thread's parent channel revoked before admission",
+    requester: OWNER,
+    on: "thread",
+    revoke: "parent channel",
     outcome: "gated",
   },
   // Authority is decided once when the completion turn starts (#202513, #204105): a revocation

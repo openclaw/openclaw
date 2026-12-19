@@ -427,6 +427,7 @@ export function buildSessionEventContext(params: {
         ctx.SenderName = requester.senderName;
         ctx.SenderUsername = requester.senderUsername;
         ctx.GroupSpace = requester.groupSpace;
+        ctx.ThreadParentId = requester.groupParentId;
         ctx.GroupChannel = requester.groupChannel;
         ctx.ChatId = requester.conversationId;
       }

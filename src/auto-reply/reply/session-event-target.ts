@@ -349,6 +349,7 @@ export async function captureSessionEventTargetForHost(
               senderName: requester.senderName ?? undefined,
               senderUsername: requester.senderUsername ?? undefined,
               groupSpace: requester.groupSpace ?? undefined,
+              groupParentId: requester.groupParentId ?? undefined,
               groupChannel: requester.groupChannel ?? undefined,
               chatType: normalizeChatType(requester.chatType),
               conversationId: requester.conversationId ?? undefined,
@@ -654,9 +655,10 @@ export type CommandOwnerRequester = Readonly<{
 /**
  * The host-captured requester of a completion and the conversation they spoke in. Keep every
  * fact that sender and conversation policy match on: the sender's known alternate ids (a
- * Signal UUID, a WhatsApp LID), the mutable name and username keys, and the group space and
- * channel name a channel's group policy selects its entry by (a Discord guild and channel).
- * The group id itself comes from the completion's own route.
+ * Signal UUID, a WhatsApp LID), the mutable name and username keys, and the group space, thread
+ * parent and channel name a channel's group policy selects its entry by (a Discord guild, the
+ * parent channel of a thread, and the channel). The group id itself comes from the completion's
+ * own route.
  */
 export type RetainedSessionEventRequester = CommandOwnerRequester &
   Readonly<{
@@ -664,6 +666,7 @@ export type RetainedSessionEventRequester = CommandOwnerRequester &
     senderName?: string;
     senderUsername?: string;
     groupSpace?: string;
+    groupParentId?: string;
     groupChannel?: string;
     chatType?: ChatType;
     conversationId?: string;
@@ -692,6 +695,7 @@ function requesterKey(requester: RetainedSessionEventRequester | undefined): str
         requester.senderName ?? null,
         requester.senderUsername ?? null,
         requester.groupSpace ?? null,
+        requester.groupParentId ?? null,
         requester.groupChannel ?? null,
         requester.chatType ?? null,
         requester.conversationId ?? null,

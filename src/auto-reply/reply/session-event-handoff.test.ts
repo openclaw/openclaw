@@ -683,6 +683,7 @@ describe("session event target custody", () => {
       senderUsername = "alice",
       groupSpace = "200001",
       senderAliases?: string[],
+      groupParentId?: string,
     ) =>
       withGatewayToolCallerIdentity(
         {
@@ -695,6 +696,7 @@ describe("session event target custody", () => {
             senderAliases,
             senderUsername,
             groupSpace,
+            groupParentId,
           },
         },
         () => captureTarget("main", sessionKey, { env, retainRequesterOwner: true }),
@@ -711,6 +713,8 @@ describe("session event target custody", () => {
       otherGuild,
       aliased,
       sameAliased,
+      threaded,
+      sameThread,
     ] = await Promise.all([
       capture("456"),
       capture("456"),
@@ -723,6 +727,8 @@ describe("session event target custody", () => {
       capture("789", "789", "alice", "200002"),
       capture("789", "789", "alice", "200001", ["uuid:789"]),
       capture("789", "789", "alice", "200001", ["uuid:789"]),
+      capture("789", "789", "alice", "200001", undefined, "300001"),
+      capture("789", "789", "alice", "200001", undefined, "300001"),
     ]);
     const combines = (targets: Awaited<ReturnType<typeof capture>>[]) => {
       try {
@@ -744,6 +750,8 @@ describe("session event target custody", () => {
       otherGuild: combines([guest, otherGuild]),
       aliased: combines([guest, aliased]),
       sameAliases: combines([aliased, sameAliased]),
+      threadParent: combines([guest, threaded]),
+      sameThreadParent: combines([threaded, sameThread]),
     }).toEqual({
       sameOwner: true,
       guest: false,
@@ -755,6 +763,8 @@ describe("session event target custody", () => {
       otherGuild: false,
       aliased: false,
       sameAliases: true,
+      threadParent: false,
+      sameThreadParent: true,
     });
   });
 
