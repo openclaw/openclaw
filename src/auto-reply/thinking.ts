@@ -371,7 +371,10 @@ export function resolveProviderThinkingLevel(
         "supportedReasoningEfforts" in compat ||
         "reasoningEffortMap" in compat ||
         "thinkingLevels" in compat ||
-        "defaultThinkingLevel" in compat)
+        "defaultThinkingLevel" in compat ||
+        "adaptiveThinking" in compat ||
+        "thinkingRequired" in compat ||
+        "thinkingLevelLabels" in compat)
         ? compat
         : undefined,
   }));

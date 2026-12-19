@@ -402,6 +402,15 @@ describe("Persistent turn selection", () => {
 });
 
 describe("Ultra provider boundary", () => {
+  it("lowers Ultra consistently when a model requires thinking without an effort ladder", () => {
+    const params = {
+      ...thinkingModel({ reasoning: false, compat: { thinkingRequired: true } }),
+      agentRuntime: "openclaw",
+    };
+    expect(resolveThinkingProfile(params).levels.map(({ id }) => id)).toContain("high");
+    expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("high");
+  });
+
   it("lowers host Ultra to the strongest native effort without making Ultra the default", () => {
     mocks.profile.mockReturnValue({ levels: [{ id: "high" }, { id: "max" }] });
     const params = { ...thinkingModel({ reasoning: true }), agentRuntime: "openclaw" };
