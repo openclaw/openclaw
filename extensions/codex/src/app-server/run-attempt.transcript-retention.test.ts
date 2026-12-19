@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import {
+  createCodexRuntimePlanFixture,
   createParams,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
@@ -74,6 +75,7 @@ function sessionParams(session: number, turn: number) {
       runId: `run-${session}-${turn}`,
     },
   );
+  params.runtimePlan = createCodexRuntimePlanFixture();
   setCodexTestModelSupportsTools(params, true);
   params.onToolOutcome = () => {};
   setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("retention_probe")]);
