@@ -12,7 +12,7 @@ struct MacOpenClawIDV2SessionTests {
         clientID: "fixture-client",
         discoveryOrigin: URL(string: "https://discovery.example.test")!)
 
-    @Test(arguments: [Response.rotated, .refused, .invalidGrant, .offline])
+    @Test(arguments: [Response.rotated, .refused, .invalidGrant, .offline, .refusedDuringOutage])
     func `reconnect renews expired sessions and exposes refused credentials in Settings`(
         response: Response) async throws
     {
@@ -23,19 +23,20 @@ struct MacOpenClawIDV2SessionTests {
             token: "ds_old",
             accountID: "test-owner",
             email: nil,
-            expiresAt: response == .refused ? .max : 0,
+            expiresAt: response == .refused || response == .refusedDuringOutage ? .max : 0,
             refreshToken: response == .refused ? nil : "rt_old")
         let storage = Storage()
         storage.save(saved)
         let initial = try OpenClawIDV2Claw(Self.listing(), accountID: saved.accountID)
         let listing = try Self.listing(previous: initial.route)
         let next = try OpenClawIDV2Claw(listing, accountID: saved.accountID)
+        let http = HTTP(response: response, listing: listing)
         let store = MacOpenClawIDDeviceStore(
             defaults: defaults,
             databaseURL: URL(fileURLWithPath: "/unused.sqlite"),
             sessionStorage: storage,
             configuration: self.configuration,
-            http: HTTP(response: response, listing: listing))
+            http: http)
         let device = MacOpenClawIDDevice(
             hostname: initial.hostname,
             clawID: initial.clawID,
@@ -53,9 +54,20 @@ struct MacOpenClawIDV2SessionTests {
             scopeDigest: OpenClawIDNodeIdentity.base64URL(Data(repeating: 4, count: 32)),
             clientKey: keys.peer.peerKey)
         let route = MacOpenClawIDV2Route(store: store, device: device, channel: channel)
+        let rotates = response == .rotated || response == .refusedDuringOutage
         let persist: @Sendable (OpenClawIDV2Claw) -> Void = { claw in
-            #expect(response == .rotated)
+            #expect(rotates)
             #expect(claw.route.checkpoint == next.route.checkpoint)
+        }
+        if response == .refusedDuringOutage {
+            for _ in 0..<2 {
+                let dial = try? await route.resolve(persist: persist)
+                #expect(dial?.route.serverKey == initial.route.serverKey)
+                #expect(storage.load()?.refreshToken == saved.refreshToken)
+                #expect(!store.needsSignIn(device))
+            }
+            #expect(http.bearers.withLock { $0 } == ["Bearer ds_old"])
+            http.offline.withLock { $0 = false }
         }
         if response == .refused {
             await #expect(throws: OpenClawIDNodeEnrollmentError.discoveryRejected(401)) {
@@ -63,7 +75,7 @@ struct MacOpenClawIDV2SessionTests {
             }
         } else {
             let dial = try await route.resolve(persist: persist)
-            #expect(dial.route.serverKey == (response == .rotated ? next : initial).route.serverKey)
+            #expect(dial.route.serverKey == (rotates ? next : initial).route.serverKey)
         }
         let ended = response == .refused || response == .invalidGrant
         let presentation = OpenClawIDSettingsModel.enrolledPresentation(
@@ -71,7 +83,10 @@ struct MacOpenClawIDV2SessionTests {
         #expect(presentation == .remoteOwner(claw: device.hostname, needsSignIn: ended))
         if ended { #expect(storage.load() == nil) }
         if response == .offline { #expect(storage.load() == saved) }
-        if response == .rotated { #expect(storage.load()?.refreshToken == "rt_new") }
+        if rotates { #expect(storage.load()?.refreshToken == "rt_new") }
+        if response == .refusedDuringOutage {
+            #expect(http.bearers.withLock { $0 } == ["Bearer ds_old", "Bearer ds_new"])
+        }
     }
 
     @Test func `sign in again rejects a byte distinct owner before saving and requests a fresh retry`() async throws {
@@ -123,16 +138,25 @@ struct MacOpenClawIDV2SessionTests {
         }
     }
 
-    enum Response: Sendable { case rotated, refused, invalidGrant, offline }
+    enum Response: Sendable { case rotated, refused, invalidGrant, offline, refusedDuringOutage }
 
-    private struct HTTP: OpenClawIDNodeEnrollmentHTTP {
+    private final class HTTP: OpenClawIDNodeEnrollmentHTTP {
         let response: Response
         let listing: OpenClawIDCanonicalJSON
+
+        let offline: Mutex<Bool>
+        let bearers = Mutex<[String]>([])
+
+        init(response: Response, listing: OpenClawIDCanonicalJSON) {
+            self.response = response
+            self.listing = listing
+            self.offline = Mutex(response == .offline || response == .refusedDuringOutage)
+        }
 
         func send(_ request: URLRequest) throws -> OpenClawIDNodeEnrollmentHTTPResponse {
             switch request.url?.path {
             case "/.well-known/openid-configuration":
-                if self.response == .offline { throw URLError(.notConnectedToInternet) }
+                if self.offline.withLock({ $0 }) { throw URLError(.notConnectedToInternet) }
                 return .init(status: 200, body: OpenClawIDCanonicalJSON.object([
                     "issuer": .string("https://id.example.test"),
                     "authorization_endpoint": .string("https://id.example.test/login"),
@@ -149,8 +173,10 @@ struct MacOpenClawIDV2SessionTests {
                     "expires_at": .integer(9_999_999_999),
                 ]).encoded)
             case "/v2/account/claws":
-                if self.response == .refused { return .init(status: 401, body: Data()) }
-                #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer ds_new")
+                let bearer = request.value(forHTTPHeaderField: "authorization") ?? ""
+                self.bearers.withLock { $0.append(bearer) }
+                if bearer == "Bearer ds_old" { return .init(status: 401, body: Data()) }
+                #expect(bearer == "Bearer ds_new")
                 return .init(status: 200, body: OpenClawIDCanonicalJSON.array([self.listing]).encoded)
             default: throw URLError(.badURL)
             }
