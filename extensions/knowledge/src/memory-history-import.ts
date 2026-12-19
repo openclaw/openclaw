@@ -33,7 +33,16 @@ type HistoryLine = {
 
 const HISTORY_IMPORT_UNITS = 24;
 
+type HistoryPiece = {
+  line: HistoryLine;
+  lineStart: number;
+  from: number;
+  to: number;
+  hashThrough: (offset: number) => string;
+};
+
 type HistoryUnit = {
+  pieces: HistoryPiece[];
   fragment: HistoryLine;
   offset: number;
   end: number;
@@ -90,6 +99,75 @@ function historyTextPrefix(line: HistoryLine) {
     throw new Error("The history evidence unit exceeds its extraction bound.");
   }
   return prefix;
+}
+
+function historyUnit(pieces: HistoryPiece[], through: number): HistoryUnit {
+  const first = pieces[0]!;
+  const last = pieces.at(-1)!;
+  return {
+    pieces,
+    fragment: {
+      ...first.line,
+      text: pieces.map(({ line, from, to }) => line.text.slice(from, to)).join(""),
+    },
+    offset: first.lineStart + first.from,
+    end: last.lineStart + last.to,
+    prefixHash: last.hashThrough(last.to),
+    through,
+  };
+}
+
+function splitHistoryUnit(unit: HistoryUnit, at: number): [HistoryUnit, HistoryUnit] {
+  const before: HistoryPiece[] = [];
+  const after: HistoryPiece[] = [];
+  for (const piece of unit.pieces) {
+    const length = piece.to - piece.from;
+    const take = Math.min(at, length);
+    if (take > 0) {
+      before.push({ ...piece, to: piece.from + take });
+    }
+    if (take < length) {
+      after.push({ ...piece, from: piece.from + take });
+    }
+    at -= take;
+  }
+  return [historyUnit(before, unit.through), historyUnit(after, unit.through)];
+}
+
+function historyPassageEnd(unit: HistoryUnit) {
+  const limit = historyTextPrefix(unit.fragment).length;
+  const view = unit.pieces
+    .map(({ line, from, to }) => {
+      const text = line.text.slice(from, to);
+      const leading = Math.max(0, Math.min(to, line.role.length + 2) - from);
+      const trailing = to === line.text.length ? 1 : 0;
+      return (
+        "\u2060".repeat(leading) +
+        text.slice(leading, text.length - trailing) +
+        "\u2060".repeat(trailing)
+      );
+    })
+    .join("");
+  let end = 0;
+  for (const { index, segment } of new Intl.Segmenter(undefined, {
+    granularity: "sentence",
+  }).segment(view)) {
+    const boundary = index + segment.length;
+    if (boundary === view.length) {
+      break;
+    }
+    const next = index + segment.replace(/[\s\u2060]+$/u, "").length;
+    if (next > limit) {
+      break;
+    }
+    if (view.slice(0, next).replaceAll("\u2060", "").trim()) {
+      end = next;
+    }
+    if (boundary > limit) {
+      break;
+    }
+  }
+  return end || undefined;
 }
 
 function sameHistoryMessage(left: HistoryUnit, right: HistoryUnit) {
@@ -196,6 +274,10 @@ function historyPrefix() {
         copy.update(encoded(partial));
       }
       return copy.digest("hex");
+    },
+    snapshot: () => {
+      const before = hash.copy();
+      return (partial: HistoryLine) => before.copy().update(encoded(partial)).digest("hex");
     },
   };
 }
@@ -446,6 +528,50 @@ export async function* memoryHistorySources(
             },
           });
         };
+        const appendUnit = async (unit: HistoryUnit) => {
+          const last = units.at(-1);
+          if (last && sameHistoryMessage(last, unit)) {
+            units.pop();
+            unit = {
+              ...unit,
+              pieces: [...last.pieces, ...unit.pieces],
+              fragment: { ...last.fragment, text: last.fragment.text + unit.fragment.text },
+              offset: last.offset,
+            };
+            while (!historyInputFits(historyInput([unit.fragment]))) {
+              const at = historyPassageEnd(unit);
+              if (at === undefined) {
+                await flush();
+                throw new Error(
+                  "This history passage is too long to import without splitting a sentence. It remains unfinished.",
+                );
+              }
+              const [ready, rest] = splitHistoryUnit(unit, at);
+              if (
+                units.length &&
+                !historyInputFits(
+                  historyInput([...units.map((entry) => entry.fragment), ready.fragment]),
+                )
+              ) {
+                await flush();
+              }
+              units.push(ready);
+              await flush();
+              unit = rest;
+            }
+          }
+          if (
+            units.length &&
+            (units.length === HISTORY_IMPORT_UNITS ||
+              historyReferenceDate(units[0]!.fragment) !== historyReferenceDate(unit.fragment) ||
+              !historyInputFits(
+                historyInput([...units.map((entry) => entry.fragment), unit.fragment]),
+              ))
+          ) {
+            await flush();
+          }
+          units.push(unit);
+        };
         const read = await source.read(async (page) => {
           assertCurrent();
           for (const line of historyLines(page)) {
@@ -466,56 +592,22 @@ export async function* memoryHistorySources(
             ) {
               throw changed();
             }
+            const beforeLine = prefix.snapshot();
+            const hashThrough = (to: number) =>
+              beforeLine({ ...line, text: line.text.slice(0, to) });
             while (offset < line.text.length) {
               const text = historyTextPrefix({ ...line, text: line.text.slice(offset) });
               const fragment = { ...line, text };
               const next = offset + text.length;
               const unit: HistoryUnit = {
+                pieces: [{ line, lineStart, from: offset, to: next, hashThrough }],
                 fragment,
                 offset: lineStart + offset,
                 end: lineStart + next,
-                prefixHash: prefix.digest({ ...line, text: line.text.slice(0, next) }),
+                prefixHash: hashThrough(next),
                 through: Math.max(through, line.timestamp),
               };
-              const last = units.at(-1);
-              if (last && sameHistoryMessage(last, unit)) {
-                const joined: HistoryUnit = {
-                  ...unit,
-                  fragment: { ...last.fragment, text: last.fragment.text + fragment.text },
-                  offset: last.offset,
-                };
-                if (historyInputFits(historyInput([joined.fragment]))) {
-                  if (
-                    !historyInputFits(
-                      historyInput([
-                        ...units.slice(0, -1).map((entry) => entry.fragment),
-                        joined.fragment,
-                      ]),
-                    )
-                  ) {
-                    await flush(units.length - 1);
-                    continue;
-                  }
-                  units[units.length - 1] = joined;
-                  through = unit.through;
-                  offset = next;
-                  continue;
-                }
-                await flush();
-                continue;
-              }
-              if (
-                units.length &&
-                (units.length === HISTORY_IMPORT_UNITS ||
-                  historyReferenceDate(units[0]!.fragment) !== historyReferenceDate(fragment) ||
-                  !historyInputFits(
-                    historyInput([...units.map((entry) => entry.fragment), fragment]),
-                  ))
-              ) {
-                await flush();
-                continue;
-              }
-              units.push(unit);
+              await appendUnit(unit);
               through = unit.through;
               offset = next;
             }

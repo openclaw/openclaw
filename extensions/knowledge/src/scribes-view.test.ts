@@ -896,6 +896,7 @@ it.each([
     }
     if (edit === "restored") {
       expect(custom.length).toBeGreaterThan(8_000);
+      expect(dialog.querySelector("textarea")!.value).toBe(custom);
       expect(calls.filter(([method]) => method === "chat.message.get")).toEqual([
         [
           "chat.message.get",
@@ -907,7 +908,6 @@ it.each([
           },
         ],
       ]);
-      expect(dialog.querySelector("textarea")!.value).toBe(custom);
       dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!.click();
       expect(dialog.querySelector("textarea")!.value).toBe(custom);
     }

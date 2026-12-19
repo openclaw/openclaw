@@ -719,7 +719,7 @@ it("settles copied accepted history with the current journal reader and replays 
 it("resumes an old whole-line prefix through a split line without changing its final digest", async () => {
   const lines = [
     "User: Previously covered.",
-    "User: Large start marker. " + "sea ".repeat(12_000) + "Last harbor marker.",
+    "User: Large start marker. " + "Sea. ".repeat(9_600) + "Last harbor marker.",
   ];
   const f = await historyFixture(lines);
   const originalPrefix = (count: number) => {

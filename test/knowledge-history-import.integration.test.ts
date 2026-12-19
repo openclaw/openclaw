@@ -62,7 +62,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       },
       {
         role: "user",
-        content: "The ocean log stays aboard. " + "ocean ".repeat(12_000),
+        content: "The ocean log stays aboard. " + "Wave. ".repeat(12_000),
         __openclaw: { senderIsOwner: true },
       },
     ];
@@ -246,12 +246,30 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       });
       expect(complete).not.toHaveBeenCalled();
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(7);
+      const publications = (await f.service.history({}, f.tool)).mutations;
+      const completeWindows = publishedHistoryWindows(f.root);
+      const partialWindows = publishedHistoryWindows(f.root, false);
+      await fs.appendFile(
+        archive,
+        serialize({
+          role: "user",
+          content: "ocean ".repeat(12_000) + "ends here.",
+          __openclaw: { senderIsOwner: true },
+        }),
+      );
+      complete.mockClear();
+      await expect(run()).rejects.toThrow("too long to import without splitting a sentence");
+      expect(complete).not.toHaveBeenCalled();
+      expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(7);
+      expect((await f.service.history({}, f.tool)).mutations).toEqual(publications);
+      expect(publishedHistoryWindows(f.root)).toEqual(completeWindows);
+      expect(publishedHistoryWindows(f.root, false)).toEqual(partialWindows);
     } finally {
       await live.stop();
     }
   }));
 
-it("subdivides saturated history and keeps wrapped messages intact before provenance narrowing (fake LLM control-flow proof)", () =>
+it("subdivides saturated history before provenance narrowing (fake LLM control-flow proof)", () =>
   withChildAudience(true, async ({ audience, root, child }) => {
     const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
     await fs.mkdir(sessionsDir, { recursive: true });
@@ -260,21 +278,9 @@ it("subdivides saturated history and keeps wrapped messages intact before proven
       `${root.sessionId}.jsonl.deleted.2026-10-01T12-00-00.000Z`,
     );
     const ordinary = Array.from({ length: 24 }, (_, i) => `The notebook for station ${i} is blue.`);
-    const serialize = (role: string, content: string) =>
-      JSON.stringify({
-        type: "message",
-        timestamp: "2026-10-01T11:00:00.000Z",
-        message: {
-          role,
-          content,
-          ...(role === "user" ? { __openclaw: { senderIsOwner: true } } : {}),
-        },
-      }) + "\n";
-    await fs.writeFile(archive, ordinary.map((text) => serialize("user", text)).join(""));
+    await fs.writeFile(archive, ordinary.map((text) => historyMessage("user", text)).join(""));
     const f = await historyImport(audience);
     f.tool.tool.sessionId = child.sessionId;
-    const deployment = "The preferred deployment region is eu-west-1.";
-    const wrappedText = "Context. ".repeat(86) + deployment;
     const repeated = "The reference kit is called Copper Wren.";
     const discarded = "This unbound batch result must not be saved.";
     const complete = f.complete.mockImplementation(async (input) => {
@@ -291,23 +297,13 @@ it("subdivides saturated history and keeps wrapped messages intact before proven
         expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(0);
         lessons = selected.slice(0, 20).map((text) => ({ kind: "fact", text, excerpt: text }));
       } else if (
-        prompt.text.includes("preferred deployment") &&
-        prompt.text.includes("region is eu-west-1.")
-      ) {
-        lessons = [{ kind: "fact", text: deployment, excerpt: prompt.text.trim() }];
-      } else if (
-        prompt.text.includes("preferred deployment") ||
-        prompt.text.includes("region is eu-west-1.")
-      ) {
-        lessons = [];
-      } else if (
         prompt.text.includes(`User: ${repeated}`) &&
         prompt.text.includes(`Assistant: ${repeated}`)
       ) {
         lessons = [{ kind: "fact", text: discarded, excerpt: repeated }];
       } else {
         expect(prompt.text).toContain(repeated);
-        expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(25);
+        expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(24);
         lessons = [{ kind: "fact", text: repeated, excerpt: repeated }];
       }
       return {
@@ -348,65 +344,10 @@ it("subdivides saturated history and keeps wrapped messages intact before proven
       expect(complete).toHaveBeenCalledTimes(3);
       expect(publishedHistoryWindows(f.root)).toEqual(completed);
 
-      await fs.appendFile(archive, serialize("user", wrappedText));
-      const reader = await openMemoryHistoryReader({
-        cfg,
-        agentId: "main",
-        context: childMemoryContext(audience),
-      });
-      const sourcePath = sessionPathForFile(archive);
-      const source = expectDefined(await reader.open(sourcePath), "wrapped source");
-      const rendered: string[] = [];
-      const wrapped: string[] = [];
-      await source.read(async (page) => {
-        rendered.push(...page.lines);
-        for (const [index, line] of page.lines.entries()) {
-          if (page.lineMap[index] === 25) {
-            wrapped.push(line);
-            expect(page.lineProvenance[index]?.originClass).toBe("owner");
-            expect(page.messageTimestampsMs[index]).toBe(1790852400000);
-          }
-        }
-      });
-      expect(wrapped).toHaveLength(2);
-      expect(wrapped.every((line) => !line.includes(deployment))).toBe(true);
-      complete.mockClear();
-      await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 1 } });
-      expect(complete).toHaveBeenCalledOnce();
-      const learned = (await f.claims()).records.find((record) => record.title === deployment)!;
-      const detail = await f.service.record_detail(
-        { id: learned.id, includeMetadata: true, includeEvidence: true },
-        f.tool,
+      await fs.appendFile(
+        archive,
+        historyMessage("user", repeated) + historyMessage("assistant", repeated),
       );
-      const attribution = detail.record!.metadata!.attribution!;
-      const locator = JSON.parse(attribution.slice(attribution.indexOf("{")));
-      const quote = wrapped.join("\n");
-      const excerptStart = rendered.slice(0, 24).reduce((size, line) => size + line.length + 1, 0);
-      expect(locator).toMatchObject({
-        role: "User",
-        sourceLine: 25,
-        renderedLineIndex: 24,
-        timestamp: 1790852400000,
-        provenance: { originClass: "owner", sessionKind: "interactive" },
-        excerptStart,
-        excerptEnd: excerptStart + quote.length,
-      });
-      const evidence = detail.evidence![0]!;
-      expect(
-        (
-          await f.service.evidence_read(
-            { id: learned.id, path: evidence.path, sha256: evidence.sha256 },
-            f.tool,
-          )
-        ).text,
-      ).toBe(quote);
-      expect(quote.replace(/(^|\n)User: /gu, "$1").replace(/\n/gu, " ")).toBe(wrappedText);
-      const windows = publishedHistoryWindows(f.root).filter(
-        (window) => window.sourcePath === sourcePath,
-      );
-      expect(windows).toHaveLength(2);
-      expect(windows.map((window) => window.end)).toContain(rendered.join("\n").length + 1);
-      await fs.appendFile(archive, serialize("user", repeated) + serialize("assistant", repeated));
       complete.mockClear();
       await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 2 } });
       expect(complete).toHaveBeenCalledTimes(3);
@@ -419,7 +360,7 @@ it("subdivides saturated history and keeps wrapped messages intact before proven
       ]);
       const claims = await f.service.records_detail({ kind: "claim" }, f.tool);
       expect(claims.records.map((record) => record.title).toSorted()).toEqual(
-        [...ordinary, deployment, repeated, `Assistant stated: ${repeated}`].toSorted(),
+        [...ordinary, repeated, `Assistant stated: ${repeated}`].toSorted(),
       );
       for (const [title, role, originClass] of [
         [repeated, "User", "owner"],
@@ -438,6 +379,322 @@ it("subdivides saturated history and keeps wrapped messages intact before proven
       await live.stop();
     }
   }));
+
+it("binds a fact spanning soft-wrapped fragments without a saturation precondition (paired regression)", () =>
+  withChildAudience(true, async ({ audience, root, child }) => {
+    const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
+    await fs.mkdir(sessionsDir, { recursive: true });
+    const archive = path.join(
+      sessionsDir,
+      `${root.sessionId}.jsonl.deleted.2026-10-01T12-00-00.000Z`,
+    );
+    const deployment = "The preferred deployment region is eu-west-1.";
+    const wrappedText = "Context. ".repeat(86) + deployment;
+    await fs.writeFile(archive, historyMessage("user", wrappedText));
+    const f = await historyImport(audience);
+    f.tool.tool.sessionId = child.sessionId;
+    try {
+      const reader = await openMemoryHistoryReader({
+        cfg,
+        agentId: "main",
+        context: childMemoryContext(audience),
+      });
+      const sourcePath = sessionPathForFile(archive);
+      const source = expectDefined(await reader.open(sourcePath), "wrapped source");
+      const rendered: string[] = [];
+      const read = await source.read(async (page) => {
+        rendered.push(...page.lines);
+        expect(page.lineMap.every((line) => line === 1)).toBe(true);
+        expect(page.messageTimestampsMs.every((stamp) => stamp === 1790852400000)).toBe(true);
+        expect(page.lineProvenance.every((origin) => origin?.originClass === "owner")).toBe(true);
+      });
+      expect(read.complete).toBe(true);
+      expect(rendered).toHaveLength(2);
+      expect(rendered.every((line) => !line.includes(deployment))).toBe(true);
+      const quote = rendered.join("\n");
+      f.complete.mockImplementation(async (input) => {
+        const prompt: Prompt = JSON.parse(input.messages[0]!.content);
+        expect(Buffer.byteLength(input.messages[0]!.content)).toBeLessThanOrEqual(16 * 1024);
+        const whole =
+          prompt.text.includes("preferred deployment") &&
+          prompt.text.includes("region is eu-west-1.");
+        return {
+          text: JSON.stringify({
+            lessons: whole ? [{ kind: "fact", text: deployment, excerpt: prompt.text.trim() }] : [],
+          }),
+          provider: "fixture",
+          model: "fake-control-flow",
+          agentId: "main",
+          usage: {},
+          execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+          audit: { caller: { kind: "plugin", id: "knowledge" } },
+          stopReason: "stop",
+        };
+      });
+      await expect(f.run()).resolves.toMatchObject({
+        importSummary: { complete: true, saved: 1 },
+      });
+      const claims = await f.claims();
+      expect(claims.records.map((record) => record.title)).toEqual([deployment]);
+      const claim = expectDefined(claims.records[0], "wrapped fact");
+      const detail = await f.service.record_detail(
+        { id: claim.id, includeMetadata: true, includeEvidence: true },
+        f.tool,
+      );
+      const attribution = expectDefined(detail.record?.metadata?.attribution, "source locator");
+      expect(JSON.parse(attribution.slice(attribution.indexOf("{")))).toMatchObject({
+        role: "User",
+        sourceLine: 1,
+        renderedLineIndex: 0,
+        timestamp: 1790852400000,
+        provenance: { originClass: "owner", sessionKind: "interactive" },
+        excerptStart: 0,
+        excerptEnd: quote.length,
+      });
+      const evidence = expectDefined(detail.evidence?.[0], "source evidence");
+      expect(
+        (
+          await f.service.evidence_read(
+            { id: claim.id, path: evidence.path, sha256: evidence.sha256 },
+            f.tool,
+          )
+        ).text,
+      ).toBe(quote);
+      expect(quote.replace(/(^|\n)User: /gu, "$1").replace(/\n/gu, " ")).toBe(wrappedText);
+      const windows = publishedHistoryWindows(f.root);
+      expect(windows).toHaveLength(1);
+      expect(windows[0]!.end).toBe(quote.length + 1);
+      f.complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({
+        importSummary: { complete: true, saved: 0 },
+      });
+      expect(f.complete).not.toHaveBeenCalled();
+      expect(publishedHistoryWindows(f.root)).toEqual(windows);
+    } finally {
+      await f.stop();
+    }
+  }));
+
+it("preserves a supporting sentence across bounded history pages and resumed windows (fake LLM control-flow proof)", () =>
+  withChildAudience(true, async ({ audience, root, child }) => {
+    const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
+    await fs.mkdir(sessionsDir, { recursive: true });
+    const archive = path.join(
+      sessionsDir,
+      `${root.sessionId}.jsonl.deleted.2026-10-01T12-00-00.000Z`,
+    );
+    const f = await historyImport(audience);
+    f.tool.tool.sessionId = child.sessionId;
+    const sourcePath = sessionPathForFile(archive);
+    const complete = f.complete;
+    const live = expectDefined(
+      f.services.find((service: { id: string }) => service.id === "knowledge:live-state"),
+      "live store",
+    );
+    const run = () => f.run();
+    try {
+      const predicate = "For Nightjar, the preferred deployment region is";
+      const value = "eu-west-1.";
+      const longClaim = predicate + " " + value;
+      const supporting =
+        "Note: " +
+        predicate +
+        ", after " +
+        "reviewing the audit trail and validating the network boundary, ".repeat(12) +
+        value;
+      const longMessage =
+        "Context. ".repeat(19 * 88 + 82) + supporting + " " + "Context. ".repeat(400);
+      await fs.writeFile(archive, historyMessage("user", longMessage));
+      const readSource = memoryCore.readMemorySessionSource;
+      let longPages = 0;
+      using fragmentPages = vi
+        .spyOn(memoryCore, "readMemorySessionSource")
+        .mockImplementation((params, onPage) =>
+          readSource(params, async (page) => {
+            if (params.entry.sessionFile !== archive) {
+              await onPage(page);
+              return;
+            }
+            expect(page.corpusLines).toBeUndefined();
+            for (const [index, line] of page.lines.entries()) {
+              params.signal?.throwIfAborted();
+              if (page.lineMap[index] === 1) {
+                longPages++;
+              }
+              await onPage({
+                ...page,
+                startLine: page.startLine + index,
+                lines: [line],
+                lineMap: [page.lineMap[index]!],
+                messageTimestampsMs: [page.messageTimestampsMs[index]!],
+                lineProvenance: [page.lineProvenance[index]!],
+                ...(page.entryIds && { entryIds: [page.entryIds[index]!] }),
+              });
+            }
+          }),
+        );
+      const longReader = await openMemoryHistoryReader({
+        cfg,
+        agentId: "main",
+        context: childMemoryContext(audience),
+      });
+      const longSource = expectDefined(await longReader.open(sourcePath), "long source");
+      const allRows: string[] = [];
+      const longRows: string[] = [];
+      await longSource.read(async (page) => {
+        allRows.push(...page.lines);
+        for (const [index, line] of page.lines.entries()) {
+          if (page.lineMap[index] === 1) {
+            longRows.push(line);
+            expect(page.lineProvenance[index]?.originClass).toBe("owner");
+            expect(page.messageTimestampsMs[index]).toBe(1790852400000);
+          }
+        }
+      });
+      expect(fragmentPages).toHaveBeenCalled();
+      expect(longPages).toBeGreaterThan(1);
+      const rawLong = longRows.join("\n") + "\n";
+      const frame = (text: string) => ({
+        text,
+        speaker: "User; owner; interactive",
+        referenceDate: "2026-10-01",
+      });
+      let oldFlush = "";
+      for (const line of longRows) {
+        const next = oldFlush + line + "\n";
+        if (
+          next.length > 16 * 1024 ||
+          Buffer.byteLength(next) > 16 * 1024 ||
+          Buffer.byteLength(JSON.stringify(frame(next))) > 16 * 1024
+        ) {
+          break;
+        }
+        oldFlush = next;
+      }
+      const quoteStart = rawLong.indexOf("Note: " + predicate);
+      const quoteEnd = rawLong.indexOf(value, quoteStart) + value.length;
+      expect(quoteStart).toBeGreaterThanOrEqual(0);
+      expect(quoteStart).toBeLessThan(oldFlush.length);
+      expect(quoteEnd).toBeGreaterThan(oldFlush.length);
+      expect(Buffer.byteLength(JSON.stringify(frame(rawLong.slice(0, quoteEnd))))).toBeGreaterThan(
+        16 * 1024,
+      );
+      const longQuote = rawLong.slice(quoteStart, quoteEnd);
+      expect(Buffer.byteLength(longQuote)).toBeLessThan(16 * 1024);
+      const longIndex = allRows.length - longRows.length;
+      const longStart = allRows
+        .slice(0, longIndex)
+        .reduce((total, line) => total + line.length + 1, 0);
+      const absoluteStart = longStart + quoteStart;
+      const absoluteEnd = longStart + quoteEnd;
+      const stopped = new Error("stop after the safe history prefix");
+      let interrupt = true;
+      complete.mockClear();
+      complete.mockImplementation(async (input) => {
+        const prompt: Prompt = JSON.parse(input.messages[0]!.content);
+        expect(Buffer.byteLength(input.messages[0]!.content)).toBeLessThanOrEqual(16 * 1024);
+        expect(Buffer.byteLength(prompt.text)).toBeLessThanOrEqual(16 * 1024);
+        const supported = prompt.text.includes(longQuote);
+        if (supported && interrupt) {
+          interrupt = false;
+          throw stopped;
+        }
+        return {
+          text: JSON.stringify({
+            lessons: supported ? [{ kind: "fact", text: longClaim, excerpt: longQuote }] : [],
+          }),
+          provider: "fixture",
+          model: "fake-control-flow",
+          agentId: "main",
+          usage: {},
+          execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+          audit: { caller: { kind: "plugin", id: "knowledge" } },
+          stopReason: "stop",
+        };
+      });
+      await expect(run()).rejects.toBe(stopped);
+      expect(complete).toHaveBeenCalledTimes(2);
+      const safeText = (JSON.parse(complete.mock.calls[0]![0].messages[0]!.content) as Prompt).text;
+      const interruptedText = (
+        JSON.parse(complete.mock.calls[1]![0].messages[0]!.content) as Prompt
+      ).text;
+      const newPartialWindows = () =>
+        publishedHistoryWindows(f.root, false)
+          .filter((window) => window.sourcePath === sourcePath && Number(window.start) >= longStart)
+          .toSorted((left, right) => Number(left.start) - Number(right.start));
+      expect(newPartialWindows()).toMatchObject([
+        { start: longStart, end: longStart + safeText.length },
+      ]);
+      expect(longStart + safeText.length).toBeLessThanOrEqual(absoluteStart);
+      expect((await f.claims()).total).toBe(0);
+      await live.stop();
+      await live.start();
+      complete.mockClear();
+      await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 1 } });
+      expect(complete).toHaveBeenCalledOnce();
+      const resumedText = (JSON.parse(complete.mock.calls[0]![0].messages[0]!.content) as Prompt)
+        .text;
+      expect(resumedText).toBe(interruptedText);
+      expect(safeText + resumedText).toBe(rawLong);
+      const intervals = newPartialWindows();
+      expect(intervals).toHaveLength(2);
+      expect(intervals.map((window) => window.end)).toEqual([
+        longStart + safeText.length,
+        longStart + rawLong.length,
+      ]);
+      expect(
+        intervals.every(
+          (window) => Number(window.end) <= absoluteStart || Number(window.end) >= absoluteEnd,
+        ),
+      ).toBe(true);
+      const longRecord = (await f.claims()).records.find((record) => record.title === longClaim)!;
+      const longDetail = await f.service.record_detail(
+        { id: longRecord.id, includeMetadata: true, includeEvidence: true },
+        f.tool,
+      );
+      const longAttribution = longDetail.record!.metadata!.attribution!;
+      const longLocator = JSON.parse(longAttribution.slice(longAttribution.indexOf("{")));
+      expect(longLocator).toMatchObject({
+        role: "User",
+        sourceLine: 1,
+        timestamp: 1790852400000,
+        provenance: { originClass: "owner", sessionKind: "interactive" },
+        renderedLineIndex: longIndex + rawLong.slice(0, quoteStart).split("\n").length - 1,
+        excerptStart: absoluteStart,
+        excerptEnd: absoluteEnd,
+      });
+      const longEvidence = longDetail.evidence![0]!;
+      expect(
+        (
+          await f.service.evidence_read(
+            { id: longRecord.id, path: longEvidence.path, sha256: longEvidence.sha256 },
+            f.tool,
+          )
+        ).text,
+      ).toBe(longQuote);
+      expect((await f.claims()).total).toBe(1);
+      const completeAfter = publishedHistoryWindows(f.root);
+      await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 0 } });
+      expect(complete).toHaveBeenCalledOnce();
+      expect(publishedHistoryWindows(f.root)).toEqual(completeAfter);
+    } finally {
+      await f.stop();
+    }
+  }));
+
+function historyMessage(role: "user" | "assistant", content: string) {
+  return (
+    JSON.stringify({
+      type: "message",
+      timestamp: "2026-10-01T11:00:00.000Z",
+      message: {
+        role,
+        content,
+        ...(role === "user" ? { __openclaw: { senderIsOwner: true } } : {}),
+      },
+    }) + "\n"
+  );
+}
 
 async function historyImport(audience: Parameters<typeof childMemoryContext>[0]) {
   const f = await memoryFixture(tempDirs);
@@ -499,7 +756,7 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
   };
 }
 
-function publishedHistoryWindows(root: string) {
+function publishedHistoryWindows(root: string, complete = true) {
   const db = new DatabaseSync(path.join(path.dirname(root), "state.sqlite"), { readOnly: true });
   try {
     return db
@@ -509,9 +766,9 @@ function publishedHistoryWindows(root: string) {
           json_extract(plan, '$.conversationWindow.sourceWindow.end') AS end,
           json_extract(plan, '$.conversationWindow.sourceWindow.prefixHash') AS prefixHash
         FROM mutations WHERE state='published'
-          AND json_extract(plan, '$.conversationWindow.sourceWindow.complete')=1`,
+          AND json_extract(plan, '$.conversationWindow.sourceWindow.complete')=?`,
       )
-      .all();
+      .all(complete ? 1 : 0);
   } finally {
     db.close();
   }
