@@ -695,6 +695,35 @@ describe("update repair ledger recovery", () => {
     },
   );
 
+  it("keeps a pending activation while exclusive repair retires a sibling from a renamed host", async () => {
+    const sibling = seedRun({ phase: "validating", driver: "live" });
+    recordUpdateRunPhase(sibling.runId, "validating", {
+      origin: { driver: { ...sibling.origin.driver!, host: "other-host.invalid" } },
+    });
+    vi.mocked(Date.now).mockReturnValue(now - ABANDONED_UPDATE_RUN_MS * 2);
+    recordUpdateRunPhase(sibling.runId, "validating");
+    vi.mocked(Date.now).mockReturnValue(now);
+    const run = seedRun({ phase: "activating", ageMs: ABANDONED_UPDATE_RUN_MS * 2 });
+    const releases = path.join(process.env.OPENCLAW_STATE_DIR!, "git-install", "releases");
+    fs.mkdirSync(releases, { recursive: true });
+    writeFixtureJsonSync(path.join(releases, ".trial"), {
+      v: 2,
+      runId: run.runId,
+      phase: "pending",
+      attempts: 0,
+    });
+
+    await withCliProcessScope(async () => {
+      await expect(updateRepairCommand({})).rejects.toThrow(
+        `Update ${run.runId}: prepared and waiting for the next Gateway start`,
+      );
+    });
+
+    expect(getUpdateRun(sibling.runId)).toMatchObject({ status: "failed", reason: "abandoned" });
+    expect(getUpdateRun(run.runId)).toEqual(run);
+    expect(mocks.finalize).not.toHaveBeenCalled();
+  });
+
   it.each([0, 1])(
     "keeps the lightweight repair window separate from acknowledgment (%sms)",
     async (offset) => {
