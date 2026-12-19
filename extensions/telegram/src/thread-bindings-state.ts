@@ -11,17 +11,60 @@ import type {
   TelegramThreadBindingManager,
   TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
-import { resolveTelegramAccountBotId } from "./token.js";
+import { prepareTelegramBindingBot } from "./token.js";
 import { readTelegramTopicDeletions } from "./topic-discovery-state.js";
 
 type TopicVisibility = NonNullable<TelegramThreadBindingRecord["topicVisibility"]>;
 type PendingBindingMutation = { preparedValueJson?: string | null };
 
+// Stored keys include the bot. Count attributed rows by address as they enter
+// and leave the inventory so unbound topics never need a credential read.
+class TelegramBindingInventory extends Map<string, TelegramThreadBindingRecord> {
+  readonly #privateTopics = new Map<string, number>();
+
+  hasPrivateTopic(address: string) {
+    return this.#privateTopics.has(address);
+  }
+
+  override set(key: string, row: TelegramThreadBindingRecord) {
+    if (row.botUserId && row.topicEndpoint && !this.has(key)) {
+      const address = resolveStoredBindingKey({
+        accountId: row.accountId,
+        conversationId: row.conversationId,
+      });
+      this.#privateTopics.set(address, (this.#privateTopics.get(address) ?? 0) + 1);
+    }
+    return super.set(key, row);
+  }
+
+  override delete(key: string) {
+    const row = this.get(key);
+    if (row?.botUserId && row.topicEndpoint) {
+      const address = resolveStoredBindingKey({
+        accountId: row.accountId,
+        conversationId: row.conversationId,
+      });
+      const count = this.#privateTopics.get(address);
+      if (count && count > 1) {
+        this.#privateTopics.set(address, count - 1);
+      } else {
+        this.#privateTopics.delete(address);
+      }
+    }
+    return super.delete(key);
+  }
+
+  override clear() {
+    this.#privateTopics.clear();
+    super.clear();
+  }
+}
+
 type TelegramThreadBindingsState = {
   managersByAccountId: Map<string, TelegramThreadBindingManager>;
   queues: Map<string, StoreWriterQueue>;
   pendingMutations: WeakMap<TelegramThreadBindingManager, Map<string, PendingBindingMutation>>;
-  bindingsByAccountConversation: Map<string, TelegramThreadBindingRecord>;
+  bindingsByAccountConversation: TelegramBindingInventory;
   pendingTopics: Set<TopicVisibility>;
   deletingTopics: Map<string, Promise<"deleted" | "warning" | "unrecorded" | "unknown">>;
 };
@@ -42,7 +85,7 @@ export function getThreadBindingsState(): TelegramThreadBindingsState {
         TelegramThreadBindingManager,
         Map<string, PendingBindingMutation>
       >(),
-      bindingsByAccountConversation: new Map<string, TelegramThreadBindingRecord>(),
+      bindingsByAccountConversation: new TelegramBindingInventory(),
       pendingTopics: new Set<TopicVisibility>(),
       deletingTopics: new Map(),
     }),
@@ -136,9 +179,8 @@ export function* configuredBindingPeersForAccount(cfg: OpenClawConfig, accountId
 // Keep the account inventory intact for deletion receipts and shutdown. Only
 // the bot that captured an attributed private record can select it for routing.
 export function selectActiveTelegramBinding(
-  cfg: OpenClawConfig,
   binding: TelegramThreadBindingRecord | undefined,
-  owner?: { botUserId?: number },
+  botUserId?: number,
   endpoint?: string,
 ) {
   if (binding?.topicEndpoint !== undefined && binding.topicEndpoint !== endpoint) {
@@ -147,13 +189,7 @@ export function selectActiveTelegramBinding(
   if (binding?.unverifiedPrivateTopic || binding?.topicVisibility?.deleted) {
     return undefined;
   }
-  if (binding?.botUserId === undefined) {
-    return binding;
-  }
-  const current = owner
-    ? owner.botUserId
-    : resolveTelegramAccountBotId(cfg, binding.accountId, "inspect");
-  return binding.botUserId === current ? binding : undefined;
+  return binding?.botUserId === undefined || binding.botUserId === botUserId ? binding : undefined;
 }
 
 export function listBindingsForAccount(
@@ -161,7 +197,6 @@ export function listBindingsForAccount(
   cfg?: OpenClawConfig,
   initialOwner?: { botUserId?: number },
 ): TelegramThreadBindingRecord[] {
-  let owner = initialOwner;
   let endpoint: string | undefined;
   const rows = [...getThreadBindingsState().bindingsByAccountConversation.values()].filter(
     (entry) => entry.accountId === accountId,
@@ -170,17 +205,19 @@ export function listBindingsForAccount(
     return rows;
   }
   const active = new Map<string, TelegramThreadBindingRecord>();
+  const readBot = prepareTelegramBindingBot(cfg, accountId, initialOwner);
   for (const entry of rows) {
-    if (entry.botUserId !== undefined) {
-      owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
-    }
     if (entry.topicEndpoint !== undefined) {
       endpoint ??= telegramApiEndpointId(mergeTelegramAccountConfig(cfg, accountId).apiRoot);
     }
     // An exact route wins over an older unscoped record regardless of SQLite row order.
     if (
       (entry.topicEndpoint || !active.has(entry.conversationId)) &&
-      selectActiveTelegramBinding(cfg, entry, owner, endpoint)
+      selectActiveTelegramBinding(
+        entry,
+        entry.botUserId === undefined ? undefined : readBot(),
+        endpoint,
+      )
     ) {
       active.set(entry.conversationId, entry);
     }

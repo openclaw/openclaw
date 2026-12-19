@@ -51,7 +51,11 @@ import {
   type TelegramThreadBindingManager,
   type TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
-import { resolveTelegramAccountBotId, resolveTelegramToken } from "./token.js";
+import {
+  prepareTelegramBindingBot,
+  resolveTelegramAccountBotId,
+  resolveTelegramToken,
+} from "./token.js";
 import {
   buildTelegramConversationId,
   parseTelegramTopicConversation,
@@ -250,39 +254,36 @@ async function initializeThreadBindingManager(
       : undefined;
   }
 
+  function prepareLookup(owner = explicitOwner) {
+    const readBot = prepareTelegramBindingBot(params.cfg, accountId, owner);
+    const routes = getThreadBindingsState().bindingsByAccountConversation;
+    return (raw: string) => {
+      const conversationId = normalizeOptionalString(raw);
+      if (!conversationId) {
+        return undefined;
+      }
+      const address = { accountId, conversationId };
+      const key = resolveStoredBindingKey(address);
+      const { scope } = bindingTopic(conversationId);
+      if (scope === "dm" && !routes.hasPrivateTopic(key)) {
+        return undefined;
+      }
+      const botUserId = scope === "dm" ? readBot() : undefined;
+      const exact =
+        scope === "forum" || botUserId
+          ? routes.get(resolveStoredBindingKey({ ...address, topicEndpoint: endpoint, botUserId }))
+          : undefined;
+      return selectActiveTelegramBinding(exact ?? routes.get(key), botUserId, endpoint);
+    };
+  }
+
   const activeBindings = () => listBindingsForAccount(accountId, params.cfg, explicitOwner);
   const manager: TelegramThreadBindingManager = {
     accountId,
     shouldPersistMutations: () => persist,
     getIdleTimeoutMs: () => idleTimeoutMs,
     getMaxAgeMs: () => maxAgeMs,
-    getByConversationId: (conversationIdRaw) => {
-      const conversationId = normalizeOptionalString(conversationIdRaw);
-      if (!conversationId) {
-        return undefined;
-      }
-      const routes = getThreadBindingsState().bindingsByAccountConversation;
-      const address = { accountId, conversationId };
-      const topic = bindingTopic(conversationId);
-      const owner =
-        topic.scope === "dm"
-          ? (explicitOwner ?? {
-              botUserId: resolveTelegramAccountBotId(params.cfg, accountId, "inspect"),
-            })
-          : undefined;
-      const exact =
-        topic.scope === "forum" || owner?.botUserId
-          ? routes.get(
-              resolveStoredBindingKey({
-                ...address,
-                topicEndpoint: endpoint,
-                botUserId: owner?.botUserId,
-              }),
-            )
-          : undefined;
-      const binding = exact ?? routes.get(resolveStoredBindingKey(address));
-      return selectActiveTelegramBinding(params.cfg, binding, owner, endpoint);
-    },
+    getByConversationId: (raw) => prepareLookup()(raw),
     listBySessionKey: (targetSessionKeyRaw) => {
       const targetSessionKey = targetSessionKeyRaw.trim();
       if (!targetSessionKey) {
@@ -456,13 +457,12 @@ async function initializeThreadBindingManager(
         if (!targetSessionKey) {
           return null;
         }
+        const lookup = prepareLookup(botUserId ? { botUserId } : undefined);
         const placement = prepared.placement === "child" ? "child" : "current";
         assertCurrent();
         const metadata = { ...prepared.metadata };
         const existingBinding =
-          placement === "current"
-            ? manager.getByConversationId(prepared.conversation.conversationId)
-            : undefined;
+          placement === "current" ? lookup(prepared.conversation.conversationId) : undefined;
         const previous =
           existingBinding?.targetSessionKey === targetSessionKey &&
           (existingBinding.targetKind === "subagent") === (prepared.targetKind === "subagent")
@@ -535,9 +535,7 @@ async function initializeThreadBindingManager(
         if (!conversationId) {
           return null;
         }
-        const existing = nativeTopicCreated
-          ? undefined
-          : manager.getByConversationId(conversationId);
+        const existing = nativeTopicCreated ? undefined : lookup(conversationId);
         const record = fromSessionBindingInput({
           accountId,
           existing,
@@ -638,16 +636,14 @@ async function initializeThreadBindingManager(
     getByConversationAsync: async (ref) => manager.getByConversationId(ref.conversationId),
     inspectByConversationAsync: async (ref) => manager.getByConversationId(ref.conversationId),
     inspectByConversations: (refs) => {
-      const records = refs.map((ref) => manager.getByConversationId(ref.conversationId));
+      const lookup = prepareLookup();
+      const records = refs.map((ref) => lookup(ref.conversationId));
       return {
         records,
         assertCurrent: () => {
           assertManagerCurrent();
-          if (
-            refs.some(
-              (ref, index) => manager.getByConversationId(ref.conversationId) !== records[index],
-            )
-          ) {
+          const current = prepareLookup();
+          if (refs.some((ref, index) => current(ref.conversationId) !== records[index])) {
             throw new Error("Telegram thread binding selection changed");
           }
         },

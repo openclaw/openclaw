@@ -613,7 +613,15 @@ export const dispatchTelegramMessage = async (
           return;
         }
         try {
-          await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+          // A reload can disable or replace the bot while the throttler holds the edit.
+          await runAuthorizedTelegramRequest(
+            () => {
+              if (!isCurrentTopicBot()) {
+                throw new Error("Telegram account changed before the topic rename");
+              }
+            },
+            () => bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label }),
+          );
         } catch (err) {
           if (!isTelegramTopicNotModifiedError(err)) {
             throw err;
