@@ -109,6 +109,29 @@ it("shows the allowed-host field for secret add and edit dialogs", () => {
   expect(container.textContent).toContain("Exact hostnames only");
 });
 
+it("explains why an existing secret's name is read-only", () => {
+  const container = mount([], {
+    dialogMode: "edit",
+    draft: { name: "SERVICE_API_KEY", value: "", kind: "env", allowedHosts: "" },
+  });
+  const name = container.querySelector<HTMLInputElement>('input[name="name"]');
+  expect(name?.readOnly).toBe(true);
+  const note = name?.closest("label")?.textContent ?? "";
+  expect(note).toContain("Names can’t be changed");
+  // Deleting the old entry first would leave existing SecretRefs pointing at a missing name.
+  expect(note).toMatch(/point those references and commands to it before you delete this one/);
+});
+
+it("keeps a new secret's name editable without the read-only note", () => {
+  const container = mount([], {
+    dialogMode: "add",
+    draft: { name: "", value: "", kind: "env", allowedHosts: "" },
+  });
+  const name = container.querySelector<HTMLInputElement>('input[name="name"]');
+  expect(name?.readOnly).toBe(false);
+  expect(name?.closest("label")?.textContent).not.toContain("Names can’t be changed");
+});
+
 it("hides mutation controls when the gateway does not advertise them", () => {
   const container = mount([], {}, ["secrets.store.list"]);
   expect(container.querySelector("button")).toBeNull();
