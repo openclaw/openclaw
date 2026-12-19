@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { sqliteReaderDatabasePathKey } from "./sqlite-reader-lifecycle.js";
 import { onSqliteWalCheckpoint } from "./sqlite-wal-checkpoint.js";
 import { observeSqliteWalPeriodicWork } from "./sqlite-wal-scheduler.test-support.js";
 import * as walAdmission from "./sqlite-wal-write-admission.js";
@@ -120,8 +121,9 @@ it.each(["keep", "close", "replace"] as const)(
       const checkpointCalls = () =>
         prepare.mock.calls.filter(([sql]) => sql.startsWith("PRAGMA wal_checkpoint("));
       const options = { agentId: "main", path: database.path };
+      const checkpointPath = sqliteReaderDatabasePathKey(database.path);
       const unobserve = onSqliteWalCheckpoint((observation) => {
-        if (observation.databasePath !== database.path || retirement !== "keep") {
+        if (observation.databasePath !== checkpointPath || retirement !== "keep") {
           return;
         }
         if (observation.health.state === "error") {
@@ -202,7 +204,7 @@ it.each(["keep", "close", "replace"] as const)(
               }
               const observed = createDeferredCore();
               const stop = onSqliteWalCheckpoint((event) => {
-                if (event.databasePath === database.path) {
+                if (event.databasePath === checkpointPath) {
                   observed.resolve();
                 }
               });
