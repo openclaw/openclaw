@@ -31,6 +31,7 @@ import {
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
+import { TOOL_RESULT_PROJECTION_KEY } from "../tool-result-projection-key.js";
 import { createAbortableError, isOpenClawAbortableWrapper } from "./abortable.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import {
@@ -428,10 +429,21 @@ export async function runEmbeddedAttemptPromptPhase(
             (compactionRequestBudget.pendingQueuedContextTokens ?? 0),
         };
         if (estimateCompactedRequestTokens(projected, budget) > available) {
-          const compact = projected.map((message) => handoffStubs.get(message) ?? message);
+          const identity = (message: AgentMessage) =>
+            TOOL_RESULT_PROJECTION_KEY in message &&
+            typeof message[TOOL_RESULT_PROJECTION_KEY] === "string"
+              ? message[TOOL_RESULT_PROJECTION_KEY]
+              : message;
+          const replacements = new Map<AgentMessage | string, AgentMessage>();
+          for (const [full, stub] of handoffStubs) {
+            replacements.set(identity(full), stub);
+          }
+          const compact = projected.map(
+            (message) => replacements.get(identity(message)) ?? message,
+          );
           const cost = estimateCompactedRequestTokens(compact, budget);
           let remaining = Math.floor((available - cost) / SAFETY_MARGIN);
-          const replacements = new Map<AgentMessage, AgentMessage>();
+          replacements.clear();
           for (let index = projected.length - 1; index >= 0; index--) {
             const full = projected[index]!;
             const stub = compact[index]!;
@@ -443,12 +455,12 @@ export async function runEmbeddedAttemptPromptPhase(
               compact[index] = full;
               remaining -= extra;
             } else {
-              replacements.set(full, stub);
+              replacements.set(identity(full), stub);
             }
           }
           if (replacements.size) {
             activeSession.agent.state.messages = activeSession.messages.map(
-              (message) => replacements.get(message) ?? message,
+              (message) => replacements.get(identity(message)) ?? message,
             );
             promptContext.hookMessagesForCurrentPrompt = compact;
           }

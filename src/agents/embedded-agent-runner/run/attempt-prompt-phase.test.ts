@@ -37,6 +37,7 @@ import {
   prepareSessionSystemPrompt,
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
+import { TOOL_RESULT_PROJECTION_KEY } from "../tool-result-projection-key.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type {
   PromptPreflightCall,
@@ -104,6 +105,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       }
       const goal = { role: "user" as const, content: "Check staging only.", timestamp: 1 };
       const receipt = {
+        [TOOL_RESULT_PROJECTION_KEY]: "build:2",
         role: "toolResult" as const,
         toolCallId: "build",
         toolName: "read",
@@ -115,8 +117,16 @@ describe("runEmbeddedAttemptPromptPhase", () => {
         ...receipt,
         content: [{ type: "text" as const, text: "[tool result elided]" }],
       };
-      const older = { ...receipt, toolCallId: "previous" };
-      const olderStub = { ...stub, toolCallId: "previous" };
+      const older = {
+        ...receipt,
+        [TOOL_RESULT_PROJECTION_KEY]: "previous:1",
+        toolCallId: "previous",
+      };
+      const olderStub = {
+        ...stub,
+        [TOOL_RESULT_PROJECTION_KEY]: "previous:1",
+        toolCallId: "previous",
+      };
       activeSession.agent.state.messages = competing ? [goal, older, receipt] : [goal, receipt];
       input.preparedStreamRuntime.history.handoffStubs = new Map([
         [receipt, stub],
@@ -129,10 +139,15 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       }
       const later = {
         ...receipt,
+        [TOOL_RESULT_PROJECTION_KEY]: "later:3",
         toolCallId: "later",
         content: [{ type: "text" as const, text: "y".repeat(14_000) }],
       };
-      const projected = [...activeSession.messages];
+      const projected = activeSession.messages.map((message) =>
+        message === receipt && pendingImageCount
+          ? { ...receipt, content: [{ type: "text" as const, text: "x".repeat(4_500) }] }
+          : message,
+      );
       if (trimmed) {
         activeSession.agent.state.messages.push(later);
         projected.push({ ...later, content: [{ type: "text", text: "trimmed" }] });
