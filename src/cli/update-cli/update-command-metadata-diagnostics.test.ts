@@ -415,11 +415,7 @@ it("previews local and dev-channel SHA downgrades against the serving release", 
     root: fixture.root,
     version: "2026.10.1",
   });
-  for (const options of [
-    { restart: false },
-    { restart: true },
-    { restart: true, channel: "dev" },
-  ]) {
+  for (const options of [{ restart: false }, { restart: true }]) {
     await updateCommand({ dryRun: true, json: true, sha, ...options });
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
       currentVersion: "2026.10.1",
@@ -427,6 +423,20 @@ it("previews local and dev-channel SHA downgrades against the serving release", 
       downgradeRisk: true,
     });
   }
+  await expect(
+    updateCommand({ dryRun: true, json: true, restart: true, channel: "dev", sha }),
+  ).rejects.toThrow("--sha needs a checkout that tracks an upstream branch");
+  expect(fs.existsSync(fixture.databasePath)).toBe(false);
+  await git(fixture.root, "remote", "add", "origin", "https://example.test/openclaw.git");
+  await git(fixture.root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  await git(fixture.root, "branch", "--set-upstream-to=origin/main", "operator");
+  await updateCommand({ dryRun: true, json: true, restart: true, channel: "dev", sha });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    currentVersion: "2026.10.1",
+    targetVersion: "2026.9.3",
+    downgradeRisk: true,
+  });
+  expect(fs.existsSync(fixture.databasePath)).toBe(false);
   const opaqueOwner = new installationIdentity.UnverifiedForegroundUpdateOwnerError(123);
   vi.mocked(installationIdentity.readGitPinInstallation).mockRejectedValueOnce(opaqueOwner);
   await updateCommand({ dryRun: true, json: true, restart: true, channel: "dev", sha });

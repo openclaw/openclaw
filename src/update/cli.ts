@@ -335,6 +335,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const { status } = await installStatus();
     if (status.installKind === "package" || switchingToPackage || devSha) {
       const kind = devSha ? "git" : "package";
+      const lookupBudget = opts.timeoutMs ?? (kind === "git" ? PREPARE_DEADLINE_MS : undefined);
       const selected = await resolveTarget({
         kind,
         channel: resolveEffectiveUpdateChannel({
@@ -345,7 +346,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         checkout: opts.runningRoot,
         sha: kind === "git" ? opts.sha : undefined,
         tag: opts.tag,
-        timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
+        timeoutMs:
+          lookupBudget === undefined
+            ? undefined
+            : Math.min(lookupBudget, requireUpdateBudget(deadline)),
       }).catch((error: unknown) => {
         requireUpdateBudget(deadline);
         throw error;

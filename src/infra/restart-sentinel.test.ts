@@ -229,6 +229,7 @@ describe("restart sentinel", () => {
     mockThrowOpen.mockImplementation(rejectHostSql);
     mockThrowWrite.mockImplementation(rejectHostSql);
     await expect(readRestartSentinelReadOnly()).resolves.toBeNull();
+    await expect(readVerifiedGitUpdateReceipt(process.env, true)).resolves.toBeNull();
     await expect(fs.access(resolveOpenClawStateSqlitePath())).rejects.toHaveProperty(
       "code",
       "ENOENT",
@@ -530,12 +531,14 @@ describe("restart sentinel", () => {
     }
     await expect(clearRestartSentinelIfRevision(finalized.revision)).resolves.toBe(true);
 
-    await expect(readVerifiedGitUpdateReceipt()).resolves.toEqual({
-      root: await fs.realpath(installRoot),
-      sha: "bbbbbbbb",
-      upstreamRef: "origin/main",
-      installedAtMs: ts,
-    });
+    for (const existingOnly of [false, true]) {
+      await expect(readVerifiedGitUpdateReceipt(process.env, existingOnly)).resolves.toEqual({
+        root: await fs.realpath(installRoot),
+        sha: "bbbbbbbb",
+        upstreamRef: "origin/main",
+        installedAtMs: ts,
+      });
+    }
   });
 
   it("keeps the verified update outcome when optional install history cannot be written", async () => {

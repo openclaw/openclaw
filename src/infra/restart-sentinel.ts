@@ -293,11 +293,13 @@ export function readRestartSentinelReadOnly(
 
 async function readUpdateInstallReceiptPayload(
   env: NodeJS.ProcessEnv = process.env,
+  existingOnly = false,
 ): Promise<RestartSentinelPayload | null> {
   try {
     const reply = await readSentinelState(
       { type: "restartSentinel.installReceipt", input: undefined },
       captureOpenClawStateWorkerContext({ env }),
+      existingOnly,
     );
     return reply?.sentinel?.payload ?? null;
   } catch (err) {
@@ -308,8 +310,9 @@ async function readUpdateInstallReceiptPayload(
 
 export async function readVerifiedGitUpdateReceipt(
   env: NodeJS.ProcessEnv = process.env,
+  existingOnly = false,
 ): Promise<VerifiedGitUpdateReceipt | null> {
-  const payload = await readUpdateInstallReceiptPayload(env);
+  const payload = await readUpdateInstallReceiptPayload(env, existingOnly);
   if (payload?.kind !== "update" || payload.stats?.mode !== "git" || !payload.stats.after) {
     return null;
   }

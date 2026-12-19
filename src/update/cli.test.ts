@@ -32,7 +32,7 @@ import {
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import { TRIAL_BUDGET_MS, writeLauncher } from "./launcher.js";
-import type { prepareUpdate } from "./run.js";
+import { PREPARE_DEADLINE_MS, type prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
 import * as TargetModule from "./target.js";
@@ -260,6 +260,22 @@ it.each(["2000.1.1", VERSION, "2026.12.2"])(
     }
   },
 );
+
+it("keeps the default Git preparation budget for dev-SHA consent resolution", async () => {
+  const resolution = vi.spyOn(TargetModule, "resolveTarget");
+  await expect(
+    runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      channel: "dev",
+      runningRoot: root,
+      sha: "a".repeat(40),
+    }),
+  ).rejects.toThrow("refused for the test");
+  const budget = resolution.mock.calls[0]?.[0].timeoutMs;
+  expect(budget).toBeGreaterThan(120_000);
+  expect(budget).toBeLessThanOrEqual(PREPARE_DEADLINE_MS);
+});
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {
   const events: string[] = [];

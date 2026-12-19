@@ -16,6 +16,7 @@ import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
+import { readVerifiedGitUpdateReceipt } from "../../infra/restart-sentinel.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
   addAgentInventoryPaths,
@@ -25,6 +26,7 @@ import {
   resolveUpdateStateTargetVersion,
 } from "../../infra/update-candidate-state.versions.js";
 import type { UpdateChannel } from "../../infra/update-channels.js";
+import { checkUpdateStatus } from "../../infra/update-check.js";
 import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
@@ -108,6 +110,8 @@ export async function previewUpdateCommand(params: {
   malformedConfig?: ConfigFileSnapshot;
 }): Promise<void> {
   const { target, prepared, opts } = params;
+  const devSha =
+    prepared.shouldRestart && Boolean(opts.sha) && target.requestedChannel === "dev";
   const preflight =
     params.preflight ??
     (await preflightUpdateCommandSchemas({
@@ -122,6 +126,21 @@ export async function previewUpdateCommand(params: {
         prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" || undefined,
     }));
   if (preflight) {
+    if (preflight.gitPin && devSha) {
+      const status = await checkUpdateStatus({
+        root: target.root,
+        fetchGit: false,
+        includeRegistry: false,
+        useDetachedDevUpstream: true,
+        resolveGitSourceHint: () => readVerifiedGitUpdateReceipt(opts.run?.env, true),
+        timeoutMs: params.updateStepTimeoutMs,
+      });
+      if (!status.git?.upstream) {
+        throw new Error(
+          "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
+        );
+      }
+    }
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
     if (prepared.nodeSecurityWarning) {
       preflight.preflightNotes.push(`SECURITY WARNING: ${prepared.nodeSecurityWarning}`);
@@ -280,12 +299,7 @@ export async function previewUpdateCommand(params: {
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
     const serving = preflight.gitPin
       ? await readGitPinInstallation(target.root, opts.run?.env).catch((error: unknown) => {
-          if (
-            prepared.shouldRestart &&
-            opts.sha &&
-            target.requestedChannel === "dev" &&
-            error instanceof UnverifiedForegroundUpdateOwnerError
-          ) {
+          if (devSha && error instanceof UnverifiedForegroundUpdateOwnerError) {
             return { version: null };
           }
           throw error;
