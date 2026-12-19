@@ -5,6 +5,26 @@ import Testing
 
 @Suite("Managed chat image attachments")
 struct ChatMessageMediaAttachmentTests {
+    @Test
+    func `a failed reply attachment keeps its name and remains visible after cache reload`() throws {
+        let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+        {"role":"assistant","content":[{"type":"text","text":"Playback copy"},
+          {"type":"attachment_error","attachment":{
+            "kind":"video","label":"clip.mp4","code":"file-not-found","mimeType":"video/mp4"}},
+          {"type":"text","text":"Learned"}]}
+        """.utf8))
+        let cached = try #require(OpenClawChatSQLiteTranscriptCache.cacheableMessages([message]).first)
+        let reloaded = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(cached))
+        for reply in [message, reloaded] {
+            let failure = try #require(reply.content.first(where: \.isInlineAttachment))
+            #expect(failure.fileName == "clip.mp4")
+            #expect(failure.attachmentErrorCode == "file-not-found")
+            #expect(failure.attachmentFailureReason != nil)
+            #expect(failure.mediaKind == nil)
+            #expect(failure.artifactId == nil)
+        }
+    }
+
     @Test(arguments: [
         ("document", "application/pdf", "report.pdf", OpenClawChatMediaKind.file),
         ("audio", "audio/mpeg", "recording.mp3", OpenClawChatMediaKind.audio),

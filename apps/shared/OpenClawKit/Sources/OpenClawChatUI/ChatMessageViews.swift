@@ -1390,7 +1390,14 @@ private struct AttachmentRow: View {
 
     var body: some View {
         #if os(iOS)
-        if self.att.mediaKind == .video {
+        if let reason = self.att.attachmentFailureReason {
+            ChatResourceTile(name: self.attachmentLabel, nameLineLimit: 2) {
+                Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+            } detail: {
+                Text(reason).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        } else if self.att.mediaKind == .video {
             if let video = ChatInlineVideoSource(att, local: localVideo) {
                 ChatInlineVideo(
                     source: video,
@@ -1574,7 +1581,9 @@ private struct AttachmentRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(self.textColor)
-                if let sizeBytes = self.att.sizeBytes {
+                if let reason = self.att.attachmentFailureReason {
+                    Text(reason).font(OpenClawChatTypography.caption)
+                } else if let sizeBytes = self.att.sizeBytes {
                     Text(ByteCountFormatter.string(fromByteCount: Int64(sizeBytes), countStyle: .file))
                         .font(OpenClawChatTypography.caption)
                         .foregroundStyle(self.textColor.opacity(self.isDesktopLayout ? 0.9 : 0.72))

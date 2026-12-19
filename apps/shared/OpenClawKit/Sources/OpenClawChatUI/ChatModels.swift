@@ -131,6 +131,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     public internal(set) var thinkingSignature: String?
     public let mimeType: String?
     public let fileName: String?
+    private(set) var attachmentErrorCode: String?
     public let artifactId: String?
     public internal(set) var url: String?
     public internal(set) var openUrl: String?
@@ -288,15 +289,27 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     /// Gateway media and historical file attachments must stay visible in both chat and exports.
     var isInlineAttachment: Bool {
         switch self.type?.lowercased() {
-        case "file", "attachment", "image", "audio", "video":
+        case "file", "attachment", "attachment_error", "image", "audio", "video":
             true
         default:
             false
         }
     }
 
+    var attachmentFailureReason: String? {
+        switch self.attachmentErrorCode {
+        case nil: nil
+        case "file-not-found": String(localized: "Not sent. File not found. Check the path and try again.")
+        case "file-too-large": String(localized: "Not sent. This file is too large to attach.")
+        case "unsupported-format": String(localized: "Not sent. This file format isn’t supported.")
+        case "invalid-reference": String(localized: "Not sent. Check the file path or URL and try again.")
+        default: String(localized: "Not sent. Ask the agent to send the file again.")
+        }
+    }
+
     var mediaKind: OpenClawChatMediaKind? {
         let normalizedType = self.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalizedType == "attachment_error" { return nil }
         switch normalizedType {
         case "image": return .image
         case "audio": return .audio
@@ -365,6 +378,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
 
     private struct AttachmentEnvelope: Decodable {
+        let code: String?
         let artifactId: String?
         let label: String?
         let mimeType: String?
@@ -375,7 +389,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case type, text, textSignature, thinking, thinkingSignature, mimeType, fileName, artifactId, url, openUrl
         case alt, width, height, sizeBytes, durationSeconds, playback, preview, runId, id, name, arguments, details
-        case isError, exitCode, parentToolCallId, kind
+        case isError, exitCode, parentToolCallId, kind, attachmentErrorCode
         #if os(iOS)
         case pluginId, packageName, displayName, status, error
         #endif
@@ -383,7 +397,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
 
     private enum DecodingKeys: String, CodingKey {
-        case attachment, kind
+        case attachment, kind, attachmentErrorCode
         #if os(iOS)
         case pluginId, packageName, displayName, status, error, registryId, iconUrl, official
         #endif
@@ -432,8 +446,12 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         self.textSignature = try container.decodeIfPresent(String.self, forKey: .textSignature)
         self.thinking = try container.decodeIfPresent(String.self, forKey: .thinking)
         self.thinkingSignature = try container.decodeIfPresent(String.self, forKey: .thinkingSignature)
-        let attachment = self.type == "attachment"
+        let attachment = self.type == "attachment" || self.type == "attachment_error"
             ? try container.decodeIfPresent(AttachmentEnvelope.self, forKey: .attachment) : nil
+        if self.type == "attachment_error" {
+            self.attachmentErrorCode = try attachment?.code ?? container.decodeIfPresent(
+                String.self, forKey: .attachmentErrorCode) ?? "delivery-failed"
+        }
         self.mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType) ?? attachment?.mimeType
         self.fileName = try container.decodeIfPresent(String.self, forKey: .fileName) ?? attachment?.label
         let decodedURL = try container.decodeIfPresent(String.self, forKey: .url) ?? attachment?.url
